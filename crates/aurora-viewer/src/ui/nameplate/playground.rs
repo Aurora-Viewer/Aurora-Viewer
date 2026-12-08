@@ -62,6 +62,7 @@ fn sample() -> Content {
         too_complex: false,
         render_never: false,
         blocked: false,
+        look_missing: false,
         mark: None,
         distance: None,
     }

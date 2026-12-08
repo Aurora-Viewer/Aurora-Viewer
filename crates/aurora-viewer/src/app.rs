@@ -21876,6 +21876,9 @@ impl App {
                 };
                 let tg = crate::frame_profile::step("tags_names", tg);
                 crate::frame_profile::font_atlas(&ctx);
+                if !bare {
+                    self.look_missing_tip(&ctx);
+                }
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
