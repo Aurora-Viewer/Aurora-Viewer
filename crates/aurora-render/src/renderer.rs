@@ -9602,6 +9602,7 @@ impl Backend {
             &self.shadow_layout,
             [&self.post_layout, &self.bloom.post_layout],
             &self.gbuf_layout,
+            self.star_composite.layout(),
             samples,
             self.config.format,
             gbuf,
@@ -10323,6 +10324,7 @@ impl Backend {
             self.bloom.post_layout.clone(),
             self.gbuf_layout.clone(),
             self.impostors.layout.clone(),
+            self.star_composite.layout().clone(),
         ];
         let format = self.config.format;
         let (samples, gbuf, albedo, paths) = (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths);
@@ -10362,7 +10364,7 @@ impl Backend {
                     // binding the layouts lack, an output of another type,
                     // Metal's compiler), on this thread and on the batch's
                     // workers (pipeline_batch.rs), or memory
-                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
+                    let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor, stars] = &layouts;
                     let drawn = gbuf_drawn(gbuf, albedo);
                     let (made, refused) = crate::gpu_alloc::scoped_error(&device, || Reloaded {
                         scene: Self::make_pipelines(
@@ -10373,6 +10375,7 @@ impl Backend {
                             shadow,
                             [post, bloom],
                             gbuf_layout,
+                            stars,
                             samples,
                             format,
                             drawn,
