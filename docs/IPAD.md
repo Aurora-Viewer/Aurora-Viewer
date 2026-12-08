@@ -192,7 +192,7 @@ hold your Second Life password.
 | Pinch | zooms |
 | Drag with two fingers | moves the camera sideways and up and down |
 | Tap with two fingers | puts the camera back behind the avatar; when the interface is hidden, brings it back |
-| Left thumb, lower left of the world | the movement stick: up and down walk forward and back, sideways turns, the rim of the stick runs. In mouselook, sideways steps aside. |
+| Left thumb, lower left of the world | the movement stick: up and down walk forward and back, sideways turns, pushed forward to its rim, the avatar runs (backwards always walks). In mouselook, sideways steps aside. |
 | Buttons, lower right | up (jump, a big arrow; rise when flying, a double chevron), down (crouch, or descend), fly, mouselook, reset view (the camera) |
 
 The stick appears where the thumb lands. A thumb on the ring drawn at rest
