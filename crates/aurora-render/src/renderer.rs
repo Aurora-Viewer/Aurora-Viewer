@@ -5762,9 +5762,10 @@ impl Backend {
             float_tex(38),
             // the wind sea's finer maps (water_ocean_gpu.rs, common.wgsl
             // `water_fx_fine`; 33 to 35 are the fog's, 36 the traced layer's,
-            // 37 the northern lights', 38 the reflections' view of the place)
+            // 37 the northern lights', 38 the reflections' view of the place,
+            // 39 to 44 deep snow's)
             wgpu::BindGroupLayoutEntry {
-                binding: 39,
+                binding: 45,
                 visibility: wgpu::ShaderStages::FRAGMENT,
                 ty: wgpu::BindingType::Texture {
                     sample_type: wgpu::TextureSampleType::Float { filterable: true },
@@ -9007,7 +9008,7 @@ impl Backend {
                         resource: wgpu::BindingResource::TextureView(open),
                     },
                     wgpu::BindGroupEntry {
-                        binding: 39,
+                        binding: 45,
                         resource: wgpu::BindingResource::TextureView(water_effects.ocean_view()),
                     },
                     wgpu::BindGroupEntry {

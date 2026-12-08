@@ -4143,7 +4143,7 @@ struct WaterFxEvent { position: vec4<f32>, motion: vec4<f32>, params: vec4<f32> 
 // the wind sea's finer maps (water_ocean_gpu.rs): per cascade its
 // displacement and slopes, then the foam; `fine` in water_fx says whether
 // they hold this frame's sea and their tiles
-@group(0) @binding(39) var water_fine: texture_2d_array<f32>;
+@group(0) @binding(45) var water_fine: texture_2d_array<f32>;
 fn water_fx_on(bit: u32) -> bool { return (water_fx.counts.z & bit) != 0u; }
 fn water_fx_uv(p: vec2<f32>) -> vec2<f32> { return (p - water_fx.area.xy) / max(water_fx.area.z,1.0); }
 fn water_fx_bed(p: vec2<f32>) -> vec2<f32> {

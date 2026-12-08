@@ -754,7 +754,7 @@ pub(crate) struct WaterGpu {
     pub view: wgpu::TextureView,
     pub caustics_view: wgpu::TextureView,
     wake: crate::water_wake::WakeGpu,
-    /// The wind sea's finer maps (frame group binding 39), made the first
+    /// The wind sea's finer maps (frame group binding 45), made the first
     /// time the waves are on (`prepare`); `ocean_placeholder` is bound until
     /// then.
     ocean_gpu: Option<crate::water_ocean_gpu::OceanGpu>,
@@ -1627,7 +1627,7 @@ impl WaterGpu {
         resized || ocean_made
     }
 
-    /// The wind sea's finer maps (frame group binding 39), or their
+    /// The wind sea's finer maps (frame group binding 45), or their
     /// placeholder before the waves were first on.
     pub fn ocean_view(&self) -> &wgpu::TextureView {
         self.ocean_gpu.as_ref().map_or(&self.ocean_placeholder, |o| &o.view)
@@ -1759,19 +1759,34 @@ mod tests {
     }
 
     /// Two branches that each take the next free slot merge without a
-    /// conflict, and the frame's layout is then refused as the viewer starts
-    /// (`layer_direct_tex` and `water_fine`, both 36, 2026-12-02).
+    /// conflict, and the frame's layout is then refused as the viewer starts,
+    /// which draws no world and says the video memory is full
+    /// (`layer_direct_tex` and `water_fine`, both 36, 2026-12-02; deep snow's
+    /// `snow_base` in env.wgsl and `water_fine`, both 39, 2026-12-08). The
+    /// scene's shaders are read together for the frame group (0), which they
+    /// share; their other groups are each pipeline's own.
     #[test]
     fn the_shared_shader_gives_each_slot_to_one_resource() {
         let mut seen = std::collections::HashMap::new();
-        for line in include_str!("shaders/common.wgsl").lines() {
-            let line = line.trim_start();
-            if !line.starts_with("@group(") {
-                continue;
-            }
-            let Some((slot, name)) = line.split_once(" var") else { continue };
-            if let Some(first) = seen.insert(slot.to_owned(), name.to_owned()) {
-                panic!("{slot} is both{first} and{name}");
+        let sources = [
+            ("common.wgsl", include_str!("shaders/common.wgsl")),
+            ("env.wgsl", include_str!("shaders/env.wgsl")),
+            ("object.wgsl", include_str!("shaders/object.wgsl")),
+        ];
+        for (file, source) in sources {
+            for line in source.lines() {
+                let line = line.trim_start();
+                let shared = file == "common.wgsl" || line.starts_with("@group(0)");
+                if !line.starts_with("@group(") || !shared {
+                    continue;
+                }
+                let Some((slot, rest)) = line.split_once(" var") else { continue };
+                let name = rest.split(':').next().unwrap_or(rest).trim().to_owned();
+                if let Some((first, at)) = seen.insert(slot.to_owned(), (name.clone(), file))
+                    && first != name
+                {
+                    panic!("{slot} is both {first} ({at}) and {name} ({file})");
+                }
             }
         }
         assert!(seen.len() > 20, "the bindings were not read: {}", seen.len());

@@ -3,7 +3,7 @@
 //! fine as the CPU's (the same waves, so the surface the CPU floats
 //! boats on is the one drawn), and a finest cascade of ripples down to some
 //! 4 cm. The surface reads their slopes and folds per pixel
-//! through mips (frame group binding 36, common.wgsl `water_fx_fine`): at
+//! through mips (frame group binding 45, common.wgsl `water_fx_fine`): at
 //! 128² the CPU's maps left the short waves two or three texels long, and
 //! interpolated they drew round blobs instead of the sharp facets that
 //! break the sun into glints.
