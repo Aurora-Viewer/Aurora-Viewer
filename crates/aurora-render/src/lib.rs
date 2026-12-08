@@ -157,6 +157,7 @@ mod rt_gi_probes;
 mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
+mod rt_lights_debug;
 mod rt_noise;
 mod rt_shadows;
 pub mod second_view;
@@ -195,7 +196,11 @@ mod vram_fill;
 pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
+pub mod water_fft;
+mod water_ocean_gpu;
 mod water_optics;
+pub mod water_sea;
+pub mod water_shore;
 mod water_wake;
 pub use rt_shadows::LampQuality;
 pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
@@ -433,6 +438,20 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
         source
             .replace("@early_depth_test(force)", "")
             .replace("@early_depth_test(less_equal)", "")
+    }
+}
+
+/// env.wgsl as the device takes it: without the early depth test of deep
+/// snow's surface (`fs_snow_mesh`, which then runs for the pixels the depth
+/// would have ruled out, and writes the same) where the device does not know
+/// it, as `object_shader_source` does for object.wgsl. Every module made
+/// from env.wgsl takes it from here.
+pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
+    let source = water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"));
+    if features.contains(blend_exact::EARLY_TEST) {
+        source.into_owned()
+    } else {
+        source.replace("@early_depth_test(less_equal)", "")
     }
 }
 
@@ -1143,6 +1162,8 @@ fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
+fn water_fx_under_waves(p:vec3<f32>)->bool {{return false;}}
+fn water_drawn_over(p:vec3<f32>)->i32 {{return -1;}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
 {}
@@ -1442,10 +1463,21 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         }
         let mask = fn_lines(src, "mask_color");
         has_line(&mask, "let cutoff = rec.params.w;", "mask_color cutoff");
-        has_line(&mask, "if (cutoff <= 0.0) {", "mask_color cutoff 0 keeps the face");
+        // (an opaque face drawn masked while its level of detail fades
+        // keeps its texels on both sides: only the fade's dither cuts it)
+        has_line(
+            &mask,
+            "if (cutoff <= 0.0 || lod_fade_opaque(rec)) {",
+            "mask_color cutoff 0 keeps the face",
+        );
         has_line(&mask, "if (c.a < cutoff) {", "mask_color test");
         // the prepass: the same alpha, the same test
         let alpha = fn_lines(src, "prepass_mask_alpha");
+        has_line(
+            &alpha,
+            "if (lod_fade_opaque(rec)) { return 1.0; }",
+            "prepass_mask_alpha fading opaque face",
+        );
         has_line(&alpha, "let t = sample_tex(rec.tex.x, uv).a;", "prepass_mask_alpha texel");
         has_line(
             &alpha,
