@@ -86,14 +86,18 @@ pub fn chat_lines_left(work: Rect) -> Option<f32> {
 }
 
 /// The icon of a button: the one its action has everywhere else (the
-/// Controls window, the toolbar).
-fn icon(button: Button) -> &'static str {
+/// Controls window, the main menu's Reset camera). Up and Down jump and
+/// crouch on the ground and climb and descend in flight: each shows the one
+/// it does now.
+fn icon(button: Button, s: &State) -> &'static str {
     match button {
-        Button::Up => "chevrons-up",
-        Button::Down => "chevrons-down",
+        Button::Up if s.flying => "chevrons-up",
+        Button::Up => "arrow-big-up-filled",
+        Button::Down if s.flying => "chevrons-down",
+        Button::Down => "arrow-big-down-filled",
         Button::Fly => "plane-tilt-filled",
         Button::Mouselook => "eye-filled",
-        Button::ResetView => "refresh",
+        Button::ResetView => "camera-filled",
     }
 }
 
@@ -146,7 +150,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, s: &State, work: Rect) -> Shown {
                 }
                 widgets::paint_glyph(
                     ui.painter(),
-                    icon(button),
+                    icon(button, s),
                     rect.center(),
                     GLYPH,
                     if on { p.on_accent } else { p.ink },
@@ -287,6 +291,26 @@ mod tests {
         let ring = Rect::from_center_size(stick_rest(s), Vec2::splat(2.0 * STICK_RADIUS));
         assert!(s.contains_rect(ring));
         assert!(buttons(s).iter().all(|(_, rect)| !ring.intersects(*rect)));
+    }
+
+    #[test]
+    fn up_and_down_show_a_jump_on_the_ground_and_a_climb_in_flight() {
+        let ground = State::default();
+        let flight = State {
+            flying: true,
+            ..State::default()
+        };
+        assert_eq!(icon(Button::Up, &ground), "arrow-big-up-filled");
+        assert_eq!(icon(Button::Down, &ground), "arrow-big-down-filled");
+        assert_eq!(icon(Button::Up, &flight), "chevrons-up");
+        assert_eq!(icon(Button::Down, &flight), "chevrons-down");
+        // a name that is not embedded draws nothing
+        for state in [&ground, &flight] {
+            for button in [Button::Up, Button::Down, Button::Fly, Button::Mouselook, Button::ResetView] {
+                let name = icon(button, state);
+                assert!(crate::ui::icons::embedded(name), "icon {name:?} is not embedded");
+            }
+        }
     }
 
     #[test]
