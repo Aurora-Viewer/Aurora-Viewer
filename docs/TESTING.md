@@ -3814,7 +3814,7 @@ in the second), a no-copy "Heirloom" and a no-modify "Sealed box". The demo simu
 object item holds, prim by prim: a rez from the chest's contents brings
 those contents along, a save back stores what the copy's prims hold then.
 Select the chest (`AURORA_DEMO_BUILD=contents-ready,object:99760`), open
-Contents › Rights (`AURORA_DEMO_BUILD_TAB=contents+permissions`), tick
+Contents › Permissions (`AURORA_DEMO_BUILD_TAB=contents+permissions`), tick
 "Include objects inside objects": the preview counts three objects to open
 and two skipped, with their reasons, and a warning says that the scripts'
 rez actions run before they can be stopped. Apply rezzes each box 2 m above the object
