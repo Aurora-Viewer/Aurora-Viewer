@@ -5,6 +5,35 @@ This prototype is available in private builds that explicitly enable the
 it. The experiment has no installer step, Python environment, downloaded
 language pack, bundled translation model, or separate process.
 
+## Reference viewers and release scope
+
+The [Second Life 6.6.13 release notes](https://releasenotes.secondlife.com/viewer/6.6.13.580419.html)
+introduced Azure and DeepL in Preferences › Chat › Translation. The current
+26.5 Default release still has both providers in its
+[translation client](https://github.com/secondlife/viewer/blob/Second_Life_Release%23c74c2c9b-26.5/indra/newview/lltranslate.cpp#L535),
+and starts with [incoming translation off](https://github.com/secondlife/viewer/blob/Second_Life_Release%23c74c2c9b-26.5/indra/newview/app_settings/settings.xml#L12341-L12350).
+With that setting enabled, its [Nearby Chat handler](https://github.com/secondlife/viewer/blob/Second_Life_Release%23c74c2c9b-26.5/indra/newview/llviewermessage.cpp#L2577-L2589)
+sends text to the selected provider. The checked
+[Firestorm revision](https://github.com/FirestormViewer/phoenix-firestorm/blob/72e1967402c53d7af59af52ee3e0aab0c9d28145/indra/newview/llviewermessage.cpp#L3417-L3432)
+and [Alchemy Quantum release](https://github.com/AlchemyViewer/Alchemy/blob/Alchemy_Project%23666ef7bf-Quantum/indra/newview/llviewermessage.cpp#L2925-L2937)
+also have opt-in Nearby Chat translation.
+
+The Azure request follows the Second Life viewer. The default-off Nearby
+option follows the reference viewers. This experiment also offers per-line
+controls so readers can choose which line to send. One-to-one IM is a
+separate scope decision for Aurora and requires independent review.
+For an upstream proposal, review manual Nearby translation first and agree
+on privacy and release scope before adding DeepL or extending IM coverage.
+
+[Aurora's DLSS compiler/updater](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/6013)
+automates a private Windows build with the DLSS feature enabled. Aurora also
+has a separate path for users to acquire the NVIDIA components and accept
+their terms. A private build of this translation experiment can use the same
+idea of an optional build feature. Moving the HTTP call to a helper process
+would still send message text to the provider and need a decision under
+[Aurora's AI policy](https://aurora-viewer.org/ai-policy/). Independent
+offline translation is available below.
+
 ## Build and try the offline demo
 
 From the repository root, with Aurora's pinned Rust toolchain and the usual

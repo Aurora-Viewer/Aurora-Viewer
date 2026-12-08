@@ -1,16 +1,21 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Legacy Viewer sources (indra/):
-//   newview/lltranslate.cpp, newview/llviewermessage.cpp
+// Second Life viewer and Firestorm sources (indra/):
+//   [Second Life viewer] newview/lltranslate.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-// Legacy Viewer's changes to these sources: Copyright (C) The Phoenix Firestorm
+//   [Firestorm] newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! Optional Azure Translator client and in-memory results, following the
-//! Legacy Viewer's Azure request and received Nearby Chat behaviour.
+//! Optional Azure Translator client and in-memory results. The Azure request
+//! follows the Second Life viewer's Default release. Firestorm and Alchemy
+//! both default Nearby translation off. This experiment adds a manual action
+//! so readers can choose when to send a specific line.
 
 use super::Settings;
 use crossbeam_channel::{Receiver, TryRecvError, bounded};

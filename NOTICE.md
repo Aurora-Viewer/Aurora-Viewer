@@ -301,8 +301,9 @@ generated from `Cargo.lock` by `scripts/third-party-licenses.ps1`.
 
 The optional chat translation prototype uses Whatlang for language
 identification. Its MIT notice includes the upstream language-data
-attribution. The Azure request and Nearby Chat behaviour follow
-`newview/lltranslate.cpp` and `newview/llviewermessage.cpp` (Copyright
+attribution. The Azure request and Nearby Chat behaviour follow the Second
+Life viewer's `newview/lltranslate.cpp` and `newview/llviewermessage.cpp`,
+with the Nearby Chat path also checked in Firestorm (Copyright
 (C) 2010, Linden Research, Inc., originally LGPL 2.1 only).
 `crates/aurora-viewer/src/chat_translation/azure.rs` keeps these notices.
 See [Chat translation](docs/CHAT_TRANSLATION.md) for the build option and
