@@ -1538,6 +1538,7 @@ mod tests {
                             presence_at: Default::default(),
                             classic_bars: true,
                             toast_gap: crate::settings::TOAST_GAP,
+                            still: false,
                         };
                         let draw = if legacy { show } else { super::super::notification_center::show };
                         result.extend(draw(ui.ctx(), &p, &icons, &world, list, &mut hist, nui, &mut env, false).0);
@@ -1763,6 +1764,7 @@ mod tests {
                             presence_at: Default::default(),
                             classic_bars: true,
                             toast_gap: gap,
+                            still: false,
                         };
                         show(ui.ctx(), &p, &icons, &world, &mut list, &mut hist, &mut nui, &mut env, false);
                     },

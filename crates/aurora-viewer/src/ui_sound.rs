@@ -545,6 +545,7 @@ mod tests {
             session: Uuid::nil(),
             new_session: false,
             mention: true,
+            poke: false,
         };
         // off by default, like PlayModeUISndChatMention: the mode decides
         assert_eq!(s.im_sound(m, false), None);
