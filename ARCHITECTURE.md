@@ -689,7 +689,7 @@ The four unmodified native clips are embedded from `assets/animations/locomotion
 and registered at scene startup, following the reference static asset cache;
 they do not depend on asset-server availability or the disposable disk cache.
 
-The mesh Collisions tab keeps its level-of-detail selector and triangle-retention
+The mesh Physics tab keeps its level-of-detail selector and triangle-retention
 slider on one row, without numbered steps. Optional source-file/preset actions
 occupy a following row so they do not displace those primary controls.
 Analyze sits at the right of the five VHACD inputs with a common caption height
