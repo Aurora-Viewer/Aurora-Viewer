@@ -327,6 +327,10 @@ impl GeometryArena {
         new_cap: u32,
     ) -> Result<(), String> {
         let old = self.vertices.capacity();
+        // both buffers together, before either is made (gpu_alloc.rs)
+        if let Some(e) = crate::gpu_alloc::past_app_limit(new_cap as u64 * (VERTEX_SIZE + SKIN_SIZE)) {
+            return Err(e);
+        }
         let nb = Self::try_make(device, "vertex arena", new_cap as u64 * VERTEX_SIZE, wgpu::BufferUsages::VERTEX)?;
         let ns = Self::try_make(device, "skin arena", new_cap as u64 * SKIN_SIZE, wgpu::BufferUsages::VERTEX)?;
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("grow vb") });
