@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fspanelface.cpp, newview/fspanelface.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2024, Zi Ree@Second Life
+//     originally LGPL 2.1 only
+//   newview/llface.cpp, newview/llface.h, llprimitive/llgltfmaterial.cpp,
+//   llprimitive/llgltfmaterial.h, newview/lllocalbitmaps.cpp,
+//   newview/lllocalbitmaps.h, newview/llmaterialeditor.cpp,
+//   newview/llmaterialeditor.h, newview/llpanelface.cpp,
+//   newview/llpanelface.h, llprimitive/llprimitive.cpp,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_fs_tools_texture.xml,
+//   newview/skins/default/xui/en/panel_tools_texture.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Texture tab (FSPanelFace, indra/newview/fspanelface.cpp and
 //! panel_fs_tools_texture.xml of the Legacy Viewer, originally LGPL 2.1): the PBR,
 //! Blinn-Phong and Media sub-tabs of the selected faces, copy / paste of
@@ -18,6 +43,7 @@ pub(super) mod texture_drop;
 use super::common::{check, combo, row, same, small, spin, swatch};
 use super::{Confirm, Env, FaceClip, PickTarget};
 use crate::build::materials::{GltfUpdate, MF_HAS_MEDIA};
+use crate::build::planar_align::{PlanarFace, Xform, aligned};
 use crate::build::{BuildSettings, BuildTool, Tool, texture_copy};
 use crate::scene::legacy_mat::{LegacyMaterial, alpha_mode};
 use crate::theme::Palette;
@@ -35,27 +61,30 @@ pub const DEFAULT_NORMAL: Uuid = Uuid::from_u128(0x85f28839_7a1c_b4e3_d71d_96779
 /// Default specular map.
 pub const DEFAULT_SPECULAR: Uuid = Uuid::from_u128(0x87e0e8f7_8729_1ea8_cfc9_8915773009db);
 
-/// "Bumpiness" (bump codes 0..17).
+/// "Bumpiness" (bump codes 0..17), the items of the Legacy Viewer's
+/// "combobox bumpiness" (panel_tools_texture.xml): Brightness, Darkness,
+/// woodgrain, bark, bricks, checker, concrete, crustytile, cutstone, discs,
+/// gravel, petridish, siding, stonetile, stucco, suction, weave.
 fn bumps() -> [&'static str; 18] {
     [
         aurora_i18n::tr!("common-none"),
-        aurora_i18n::tr!("build-ui-texture-shininess"),
+        aurora_i18n::tr!("build-ui-texture-brightness"),
         aurora_i18n::tr!("build-ui-texture-darkness"),
         aurora_i18n::tr!("build-ui-texture-wood-grain"),
         aurora_i18n::tr!("build-ui-texture-bark"),
-        "briques",
-        "damier",
+        aurora_i18n::tr!("build-ui-texture-bricks"),
+        aurora_i18n::tr!("build-ui-texture-checker"),
         aurora_i18n::tr!("build-ui-texture-concrete"),
         aurora_i18n::tr!("build-ui-texture-crusty"),
         aurora_i18n::tr!("build-ui-texture-cut-stone"),
-        "disques",
-        "gravier",
-        aurora_i18n::tr!("build-ui-texture-trouble"),
-        "bardage",
+        aurora_i18n::tr!("build-ui-texture-discs"),
+        aurora_i18n::tr!("build-ui-texture-gravel"),
+        aurora_i18n::tr!("build-ui-texture-petri-dish"),
+        aurora_i18n::tr!("build-ui-texture-siding"),
         aurora_i18n::tr!("build-ui-texture-stone-tiles"),
-        "stuc",
-        "aspiration",
-        "trame",
+        aurora_i18n::tr!("build-ui-texture-stucco"),
+        aurora_i18n::tr!("build-ui-texture-suction"),
+        aurora_i18n::tr!("build-ui-texture-weave"),
     ]
 }
 /// Index of "Use texture" (BUMPY_TEXTURE / SHINY_TEXTURE).
@@ -156,7 +185,10 @@ impl BuildTool {
     pub fn surface_takes_texture(world: &World, idx: usize, faces: &[u8], override_ok: bool, remove_pbr: bool) -> bool {
         override_ok
             || remove_pbr
-            || world.objects.get(idx).is_some_and(|o| o.render.blinn_phong_preview)
+            || world
+                .objects
+                .get(idx)
+                .is_some_and(|o| faces.iter().any(|face| o.is_blinn_phong_preview(*face as usize)))
             || faces.iter().any(|face| BuildTool::gltf_asset(world, idx, *face).is_none())
     }
 
@@ -216,7 +248,7 @@ impl BuildTool {
             self.apply_texture(world, env, PickTarget::PbrMaterial, asset, &selected);
             return;
         }
-        let blinn_phong = world.objects.get(idx).is_some_and(|o| o.render.blinn_phong_preview);
+        let blinn_phong = |face: u8| world.objects.get(idx).is_some_and(|o| o.is_blinn_phong_preview(face as usize));
         let mut legacy = Vec::new();
         let mut updates = Vec::new();
         for face in selected {
@@ -229,7 +261,7 @@ impl BuildTool {
                         over: None,
                     });
                     legacy.push(face);
-                } else if blinn_phong {
+                } else if blinn_phong(face.face) {
                     legacy.push(face);
                 } else if override_ok {
                     let mut over = BuildTool::gltf_override(world, idx, face.face);
@@ -278,14 +310,26 @@ impl BuildTool {
     /// Change the Blinn-Phong material of the selected faces (LLSelectedTEMaterial::
     /// set*): remove only the default material, preserving UVs of empty maps.
     fn edit_legacy(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(&mut LegacyMaterial)) {
+        self.edit_legacy_faces(env, world, sel, |_, m| f(m));
+    }
+
+    /// `edit_legacy` with the index of each face in `sel`.
+    fn edit_legacy_faces(&mut self, env: &Env, world: &World, sel: &[Sel], f: impl Fn(usize, &mut LegacyMaterial)) {
         let mut puts = Vec::new();
-        for s in sel {
-            let default = default_legacy(env, &s.te);
+        for (k, s) in sel.iter().enumerate() {
+            let default = default_legacy_for_face(env, world, s);
             let mut m = self
                 .face_legacy(env, world, s.idx, s.face, &s.te)
                 .unwrap_or_else(|| default.clone());
-            f(&mut m);
-            let empty = m == default;
+            f(k, &mut m);
+            // A local diffuse can have alpha while the server texture is opaque.
+            // Keep an explicit mode: removing it would restore auto detection
+            // of the local image and make None transparent again.
+            let local_diffuse = world.objects.get(s.idx).is_some_and(|o| {
+                o.local_texture(s.face as usize, crate::world::objects::LocalTextureSlot::Diffuse)
+                    .is_some()
+            });
+            let empty = m == default && !local_diffuse;
             let m = (!empty).then_some(m);
             if let Some(o) = world.objects.get(s.idx) {
                 self.ui.legacy_pending.insert((o.full_id, s.face), (s.te.material_id, m.clone()));
@@ -389,16 +433,24 @@ impl BuildTool {
     }
 }
 
-/// A face without a legacy material derives its alpha mode from the diffuse.
+/// A face without a legacy material derives its alpha mode from the format of
+/// the diffuse (LLPanelFace::createDefaultMaterial). Blending a texture whose
+/// texels are all opaque keeps its face in the opaque pass (`classify`).
 pub(super) fn default_legacy(env: &Env, te: &TextureFace) -> LegacyMaterial {
     LegacyMaterial {
-        diffuse_alpha_mode: if env.scene.textures.has_alpha(&te.texture).unwrap_or(false) {
-            alpha_mode::BLEND
-        } else {
-            alpha_mode::NONE
-        },
+        diffuse_alpha_mode: env.scene.textures.default_alpha_mode(&te.texture),
         ..Default::default()
     }
+}
+
+/// LLPanelFace::createDefaultMaterial uses the diffuse currently displayed,
+/// including a local bitmap (LLLocalBitmap::updateUserPrims).
+pub(super) fn default_legacy_for_face(env: &Env, world: &World, selected: &Sel) -> LegacyMaterial {
+    let te = world
+        .objects
+        .get(selected.idx)
+        .map_or(selected.te, |o| o.visual_texture_face(selected.face as usize));
+    default_legacy(env, &te)
 }
 
 /// The selected faces of modifiable volume prims.
@@ -423,16 +475,33 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     ui.horizontal(|ui| {
         let width = (ui.available_width() - 52.0).max(120.0);
         ui.allocate_ui_with_layout(egui::vec2(width, 30.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-            tabs(
+            // PBR is shown first; `tex_tab` keeps its meaning (0 Blinn-Phong,
+            // 1 PBR, 2 Media) for the Legacy style and the demo.
+            let swap = |tab: usize| match tab {
+                0 => 1,
+                1 => 0,
+                other => other,
+            };
+            let mut shown = swap(tool.ui.tex_tab);
+            let (_, rects) = crate::ui::widgets::tabs_at(
                 ui,
                 p,
-                &mut tool.ui.tex_tab,
+                &mut shown,
                 &[
-                    (aurora_i18n::tr!("build-ui-texture-blinn-phong"), true),
                     ("PBR", true),
+                    (aurora_i18n::tr!("build-ui-texture-blinn-phong"), true),
                     (aurora_i18n::tr!("extra-media"), true),
                 ],
             );
+            // inventory held over PBR or Blinn-Phong opens it (the texture
+            // panel's open_tabs_on_drag_and_drop, panel_fs_tools_texture.xml)
+            for (tab, rect) in rects.iter().enumerate().take(2) {
+                let id = egui::Id::unique("build-drag-open-texture").with(tab);
+                if crate::ui::inventory::drag::navigation::tab_held_over(ui, *rect, id) {
+                    shown = tab;
+                }
+            }
+            tool.ui.tex_tab = swap(shown);
         });
         super::compact::actions(ui, |ui| {
             if super::common::icon_button(
@@ -475,52 +544,86 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     });
 }
 
-fn glow(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, sel: &[Sel]) {
+/// Glow on one compact row: label column, then the field.
+fn glow_row(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, sel: &[Sel], label_width: f32, field_width: f32) {
     let (value, mixed) = same(sel.iter().map(|x| x.te.glow));
     let mut value = value.unwrap_or(0.0);
-    let width = ui.available_width() * 0.5;
-    let field_width = (ui.available_width() - width - ui.spacing().item_spacing.x).max(54.0);
-    row(ui, p, aurora_i18n::tr!("build-ui-texture-glow"), width, |ui| {
+    row(ui, p, aurora_i18n::tr!("build-ui-texture-glow"), label_width, |ui| {
         if spin(ui, &mut value, 0.1, 0.0..=1.0, 3, field_width, mixed).commit {
             tool.edit_faces(world, |f, _, _| f.glow = value);
         }
     });
 }
 
-/// The requested compact layout uses three legacy previews or two PBR maps per row.
-fn preview_size(ui: &egui::Ui, columns: usize) -> f32 {
-    ((ui.available_width() - 10.0 * (columns - 1) as f32) / columns as f32).clamp(32.0, if columns == 3 { 82.0 } else { 128.0 })
-}
+/// Width of the tint strip beside a map square, and the gap before it.
+const TINT_W: f32 = 32.0;
+const TINT_GAP: f32 = 7.0;
 
+/// The tint of a map, as a narrow strip beside its square (the Legacy
+/// Viewer's colour swatch next to the texture, LLPanelFace).
 #[allow(clippy::too_many_arguments)]
-fn material_tint(
+fn tint_strip(
     ui: &mut egui::Ui,
     p: &Palette,
     tool: &mut BuildTool,
     world: &mut World,
     env: &mut Env,
-    label: &str,
     target: super::ColorTarget,
     rgb: [f32; 3],
     enabled: bool,
+    tip: &str,
     disabled_hint: &str,
+    height: f32,
 ) {
-    let label_width = ui.available_width() * 0.5;
     ui.add_enabled_ui(enabled, |ui| {
-        row(ui, p, label, label_width, |ui| {
-            let size = egui::vec2((ui.available_width() - 2.0).max(24.0), 26.0);
-            let response = super::common::color_swatch_sized(ui, p, rgb, "", size, enabled);
-            let response = if disabled_hint.is_empty() {
-                response
-            } else {
-                response.on_disabled_hover_text(disabled_hint)
-            };
-            tool.color_swatch_response(world, env, target, rgb, response);
-        });
+        let response = super::common::color_swatch_sized(ui, p, rgb, "", egui::vec2(TINT_W, height), enabled).on_hover_text(tip);
+        let response = if disabled_hint.is_empty() {
+            response
+        } else {
+            response.on_disabled_hover_text(disabled_hint)
+        };
+        tool.color_swatch_response(world, env, target, rgb, response);
     });
 }
 
 #[allow(clippy::too_many_arguments)]
+/// "Save material as" (LLPanelFace's PBR save, LLMaterialEditor::
+/// saveObjectsMaterialAs), a cell of the map grid in both window styles:
+/// greyed when `save` is None, otherwise it asks the name.
+pub(super) fn save_button(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    tool: &mut BuildTool,
+    material: &aurora_assets::material::PbrMaterial,
+    save: Option<crate::build::texture_copy::MaterialSave>,
+    size: f32,
+) {
+    ui.allocate_ui_with_layout(egui::vec2(size, size), egui::Layout::top_down(egui::Align::Center), |ui| {
+        ui.set_min_width(size);
+        ui.add_space((size - 34.0) / 2.0);
+        let tip = aurora_i18n::tr!("build-material-save-as");
+        let response = super::compact::icon_button_large(ui, p, "device-floppy-filled", tip, save.is_some())
+            .on_disabled_hover_text(aurora_i18n::tr!("build-material-save-not-allowed"));
+        if response.clicked()
+            && let Some(rights) = save
+        {
+            match material.encode_asset() {
+                Ok(data) => {
+                    tool.ui.material_save = Some(super::MaterialSaveDraft {
+                        name: aurora_i18n::tr!("build-material-new-material").to_owned(),
+                        data,
+                        rights,
+                    });
+                }
+                Err(reason) => {
+                    log::warn!("material not saved: {reason}");
+                    tool.status = reason.to_string();
+                }
+            }
+        }
+    });
+}
+
 fn material_asset(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -533,7 +636,7 @@ fn material_asset(
 ) {
     ui.vertical(|ui| {
         ui.set_width(size);
-        ui.spacing_mut().item_spacing.y = if super::legacy::active(ui) { 0.0 } else { 6.0 };
+        ui.spacing_mut().item_spacing.y = if super::legacy::active(ui) { 0.0 } else { 2.0 };
         let loading = model.is_none() && asset.is_some();
         #[cfg(test)]
         ui.ctx()
@@ -577,7 +680,7 @@ fn material_asset(
         select_same_menu(p, &response, tool, world, None, PickTarget::PbrMaterial, asset.filter(|_| !mixed));
         let caption = aurora_i18n::tr!("build-ui-texture-material");
         ui.add_sized(
-            [size, if super::legacy::active(ui) { 14.0 } else { 16.0 }],
+            [size, 14.0],
             egui::Label::new(RichText::new(caption).size(super::common::SMALL).color(p.muted)).truncate(),
         );
         // the material's id when the asset id rule allows it, as the picker
@@ -649,7 +752,7 @@ fn material_map(
 ) {
     ui.vertical(|ui| {
         ui.set_width(size);
-        ui.spacing_mut().item_spacing.y = if super::legacy::active(ui) { 0.0 } else { 6.0 };
+        ui.spacing_mut().item_spacing.y = if super::legacy::active(ui) { 0.0 } else { 2.0 };
         // A material asset is glTF, not an image: only its maps enter the image loader.
         let response = swatch(ui, p, env.images, &mut tool.ui.wanted_images, id, "", size, mixed, enabled);
         texture_drop::slot(ui, p, tool, world, response.rect, target, enabled);
@@ -658,7 +761,7 @@ fn material_map(
         ui.ctx()
             .data_mut(|d| d.insert_temp(egui::Id::unique(("material_preview", format!("{target:?}"))), response.rect));
         ui.add_sized(
-            [size, if super::legacy::active(ui) { 14.0 } else { 16.0 }],
+            [size, 14.0],
             egui::Label::new(RichText::new(caption).size(super::common::SMALL).color(p.muted)).truncate(),
         )
         .on_hover_text(caption);
@@ -791,6 +894,12 @@ fn pbr(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, 
     let base = asset.and_then(|a| env.scene.materials.get(&a));
     let loaded = base.is_some();
     let mut mat = base.map(|m| (*m).clone()).unwrap_or_default();
+    // What "Save" stores: the base material under the faces' override, without
+    // texture transforms (LLMaterialEditor::saveObjectsMaterialAs,
+    // sanitizeAssetMaterial) nor this viewer's local previews.
+    let mut save_mat = mat.clone();
+    save_mat.apply_override(&over);
+    save_mat.transforms = Default::default();
     if !asset.is_some_and(|asset| world.local_assets.contains_key(&asset)) {
         mat.apply_override(&over);
     }
@@ -809,6 +918,17 @@ fn pbr(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, 
     let faces: Vec<(usize, u8)> = sel.iter().map(|x| (x.idx, x.face)).collect();
     let editable = has_all && tool.material_edit_allowed(world, &faces);
     let shown = |id: Option<Uuid>| id.filter(|_| editable);
+    // A local material is the user's file: the Legacy Viewer reopens it in
+    // the material editor instead; not offered here yet.
+    let local = asset.is_some_and(|asset| world.local_assets.contains_key(&asset));
+    // LLMaterialEditor::capabilitiesAvailable: the region takes materials
+    let caps = world.main_has_cap("UpdateMaterialAgentInventory") && world.main_has_cap("UpdateMaterialTaskInventory");
+    let save = if has_all && loaded && !asset_mixed && !local && caps {
+        tool.material_save_allowed(world, &faces)
+    } else {
+        None
+    };
+    let maps_mixed = pbr_maps_mixed(sel.iter().map(|x| pbr_maps_shown(world, env, x.idx, x.face)));
     tool.ui.material_previews.poll();
     let model = asset.filter(|_| loaded && !asset_mixed).and_then(|asset| {
         tool.ui.material_previews.material_model(
@@ -821,23 +941,35 @@ fn pbr(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, 
         )
     });
     if super::legacy::active(ui) {
-        legacy_texture::pbr_surface(ui, p, tool, world, env, sel, &mat, asset, asset_mixed, model, editable);
+        legacy_texture::pbr_surface(
+            ui,
+            p,
+            tool,
+            world,
+            env,
+            sel,
+            &mat,
+            asset,
+            asset_mixed,
+            maps_mixed,
+            model,
+            editable,
+            (&save_mat, save),
+        );
     } else {
-        let size = preview_size(ui, 3);
-        egui::Grid::new("pbr_map_grid")
-            .num_columns(3)
-            .spacing(egui::vec2(10.0, 10.0))
-            .show(ui, |ui| {
-                material_asset(ui, p, tool, world, asset, asset_mixed, model, size);
-                for (index, (id, caption, channel)) in [
-                    (mat.base_color_texture, aurora_i18n::tr!("common-color"), 0),
-                    (mat.normal_texture, aurora_i18n::tr!("build-ui-texture-normal"), 1),
-                    (mat.emissive_texture, aurora_i18n::tr!("build-ui-texture-emissive"), 3),
-                    (mat.metallic_roughness_texture, "(O)RM", 2),
-                ]
-                .into_iter()
-                .enumerate()
-                {
+        let size = 56.0;
+        let base = [mat.base_color_factor[0], mat.base_color_factor[1], mat.base_color_factor[2]].map(super::common::linear_to_srgb);
+        let emissive = mat.emissive_factor.map(super::common::linear_to_srgb);
+        let needs_pbr = aurora_i18n::tr!("build-material-tint-needs-pbr");
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    material_asset(ui, p, tool, world, asset, asset_mixed, model, size);
+                    ui.spacing_mut().item_spacing.x = TINT_GAP;
+                    let id = mat.base_color_texture;
                     material_map(
                         ui,
                         p,
@@ -845,26 +977,98 @@ fn pbr(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, 
                         world,
                         env,
                         shown(id),
-                        false,
-                        caption,
-                        PickTarget::PbrMap(channel),
+                        editable && maps_mixed[0],
+                        aurora_i18n::tr!("common-color"),
+                        PickTarget::PbrMap(0),
                         editable,
                         size,
                     );
-                    if (index + 2) % 3 == 0 {
-                        ui.end_row();
-                    }
-                }
+                    tint_strip(
+                        ui,
+                        p,
+                        tool,
+                        world,
+                        env,
+                        super::ColorTarget::PbrBase,
+                        base,
+                        editable,
+                        aurora_i18n::tr!("build-material-base-tint"),
+                        needs_pbr,
+                        size,
+                    );
+                });
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let id = mat.normal_texture;
+                    material_map(
+                        ui,
+                        p,
+                        tool,
+                        world,
+                        env,
+                        shown(id),
+                        editable && maps_mixed[1],
+                        aurora_i18n::tr!("build-ui-texture-normal"),
+                        PickTarget::PbrMap(1),
+                        editable,
+                        size,
+                    );
+                    ui.spacing_mut().item_spacing.x = TINT_GAP;
+                    let id = mat.emissive_texture;
+                    material_map(
+                        ui,
+                        p,
+                        tool,
+                        world,
+                        env,
+                        shown(id),
+                        editable && maps_mixed[3],
+                        aurora_i18n::tr!("build-ui-texture-emissive"),
+                        PickTarget::PbrMap(3),
+                        editable,
+                        size,
+                    );
+                    tint_strip(
+                        ui,
+                        p,
+                        tool,
+                        world,
+                        env,
+                        super::ColorTarget::PbrEmissive,
+                        emissive,
+                        editable,
+                        aurora_i18n::tr!("build-material-emissive-tint"),
+                        needs_pbr,
+                        size,
+                    );
+                });
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = 10.0;
+                    let id = mat.metallic_roughness_texture;
+                    material_map(
+                        ui,
+                        p,
+                        tool,
+                        world,
+                        env,
+                        shown(id),
+                        editable && maps_mixed[2],
+                        "(O)RM",
+                        PickTarget::PbrMap(2),
+                        editable,
+                        size,
+                    );
+                    // Save to inventory, in the free cell under Emissive.
+                    save_button(ui, p, tool, &save_mat, save, size);
+                });
             });
+            pbr_factors(ui, p, tool, world, sel, &mat, editable);
+        });
     }
-    if !super::legacy::active(ui) {
-        pbr_factors(ui, p, tool, world, env, sel, &mat, editable);
-    }
-    ui.add_space(5.0);
+    ui.add_space(2.0);
     ui.scope(|ui| {
-        if !super::legacy::active(ui) {
-            super::common::section(ui, p, aurora_i18n::tr!("build-material-placement"));
-        }
+        // texture transforms
+        ui.add_space(4.0);
         // texture transforms
         ui.add_space(4.0);
         let mut ch = tool.ui.pbr_channel;
@@ -887,7 +1091,7 @@ fn pbr(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, 
         // component is mixed when it differs between the selected faces or,
         // under "All", between the channels
         // (LLPanelFace::setMaterialOverridesFromSelection).
-        let channels = if ch == 0 { 0..4 } else { ch - 1..ch };
+        let channels = pbr_placement_channels(ch);
         let components = |t: &TextureTransform| [t.scale[0], t.scale[1], t.offset[0], t.offset[1], t.rotation];
         let shown = components(&mat.transforms[channels.start]);
         let mixed: [bool; 5] = std::array::from_fn(|i| {
@@ -956,6 +1160,64 @@ fn face_server_pbr_transforms(world: &World, env: &mut Env, x: &Sel) -> Option<[
     Some(mat.transforms)
 }
 
+/// The textures a face shows on its four PBR maps: its override's, else its
+/// base material's, nil for none; `None` while that material is not loaded
+/// (the `texture_map_id` of LLSelectedTEGetmatId::apply,
+/// indra/newview/fspanelface.cpp). A local file comes first, as in `pbr`.
+pub(super) fn pbr_maps_shown(world: &World, env: &Env, idx: usize, face: u8) -> Option<[Uuid; 4]> {
+    use crate::world::objects::LocalTextureSlot;
+    let object = world.objects.get(idx)?;
+    let asset = object
+        .local_texture(face as usize, LocalTextureSlot::Material)
+        .or_else(|| BuildTool::gltf_asset(world, idx, face))?;
+    let base = env.scene.materials.peek(&asset)?;
+    let mut shown = [
+        base.base_color_texture,
+        base.normal_texture,
+        base.metallic_roughness_texture,
+        base.emissive_texture,
+    ]
+    .map(Option::unwrap_or_default);
+    if !world.local_assets.contains_key(&asset) {
+        for (shown, over) in shown.iter_mut().zip(BuildTool::gltf_override(world, idx, face).textures) {
+            // applyOverrideUUID
+            if over == aurora_assets::material::OVERRIDE_NULL_UUID {
+                *shown = Uuid::nil();
+            } else if !over.is_nil() {
+                *shown = over;
+            }
+        }
+    }
+    for (channel, shown) in shown.iter_mut().enumerate() {
+        if let Some(local) = object.local_texture(face as usize, LocalTextureSlot::Pbr(channel)) {
+            *shown = local;
+        }
+    }
+    Some(shown)
+}
+
+/// Per PBR map, whether the faces show different textures: the map's swatch
+/// and picker are then tentative (LLSelectedTEGetmatId's `mIdenticalMap` and
+/// FSPanelFace::updateUIGLTF's `setTentative(!func.mIdenticalMap[...])`,
+/// indra/newview/fspanelface.cpp). A face whose material is still loading
+/// counts as different.
+pub(super) fn pbr_maps_mixed(shown: impl IntoIterator<Item = Option<[Uuid; 4]>>) -> [bool; 4] {
+    let mut mixed = [false; 4];
+    let mut first: Option<[Uuid; 4]> = None;
+    for (n, shown) in shown.into_iter().enumerate() {
+        match (first, shown) {
+            (None, shown) if n == 0 => first = shown,
+            (Some(first), Some(shown)) => {
+                for (mixed, (first, shown)) in mixed.iter_mut().zip(first.iter().zip(&shown)) {
+                    *mixed |= first != shown;
+                }
+            }
+            _ => mixed = [true; 4],
+        }
+    }
+    mixed
+}
+
 /// The texture transforms a face renders with: its material's under its
 /// override (LLGLTFMaterial::applyOverride), as `pbr` builds the first face's.
 fn face_pbr_transforms(world: &World, env: &mut Env, x: &Sel) -> [TextureTransform; 4] {
@@ -983,58 +1245,24 @@ fn pbr_factors(
     p: &Palette,
     tool: &mut BuildTool,
     world: &mut World,
-    env: &mut Env,
     sel: &[Sel],
     mat: &aurora_assets::material::PbrMaterial,
     editable: bool,
 ) {
     ui.vertical(|ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        super::common::section(ui, p, aurora_i18n::tr!("build-material-surface"));
-        for (label, target, color) in [
-            (
-                aurora_i18n::tr!("build-material-base-tint"),
-                super::ColorTarget::PbrBase,
-                [mat.base_color_factor[0], mat.base_color_factor[1], mat.base_color_factor[2]],
-            ),
-            (
-                aurora_i18n::tr!("build-material-emissive-tint"),
-                super::ColorTarget::PbrEmissive,
-                mat.emissive_factor,
-            ),
-        ] {
-            material_tint(
-                ui,
-                p,
-                tool,
-                world,
-                env,
-                label,
-                target,
-                color.map(super::common::linear_to_srgb),
-                editable,
-                aurora_i18n::tr!("build-material-tint-needs-pbr"),
-            );
-        }
-        glow(ui, p, tool, world, sel);
+        ui.spacing_mut().item_spacing.y = 3.0;
+        let label_width = 62.0;
+        let ctrl = (ui.available_width() - label_width - ui.spacing().item_spacing.x).max(54.0);
+        let field_width = ctrl.min(80.0);
+        glow_row(ui, p, tool, world, sel, label_width, field_width);
         if let Some(v) = check(ui, p, mat.double_sided, false, aurora_i18n::tr!("common-double-sided"), editable) {
             tool.edit_gltf(world, sel, |o| o.double_sided = Some(v));
         }
         ui.add_enabled_ui(editable, |ui| {
-            // LLPanelFace keeps its numeric controls inside the fixed panel.
-            // Scaled fonts can make DragValue wider than the nominal 54 pts;
-            // reserve its measured text, padding and increment buttons first.
-            let value_text = RichText::new(aurora_i18n::number_text("0.000")).text_style(ui.style().drag_value_text_style.clone());
-            let value_width = egui::WidgetText::from(value_text)
-                .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
-                .size()
-                .x;
-            let field_width =
-                (value_width + 2.0 * ui.spacing().button_padding.x + 13.0).max(ui.available_width() * 0.5 - ui.spacing().item_spacing.x);
-            let width = (ui.available_width() - field_width - ui.spacing().item_spacing.x).max(0.0);
             let bc = mat.base_color_factor;
             let mut alpha = bc[3];
-            row(ui, p, aurora_i18n::tr!("common-alpha"), width, |ui| {
+            row(ui, p, aurora_i18n::tr!("common-alpha"), label_width, |ui| {
                 if spin(ui, &mut alpha, 0.1, 0.0..=1.0, 3, field_width, false).commit {
                     tool.edit_gltf(world, sel, |o| o.base_color_factor = Some([bc[0], bc[1], bc[2], alpha]));
                 }
@@ -1044,33 +1272,26 @@ fn pbr_factors(
                 (aurora_i18n::tr!("build-ui-texture-blend"), AlphaMode::Blend),
                 (aurora_i18n::tr!("build-ui-texture-masking"), AlphaMode::Mask),
             ];
-            row(ui, p, aurora_i18n::tr!("build-ui-texture-mode"), width, |ui| {
-                if let Some(mode) = combo(
-                    ui,
-                    "pbr_alpha_mode",
-                    Some(mat.alpha_mode),
-                    &modes,
-                    (ui.available_width() - 4.0).max(70.0),
-                    editable,
-                ) {
+            row(ui, p, aurora_i18n::tr!("build-ui-texture-mode"), label_width, |ui| {
+                if let Some(mode) = combo(ui, "pbr_alpha_mode", Some(mat.alpha_mode), &modes, (ctrl - 8.0).max(60.0), editable) {
                     tool.edit_gltf(world, sel, |o| o.alpha_mode = Some(mode));
                 }
             });
-            if mat.alpha_mode == AlphaMode::Mask {
-                let mut cutoff = mat.alpha_cutoff;
-                row(ui, p, aurora_i18n::tr!("build-ui-texture-cut"), width, |ui| {
+            let mut cutoff = mat.alpha_cutoff;
+            ui.add_enabled_ui(mat.alpha_mode == AlphaMode::Mask, |ui| {
+                row(ui, p, aurora_i18n::tr!("build-ui-texture-cut"), label_width, |ui| {
                     if spin(ui, &mut cutoff, 0.1, 0.0..=1.0, 3, field_width, false).commit {
                         tool.edit_gltf(world, sel, |o| o.alpha_cutoff = Some(cutoff));
                     }
                 });
-            }
-            super::common::section(ui, p, aurora_i18n::tr!("build-material-lighting"));
+            });
+            ui.add_space(5.0);
             for (name, value, metallic) in [
                 (aurora_i18n::tr!("build-ui-texture-metallic"), mat.metallic_factor, true),
                 (aurora_i18n::tr!("build-ui-texture-roughness"), mat.roughness_factor, false),
             ] {
                 let mut v = value;
-                row(ui, p, name, width, |ui| {
+                row(ui, p, name, label_width, |ui| {
                     if spin(ui, &mut v, 0.1, 0.0..=1.0, 3, field_width, false).commit {
                         tool.edit_gltf(world, sel, |o| {
                             if metallic {
@@ -1095,7 +1316,7 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
         .map(|x| {
             let mut material = tool.face_legacy(env, world, x.idx, x.face, &x.te);
             if let Some(appearance) = world.objects.get(x.idx).and_then(|object| object.local_appearance(x.face as usize)) {
-                let value = material.get_or_insert_with(|| default_legacy(env, &x.te));
+                let value = material.get_or_insert_with(|| default_legacy_for_face(env, world, x));
                 appearance.apply_legacy(value);
             }
             material
@@ -1113,175 +1334,189 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
     let spec = spec.filter(|n| !n.is_nil());
     let water = sel.iter().all(|x| is_hide_water(&x.te, legacy[0].as_ref()));
     let editable = !water;
-    let size = preview_size(ui, 3);
+    // the same squares as the PBR maps
+    let size = 56.0;
+    let (col, _) = same(sel.iter().map(|x| [x.te.color[0], x.te.color[1], x.te.color[2]]));
+    let sc = legacy[0].as_ref().map(|m| m.specular_color).unwrap_or([255; 4]);
+    let spec_rgb = [sc[0] as f32 / 255.0, sc[1] as f32 / 255.0, sc[2] as f32 / 255.0];
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 10.0;
-        for (id, mixed, caption, target) in [
-            (tex, tex_mixed, aurora_i18n::tr!("build-ui-texture-diffuse"), PickTarget::Diffuse),
-            (
-                normal,
-                normal_mixed,
-                aurora_i18n::tr!("build-ui-texture-normal"),
-                PickTarget::Normal,
-            ),
-            (
-                spec,
-                spec_mixed,
-                aurora_i18n::tr!("build-ui-texture-specular"),
-                PickTarget::Specular,
-            ),
-        ] {
-            material_map(ui, p, tool, world, env, id, mixed, caption, target, editable, size);
-        }
-    });
-    ui.vertical(|ui| {
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-        super::common::section(ui, p, aurora_i18n::tr!("build-material-surface"));
-        let (col, _) = same(sel.iter().map(|x| [x.te.color[0], x.te.color[1], x.te.color[2]]));
-        material_tint(
-            ui,
-            p,
-            tool,
-            world,
-            env,
-            aurora_i18n::tr!("build-material-diffuse-tint"),
-            super::ColorTarget::Diffuse,
-            col.unwrap_or([1.0; 3]),
-            editable,
-            "",
-        );
-        let label_width = ui.available_width() * 0.5;
-        let field_width = (ui.available_width() - label_width - ui.spacing().item_spacing.x - 16.0).max(54.0);
-        let (fb, fb_mixed) = same(sel.iter().map(|x| x.te.bump_shiny_fullbright & TEM_FULLBRIGHT != 0));
-        if let Some(v) = check(
-            ui,
-            p,
-            fb.unwrap_or(false),
-            fb_mixed,
-            aurora_i18n::tr!("build-ui-texture-fullbright"),
-            editable,
-        ) {
-            tool.edit_faces(world, |f, _, _| {
-                f.bump_shiny_fullbright = if v {
-                    f.bump_shiny_fullbright | TEM_FULLBRIGHT
-                } else {
-                    f.bump_shiny_fullbright & !TEM_FULLBRIGHT
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
+            for (id, mixed, caption, target, tint) in [
+                (
+                    tex,
+                    tex_mixed,
+                    aurora_i18n::tr!("build-ui-texture-diffuse"),
+                    PickTarget::Diffuse,
+                    Some((
+                        super::ColorTarget::Diffuse,
+                        col.unwrap_or([1.0; 3]),
+                        editable,
+                        aurora_i18n::tr!("build-material-diffuse-tint"),
+                        "",
+                    )),
+                ),
+                (
+                    normal,
+                    normal_mixed,
+                    aurora_i18n::tr!("build-ui-texture-normal"),
+                    PickTarget::Normal,
+                    None,
+                ),
+                (
+                    spec,
+                    spec_mixed,
+                    aurora_i18n::tr!("build-ui-texture-specular"),
+                    PickTarget::Specular,
+                    Some((
+                        super::ColorTarget::Specular,
+                        spec_rgb,
+                        editable && spec.is_some(),
+                        aurora_i18n::tr!("build-material-specular-tint"),
+                        aurora_i18n::tr!("build-material-tint-needs-specular"),
+                    )),
+                ),
+            ] {
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = TINT_GAP;
+                    material_map(ui, p, tool, world, env, id, mixed, caption, target, editable, size);
+                    if let Some((target, rgb, enabled, tip, hint)) = tint {
+                        tint_strip(ui, p, tool, world, env, target, rgb, enabled, tip, hint, size);
+                    }
+                });
+            }
+        });
+        ui.vertical(|ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let label_width = 86.0;
+            let ctrl = (ui.available_width() - label_width - ui.spacing().item_spacing.x).max(60.0);
+            let field_width = ctrl.min(80.0);
+            let combo_width = (ctrl - 8.0).max(60.0);
+            // Fullbright and glow share a row, as in the Legacy panel.
+            ui.horizontal(|ui| {
+                let (fb, fb_mixed) = same(sel.iter().map(|x| x.te.bump_shiny_fullbright & TEM_FULLBRIGHT != 0));
+                if let Some(v) = check(
+                    ui,
+                    p,
+                    fb.unwrap_or(false),
+                    fb_mixed,
+                    aurora_i18n::tr!("build-ui-texture-fullbright"),
+                    editable,
+                ) {
+                    tool.edit_faces(world, |f, _, _| {
+                        f.bump_shiny_fullbright = if v {
+                            f.bump_shiny_fullbright | TEM_FULLBRIGHT
+                        } else {
+                            f.bump_shiny_fullbright & !TEM_FULLBRIGHT
+                        }
+                    });
+                }
+                let (g, g_mixed) = same(sel.iter().map(|x| x.te.glow));
+                let mut g = g.unwrap_or(0.0);
+                super::common::label(ui, p, aurora_i18n::tr!("build-ui-texture-glow"));
+                let w = (ui.available_width() - 2.0).clamp(54.0, 80.0);
+                if spin(ui, &mut g, 0.1, 0.0..=1.0, 3, w, g_mixed).commit {
+                    tool.edit_faces(world, |f, _, _| f.glow = g);
                 }
             });
-        }
-        glow(ui, p, tool, world, sel);
-        let (alpha, alpha_mixed) = same(sel.iter().map(|x| x.te.color[3]));
-        let mut transp = (1.0 - alpha.unwrap_or(1.0)) * 100.0;
-        row(ui, p, aurora_i18n::tr!("build-ui-texture-transparency"), label_width, |ui| {
-            if spin(ui, &mut transp, 2.0, 0.0..=100.0, 0, field_width, alpha_mixed).commit {
-                let a = (100.0 - transp) / 100.0;
-                tool.edit_faces(world, |f, _, _| f.color[3] = a);
-            }
-            ui.label("%");
-        });
-        // alpha mode, mask cutoff
-        let has_alpha = tex.and_then(|t| env.scene.textures.has_alpha(&t)).unwrap_or(false);
-        let transp_zero = sel.iter().all(|x| x.te.color[3] >= 1.0);
-        let default_mode = if has_alpha { alpha_mode::BLEND } else { alpha_mode::NONE };
-        let (mode, mode_mixed) = same(
-            legacy
-                .iter()
-                .map(|m| m.as_ref().map(|m| m.diffuse_alpha_mode).unwrap_or(default_mode)),
-        );
-        let mode = if !transp_zero { Some(alpha_mode::BLEND) } else { mode };
-        row(ui, p, aurora_i18n::tr!("build-ui-texture-alpha-mode"), label_width, |ui| {
-            let current = if mode_mixed { None } else { mode };
-            if let Some(m) = combo(
-                ui,
-                "bp_alpha_mode",
-                current,
-                &alpha_modes(),
-                field_width + 16.0,
-                editable && has_alpha && transp_zero,
-            ) {
-                tool.edit_legacy(env, world, sel, |x| x.diffuse_alpha_mode = m);
-            }
-        });
-        if mode == Some(alpha_mode::MASK) {
+            let (alpha, alpha_mixed) = same(sel.iter().map(|x| x.te.color[3]));
+            let mut transp = (1.0 - alpha.unwrap_or(1.0)) * 100.0;
+            row(ui, p, aurora_i18n::tr!("build-ui-texture-transparency"), label_width, |ui| {
+                if spin(ui, &mut transp, 2.0, 0.0..=100.0, 0, field_width, alpha_mixed).commit {
+                    let a = (100.0 - transp) / 100.0;
+                    tool.edit_faces(world, |f, _, _| f.color[3] = a);
+                }
+                ui.label("%");
+            });
+            // alpha mode, mask cutoff
+            let has_alpha = tex.and_then(|t| env.scene.textures.has_alpha_channel(&t)).unwrap_or(false);
+            let transp_zero = sel.iter().all(|x| x.te.color[3] >= 1.0);
+            let default_mode = if has_alpha { alpha_mode::BLEND } else { alpha_mode::NONE };
+            let (mode, mode_mixed) = same(
+                legacy
+                    .iter()
+                    .map(|m| m.as_ref().map(|m| m.diffuse_alpha_mode).unwrap_or(default_mode)),
+            );
+            let mode = if !transp_zero { Some(alpha_mode::BLEND) } else { mode };
+            row(ui, p, aurora_i18n::tr!("build-ui-texture-alpha-mode"), label_width, |ui| {
+                let current = if mode_mixed { None } else { mode };
+                if let Some(m) = combo(
+                    ui,
+                    "bp_alpha_mode",
+                    current,
+                    &alpha_modes(),
+                    combo_width,
+                    editable && has_alpha && transp_zero,
+                ) {
+                    tool.edit_legacy(env, world, sel, |x| x.diffuse_alpha_mode = m);
+                }
+            });
             let (cut, cut_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.alpha_cutoff as i32).unwrap_or(127)));
             let mut cut = cut.unwrap_or(127) as f32;
-            row(ui, p, aurora_i18n::tr!("build-ui-texture-mask-cutoff"), label_width, |ui| {
-                ui.add_enabled_ui(editable && mode == Some(alpha_mode::MASK), |ui| {
+            ui.add_enabled_ui(editable && mode == Some(alpha_mode::MASK), |ui| {
+                row(ui, p, aurora_i18n::tr!("build-ui-texture-mask-cutoff"), label_width, |ui| {
                     if spin(ui, &mut cut, 1.0, 0.0..=255.0, 0, field_width, cut_mixed).commit {
                         tool.edit_legacy(env, world, sel, |x| x.alpha_cutoff = cut as u8);
                     }
                 });
             });
-        }
-
-        super::common::section(ui, p, aurora_i18n::tr!("build-material-relief-reflection"));
-        let (bump, bump_mixed) = same(sel.iter().map(|x| x.te.bump_shiny_fullbright & TEM_BUMP_MASK));
-        let mut items: Vec<(&str, u8)> = bumps().iter().enumerate().map(|(i, n)| (*n, i as u8)).collect();
-        let shown = if normal.is_some() {
-            items.push((aurora_i18n::tr!("build-ui-texture-use-texture"), BUMPY_TEXTURE));
-            Some(BUMPY_TEXTURE)
-        } else if bump_mixed {
-            None
-        } else {
-            bump
-        };
-        row(ui, p, aurora_i18n::tr!("build-ui-texture-bumpiness"), label_width, |ui| {
-            if let Some(b) = combo(ui, "bumpiness", shown, &items, field_width + 16.0, editable)
-                && b != BUMPY_TEXTURE
-            {
-                tool.edit_faces(world, |f, _, _| {
-                    f.bump_shiny_fullbright = (f.bump_shiny_fullbright & !TEM_BUMP_MASK) | b
-                });
-                // a bump code replaces the normal map (FSPanelFace::sendBump)
-                if normal.is_some() {
-                    tool.edit_legacy(env, world, sel, |m| m.normal_map = Uuid::nil());
+            ui.add_space(5.0);
+            let (bump, bump_mixed) = same(sel.iter().map(|x| x.te.bump_shiny_fullbright & TEM_BUMP_MASK));
+            let mut items: Vec<(&str, u8)> = bumps().iter().enumerate().map(|(i, n)| (*n, i as u8)).collect();
+            let shown = if normal.is_some() {
+                items.push((aurora_i18n::tr!("build-ui-texture-use-texture"), BUMPY_TEXTURE));
+                Some(BUMPY_TEXTURE)
+            } else if bump_mixed {
+                None
+            } else {
+                bump
+            };
+            row(ui, p, aurora_i18n::tr!("build-ui-texture-bumpiness"), label_width, |ui| {
+                if let Some(b) = combo(ui, "bumpiness", shown, &items, combo_width, editable)
+                    && b != BUMPY_TEXTURE
+                {
+                    tool.edit_faces(world, |f, _, _| {
+                        f.bump_shiny_fullbright = (f.bump_shiny_fullbright & !TEM_BUMP_MASK) | b
+                    });
+                    // a bump code replaces the normal map (FSPanelFace::sendBump)
+                    if normal.is_some() {
+                        tool.edit_legacy(env, world, sel, |m| m.normal_map = Uuid::nil());
+                    }
                 }
-            }
-        });
-        let (shiny, shiny_mixed) = same(sel.iter().map(|x| x.te.bump_shiny_fullbright >> TEM_SHINY_SHIFT));
-        let mut items: Vec<(&str, u8)> = shines().iter().enumerate().map(|(i, n)| (*n, i as u8)).collect();
-        let shown = if spec.is_some() {
-            items.push((aurora_i18n::tr!("build-ui-texture-use-texture"), SHINY_TEXTURE));
-            Some(SHINY_TEXTURE)
-        } else if shiny_mixed {
-            None
-        } else {
-            shiny
-        };
-        row(ui, p, aurora_i18n::tr!("common-brightness"), label_width, |ui| {
-            if let Some(v) = combo(ui, "shininess", shown, &items, field_width + 16.0, editable)
-                && v != SHINY_TEXTURE
-            {
-                tool.edit_faces(world, |f, _, _| {
-                    f.bump_shiny_fullbright = (f.bump_shiny_fullbright & !(3 << TEM_SHINY_SHIFT)) | (v << TEM_SHINY_SHIFT)
-                });
-                if spec.is_some() {
-                    tool.edit_legacy(env, world, sel, |m| m.specular_map = Uuid::nil());
+            });
+            let (shiny, shiny_mixed) = same(sel.iter().map(|x| x.te.bump_shiny_fullbright >> TEM_SHINY_SHIFT));
+            let mut items: Vec<(&str, u8)> = shines().iter().enumerate().map(|(i, n)| (*n, i as u8)).collect();
+            let shown = if spec.is_some() {
+                items.push((aurora_i18n::tr!("build-ui-texture-use-texture"), SHINY_TEXTURE));
+                Some(SHINY_TEXTURE)
+            } else if shiny_mixed {
+                None
+            } else {
+                shiny
+            };
+            // Labels of panel_tools_texture.xml: "Shininess" for this menu,
+            // "Glossiness" for the specular exponent below.
+            row(ui, p, aurora_i18n::tr!("build-ui-texture-shininess"), label_width, |ui| {
+                if let Some(v) = combo(ui, "shininess", shown, &items, combo_width, editable)
+                    && v != SHINY_TEXTURE
+                {
+                    tool.edit_faces(world, |f, _, _| {
+                        f.bump_shiny_fullbright = (f.bump_shiny_fullbright & !(3 << TEM_SHINY_SHIFT)) | (v << TEM_SHINY_SHIFT)
+                    });
+                    if spec.is_some() {
+                        tool.edit_legacy(env, world, sel, |m| m.specular_map = Uuid::nil());
+                    }
                 }
-            }
-        });
-
-        let sc = legacy[0].as_ref().map(|m| m.specular_color).unwrap_or([255; 4]);
-        let rgb = [sc[0] as f32 / 255.0, sc[1] as f32 / 255.0, sc[2] as f32 / 255.0];
-        material_tint(
-            ui,
-            p,
-            tool,
-            world,
-            env,
-            aurora_i18n::tr!("build-material-specular-tint"),
-            super::ColorTarget::Specular,
-            rgb,
-            editable && spec.is_some(),
-            aurora_i18n::tr!("build-material-tint-needs-specular"),
-        );
-        if spec.is_some() {
+            });
+            // Glossiness and environment stay in place, greyed without a specular map.
             let (gl, gl_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.specular_exp).unwrap_or(51)));
             let (env_i, env_mixed) = same(legacy.iter().map(|m| m.as_ref().map(|m| m.env_intensity).unwrap_or(0)));
             let mut g = gl.unwrap_or(51) as f32;
             let mut en = env_i.unwrap_or(0) as f32;
             ui.add_enabled_ui(editable && spec.is_some(), |ui| {
-                row(ui, p, aurora_i18n::tr!("build-ui-texture-shininess"), label_width, |ui| {
+                row(ui, p, aurora_i18n::tr!("build-legacy-glossiness"), label_width, |ui| {
                     if spin(ui, &mut g, 1.0, 0.0..=255.0, 0, field_width, gl_mixed).commit {
                         tool.edit_legacy(env, world, sel, |m| m.specular_exp = g as u8);
                     }
@@ -1292,10 +1527,110 @@ fn blinn_phong(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut
                     }
                 });
             });
+        });
+    });
+    ui.add_space(2.0);
+    bp_transforms(ui, p, tool, world, s, env, sel, &legacy, normal, spec, editable);
+}
+
+/// The UV spinners edit the reference while planar alignment is on. Two
+/// aligned neighbours can have different offsets and rotations in their TEs.
+fn bp_uv_fields(values: &[[f32; 5]], reference: Option<(usize, bool)>) -> ([f32; 5], [bool; 5]) {
+    if let Some((r, aligned)) = reference {
+        return (values[r], [!aligned; 5]);
+    }
+    let first = values[0];
+    (
+        first,
+        std::array::from_fn(|i| values.iter().any(|v| (v[i] - first[i]).abs() > 1e-5)),
+    )
+}
+
+fn te_xform(f: &TextureFace) -> Xform {
+    Xform {
+        scale: glam::Vec2::new(f.scale_s, f.scale_t),
+        offset: glam::Vec2::new(f.offset_s, f.offset_t),
+        rotation: f.rotation,
+    }
+}
+
+/// FSPanelFaceGetIsAlignedTEFunctor's tolerance for packed UVs. Offsets a
+/// whole tile apart and rotations a full turn apart draw the same texture.
+fn has_planar_xform(te: &TextureFace, expected: Xform) -> bool {
+    let actual = te_xform(te);
+    let offset = actual.offset - expected.offset;
+    let angle = actual.rotation - expected.rotation;
+    let turn = std::f32::consts::TAU;
+    actual.scale.abs_diff_eq(expected.scale, 1.0 / 4096.0)
+        && (offset - offset.round()).abs().max_element() < 1.0 / 4096.0
+        && (angle - (angle / turn).round() * turn).abs() < 1.0 / 64.0
+}
+
+/// The projection only changes when the drawn mesh, its transform or the
+/// face changes. Keep it while editing to avoid walking triangles every frame.
+#[derive(Clone, Default)]
+struct CachedPlanarFace {
+    geom: std::sync::Weak<crate::scene::GpuGeom>,
+    model: glam::Mat4,
+    face: u8,
+    projection: Option<PlanarFace>,
+}
+
+impl CachedPlanarFace {
+    fn get(&mut self, env: &Env, world: &World, x: &Sel, now: std::time::Instant) -> Option<PlanarFace> {
+        let (model, geom) = env.scene.drawn_geometry(world, x.idx, now)?;
+        if self.geom.as_ptr() != std::sync::Arc::as_ptr(&geom) || self.model != model || self.face != x.face {
+            self.geom = std::sync::Arc::downgrade(&geom);
+            self.model = model;
+            self.face = x.face;
+            self.projection = project_face(model, &geom, x.face);
+        }
+        self.projection
+    }
+}
+
+fn planar_selection_aligned(cache: &mut Vec<CachedPlanarFace>, world: &World, env: &Env, sel: &[Sel], r: usize) -> bool {
+    if sel.len() == 1 {
+        return true;
+    }
+    cache.resize_with(sel.len(), CachedPlanarFace::default);
+    let now = std::time::Instant::now();
+    let Some(reference) = cache[r].get(env, world, &sel[r], now) else {
+        return false;
+    };
+    let transform = te_xform(&sel[r].te);
+    sel.iter().zip(cache).enumerate().all(|(i, (x, cached))| {
+        i == r
+            || cached
+                .get(env, world, x, now)
+                .and_then(|target| aligned(&reference, &transform, &target))
+                .is_some_and(|expected| has_planar_xform(&x.te, expected))
+    })
+}
+
+/// FSPanelFaceSetTEFunctor reads the active tab's controls on the reference.
+/// With independent material edits, only the normal/specular rotation
+/// commits run this alignment; synchronized edits run it for every field.
+fn commit_planar_uvs(
+    tool: &mut BuildTool,
+    world: &mut World,
+    env: &Env,
+    sel: &[Sel],
+    values: [f32; 5],
+    sync: bool,
+    rotation: bool,
+) -> bool {
+    if !tool.ui.planar_align || !sel.iter().all(|x| x.te.planar()) || !(tool.ui.bp_channel == 0 || sync || rotation) {
+        return false;
+    }
+    let Some(r) = tool.align_reference(world, sel) else { return false };
+    tool.edit_faces(world, |f, idx, face| {
+        if (idx, face) == (sel[r].idx, sel[r].face) {
+            [f.scale_s, f.scale_t, f.offset_s, f.offset_t, f.rotation] = values;
         }
     });
-    ui.add_space(5.0);
-    bp_transforms(ui, p, tool, world, s, env, sel, &legacy, normal, spec, editable);
+    tool.align_planar_faces(world, env, sel, AlignLayer::All);
+    true
 }
 
 /// Shared UV commits for the Aurora controls and the Legacy vertical rows.
@@ -1314,9 +1649,6 @@ fn bp_transforms(
     editable: bool,
 ) {
     ui.scope(|ui| {
-        if !super::legacy::active(ui) {
-            super::common::section(ui, p, aurora_i18n::tr!("build-material-placement"));
-        }
         // UV of the diffuse / normal / specular maps
         ui.add_space(4.0);
         let mut ch = tool.ui.bp_channel;
@@ -1353,26 +1685,40 @@ fn bp_transforms(
             .unwrap_or([1.0, 1.0, 0.0, 0.0, 0.0])
         };
         let vals: Vec<[f32; 5]> = sel.iter().zip(legacy).map(|(x, m)| read(x, m)).collect();
-        let mixed = |i: usize| vals.iter().any(|v| (v[i] - vals[0][i]).abs() > 1e-5);
-        let mut v = vals[0];
+        let reference = if planar && tool.ui.planar_align {
+            tool.align_reference(world, sel)
+        } else {
+            None
+        };
+        let aligned = reference.map(|r| {
+            let id = ui.scope_id().with("planar-face-projections");
+            let all_aligned = ui.data_mut(|d| planar_selection_aligned(d.get_temp_mut_or_default(id), world, env, sel, r));
+            (r, all_aligned)
+        });
+        let (seed, mixed) = bp_uv_fields(&vals, aligned);
+        let mut v = seed;
         v[0] *= k;
         v[1] *= k;
         v[4] = v[4].to_degrees();
         let decimals = s.decimal_precision.min(7) as usize;
 
         let axes = if super::legacy::active(ui) { ["U", "V"] } else { ["H", "V"] };
-        let write = uv_controls(ui, p, &mut v, std::array::from_fn(mixed), decimals, editable, axes);
+        let write = uv_controls(ui, p, &mut v, mixed, decimals, editable, axes);
 
         if write.contains(&true) {
             // only the committed components; the others keep each face's value
             let changed: Vec<usize> = (0..5).filter(|&i| write[i]).collect();
-            let new = [v[0] / k, v[1] / k, v[2], v[3], v[4].to_radians()];
+            let edited = [v[0] / k, v[1] / k, v[2], v[3], v[4].to_radians()];
+            let new = std::array::from_fn(|i| if write[i] { edited[i] } else { seed[i] });
+            let sync = s.sync_materials;
+            if commit_planar_uvs(tool, world, env, sel, new, sync, write[4]) {
+                return;
+            }
             let set = |a: &mut [f32; 5]| {
                 for &i in &changed {
                     a[i] = new[i];
                 }
             };
-            let sync = s.sync_materials;
             if ch == 0 {
                 tool.edit_faces(world, |f, _, _| {
                     let mut a = [f.scale_s, f.scale_t, f.offset_s, f.offset_t, f.rotation];
@@ -1472,10 +1818,97 @@ mod empty_map_tests {
     }
 }
 
-/// Options under the PBR / Blinn-Phong sub-tabs.
-fn repeats_meter(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, sel: &[Sel]) {
+/// getSelectedGLTFMaterialMaxRepeats for one face and channel: the larger of
+/// the channel's U scale per meter along the face's S axis and its V scale
+/// per meter along the T axis (indra/newview/llpanelface.cpp).
+pub(super) fn gltf_max_repeats(t: &TextureTransform, object_scale: glam::Vec3, face: u8) -> f32 {
+    let (sa, ta) = te_st_axes(face);
+    (t.scale[0] / object_scale[sa].max(0.001)).max(t.scale[1] / object_scale[ta].max(0.001))
+}
+
+/// The texture transform scale that gives `repeats` per meter on a face
+/// (LLPanelFace::onCommitGLTFRepeatsPerMeter, updateSelectedGLTFMaterialsWithScale).
+pub(super) fn gltf_repeats_scale(repeats: f32, object_scale: glam::Vec3, face: u8) -> [f32; 2] {
+    let (sa, ta) = te_st_axes(face);
+    [object_scale[sa] * repeats, object_scale[ta] * repeats]
+}
+
+/// The PBR channels the placement tab covers: "All" is the four, shown by
+/// the base color's (getSelectedGLTFMaterialMaxRepeats reads base color for
+/// GLTF_TEXTURE_INFO_COUNT); the others are base, normal, ORM, emissive.
+fn pbr_placement_channels(pbr_channel: usize) -> std::ops::Range<usize> {
+    if pbr_channel == 0 { 0..4 } else { pbr_channel - 1..pbr_channel }
+}
+
+/// Repeats / meter under the PBR / Blinn-Phong sub-tabs. On the PBR tab it
+/// reads and writes the material override's texture transforms, which a
+/// PBR face renders with, instead of the texture entry's repeats, which it
+/// ignores (LLPanelFace's gltfRptctrl beside the Blinn-Phong mTexRepeat).
+fn repeats_meter(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
+    if tool.ui.tex_tab == 1 {
+        pbr_repeats_meter(ui, p, tool, world, env, sel);
+    } else {
+        legacy_repeats_meter(ui, p, tool, world, sel);
+    }
+}
+
+/// Port of the PBR repeats of LLPanelFace::updateUI and
+/// onCommitGLTFRepeatsPerMeter (indra/newview/llpanelface.cpp).
+fn pbr_repeats_meter(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, env: &mut Env, sel: &[Sel]) {
     let planar = sel.iter().all(|x| x.te.media_flags & TEM_TEX_GEN_MASK == TEX_GEN_PLANAR);
-    ui.vertical(|ui| {
+    let has_all = sel.iter().all(|x| BuildTool::gltf_asset(world, x.idx, x.face).is_some());
+    let faces: Vec<(usize, u8)> = sel.iter().map(|x| (x.idx, x.face)).collect();
+    // The placement fields' rule (LLMaterialEditor::canModifyObjectsMaterial),
+    // and a material still loading has no value to show yet. Deliberately
+    // stricter than LLPanelFace, which enables it on a modifiable object with
+    // any PBR face: every face must have PBR and the material may be edited.
+    let loaded = sel.iter().all(|x| face_server_pbr_transforms(world, env, x).is_some());
+    let editable = has_all && loaded && tool.material_edit_allowed(world, &faces);
+    let channels = pbr_placement_channels(tool.ui.pbr_channel);
+    // getSelectedGLTFMaterialMaxRepeats reads the base color under "All".
+    let shown_channel = channels.start;
+    let scales: Vec<glam::Vec3> = sel
+        .iter()
+        .map(|x| world.objects.get(x.idx).map_or(glam::Vec3::ONE, |o| o.scale))
+        .collect();
+    let face_transforms: Vec<[TextureTransform; 4]> = sel.iter().map(|x| face_pbr_transforms(world, env, x)).collect();
+    let rounded = |r: f32| (r * 10.0).round() / 10.0;
+    // Mixed when a face differs (getSelectedTEValue over the faces).
+    let (rpm, rpm_mixed) = same(
+        sel.iter()
+            .zip(&scales)
+            .zip(&face_transforms)
+            .map(|((x, size), t)| rounded(gltf_max_repeats(&t[shown_channel], *size, x.face))),
+    );
+    // A face that cannot be edited shows 1 (repeats_spin_ctrl->setValue(editable ? repeats : 1.0f)).
+    let mut r = rpm.filter(|_| editable).unwrap_or(1.0);
+    let rpm_mixed = rpm_mixed && editable;
+    ui.horizontal(|ui| {
+        let width = (ui.available_width() - 69.0).max(90.0);
+        row(ui, p, aurora_i18n::tr!("build-ui-texture-repeats-meter"), width, |ui| {
+            ui.add_enabled_ui(editable && !planar, |ui| {
+                if spin(ui, &mut r, 0.1, -100.0..=100.0, 1, W, rpm_mixed).commit {
+                    // updateGLTFTextureTransformWithScale: the picked channel,
+                    // or all four under "All"; the offset and rotation stay.
+                    // Like LLPanelFace, the override's scale is written as it
+                    // is: a scale of exactly 1 1 is "no override" to
+                    // applyOverride, so the material's own scale shows then.
+                    tool.edit_gltf_faces(world, sel, |k, o| {
+                        let scale = gltf_repeats_scale(r, scales[k], sel[k].face);
+                        for channel in channels.clone() {
+                            o.transforms[channel].scale = scale;
+                        }
+                    });
+                }
+            });
+        });
+    });
+}
+
+/// The Blinn-Phong repeats: the texture entry's (selectionTexScaleAutofit).
+fn legacy_repeats_meter(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut World, sel: &[Sel]) {
+    let planar = sel.iter().all(|x| x.te.media_flags & TEM_TEX_GEN_MASK == TEX_GEN_PLANAR);
+    ui.horizontal(|ui| {
         // repeats per meter: max(scale_s / object s size, scale_t / object t size)
         let rpm_of = |x: &Sel| -> f32 {
             let sc = world.objects.get(x.idx).map(|o| o.scale).unwrap_or(glam::Vec3::ONE);
@@ -1515,22 +1948,31 @@ fn face_options(
     env: &mut Env,
     sel: &[Sel],
 ) {
-    let planar = sel.iter().all(|x| x.te.media_flags & TEM_TEX_GEN_MASK == TEX_GEN_PLANAR);
-    repeats_meter(ui, p, tool, world, sel);
-    ui.add_space(8.0);
-    ui.vertical(|ui| {
-        ui.vertical(|ui| {
-            let legacy0 = tool.face_legacy(env, world, sel[0].idx, sel[0].face, &sel[0].te);
-            let water = sel.iter().all(|x| is_hide_water(&x.te, legacy0.as_ref()));
-            if let Some(v) = check(ui, p, water, false, aurora_i18n::tr!("build-ui-texture-occlude-water"), true) {
-                if v {
-                    tool.ui.confirm = Some(Confirm::HideWater);
-                } else {
-                    tool.edit_faces(world, |f, _, _| f.texture = DEFAULT_TEXTURE);
-                }
-            }
+    const LEFT: f32 = 186.0;
+    let cell = egui::vec2(LEFT, ui.spacing().interact_size.y);
+    let left = egui::Layout::left_to_right(egui::Align::Center);
+    ui.add_space(6.0);
+    ui.spacing_mut().item_spacing.y = 3.0;
+    // Repeats per metre | Occlude water
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(cell, left, |ui| {
+            ui.set_min_width(LEFT);
+            repeats_meter(ui, p, tool, world, env, sel);
         });
-        ui.vertical(|ui| {
+        let legacy0 = tool.face_legacy(env, world, sel[0].idx, sel[0].face, &sel[0].te);
+        let water = sel.iter().all(|x| is_hide_water(&x.te, legacy0.as_ref()));
+        if let Some(v) = check(ui, p, water, false, aurora_i18n::tr!("build-ui-texture-occlude-water"), true) {
+            if v {
+                tool.ui.confirm = Some(Confirm::HideWater);
+            } else {
+                tool.edit_faces(world, |f, _, _| f.texture = DEFAULT_TEXTURE);
+            }
+        }
+    });
+    // Synchronize materials | Mapping
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(cell, left, |ui| {
+            ui.set_min_width(LEFT);
             if let Some(v) = check(
                 ui,
                 p,
@@ -1541,48 +1983,72 @@ fn face_options(
             ) {
                 s.sync_materials = v;
             }
-            let mapping = [
-                (aurora_i18n::tr!("common-default"), 0u8),
-                (aurora_i18n::tr!("build-ui-texture-planar"), TEX_GEN_PLANAR),
-            ];
-            let (m, m_mixed) = same(sel.iter().map(|x| x.te.media_flags & TEM_TEX_GEN_MASK));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if let Some(v) = combo(ui, "texgen", if m_mixed { None } else { m }, &mapping, 90.0, true) {
-                    tool.edit_faces(world, |f, _, _| f.media_flags = (f.media_flags & !TEM_TEX_GEN_MASK) | v);
-                }
-            });
         });
-        ui.horizontal(|ui| {
+        let mapping = [
+            (aurora_i18n::tr!("common-default"), 0u8),
+            (aurora_i18n::tr!("build-ui-texture-planar"), TEX_GEN_PLANAR),
+        ];
+        let (m, m_mixed) = same(sel.iter().map(|x| x.te.media_flags & TEM_TEX_GEN_MASK));
+        let width = (ui.available_width() - 8.0).clamp(60.0, 110.0);
+        if let Some(v) = combo(ui, "texgen", if m_mixed { None } else { m }, &mapping, width, true) {
+            tool.edit_faces(world, |f, _, _| f.media_flags = (f.media_flags & !TEM_TEX_GEN_MASK) | v);
+        }
+    });
+    // Align planar faces | Align
+    let align_enabled = update_planar_align(tool, sel);
+    ui.horizontal(|ui| {
+        ui.allocate_ui_with_layout(cell, left, |ui| {
+            ui.set_min_width(LEFT);
             let mut align = tool.ui.planar_align;
             if ui
-                .add_enabled_ui(planar, |ui| {
+                .add_enabled_ui(align_enabled, |ui| {
                     let label = RichText::new(aurora_i18n::tr!("build-ui-texture-align-planar-faces")).size(12.0);
                     crate::ui::widgets::checkbox(ui, p, &mut align, label)
                 })
                 .inner
                 .changed()
             {
-                tool.ui.planar_align = align;
-            }
-            let objects = sel.iter().map(|x| x.idx).collect::<std::collections::BTreeSet<_>>().len();
-            if ui
-                .add_enabled(
-                    planar && tool.ui.planar_align && objects > 1,
-                    egui::Button::new(RichText::new(aurora_i18n::tr!("common-align")).size(12.0)),
-                )
-                .on_hover_text(aurora_i18n::tr!("build-ui-texture-aligns-the-available-texture-layers"))
-                .clicked()
-            {
-                tool.align_planar_faces(world, sel.iter().map(|x| (x.idx, x.face)).collect());
+                set_planar_align(tool, world, env, sel, align);
             }
         });
-        if tool.ui.tex_tab == 1 {
-            ui.add_enabled(false, egui::Button::new(aurora_i18n::tr!("common-save")))
-                .on_disabled_hover_text(aurora_i18n::tr!(
-                    "build-ui-texture-saving-materials-to-inventory-is-not-available-yet"
-                ));
+        if ui
+            .add_enabled(
+                align_button_enabled(align_enabled, sel),
+                egui::Button::new(RichText::new(aurora_i18n::tr!("common-align")).size(12.0)),
+            )
+            .on_hover_text(aurora_i18n::tr!("build-ui-texture-align-current-layer"))
+            .clicked()
+        {
+            tool.align_planar_faces(world, env, sel, AlignLayer::of_tab(tool));
         }
     });
+}
+
+/// The Blinn-Phong alignment controls require planar faces. Clear the
+/// check box when the user switches to PBR or selects a non-planar face
+/// (FSPanelFace::updateUI).
+pub(super) fn update_planar_align(tool: &mut BuildTool, sel: &[Sel]) -> bool {
+    let enabled = tool.ui.tex_tab != 1 && sel.iter().all(|x| x.te.planar());
+    if !enabled {
+        tool.ui.planar_align = false;
+    }
+    enabled
+}
+
+/// The check box changed: turned on, it aligns the faces at once
+/// (FSPanelFace::onCommitPlanarAlign).
+pub(super) fn set_planar_align(tool: &mut BuildTool, world: &mut World, env: &Env, sel: &[Sel], on: bool) {
+    tool.ui.planar_align = on;
+    if on {
+        tool.align_planar_faces(world, env, sel, AlignLayer::All);
+    }
+}
+
+/// The Align button: planar faces, at least two of them. The Legacy
+/// Viewer asks for two objects (FSPanelFace::updateUI); faces of one prim
+/// line up too here, as the check box already does there.
+pub(super) fn align_button_enabled(align_enabled: bool, sel: &[Sel]) -> bool {
+    align_enabled && sel.len() > 1
 }
 
 /// Whether "Copy" may run (FSPanelFace::updateCopyTexButton): the faces of
@@ -1891,33 +2357,309 @@ impl BuildTool {
         }
     }
 
-    /// "Align planar faces": the planar-mapped faces take the
-    /// repeats, rotation and offsets of the last selected one. Deviation:
-    /// LLFace::calcAlignedPlanarTE also shifts the offsets by the faces'
-    /// positions so that coplanar faces of different objects line up.
-    pub fn align_planar_faces(&mut self, world: &mut World, faces: Vec<(usize, u8)>) {
-        let Some(&(ref_idx, ref_face)) = faces.last() else { return };
-        let Some(r) = world
-            .objects
-            .get(ref_idx)
-            .and_then(|o| o.te.as_ref())
-            .map(|te| *te.face(ref_face as usize))
-        else {
-            return;
+    /// "Align planar faces": the selected planar-mapped faces continue the
+    /// texture of the reference face, the last one picked
+    /// (LLObjectSelection::getSelectedTEValue: the primary object's last
+    /// selected face), so that their edges meet (`build::planar_align`).
+    /// `AlignLayer::All` is the check box (FSPanelFaceSetAlignedTEFunctor:
+    /// the diffuse transform, given to the faces' normal and specular maps
+    /// too), the other layers the Align button on that map's tab
+    /// (FSPanelFaceSetAlignedConcreteTEFunctor, indra/newview/fspanelface.cpp).
+    /// Faces whose geometry is not loaded yet, or that are not planar, stay
+    /// as they are, like calcAlignedPlanarTE's `false`.
+    pub(super) fn align_planar_faces(&mut self, world: &mut World, env: &Env, sel: &[Sel], layer: AlignLayer) {
+        let Some(r) = self.align_reference(world, sel) else { return };
+        let now = std::time::Instant::now();
+        let faces: Vec<Option<PlanarFace>> = sel
+            .iter()
+            .map(|x| {
+                let te = world.objects.get(x.idx)?.te.as_ref()?;
+                te.face(x.face as usize)
+                    .planar()
+                    .then(|| planar_face(env, world, x.idx, x.face, now))?
+            })
+            .collect();
+        let Some(reference) = faces[r] else { return };
+        // the faces read now: a spinner edit of this frame is in the world
+        // already, not in `sel`
+        let current: Vec<Sel> = sel
+            .iter()
+            .map(|x| {
+                let te = world
+                    .objects
+                    .get(x.idx)
+                    .and_then(|o| o.te.as_ref())
+                    .map(|te| *te.face(x.face as usize));
+                Sel {
+                    te: te.unwrap_or(x.te),
+                    ..*x
+                }
+            })
+            .collect();
+        let legacy: Vec<Option<LegacyMaterial>> = current.iter().map(|x| self.face_legacy(env, world, x.idx, x.face, &x.te)).collect();
+        let map_xform = |st: [f32; 4], rotation: f32| Xform {
+            scale: glam::Vec2::new(st[0], st[1]),
+            offset: glam::Vec2::new(st[2], st[3]),
+            rotation,
         };
-        self.edit_faces(world, |f, _, _| {
-            f.scale_s = r.scale_s;
-            f.scale_t = r.scale_t;
-            f.rotation = r.rotation;
-            f.offset_s = r.offset_s;
-            f.offset_t = r.offset_t;
+        let reference_xform = match layer {
+            AlignLayer::All | AlignLayer::Diffuse => Some(te_xform(&current[r].te)),
+            // calcAlignedPlanarTE: a reference without that map aligns nothing
+            AlignLayer::Normal => legacy[r]
+                .as_ref()
+                .filter(|m| !m.normal_map.is_nil())
+                .map(|m| map_xform(m.normal_st, m.normal_rot)),
+            AlignLayer::Specular => legacy[r]
+                .as_ref()
+                .filter(|m| !m.specular_map.is_nil())
+                .map(|m| map_xform(m.specular_st, m.specular_rot)),
+        };
+        let Some(reference_xform) = reference_xform else { return };
+        let mut results: Vec<Option<Xform>> = faces
+            .iter()
+            .enumerate()
+            .map(|(k, f)| (k != r).then(|| aligned(&reference, &reference_xform, f.as_ref()?)).flatten())
+            .collect();
+
+        if matches!(layer, AlignLayer::All | AlignLayer::Diffuse) {
+            let by_face: std::collections::HashMap<(usize, u8), Xform> = sel
+                .iter()
+                .zip(&results)
+                .filter_map(|(x, a)| Some(((x.idx, x.face), (*a)?)))
+                .collect();
+            self.edit_faces(world, |f, idx, face| {
+                if let Some(a) = by_face.get(&(idx, face)) {
+                    [f.scale_s, f.scale_t] = a.scale.to_array();
+                    [f.offset_s, f.offset_t] = a.offset.to_array();
+                    f.rotation = a.rotation;
+                }
+            });
+        }
+        // the maps of the faces that have a legacy material: a face without
+        // one keeps none, rather than getting a material for its UVs only
+        let (normal, specular) = match layer {
+            AlignLayer::All => {
+                // FSPanelFaceSetTEFunctor also synchronizes the reference
+                // material to its own diffuse transform when the box is on.
+                results[r] = Some(reference_xform);
+                (true, true)
+            }
+            AlignLayer::Diffuse => return,
+            AlignLayer::Normal => (true, false),
+            AlignLayer::Specular => (false, true),
+        };
+        let (targets, xforms): (Vec<Sel>, Vec<Xform>) = current
+            .iter()
+            .zip(&results)
+            .zip(&legacy)
+            .filter_map(|((x, a), m)| Some((*x, a.filter(|_| m.is_some())?)))
+            .unzip();
+        if targets.is_empty() {
+            return;
+        }
+        self.edit_legacy_faces(env, world, &targets, |k, m| {
+            let a = xforms[k];
+            let st = [a.scale.x, a.scale.y, a.offset.x, a.offset.y];
+            if normal {
+                (m.normal_st, m.normal_rot) = (st, a.rotation);
+            }
+            if specular {
+                (m.specular_st, m.specular_rot) = (st, a.rotation);
+            }
         });
     }
+
+    /// LLObjectSelection::getSelectedTEValue: the primary prim and its own
+    /// most recently selected face. A whole-object selection uses its first TE.
+    fn align_reference(&self, world: &World, sel: &[Sel]) -> Option<usize> {
+        let picked = self.selection.first().and_then(|primary| {
+            let idx = world.objects.index_of(primary)?;
+            let face = *self.faces.get(primary)?.last()?;
+            sel.iter().position(|x| x.idx == idx && x.face == face)
+        });
+        picked.or_else(|| (!sel.is_empty()).then_some(0))
+    }
+}
+
+/// What "Align planar faces" lines up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum AlignLayer {
+    /// The check box: the diffuse transform, for every map.
+    All,
+    Diffuse,
+    Normal,
+    Specular,
+}
+
+impl AlignLayer {
+    /// The Align button's layer: the map of the open Blinn-Phong tab
+    /// (FSPanelFace::getTextureChannelToEdit), the diffuse elsewhere.
+    pub(super) fn of_tab(tool: &BuildTool) -> Self {
+        match (tool.ui.tex_tab, tool.ui.bp_channel) {
+            (0, 1) => Self::Normal,
+            (0, 2) => Self::Specular,
+            _ => Self::Diffuse,
+        }
+    }
+}
+
+/// Where a selected face lies, from its drawn geometry.
+fn planar_face(env: &Env, world: &World, idx: usize, face: u8, now: std::time::Instant) -> Option<PlanarFace> {
+    let (model, geom) = env.scene.drawn_geometry(world, idx, now)?;
+    project_face(model, &geom, face)
+}
+
+fn project_face(model: glam::Mat4, geom: &crate::scene::GpuGeom, face: u8) -> Option<PlanarFace> {
+    let f = geom.pick_faces.get(face as usize)?.as_ref()?;
+    let p = |i: u16| f.positions.get(i as usize).map(|p| glam::Vec3::from_array(*p));
+    let triangles = f
+        .indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|t| Some([p(t[0])?, p(t[1])?, p(t[2])?]));
+    PlanarFace::new(triangles, model)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planar_checkbox_syncs_the_reference_maps_and_preserves_a_face_without_a_material() {
+        let (mut world, mut scene, reference, neighbour) = crate::scene::picking::tests::scene_with_two_objects();
+        let mut tool = BuildTool::default();
+        let material = Uuid::from_u128(4522);
+        scene.legacy_mats.insert(
+            material,
+            LegacyMaterial {
+                normal_map: DEFAULT_NORMAL,
+                specular_map: DEFAULT_SPECULAR,
+                ..Default::default()
+            },
+        );
+        for idx in [reference, neighbour] {
+            let object = world.objects.get_mut(idx).unwrap();
+            object.update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+            let face = &mut std::sync::Arc::make_mut(object.te.get_or_insert_with(Default::default)).faces[0];
+            face.media_flags = TEX_GEN_PLANAR;
+            face.material_id = if idx == reference { material } else { Uuid::nil() };
+            if idx == reference {
+                face.scale_t = 3.0;
+                face.offset_s = 0.25;
+                face.rotation = 0.5;
+            }
+        }
+        tool.face_click(&mut world, Some(neighbour), Some(0), false);
+        tool.face_click(&mut world, Some(reference), Some(0), true);
+        let selection = selected(&tool, &world);
+        assert_eq!(selection.len(), 2);
+        let env = Env {
+            images: &Default::default(),
+            media: &mut Default::default(),
+            scene: &mut scene,
+            zoom_fraction: 0.0,
+            property_lines: &mut false,
+            demo: false,
+        };
+        set_planar_align(&mut tool, &mut world, &env, &selection, true);
+        let ref_object = world.objects.get(reference).unwrap();
+        let te = ref_object.te.as_ref().unwrap().face(0);
+        let maps = tool.face_legacy(&env, &world, reference, 0, te).unwrap();
+        let expected = [te.scale_s, te.scale_t, te.offset_s, te.offset_t];
+        assert_eq!((maps.normal_st, maps.normal_rot), (expected, te.rotation));
+        assert_eq!((maps.specular_st, maps.specular_rot), (expected, te.rotation));
+        let other_id = world.objects.get(neighbour).unwrap().full_id;
+        assert!(!tool.ui.legacy_pending.contains_key(&(other_id, 0)));
+    }
+
+    #[test]
+    fn planar_reference_follows_the_primary_prim_and_its_own_pick_order() {
+        let (mut world, _, a, b) = crate::scene::picking::tests::scene_with_two_objects();
+        let mut tool = BuildTool::default();
+        for idx in [a, b] {
+            world.objects.get_mut(idx).unwrap().update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+        }
+        tool.face_click(&mut world, Some(a), Some(1), false);
+        tool.face_click(&mut world, Some(b), Some(3), true);
+        tool.face_click(&mut world, Some(b), Some(2), true);
+        // Picking another face of A leaves B primary. Face 3 is selected
+        // on both, so looking up the global last_face would choose B:3.
+        tool.face_click(&mut world, Some(a), Some(3), true);
+        let faces = selected(&tool, &world);
+        let r = tool.align_reference(&world, &faces).unwrap();
+        assert_eq!((faces[r].idx, faces[r].face), (b, 2));
+        let values: Vec<_> = (0..faces.len()).map(|i| [1.0, 1.0, i as f32 * 0.1, 0.0, 0.0]).collect();
+        assert_ne!(values[0], values[r]);
+        assert_eq!(bp_uv_fields(&values, Some((r, true))), (values[r], [false; 5]));
+        assert_eq!(bp_uv_fields(&values, Some((r, false))), (values[r], [true; 5]));
+        assert_eq!(bp_uv_fields(&values, None), (values[0], [false, false, true, false, false]));
+
+        tool.faces.clear();
+        let all_faces = selected(&tool, &world);
+        let r = tool.align_reference(&world, &all_faces).unwrap();
+        assert_eq!((all_faces[r].idx, all_faces[r].face), (b, 0));
+    }
+
+    #[test]
+    fn planar_map_rotation_uses_the_active_tabs_values_and_keeps_adjacent_faces_aligned() {
+        let (mut world, mut scene, a, b) = crate::scene::picking::tests::scene_with_two_objects();
+        let material = Uuid::from_u128(4522);
+        scene.legacy_mats.insert(
+            material,
+            LegacyMaterial {
+                normal_map: DEFAULT_NORMAL,
+                specular_map: DEFAULT_SPECULAR,
+                ..Default::default()
+            },
+        );
+        for idx in [a, b] {
+            let o = world.objects.get_mut(idx).unwrap();
+            o.update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+            let te = &mut std::sync::Arc::make_mut(o.te.get_or_insert_with(Default::default)).faces[0];
+            te.media_flags = TEX_GEN_PLANAR;
+            te.material_id = material;
+        }
+        world.objects.get_mut(a).unwrap().position.y += 0.17;
+        let mut tool = BuildTool::default();
+        tool.face_click(&mut world, Some(a), Some(0), false);
+        tool.face_click(&mut world, Some(b), Some(0), true);
+        tool.ui.planar_align = true;
+        let env = Env {
+            images: &Default::default(),
+            media: &mut Default::default(),
+            scene: &mut scene,
+            zoom_fraction: 0.0,
+            property_lines: &mut false,
+            demo: false,
+        };
+        let mut cache = Vec::new();
+        for (channel, sync, angle) in [(1, false, 0.21), (2, false, -0.75), (1, true, 1.32)] {
+            tool.ui.bp_channel = channel;
+            let sel = selected(&tool, &world);
+            let new = [2.0, 3.0, 0.32, -0.14, angle];
+            assert!(commit_planar_uvs(&mut tool, &mut world, &env, &sel, new, sync, true));
+            let changed = selected(&tool, &world);
+            let r = tool.align_reference(&world, &changed).unwrap();
+            let te = changed[r].te;
+            assert_eq!(changed[r].idx, b);
+            assert_eq!([te.scale_s, te.scale_t, te.offset_s, te.offset_t, te.rotation], new);
+            assert!(planar_selection_aligned(&mut cache, &world, &env, &changed, r));
+            assert_ne!(changed[1 - r].te.offset_s, te.offset_s);
+            for x in &changed {
+                let maps = tool.face_legacy(&env, &world, x.idx, x.face, &x.te).unwrap();
+                let st = [x.te.scale_s, x.te.scale_t, x.te.offset_s, x.te.offset_t];
+                assert_eq!((maps.normal_st, maps.normal_rot), (st, x.te.rotation));
+                assert_eq!((maps.specular_st, maps.specular_rot), (st, x.te.rotation));
+            }
+        }
+        let sel = selected(&tool, &world);
+        let r = tool.align_reference(&world, &sel).unwrap();
+        // Moving the prim invalidates the previously cached projection.
+        world.objects.get_mut(a).unwrap().position.y += 0.19;
+        assert!(!planar_selection_aligned(&mut cache, &world, &env, &sel, r));
+        assert!(!commit_planar_uvs(&mut tool, &mut world, &env, &sel, [1.0; 5], false, false));
+    }
 
     #[test]
     fn pbr_conversion_identity() {
@@ -1933,5 +2675,69 @@ mod tests {
         assert_eq!(te_st_axes(0), (0, 1));
         assert_eq!(te_st_axes(2), (1, 2));
         assert_eq!(te_st_axes(7), (0, 1));
+    }
+}
+
+#[cfg(test)]
+mod local_alpha_tests {
+    use super::*;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    #[test]
+    fn creator_local_alpha_uses_displayed_texture_and_none_is_sent_explicitly() {
+        let avatars = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(avatars.clone());
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for event in crate::demo::events().into_iter().chain(crate::demo::worn::events()) {
+            world.apply(event);
+        }
+        let index = world.worn_attachment(&crate::demo::worn::item_id()).unwrap();
+        let local = Uuid::from_u128(0xcfea);
+        let object = world.objects.get_mut(index).unwrap();
+        let id = object.full_id;
+        Arc::make_mut(object.te.as_mut().unwrap()).faces[0].texture = aurora_prim::te::BLANK_TEXTURE;
+        Arc::make_mut(object.te.as_mut().unwrap()).faces[0].material_id = Uuid::nil();
+        object
+            .render
+            .local_appearance
+            .insert(Some(0), crate::world::objects::LocalAppearance::Texture(local));
+        let te = *object.te.as_ref().unwrap().face(0);
+        let mut scene = crate::scene::Scene::new(std::env::temp_dir(), avatars);
+        scene.textures.alpha_channel_by_slot.resize(1, false);
+        scene
+            .textures
+            .register_local_image(local, 0, crate::scene::jobs::AlphaKind::Blend, true);
+        let images = HashMap::new();
+        let mut media = crate::media::MediaManager::default();
+        let mut lines = false;
+        let env = Env {
+            images: &images,
+            media: &mut media,
+            scene: &mut scene,
+            zoom_fraction: 0.0,
+            property_lines: &mut lines,
+            demo: true,
+        };
+        let selected = [Sel { idx: index, face: 0, te }];
+        assert_eq!(default_legacy(&env, &te).diffuse_alpha_mode, alpha_mode::NONE);
+        assert_eq!(
+            default_legacy_for_face(&env, &world, &selected[0]).diffuse_alpha_mode,
+            alpha_mode::BLEND
+        );
+        let mut tool = BuildTool::default();
+        for mode in [alpha_mode::NONE, alpha_mode::MASK, alpha_mode::BLEND] {
+            tool.edit_legacy(&env, &world, &selected, |m| m.diffuse_alpha_mode = mode);
+            assert_eq!(tool.ui.legacy_pending[&(id, 0)].1.as_ref().unwrap().diffuse_alpha_mode, mode);
+            let command = tool.out.last().unwrap();
+            let aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::Cap { body, .. }) = command else {
+                panic!("material PUT")
+            };
+            let body = crate::scene::legacy_mat::unzip_llsd(body.get("Zipped").as_binary()).unwrap();
+            let material = body.get("FullMaterialsPerFace").as_array()[0].get("Material");
+            assert!(material.as_map().is_some(), "explicit alpha must not remove the material");
+            assert_eq!(material.get("DiffuseAlphaMode").as_i32(), i32::from(mode));
+        }
+        assert_eq!(world.objects.get(index).unwrap().te.as_ref().unwrap().face(0).texture, te.texture);
     }
 }

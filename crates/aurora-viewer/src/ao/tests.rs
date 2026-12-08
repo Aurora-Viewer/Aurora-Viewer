@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/ao.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/aoengine.cpp, newview/aoengine.h, newview/aoset.cpp
+//     Copyright (C) 2011, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llinventorybridge.cpp, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::world::{PlayingAnimation, inventory::Inventory};
 use runtime::{Frame, Runtime};
@@ -33,6 +52,66 @@ pub(super) fn signal(state: State, now: Instant) -> PlayingAnimation {
 }
 pub(super) fn step(set: &Set, state: State, index: usize) -> Uuid {
     set.states[&state].steps[index].members[0].asset
+}
+
+#[test]
+fn movement_defaults_stay_running_on_region_except_for_special_pose_owners() {
+    let now = Instant::now();
+    let movement = [
+        State::Walking,
+        State::Running,
+        State::Crouching,
+        State::CrouchWalk,
+        State::Falling,
+        State::FlyingDown,
+        State::FlyingUp,
+        State::Flying,
+        State::FlyingSlow,
+        State::Hovering,
+    ];
+    let raw = [];
+    let ordinary = frame(&raw);
+    for state in movement {
+        assert!(!runtime::stop_region_signal(state, &ordinary), "{state:?}");
+    }
+    for state in [
+        State::Standing,
+        State::Sitting,
+        State::GroundSit,
+        State::Jumping,
+        State::TurningLeft,
+    ] {
+        assert!(runtime::stop_region_signal(state, &ordinary), "{state:?}");
+    }
+
+    // Each special hold decides for itself: the water and anchor holds own
+    // the whole pose, the run hold only the fall it bridges, and the native
+    // running hand-off nothing.
+    let hold = signal(State::Walking, now);
+    let mut swim = frame(&raw);
+    swim.swim_hold = Some((State::SwimmingForward, hold));
+    let mut water_walk = frame(&raw);
+    water_walk.water_walk_hold = Some((State::Walking, hold));
+    let mut outro = frame(&raw);
+    outro.swim_outro = true;
+    let mut anchor = frame(&raw);
+    anchor.anchor_hold = Some(hold);
+    for special in [&swim, &water_walk, &outro, &anchor] {
+        for state in movement {
+            assert!(runtime::stop_region_signal(state, special), "{state:?}");
+        }
+    }
+    let mut run = frame(&raw);
+    run.run_hold = Some(signal(State::Running, now));
+    run.native_running = true;
+    for state in movement {
+        assert_eq!(runtime::stop_region_signal(state, &run), state == State::Falling, "{state:?}");
+    }
+    let mut native = frame(&raw);
+    native.native_running = true;
+    for state in movement {
+        assert!(!runtime::stop_region_signal(state, &native), "{state:?}");
+    }
 }
 
 #[test]
@@ -73,7 +152,9 @@ fn ao_choices_survive_settings_restart_reordering_groups_tracks_and_inactive_sta
         Account {
             enabled: true,
             selected: set.id,
+            mini_open: true,
             animations: runtime.take_choices(Some(&set)).expect("new selection"),
+            set_order: Vec::new(),
         },
     );
     assert!(
@@ -86,6 +167,7 @@ fn ao_choices_survive_settings_restart_reordering_groups_tracks_and_inactive_sta
     assert_eq!(account.animations[&standing_folder], group);
     assert_eq!(account.animations[&track_id], track_link);
     assert_eq!(account.animations[&walking_folder], walk);
+    assert!(account.mini_open, "the mini window preference survives a restart");
     let standing = set.states.get_mut(&State::Standing).expect("standing");
     standing.steps.swap(0, 1);
     standing.tracks[0].members.swap(0, 1);
@@ -669,6 +751,244 @@ fn enhanced_run_uses_stock_fallback_until_the_ao_asset_loads_and_reasserts_only_
     assert!(commands.contains(&(asset, true)));
 }
 
+fn fetched_folder(inv: &mut Inventory, parent: Uuid, id: Uuid, name: &str) {
+    use crate::world::inventory::{FetchState, Folder};
+    inv.folders.insert(
+        id,
+        Folder {
+            info: aurora_net::inventory::InvFolder {
+                id,
+                parent,
+                name: name.into(),
+                type_default: if parent.is_nil() { 8 } else { -1 },
+                version: 1,
+                ..Default::default()
+            },
+            children: Vec::new(),
+            items: Vec::new(),
+            state: FetchState::Fetched,
+            library: false,
+        },
+    );
+    if let Some(parent) = inv.folders.get_mut(&parent) {
+        parent.children.push(id);
+    }
+}
+
+/// `#Aurora/Aurora AO`, `#Firestorm/#AO`, or Alchemy's root, plus one Walking link.
+fn ao_tree(inv: &mut Inventory, source: inventory::Source) -> (Uuid, Uuid) {
+    let root = Uuid::from_u128(0xa0_0000_0000_0001);
+    inv.root = root;
+    fetched_folder(inv, Uuid::nil(), root, "Inventory");
+    let (brand, ao_name) = match source {
+        inventory::Source::Native => (Uuid::from_u128(0xa0_0000_0000_0002), inventory::FOLDER),
+        inventory::Source::Legacy => (Uuid::from_u128(0xa0_0000_0000_0003), "#AO"),
+        inventory::Source::Alchemy => (Uuid::from_u128(0xa0_0000_0000_0004), inventory::ALCHEMY_FOLDER),
+    };
+    let brand_name = match source {
+        inventory::Source::Native => "#Aurora",
+        inventory::Source::Legacy => "#Firestorm",
+        inventory::Source::Alchemy => inventory::ALCHEMY_FOLDER,
+    };
+    let ao = if source == inventory::Source::Alchemy {
+        fetched_folder(inv, root, brand, brand_name);
+        brand
+    } else {
+        fetched_folder(inv, root, brand, brand_name);
+        let ao = Uuid::from_u128(0xa0_0000_0000_0010);
+        fetched_folder(inv, brand, ao, ao_name);
+        ao
+    };
+    let set = Uuid::from_u128(0xa0_0000_0000_0011);
+    let walking = Uuid::from_u128(0xa0_0000_0000_0012);
+    fetched_folder(inv, ao, set, "Day");
+    fetched_folder(inv, set, walking, "Walking");
+    let anim = Uuid::from_u128(0xa0_0000_0000_0020);
+    let link = Uuid::from_u128(0xa0_0000_0000_0021);
+    inv.add_items(vec![
+        aurora_net::inventory::InvItem {
+            id: anim,
+            parent: root,
+            name: "Walk".into(),
+            asset_type: 20,
+            inv_type: 19,
+            asset_id: Uuid::from_u128(0xa0_0000_0000_0099),
+            ..Default::default()
+        },
+        aurora_net::inventory::InvItem {
+            id: link,
+            parent: walking,
+            name: "Walk".into(),
+            desc: "0".into(),
+            asset_type: 24,
+            inv_type: 19,
+            asset_id: anim,
+            ..Default::default()
+        },
+    ]);
+    (brand, set)
+}
+
+fn rename_server(inv: &mut Inventory, id: Uuid, name: &str) {
+    let mut info = inv.folders.get(&id).expect("folder").info.clone();
+    info.name = name.into();
+    info.version = -1;
+    inv.server_updated(vec![info], Vec::new());
+}
+
+#[test]
+fn a_renamed_brand_folder_keeps_the_ao_sets() {
+    for source in [inventory::Source::Native, inventory::Source::Legacy, inventory::Source::Alchemy] {
+        let mut inv = Inventory::default();
+        let (brand, set) = ao_tree(&mut inv, source);
+        let mut catalog = inventory::Catalog::default();
+        catalog.refresh_source(&mut inv, source);
+        assert_eq!(catalog.sets.len(), 1, "{source:?} loaded");
+        assert_eq!(catalog.selected(set).map(|s| s.id), Some(set), "{source:?} selected");
+
+        let original = inv.folders[&brand].info.name.clone();
+        rename_server(&mut inv, brand, &format!("{original} (Unavailable)"));
+        assert!(
+            inv.folders[&brand].info.name.ends_with("(Unavailable)"),
+            "{source:?} rename applied"
+        );
+        catalog.refresh_source(&mut inv, source);
+        assert!(!catalog.loading, "{source:?} still fetched");
+        assert_eq!(catalog.sets.len(), 1, "{source:?} renamed");
+        assert_eq!(catalog.selected(set).map(|s| s.id), Some(set), "{source:?} selection kept");
+
+        rename_server(&mut inv, brand, &original);
+        catalog.refresh_source(&mut inv, source);
+        assert_eq!(catalog.sets.len(), 1, "{source:?} restored");
+
+        catalog.reload(&mut inv);
+        catalog.refresh_source(&mut inv, source);
+        assert_eq!(catalog.sets.len(), 1, "{source:?} reload by name");
+        assert_eq!(catalog.selected(set).map(|s| s.id), Some(set));
+
+        rename_server(&mut inv, brand, &format!("{original} (Unavailable)"));
+        catalog.reload(&mut inv);
+        catalog.refresh_source(&mut inv, source);
+        assert!(catalog.sets.is_empty(), "{source:?} reload while renamed");
+    }
+}
+
+#[test]
+fn a_renamed_ao_root_keeps_the_set() {
+    for source in [inventory::Source::Native, inventory::Source::Legacy] {
+        let mut inv = Inventory::default();
+        let (_brand, set) = ao_tree(&mut inv, source);
+        let mut catalog = inventory::Catalog::default();
+        catalog.refresh_source(&mut inv, source);
+        let root = catalog.root.expect("ao root");
+        let original = inv.folders[&root].info.name.clone();
+        rename_server(&mut inv, root, &format!("{original} (Unavailable)"));
+        catalog.refresh_source(&mut inv, source);
+        assert_eq!(catalog.sets.len(), 1, "{source:?}");
+        assert_eq!(catalog.selected(set).map(|s| s.id), Some(set), "{source:?}");
+    }
+}
+
+/// Folders queued by a mutation, as (parent, name).
+fn queued_folders(change: &aurora_net::inventory::operations::Mutation) -> Vec<(Uuid, String)> {
+    change
+        .operations
+        .iter()
+        .filter_map(|op| match op {
+            aurora_net::inventory::operations::Operation::Folder { parent, name, .. } => Some((*parent, name.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn creating_a_set_while_the_brand_is_renamed_queues_no_second_brand() {
+    // With the AO root loaded.
+    let mut inv = Inventory::default();
+    let (brand, set) = ao_tree(&mut inv, inventory::Source::Native);
+    let mut catalog = inventory::Catalog::default();
+    catalog.refresh(&mut inv);
+    let ao = catalog.root.expect("ao root");
+    rename_server(&mut inv, brand, "#Aurora (Unavailable)");
+    catalog.refresh(&mut inv);
+    let mut night = catalog.selected(set).expect("set").clone();
+    night.name = "Night".into();
+    let (change, _) = inventory::create(&inv, &catalog, &night).expect("create");
+    let queued = queued_folders(&change);
+    assert!(!queued.iter().any(|(_, name)| name == "#Aurora"), "{queued:?}");
+    assert!(queued.contains(&(ao, "Night".into())), "{queued:?}");
+
+    // With the brand alone: the AO root goes into the renamed brand.
+    let mut inv = Inventory::default();
+    let root = Uuid::from_u128(0xb0_0000_0000_0001);
+    let brand = Uuid::from_u128(0xb0_0000_0000_0002);
+    inv.root = root;
+    fetched_folder(&mut inv, Uuid::nil(), root, "Inventory");
+    fetched_folder(&mut inv, root, brand, "#Aurora");
+    let mut catalog = inventory::Catalog::default();
+    catalog.refresh(&mut inv);
+    assert_eq!(catalog.native_brand(), Some(brand));
+    rename_server(&mut inv, brand, "#Aurora (Unavailable)");
+    catalog.refresh(&mut inv);
+    assert_eq!(catalog.native_brand(), Some(brand));
+    let (change, _) = inventory::create(&inv, &catalog, &night).expect("create");
+    let queued = queued_folders(&change);
+    assert!(!queued.iter().any(|(_, name)| name == "#Aurora"), "{queued:?}");
+    assert!(queued.contains(&(brand, inventory::FOLDER.into())), "{queued:?}");
+}
+
+#[test]
+fn the_requested_ao_root_name_wins_over_a_kept_old_root() {
+    let mut inv = Inventory::default();
+    let (brand, set) = ao_tree(&mut inv, inventory::Source::Native);
+    let mut catalog = inventory::Catalog::default();
+    catalog.refresh(&mut inv);
+    let old = catalog.root.expect("ao root");
+    // A stale cache showed only `#Aurora/AO`.
+    rename_server(&mut inv, old, inventory::OLD_FOLDER);
+    catalog.refresh(&mut inv);
+    assert_eq!(catalog.root, Some(old));
+    assert_eq!(catalog.selected(set).map(|s| s.id), Some(set));
+    // The brand's next snapshot also lists `Aurora AO`: it is authoritative,
+    // and bootstrap must not rename `AO` into a second one.
+    let native = Uuid::from_u128(0xa0_0000_0000_0030);
+    fetched_folder(&mut inv, brand, native, inventory::FOLDER);
+    inv.generation += 1;
+    catalog.refresh(&mut inv);
+    assert_eq!(catalog.root, Some(native));
+    assert!(catalog.sets.is_empty());
+}
+
+#[test]
+fn an_ao_folder_deleted_elsewhere_is_not_kept() {
+    for deleted in ["ao root", "brand"] {
+        let mut inv = Inventory::default();
+        let (brand, _set) = ao_tree(&mut inv, inventory::Source::Native);
+        let mut catalog = inventory::Catalog::default();
+        catalog.refresh(&mut inv);
+        assert_eq!(catalog.sets.len(), 1);
+        // A parent snapshot without the folder replaces its children; the
+        // folder's own record stays behind with its old parent.
+        let parent = if deleted == "brand" { inv.root } else { brand };
+        let kept: Vec<_> = inv.folders[&parent]
+            .children
+            .iter()
+            .filter(|id| **id != brand && Some(**id) != catalog.root)
+            .map(|id| inv.folders[id].info.clone())
+            .collect();
+        inv.apply(vec![aurora_net::inventory::FolderContents {
+            folder_id: parent,
+            owner_id: Uuid::nil(),
+            version: 2,
+            folders: kept,
+            items: Vec::new(),
+        }]);
+        catalog.refresh(&mut inv);
+        assert!(catalog.root.is_none(), "{deleted}");
+        assert!(catalog.sets.is_empty(), "{deleted}");
+    }
+}
+
 #[test]
 fn inventory_round_trip_preserves_firestorm_options_and_originals() {
     let (mut inv, mut set) = fixture();
@@ -776,18 +1096,113 @@ fn locomotion_changes_stop_owned_and_replaced_system_animations_and_preserve_ges
     );
     let raw = [signal(State::Walking, now + Duration::from_secs(2)), gesture];
     let (_, cmd) = runtime.update(Some(&set), frame(&raw), now + Duration::from_secs(2), |_| true, |_| 0);
-    assert_eq!(
-        cmd,
-        vec![
-            (old.id, false),
-            (State::Walking.motion(), false),
-            (step(&set, State::Walking, 0), true)
-        ]
-    );
+    assert_eq!(cmd, vec![(old.id, false), (step(&set, State::Walking, 0), true)]);
     runtime.paused = true;
     let (pose, cmd) = runtime.update(Some(&set), frame(&raw), now + Duration::from_secs(3), |_| true, |_| 0);
     assert_eq!(pose, raw);
-    assert_eq!(cmd, vec![(step(&set, State::Walking, 0), false), (State::Walking.motion(), true)]);
+    assert_eq!(cmd, vec![(step(&set, State::Walking, 0), false)]);
+}
+
+#[test]
+fn ordinary_walk_and_run_overrides_leave_region_movement_running() {
+    let (_, set) = fixture();
+    let now = Instant::now();
+    for state in [State::Walking, State::Running] {
+        let mut runtime = Runtime::default();
+        let mut raw = vec![signal(state, now)];
+        let (pose, commands) = runtime.update(Some(&set), frame(&raw), now, |_| true, |_| 0);
+        assert!(pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+        let mut stopped_default = commands.contains(&(state.motion(), false));
+        echo_simulator_commands(&mut raw, &commands, state, now);
+
+        // OpenSimulator changes a default animation to STAND when it receives
+        // STOP. Since ordinary walk/run must never be stopped, repeated
+        // simulator echoes leave the selected locomotion state intact.
+        for elapsed in [100, 1_000, 3_000] {
+            let at = now + Duration::from_millis(elapsed);
+            let (pose, commands) = runtime.update(Some(&set), frame(&raw), at, |_| true, |_| 0);
+            assert_eq!(runtime.current, Some(state));
+            assert!(pose.iter().any(|animation| animation.id == step(&set, state, 0)));
+            stopped_default |= commands.contains(&(state.motion(), false));
+            echo_simulator_commands(&mut raw, &commands, state, at);
+        }
+        assert!(!stopped_default);
+    }
+}
+
+#[test]
+fn ordinary_ground_run_with_the_run_hold_leaves_the_stock_run_on_the_region() {
+    // A normal run on supported ground: the movement enhancer's run hold and
+    // the native running hand-off are both set for the whole run.
+    let (_, set) = fixture();
+    let now = Instant::now();
+    let run = signal(State::Running, now);
+    let mut runtime = Runtime::default();
+    let mut raw = vec![run];
+    let mut stopped_default = false;
+    for elapsed in [0, 100, 1_000, 3_000] {
+        let at = now + Duration::from_millis(elapsed);
+        let mut f = frame(&raw);
+        f.run_hold = Some(run);
+        f.native_running = true;
+        let (pose, commands) = runtime.update(Some(&set), f, at, |_| true, |_| 0);
+        assert_eq!(runtime.current, Some(State::Running));
+        assert!(pose.iter().any(|animation| animation.id == step(&set, State::Running, 0)));
+        assert!(!pose.iter().any(|animation| animation.id == run.id), "the local AO masks stock RUN");
+        stopped_default |= commands.contains(&(run.id, false));
+        echo_simulator_commands(&mut raw, &commands, State::Running, at);
+    }
+    assert!(!stopped_default, "a STOP of RUN resets OpenSimulator to STAND");
+    assert!(raw.contains(&run), "observers keep the region's run");
+}
+
+#[test]
+fn a_flickering_run_hold_never_starts_the_stock_fall_again() {
+    // Bumpy ground: the run hold comes and goes while the region reports a
+    // fall. The fall the hold stopped is forgotten without a START.
+    let (_, set) = fixture();
+    let now = Instant::now();
+    let run = signal(State::Running, now);
+    let fall = signal(State::Falling, now + Duration::from_millis(50));
+    let mut runtime = Runtime::default();
+    let mut f = frame(std::slice::from_ref(&run));
+    f.run_hold = Some(run);
+    runtime.update(Some(&set), f, now, |_| true, |_| 0);
+    let mut raw = vec![fall];
+    let mut starts = 0;
+    let mut stops = 0;
+    for (i, hold) in [true, false, true, false, true].into_iter().enumerate() {
+        let at = now + Duration::from_millis(100 + 100 * i as u64);
+        let mut f = frame(&raw);
+        f.run_hold = hold.then_some(run);
+        let (_, commands) = runtime.update(Some(&set), f, at, |_| true, |_| 0);
+        starts += commands.iter().filter(|change| **change == (fall.id, true)).count();
+        stops += commands.iter().filter(|change| **change == (fall.id, false)).count();
+        // Second Life ends a stopped fall without a replacement default.
+        for (id, start) in &commands {
+            if !*start {
+                raw.retain(|animation| animation.id != *id);
+            }
+        }
+    }
+    assert_eq!(starts, 0, "no START of a stock motion");
+    assert_eq!(stops, 1, "one STOP, not a START / STOP pair per flicker");
+}
+
+fn echo_simulator_commands(raw: &mut Vec<PlayingAnimation>, commands: &[(Uuid, bool)], state: State, now: Instant) {
+    for (id, start) in commands {
+        if *start {
+            if *id != state.motion() && !raw.iter().any(|animation| animation.id == *id) {
+                raw.push(PlayingAnimation::from_signal(*id, 2, now, None));
+            }
+        } else if *id == state.motion() {
+            // OpenSimulator resets a stopped default movement animation to STAND.
+            raw.retain(|animation| animation.id != state.motion() && animation.id != State::Standing.motion());
+            raw.push(signal(State::Standing, now));
+        } else {
+            raw.retain(|animation| animation.id != *id);
+        }
+    }
 }
 
 #[test]
@@ -870,7 +1285,7 @@ fn typing_is_concurrent_and_completed_nonloops_do_not_restart() {
     r.finished(walk);
     let raw = [raw[0], signal(State::Typing, now + Duration::from_secs(1))];
     let (_, cmd) = r.update(Some(&set), frame(&raw), now + Duration::from_secs(1), |_| true, |_| 0);
-    assert_eq!(cmd, vec![(step(&set, State::Typing, 0), true), (State::Walking.motion(), true)]);
+    assert_eq!(cmd, vec![(step(&set, State::Typing, 0), true)]);
     let (pose, cmd) = r.update(Some(&set), frame(&raw), now + Duration::from_secs(2), |_| true, |_| 0);
     assert!(cmd.is_empty());
     assert!(!pose.iter().any(|a| a.id == walk));
@@ -954,7 +1369,7 @@ fn animation_groups_and_tracks_cycle_independently_of_locomotion() {
     let raw = [signal(State::Walking, now)];
     let (pose, cmd) = r.update(Some(&set), frame(&raw), now, |_| true, |_| 0);
     assert_eq!(cmd.iter().filter(|(_, start)| *start).count(), 4);
-    assert!(cmd.contains(&(State::Walking.motion(), false)));
+    assert!(!cmd.contains(&(State::Walking.motion(), false)));
     assert!(pose.iter().any(|p| p.id == a));
     assert!(pose.iter().any(|p| p.id == b));
     let (_, cmd) = r.update(Some(&set), frame(&raw), now + Duration::from_secs(1), |_| true, |_| 0);
@@ -1373,4 +1788,102 @@ fn held_changes_keep_the_last_change_of_each_animation() {
     runtime::hold_changes(&mut held, vec![(b, false), (c, true)]);
     runtime::hold_changes(&mut held, vec![(a, true)]);
     assert_eq!(held, vec![(b, false), (c, true), (a, true)]);
+}
+
+/// FloaterAO::handleDragAndDrop takes a selection of animations
+/// (ACCEPT_YES_MULTI): one request links them all after the entries already
+/// there, in name order; one entry that is not an animation refuses the batch.
+#[test]
+fn a_dropped_selection_of_animations_is_linked_in_one_request() {
+    use crate::world::inventory::actions;
+    use aurora_net::inventory::operations::Operation;
+    let (mut inv, set) = fixture();
+    let mut picked: Vec<Animation> = Vec::new();
+    for config in set.states.values() {
+        for a in config.steps.iter().flat_map(|s| &s.members) {
+            if !picked.iter().any(|p| p.name == a.name) {
+                picked.push(a.clone());
+            }
+        }
+    }
+    assert!(picked.len() >= 3, "the demo set has several animations");
+    let picked = &picked[..3];
+    let mut ids: Vec<Uuid> = picked.iter().map(|a| a.original).collect();
+    ids.reverse();
+    let mut names: Vec<String> = picked.iter().map(|a| a.name.clone()).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    let before = set.states[&State::Standing].steps.len();
+
+    // the same entry twice is linked once
+    let mut doubled = ids.clone();
+    doubled.push(ids[0]);
+    let change = inventory::add_many(&inv, &set, State::Standing, &doubled, None).expect("batch");
+    let [Operation::Links { parent, links }] = change.operations.as_slice() else {
+        panic!("one links request: {:?}", change.operations)
+    };
+    assert_eq!(*parent, set.states[&State::Standing].folder);
+    assert_eq!(links.iter().map(|l| l.name.clone()).collect::<Vec<_>>(), names);
+    assert_eq!(
+        links.iter().map(|l| l.desc.clone()).collect::<Vec<_>>(),
+        (before..before + 3).map(|n| n.to_string()).collect::<Vec<_>>()
+    );
+    assert!(inventory::editable(&inv, &change, &Default::default()));
+    actions::demo_mutate(&mut inv, Uuid::from_u128(1), change).expect("saved");
+    let mut catalog = inventory::Catalog::default();
+    catalog.refresh(&mut inv);
+    let steps = &catalog.selected(set.id).expect("set").states[&State::Standing].steps;
+    assert_eq!(steps.len(), before + 3);
+    assert_eq!(steps[before..].iter().map(|s| s.name.clone()).collect::<Vec<_>>(), names);
+
+    // a folder, an unknown id or nothing at all: the whole batch is refused
+    for refused in [vec![ids[0], set.id], vec![Uuid::from_u128(0xdead), ids[1]], vec![]] {
+        let reason = inventory::add_many(&inv, &set, State::Standing, &refused, None).expect_err("refused");
+        assert_eq!(reason, aurora_i18n::tr!("ao-not-animation"));
+    }
+
+    // a state with no folder yet gets it once, holding the whole batch
+    let empty = State::ALL
+        .into_iter()
+        .find(|s| !set.states.contains_key(s))
+        .expect("a state without a folder");
+    let change = inventory::add_many(&inv, &set, empty, &ids, None).expect("new state");
+    let folders: Vec<Uuid> = change
+        .operations
+        .iter()
+        .filter_map(|op| match op {
+            Operation::Folder { id, parent, .. } if *parent == set.id => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(folders.len(), 1, "{:?}", change.operations);
+    assert!(matches!(
+        change.operations.last(),
+        Some(Operation::Links { parent, links }) if *parent == folders[0] && links.len() == 3 && links[0].desc == "0"
+    ));
+}
+
+/// "Your sets" keeps the order the user dragged, the sets not placed after
+/// it by name; a move keeps the whole order as shown.
+#[test]
+fn the_set_order_is_kept_and_new_sets_follow_by_name() {
+    let set = |n: u128, name: &str| Set {
+        id: Uuid::from_u128(n),
+        name: name.into(),
+        sits: false,
+        smart: false,
+        mouselook: false,
+        default: false,
+        states: HashMap::new(),
+    };
+    let sets = [set(1, "Alpha"), set(2, "Beta"), set(3, "Gamma")];
+    let mut account = Account::default();
+    let names = |a: &Account| a.ordered(&sets).iter().map(|s| s.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(&account), ["Alpha", "Beta", "Gamma"], "by name at first");
+    let shown: Vec<Uuid> = account.ordered(&sets).iter().map(|s| s.id).collect();
+    account.move_set(&shown, 2, 0);
+    assert_eq!(names(&account), ["Gamma", "Alpha", "Beta"]);
+    // a set made later, and one gone: placed after, by name
+    let more = [set(1, "Alpha"), set(3, "Gamma"), set(4, "Delta")];
+    let names: Vec<_> = account.ordered(&more).iter().map(|s| s.name.clone()).collect();
+    assert_eq!(names, ["Gamma", "Alpha", "Delta"]);
 }

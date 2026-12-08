@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerregion.cpp, newview/llviewerregion.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The session's side of the per-region object caches (objcache.rs): which
 //! simulator has which cache, and their files kept off the session loop.
 //!
@@ -288,9 +299,9 @@ mod tests {
         let addrs = simulators.each_ref().map(|s| s.local_addr().expect("address"));
         let (events, _received) = crossbeam_channel::unbounded();
         let sh = Shared {
-            http: reqwest::Client::new(),
-            login_http: reqwest::Client::new(),
-            caps_http: reqwest::Client::new(),
+            http: crate::test_http_client(),
+            login_http: crate::test_http_client(),
+            caps_http: crate::test_http_client(),
             events: crate::EventSender(events),
             controls: Arc::new(Mutex::new(AgentControls::default())),
             stats: Arc::new(NetStats::default()),
@@ -329,9 +340,11 @@ mod tests {
         let (inventory_udp_tx, _) = mpsc::unbounded_channel();
         let (object_cache, mut files) = ObjectCaches::new(Some(dir.clone()));
         let mut session = Session {
+            default_perms: Default::default(),
             sh: &sh,
-            sock,
+            sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login,
+            second_life: false,
             sims: addrs.map(|addr| (addr, Sim::new(addr, 10))).into(),
             main: Some(addrs[0]),
             last_run_sent: None,
@@ -352,6 +365,8 @@ mod tests {
             far: FarStep::new(Instant::now()),
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
+            interest_regions: Vec::new(),
+            interest_list: crate::InterestListMode::Default,
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -370,10 +385,14 @@ mod tests {
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
+            inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: inventory_copies::Pending::default(),

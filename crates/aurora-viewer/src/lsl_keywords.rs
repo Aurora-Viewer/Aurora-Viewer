@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewscript.cpp, newview/llsyntaxid.cpp
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/keywords_lsl_default.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The LSL keywords of the script editor: the bundled catalog (taken from
 //! keywords_lsl_default.xml), or the one the simulator names in its
 //! SimulatorFeatures (LSLSyntaxId) and serves through LSLSyntax.
@@ -73,7 +87,7 @@ impl Catalog {
     /// (FILENAME_DEFAULT_LUA, indra/newview/llsyntaxid.cpp). No LSL extras.
     fn lua() -> Catalog {
         // Invariant: a bundled, tested build-time asset, not input.
-        let doc = aurora_llsd::from_xml(include_bytes!("../assets/slua/keywords_lua_default.xml")).expect("valid bundled SLua keywords");
+        let doc = aurora_llsd::from_xml(BUNDLED_LUA_XML).expect("valid bundled SLua keywords");
         let keywords = aurora_net::lsl_syntax::keywords(&doc).expect("bundled SLua keywords of the expected version");
         let (words, entries) = Self::collect(keywords);
         Catalog { id: None, words, entries }
@@ -216,6 +230,10 @@ fn lua_registry() -> &'static Registry {
     static REGISTRY: OnceLock<Registry> = OnceLock::new();
     REGISTRY.get_or_init(Registry::default)
 }
+
+/// keywords_lua_default.xml as bundled: the catalog's source, and the file
+/// the editor sync serves when the region gives no SLua keywords.
+pub const BUNDLED_LUA_XML: &[u8] = include_bytes!("../assets/slua/keywords_lua_default.xml");
 
 /// The bundled SLua catalog, parsed on first use (about 700 KB of XML).
 fn bundled_lua() -> &'static Catalog {

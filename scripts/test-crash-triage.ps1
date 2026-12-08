@@ -141,6 +141,37 @@ try {
     Assert-Triage ((@($bareSig.Frames)[0]) -eq "unsymbolized $id" -and $bareSig.Id -ne $sig.Id) 'Without symbols the signature must name the build.'
     Assert-Triage ($null -eq (Get-TriageTitle $r $bareSig)) 'Without symbols the title stays as the viewer wrote it.'
 
+    # A thread of another program's DLL, with no frame of the viewer (#3006,
+    # #2361): signed by that module's offsets and its own debug id, whatever
+    # the viewer's build.
+    $hookStack = @('00 osmimhk64+0x40835', '01 osmimhk64+0x3eed3', '02 osmimhk64+0x77c42', '03 osmimhk64+0x71d1c', '04 kernel32+0x2dda7', '05 ntdll+0x7ee4c')
+    $hookId = '55CE45CBC86A47389529E1ABEDFC1BE61'
+    $hookReport = (New-Report 'Native exception 0xC0000005' $hookStack) -replace '(kernelbase id=\S+ code=\S+)', "`$1`nosmimhk64 id=$hookId code=69A5F5AA11d000"
+    $hook = Read-CrashReport $hookReport
+    $hookSig = Get-CrashSignature $hook (Get-SymbolizedFrames $hook $symFile)
+    Assert-Triage ((@($hookSig.Frames) -join '|') -eq 'osmimhk64+0x40835|osmimhk64+0x3eed3|osmimhk64+0x77c42') "Unexpected foreign module signature frames: $(@($hookSig.Frames) -join '|')"
+    Assert-Triage ((Get-TriageTitle $hook $hookSig) -eq 'Crash: native exception 0xC0000005 in osmimhk64+0x40835') 'A foreign module crash is titled by its place.'
+    $otherBuild = Read-CrashReport ($hookReport -replace $id, '00112233445566778899AABBCCDDEEFF1')
+    Assert-Triage ((Get-CrashSignature $otherBuild (Get-SymbolizedFrames $otherBuild $null)).Id -eq $hookSig.Id) 'The same DLL crash under another viewer build must be the same crash.'
+    $otherDll = Read-CrashReport ($hookReport -replace $hookId, '11111111111111111111111111111111A')
+    Assert-Triage ((Get-CrashSignature $otherDll (Get-SymbolizedFrames $otherDll $null)).Id -ne $hookSig.Id) 'Another version of the DLL is another crash.'
+    $otherPlace = Read-CrashReport ($hookReport -replace '0x40835', '0x41000')
+    Assert-Triage ((Get-CrashSignature $otherPlace (Get-SymbolizedFrames $otherPlace $null)).Id -ne $hookSig.Id) 'Another place in the DLL is another crash, even on the same build.'
+    $codeOnlyReport = $hookReport -replace " id=$hookId", ''
+    $codeOnly = Read-CrashReport $codeOnlyReport
+    $codeSig = Get-CrashSignature $codeOnly (Get-SymbolizedFrames $codeOnly $null)
+    Assert-Triage (-not $codeSig.UnidentifiedModule) 'A module with a code ID can be deduplicated.'
+    $otherCode = Read-CrashReport ($codeOnlyReport -replace '69A5F5AA11d000', '69A5F5AB11d000')
+    Assert-Triage ((Get-CrashSignature $otherCode (Get-SymbolizedFrames $otherCode $null)).Id -ne $codeSig.Id) 'Distinct code IDs must keep the reports apart.'
+    $unknown = Read-CrashReport ($codeOnlyReport -replace 'osmimhk64 code=69A5F5AA11d000', 'osmimhk64')
+    $unknownFrames = Get-SymbolizedFrames $unknown $null
+    $unknownSig = Get-CrashSignature $unknown $unknownFrames
+    Assert-Triage $unknownSig.UnidentifiedModule 'A module without a debug or code ID needs manual triage.'
+    Assert-Triage (-not (Get-TriageSignature (Format-TriageSection $unknownFrames '' $unknownSig))) 'An unknown module must not become a reference for automatic duplicate closure.'
+    # Only system frames: still the viewer build's signature, as before.
+    $systemOnly = Read-CrashReport (New-Report 'Native exception 0xC0000005' @('00 kernelbase+0x1234', '01 ntdll+0x7ee4c'))
+    Assert-Triage ((@((Get-CrashSignature $systemOnly (Get-SymbolizedFrames $systemOnly $null)).Frames)[0]) -eq "unsymbolized $id") 'A stack of system frames alone keeps the build signature.'
+
     # The section: added once, replaced on a new run, the report kept.
     $section = Format-TriageSection $frames 'Aurora-Viewer-v0.8.0-windows-x64-symbols.zip' $sig
     $body = Merge-TriageSection $native $section
@@ -238,9 +269,20 @@ try {
     Assert-Triage ((Get-TriageTitle $shutdown $shutdownSig) -eq 'Crash: unexpected shutdown, NVIDIA RTX 40, viewer and watcher stopped together, window answering (Windows)') 'Unexpected shutdown title.'
     $killed = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0x00000001 (ended from outside, as by Task Manager, or exit(1)) |`n| Window | never shown |")
     Assert-Triage ((@((Get-ReportSignature $killed @()).Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|ended from outside|window never shown|Windows') 'An exit from outside has its own group.'
+    # A meaning the viewer gives a code later keeps the code's group: the
+    # reports of older versions show the bare code.
+    $hung = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |`n| Window | answering until the end |")
+    $hungBare = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF |`n| Window | answering until the end |")
+    Assert-Triage ((@((Get-ReportSignature $hung @()).Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|exit code 0xCFFFFFFF|window answering|Windows') "A named exit code keys: $(@((Get-ReportSignature $hung @()).Frames) -join '|')"
+    Assert-Triage ((Get-ReportSignature $hung @()).Id -eq (Get-ReportSignature $hungBare @()).Id) 'A named exit code is the group of the bare one.'
     $restart = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | not seen: Windows started again right after (system crash, power loss or forced restart) |')
     Assert-Triage ((Get-ReportSignature $restart @()).Frames[2] -eq 'system restarted') 'A restart of the system has its own group.'
     Assert-Triage ((Get-ReportSignature $restart @()).Id -ne $shutdownSig.Id -and $shutdownSig.Id -ne $lostSig.Id) 'Each way of ending is its own group.'
+    # A window that answered again just before the end stays with the
+    # windows that answered: the same exit code keeps one group.
+    $lateFreeze = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |`n| Window | answering again 1 s before the end, after not answering for about 12 s |")
+    Assert-Triage ((Get-ReportSignature $lateFreeze @()).Frames[3] -eq 'window answering') "A late freeze keys: $(@((Get-ReportSignature $lateFreeze @()).Frames) -join '|')"
+    Assert-Triage ((Get-ReportSignature $lateFreeze @()).Id -eq (Get-ReportSignature $hung @()).Id) 'A late freeze joins the group of the windows that answered.'
     Write-Host 'Crash triage tests passed.'
 }
 finally {

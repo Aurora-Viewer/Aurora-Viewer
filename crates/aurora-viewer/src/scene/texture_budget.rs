@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llrender/llimagegl.cpp, llrender/llimagegl.h, newview/llviewertexture.cpp,
+//   newview/llviewertexture.h, newview/llviewertexturelist.cpp,
+//   newview/llviewertexturelist.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Texture memory budget: how much video memory the streamed textures may
 //! hold now, and how hard to press on them when they hold more.
 //!
@@ -246,6 +259,35 @@ pub struct Reading {
 pub const BACKGROUNDED_AFTER: Duration = Duration::from_secs(60);
 pub const MINIMIZED_AFTER: Duration = Duration::from_secs(1);
 
+/// Why the highest step is held on purpose: the window stepped back and
+/// gives its textures' video memory back, the memory is not short (the
+/// resource monitor says so rather than warn, `ui/monitor/overview.rs`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SteppedBack {
+    /// Gaming mode (`Textures::set_stepped_back`).
+    GamingMode,
+    Minimized,
+    /// Not in front for a minute (`BACKGROUNDED_AFTER`).
+    Behind,
+}
+
+/// The step held for a window in the background ([`Pressure::held`]),
+/// and why; None when nothing holds it, or when the viewer is past the
+/// driver's budget now (`crowded`, the reading of this pass): the memory
+/// is short then, as the monitor's warning says.
+pub fn stepped_back(held: bool, crowded: bool, gaming_mode: bool, minimized: bool) -> Option<SteppedBack> {
+    if !held || crowded {
+        return None;
+    }
+    Some(if gaming_mode {
+        SteppedBack::GamingMode
+    } else if minimized {
+        SteppedBack::Minimized
+    } else {
+        SteppedBack::Behind
+    })
+}
+
 /// Whether the window has been in the background long enough to give its
 /// textures back, see the module.
 #[derive(Debug, Default)]
@@ -297,6 +339,19 @@ impl Background {
     /// GPU each: both fell to 1 or 2 fps.
     pub fn paused(&self) -> bool {
         self.crowded
+    }
+
+    /// Whether every texture goes down to its last level, the avatars'
+    /// bakes too (those of a fixed size, HUDs and the interface excepted),
+    /// rather than only the objects' as at the highest step:
+    /// the window paused behind ([`Background::paused`]), or gaming mode
+    /// (`stepped_back`) once its textures went. Gaming mode draws nothing
+    /// either, and the bakes were what it kept in a crowd: about 1.6 GB of
+    /// textures with 58 avatars around, under 1 GB in a quiet region
+    /// (#4155). They load back from the disk cache once it ends. Not in the
+    /// Legacy Viewer, which has no gaming mode.
+    pub fn drops_all(&self, stepped_back: bool) -> bool {
+        self.crowded || (stepped_back && self.away)
     }
 }
 
@@ -674,6 +729,19 @@ mod tests {
     }
 
     #[test]
+    fn the_step_held_for_a_window_stepped_back_says_why_unless_the_memory_is_short() {
+        assert_eq!(stepped_back(false, false, true, false), None, "nothing held");
+        assert_eq!(stepped_back(true, false, true, true), Some(SteppedBack::GamingMode));
+        assert_eq!(stepped_back(true, false, false, true), Some(SteppedBack::Minimized));
+        assert_eq!(stepped_back(true, false, false, false), Some(SteppedBack::Behind));
+        assert_eq!(
+            stepped_back(true, true, true, false),
+            None,
+            "past the driver's budget: a real shortage"
+        );
+    }
+
+    #[test]
     fn a_window_behind_for_a_minute_or_minimised_for_a_second_gives_its_textures_back() {
         let t0 = Instant::now();
         let s = Duration::from_secs;
@@ -695,6 +763,41 @@ mod tests {
         let mut f = Background::default();
         assert!(!f.update(t0, true, true, false));
         assert!(f.update(t0 + s(2), true, true, false));
+        // gaming mode counts as minimised, in front (Textures::set_stepped_back):
+        // a second, then back once it ends
+        let mut g = Background::default();
+        assert!(!g.update(t0, true, true, false));
+        assert!(g.update(t0 + MINIMIZED_AFTER, true, true, false));
+        assert!(g.update(t0 + s(30), true, true, false), "they stay gone while it lasts");
+        assert!(!g.update(t0 + s(31), true, false, false), "it ended: textures load again");
+    }
+
+    /// Gaming mode lets every texture go, the bakes too, as the pause
+    /// behind does (#4155); a window only minimised or behind keeps its
+    /// bakes, as in the Legacy Viewer, and its 3D drawing.
+    #[test]
+    fn gaming_mode_drops_every_texture_without_pausing_the_drawing() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        // gaming mode: its second, then everything goes until it ends
+        let mut g = Background::default();
+        g.update(t0, true, true, false);
+        assert!(!g.drops_all(true), "not before its textures go");
+        g.update(t0 + MINIMIZED_AFTER, true, true, false);
+        assert!(g.drops_all(true));
+        assert!(!g.paused(), "gaming mode pauses the drawing itself, under budget");
+        g.update(t0 + s(30), true, false, false);
+        assert!(!g.drops_all(true), "it ended");
+        // minimised alone: the objects' textures go, the bakes stay
+        let mut m = Background::default();
+        m.update(t0, false, true, false);
+        assert!(m.update(t0 + MINIMIZED_AFTER, false, true, false));
+        assert!(!m.drops_all(false));
+        // past the driver's budget behind: everything goes, gaming mode or not
+        let mut c = Background::default();
+        c.update(t0, false, false, true);
+        assert!(c.paused());
+        assert!(c.drops_all(false) && c.drops_all(true));
     }
 
     #[test]

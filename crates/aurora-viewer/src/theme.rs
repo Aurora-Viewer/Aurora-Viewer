@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lllineeditor.cpp, llui/lllineeditor.h, newview/llmaniptranslate.cpp,
+//   newview/llmaniptranslate.h, llui/lltextbox.cpp, llui/lltextbox.h,
+//   llui/lltexteditor.cpp, llui/lltexteditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Customisable egui theme. Defaults follow the Aurora brand palette
 //! (subtle glass, violet/indigo accents on navy). Users can override any color in
 //! `theme.json` in the config directory.
@@ -102,6 +115,11 @@ pub struct Palette {
     pub warn: Color32,
     pub danger_dim: Color32,
     pub indigo_light: Color32,
+    /// The Z axis of the build tools: the skin's light indigo, which the
+    /// interface accent does not recolour (X and Y are `danger`, `success`).
+    /// The Legacy Viewer keeps red, green and blue whatever the skin
+    /// (LLManipTranslate::renderArrow, indra/newview/llmaniptranslate.cpp).
+    pub axis_z: Color32,
     /// Text and icons on a face filled with the accent (primary button,
     /// selected tool, checked box): `ink` belongs to the panels, and a skin
     /// may give them a dark one.
@@ -149,11 +167,16 @@ impl Theme {
     }
 
     pub fn palette_for(&self, vision: crate::colorblind::Vision) -> Palette {
-        let base = if crate::high_contrast::current() {
+        let mut base = if crate::high_contrast::current() {
             crate::high_contrast::palette()
         } else {
             crate::interface_colors::apply(self.skin_palette(), &crate::interface_colors::current())
         };
+        // Disable glass (Preferences › Accessibility): keep the skin's
+        // colours, drop the frosted pass, the world never shows through.
+        if crate::disable_glass::current() {
+            base.panel_alpha = 255;
+        }
         crate::colorblind::palette(base, vision)
     }
 
@@ -180,6 +203,7 @@ impl Theme {
             warn: hex(&self.warn),
             danger_dim: hex(&self.danger_dim),
             indigo_light: hex(&self.indigo_light),
+            axis_z: hex(&self.indigo_light),
             on_accent: hex(&self.on_accent),
             panel_alpha: self.panel_alpha,
             high_contrast: false,
@@ -307,6 +331,7 @@ impl Theme {
         ctx.replace_widget_theme::<egui::widget_style::TextEditStyle>(FieldSize);
         // every interface context goes through here
         crate::ui::click_away_focus::install(ctx);
+        crate::ui::keyboard_focus::install(ctx, &p);
     }
 }
 

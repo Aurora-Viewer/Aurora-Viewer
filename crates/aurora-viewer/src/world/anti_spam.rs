@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/NACLantispam.cpp
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//   newview/llimprocessing.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session-local flood protection, following NACLAntiSpamQueue::checkEntry
 //! and NACLAntiSpamRegistry::checkQueue (indra/newview/NACLantispam.cpp).
 //! Blocks last until reset or logout; they never modify the server mute list.
@@ -250,7 +264,7 @@ impl World {
             NetEvent::AttachedSound { sound, object, owner, .. } => !sound.is_nil() && self.anti_spam_sound(Queue::Sound, *object, *owner),
             NetEvent::PreloadSounds(sounds) => {
                 sounds.retain(|s| {
-                    !self.mutes.is_muted_id(&s.object)
+                    self.object_block_entry(&s.object).is_none()
                         && !self.mutes.sounds_muted(&s.owner)
                         && !self.anti_spam_sound(Queue::SoundPreload, s.object, s.owner)
                 });

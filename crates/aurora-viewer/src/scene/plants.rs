@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lldrawpooltree.cpp, newview/lldrawpooltree.h, newview/llface.cpp,
+//   newview/llface.h, newview/llvograss.cpp, newview/llvograss.h,
+//   newview/llvotree.cpp, newview/llvotree.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Linden trees and grass in the scene (LLVOTree, LLVOGrass): which
 //! geometry they get, how it is placed and textured, and the grass that
 //! follows the terrain under it.
@@ -89,6 +102,14 @@ pub(super) fn plant_face(o: &Object) -> Option<TextureFace> {
     })
 }
 
+/// `@setcam_textures` covers trees (LLDrawPoolTree::renderDeferred binds
+/// sDefaultDiffuseImagep while textures are off), not grass: its faces are
+/// neither volumes nor particles, which LLFace::setDefaultTexture alone
+/// switches (indra/newview/llface.cpp).
+pub(super) fn takes_camera_texture(o: &Object) -> bool {
+    o.pcode != LL_PCODE_LEGACY_GRASS
+}
+
 /// The scene level of a plant that is not drawn (tree_detail.rs).
 pub(super) const NOT_DRAWN: u8 = u8::MAX;
 
@@ -132,19 +153,6 @@ pub(super) struct GrassBuilt {
 }
 
 impl Scene {
-    /// The box a selected plant is outlined with (build/silhouette.rs):
-    /// around what is drawn, not its object scale (a tree's is no size of
-    /// it). Centre, rotation and half size; None until its geometry is in.
-    pub(crate) fn plant_box(&self, world: &World, idx: usize, pos: Vec3, rot: Quat) -> Option<(Vec3, Quat, Vec3)> {
-        let o = world.objects.get(idx)?;
-        let key = self.gpu.get(idx)?.geom?;
-        let model = plant_model(key, o, pos, rot)?;
-        let geom = self.geom_ready(&key)?;
-        let (scale, rotation, _) = model.to_scale_rotation_translation();
-        let center = model.transform_point3((geom.min + geom.max) * 0.5);
-        Some((center, rotation, (geom.max - geom.min) * 0.5 * scale))
-    }
-
     /// Build grass geometry `key` for object `idx` at render position
     /// `pos`, unless it is already there.
     pub(super) fn request_grass(&mut self, renderer: &mut Renderer, world: &World, idx: usize, key: GeomKey, pos: Vec3) {
@@ -300,5 +308,18 @@ mod tests {
     #[test]
     fn tree_levels_run_the_other_way() {
         assert_eq!([tree_lod(3), tree_lod(2), tree_lod(1), tree_lod(0)], [0, 1, 2, 3]);
+    }
+
+    /// LLDrawPoolTree::renderDeferred and LLFace::setDefaultTexture: the
+    /// forced texture covers trees and ordinary prims, never grass.
+    #[test]
+    fn rlva_camera_textures_cover_trees_but_not_grass() {
+        let mut o = crate::demo::action_avatar(false);
+        o.pcode = LL_PCODE_LEGACY_TREE;
+        assert!(takes_camera_texture(&Object::from_update(1, o.clone())));
+        o.pcode = LL_PCODE_LEGACY_GRASS;
+        assert!(!takes_camera_texture(&Object::from_update(1, o.clone())));
+        o.pcode = aurora_prim::params::LL_PCODE_VOLUME;
+        assert!(takes_camera_texture(&Object::from_update(1, o)));
     }
 }

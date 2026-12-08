@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentwearables.cpp,
+//   newview/llagentwearables.h, llappearance/llavatarappearance.cpp,
+//   llappearance/llavatarappearance.h,
+//   llappearance/llavatarappearancedefines.cpp,
+//   llappearance/llavatarappearancedefines.h, newview/llviewerassetupload.cpp,
+//   newview/llviewerassetupload.h, newview/llviewertexlayer.cpp,
+//   newview/llvoavatarself.cpp, newview/llvoavatarself.h,
+//   llappearance/llwearabledata.cpp, llappearance/llwearabledata.h,
+//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Our own bakes, on a grid that does not bake avatars (OpenSim): the
 //! viewer composes them, uploads them and sends the appearance itself, as
 //! the Legacy Viewer does when a region has no central baking
@@ -7,6 +26,7 @@
 //! llwearabledata.cpp; all originally LGPL 2.1). OpenSim takes them in
 //! UploadBakedTextureModule.cs and AvatarFactoryModule.cs.
 
+use crate::http_body;
 use aurora_llsd::{Llsd, llsd_map};
 use glam::Vec3;
 use uuid::{Uuid, uuid};
@@ -204,7 +224,7 @@ pub async fn upload(http: &reqwest::Client, cap: &str, j2c: Vec<u8>) -> Result<U
     if !response.status().is_success() {
         return Err(failed());
     }
-    let bytes = response.bytes().await.map_err(|_| failed())?;
+    let bytes = http_body::read(response, http_body::SMALL_REPLY).await.map_err(|_| failed())?;
     let done: Llsd = aurora_llsd::from_xml(&bytes).map_err(|_| failed())?;
     let id = done["new_asset"].as_uuid();
     if done["state"].as_str() != "complete" || id.is_nil() {
@@ -291,7 +311,7 @@ mod tests {
             llsd_map! { "uploader" => format!("{uploader}/up"), "state" => "upload" },
         )])
         .await;
-        let id = upload(&reqwest::Client::new(), &cap, vec![1, 2, 3]).await;
+        let id = upload(&crate::test_http_client(), &cap, vec![1, 2, 3]).await;
         assert_eq!(id, Ok(asset));
         let asked = asked.await.expect("cap server");
         assert_eq!(asked[0].1["item_id"].as_uuid(), Uuid::nil());
@@ -304,9 +324,9 @@ mod tests {
     async fn an_upload_the_server_does_not_complete_fails() {
         let (uploader, _sent) = crate::outfits::tests::server(vec![(200, llsd_map! { "state" => "error" })]).await;
         let (cap, _asked) = crate::outfits::tests::server(vec![(200, llsd_map! { "uploader" => uploader })]).await;
-        assert!(upload(&reqwest::Client::new(), &cap, vec![1]).await.is_err());
+        assert!(upload(&crate::test_http_client(), &cap, vec![1]).await.is_err());
         assert!(
-            upload(&reqwest::Client::new(), &cap, Vec::new()).await.is_err(),
+            upload(&crate::test_http_client(), &cap, Vec::new()).await.is_err(),
             "an empty bake is refused"
         );
     }

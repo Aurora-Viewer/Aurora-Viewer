@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/installers/windows/installer_template.nsi
+//     Copyright 2004-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Language and updates › "Remove Aurora from this computer",
 //! and the `--uninstall` command line: removes what the viewer registered
 //! outside its own folders, then lists those folders for the user to delete
@@ -71,6 +82,8 @@ pub enum Secret {
     Password(Login),
     SecondFactor(Login),
     CrashReports,
+    /// The SOCKS 5 proxy's user name and password.
+    Proxy,
 }
 
 impl Secret {
@@ -79,6 +92,10 @@ impl Secret {
         match self {
             Secret::CacheKey => (crate::cache_key::STORE_ENTRY.0, crate::cache_key::STORE_ENTRY.1.to_owned()),
             Secret::CrashReports => (crate::crash::github::STORE_ENTRY.0, crate::crash::github::STORE_ENTRY.1.to_owned()),
+            Secret::Proxy => {
+                let (service, account) = crate::credentials::proxy_store_entry();
+                (service, account.to_owned())
+            }
             Secret::Password(login) => {
                 let [password, _] = crate::credentials::store_entries(&login.grid, &login.user);
                 password
@@ -159,6 +176,7 @@ pub fn plan(system: &dyn System, logins: &[Login]) -> Plan {
         parts.push(Part::Secret(Secret::SecondFactor(login.clone())));
     }
     parts.push(Part::Secret(Secret::CrashReports));
+    parts.push(Part::Secret(Secret::Proxy));
     parts.push(Part::BlenderAddon);
     Plan { parts }
 }
@@ -325,7 +343,7 @@ pub fn known_bases() -> Vec<(&'static str, PathBuf)> {
 /// Where the viewer keeps its files, from the path helpers the viewer
 /// itself uses (the demo's subfolders are inside them). `chosen_cache` and
 /// `transcripts`: the folders the user chose in the preferences.
-pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: Option<PathBuf>, blender: &[AddonRemoval]) -> Vec<(Kind, PathBuf)> {
+pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blender: &[AddonRemoval]) -> Vec<(Kind, PathBuf)> {
     let mut out = vec![
         (Kind::Settings, crate::settings::default_config_root()),
         (Kind::Cache, crate::settings::default_cache_root()),
@@ -333,7 +351,7 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: Option<PathBuf>,
     out.extend(chosen_cache.iter().map(|dir| (Kind::ChosenCache, dir.clone())));
     out.push((Kind::Logs, crate::logging::logs_dir()));
     out.push((Kind::MediaPlugins, crate::settings::media_plugins_dir()));
-    out.extend(transcripts.map(|dir| (Kind::Transcripts, dir)));
+    out.extend(transcripts.iter().cloned().map(|dir| (Kind::Transcripts, dir)));
     out.extend(
         blender
             .iter()
@@ -361,6 +379,7 @@ pub fn part_label(part: &Part) -> String {
         Part::NotificationId(_) => tr!("uninstall-notification-id").to_owned(),
         Part::Secret(Secret::CacheKey) => tr!("uninstall-cache-key").to_owned(),
         Part::Secret(Secret::CrashReports) => tr!("uninstall-crash-reports").to_owned(),
+        Part::Secret(Secret::Proxy) => tr!("uninstall-proxy").to_owned(),
         Part::Secret(Secret::Password(login)) => {
             tr!("uninstall-password", user = login.user.clone(), grid = grid_label(&login.grid)).to_owned()
         }
@@ -437,7 +456,7 @@ pub fn command_line() -> i32 {
     attach_console();
     let settings = crate::settings::Settings::load();
     // the saved language, unless the command line chose one
-    aurora_i18n::select(&settings.language, crate::cli::get().language.as_deref());
+    crate::language_file::select(&settings.language, settings.custom_language);
     let mut system = system::for_run();
     let current = Login {
         grid: settings.login_uri(),
@@ -451,9 +470,9 @@ pub fn command_line() -> i32 {
     let plan = plan(system.as_ref(), &logins);
     let (steps, blender) = run(&plan, system.as_mut());
     let chosen_cache: Vec<PathBuf> = crate::cache_location::root_for(&settings.cache_location).into_iter().collect();
-    let transcripts = Some(PathBuf::from(settings.chat_log_location.trim())).filter(|p| !p.as_os_str().is_empty());
+    let transcripts = settings.chat_log_locations();
     let report = Report {
-        remaining: remaining(folder_candidates(&chosen_cache, transcripts, &blender), Path::exists),
+        remaining: remaining(folder_candidates(&chosen_cache, &transcripts, &blender), Path::exists),
         steps,
         blender,
         dry_run: system.dry_run(),

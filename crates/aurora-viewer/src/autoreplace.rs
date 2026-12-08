@@ -1,3 +1,22 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/autoreplace.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   newview/llautoreplace.cpp, newview/llautoreplace.h,
+//   newview/llfloaterautoreplacesettings.cpp
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+//   newview/llfloaterautoreplacesettings.h
+//     Copyright (c) 2011 LordGregGreg Back
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Auto-replace: keywords replaced by a word or a phrase as they are
 //! typed. Port of LLAutoReplace and LLAutoReplaceSettings
 //! (indra/newview/llautoreplace.cpp, originally LGPL 2.1) and of the
@@ -139,16 +158,23 @@ pub fn set_lists(lists: Vec<List>) {
     *LISTS.write() = shared(lists);
     let spawned = std::thread::Builder::new().name("aurora-autoreplace-save".into()).spawn(move || {
         let path = user_file();
-        if let Some(dir) = path.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
-        if let Err(e) = crate::atomic_file::write(&path, xml.as_bytes()) {
-            log::warn!("autoreplace: {}: {e}", path.display());
+        if let Err(e) = OWED.write(&path, xml.into_bytes()) {
+            log::warn!("autoreplace: {}: {e}; kept, tried again later", path.display());
         }
     });
     if let Err(e) = spawned {
         log::warn!("autoreplace: no thread: {e}");
     }
+}
+
+/// The lists whose write was refused (the session uses them from memory):
+/// tried again (`save_retry`) and once more at exit. The Legacy Viewer's
+/// LLAutoReplace::saveToUserSettings writes once.
+static OWED: crate::save_retry::OwedFiles = crate::save_retry::OwedFiles::new("aurora-autoreplace-retry", "autoreplace lists");
+
+/// The viewer closing: lists still owed are tried once more.
+pub fn save_before_exit() {
+    OWED.finish();
 }
 
 /// The bundled lists again.

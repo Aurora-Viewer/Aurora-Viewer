@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   llprimitive/object_flags.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The rez effect (Preferences › Aurora, "Rez effect"): nothing shows grey
 //! while it loads. A face whose texture has not come (its slot still points
 //! at the grey placeholder) is drawn as a glowing grid by the shader itself
@@ -17,8 +29,11 @@
 //!
 //! Avatars: the grid replaces the loading cloud (`loading.rs`) while an
 //! avatar's appearance and what it wears load, then one line goes over it
-//! and what it wears, from its feet. After `AVATAR_GRID_LIMIT` it shows
-//! anyway, never as a cloud again. Ours gets the line when the loading or
+//! and what it wears, from its feet. One that was out of view is followed as
+//! long as it is a cloud, and gets its grid when it comes into view. After
+//! `AVATAR_GRID_LIMIT` ours, and one `loading.rs` is done with, shows
+//! anyway, never as a cloud again; another keeps its grid until loaded (the
+//! limit showed crowds undressed). Ours gets the line when the loading or
 //! teleport screen lifts. An avatar already shown never goes back to the
 //! grid: when its appearance changes (its bakes, or several worn items at
 //! once) it stays as it is (a new bake waits behind the last good one,
@@ -104,7 +119,7 @@ const WORN_AFTER: Duration = Duration::from_secs(4);
 const OUTFIT_ITEMS: usize = 3;
 const OUTFIT_WINDOW: Duration = Duration::from_millis(1500);
 /// Still loading after this long: revealed anyway. An avatar out of view
-/// that long is forgotten (its cloud stays, as before).
+/// that long is forgotten, once it is not a cloud.
 const OBJECT_LIMIT: Duration = Duration::from_secs(8);
 const AVATAR_GRID_LIMIT: Duration = Duration::from_secs(20);
 const AVATAR_LIMIT: Duration = Duration::from_secs(30);
@@ -338,6 +353,20 @@ enum Step {
     Fade,
     /// Shown as before (and forgotten).
     Drop,
+}
+
+/// Since when a unit waits and since when its grid has been there, for
+/// their time limits: they do not count for an avatar still `loading`
+/// (loading.rs, which has its own).
+fn times(phase: Phase, loading: bool, since: Instant, now: Instant) -> (Duration, Duration) {
+    if loading {
+        return (Duration::ZERO, Duration::ZERO);
+    }
+    let in_phase = match phase {
+        Phase::Hologram(t) => now.duration_since(t),
+        _ => Duration::ZERO,
+    };
+    (now.duration_since(since), in_phase)
 }
 
 /// The decision for a unit not sweeping yet. `outfit`: an avatar already
@@ -645,7 +674,9 @@ impl Scene {
                 let Some(att) = world.objects.get(c) else {
                     continue;
                 };
-                if (31..=38).contains(&att.attachment_point()) {
+                // (nor the copies drawn from the cache, world/avatar_cache:
+                // drawn as they are, they never hold the avatar's line)
+                if (31..=38).contains(&att.attachment_point()) || crate::world::avatar_cache::is_copy(att.key) {
                     out.pop();
                     continue;
                 }
@@ -684,7 +715,7 @@ impl Scene {
             .filter_map(|&i| world.objects.get(i).map(|o| o.full_id))
             .collect();
         if !ids.is_empty() {
-            self.particles.drop_clouds(&mut self.textures, &ids);
+            self.particles.drop_clouds(&ids);
         }
     }
 
@@ -942,19 +973,22 @@ impl Scene {
         let loaded = if u.avatar {
             // (ours, and a new look: its bakes downloaded and shown too)
             let complete = u.id == f.world.agent_id || u.outfit;
+            // (one drawn from the cache shows as it is once out of its
+            // cloud: no grid over what is real while its copies are not,
+            // world/avatar_cache)
+            let cached = f.world.avatar_cache.draws(&u.id);
             !self.loading.indices.contains(&root)
                 && self.gpu.get(root).is_some_and(|g| !g.faces.is_empty())
-                && (!complete || self.avatar_complete(f.world, root) && !self.holds_bake(&u.id))
-                && self.members_loaded(u.members.get(1..).unwrap_or_default())
+                && (cached
+                    || (!complete || self.avatar_complete(f.world, root) && !self.holds_bake(&u.id))
+                        && self.members_loaded(u.members.get(1..).unwrap_or_default()))
         } else {
             self.members_loaded(&u.members)
         };
         let (near, _) = self.rez_visible(f.view, root);
-        let age = f.now.duration_since(u.since.max(f.watching_since));
-        let in_phase = match u.phase {
-            Phase::Hologram(t) => f.now.duration_since(t),
-            _ => Duration::ZERO,
-        };
+        // (ours: the grid's limit, as before)
+        let loading = u.avatar && u.id != f.world.agent_id && self.hide_loading && self.loading.indices.contains(&root);
+        let (age, in_phase) = times(u.phase, loading && !u.outfit, u.since.max(f.watching_since), f.now);
         let mut step = next_step(u.phase, u.avatar, u.outfit, u.rezzed, loaded, near, f.watching, age, in_phase);
         let quick = step == Step::Quick;
         if quick {
@@ -1153,6 +1187,14 @@ impl Scene {
             present.insert(o.full_id);
             let look = Self::own_look(world, idx);
             let ours = o.full_id == world.agent_id;
+            // the animation editor's mirror of us (or a Fit lab mannequin) is
+            // a copy made of what is
+            // already on the screen: no arrival grid or line over it (nor
+            // over what it wears, which comes with it)
+            if world.is_local_copy(&o.full_id) && !rez.avatars_seen.contains_key(&o.full_id) {
+                rez.avatars_seen.insert(o.full_id, (now, look));
+                continue;
+            }
             let (start, outfit) = rez.avatar_look(o.full_id, look, now, watching, ours, lifted);
             if start && !rez.units.contains_key(&idx) {
                 rez.add_unit(idx, Self::avatar_unit(o.full_id, idx, now, outfit));
@@ -1173,7 +1215,9 @@ impl Scene {
 
         // objects synced for the first time
         for idx in std::mem::take(&mut rez.arrivals) {
-            let Some(o) = world.objects.get(idx) else {
+            // (a copy drawn from the cache shows as it is: no grid, no line,
+            // and never one of its avatar's members, world/avatar_cache)
+            let Some(o) = world.objects.get(idx).filter(|o| !crate::world::avatar_cache::is_copy(o.key)) else {
                 continue;
             };
             let region_since = *rez.regions.entry(o.key.region).or_insert(now);
@@ -1207,6 +1251,15 @@ impl Scene {
                 let Some(avatar) = parent.filter(|&p| world.objects.get(p).is_some_and(|a| a.is_avatar())) else {
                     continue;
                 };
+                // (the region's object of a copy drawn from the cache takes
+                // its place as it is: it was on the screen already)
+                if world
+                    .objects
+                    .get(avatar)
+                    .is_some_and(|a| world.avatar_cache.replaced_by(&a.full_id, o.full_id, o.attachment_item_id()))
+                {
+                    continue;
+                }
                 let settled = world
                     .objects
                     .get(avatar)
@@ -1634,6 +1687,19 @@ mod tests {
         // still loading at the grid's limit: shown anyway
         let long = AVATAR_GRID_LIMIT;
         assert_eq!(next_step(h, true, false, false, false, true, true, long, long), Step::Sweep);
+        // what it wears still coming: not undressed, whatever the limit,
+        // and followed out of view until it can be drawn
+        let t0 = Instant::now();
+        let late = t0 + AVATAR_LIMIT * 5;
+        for (loading, grid, unseen) in [(false, Step::Sweep, Step::Drop), (true, Step::Stay, Step::Stay)] {
+            let step = |phase, near| {
+                let (age, in_phase) = times(phase, loading, t0, late);
+                next_step(phase, true, false, false, false, near, true, age, in_phase)
+            };
+            assert_eq!(step(Phase::Hologram(t0), true), grid);
+            assert_eq!(step(w, false), unseen);
+            assert_eq!(step(w, true), Step::Hologram, "in view at last");
+        }
     }
 
     #[test]

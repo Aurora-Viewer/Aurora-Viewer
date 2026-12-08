@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterabout.cpp, newview/llfloaterabout.h,
+//   newview/llfloaterregiondebugconsole.cpp,
+//   newview/llfloaterregiondebugconsole.h,
+//   newview/llnearbyvoicemoderation.cpp, newview/llnearbyvoicemoderation.h,
+//   newview/llsyntaxid.cpp, newview/llsyntaxid.h
+//     Copyright (C) 2010-2013, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The small capabilities of the agent's region (#660): the server release
 //! notes, the region console, nearby voice moderation and the LSL keywords
 //! (`crate::release_notes`, `crate::sim_console`, `crate::voice_moderation`,

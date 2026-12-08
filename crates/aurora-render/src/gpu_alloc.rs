@@ -12,8 +12,10 @@
 //! instead: on failure they keep the buffer they had, say so once, and try
 //! again later ([`Backoff`]) or smaller.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 /// A buffer, or why it could not be made (the device is out of memory, or
@@ -28,10 +30,7 @@ pub fn try_buffer(device: &wgpu::Device, desc: &wgpu::BufferDescriptor) -> Resul
     probe(device, &buffer);
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
-    match invalid.or(oom) {
-        None => Ok(buffer),
-        Some(e) => Err(reason(&e.to_string())),
-    }
+    refused(oom, invalid).map(|()| buffer)
 }
 
 /// An invalid buffer only shows when it is used: a clear of its first bytes
@@ -77,9 +76,102 @@ pub fn try_texture(
     let view = texture.create_view(view);
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
-    match invalid.or(oom) {
-        None => Ok((texture, view)),
+    refused(oom, invalid).map(|()| (texture, view))
+}
+
+/// A bottom-level acceleration structure of the ray tracer, or why it could
+/// not be made. A refused one comes back from wgpu as an invalid level with
+/// no handle: placed in a top level or built with others, it voided every
+/// frame after it (#4845, and a grid session of 2026-11-28: "Blas … is
+/// used before it is built" on every submit, the window stuck on its last
+/// image). The caller leaves the faces it was for untraced and tries again
+/// later (rt_levels.rs).
+pub fn try_blas(
+    device: &wgpu::Device,
+    desc: &wgpu::CreateBlasDescriptor,
+    sizes: wgpu::BlasGeometrySizeDescriptors,
+) -> Result<wgpu::Blas, String> {
+    let injected = blas_refused();
+    let sizes = if injected { refused_sizes(sizes) } else { sizes };
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let blas = device.create_blas(desc, sizes);
+    let invalid = pollster::block_on(invalid.pop());
+    let oom = pollster::block_on(oom.pop());
+    // (made for sizes it does not hold: refused whatever wgpu said)
+    if injected {
+        note_full();
+        return Err("out of video memory (AURORA_GPU_OOM_BLAS)".to_owned());
+    }
+    for e in oom.iter().chain(&invalid) {
+        say(e);
+    }
+    note_if_memory(oom.as_ref(), invalid.as_ref());
+    // (wgpu gives a handle to every level it made, none to one it refused)
+    match (oom.or(invalid), blas.handle()) {
+        (None, Some(_)) => Ok(blas),
+        (Some(e), _) => Err(reason(&e.to_string())),
+        (None, None) => Err("the level came back invalid".to_owned()),
+    }
+}
+
+/// A top-level acceleration structure, or why it could not be made.
+pub fn try_tlas(device: &wgpu::Device, desc: &wgpu::CreateTlasDescriptor) -> Result<wgpu::Tlas, String> {
+    if blas_refused() {
+        note_full();
+        return Err("out of video memory (AURORA_GPU_OOM_BLAS)".to_owned());
+    }
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let tlas = device.create_tlas(desc);
+    let invalid = pollster::block_on(invalid.pop());
+    let oom = pollster::block_on(oom.pop());
+    for e in oom.iter().chain(&invalid) {
+        say(e);
+    }
+    note_if_memory(oom.as_ref(), invalid.as_ref());
+    match oom.or(invalid) {
+        None => Ok(tlas),
         Some(e) => Err(reason(&e.to_string())),
+    }
+}
+
+/// `AURORA_GPU_OOM_BLAS=<seconds>[,<after seconds>]`: for that long after
+/// the first acceleration structure made (or after that delay), every new
+/// one counts as refused by a full video memory (testing). A bottom level
+/// is then really made invalid ([`refused_sizes`]), the object wgpu leaves
+/// when the card is full, without filling the card; a top level is refused
+/// before it is made.
+fn blas_refused() -> bool {
+    static WINDOW: OnceLock<Option<InjectedOom>> = OnceLock::new();
+    let window = *WINDOW.get_or_init(|| {
+        std::env::var("AURORA_GPU_OOM_BLAS")
+            .ok()
+            .and_then(|v| parse_blas_oom(&v, Instant::now()))
+    });
+    window.is_some_and(|w| w.active(Instant::now()))
+}
+
+/// `<seconds>[,<after seconds>]` of `AURORA_GPU_OOM_BLAS`, from `now`: the
+/// window of [`parse_oom`], for every size.
+fn parse_blas_oom(value: &str, now: Instant) -> Option<InjectedOom> {
+    parse_oom(&format!("0,{}", value.trim()), now).filter(|w| w.until.is_some())
+}
+
+/// Sizes wgpu refuses (an index count without its format, or a format
+/// without its count), for [`blas_refused`].
+fn refused_sizes(sizes: wgpu::BlasGeometrySizeDescriptors) -> wgpu::BlasGeometrySizeDescriptors {
+    match sizes {
+        wgpu::BlasGeometrySizeDescriptors::Triangles { mut descriptors } => {
+            for d in &mut descriptors {
+                (d.index_format, d.index_count) = match d.index_count {
+                    Some(_) => (None, Some(3)),
+                    None => (Some(wgpu::IndexFormat::Uint16), None),
+                };
+            }
+            wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors }
+        }
+        other => other,
     }
 }
 
@@ -90,6 +182,27 @@ pub fn try_texture(
 /// invalid and unfilled, like any other object the memory refused, and the
 /// error scopes around it see the failure.
 pub fn buffer_init(device: &wgpu::Device, label: &str, contents: &[u8], usage: wgpu::BufferUsages) -> wgpu::Buffer {
+    let (buffer, refused) = filled(device, label, contents, usage);
+    if let Some(why) = refused {
+        log::warn!("{label}: buffer refused ({why})");
+    }
+    buffer
+}
+
+/// [`buffer_init`] for a buffer the caller can do without: the reason when
+/// the memory or a lost device refused it, so that nothing copies from an
+/// unfilled buffer (an invalid source voids the encoder's whole command
+/// buffer). The caller says so in the log.
+pub fn try_buffer_init(device: &wgpu::Device, label: &str, contents: &[u8], usage: wgpu::BufferUsages) -> Result<wgpu::Buffer, String> {
+    match filled(device, label, contents, usage) {
+        (buffer, None) => Ok(buffer),
+        (_, Some(why)) => Err(why),
+    }
+}
+
+/// The buffer made and filled, and why it could not be filled: mapped at
+/// its creation, whose mapping a refused buffer does not give.
+fn filled(device: &wgpu::Device, label: &str, contents: &[u8], usage: wgpu::BufferUsages) -> (wgpu::Buffer, Option<String>) {
     let align = wgpu::COPY_BUFFER_ALIGNMENT;
     let size = (contents.len() as u64).div_ceil(align).max(1) * align;
     let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -99,17 +212,18 @@ pub fn buffer_init(device: &wgpu::Device, label: &str, contents: &[u8], usage: w
         mapped_at_creation: !contents.is_empty(),
     });
     if contents.is_empty() {
-        return buffer;
+        return (buffer, None);
     }
-    match buffer.get_mapped_range_mut(..) {
+    let refused = match buffer.get_mapped_range_mut(..) {
         Ok(mut view) => {
             view.slice(..contents.len()).copy_from_slice(contents);
             drop(view);
             buffer.unmap();
+            None
         }
-        Err(e) => log::warn!("{label}: buffer refused ({})", reason(&e.to_string())),
-    }
-    buffer
+        Err(e) => Some(reason(&e.to_string())),
+    };
+    (buffer, refused)
 }
 
 /// Runs `make`, which makes GPU objects with no check of their own (a set
@@ -122,11 +236,37 @@ pub fn scoped<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool) {
 }
 
 /// [`scoped`], with the two signs of a refusal apart: (made, the memory
-/// said so, an object came back invalid).
+/// said so, an object came back invalid). What worker threads `make`
+/// starts catch in their own scopes counts too ([`on_worker`]).
 pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, bool) {
+    let (made, oom, invalid, _) = scoped_full(device, make);
+    (made, oom, invalid)
+}
+
+/// [`scoped_apart`] for a caller that must refuse anything the device
+/// refused (shader_reload.rs): the first validation or memory error of
+/// this thread or of the workers it started, as text.
+pub fn scoped_error<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option<String>) {
+    let (made, _, _, error) = scoped_full(device, make);
+    (made, error)
+}
+
+fn scoped_full<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, bool, Option<String>) {
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let workers = Arc::new(WorkerRefusals::default());
+    // the outer scope's back after `make`, a panic in it included (a
+    // renderer start caught by `start_guarded`)
+    struct Restore(Option<Arc<WorkerRefusals>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let outer = self.0.take();
+            ENCLOSING.with(|e| *e.borrow_mut() = outer);
+        }
+    }
+    let restore = Restore(ENCLOSING.with(|e| e.replace(Some(workers.clone()))));
     let made = make();
+    drop(restore);
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
     let is_invalid = memory_refused(None, invalid.as_ref().map(ToString::to_string).as_deref());
@@ -134,7 +274,53 @@ pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, b
     for e in oom.iter().chain(&invalid) {
         say(e);
     }
-    (made, oom.is_some(), is_invalid)
+    let error = oom
+        .iter()
+        .chain(&invalid)
+        .map(crate::main_thread::error_text)
+        .next()
+        .or_else(|| workers.error.lock().ok().and_then(|e| e.clone()));
+    let (oom, is_invalid) = (
+        oom.is_some() || workers.oom.load(Ordering::Relaxed),
+        is_invalid || workers.invalid.load(Ordering::Relaxed),
+    );
+    if oom || is_invalid {
+        note_full();
+    }
+    (made, oom, is_invalid, error)
+}
+
+/// What the scopes of worker threads caught for the [`scoped_apart`] whose
+/// work started them: wgpu's error scopes belong to one thread, and what a
+/// worker makes would otherwise reach only the device's handler.
+#[derive(Default)]
+pub struct WorkerRefusals {
+    oom: AtomicBool,
+    invalid: AtomicBool,
+    /// The first error a worker's scopes caught, whatever it was.
+    error: Mutex<Option<String>>,
+}
+
+thread_local! {
+    static ENCLOSING: RefCell<Option<Arc<WorkerRefusals>>> = const { RefCell::new(None) };
+}
+
+/// The [`scoped_apart`] this thread is inside, for the workers it starts.
+pub fn enclosing() -> Option<Arc<WorkerRefusals>> {
+    ENCLOSING.with(|e| e.borrow().clone())
+}
+
+/// On a worker thread: `work` in scopes of its own when `parent` is a
+/// making thread's [`scoped_apart`], what they catch reported to it.
+pub fn on_worker<T>(device: &wgpu::Device, parent: Option<&WorkerRefusals>, work: impl FnOnce() -> T) -> T {
+    let Some(parent) = parent else { return work() };
+    let (made, oom, invalid, error) = scoped_full(device, work);
+    parent.oom.fetch_or(oom, Ordering::Relaxed);
+    parent.invalid.fetch_or(invalid, Ordering::Relaxed);
+    if let (Some(error), Ok(mut first)) = (error, parent.error.lock()) {
+        first.get_or_insert(error);
+    }
+    made
 }
 
 /// An error a scope caught, written as the device's handler writes the
@@ -178,6 +364,25 @@ fn invalid_for_memory(line: &str) -> bool {
             .any(|kind| line.starts_with(kind))
 }
 
+/// What the error scopes around one object caught: its refusal, noted as
+/// the memory's ([`note_full`]) only when it is (an object come back
+/// invalid for another reason turns nothing off).
+fn refused(oom: Option<wgpu::Error>, invalid: Option<wgpu::Error>) -> Result<(), String> {
+    note_if_memory(oom.as_ref(), invalid.as_ref());
+    match invalid.or(oom) {
+        None => Ok(()),
+        Some(e) => Err(reason(&e.to_string())),
+    }
+}
+
+/// [`note_full`] when what the scopes caught is the memory's refusal.
+fn note_if_memory(oom: Option<&wgpu::Error>, invalid: Option<&wgpu::Error>) {
+    let invalid_text = invalid.map(ToString::to_string);
+    if memory_refused(oom.map(|_| ""), invalid_text.as_deref()) {
+        note_full();
+    }
+}
+
 /// The error's reason (wgpu's text spreads over several lines, the last
 /// one says most).
 fn reason(text: &str) -> String {
@@ -193,9 +398,32 @@ fn reason(text: &str) -> String {
 fn injected_failure(bytes: u64) -> Option<String> {
     static LIMIT: OnceLock<Option<InjectedOom>> = OnceLock::new();
     let limit = *LIMIT.get_or_init(|| std::env::var("AURORA_GPU_OOM").ok().and_then(|v| parse_oom(&v, Instant::now())));
-    limit
+    let refused = limit
         .filter(|oom| bytes >= oom.bytes && oom.active(Instant::now()))
-        .map(|_| "out of video memory (AURORA_GPU_OOM)".to_owned())
+        .map(|_| "out of video memory (AURORA_GPU_OOM)".to_owned());
+    if refused.is_some() {
+        note_full();
+    }
+    refused
+}
+
+/// When video memory last refused something, anywhere: a growth, a set of
+/// targets, or an object wgpu reported out of memory outside any scope
+/// (the device's error handler, main_thread.rs). What can do without its
+/// memory gives it back while this is recent (frame generation,
+/// `frame_gen::memory_settled`).
+static LAST_FULL: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// Video memory refused something now ([`full_since`]).
+pub fn note_full() {
+    if let Ok(mut last) = LAST_FULL.lock() {
+        *last = Some(Instant::now());
+    }
+}
+
+/// When video memory last refused something ([`note_full`]).
+pub fn full_since() -> Option<Instant> {
+    LAST_FULL.lock().ok().and_then(|last| *last)
 }
 
 /// `AURORA_GPU_OOM`, read.
@@ -272,6 +500,44 @@ pub fn first_use_refused() -> bool {
             .map(|seconds| Instant::now() + Duration::from_secs(seconds))
     });
     until.is_some_and(|t| Instant::now() < t)
+}
+
+/// Whether the device refuses even a small buffer mapped at its creation,
+/// as egui-wgpu's `Renderer::new` makes its own through wgpu's
+/// `create_buffer_init`, which panics on one refused (#3867). Asked in
+/// scopes of its own, before the renderer's first allocation. `None`: it
+/// came through. Refused by the video memory: `VideoMemoryFull`; refused for
+/// another reason: `Device`, so that the box gives the driver advice and
+/// not the programs to close. `AURORA_GPU_OOM_UI=1` refuses it as a full
+/// memory (testing).
+pub fn mapped_buffer_refused(device: &wgpu::Device) -> Option<crate::RenderError> {
+    if std::env::var_os("AURORA_GPU_OOM_UI").is_some_and(|v| v == "1") {
+        log::warn!("egui buffers: refused by AURORA_GPU_OOM_UI");
+        return Some(crate::RenderError::VideoMemoryFull);
+    }
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let probe = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("egui buffer probe"),
+        size: 256,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: true,
+    });
+    let invalid = pollster::block_on(invalid.pop());
+    let oom = pollster::block_on(oom.pop());
+    for e in oom.iter().chain(&invalid) {
+        say(e);
+    }
+    if oom.is_some() {
+        log::warn!("egui buffers: the video memory refused a small mapped buffer");
+        return Some(crate::RenderError::VideoMemoryFull);
+    }
+    if let Some(e) = invalid {
+        log::warn!("egui buffers: a small mapped buffer was refused, not for memory");
+        return Some(crate::RenderError::Device(e.to_string()));
+    }
+    probe.unmap();
+    None
 }
 
 /// `AURORA_GPU_OOM_START=<seconds>`: for that long after the renderer is
@@ -860,6 +1126,50 @@ mod tests {
     }
 
     #[test]
+    fn the_refused_levels_last_their_window_of_every_size() {
+        let now = Instant::now();
+        let s = Duration::from_secs;
+        let w = parse_blas_oom(" 10 ", now).expect("parsed");
+        assert_eq!(
+            w,
+            InjectedOom {
+                bytes: 0,
+                from: None,
+                until: Some(now + s(10))
+            }
+        );
+        assert!(w.active(now) && !w.active(now + s(10)));
+        // from 5 s, for 10 s
+        let late = parse_blas_oom("10,5", now).expect("parsed");
+        assert!(!late.active(now + s(4)) && late.active(now + s(5)) && !late.active(now + s(15)));
+        // a window is required: refused for the whole run, nothing would
+        // show the return of the memory
+        assert_eq!(parse_blas_oom("", now), None);
+        assert_eq!(parse_blas_oom("soon", now), None);
+        assert_eq!(parse_blas_oom("1,2,3", now), None);
+    }
+
+    /// A refused level's sizes are ones wgpu refuses: an index count and
+    /// its format never both or neither.
+    #[test]
+    fn the_injected_level_sizes_are_refused_by_wgpu() {
+        let size = |indexed: bool| wgpu::BlasTriangleGeometrySizeDescriptor {
+            vertex_format: wgpu::VertexFormat::Float32x3,
+            vertex_count: 3,
+            index_format: indexed.then_some(wgpu::IndexFormat::Uint16),
+            index_count: indexed.then_some(3),
+            flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+        };
+        let sizes = wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size(true), size(false)],
+        };
+        let wgpu::BlasGeometrySizeDescriptors::Triangles { descriptors } = refused_sizes(sizes) else {
+            panic!("triangles stay triangles");
+        };
+        assert!(descriptors.iter().all(|d| d.index_count.is_some() != d.index_format.is_some()));
+    }
+
+    #[test]
     fn a_refused_extra_waits_without_stopping_the_world() {
         let t0 = Instant::now();
         let mut r = Refusals::default();
@@ -1044,6 +1354,41 @@ mod tests {
         device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         let bytes = read.slice(..).get_mapped_range().expect("mapped");
         assert_eq!(&bytes[..], &[7u8; 16], "the probe's clear never ran");
+    }
+
+    /// `try_buffer_init`, the staging of a photo's later rounds (#4845): a
+    /// buffer made is filled with what was given, and one a lost device
+    /// refuses is an error, where wgpu's `create_buffer_init` panicked.
+    /// Needs a GPU: `cargo test --workspace a_staged_buffer -- --ignored`.
+    #[test]
+    #[ignore]
+    fn a_staged_buffer_is_filled_or_refused_without_a_panic() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        device.on_uncaptured_error(std::sync::Arc::new(|_| {}));
+        let bytes: Vec<u8> = (0..24u8).collect();
+        let staged = try_buffer_init(&device, "staged", &bytes, wgpu::BufferUsages::COPY_SRC).expect("made");
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("read back"),
+            size: crate::readback::readback_size(24),
+            usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        enc.copy_buffer_to_buffer(&staged, 0, &read, 0, 24);
+        queue.submit([enc.finish()]);
+        read.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        assert_eq!(&read.slice(..).get_mapped_range().expect("mapped")[..], &bytes[..]);
+        // the device gone, as after a driver reset
+        device.destroy();
+        let refused = try_buffer_init(&device, "staged", &bytes, wgpu::BufferUsages::COPY_SRC);
+        assert!(refused.is_err(), "a lost device gives no buffer to copy from");
     }
 
     #[test]

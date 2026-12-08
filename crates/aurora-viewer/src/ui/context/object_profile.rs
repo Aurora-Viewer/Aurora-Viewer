@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsidepaneltaskinfo.cpp, newview/llsidepaneltaskinfo.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Editable Object.Inspect / task_properties, following LLSidepanelTaskInfo
 //! (indra/newview/llsidepaneltaskinfo.cpp, originally LGPL 2.1). General and
 //! this window share fields, permission rules, native commands and dialogs.
@@ -40,6 +51,7 @@ impl ObjectProfileUi {
             *self = Self::default();
         }
         self.object = Some(id);
+        self.editor.ui.object_profile = true;
         self.editor.selection = vec![key];
         if let Some(props) = props {
             self.on_properties(&[props]);
@@ -73,7 +85,12 @@ impl ObjectProfileUi {
             aurora_i18n::tr!("ui-context-object-profile"),
             egui::pos2(260.0, 100.0),
             egui::vec2(490.0, 760.0),
-        );
+        )
+        // its body is laid out in the window's rect: the General panel's
+        // rows measured a little wider than the room they were given, and
+        // a resize grew the window by that much at every frame until it
+        // filled the screen (#4864)
+        .steady_size();
         floater.min_size = egui::vec2(380.0, 420.0);
         floater.show(ctx, p, &mut open, |ui| {
             ui.push_id(id, |ui| {

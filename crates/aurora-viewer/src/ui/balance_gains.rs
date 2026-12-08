@@ -362,7 +362,7 @@ fn digit_cell(painter: &egui::Painter, font: &egui::FontId) -> f32 {
                 .x
         })
         .fold(0.0, f32::max);
-    let frame = ctx.cumulative_frame_nr();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ctx.data_mut(|d| d.insert_temp(id, (frame, width)));
     width
 }
@@ -425,7 +425,10 @@ pub fn paint(ctx: &egui::Context, p: &Palette, rows: &[GainRow], anchor: &Anchor
     if rows.is_empty() {
         return;
     }
-    let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("balance_gains")));
+    // under the balance of a bar: at the bars' scale (`bar_scale`)
+    let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("balance_gains"));
+    crate::ui::bar_scale::mark_local(ctx, layer);
+    let painter = ctx.layer_painter(layer);
     for row in rows {
         let spent = row.amount < 0;
         let sign = if spent { '-' } else { '+' };

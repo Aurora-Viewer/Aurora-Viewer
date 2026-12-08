@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llpathfindingpathtool.cpp,
+//   newview/llpathfindingpathtool.h,
+//   newview/llfloaterpathfindingconsole.cpp,
+//   newview/llfloaterpathfindingconsole.h
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Pathfinding view / test console in the app: opening it, the Ctrl /
 //! Shift clicks that set the path's ends (LLPathfindingPathTool::handleMouseDown),
 //! the path asked of the region through the bridge, and the path drawn in the

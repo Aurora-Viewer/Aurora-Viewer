@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llreflectionmap.cpp, newview/llreflectionmap.h,
+//   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplay.h,
+//   newview/pipeline.cpp, newview/pipeline.h,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Reflection probes, after LLReflectionMapManager / LLReflectionMap and
 //! class3/deferred/reflectionProbeF.glsl of the Second Life / Firestorm viewer
 //! (originally LGPL 2.1, Copyright (C) 2022-2024 Linden Research, Inc. and the Firestorm
@@ -341,6 +356,14 @@ pub(crate) struct Probes {
     irradiance: wgpu::Texture,
 }
 
+/// The `enabled` word of the probes' set (`probe_set.enabled` in the
+/// shaders) for a frame with `probes` probes: what [`Probes::upload`] writes,
+/// and what the main view's folded pipelines take as a constant
+/// (pipeline_fold.rs).
+pub(crate) fn enabled_word(enabled: bool, probes: usize) -> u32 {
+    u32::from(enabled && probes > 0)
+}
+
 impl Probes {
     /// The cube slots a device can hold of the `slots` asked: six layers
     /// per cube, 256 probes want 1536 (desktop GPUs allow 2048).
@@ -605,6 +628,21 @@ impl Probes {
         }
     }
 
+    /// Sample `from`'s cubes in place of these: the second camera's
+    /// renderer (second_view.rs) captures none, the probes are in world
+    /// space and the window's renderer keeps them up to date. True when the
+    /// views changed (the frame groups bind them: make those again); false
+    /// when they are already shared or the slots differ (settings not yet
+    /// applied to this renderer).
+    pub(crate) fn share_cubes(&mut self, from: &Probes) -> bool {
+        if self.slots != from.slots || (self.array_view == from.array_view && self.irradiance_view == from.irradiance_view) {
+            return false;
+        }
+        self.array_view = from.array_view.clone();
+        self.irradiance_view = from.irradiance_view.clone();
+        true
+    }
+
     /// Render target of a captured face (mip 0 of the scratch cube).
     pub fn capture_target(&self, face: u32) -> &wgpu::TextureView {
         &self.capture_targets[(face % 6) as usize]
@@ -623,7 +661,7 @@ impl Probes {
         let header = ProbeHeader {
             count: n as u32,
             max_lod: (PROBE_MIPS - 1) as f32,
-            enabled: u32::from(enabled && n > 0),
+            enabled: enabled_word(enabled, probes.len()),
             _pad: 0,
             boxes: box_mask(&probes[..n]),
             sets: *sets,

@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h, llui/lltextbase.cpp,
+//   llui/lltextbase.h, llui/lltextbox.cpp, llui/lltextbox.h,
+//   llui/lltexteditor.cpp, llui/lltexteditor.h
+//     Copyright (C) 2009-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Text selection across the lines of a conversation, like Firestorm's
 //! transcript (FSChatHistory, a read-only LLTextEditor: a drag selects across
 //! the lines without moving the window, Ctrl+A selects the whole
@@ -14,9 +31,12 @@
 //!   is painted as in a text field.
 //! - The pieces recorded this frame find the character under the pointer
 //!   (`hit`).
-//! - The copy takes, for a line selected from its start, its time and its
-//!   sender ("[12:34] Name: text", Firestorm's transcript lines), then the
-//!   selected text; the lines out of sight give the text they would show.
+//! - The copy takes the selected text; the lines out of sight give the text
+//!   they would show. A drag, a double or a triple click never takes a
+//!   line's time and sender, which are not painted selected (human's
+//!   choice, #5416); Ctrl+A copies the whole conversation as a transcript,
+//!   each line with them ("[12:34] Name: text", Firestorm's transcript
+//!   lines).
 
 use crate::ui::bidi::{self, Visual};
 use egui::{Pos2, Rect};
@@ -24,6 +44,9 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
+
+mod document;
+pub(crate) use document::show as document;
 
 /// One end of a selection: a line (its number) and a character of its text.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -53,9 +76,9 @@ pub struct Selection {
     /// The text of the lines its ends are in, as laid out when they were
     /// set (a partly selected line is copied from it).
     texts: HashMap<u64, String>,
-    /// Set by a double click: the copy is the word alone, never the line's
-    /// "[time] Name: " prefix, even for a word at the start of its line.
-    word: bool,
+    /// Set by Ctrl+A: the copy is a transcript, each line with its
+    /// "[time] Name: " prefix.
+    all: bool,
 }
 
 impl Selection {
@@ -77,7 +100,7 @@ impl Selection {
 
     /// Start a selection at a point (a press on the lines).
     pub fn start_at(&mut self, p: Point, row_text: &str) {
-        self.word = false;
+        self.all = false;
         self.texts.clear();
         self.texts.insert(p.seq, row_text.to_owned());
         self.anchor = Some(p);
@@ -94,16 +117,23 @@ impl Selection {
 
     /// Characters `range` of one line (a double click on a word).
     pub fn select_in_row(&mut self, seq: u64, range: Range<usize>, row_text: &str) {
-        self.word = true;
+        self.all = false;
         self.texts.clear();
         self.texts.insert(seq, row_text.to_owned());
         self.anchor = Some(Point { seq, at: range.start });
         self.head = Some(Point { seq, at: range.end });
     }
 
+    /// Characters `range` of one line (a triple click on a paragraph),
+    /// copied as a drag over them is: the text alone.
+    pub fn select_paragraph(&mut self, seq: u64, range: Range<usize>, row_text: &str) {
+        self.start_at(Point { seq, at: range.start }, row_text);
+        self.head = Some(Point { seq, at: range.end });
+    }
+
     /// Every line, from the first to the last one shown.
     pub fn select_all(&mut self, first: u64, last: u64) {
-        self.word = false;
+        self.all = true;
         self.texts.clear();
         self.anchor = Some(Point::start(first));
         self.head = Some(Point::end(last));
@@ -135,9 +165,12 @@ impl Selection {
             let chars = text.chars().count();
             let (from, to) = (range.start.min(chars), range.end.min(chars));
             let part: String = text.chars().skip(from).take(to - from).collect();
-            if from == 0 && !self.word {
+            if from == 0 && self.all {
                 out.push(format!("{prefix}{part}"));
-            } else if !part.is_empty() {
+            } else if from == 0 || !part.is_empty() {
+                // a line crossed from its start is a line of the copy, even
+                // an empty one (the blank line between a notice's
+                // paragraphs)
                 out.push(part);
             }
         }
@@ -154,6 +187,10 @@ enum Shape {
     },
     /// A link, a name, an emoji: selected whole.
     Atom(Rect),
+    /// One that wraps (a long link): where it stands on each of its rows.
+    /// Their union would cover what stands before it on its first row (a
+    /// compact row's name) and after it on its last.
+    AtomRows(Vec<Rect>),
 }
 
 #[derive(Clone)]
@@ -169,6 +206,33 @@ impl Piece {
         match &self.shape {
             Shape::Galley { pos, visual } => visual.galley.rect.translate(pos.to_vec2()),
             Shape::Atom(r) => *r,
+            Shape::AtomRows(rows) => rows.iter().fold(Rect::NOTHING, |all, r| all.union(*r)),
+        }
+    }
+
+    /// How far `pos` is from the piece, down then across: from the nearest
+    /// of its rows for a link that wraps.
+    fn distance(&self, pos: Pos2) -> (f32, f32) {
+        let to = |r: Rect| {
+            let dy = if pos.y < r.top() {
+                r.top() - pos.y
+            } else {
+                (pos.y - r.bottom()).max(0.0)
+            };
+            let dx = if pos.x < r.left() {
+                r.left() - pos.x
+            } else {
+                (pos.x - r.right()).max(0.0)
+            };
+            (dy, dx)
+        };
+        match &self.shape {
+            Shape::AtomRows(rows) => rows
+                .iter()
+                .map(|r| to(*r))
+                .min_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+                .unwrap_or((f32::INFINITY, f32::INFINITY)),
+            _ => to(self.rect()),
         }
     }
 
@@ -177,6 +241,17 @@ impl Piece {
         match &self.shape {
             Shape::Galley { pos: origin, visual } => self.start + visual.cursor_at(pos - *origin).min(self.len),
             Shape::Atom(r) => self.start + if pos.x < r.center().x { 0 } else { self.len },
+            // the half the pointer is in, its rows put end to end
+            Shape::AtomRows(rows) => {
+                let gap = |r: &Rect| (r.top() - pos.y).max(pos.y - r.bottom()).max(0.0);
+                let nearest = (0..rows.len())
+                    .min_by(|&a, &b| gap(&rows[a]).partial_cmp(&gap(&rows[b])).unwrap_or(std::cmp::Ordering::Equal))
+                    .unwrap_or(0);
+                let before: f32 = rows[..nearest].iter().map(Rect::width).sum();
+                let total: f32 = rows.iter().map(Rect::width).sum();
+                let along = before + rows.get(nearest).map_or(0.0, |r| (pos.x - r.left()).clamp(0.0, r.width()));
+                self.start + if along < total * 0.5 { 0 } else { self.len }
+            }
         }
     }
 }
@@ -238,7 +313,7 @@ pub fn row<R>(ui: &mut egui::Ui, seq: u64, selected: Option<Range<usize>>, paint
 }
 
 /// The stable number of the message whose sender is being drawn.
-pub(super) fn current_seq() -> Option<u64> {
+pub(crate) fn current_seq() -> Option<u64> {
     CURRENT.with_borrow(|c| c.as_ref().map(|c| c.seq))
 }
 
@@ -261,19 +336,46 @@ pub fn colors(background: egui::Color32, text: egui::Color32) {
 /// A run of text: in a line of a conversation it is recorded and its
 /// selected part painted; elsewhere the usual selectable label.
 pub fn label(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
-    if CURRENT.with_borrow(Option::is_none) {
-        return ui.add(egui::Label::new(text).wrap().selectable(true));
+    label_with_sense(ui, text.into(), egui::Sense::hover())
+}
+
+/// A styled name-link paragraph can keep its click target while recording
+/// every character for a notice's selection.
+pub(crate) fn label_with_sense(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense) -> egui::Response {
+    label_placed(ui, text, sense, false)
+}
+
+/// [`label`] for a paragraph read from right to left that comes after other
+/// widgets of a wrapping row (a compact chat row's name and tags, #3137): its
+/// rows end at the row's right edge, where they are read from; the first one
+/// leaves those widgets their room, the next ones take the whole width under
+/// them, as a left-to-right text does from the left edge.
+pub fn label_from_right(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
+    label_placed(ui, text.into(), egui::Sense::hover(), true)
+}
+
+fn label_placed(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense, from_right: bool) -> egui::Response {
+    let recorded = CURRENT.with_borrow(Option::is_some);
+    if !recorded && !from_right {
+        let label = egui::Label::new(text).wrap().selectable(true);
+        return ui.add(if sense == egui::Sense::hover() { label } else { label.sense(sense) });
     }
     let shown = text.text().to_owned();
-    let (pos, visual, resp) = if bidi::has_rtl(&shown) {
-        bidi_label(ui, text)
+    // A caller-supplied galley also defines its link hit boxes. Preserve
+    // those positions instead of reordering that paragraph a second time.
+    let laid_out = matches!(&text, egui::WidgetText::Galley(_));
+    let (pos, visual, resp) = if !laid_out && (from_right || bidi::has_rtl(&shown)) {
+        bidi_label(ui, text, sense, from_right)
     } else {
-        let (pos, galley, resp) = egui::Label::new(text).wrap().selectable(false).layout_in_ui(ui);
+        let (pos, galley, resp) = wrapping_label(ui, text, egui::TextWrapMode::Wrap, sense);
         (pos, Visual::plain(galley), resp)
     };
     let len = shown.chars().count();
     let (start, selected, colors) = CURRENT.with_borrow_mut(|c| {
-        let c = c.as_mut().expect("a line is being drawn");
+        // (outside a conversation's line: drawn, nothing to select)
+        let Some(c) = c.as_mut() else {
+            return (0, None, None);
+        };
         let start = c.chars;
         c.chars += len;
         c.text.push_str(&shown);
@@ -319,37 +421,135 @@ pub fn label(ui: &mut egui::Ui, text: egui::RichText) -> egui::Response {
     resp
 }
 
+/// `egui::Label::new(text).wrap_mode(wrap).selectable(false).sense(sense)
+/// .layout_in_ui(ui)`, with the click areas of `allocate_rows` in a
+/// wrapping row of widgets: a link or a name that wraps whole onto the next
+/// row leaves the ones before it their hover and clicks.
+pub(crate) fn wrapping_label(
+    ui: &mut egui::Ui,
+    text: egui::WidgetText,
+    wrap: egui::TextWrapMode,
+    sense: egui::Sense,
+) -> (Pos2, Arc<egui::Galley>, egui::Response) {
+    if wrap != egui::TextWrapMode::Wrap || !in_wrapping_row(ui) || matches!(text, egui::WidgetText::Galley(_)) {
+        return egui::Label::new(text)
+            .wrap_mode(wrap)
+            .selectable(false)
+            .sense(sense)
+            .layout_in_ui(ui);
+    }
+    let job = text.into_layout_job(ui.style(), egui::FontSelection::Default, ui.text_valign());
+    let mut job = Arc::unwrap_or_clone(job);
+    start_after_previous_widget(ui, &mut job);
+    let mut galley = ui.fonts_mut(|f| f.layout_job(job));
+    // epaint 0.37 can reuse the first-row indentation after a later word
+    // break, giving glyphs a negative x position. Start that run on a fresh
+    // row instead of allocating or painting the invalid layout. Keep normal
+    // word wrapping for runs whose indentation was handled correctly.
+    if galley.job.sections.first().is_some_and(|s| s.leading_space > 0.0)
+        && galley
+            .rows
+            .iter()
+            .skip(1)
+            .any(|r| r.glyphs.iter().any(|g| r.pos.x + g.pos.x < -1.0))
+    {
+        let mut job = (*galley.job).clone();
+        ui.end_row();
+        start_after_previous_widget(ui, &mut job);
+        galley = ui.fonts_mut(|f| f.layout_job(job));
+    }
+    let pos = egui::pos2(ui.max_rect().left(), ui.cursor().top());
+    let response = allocate_rows(ui, &galley, pos, sense);
+    (pos, galley, response)
+}
+
+/// Label::layout_in_ui's test for its wrapping branch (egui 0.37,
+/// widgets/label.rs): a left-to-right row of widgets that wraps.
+fn in_wrapping_row(ui: &egui::Ui) -> bool {
+    ui.layout().main_dir() == egui::Direction::LeftToRight && ui.layout().main_wrap() && ui.available_width().is_finite()
+}
+
+/// Label::layout_in_ui's settings for that branch: the text starts after
+/// the previous widget (its first row's leading space) and goes on on the
+/// rows below, from the row's left edge.
+fn start_after_previous_widget(ui: &egui::Ui, job: &mut egui::text::LayoutJob) {
+    let available = ui.available_width();
+    job.wrap.max_width = available;
+    job.first_row_min_height = ui.cursor().height();
+    job.halign = egui::Align::Min;
+    job.justify = false;
+    if let Some(first) = job.sections.first_mut() {
+        first.leading_space = available - ui.available_size_before_wrap().x;
+    }
+}
+
+/// One click area per row of a label laid out after the previous widget
+/// (`start_after_previous_widget`, drawn at `pos`), as Label::layout_in_ui
+/// allocates them, except a first row without a glyph: its first word did
+/// not fit after the previous widget and went to the next row. egui gives
+/// that row `rect_without_leading_space`, which starts at the row's left
+/// edge when there is no glyph (epaint 0.37, PlacedRow): a box over every
+/// widget before it on the row, allocated after them, that took their hover
+/// and clicks. It takes no area here, so the label's rect (a selected link's
+/// background, `atom_end`) does not cover them either.
+fn allocate_rows(ui: &mut egui::Ui, galley: &egui::Galley, pos: Pos2, sense: egui::Sense) -> egui::Response {
+    let mut response: Option<egui::Response> = None;
+    for rect in row_rects(galley, pos) {
+        let r = ui.allocate_rect(rect, sense);
+        response = Some(match response {
+            Some(all) => all | r,
+            None => r,
+        });
+    }
+    let mut response = response.expect("a galley has at least one row");
+    response.set_intrinsic_size(galley.intrinsic_size());
+    response
+}
+
+/// Where each row of a label drawn at `pos` stands, as `allocate_rows`
+/// takes them: the first one without its leading space, and not at all when
+/// the label starts on the next row. What a link that wraps hands
+/// [`atom_end_rows`].
+pub(crate) fn row_rects(galley: &egui::Galley, pos: Pos2) -> Vec<Rect> {
+    let skip = usize::from(galley.rows.len() > 1 && galley.rows[0].glyphs.is_empty());
+    galley
+        .rows
+        .iter()
+        .enumerate()
+        .skip(skip)
+        .map(|(i, row)| {
+            let rect = if i == 0 { row.rect_without_leading_space() } else { row.rect() };
+            rect.translate(pos.to_vec2())
+        })
+        .collect()
+}
+
 /// `Label::layout_in_ui` for a text with right-to-left characters, in
 /// display order (`bidi`): in a wrapping row of widgets it starts after the
 /// previous one and goes on on the rows below, as a label does.
-fn bidi_label(ui: &mut egui::Ui, text: egui::RichText) -> (Pos2, Visual, egui::Response) {
-    let job = egui::WidgetText::from(text).into_layout_job(ui.style(), egui::FontSelection::Default, ui.text_valign());
+/// `from_right` ([`label_from_right`]): those rows are aligned on the row's
+/// right edge. egui aligns a row by its glyphs, so the first row's leading
+/// space only shortens it (the line break counted it): it ends at the right
+/// edge like the others, clear of the widgets on its left.
+fn bidi_label(ui: &mut egui::Ui, text: egui::WidgetText, sense: egui::Sense, from_right: bool) -> (Pos2, Visual, egui::Response) {
+    let job = text.into_layout_job(ui.style(), egui::FontSelection::Default, ui.text_valign());
     let mut job = Arc::unwrap_or_clone(job);
-    let sense = egui::Sense::hover();
-    let available = ui.available_width();
-    if ui.layout().main_dir() == egui::Direction::LeftToRight && ui.layout().main_wrap() && available.is_finite() {
-        // (Label::layout_in_ui's own rules for a wrapping layout)
-        job.wrap.max_width = available;
-        job.first_row_min_height = ui.cursor().height();
-        job.halign = egui::Align::Min;
-        job.justify = false;
-        if let Some(first) = job.sections.first_mut() {
-            first.leading_space = available - ui.available_size_before_wrap().x;
+    if in_wrapping_row(ui) {
+        start_after_previous_widget(ui, &mut job);
+        let mut x = ui.max_rect().left();
+        if from_right {
+            job.halign = egui::Align::RIGHT;
+            x = ui.max_rect().right();
         }
         let visual = ui.fonts_mut(|f| bidi::layout(f, job, bidi::Base::Auto));
-        let pos = egui::pos2(ui.max_rect().left(), ui.cursor().top());
-        let mut rows = visual.galley.rows.iter();
-        let first = rows.next().map_or(Rect::NOTHING, |r| r.rect_without_leading_space());
-        let mut response = ui.allocate_rect(first.translate(pos.to_vec2()), sense);
-        for row in rows {
-            response |= ui.allocate_rect(row.rect().translate(pos.to_vec2()), sense);
-        }
+        let pos = egui::pos2(x, ui.cursor().top());
+        let response = allocate_rows(ui, &visual.galley, pos, sense);
         return (pos, visual, response);
     }
-    job.wrap.max_width = available;
+    job.wrap.max_width = ui.available_width();
     job.halign = ui.layout().horizontal_placement();
     let visual = ui.fonts_mut(|f| bidi::layout(f, job, bidi::Base::Auto));
-    let (rect, response) = ui.allocate_exact_size(visual.galley.size(), egui::Sense::hover());
+    let (rect, response) = ui.allocate_exact_size(visual.galley.size(), sense);
     let pos = match visual.galley.job.halign {
         egui::Align::LEFT => rect.left_top(),
         egui::Align::Center => rect.center_top(),
@@ -366,6 +566,22 @@ pub fn atom_begin(ui: &egui::Ui) -> Option<egui::layers::ShapeIdx> {
 
 /// After it: `text` is what it shows, `rect` where.
 pub fn atom_end(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &str, rect: Rect) {
+    atom_end_shaped(ui, behind, text, Shape::Atom(rect));
+}
+
+/// [`atom_end`] for a piece that may wrap (a link, [`row_rects`]): selected,
+/// its background is under each of its rows, not under their union, which
+/// covered the sender's name before a link that started on the name's row
+/// and went on under it (#3137).
+pub fn atom_end_rows(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &str, rows: Vec<Rect>) {
+    let shape = match rows.as_slice() {
+        [one] => Shape::Atom(*one),
+        _ => Shape::AtomRows(rows),
+    };
+    atom_end_shaped(ui, behind, text, shape);
+}
+
+fn atom_end_shaped(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &str, shape: Shape) {
     let Some(behind) = behind else {
         return;
     };
@@ -378,13 +594,18 @@ pub fn atom_end(ui: &egui::Ui, behind: Option<egui::layers::ShapeIdx>, text: &st
         c.pieces.push(Piece {
             start,
             len,
-            shape: Shape::Atom(rect),
+            shape: shape.clone(),
         });
         let s = c.selected.clone()?;
         (s.start < start + len && s.end > start).then(|| c.colors.map_or(ui.visuals().selection.bg_fill, |(bg, _)| bg))
     });
     if let Some(bg) = selected {
-        ui.painter().set(behind, egui::Shape::rect_filled(rect, 0.0, bg));
+        let background = match shape {
+            Shape::Atom(rect) => egui::Shape::rect_filled(rect, 0.0, bg),
+            Shape::AtomRows(rows) => egui::Shape::Vec(rows.into_iter().map(|rect| egui::Shape::rect_filled(rect, 0.0, bg)).collect()),
+            Shape::Galley { .. } => egui::Shape::Noop,
+        };
+        ui.painter().set(behind, background);
     }
 }
 
@@ -416,10 +637,36 @@ pub fn word_at(rows: &[Row], pos: Pos2) -> Option<(u64, Range<usize>, &str)> {
     let row = rows.iter().find(|r| r.rect.top() <= pos.y && pos.y < r.rect.bottom())?;
     let piece = nearest_piece(row, pos)?;
     let range = match piece.shape {
-        Shape::Atom(_) => piece.start..piece.start + piece.len,
+        Shape::Atom(_) | Shape::AtomRows(_) => piece.start..piece.start + piece.len,
         Shape::Galley { .. } => word_range(&row.text, piece.at(pos))?,
     };
     Some((row.seq, range, &row.text))
+}
+
+/// What a triple click at `pos` selects: the paragraph (up to a line break, or
+/// the whole message) under the pointer (`paragraph_range`). None off the lines
+/// or on an empty paragraph. Like the triple-click block of
+/// LLTextBase::handleMouseDown (indra/llui/lltextbase.cpp): a press within
+/// TRIPLE_CLICK_INTERVAL (0.3 s) of a double click (the timer starts in
+/// LLTextBase::handleDoubleClick) selects the whole logical line (`mLineNum`,
+/// its wrapped rows included). The transcript, FSChatHistory
+/// (indra/newview/fschathistory.h), is an LLTextEditor and has it; only
+/// LLTextBox skips it (`mSkipTripleClick`, indra/llui/lltextbox.cpp).
+pub fn paragraph_at(rows: &[Row], pos: Pos2) -> Option<(u64, Range<usize>, &str)> {
+    let row = rows.iter().find(|r| r.rect.top() <= pos.y && pos.y < r.rect.bottom())?;
+    let piece = nearest_piece(row, pos)?;
+    let range = paragraph_range(&row.text, piece.at(pos))?;
+    Some((row.seq, range, &row.text))
+}
+
+/// The paragraph around caret `at` of `text`, bounded by line breaks (`\n`) or
+/// the message's ends.
+fn paragraph_range(text: &str, at: usize) -> Option<Range<usize>> {
+    let chars: Vec<char> = text.chars().collect();
+    let at = at.min(chars.len());
+    let start = chars[..at].iter().rposition(|&c| c == '\n').map_or(0, |p| p + 1);
+    let end = chars[at..].iter().position(|&c| c == '\n').map_or(chars.len(), |p| at + p);
+    (start < end).then_some(start..end)
 }
 
 /// LLWStringUtil::isPartOfWord: a letter, a digit or '_'.
@@ -449,20 +696,7 @@ fn word_range(text: &str, at: usize) -> Option<Range<usize>> {
 /// The piece on the pointer's row of text, else the nearest one above or
 /// below it.
 fn nearest_piece(row: &Row, pos: Pos2) -> Option<&Piece> {
-    let distance = |p: &Piece| {
-        let r = p.rect();
-        let dy = if pos.y < r.top() {
-            r.top() - pos.y
-        } else {
-            (pos.y - r.bottom()).max(0.0)
-        };
-        let dx = if pos.x < r.left() {
-            r.left() - pos.x
-        } else {
-            (pos.x - r.right()).max(0.0)
-        };
-        (dy, dx)
-    };
+    let distance = |p: &Piece| p.distance(pos);
     row.pieces
         .iter()
         .min_by(|a, b| distance(a).partial_cmp(&distance(b)).unwrap_or(std::cmp::Ordering::Equal))
@@ -487,6 +721,55 @@ mod tests {
     ];
 
     #[test]
+    fn chat_inline_wrap_long_runs_stay_inside_the_row() {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let token = "x".repeat(100);
+        let messages = [
+            " on an example object with a long name v1.46(00000000-0000-4000-8000-000000000001) ".to_owned(),
+            format!(" short words that wrap normally before {token} and after it"),
+        ];
+        for width in [180.0, 240.0, 320.0, 400.0] {
+            for fraction in [0.25, 0.5, 0.75] {
+                for text in &messages {
+                    frames.run(Vec::new(), |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(220.0);
+                            let layout = egui::Layout::left_to_right(egui::Align::Center).with_main_wrap(true);
+                            ui.allocate_ui_with_layout(egui::vec2(width, 20.0), layout, |ui| {
+                                ui.set_width(width);
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                let left = ui.max_rect().left();
+                                let right = left + width;
+                                ui.allocate_exact_size(egui::vec2(width * fraction, 14.0), egui::Sense::hover());
+                                let (pos, galley, _) = wrapping_label(
+                                    ui,
+                                    egui::RichText::new(text).size(14.0).into(),
+                                    egui::TextWrapMode::Wrap,
+                                    egui::Sense::hover(),
+                                );
+                                assert!(!galley.elided);
+                                let shown: String = galley.rows.iter().flat_map(|r| r.glyphs.iter().map(|g| g.chr)).collect();
+                                let non_space = |s: &str| s.chars().filter(|c| !c.is_whitespace()).collect::<String>();
+                                assert_eq!(non_space(&shown), non_space(text));
+                                for row in &galley.rows {
+                                    for glyph in row.glyphs.iter().filter(|g| !g.chr.is_whitespace()) {
+                                        let x = pos.x + row.pos.x + glyph.pos.x;
+                                        assert!(
+                                            x >= left - 1.0 && x + glyph.advance_width <= right + 1.0,
+                                            "width={width}, prefix={fraction}, glyph={:?}, x={x}, bounds={left}..{right}",
+                                            glyph.chr,
+                                        );
+                                    }
+                                }
+                            });
+                        });
+                    });
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_ends_come_in_any_order() {
         let mut sel = Selection::default();
         assert!(sel.is_empty());
@@ -501,12 +784,15 @@ mod tests {
         assert_eq!(sel.of_row(9), None);
     }
 
+    /// A drag copies the text alone, never a line's time and sender, even
+    /// for the lines it crosses from their start (#5416); Ctrl+A copies a
+    /// transcript, each line with them.
     #[test]
-    fn a_copy_names_the_lines_taken_from_their_start() {
+    fn only_select_all_copies_the_times_and_names() {
         let mut sel = Selection::default();
         sel.start_at(Point { seq: 10, at: 6 }, "hello there");
         sel.extend_to(Point { seq: 12, at: 4 }, "Jane waves");
-        assert_eq!(copy(&sel, &LINES), "there\n[12:01] Bob: hi Jane\n[12:02] Jane");
+        assert_eq!(copy(&sel, &LINES), "there\nhi Jane\nJane");
         // within one line
         sel.start_at(Point { seq: 11, at: 3 }, "hi Jane");
         sel.extend_to(Point { seq: 11, at: 7 }, "hi Jane");
@@ -523,6 +809,19 @@ mod tests {
         assert_eq!(copy(&sel, &LINES), "");
     }
 
+    /// A drag over a notice's paragraphs keeps the empty line between them,
+    /// as Ctrl+A does: each line it crosses whole is a line of the copy.
+    #[test]
+    fn a_drag_keeps_the_empty_lines_it_crosses() {
+        let lines = [(0, "", "first paragraph"), (1, "", ""), (2, "", "second one")];
+        let mut sel = Selection::default();
+        sel.start_at(Point { seq: 0, at: 6 }, "first paragraph");
+        sel.extend_to(Point { seq: 2, at: 6 }, "second one");
+        assert_eq!(copy(&sel, &lines), "paragraph\n\nsecond");
+        sel.select_all(0, 2);
+        assert_eq!(copy(&sel, &lines), "first paragraph\n\nsecond one");
+    }
+
     #[test]
     fn a_partly_selected_line_is_copied_as_it_was_laid_out() {
         // the end was set on a line whose text shows a name the copy of a
@@ -530,7 +829,7 @@ mod tests {
         let mut sel = Selection::default();
         sel.start_at(Point { seq: 10, at: 0 }, "hello there");
         sel.extend_to(Point { seq: 11, at: 7 }, "hi @Jane Doe");
-        assert_eq!(copy(&sel, &LINES), "[12:00] Jane: hello there\n[12:01] Bob: hi @Jan");
+        assert_eq!(copy(&sel, &LINES), "hello there\nhi @Jan");
     }
 
     /// LLTextEditor::handleDoubleClick: the word under the caret (letters,
@@ -551,6 +850,39 @@ mod tests {
         assert_eq!(word_range(text, usize::MAX), None);
         // a message of one word
         assert_eq!(word_range("hello", 3), Some(0..5));
+    }
+
+    #[test]
+    fn a_triple_click_takes_the_paragraph_under_it() {
+        assert_eq!(paragraph_range("hello from Jane", 7), Some(0..15));
+        assert_eq!(paragraph_range("hello from Jane", 0), Some(0..15));
+        assert_eq!(paragraph_range("hello from Jane", 15), Some(0..15));
+        let multi = "first paragraph\nsecond paragraph\nthird";
+        assert_eq!(paragraph_range(multi, 0), Some(0..15));
+        assert_eq!(paragraph_range(multi, 15), Some(0..15));
+        assert_eq!(paragraph_range(multi, 16), Some(16..32));
+        assert_eq!(paragraph_range(multi, 32), Some(16..32));
+        assert_eq!(paragraph_range(multi, 33), Some(33..38));
+        assert_eq!(paragraph_range(multi, usize::MAX), Some(33..38));
+        assert_eq!(paragraph_range("", 0), None);
+    }
+
+    /// A triple-clicked paragraph is copied as a drag over it: its text
+    /// alone, never the line's prefix (#5416); a double click copies the
+    /// word alone.
+    #[test]
+    fn a_triple_clicked_paragraph_is_copied_as_a_drag_over_it() {
+        let text = "first paragraph\nsecond one";
+        let lines = [(10, "[12:00] Jane: ", text)];
+        let mut sel = Selection::default();
+        let first = paragraph_range(text, 3).expect("the first paragraph");
+        sel.select_paragraph(10, first, text);
+        assert_eq!(copy(&sel, &lines), "first paragraph");
+        let second = paragraph_range(text, 20).expect("the second paragraph");
+        sel.select_paragraph(10, second, text);
+        assert_eq!(copy(&sel, &lines), "second one");
+        sel.select_in_row(10, 0..5, text);
+        assert_eq!(copy(&sel, &lines), "first");
     }
 
     #[test]

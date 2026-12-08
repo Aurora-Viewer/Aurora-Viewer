@@ -18,9 +18,11 @@ param([switch]$DryRun)
 # (the accents of the former names would not match)
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch { }
 
-$origin = git -C $PSScriptRoot remote get-url origin
-if ($LASTEXITCODE -ne 0 -or -not $origin) { throw 'Remote origin not found: no label changed.' }
-$repo = gh repo view $origin.Trim() --json nameWithOwner --jq .nameWithOwner
+# The main repository (Get-MainRepo: origin, or upstream in a clone of a
+# personal fork), as GitHub names it now.
+$main = Get-MainRepo $PSScriptRoot
+if (-not $main) { throw 'No GitHub remote for the main repository (origin, upstream or gh repo set-default): no label changed.' }
+$repo = gh repo view $main --json nameWithOwner --jq .nameWithOwner
 if ($LASTEXITCODE -ne 0 -or -not $repo) { throw 'Could not determine the GitHub repository: no label changed.' }
 
 $labels = @(
@@ -44,6 +46,7 @@ $labels = @(
     @{ Name = 'inventory'; Color = 'AAAAAA'; Desc = 'Inventory window, folders and items' },
     @{ Name = 'build-tools'; Was = 'construction'; Color = 'FCD34D'; Desc = 'In-world building and editing tools' },
     @{ Name = 'tooling'; Was = 'outillage'; Color = '6F7BA0'; Desc = 'GitHub repository, CI, scripts and development environment' },
+    @{ Name = 'macos'; Color = '38BDF8'; Desc = 'Mac only: macOS build, Metal rendering, Mac behaviour' },
     # state of a PR (AGENTS.md section 9): hidden from the Aurora Tools PR panel
     @{ Name = 'on-hold'; Color = '94A3B8'; Desc = 'PR paused by a maintainer: not reviewed nor merged until the label is removed' },
     # PR whose description misses parts of the template (PR description

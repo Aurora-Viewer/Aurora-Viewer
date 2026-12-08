@@ -23,6 +23,8 @@ struct Tile {
     icon: &'static str,
     label: &'static str,
     right: String,
+    /// Frame generation's tag after `right` (the graphics card's frame rates).
+    right_tag: Option<egui::Color32>,
     value: String,
     unit: String,
     sub: String,
@@ -67,11 +69,35 @@ fn body(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
     });
 }
 
+/// The texture budget's step as the monitor names it: "given back" while
+/// the window stepped back holds it on purpose (gaming mode, minimised,
+/// behind), the reduction otherwise.
+pub(super) fn texture_step_label(t: &super::snapshot::TextureInfo) -> String {
+    if t.stepped_back.is_some() {
+        tr!("monitor-textures-given-back").to_owned()
+    } else if t.pressure > 0 {
+        tr!("monitor-reduction", step = i64::from(t.pressure), steps = i64::from(t.max_pressure))
+    } else {
+        tr!("monitor-no-reduction").to_owned()
+    }
+}
+
+/// A line above the tiles: a warning, or (`warn` false) what the viewer
+/// does on purpose, in the accent's colours.
+struct Alert {
+    text: String,
+    action: &'static str,
+    tab: Tab,
+    warn: bool,
+}
+
 fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
+    use crate::scene::texture_budget::SteppedBack;
     let t = &s.texture;
-    let mut list: Vec<(String, &'static str, Tab)> = Vec::new();
+    let mut list: Vec<Alert> = Vec::new();
+    let mut push = |text: String, action: &'static str, tab: Tab, warn: bool| list.push(Alert { text, action, tab, warn });
     if let (true, Some(usage), Some(budget)) = (s.vram.over_budget(), s.vram.usage, s.vram.budget) {
-        list.push((
+        push(
             tr!(
                 "monitor-alert-vram-over",
                 usage = fmt::bytes(usage as f64),
@@ -79,10 +105,25 @@ fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
             ),
             tr!("monitor-see-memory"),
             Tab::Memory,
-        ));
+            true,
+        );
     }
-    if t.pressure > 0 {
-        list.push((
+    // the highest step held while the window stepped back gives the video
+    // memory back on purpose: said as such, not as a shortage
+    if let Some(why) = t.stepped_back.filter(|_| t.pressure > 0) {
+        let place = match why {
+            SteppedBack::GamingMode => "gaming",
+            SteppedBack::Minimized => "minimized",
+            SteppedBack::Behind => "behind",
+        };
+        push(
+            tr!("monitor-info-textures-given-back", place = place),
+            tr!("monitor-see-memory"),
+            Tab::Memory,
+            false,
+        );
+    } else if t.pressure > 0 {
+        push(
             tr!(
                 "monitor-alert-texture-pressure",
                 step = i64::from(t.pressure),
@@ -91,25 +132,32 @@ fn alerts(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, s: &Snapshot) {
             ),
             tr!("monitor-see-memory"),
             Tab::Memory,
-        ));
+            true,
+        );
     }
     if s.net.loss >= 2.0 {
-        list.push((
+        push(
             tr!("monitor-alert-losses", loss = fmt::pct(f64::from(s.net.loss))),
             tr!("monitor-see-network"),
             Tab::Network,
-        ));
+            true,
+        );
     }
-    for (text, action, tab) in list {
+    for Alert { text, action, tab, warn } in list {
+        let (tint, icon) = if warn {
+            (p.warn, "alert-triangle-filled")
+        } else {
+            (p.violet, "info-circle-filled")
+        };
         egui::Frame::new()
-            .fill(p.warn.gamma_multiply(0.10))
-            .stroke(Stroke::new(1.0, p.warn.gamma_multiply(0.35)))
+            .fill(tint.gamma_multiply(0.10))
+            .stroke(Stroke::new(1.0, tint.gamma_multiply(0.35)))
             .corner_radius(ui.visuals().window_corner_radius)
             .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    widgets::glyph(ui, "alert-triangle-filled", p.warn, 15.0);
+                    widgets::glyph(ui, icon, tint, 15.0);
                     // the link first, the text cut in the room left before it
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if draw::link(ui, p, action).clicked() {
@@ -135,6 +183,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "cpu",
         label: tr!("monitor-tile-cpu"),
+        right_tag: None,
         right: cpu.map_or(String::new(), |c| {
             tr!(
                 "monitor-cores-used",
@@ -166,7 +215,8 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "device-desktop-analytics",
         label: tr!("monitor-tile-gpu"),
-        right: tr!("monitor-fps", fps = aurora_i18n::number(f64::from(s.fps), 0)),
+        right_tag: s.fg_shown_fps.map(|shown| super::fps_color(p, shown)),
+        right: super::fps_text(s),
         value: gpu.map_or("–".into(), |v| aurora_i18n::number(f64::from(v), 1)),
         unit: tr!("monitor-unit-ms-frame").to_owned(),
         sub: if gpu.is_some() {
@@ -191,6 +241,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "stack-2-filled",
         label: tr!("monitor-tile-ram"),
+        right_tag: None,
         right: s.memory.map_or(String::new(), |mem| {
             tr!("monitor-peak", value = fmt::bytes(mem.peak_working_set as f64))
         }),
@@ -215,12 +266,9 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "photo-filled",
         label: tr!("monitor-tile-vram"),
+        right_tag: None,
         right: if s.texture.pressure > 0 {
-            tr!(
-                "monitor-reduction",
-                step = i64::from(s.texture.pressure),
-                steps = i64::from(s.texture.max_pressure)
-            )
+            texture_step_label(&s.texture)
         } else {
             budget.map_or(String::new(), |b| tr!("monitor-budget", value = fmt::bytes(b)))
         },
@@ -245,6 +293,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "network",
         label: tr!("monitor-tile-net"),
+        right_tag: None,
         right: tr!("monitor-ping", ms = i64::from(s.net.ping_ms)),
         value,
         unit: tr!("monitor-incoming-unit", unit = unit),
@@ -274,6 +323,7 @@ fn tiles(p: &Palette, m: &Monitor, s: &Snapshot) -> Vec<Tile> {
     out.push(Tile {
         icon: "database-filled",
         label: tr!("monitor-tile-disk"),
+        right_tag: None,
         right: tr!(
             "monitor-cache-of",
             used = fmt::bytes(s.disk.used as f64),
@@ -324,6 +374,10 @@ fn tile(ui: &mut egui::Ui, p: &Palette, m: &mut Monitor, t: &Tile, width: f32) {
         widgets::glyph(ui, t.icon, p.muted, 14.0);
         draw::text(ui, t.label, draw::BODY, p.muted);
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(fill) = t.right_tag {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                crate::ui::perf::fg_tag(ui, p, draw::BODY, fill);
+            }
             ui.add(egui::Label::new(egui::RichText::new(&t.right).size(draw::BODY).color(p.muted_dim)).truncate());
         });
     });
@@ -380,14 +434,13 @@ fn frame_card(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         let thread = s.parts.render_thread.map_or(String::new(), |ms| {
             format!(" · {}", tr!("monitor-render-thread", ms = fmt::ms(f64::from(ms))))
         });
-        draw::card_title(
+        draw::card_title_tagged(
             ui,
             p,
             tr!("monitor-frame-time"),
-            &format!(
-                "{} · {limit}{thread}",
-                tr!("monitor-fps", fps = aurora_i18n::number(f64::from(s.fps), 0))
-            ),
+            &super::fps_text(s),
+            s.fg_shown_fps.map(|shown| super::fps_color(p, shown)),
+            &format!("{limit}{thread} ·"),
         );
         let names = crate::ui::perf::cpu_part_names();
         bar_block(

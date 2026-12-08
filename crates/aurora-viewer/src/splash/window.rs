@@ -282,7 +282,7 @@ fn background(p: &Palette, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::e
         ),
     ];
     // the moment of the sky the login screen opens on
-    let mut shapes = aurora_bg::frosted_pane(p, rect, 12.0, rect, lights);
+    let mut shapes = aurora_bg::frosted_pane(p, rect, 12.0, rect, lights, 0.0);
     shapes.push(crate::ui::login::strip(
         egui::Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0)),
         &[(0.0, p.violet), (1.0, p.teal)],
@@ -303,7 +303,7 @@ fn background(p: &Palette, ctx: &egui::Context, rect: egui::Rect) -> Vec<egui::e
 /// Centred on the screen the viewer will most likely open on.
 fn centred(event_loop: &ActiveEventLoop) -> Option<winit::dpi::PhysicalPosition<i32>> {
     let monitor = event_loop.primary_monitor().or_else(|| event_loop.available_monitors().next())?;
-    let (pos, size, scale) = (monitor.position(), monitor.size(), monitor.scale_factor());
+    let (pos, size, scale) = (monitor.position(), crate::screen_info::size(&monitor)?, monitor.scale_factor());
     let (w, h) = ((SIZE.x as f64 * scale) as i32, (SIZE.y as f64 * scale) as i32);
     Some(winit::dpi::PhysicalPosition::new(
         pos.x + (size.width as i32 - w) / 2,
@@ -395,6 +395,18 @@ impl ApplicationHandler<Input> for Splash {
                 }
             }
         }
+    }
+
+    /// As the viewer's own window and the crash window do: egui-winit's
+    /// state and the window go while the event loop, and with it the
+    /// Wayland connection, still lives. Dropped after `run_app`, the
+    /// clipboard's worker destroyed its objects on a closed connection and
+    /// the splash process ended in a segmentation fault on Wayland as it
+    /// closed (#3776).
+    fn exiting(&mut self, _event_loop: &ActiveEventLoop) {
+        self.input = None;
+        self.surface = None;
+        self.window = None;
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {

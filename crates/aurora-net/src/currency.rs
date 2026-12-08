@@ -1,9 +1,24 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llconfirmationmanager.cpp, newview/llconfirmationmanager.h,
+//   newview/llcurrencyuimanager.cpp, newview/llcurrencyuimanager.h,
+//   newview/llviewernetwork.cpp, newview/llxmlrpctransaction.cpp,
+//   newview/llxmlrpctransaction.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Buying L$ through the grid's currency helper: the XML-RPC calls
 //! `getCurrencyQuote` and `buyCurrency` on `<helper>currency.php`. Port of
 //! LLCurrencyUIManager::Impl (indra/newview/llcurrencyuimanager.cpp,
 //! originally LGPL 2.1) and of the helper pages of LLGridManager
 //! (llviewernetwork.cpp).
 
+use crate::http_body;
 use crate::xmlrpc;
 use aurora_llsd::{Llsd, Map};
 use std::time::Duration;
@@ -85,7 +100,7 @@ fn base_params(agent_id: Uuid, secure_session_id: Uuid, amount: i32) -> Map {
     let mut p = Map::new();
     p.insert("agentId".into(), agent_id.to_string().into());
     p.insert("secureSessionId".into(), secure_session_id.to_string().into());
-    p.insert("language".into(), aurora_i18n::language().into());
+    p.insert("language".into(), aurora_i18n::grid_language().into());
     p.insert("currencyBuy".into(), amount.into());
     p.insert("viewerChannel".into(), crate::login::CHANNEL.into());
     p.insert("viewerMajorVersion".into(), number().into());
@@ -165,7 +180,9 @@ pub(crate) async fn call(http: &reqwest::Client, helper: &str, page: &str, metho
         .await
         .map_err(|e| failed(e.without_url().to_string()))?;
     let status = response.status();
-    let body = response.bytes().await.map_err(|e| failed(e.without_url().to_string()))?;
+    let body = http_body::read(response, http_body::SMALL_REPLY)
+        .await
+        .map_err(|e| failed(e.to_string()))?;
     if !status.is_success() {
         return Err(failed(format!("HTTP {status}")));
     }

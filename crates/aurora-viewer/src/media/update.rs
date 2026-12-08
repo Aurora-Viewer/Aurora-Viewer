@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewermedia.cpp, newview/llviewermedia.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerparcelmedia.cpp, newview/llvovolume.cpp,
+//   newview/llvovolume.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The per-frame media update (LLViewerMedia::updateMedia and the media
 //! texture updates of LLViewerMediaImpl).
 
@@ -23,6 +37,9 @@ pub fn debug_on() -> bool {
 const UPLOAD_BUDGET: usize = 16 << 20;
 const RECENTLY_SHOWN: Duration = Duration::from_secs(60);
 const FLAGS_LOST_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a media texture whose layer was refused for good (the page
+/// table full, a size refused) waits before it is made again.
+const REFUSED_RETRY: Duration = Duration::from_secs(2);
 
 fn request_priority(e: &ObjMedia, shown: bool) -> u8 {
     if shown {
@@ -538,8 +555,8 @@ impl MediaManager {
         }
     }
 
-    /// Interest (pixels on screen, LLViewerMediaImpl::calculateInterest) and
-    /// distance to the camera.
+    /// Interest (pixels on screen, LLViewerMediaImpl::calculateInterest),
+    /// distance to the camera and to the ear.
     fn compute_interest(&mut self, world: &World, scene: &Scene, f: &MediaFrame) {
         self.parcel_bounds.clear();
         for &idx in self.parcel_objects.as_slice() {
@@ -556,6 +573,7 @@ impl MediaManager {
                 MediaKey::Parcel => {
                     m.interest = parcel_interest;
                     m.distance = 0.0;
+                    m.ear_distance = 0.0;
                 }
                 MediaKey::Prim { object, .. } => {
                     let Some(om) = self.objects.get(&object) else {
@@ -565,11 +583,13 @@ impl MediaManager {
                     if om.hud {
                         m.interest = 512.0 * 512.0;
                         m.distance = 0.0;
+                        m.ear_distance = 0.0;
                         continue;
                     }
                     match scene.gpu.get(om.idx).filter(|g| g.radius > 0.0) {
                         Some(g) => {
                             m.distance = g.center.distance(f.camera);
+                            m.ear_distance = g.center.distance(f.ear);
                             m.interest = if f.view.sphere_visible(g.center, g.radius) {
                                 let px = f.view.pixel_size(g.center, g.radius);
                                 px * px
@@ -637,6 +657,11 @@ impl MediaManager {
                 if !f.window_focused && p > Priority::Low {
                     p = Priority::Low;
                 }
+                // gaming mode: loaded but not drawn, the sound going on
+                // (app/gaming_mode.rs; not in the Legacy Viewer)
+                if f.gaming_mode && p > Priority::Hidden {
+                    p = Priority::Hidden;
+                }
             }
             m.priority = p;
         }
@@ -647,6 +672,7 @@ impl MediaManager {
     fn drive_plugins(&mut self, f: &MediaFrame, now: Instant) -> Vec<(Uuid, u8, String)> {
         let mut navs = Vec::new();
         let mut messages = Vec::new();
+        let mut links = Vec::new();
         let paths = self.paths.clone();
         let browser = browser_settings(f.cache_dir, f.language, f.settings);
         for m in &mut self.impls {
@@ -735,6 +761,9 @@ impl MediaManager {
             p.idle();
             let mut close = false;
             for ev in p.take_events() {
+                if let Some(url) = ev.clicked_url() {
+                    links.push(url.to_owned());
+                }
                 let complete = matches!(ev, MediaEvent::NavigateComplete { .. });
                 match ev {
                     MediaEvent::StatusChanged(s) => m.status = s,
@@ -802,6 +831,7 @@ impl MediaManager {
             }
         }
         self.messages.extend(messages);
+        self.links.extend(links);
         navs
     }
 
@@ -851,7 +881,9 @@ impl MediaManager {
                     if !resp.status().is_success() {
                         return Err(format!("HTTP {}", resp.status()));
                     }
-                    let body = resp.bytes().await.map_err(|e| e.without_url().to_string())?;
+                    let body = aurora_net::http_body::read(resp, aurora_net::http_body::SMALL_REPLY)
+                        .await
+                        .map_err(|e| e.to_string())?;
                     match aurora_llsd::from_xml(&body) {
                         Ok(v) if v.has("error") => Err(format!("error {}", v.get("error").get("code").as_i32())),
                         _ => Ok(()),
@@ -899,6 +931,9 @@ impl MediaManager {
                 // over budget: next frame
                 continue;
             }
+            if fresh && m.texture.retry_at.is_some_and(|at| Instant::now() < at) {
+                continue;
+            }
             if fresh {
                 let black: Vec<u8> = [0u8, 0, 0, 255].repeat((tw * th) as usize);
                 let level = [MipLevel {
@@ -914,8 +949,15 @@ impl MediaManager {
                     None
                 };
                 let Some(slot) = slot else {
+                    // (when video memory may hold its page again; refused
+                    // for good, or that time past, a little later all
+                    // the same)
+                    let now = Instant::now();
+                    let at = renderer.textures.retry_after_refusal().filter(|&at| at > now);
+                    m.texture.retry_at = Some(at.unwrap_or(now + REFUSED_RETRY));
                     continue;
                 };
+                m.texture.retry_at = None;
                 m.texture.slot = slot;
                 m.texture.size = (tw, th);
                 textures.register_local(m.texture.id, slot);
@@ -1095,11 +1137,12 @@ impl MediaImpl {
             return 0.0;
         }
         let mut volume = channel_volume * self.volume;
+        // measured from the ear, camera or avatar (mProximityCamera)
         if matches!(self.key, MediaKey::Prim { .. }) {
-            if self.distance > ROLLOFF_MAX {
+            if self.ear_distance > ROLLOFF_MAX {
                 volume = 0.0;
-            } else if self.distance > ROLLOFF_MIN {
-                let attenuation = 1.0 + ROLLOFF_RATE * (self.distance - ROLLOFF_MIN);
+            } else if self.ear_distance > ROLLOFF_MIN {
+                let attenuation = 1.0 + ROLLOFF_RATE * (self.ear_distance - ROLLOFF_MIN);
                 volume *= (1.0 / (attenuation * attenuation)).min(1.0);
             }
         }
@@ -1156,6 +1199,24 @@ mod tests {
     }
 
     #[test]
+    fn custom_scheme_links_in_media_act_only_on_a_click() {
+        let link = |nav_type: &str| MediaEvent::ClickLinkNoFollow {
+            url: "secondlife:///app/chat/824619/hello".into(),
+            nav_type: nav_type.into(),
+        };
+        assert_eq!(link("clicked").clicked_url(), Some("secondlife:///app/chat/824619/hello"));
+        assert_eq!(link("navigated").clicked_url(), None);
+        assert_eq!(
+            MediaEvent::clicked_url(&MediaEvent::ClickLinkNoFollow {
+                url: String::new(),
+                nav_type: "clicked".into()
+            }),
+            None
+        );
+        assert_eq!(MediaEvent::CloseRequest.clicked_url(), None);
+    }
+
+    #[test]
     fn minimized_mute_restores_media_source_volume_and_rolloff() {
         for key in [
             MediaKey::Parcel,
@@ -1166,7 +1227,7 @@ mod tests {
         ] {
             let mut media = MediaImpl::new(key, String::new(), "text/html".into());
             media.volume = 0.6;
-            media.distance = 60.0;
+            media.ear_distance = 60.0;
             let before = media.output_volume(0.5);
             assert!(before > 0.0);
             assert_eq!(media.output_volume(0.0), 0.0);
@@ -1175,7 +1236,7 @@ mod tests {
                 assert_eq!(before, 0.3);
             } else {
                 assert!(before < 0.3);
-                media.distance = ROLLOFF_MAX + 1.0;
+                media.ear_distance = ROLLOFF_MAX + 1.0;
                 assert_eq!(media.output_volume(0.5), 0.0);
             }
             media.muted = true;
@@ -1209,11 +1270,13 @@ mod tests {
             &MediaFrame {
                 view: &view,
                 camera: Vec3::ZERO,
+                ear: Vec3::ZERO,
                 settings: &settings,
                 autoplay: true,
                 channel_volume: 1.0,
                 agent_speed: 0.0,
                 window_focused: true,
+                gaming_mode: false,
                 net: None,
                 cache_dir: std::path::Path::new(""),
                 language: "en",

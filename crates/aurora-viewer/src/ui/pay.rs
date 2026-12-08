@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llbuycurrencyhtml.cpp, newview/llbuycurrencyhtml.h,
+//   newview/llfloaterpay.cpp, newview/llfloaterpay.h,
+//   llprimitive/lllslconstants.h, llinventory/lltransactiontypes.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Pay window: L$ to a resident or a group, and the Aurora look of the
 //! payment to an object. Port of LLFloaterPay (indra/newview/llfloaterpay.cpp,
 //! floater_pay.xml, floater_pay_object.xml, originally LGPL 2.1):
@@ -12,6 +25,9 @@
 //! The Aurora look (the human's choice of the mockup, variant A) keeps the
 //! window open until the server answers and says what was sent; Firestorm's
 //! (`Settings::classic_pay_window`) closes at once, as floater_pay.xml does.
+//!
+//! With `Settings::pay_contactless` (on by default) the Aurora look pays with
+//! its contactless terminal instead of its Pay button: `terminal.rs`.
 
 use super::widgets::{self, ActionKind, DialogButton, Floater, Modal};
 use crate::interaction::{Action, Interactions};
@@ -22,6 +38,8 @@ use egui::{Align, Layout, RichText, Sense, Vec2};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
+
+mod terminal;
 
 /// PAY_BUTTON_DEFAULT_0..3 (lllslconstants.h).
 pub const QUICK_AMOUNTS: [i32; 4] = [1, 5, 10, 20];
@@ -39,6 +57,29 @@ const BUTTON_H: f32 = 30.0;
 
 fn money(amount: i32) -> String {
     format!("{} {}", aurora_i18n::currency(), aurora_i18n::integer(i64::from(amount.max(0))))
+}
+
+/// The width of the window whose body is `body` wide: the floater's margins
+/// and outline around it. Given the body's width alone, the window grew to
+/// hold its body while its title bar kept the width asked for, its buttons
+/// 22 px short of the right edge.
+fn window_width(ctx: &egui::Context, body: f32) -> f32 {
+    body + widgets::floater_chrome(ctx).x
+}
+
+/// How the windows pay, from the Preferences.
+#[derive(Clone, Copy, Debug)]
+pub struct Rules {
+    /// The Legacy look (`Settings::classic_pay_window`).
+    pub classic: bool,
+    /// The Aurora look pays with its terminal (`Settings::pay_contactless`):
+    /// the click held on the card, instead of the Pay button.
+    pub contactless: bool,
+    /// FSConfirmPayments and FSPaymentConfirmationThreshold.
+    pub confirm: bool,
+    pub threshold: i32,
+    /// Preferences › Accessibility › Reduce motion.
+    pub reduce_motion: bool,
 }
 
 /// Where the window is in a payment.
@@ -59,6 +100,24 @@ enum Stage {
     },
     /// The server refused it, with its reason.
     Failed(String),
+}
+
+/// How long an object's window waits for the new balance after its payment
+/// left, its terminal saying "Sending", before it closes without more; and
+/// how long it stays on "Payment accepted" before closing by itself. In
+/// seconds of egui's time.
+const OBJECT_ANSWER_WAIT: f64 = 5.0;
+const OBJECT_ACCEPTED: f64 = 1.5;
+
+/// The payment an object's window just made with its terminal.
+#[derive(Default)]
+struct Receipt {
+    /// When the window began to show it.
+    since: Option<f64>,
+    /// The balance changed since: the server took the payment.
+    answered: bool,
+    /// When the terminal began to say that it was accepted.
+    accepted: Option<f64>,
 }
 
 /// A resident or a group being paid.
@@ -93,6 +152,25 @@ pub struct PayUi {
     /// of the app while the Aurora look draws it.
     pub wanted_pics: HashSet<Uuid>,
     pub wanted_images: HashSet<Uuid>,
+    /// The contactless terminals of the Aurora look, one per window: the
+    /// resident's or the group's, and the object's.
+    terminal: terminal::Terminal,
+    object_terminal: terminal::Terminal,
+    /// The object's window `object_terminal` belongs to: its object and
+    /// when it opened.
+    object_window: Option<(Uuid, Instant)>,
+    /// The payment the object's window just made, while it stays to say
+    /// what became of it.
+    object_receipt: Option<Receipt>,
+    /// AURORA_DEMO_PAY=hold: a hold drawn at this fraction, for captures.
+    demo_hold: Option<f32>,
+    /// AURORA_DEMO_PAY=button: the Pay button for this run, whatever
+    /// `Settings::pay_contactless` says (a test never changes the settings
+    /// every viewer shares).
+    pub demo_button: bool,
+    /// AURORA_DEMO_PAY=classic: the Legacy look for this run, whatever
+    /// `Settings::classic_pay_window` says.
+    pub demo_classic: bool,
 }
 
 /// Textures by id: the profile pictures by avatar, the UI images by asset
@@ -122,9 +200,19 @@ pub fn needs_confirmation(confirm: bool, threshold: i32, amount: i32, balance: O
 }
 
 impl PayUi {
+    /// Open a resident or group payment only when the current RLVa rules allow it.
+    pub fn open_if_allowed(&mut self, id: Uuid, group: bool, world: &World) -> bool {
+        if !world.rlva_can_pay() {
+            return false;
+        }
+        self.open(id, group);
+        true
+    }
+
     /// LLFloaterPayUtil::payDirectly: a resident, or a group with `group`.
     pub fn open(&mut self, id: Uuid, group: bool) {
         self.raise = true;
+        self.terminal = terminal::Terminal::default();
         self.payee = Some(Payee {
             id,
             group,
@@ -139,10 +227,34 @@ impl PayUi {
         });
     }
 
+    /// Close a resident/group payment not sent yet when RLVa's live
+    /// restrictions forbid paying. A payment already sent (Sending, Sent,
+    /// Failed) stays: its L$ went or the server answered, and closing it
+    /// with the "restricted" notice would say the opposite. The Legacy
+    /// Viewer only refuses to open LLFloaterPay and leaves an open one
+    /// alone; closing an unsent one is stricter, never looser.
+    pub fn close_resident(&mut self) -> bool {
+        if !self
+            .payee
+            .as_ref()
+            .is_some_and(|p| matches!(p.stage, Stage::Edit | Stage::Confirm(_)))
+        {
+            return false;
+        }
+        self.payee = None;
+        self.raise = false;
+        true
+    }
+
     /// LLFloaterPay::give, or the Buy L$ window when the balance is short
     /// (give_money). The Aurora look waits for the server's answer.
-    fn give(&mut self, amount: i32, balance: Option<i32>, actions: &mut Vec<PayAction>) {
+    fn give(&mut self, amount: i32, world: &World, actions: &mut Vec<PayAction>) {
         let Some(payee) = self.payee.as_mut() else { return };
+        if !world.rlva_can_pay() {
+            payee.stage = Stage::Failed(aurora_i18n::tr!("rlva-blocked").into());
+            return;
+        }
+        let balance = world.balance;
         match balance {
             Some(b) if b >= amount => {
                 self.last_amount = amount;
@@ -167,11 +279,15 @@ impl PayUi {
     /// LLFloaterPay::onGive with the amount chosen.
     fn pay(&mut self, amount: i32, world: &World, confirm: bool, threshold: i32, actions: &mut Vec<PayAction>) {
         let Some(payee) = self.payee.as_mut() else { return };
+        if !world.rlva_can_pay() {
+            payee.stage = Stage::Failed(aurora_i18n::tr!("rlva-blocked").into());
+            return;
+        }
         let to_self = !payee.group && payee.id == world.agent_id;
         if needs_confirmation(confirm, threshold, amount, world.balance, to_self) {
             payee.stage = Stage::Confirm(amount);
         } else {
-            self.give(amount, world.balance, actions);
+            self.give(amount, world, actions);
         }
     }
 
@@ -193,6 +309,9 @@ impl PayUi {
     /// The new balance: a payment still waiting took it (grids that send no
     /// TransactionInfo), and a finished one shows it.
     pub fn on_balance(&mut self, balance: i32) {
+        if let Some(shown) = self.object_receipt.as_mut() {
+            shown.answered = true;
+        }
         if let Some(payee) = self.payee.as_mut() {
             match payee.stage {
                 Stage::Sending { amount, .. } => {
@@ -212,26 +331,17 @@ impl PayUi {
         }
     }
 
-    /// The window of the look chosen; `classic`: floater_pay.xml.
-    pub fn show(
-        &mut self,
-        ctx: &egui::Context,
-        p: &Palette,
-        world: &World,
-        pics: Pictures,
-        classic: bool,
-        confirm: bool,
-        threshold: i32,
-    ) -> Vec<PayAction> {
+    /// The window of the look chosen; `rules.classic`: floater_pay.xml.
+    pub fn show(&mut self, ctx: &egui::Context, p: &Palette, world: &World, pics: Pictures, rules: Rules) -> Vec<PayAction> {
         let mut actions = Vec::new();
         if self.payee.is_some() {
             if std::mem::take(&mut self.raise) {
-                widgets::expand_floater(ctx, if classic { "pay_classic" } else { "pay" });
+                widgets::expand_floater(ctx, if rules.classic { "pay_classic" } else { "pay" });
             }
-            if classic {
-                self.show_classic(ctx, p, world, confirm, threshold, &mut actions);
+            if rules.classic {
+                self.show_classic(ctx, p, world, rules.confirm, rules.threshold, &mut actions);
             } else {
-                self.show_aurora(ctx, p, world, pics, confirm, threshold, &mut actions);
+                self.show_aurora(ctx, p, world, pics, rules, &mut actions);
             }
         }
         actions
@@ -260,16 +370,14 @@ impl PayUi {
         }
     }
 
-    fn show_aurora(
-        &mut self,
-        ctx: &egui::Context,
-        p: &Palette,
-        world: &World,
-        pics: Pictures,
-        confirm: bool,
-        threshold: i32,
-        actions: &mut Vec<PayAction>,
-    ) {
+    fn show_aurora(&mut self, ctx: &egui::Context, p: &Palette, world: &World, pics: Pictures, rules: Rules, actions: &mut Vec<PayAction>) {
+        let Rules {
+            contactless,
+            confirm,
+            threshold,
+            ..
+        } = rules;
+        let frozen = self.demo_hold;
         let picture = self.payee_picture(world, pics);
         let Some(payee) = self.payee.as_mut() else { return };
         if let Stage::Sending { amount, since } = payee.stage
@@ -289,11 +397,12 @@ impl PayUi {
         let mut close = false;
         let mut again = false;
         let (name, sub) = Self::payee_name(world, payee);
+        let outer = window_width(ctx, WIDTH);
         Floater::new(
             "pay",
             title,
-            egui::pos2(center.x - WIDTH / 2.0, center.y - 200.0),
-            Vec2::new(WIDTH, 360.0),
+            egui::pos2(center.x - outer / 2.0, center.y - 200.0),
+            Vec2::new(outer, 360.0),
         )
         .auto_height()
         .show(ctx, p, &mut open, |ui| {
@@ -320,8 +429,10 @@ impl PayUi {
                     });
                 }
             });
+            // (with the terminal the window keeps its fields, and the
+            // terminal says where the payment is)
             match payee.stage.clone() {
-                Stage::Sent { amount, balance } => {
+                Stage::Sent { amount, balance } if !contactless => {
                     sent(ui, p, &name, amount, balance, &payee.message);
                     match widgets::dialog_buttons(
                         ui,
@@ -338,7 +449,7 @@ impl PayUi {
                     }
                     return;
                 }
-                Stage::Sending { .. } => {
+                Stage::Sending { .. } if !contactless => {
                     ui.vertical_centered(|ui| {
                         ui.add_space(14.0);
                         ui.add(egui::Spinner::new().color(p.violet_light));
@@ -349,30 +460,36 @@ impl PayUi {
                 }
                 _ => {}
             }
-            amount_field(ui, p, &mut payee.amount, &mut payee.focus);
-            let amount = parse_amount(&payee.amount);
-            // the quick amounts fill the field
-            ui.columns(4, |cols| {
-                for (col, value) in cols.iter_mut().zip(QUICK_AMOUNTS) {
-                    let on = amount == Some(value);
-                    let kind = if on { ActionKind::Primary } else { ActionKind::Flat };
-                    if widgets::action_button(col, p, "", &money(value), kind, Vec2::new(col.available_width(), 28.0)).clicked() {
-                        payee.amount = value.to_string();
+            // greyed while the terminal's payment is on its way, and once made
+            let locked = contactless && matches!(payee.stage, Stage::Sending { .. } | Stage::Sent { .. });
+            let mut amount = None;
+            let mut enter = false;
+            ui.add_enabled_ui(!locked, |ui| {
+                enter = amount_field(ui, p, &mut payee.amount, &mut payee.focus);
+                amount = parse_amount(&payee.amount);
+                // the quick amounts fill the field
+                ui.columns(4, |cols| {
+                    for (col, value) in cols.iter_mut().zip(QUICK_AMOUNTS) {
+                        let on = amount == Some(value);
+                        let kind = if on { ActionKind::Primary } else { ActionKind::Flat };
+                        if widgets::action_button(col, p, "", &money(value), kind, Vec2::new(col.available_width(), 28.0)).clicked() {
+                            payee.amount = value.to_string();
+                        }
                     }
+                });
+                if !payee.group {
+                    let enabled = message_allowed(world, payee);
+                    ui.add_enabled(
+                        enabled,
+                        egui::TextEdit::singleline(&mut payee.message)
+                            .hint_text(aurora_i18n::tr!("ui-pay-message-hint"))
+                            .char_limit(MESSAGE_BYTES)
+                            .desired_width(f32::INFINITY),
+                    );
+                    truncate_bytes(&mut payee.message, MESSAGE_BYTES);
                 }
             });
-            if !payee.group {
-                let enabled = message_allowed(world, payee);
-                ui.add_enabled(
-                    enabled,
-                    egui::TextEdit::singleline(&mut payee.message)
-                        .hint_text(aurora_i18n::tr!("ui-pay-message-hint"))
-                        .char_limit(MESSAGE_BYTES)
-                        .desired_width(f32::INFINITY),
-                );
-                truncate_bytes(&mut payee.message, MESSAGE_BYTES);
-            }
-            let after = amount.zip(world.balance).map(|(a, b)| b - a);
+            let after = amount.zip(world.balance).map(|(a, b)| b - a).filter(|_| !locked);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-pay-balance")).size(12.0).color(p.muted));
                 ui.label(
@@ -459,11 +576,100 @@ impl PayUi {
                 }
                 return;
             }
+            if contactless {
+                // the terminal in the Pay button's place: the same payment,
+                // under the same conditions, once the click was held
+                let holder = world.social.display_name_of(&world.agent_id);
+                let missing = after
+                    .filter(|a| *a < 0)
+                    .map(|a| aurora_i18n::tr!("ui-pay-missing", amount = money(-a)).to_owned());
+                let received = match payee.stage {
+                    Stage::Sent { amount, .. } => {
+                        aurora_i18n::tr!("ui-pay-terminal-accepted-help", name = name.clone(), amount = money(amount)).to_owned()
+                    }
+                    _ => String::new(),
+                };
+                let status = match (&payee.stage, &missing) {
+                    (Stage::Sending { .. }, _) => terminal::Status::Sending,
+                    (Stage::Sent { .. }, _) => terminal::Status::Accepted(&received),
+                    _ if amount.is_none() => terminal::Status::Blocked {
+                        label: aurora_i18n::tr!("ui-pay-terminal-amount"),
+                        text: aurora_i18n::tr!("ui-pay-terminal-amount-help"),
+                        alert: false,
+                    },
+                    (_, Some(missing)) => terminal::Status::Blocked {
+                        label: aurora_i18n::tr!("ui-pay-terminal-short"),
+                        text: missing,
+                        alert: true,
+                    },
+                    _ => terminal::Status::Ready,
+                };
+                let view = terminal::View {
+                    amount: match payee.stage {
+                        Stage::Sending { amount, .. } | Stage::Sent { amount, .. } => Some(amount),
+                        _ => amount,
+                    },
+                    holder: &holder,
+                    status,
+                    reduce_motion: rules.reduce_motion,
+                    frozen,
+                };
+                if self.terminal.show(ui, p, &view) {
+                    pay = amount;
+                }
+                if matches!(payee.stage, Stage::Sent { .. }) {
+                    match widgets::dialog_buttons(
+                        ui,
+                        p,
+                        &[
+                            button("", aurora_i18n::tr!("ui-pay-again"), ActionKind::Flat, true),
+                            button("", aurora_i18n::tr!("common-close"), ActionKind::Primary, true),
+                        ],
+                        BUTTON_H,
+                    ) {
+                        Some(0) => again = true,
+                        Some(_) => close = true,
+                        None => {}
+                    }
+                } else {
+                    // the Pay button holds the card in our place: the same
+                    // hold, with nothing to keep pressed; Cancel takes the
+                    // card back while it is on its way
+                    let sending = matches!(payee.stage, Stage::Sending { .. });
+                    let playing = self.terminal.playing();
+                    let label = amount.map_or_else(
+                        || aurora_i18n::tr!("common-pay").to_owned(),
+                        |a| aurora_i18n::tr!("ui-pay-amount", amount = money(a)).to_owned(),
+                    );
+                    // a payment on its way is no longer cancelled by closing
+                    let leave = if sending {
+                        aurora_i18n::tr!("common-close")
+                    } else {
+                        aurora_i18n::tr!("common-cancel")
+                    };
+                    let can_pay = amount.is_some() && !short && !sending && !playing;
+                    match widgets::dialog_buttons(
+                        ui,
+                        p,
+                        &[
+                            button("", leave, ActionKind::Flat, true),
+                            button("coin-filled", &label, ActionKind::Primary, can_pay),
+                        ],
+                        BUTTON_H,
+                    ) {
+                        Some(0) if playing => self.terminal.stop(),
+                        Some(0) => close = true,
+                        Some(_) => self.terminal.play(),
+                        None if enter && can_pay => self.terminal.play(),
+                        None => {}
+                    }
+                }
+                return;
+            }
             let label = amount.map_or_else(
                 || aurora_i18n::tr!("common-pay").to_owned(),
                 |a| aurora_i18n::tr!("ui-pay-amount", amount = money(a)).to_owned(),
             );
-            let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
             match widgets::dialog_buttons(
                 ui,
                 p,
@@ -487,7 +693,7 @@ impl PayUi {
             self.pay(amount, world, confirm, threshold, actions);
         }
         if let Some(amount) = give {
-            self.give(amount, world.balance, actions);
+            self.give(amount, world, actions);
         }
         if !open || close || ctx.input(|i| i.key_pressed(egui::Key::Escape)) && ctx.memory(|m| m.focused().is_none()) {
             self.payee = None;
@@ -517,11 +723,12 @@ impl PayUi {
         let mut pay = None;
         let mut cancel = false;
         let mut give = None;
+        let outer = window_width(ctx, 300.0);
         Floater::new(
             "pay_classic",
             title,
-            egui::pos2(center.x - 150.0, center.y - 130.0),
-            Vec2::new(300.0, 260.0),
+            egui::pos2(center.x - outer / 2.0, center.y - 130.0),
+            Vec2::new(outer, 260.0),
         )
         .auto_height()
         .show(ctx, p, &mut open, |ui| {
@@ -589,7 +796,10 @@ impl PayUi {
         {
             let answer = Modal::new(egui::Id::unique("pay_classic_confirm"))
                 .show(ctx, |ui| {
-                    ui.label(RichText::new(aurora_i18n::tr!("ui-pay-confirm", amount = money(value), name = name.clone())).color(p.ink));
+                    crate::ui::widgets::dialog_text(
+                        ui,
+                        RichText::new(aurora_i18n::tr!("ui-pay-confirm", amount = money(value), name = name.clone())).color(p.ink),
+                    );
                     widgets::dialog_buttons(
                         ui,
                         p,
@@ -615,7 +825,7 @@ impl PayUi {
             self.pay(amount, world, confirm, threshold, actions);
         }
         if let Some(amount) = give {
-            self.give(amount, world.balance, actions);
+            self.give(amount, world, actions);
         }
         // Firestorm closes the window as it gives
         if !open
@@ -633,16 +843,54 @@ impl PayUi {
     /// its buttons of llSetPayPrice, the free amount unless the script hides
     /// it, the confirmation above the threshold. Returns the amount to pay,
     /// which `Interactions::confirm` checks again.
-    pub fn show_object(
-        &mut self,
-        ctx: &egui::Context,
-        p: &Palette,
-        state: &mut Interactions,
-        world: &World,
-        confirm: bool,
-        threshold: i32,
-    ) -> Option<i32> {
-        let d = state.dialog.as_mut().filter(|d| d.target.action == Action::Pay)?;
+    pub fn show_object(&mut self, ctx: &egui::Context, p: &Palette, state: &mut Interactions, world: &World, rules: Rules) -> Option<i32> {
+        let Rules {
+            contactless,
+            confirm,
+            threshold,
+            ..
+        } = rules;
+        // the window of a payment just made stays a moment: its terminal says
+        // the payment is on its way, then accepted once the balance changed,
+        // and the window closes by itself (`Interactions::paid`). Without
+        // the server's answer it closes without saying so.
+        let receipt = !state.dialog.as_ref().is_some_and(|d| d.target.action == Action::Pay);
+        if receipt {
+            // (a payment the terminal did not make itself, like the demo's
+            // scripted one, leaves nothing to show: the window is closed)
+            let Some(shown) = self.object_receipt.as_mut().filter(|_| contactless && state.paid.is_some()) else {
+                state.paid = None;
+                self.object_receipt = None;
+                return None;
+            };
+            let now = ctx.input(|i| i.time);
+            let since = *shown.since.get_or_insert(now);
+            if shown.answered && shown.accepted.is_none() {
+                shown.accepted = Some(now);
+            }
+            let over = match shown.accepted {
+                Some(at) => now - at >= OBJECT_ACCEPTED,
+                None => now - since >= OBJECT_ANSWER_WAIT,
+            };
+            if over {
+                state.paid = None;
+                self.object_receipt = None;
+                self.object_window = None;
+                return None;
+            }
+            ctx.request_repaint_after_secs(0.1);
+        } else {
+            self.object_receipt = None;
+        }
+        let accepted = self.object_receipt.as_ref().is_some_and(|shown| shown.accepted.is_some());
+        let d = if receipt { state.paid.as_mut() } else { state.dialog.as_mut() }?;
+        // the terminal of this window only: a hold never passes from the
+        // window of an object to the next one
+        let window = (d.target.object, d.opened);
+        if self.object_window != Some(window) {
+            self.object_window = Some(window);
+            self.object_terminal = terminal::Terminal::default();
+        }
         let center = ctx.content_rect().center();
         let mut open = true;
         let mut close = false;
@@ -658,11 +906,12 @@ impl PayUi {
                 .or_else(|| world.avatar_name(&props.owner_id))
                 .unwrap_or_else(|| aurora_i18n::tr!("ui-object-actions-loading-name").into())
         });
+        let outer = window_width(ctx, WIDTH);
         Floater::new(
             "object_payment",
             aurora_i18n::tr!("common-pay-object"),
-            egui::pos2(center.x - WIDTH / 2.0, center.y - 180.0),
-            Vec2::new(WIDTH, 300.0),
+            egui::pos2(center.x - outer / 2.0, center.y - 180.0),
+            Vec2::new(outer, 300.0),
         )
         .auto_height()
         .show(ctx, p, &mut open, |ui| {
@@ -720,40 +969,55 @@ impl PayUi {
             // PAY_PRICE_HIDE (-1) hides the free amount
             let free = default != -1;
             let quick: Vec<i32> = buttons.iter().copied().filter(|v| *v > 0).collect();
-            if free {
-                amount_field(ui, p, &mut d.amount, &mut false);
-            } else {
-                ui.label(RichText::new(aurora_i18n::tr!("ui-pay-object-amounts")).size(12.0).color(p.muted));
-            }
             // with the free amount, a button fills it in; without it (a vendor
             // selling at its prices), the button pays at once, like the
-            // Legacy Viewer's quick-pay buttons (LLFloaterPay::onGive)
-            let amount = if free { parse_amount(&d.amount) } else { None };
+            // Legacy Viewer's quick-pay buttons (LLFloaterPay::onGive). With
+            // the terminal a vendor's button chooses its price, and the card
+            // or the Pay button pays it: the only price is chosen already,
+            // and an amount that is none of them (the last one paid
+            // elsewhere) is not.
+            let chooses = free || contactless;
+            let mut amount = None;
             let mut pay = None;
-            if !quick.is_empty() {
-                ui.columns(quick.len(), |cols| {
-                    for (col, value) in cols.iter_mut().zip(quick.iter().copied()) {
-                        let (icon, kind) = if !free {
-                            ("coin-filled", ActionKind::Primary)
-                        } else if amount == Some(value) {
-                            ("", ActionKind::Primary)
-                        } else {
-                            ("", ActionKind::Flat)
-                        };
-                        let h = if free { 28.0 } else { 40.0 };
-                        if widgets::action_button(col, p, icon, &money(value), kind, Vec2::new(col.available_width(), h)).clicked()
-                            && asked.is_none()
-                        {
-                            if free {
-                                d.amount = value.to_string();
-                            } else if available {
-                                pay = Some(value);
+            // (greyed once the payment is made)
+            ui.add_enabled_ui(!receipt, |ui| {
+                if free {
+                    amount_field(ui, p, &mut d.amount, &mut false);
+                } else {
+                    ui.label(RichText::new(aurora_i18n::tr!("ui-pay-object-amounts")).size(12.0).color(p.muted));
+                }
+                if !receipt && contactless && !free && parse_amount(&d.amount).is_none_or(|a| !quick.contains(&a)) {
+                    d.amount = match quick.as_slice() {
+                        [only] => only.to_string(),
+                        _ => String::new(),
+                    };
+                }
+                amount = if chooses { parse_amount(&d.amount) } else { None };
+                if !quick.is_empty() {
+                    ui.columns(quick.len(), |cols| {
+                        for (col, value) in cols.iter_mut().zip(quick.iter().copied()) {
+                            let (icon, kind) = if !chooses {
+                                ("coin-filled", ActionKind::Primary)
+                            } else if amount == Some(value) {
+                                ("", ActionKind::Primary)
+                            } else {
+                                ("", ActionKind::Flat)
+                            };
+                            let h = if chooses { 28.0 } else { 40.0 };
+                            if widgets::action_button(col, p, icon, &money(value), kind, Vec2::new(col.available_width(), h)).clicked()
+                                && asked.is_none()
+                            {
+                                if chooses {
+                                    d.amount = value.to_string();
+                                } else if available {
+                                    pay = Some(value);
+                                }
                             }
                         }
-                    }
-                });
-            }
-            let after = amount.zip(world.balance).map(|(a, b)| b - a);
+                    });
+                }
+            });
+            let after = amount.zip(world.balance).map(|(a, b)| b - a).filter(|_| !receipt);
             ui.horizontal(|ui| {
                 ui.label(RichText::new(aurora_i18n::tr!("ui-pay-balance")).size(12.0).color(p.muted));
                 ui.label(
@@ -771,7 +1035,7 @@ impl PayUi {
             });
             // a notice only: the payment stays possible and opens Buy L$ for
             // what is missing (give_money, can_afford_transaction)
-            let short = if free {
+            let short = if free || amount.is_some() {
                 after.is_some_and(|a| a < 0)
             } else {
                 world.balance.zip(quick.iter().min()).is_some_and(|(b, low)| *low > b)
@@ -781,7 +1045,7 @@ impl PayUi {
                     ui.label(RichText::new(aurora_i18n::tr!("common-insufficient-or-unknown-balance")).color(p.danger));
                 });
             }
-            if let Some(error) = &d.error {
+            if let Some(error) = d.error.as_ref().filter(|_| !receipt) {
                 ui.label(RichText::new(error).color(p.danger));
             }
             if let Some(value) = asked {
@@ -815,16 +1079,86 @@ impl PayUi {
                 || aurora_i18n::tr!("common-pay").to_owned(),
                 |a| aurora_i18n::tr!("ui-pay-amount", amount = money(a)).to_owned(),
             );
-            // without the free amount the Legacy Viewer hides its Pay button:
-            // the prices above pay
-            let mut buttons = vec![button("", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true)];
-            if free {
-                buttons.push(button("coin-filled", &label, ActionKind::Primary, available && amount.is_some()));
-            }
-            match widgets::dialog_buttons(ui, p, &buttons, BUTTON_H) {
-                Some(0) => close = true,
-                Some(_) => pay = amount,
-                None => {}
+            if contactless {
+                // the terminal in the Pay button's place, and a Pay button
+                // that holds the card in our place; short of L$ the payment
+                // stays possible and opens Buy L$, as above
+                let holder = world.social.display_name_of(&world.agent_id);
+                let received = if accepted {
+                    let name = d.props.as_ref().map(|props| props.name.clone()).unwrap_or_default();
+                    aurora_i18n::tr!("ui-pay-terminal-accepted-help", name = name, amount = money(amount.unwrap_or(0)))
+                } else {
+                    String::new()
+                };
+                let status = if accepted {
+                    terminal::Status::Accepted(&received)
+                } else if receipt {
+                    terminal::Status::Sending
+                } else if !available {
+                    terminal::Status::Blocked {
+                        label: aurora_i18n::tr!("ui-pay-terminal-ready"),
+                        text: aurora_i18n::tr!("ui-object-actions-this-object-is-no-longer-available"),
+                        alert: true,
+                    }
+                } else if amount.is_none() {
+                    terminal::Status::Blocked {
+                        label: aurora_i18n::tr!("ui-pay-terminal-amount"),
+                        text: if free {
+                            aurora_i18n::tr!("ui-pay-terminal-amount-help")
+                        } else {
+                            aurora_i18n::tr!("ui-pay-terminal-price-help")
+                        },
+                        alert: false,
+                    }
+                } else {
+                    terminal::Status::Ready
+                };
+                let view = terminal::View {
+                    amount,
+                    holder: &holder,
+                    status,
+                    reduce_motion: rules.reduce_motion,
+                    frozen: None,
+                };
+                if self.object_terminal.show(ui, p, &view) {
+                    pay = amount;
+                }
+                let playing = self.object_terminal.playing();
+                let can_pay = available && amount.is_some() && !playing;
+                if receipt {
+                    // nothing left to cancel: the window closes by itself
+                    let leave = [button("", aurora_i18n::tr!("common-close"), ActionKind::Flat, true)];
+                    if widgets::dialog_buttons(ui, p, &leave, BUTTON_H).is_some() {
+                        close = true;
+                    }
+                } else {
+                    match widgets::dialog_buttons(
+                        ui,
+                        p,
+                        &[
+                            button("", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true),
+                            button("coin-filled", &label, ActionKind::Primary, can_pay),
+                        ],
+                        BUTTON_H,
+                    ) {
+                        Some(0) if playing => self.object_terminal.stop(),
+                        Some(0) => close = true,
+                        Some(_) => self.object_terminal.play(),
+                        None => {}
+                    }
+                }
+            } else {
+                // without the free amount the Legacy Viewer hides its Pay
+                // button: the prices above pay
+                let mut buttons = vec![button("", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, true)];
+                if free {
+                    buttons.push(button("coin-filled", &label, ActionKind::Primary, available && amount.is_some()));
+                }
+                match widgets::dialog_buttons(ui, p, &buttons, BUTTON_H) {
+                    Some(0) => close = true,
+                    Some(_) => pay = amount,
+                    None => {}
+                }
             }
             if let Some(a) = pay {
                 if needs_confirmation(confirm, threshold, a, world.balance, false) {
@@ -844,10 +1178,18 @@ impl PayUi {
         });
         if !open || close {
             state.dialog = None;
+            state.paid = None;
+            self.object_window = None;
+            self.object_receipt = None;
             ctx.data_mut(|data| {
                 data.remove::<i32>(confirm_id);
             });
             return None;
+        }
+        // the payment leaves: if `Interactions::confirm` sends it, the window
+        // stays to say what became of it
+        if result.is_some() && contactless {
+            self.object_receipt = Some(Receipt::default());
         }
         result
     }
@@ -858,7 +1200,10 @@ impl PayUi {
         let (amount, name) = self.object_confirm.clone()?;
         let answer = Modal::new(egui::Id::unique("pay_object_confirm_classic"))
             .show(ctx, |ui| {
-                ui.label(RichText::new(aurora_i18n::tr!("ui-pay-confirm", amount = money(amount), name = name)).color(p.ink));
+                crate::ui::widgets::dialog_text(
+                    ui,
+                    RichText::new(aurora_i18n::tr!("ui-pay-confirm", amount = money(amount), name = name)).color(p.ink),
+                );
                 widgets::dialog_buttons(
                     ui,
                     p,
@@ -888,6 +1233,11 @@ impl PayUi {
     pub fn demo(&mut self, id: Uuid, mode: &str) {
         let group = mode == "group";
         self.open(id, group);
+        // the terminal most of the way through a hold, the Pay button alone,
+        // or the Legacy look
+        self.demo_hold = (mode == "hold").then_some(0.9);
+        self.demo_button = mode == "button";
+        self.demo_classic = mode == "classic";
         if let Some(payee) = self.payee.as_mut() {
             match mode {
                 "short" => payee.amount = "1500".into(),
@@ -970,7 +1320,18 @@ fn band(ui: &mut egui::Ui, color: egui::Color32, body: impl FnOnce(&mut egui::Ui
 }
 
 /// The amount in large figures, ready to type into (digits only).
-fn amount_field(ui: &mut egui::Ui, p: &Palette, text: &mut String, focus: &mut bool) {
+///
+/// True when Enter was pressed in the field itself: the only Enter that pays
+/// (#5678). The Second Life viewer's default button (`setDefaultBtn("pay
+/// btn")` in LLFloaterPay::postBuild, clicked by LLPanel::handleKeyHere)
+/// only hears Enter while the Pay floater holds the keyboard focus; egui's
+/// input is the whole viewer's, so an Enter
+/// typed in local chat, an IM or the payment message paid the amount filled
+/// in. Only the amount field answers it here, stricter than the Second Life
+/// viewer, whose message line also reaches its default button: the message
+/// is written last and an Enter that ends it must not pay.
+fn amount_field(ui: &mut egui::Ui, p: &Palette, text: &mut String, focus: &mut bool) -> bool {
+    let mut enter = false;
     egui::Frame::new()
         .fill(p.bar)
         .corner_radius(ui.visuals().window_corner_radius)
@@ -994,8 +1355,14 @@ fn amount_field(ui: &mut egui::Ui, p: &Palette, text: &mut String, focus: &mut b
                 // the hint in the figures' font: egui lays a hint out in the
                 // body text style, not in the field's `font` (a small "0"
                 // above the baseline of "L$")
+                // the focus as this frame's input reaches the field, before it
+                // is drawn: a widget drawn earlier (the chat bar) that took
+                // the focus with a click of this frame took the Enter with it
+                let field_id = ui.scope_id().with("pay amount");
+                let had_focus = ui.memory(|m| m.has_focus(field_id));
                 let response = widgets::restricted_text_field(ui, true, text, widgets::TextPolicy::Digits, |b, _| {
                     egui::TextEdit::singleline(b)
+                        .id(field_id)
                         .font(font.clone())
                         .text_color(p.ink)
                         .hint_text(RichText::new("0").font(font).color(p.muted_dim))
@@ -1006,8 +1373,13 @@ fn amount_field(ui: &mut egui::Ui, p: &Palette, text: &mut String, focus: &mut b
                 if std::mem::take(focus) {
                     response.request_focus();
                 }
+                // a single-line field gives its focus up on Enter. Not
+                // `lost_focus()`: it stays true for two frames after the
+                // focus left, and an Enter typed elsewhere in them would pay
+                enter = had_focus && !response.has_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             });
         });
+    enter
 }
 
 /// "L$ 25 sent to Nova", the new balance and the message sent.
@@ -1050,6 +1422,196 @@ fn sent(ui: &mut egui::Ui, p: &Palette, name: &str, amount: i32, balance: Option
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aurora_net::NetEvent;
+    use widgets::elide_tests::Frames;
+
+    /// The Aurora look with its terminal or its Pay button alone, and no
+    /// confirmation.
+    fn rules(contactless: bool) -> Rules {
+        Rules {
+            classic: false,
+            contactless,
+            confirm: false,
+            threshold: 200,
+            reduce_motion: false,
+        }
+    }
+
+    /// A click on the text `label` of the window `draw` shows.
+    fn click(frames: &mut Frames, mut draw: impl FnMut(&mut egui::Ui), label: &str) {
+        let texts = frames.run(Vec::new(), &mut draw);
+        let pos = texts
+            .iter()
+            .find(|t| t.source == label)
+            .unwrap_or_else(|| panic!("no {label} in the window"))
+            .rect
+            .center();
+        for pressed in [true, false] {
+            frames.run(
+                vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+                &mut draw,
+            );
+        }
+    }
+
+    /// One frame of the window `draw` shows; true when it says `text`.
+    fn shows(frames: &mut Frames, draw: impl FnMut(&mut egui::Ui), text: &str) -> bool {
+        frames.run(Vec::new(), draw).iter().any(|t| t.source == text)
+    }
+
+    /// With the terminal a vendor's only price is chosen already and a click
+    /// on it pays nothing; the Pay button holds the card to the end of the
+    /// hold, then the payment leaves, the window says it was accepted once
+    /// the balance changed and closes by itself; Cancel on the way takes the
+    /// card back: nothing leaves and the window stays.
+    #[test]
+    fn the_terminal_pays_a_vendor_after_its_hold_and_cancel_takes_the_card_back() {
+        let library = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        for stop in [false, true] {
+            let mut world = World::new(library.clone());
+            for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+                world.apply(event);
+            }
+            world.balance = Some(1000);
+            let idx = world.objects.index_of_uuid(&crate::demo::action_id(972)).unwrap();
+            let target = crate::interaction::menu_target(&world, idx, Action::Pay).unwrap();
+            let mut state = Interactions::default();
+            state.open(target);
+            state.on_properties(&[aurora_net::build::ObjectProps {
+                object_id: target.root,
+                name: "Vendor".into(),
+                ..Default::default()
+            }]);
+            state.on_prices(target.object, -1, vec![180, -1, -1, -1]);
+            let mut frames = Frames::new();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&frames.ctx, 1.0);
+            let p = theme.palette();
+            let mut pay = PayUi::default();
+            let commands = std::cell::RefCell::new(Vec::new());
+            let open = std::cell::Cell::new(true);
+            let receipt = std::cell::Cell::new(false);
+            let accepted = aurora_i18n::tr!("ui-pay-terminal-accepted");
+            let mut said = false;
+            let mut draw = |ui: &mut egui::Ui| {
+                if let Some(amount) = pay.show_object(ui.ctx(), &p, &mut state, &world, rules(true))
+                    && let Some(command) = state.confirm(&world, Some(amount))
+                {
+                    commands.borrow_mut().push(command);
+                    // the server's answer, as the demo gives it
+                    pay.on_balance(820);
+                }
+                open.set(state.dialog.is_some());
+                receipt.set(state.paid.is_some());
+            };
+            for _ in 0..3 {
+                frames.run(Vec::new(), &mut draw);
+            }
+            click(&mut frames, &mut draw, &money(180));
+            for _ in 0..90 {
+                frames.run(Vec::new(), &mut draw);
+            }
+            assert!(commands.borrow().is_empty(), "a click on the price pays nothing");
+            click(&mut frames, &mut draw, &aurora_i18n::tr!("ui-pay-amount", amount = money(180)));
+            for _ in 0..30 {
+                frames.run(Vec::new(), &mut draw);
+            }
+            assert!(commands.borrow().is_empty(), "nothing before the end of the hold");
+            if stop {
+                click(&mut frames, &mut draw, aurora_i18n::tr!("common-cancel"));
+            }
+            for _ in 0..90 {
+                said |= shows(&mut frames, &mut draw, accepted);
+            }
+            if stop {
+                assert!(commands.borrow().is_empty(), "the card taken back");
+                assert!(open.get(), "Cancel on the way keeps the window");
+                assert!(!receipt.get() && !said);
+            } else {
+                assert!(
+                    matches!(commands.borrow().as_slice(), [NetCommand::PayObject { amount: 180, .. }]),
+                    "{:?}",
+                    commands.borrow()
+                );
+                assert!(!open.get(), "nothing left to pay in the window");
+                assert!(receipt.get() && said, "the window stays to say the payment was accepted");
+                // then closes by itself, with no second payment
+                for _ in 0..120 {
+                    frames.run(Vec::new(), &mut draw);
+                }
+                assert!(!receipt.get(), "the window closed by itself");
+                assert_eq!(commands.borrow().len(), 1);
+                // a payment the terminal did not make (the demo's scripted
+                // one) shows nothing: its window is closed at once
+                state.open(target);
+                state.on_properties(&[aurora_net::build::ObjectProps {
+                    object_id: target.root,
+                    name: "Vendor".into(),
+                    ..Default::default()
+                }]);
+                state.on_prices(target.object, -1, vec![180, -1, -1, -1]);
+                assert!(state.confirm(&world, Some(180)).is_some());
+                assert!(state.paid.is_some());
+                frames.run(Vec::new(), |ui| {
+                    assert!(pay.show_object(ui.ctx(), &p, &mut state, &world, rules(true)).is_none());
+                });
+                assert!(state.paid.is_none());
+            }
+        }
+    }
+
+    /// The resident's window with the terminal: its Pay button sends the
+    /// payment at the end of the hold, not at the click.
+    #[test]
+    fn the_terminal_pays_a_resident_at_the_end_of_the_hold() {
+        let to = Uuid::from_u128(1);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(100));
+        let mut frames = Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let (avatars, images) = (HashMap::new(), HashMap::new());
+        let mut pay = PayUi::default();
+        pay.open(to, false);
+        pay.payee.as_mut().unwrap().amount = "25".into();
+        let sent = std::cell::RefCell::new(Vec::new());
+        let sending = std::cell::Cell::new(false);
+        let mut draw = |ui: &mut egui::Ui| {
+            for action in pay.show(ui.ctx(), &p, &world, (&avatars, &images), rules(true)) {
+                sent.borrow_mut().push(action);
+            }
+            sending.set(pay.payee.as_ref().is_some_and(|payee| matches!(payee.stage, Stage::Sending { .. })));
+        };
+        for _ in 0..3 {
+            frames.run(Vec::new(), &mut draw);
+        }
+        click(&mut frames, &mut draw, &aurora_i18n::tr!("ui-pay-amount", amount = money(25)));
+        for _ in 0..30 {
+            frames.run(Vec::new(), &mut draw);
+        }
+        assert!(sent.borrow().is_empty() && !sending.get(), "nothing before the end of the hold");
+        for _ in 0..60 {
+            frames.run(Vec::new(), &mut draw);
+        }
+        assert!(
+            matches!(
+                sent.borrow().as_slice(),
+                [PayAction::Send(cmd)] if matches!(**cmd, NetCommand::PayResident { amount: 25, group: false, .. })
+            ),
+            "{:?}",
+            sent.borrow()
+        );
+        assert!(sending.get(), "the window waits for the server's answer");
+    }
 
     #[test]
     fn both_object_pay_windows_send_menu_payments_and_close() {
@@ -1089,7 +1651,7 @@ mod tests {
                         let answer = if classic {
                             super::super::object_actions::show(ui.ctx(), &p, &mut state, &world)
                         } else {
-                            pay.show_object(ui.ctx(), &p, &mut state, &world, false, 200).map(Some)
+                            pay.show_object(ui.ctx(), &p, &mut state, &world, rules(false)).map(Some)
                         };
                         if let Some(amount) = answer
                             && let Some(command) = state.confirm(&world, amount)
@@ -1180,7 +1742,7 @@ mod tests {
                         let answer = if classic {
                             super::super::object_actions::show(ui.ctx(), &p, &mut state, &world)
                         } else {
-                            pay.show_object(ui.ctx(), &p, &mut state, &world, false, 200).map(Some)
+                            pay.show_object(ui.ctx(), &p, &mut state, &world, rules(false)).map(Some)
                         };
                         if let Some(amount) = answer {
                             match state.confirm(&world, amount) {
@@ -1229,6 +1791,117 @@ mod tests {
         }
     }
 
+    /// Issue #5678: Enter pays only from the amount field. An Enter typed in
+    /// another window (local chat, an IM), at the end of the payment
+    /// message, or with nothing focused pays nothing, with the terminal and
+    /// with the plain Pay button.
+    #[test]
+    fn only_enter_in_the_amount_field_pays() {
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Where {
+            Amount,
+            Message,
+            Chat,
+            /// a click on the chat bar and the Enter in one input batch
+            /// (a hitch), the chat bar drawn before the Pay window
+            ChatAtOnce,
+            Nowhere,
+        }
+        let enter = || egui::Event::Key {
+            key: egui::Key::Enter,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let library = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        for contactless in [false, true] {
+            for place in [Where::Amount, Where::Message, Where::Chat, Where::ChatAtOnce, Where::Nowhere] {
+                let mut world = World::new(library.clone());
+                world.apply(NetEvent::Balance(5000));
+                let mut frames = Frames::new();
+                let theme = crate::theme::Theme::default();
+                theme.apply(&frames.ctx, 1.0);
+                let p = theme.palette();
+                let (avatars, images) = (HashMap::new(), HashMap::new());
+                // the last amount paid, filled in again as in the report
+                let mut pay = PayUi {
+                    last_amount: 1100,
+                    ..Default::default()
+                };
+                pay.open(Uuid::from_u128(1), false);
+                let mut chat = String::new();
+                let sent = std::cell::RefCell::new(Vec::new());
+                let mut draw = |ui: &mut egui::Ui| {
+                    // another window's text field, like the chat bar
+                    egui::Area::new(egui::Id::unique("chat bar"))
+                        .fixed_pos(egui::pos2(20.0, 860.0))
+                        .show(ui.ctx(), |ui| {
+                            ui.add(egui::TextEdit::singleline(&mut chat).hint_text("Chat here"));
+                        });
+                    for action in pay.show(ui.ctx(), &p, &world, (&avatars, &images), rules(contactless)) {
+                        sent.borrow_mut().push(action);
+                    }
+                };
+                // the window opens with the keyboard in the amount field
+                for _ in 0..3 {
+                    frames.run(Vec::new(), &mut draw);
+                }
+                match place {
+                    Where::Amount => {}
+                    Where::Message => click(&mut frames, &mut draw, aurora_i18n::tr!("ui-pay-message-hint")),
+                    Where::Chat => click(&mut frames, &mut draw, "Chat here"),
+                    Where::ChatAtOnce => {}
+                    Where::Nowhere => {
+                        if let Some(id) = frames.ctx.memory(|m| m.focused()) {
+                            frames.ctx.memory_mut(|m| m.surrender_focus(id));
+                        }
+                    }
+                }
+                if matches!(place, Where::Message | Where::Chat) {
+                    frames.run(vec![egui::Event::Text("Thanks!".into())], &mut draw);
+                }
+                if place == Where::ChatAtOnce {
+                    let texts = frames.run(Vec::new(), &mut draw);
+                    let pos = texts.iter().find(|t| t.source == "Chat here").expect("the chat bar").rect.center();
+                    let button = |pressed| egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    };
+                    frames.run(
+                        vec![egui::Event::PointerMoved(pos), button(true), button(false), enter()],
+                        &mut draw,
+                    );
+                } else {
+                    frames.run(vec![enter()], &mut draw);
+                }
+                // past the end of the terminal's hold
+                for _ in 0..120 {
+                    frames.run(Vec::new(), &mut draw);
+                }
+                let sent = sent.borrow();
+                if place == Where::Amount {
+                    assert!(
+                        matches!(
+                            sent.as_slice(),
+                            [PayAction::Send(cmd)] if matches!(**cmd, NetCommand::PayResident { amount: 1100, .. })
+                        ),
+                        "contactless {contactless}: Enter in the amount field pays, {sent:?}"
+                    );
+                } else {
+                    assert!(sent.is_empty(), "contactless {contactless}, {place:?}: {sent:?}");
+                }
+                match place {
+                    Where::Message => assert_eq!(pay.payee.as_ref().unwrap().message, "Thanks!"),
+                    Where::Chat => assert_eq!(chat, "Thanks!"),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_payment_is_confirmed_above_the_threshold_only() {
         // LLFloaterPay::onGive with FSConfirmPayments and its threshold
@@ -1242,12 +1915,102 @@ mod tests {
     }
 
     #[test]
+    fn rlva_pay_closes_an_unsent_payment_and_leaves_a_sent_one() {
+        let recipient = Uuid::from_u128(3);
+        for (stage, closes) in [
+            (Stage::Edit, true),
+            (Stage::Confirm(25), true),
+            (
+                Stage::Sending {
+                    amount: 25,
+                    since: Instant::now(),
+                },
+                false,
+            ),
+            (
+                Stage::Sent {
+                    amount: 25,
+                    balance: Some(75),
+                },
+                false,
+            ),
+            (Stage::Failed("refused".into()), false),
+        ] {
+            let mut pay = PayUi::default();
+            pay.open(recipient, false);
+            pay.payee.as_mut().unwrap().stage = stage.clone();
+            assert_eq!(pay.close_resident(), closes, "{stage:?}");
+            assert_eq!(pay.payee.is_none(), closes, "{stage:?}");
+        }
+        assert!(!PayUi::default().close_resident(), "nothing open, no notice");
+    }
+
+    #[test]
+    fn rlva_pay_restriction_refuses_residents_and_groups_without_a_sent_state() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.rlva_configure(true);
+        let restriction = aurora_net::ChatMessage {
+            from_name: "RLVa test object".into(),
+            source_id: Uuid::from_u128(1),
+            owner_id: Uuid::from_u128(2),
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            position: glam::Vec3::ZERO,
+            message: "@pay=n".into(),
+            region: None,
+        };
+        assert!(world.rlva.receive(&restriction));
+        assert!(!world.rlva_can_pay());
+        // enough L$: without the check the payment would go out (and not
+        // open Buy L$ instead)
+        world.balance = Some(100);
+        for group in [false, true] {
+            let mut pay = PayUi::default();
+            let recipient = Uuid::from_u128(if group { 4 } else { 3 });
+            pay.open(recipient, group);
+            let mut actions = Vec::new();
+            pay.give(25, &world, &mut actions);
+            assert!(actions.is_empty());
+            pay.on_transaction(true, TRANS_GIFT, recipient, "");
+            pay.on_balance(75);
+            assert_eq!(
+                pay.payee.as_ref().unwrap().stage,
+                Stage::Failed(aurora_i18n::tr!("rlva-blocked").into())
+            );
+        }
+    }
+
+    #[test]
+    fn rlva_pay_restriction_does_not_open_a_resident_or_group_payment() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.rlva_configure(true);
+        let restriction = aurora_net::ChatMessage {
+            from_name: "RLVa test object".into(),
+            source_id: Uuid::from_u128(1),
+            owner_id: Uuid::from_u128(2),
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            position: glam::Vec3::ZERO,
+            message: "@pay=n".into(),
+            region: None,
+        };
+        assert!(world.rlva.receive(&restriction));
+        for group in [false, true] {
+            let mut pay = PayUi::default();
+            assert!(!pay.open_if_allowed(Uuid::from_u128(3), group, &world));
+            assert!(pay.payee.is_none());
+        }
+    }
+
+    #[test]
     fn the_last_amount_is_filled_in_again() {
         let mut pay = PayUi::default();
         pay.open(Uuid::from_u128(1), false);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(100));
         assert_eq!(pay.payee.as_ref().unwrap().amount, "");
         let mut actions = Vec::new();
-        pay.give(25, Some(100), &mut actions);
+        pay.give(25, &world, &mut actions);
         assert!(matches!(
             actions.as_slice(),
             [PayAction::Send(cmd)] if matches!(**cmd, NetCommand::PayResident { amount: 25, group: false, .. })
@@ -1260,8 +2023,10 @@ mod tests {
     fn a_short_balance_opens_buy_currency_for_what_is_missing() {
         let mut pay = PayUi::default();
         pay.open(Uuid::from_u128(1), false);
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(1000));
         let mut actions = Vec::new();
-        pay.give(1500, Some(1000), &mut actions);
+        pay.give(1500, &world, &mut actions);
         assert!(matches!(actions.as_slice(), [PayAction::BuyCurrency(500)]));
         assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Edit);
     }
@@ -1271,7 +2036,9 @@ mod tests {
         let to = Uuid::from_u128(1);
         let mut pay = PayUi::default();
         pay.open(to, false);
-        pay.give(25, Some(100), &mut Vec::new());
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.apply(NetEvent::Balance(100));
+        pay.give(25, &world, &mut Vec::new());
         // another transaction does not count
         pay.on_transaction(true, TRANS_GIFT, Uuid::from_u128(9), "");
         assert!(matches!(pay.payee.as_ref().unwrap().stage, Stage::Sending { .. }));
@@ -1286,7 +2053,7 @@ mod tests {
         );
         // a refusal keeps the window open with its reason
         pay.open(to, false);
-        pay.give(25, Some(100), &mut Vec::new());
+        pay.give(25, &world, &mut Vec::new());
         pay.on_transaction(false, TRANS_GIFT, to, "Refused");
         pay.on_balance(100);
         assert_eq!(pay.payee.as_ref().unwrap().stage, Stage::Failed("Refused".into()));

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llstatusbar.cpp, newview/llstatusbar.h,
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/llmenuoptionpathfindingrebakenavmesh.cpp,
+//   newview/llmenuoptionpathfindingrebakenavmesh.h
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The navmesh rebake of the agent's region: its state, the Build ›
 //! Pathfinding › Rebake region entry and the two pathfinding parcel icons.
 //! Port of LLMenuOptionPathfindingRebakeNavmesh (the modes, handleNavMeshStatus,

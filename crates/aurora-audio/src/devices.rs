@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llwebrtc/llwebrtc.cpp
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Device enumeration and lookup by name (cpal default host: WASAPI on
 //! Windows; on Linux the PulseAudio protocol, which PipeWire also serves,
 //! else ALSA).
@@ -208,6 +219,15 @@ pub(crate) struct Picked {
     pub device: cpal::Device,
     /// A named device was requested but is missing: this is the default.
     pub fallback: bool,
+}
+
+/// Finds a named device without falling back to the system default.
+pub(crate) fn find(dir: Direction, name: &str) -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    match dir {
+        Direction::Output => host.output_devices().ok()?.find(|d| device_name(d) == name),
+        Direction::Input => host.input_devices().ok()?.find(|d| device_name(d) == name),
+    }
 }
 
 /// Finds the device called `name`, or the system default (`None`, or when

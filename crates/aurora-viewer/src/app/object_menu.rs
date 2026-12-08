@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llagentbenefits.cpp,
+//   newview/llagentbenefits.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/lltoolselect.cpp, newview/lltoolselect.h,
+//   newview/llviewermenu.cpp, newview/llviewerparcelmgr.cpp,
+//   newview/llviewerparcelmgr.h, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml,
+//   newview/skins/default/xui/en/menu_attachment_self.xml,
+//   newview/skins/default/xui/en/menu_object.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The object menu entries that take more than one message: "Return",
 //! "Drop", "Put on", the script actions of a selection, particle filters,
 //! the favorites of our attachments, "Take multiple" and "Link",
@@ -38,6 +60,11 @@ pub(super) struct ObjectMenu {
     touch: Option<(ObjKey, aurora_net::TouchSurface)>,
     /// The original cursor ray, including across asynchronous GPU readback.
     pub ray: Option<(Vec3, Vec3)>,
+    /// The linkset whose surface the right click hit within 1.5 m of us:
+    /// under @fartouch the menu keeps its selection whatever the object's
+    /// own distance (the temporary selection of
+    /// LLToolSelect::handleObjectSelection, indra/newview/lltoolselect.cpp).
+    pub near: Option<ObjKey>,
 }
 
 enum Confirm {
@@ -142,11 +169,13 @@ impl App {
     }
 
     /// The right click opened the menu on `target`: what the entries of
-    /// the object menus read from the pick itself.
+    /// the object menus read from the pick itself. Its touch is read on
+    /// `touch_ray` when given (`Scene::surface_ray`), else on `ray`.
     pub(super) fn object_menu_pick(
         &mut self,
         picked: Option<usize>,
         ray: Option<(Vec3, Vec3)>,
+        touch_ray: Option<(Vec3, Vec3)>,
         particles: Vec<crate::scene::particles::ParticleHit>,
         particle_only: bool,
     ) {
@@ -155,6 +184,7 @@ impl App {
         m.particle_only = particle_only;
         m.particle_hits.clear();
         m.touch = None;
+        m.near = None;
         m.ray = ray;
         let Some((origin, dir)) = ray else {
             return;
@@ -170,7 +200,10 @@ impl App {
             && let Some(o) = self.world.objects.get(idx)
             && !o.is_avatar()
         {
-            m.touch = self.scene.touch_surface(&self.world, idx, (origin, dir)).map(|s| (o.key, s));
+            m.touch = self
+                .scene
+                .touch_surface(&self.world, idx, touch_ray.unwrap_or((origin, dir)))
+                .map(|s| (o.key, s));
         }
     }
 
@@ -185,6 +218,13 @@ impl App {
         let root = linkset_root(w, idx);
         let flags_of = |i: usize| w.objects.get(i).map_or(0, |o| o.update_flags);
         let root_id = w.objects.get(root).map(|r| r.full_id).unwrap_or_default();
+        // @fartouch: the object's own distance, or the clicked surface's
+        let within = |i: usize| {
+            w.rlva_within_fartouch(i)
+                || w.objects
+                    .get(linkset_root(w, i))
+                    .is_some_and(|o| self.object_menu.near == Some(o.key))
+        };
         if let Some(props) = self.build.props.get(&root_id).or_else(|| self.interactions.props.get(&root_id)) {
             f.touch_name = props.touch_name.clone();
             f.sit_name = props.sit_name.clone();
@@ -219,7 +259,7 @@ impl App {
             f.unlink &= roots.iter().all(|&r| w.rlva_can_unlink(r));
             // LLToolSelect::handleObjectSelection: beyond @fartouch nothing
             // is selected, and these entries act on a selection
-            if !roots.iter().all(|&r| w.rlva_within_fartouch(r)) {
+            if !roots.iter().all(|&r| within(r)) {
                 (f.take, f.delete, f.take_copy, f.unlink) = (false, false, false, false);
             }
         }
@@ -240,7 +280,7 @@ impl App {
             // that cannot be taken off, nor on what RLVa keeps from edits
             && roots
                 .iter()
-                .all(|&r| w.rlva_can_edit(r) && !w.rlva_locked_attachment(r) && w.rlva_within_fartouch(r));
+                .all(|&r| w.rlva_can_edit(r) && !w.rlva_locked_attachment(r) && within(r));
         let wearer = crate::ui::context::wearer(w, idx);
         // object_is_wearable / object_selected_and_point_valid
         let r = flags_of(root);
@@ -263,7 +303,7 @@ impl App {
             // attaching takes the object from the world (@rez); the locks on
             // the points grey their entries (`rlva_can_attach_object`)
             && !w.rlva.has("rez")
-            && w.rlva_within_fartouch(root);
+            && within(root);
         if wearer == Some(w.agent_id) {
             let item = f.attachment_item.map(|id| linked_item(w, id));
             f.favorite = item.and_then(|id| w.inventory.items.get(&id)).map(|it| it.favorite);
@@ -369,8 +409,9 @@ impl App {
     /// Object.Return: the roots of the selection, asked first.
     pub(super) fn ask_return(&mut self, id: Uuid) {
         let Some(idx) = self.world.objects.index_of_uuid(&id) else { return };
-        self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
-        self.ask_return_selection();
+        if self.build.select_for_action(&mut self.world, &self.settings.build, idx) {
+            self.ask_return_selection();
+        }
     }
 
     /// "Return" of the Area Search menu: every selected row together.
@@ -413,10 +454,12 @@ impl App {
 
     /// The selection an action of the closed menu made: it goes, unless the
     /// build tools hold it (as after Take, Unlink).
-    fn release_action_selection(&mut self) {
+    pub(super) fn release_action_selection(&mut self) {
         if !self.build.open {
             self.build.deselect_all(&self.world);
         }
+        // (the selection of `BuildTool::select_for_action` was the menu's)
+        self.build.menu_selection = false;
         self.flush_build();
     }
 
@@ -433,7 +476,9 @@ impl App {
     /// may modify (queue_actions), asked first, then the queue.
     pub(super) fn ask_scripts(&mut self, id: Uuid, kind: QueueKind) {
         let Some(idx) = self.world.objects.index_of_uuid(&id) else { return };
-        self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
+        if !self.build.select_for_action(&mut self.world, &self.settings.build, idx) {
+            return;
+        }
         self.flush_build();
         let prims: Vec<(Uuid, u32, String)> = self
             .build
@@ -605,8 +650,9 @@ impl App {
 
     /// Tools.Link on the selection the right click kept.
     pub(super) fn menu_link(&mut self, id: Uuid) {
-        if let Some(idx) = self.world.objects.index_of_uuid(&id) {
-            self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
+        if let Some(idx) = self.world.objects.index_of_uuid(&id)
+            && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
+        {
             self.build.link(&mut self.world);
             self.flush_build();
         }
@@ -614,13 +660,11 @@ impl App {
 
     /// Object.TakeSeparate / TakeSeparateCopy: each root its own item.
     pub(super) fn take_separate(&mut self, id: Uuid, copy: bool) {
-        if let Some(idx) = self.world.objects.index_of_uuid(&id) {
-            self.build.click_select(&mut self.world, &self.settings.build, Some(idx), false);
+        if let Some(idx) = self.world.objects.index_of_uuid(&id)
+            && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
+        {
             self.build.take_separate(&mut self.world, copy);
-            if !self.build.open {
-                self.build.deselect_all(&self.world);
-            }
-            self.flush_build();
+            self.release_action_selection();
         }
     }
 

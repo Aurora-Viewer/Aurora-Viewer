@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmanip.cpp, newview/llmanip.h, newview/llmaniprotate.cpp,
+//   newview/llmaniprotate.h, newview/llmanipscale.cpp, newview/llmanipscale.h,
+//   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, llui/llui.cpp,
+//   llui/llui.h, newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The edit manipulators: move arrows and plane handles (LLManipTranslate),
 //! rotation rings (LLManipRotate) and stretch handles (LLManipScale), with
 //! their grid snapping, snap rulers and the position readout.
@@ -11,10 +26,12 @@
 //! MultipleObjectUpdate goes out on release (stretching also every
 //! 0.1 s like LLManipScale::sendUpdates).
 
-use super::draw::{Painter3d, axis_color, fade};
+#[cfg(test)]
+use super::bounds_of;
+use super::draw::{GRIDLINE, Painter3d, axis_color, fade, manip_grey};
 use super::geom::{Cam, nearest_on_line, ray_plane, round_to, seg_distance, subdivision_level};
 use super::object_snap::{self, Constraint};
-use super::{Bounds, BuildSettings, EditMode, Grid, Mods, PrimLimits, bounds_of, highlighted_of};
+use super::{Bounds, BuildSettings, EditMode, Grid, Mods, PrimLimits, selection_bounds};
 use crate::scene::Scene;
 use crate::world::World;
 use crate::world::objects::ObjKey;
@@ -131,6 +148,11 @@ fn translate_arrow_bounds(cam: &Cam, f: &Frame, len: f32) -> Option<egui::Rect> 
 /// whole quad outside the arrows' screen envelope, retaining its planar
 /// orientation and a gap even around its highlighted outline.
 pub(super) fn plane_handles(cam: &Cam, f: &Frame) -> [Option<[Pos2; 4]>; 3] {
+    let (cam, f) = f.at_pivot(cam);
+    plane_handles_local(&cam, &f)
+}
+
+fn plane_handles_local(cam: &Cam, f: &Frame) -> [Option<[Pos2; 4]>; 3] {
     let len = arrow_length(cam, f, f.pivot);
     let (Some(bounds), Some(pivot)) = (translate_arrow_bounds(cam, f, len), cam.project(f.pivot)) else {
         return [None; 3];
@@ -229,6 +251,8 @@ struct Mover {
     position_scale: f32,
     parent_idx: Option<usize>,
     parent: Option<(Vec3, Quat)>,
+    /// Simulator-local starting position for a body attachment move.
+    worn_position: Option<Vec3>,
     /// A moved HUD root with a session accessibility offset (its UUID and
     /// that offset): the move saves the visible place, see `HudDrag::update`.
     hud_offset: Option<(uuid::Uuid, Vec3)>,
@@ -266,7 +290,7 @@ pub struct Drag {
     // translate
     axis: Vec3,
     normal: Vec3,
-    start_hit: Vec3,
+    start_hit_offset: Vec3,
     snap_axis: Vec3,
     snap_offset: f32,
     pub in_snap: bool,
@@ -316,13 +340,30 @@ pub struct Manip {
 }
 
 /// What the gizmo is placed on this frame.
+#[derive(Clone, Copy)]
 pub(super) struct Frame {
     pub(super) bounds: Bounds,
     pub(super) pivot: Vec3,
+    /// Low part of the pivot, kept until the camera origin has been removed.
+    pivot_offset: Vec3,
     pub(super) grid: Grid,
     prims: usize,
     /// `BuildSettings::gizmo_scale`: factor of every on-screen size.
     pub(super) size: f32,
+}
+
+impl Frame {
+    /// Build and pick all the vertices of a handle near zero. Adding their
+    /// offsets to a pivot at skybox altitude first visibly distorts the cone.
+    fn at_pivot(&self, cam: &Cam) -> (Cam, Self) {
+        let camera = cam.relative_to(self.pivot.as_dvec3() + self.pivot_offset.as_dvec3());
+        let mut frame = *self;
+        frame.bounds.center = (frame.bounds.center - self.pivot) - self.pivot_offset;
+        frame.grid.origin = (frame.grid.origin - self.pivot) - self.pivot_offset;
+        frame.pivot = Vec3::ZERO;
+        frame.pivot_offset = Vec3::ZERO;
+        (camera, frame)
+    }
 }
 
 pub(super) fn frame(
@@ -333,8 +374,7 @@ pub(super) fn frame(
     now: Instant,
     grid_ref: Option<&Bounds>,
 ) -> Option<Frame> {
-    let bounds = bounds_of(world, sel, linked, now)?;
-    let prims = highlighted_of(world, sel, linked).len();
+    let (bounds, center, prims) = selection_bounds(world, sel, linked, now)?;
     let mut grid = super::grid_of(s, Some(&bounds), grid_ref);
     if grid.world
         && let Some(primary) = sel.first().and_then(|k| world.objects.index_of(k))
@@ -361,17 +401,18 @@ pub(super) fn frame(
             .and_then(|k| world.objects.index_of(k))
             .map(|i| if linked { i } else { super::root_of(world, i) })
             .and_then(|r| Scene::object_edit_pivot(world, r, now))
-            .unwrap_or(bounds.center)
+            .unwrap_or(center)
     } else if prims == 1 {
         sel.first()
             .and_then(|k| world.objects.index_of(k))
             .and_then(|i| Scene::object_edit_pivot(world, i, now))
-            .unwrap_or(bounds.center)
+            .unwrap_or(center)
     } else {
-        bounds.center
+        center
     };
     Some(Frame {
-        pivot,
+        pivot: pivot.as_vec3(),
+        pivot_offset: (pivot - pivot.as_vec3().as_dvec3()).as_vec3(),
         bounds,
         grid,
         prims,
@@ -393,6 +434,23 @@ pub struct MoveGhost {
 impl Manip {
     pub fn dragging(&self) -> bool {
         self.drag.as_ref().is_some_and(|d| d.started)
+    }
+
+    /// A drag goes on with an object that crossed into another region: its
+    /// updates go to that region under the object's new number, and its
+    /// place there is counted from that region's corner (LLSelectMgr::
+    /// sendMultipleUpdate and setPositionGlobal read the object's region).
+    pub fn follow_rekeyed(&mut self, world: &World, pairs: &[(ObjKey, ObjKey)]) {
+        let Some(d) = &mut self.drag else { return };
+        for m in &mut d.movers {
+            let key = super::rekeyed(m.key, pairs);
+            if key != m.key {
+                m.key = key;
+                if let Some(off) = world.region_offset(key.region) {
+                    m.region_off = off;
+                }
+            }
+        }
     }
 
     /// The move the handles are dragging, once it has started.
@@ -565,7 +623,7 @@ impl Manip {
             limits: world.prim_limits(),
             axis: Vec3::X,
             normal: Vec3::Z,
-            start_hit: f.pivot,
+            start_hit_offset: Vec3::ZERO,
             snap_axis: Vec3::Y,
             snap_offset: 0.0,
             in_snap: false,
@@ -633,8 +691,8 @@ impl Manip {
         // Plane drags start at the pivot, with a screen grab offset. Their
         // displaced two-color anchor need not project onto the world plane.
         if matches!(part, Part::Arrow(_)) {
-            match ray_plane(o, dir, f.pivot, d.normal) {
-                Some(h) => d.start_hit = h,
+            match ray_plane(o - f.pivot, dir, Vec3::ZERO, d.normal) {
+                Some(h) => d.start_hit_offset = h,
                 None => return false,
             }
         }
@@ -736,9 +794,36 @@ impl Manip {
             }
             EditMode::Stretch | EditMode::Face | EditMode::Align => (f.bounds.half * 2.0).to_array(),
         };
-        if drag.is_some() {
-            readout(p, values);
+        // at rest too, not only during a drag: LLManipTranslate::render,
+        // LLManipRotate::render and LLManipScale::render call renderXYZ
+        // whenever the handles are drawn (#4716)
+        readout(p, values);
+    }
+
+    /// LLManipTranslate::render draws guidelines with depth testing before
+    /// its overlay handles. World guides belong in the world-label GPU pass.
+    pub(super) fn draw_world_guides(&self, p: &Painter3d, world: &World, s: &BuildSettings, sel: &[ObjKey], linked: bool, mode: EditMode) {
+        let mode = self.drag.as_ref().filter(|d| d.started).map_or(mode, |d| d.mode);
+        if mode != EditMode::Move || !can_transform_selection(world, sel, linked, mode) {
+            return;
         }
+        let Some(mut f) = frame(world, s, sel, linked, Instant::now(), self.grid_ref.as_ref()) else {
+            return;
+        };
+        if s.select_limit().is_some_and(|max| f.pivot.distance(p.cam.eye) > max + 64.0) {
+            return;
+        }
+        if let Some(d) = self.drag.as_ref().filter(|d| d.started) {
+            f.grid = d.grid;
+        }
+        let (cam, _) = f.at_pivot(p.cam);
+        let local = Painter3d::new(p.painter.clone(), &cam, p.pal);
+        for i in 0..3 {
+            let axis = f.grid.rotation * unit(i) * 256.0;
+            aurora_render::world_line_at(p.painter.ctx(), f.pivot - axis, f.pivot + axis);
+            local.line(-axis, axis, fade(axis_color(&p.pal, i), 0.33), 1.5);
+        }
+        aurora_render::world_label_at(p.painter.ctx(), None);
     }
 
     /// Aurora look of LLManipTranslate::renderTranslationHandles: pale axes
@@ -749,12 +834,13 @@ impl Manip {
         let pal = p.pal;
         let piv = f.pivot;
         let g = f.grid.rotation;
-        let len = arrow_length(cam, f, piv);
         let k = f.size;
         // guidelines through the pivot (LLManip::renderGuidelines)
-        for i in 0..3 {
-            let a = g * unit(i);
-            p.line(piv - a * 256.0, piv + a * 256.0, fade(axis_color(&pal, i), 0.33), 1.5);
+        if cam.hud.is_some() {
+            for i in 0..3 {
+                let a = g * unit(i);
+                p.line(piv - a * 256.0, piv + a * 256.0, fade(axis_color(&pal, i), 0.33), 1.5);
+            }
         }
         let active = drag.map(|d| d.part);
         // snap ruler / plane grid while dragging
@@ -768,7 +854,12 @@ impl Manip {
         }
         // Plane anchors use the same screen geometry for painting and picking.
         p.flush();
-        for (i, q) in plane_handles(cam, f).into_iter().enumerate() {
+        let (cam, f) = f.at_pivot(cam);
+        let mut local = Painter3d::new(p.painter.clone(), &cam, pal);
+        let p = &mut local;
+        let piv = f.pivot;
+        let len = arrow_length(&cam, &f, piv);
+        for (i, q) in plane_handles_local(&cam, &f).into_iter().enumerate() {
             if !(active.is_none() || active == Some(Part::Plane(i))) {
                 continue;
             }
@@ -788,7 +879,7 @@ impl Manip {
             let (shaft, head, width) = if selected {
                 (pal.violet_light, pal.violet_light, STROKE_PX.1 * k)
             } else {
-                (fade(pal.ink, 0.85), axis_color(&pal, i), STROKE_PX.0 * k)
+                (fade(GRIDLINE, 0.85), axis_color(&pal, i), STROKE_PX.0 * k)
             };
             let a = g * unit(i);
             let sc = self.arrow_scale[i].max(1.0);
@@ -820,7 +911,7 @@ impl Manip {
         let off_unit = dist_axis.rem_euclid(smallest);
         let n = ((0.5 * guide / smallest).floor() as i32).clamp(1, 400);
         let (so, sa) = (d.snap_offset, d.snap_axis);
-        let white = p.pal.ink;
+        let white = GRIDLINE;
         for side in [1.0f32, -1.0] {
             let base = center + sa * so * side;
             let ext = guide * 0.5 + off_unit;
@@ -908,13 +999,17 @@ impl Manip {
             if let (Some(sc), Some(edge)) = (cam.project(c), cam.project(c + cam.up * r)) {
                 let rp = sc.distance(edge);
                 let free = self.hover == Some(Part::Free);
-                p.painter.circle_filled(sc, rp, fade(pal.ink, if free { 0.14 } else { 0.07 }));
+                // a neutral grey whatever the theme (#5214), Firestorm's 0.7
+                // (LLManipRotate::render). An Aurora difference: Firestorm's
+                // sphere is a constant 0.3 alpha; here it is fainter at rest
+                // and takes 0.3 under the cursor, which shows the pick.
+                p.painter.circle_filled(sc, rp, manip_grey(0.7, if free { 0.3 } else { 0.15 }));
                 // on the circle the roll is picked on, clear of the three rings
                 let wpx = (w / r * rp).max(2.0);
                 let (col, width, k) = if self.hover == Some(Part::Roll) {
-                    (pal.violet_light, stroke.1, self.ring_scale[3])
+                    (manip_grey(0.8, 0.8), stroke.1, self.ring_scale[3])
                 } else {
-                    (fade(pal.muted, 0.75), stroke.0, 1.0)
+                    (manip_grey(0.7, 0.6), stroke.0, 1.0)
                 };
                 p.painter
                     .circle_stroke(sc, (rp + wpx) * k, Stroke::new(width + 2.0, fade(pal.navy, 0.3)));
@@ -937,7 +1032,9 @@ impl Manip {
                     let t = k as f32 / N as f32 * std::f32::consts::TAU;
                     c + (u * t.cos() + v * t.sin()) * rr
                 };
-                let color = if hl { pal.violet_light } else { axis_color(&pal, i) };
+                // a ring keeps its axis color when hovered or dragged, as in
+                // Firestorm: brighter, wider and larger (#5214)
+                let color = if hl { axis_color(&pal, i) } else { fade(axis_color(&pal, i), 0.8) };
                 let width = if hl { stroke.1 + 0.5 } else { stroke.0 };
                 let back = if active.is_some() { 0.3 } else { 0.35 };
                 for k in 0..N {
@@ -960,7 +1057,7 @@ impl Manip {
             let a = d.axis;
             let (ax1, ax2) = snap_axes(a, d.grid.rotation);
             let opacity = s.grid_opacity;
-            let white = pal.ink;
+            let white = GRIDLINE;
             const N: usize = 96;
             for k in 0..N {
                 let t0 = k as f32 / N as f32 * std::f32::consts::TAU;
@@ -1021,8 +1118,8 @@ impl Manip {
                         corner(v)
                     };
                     let q = [mk(-1.0, -1.0), mk(1.0, -1.0), mk(1.0, 1.0), mk(-1.0, 1.0)];
-                    p.tri_plain(q[0], q[1], q[2], fade(pal.ink, 0.06));
-                    p.tri_plain(q[0], q[2], q[3], fade(pal.ink, 0.06));
+                    p.tri_plain(q[0], q[1], q[2], fade(GRIDLINE, 0.06));
+                    p.tri_plain(q[0], q[2], q[3], fade(GRIDLINE, 0.06));
                 }
             }
             p.flush();
@@ -1039,7 +1136,7 @@ impl Manip {
             // guideline from the fixed point through the handle
             let handle = handle_pos(&d.bounds, d.part);
             let dir = (handle - d.anchor).normalize_or_zero();
-            p.line(d.anchor - dir * 256.0, d.anchor + dir * 256.0, fade(pal.ink, 0.5), 1.0);
+            p.line(d.anchor - dir * 256.0, d.anchor + dir * 256.0, fade(GRIDLINE, 0.5), 1.0);
             if s.snap
                 && let Some((start, line_dir, unit_m, value_scale)) = d.scale_line
             {
@@ -1067,8 +1164,8 @@ impl Manip {
             }
             let hl = self.hover == Some(part) || active == Some(part);
             let (fill, outline) = match part {
-                Part::Corner(_) | Part::Face(..) if hl => (pal.violet_light, Stroke::new(2.5 * f.size, pal.ink)),
-                Part::Corner(_) => (fade(pal.ink, 0.9), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
+                Part::Corner(_) | Part::Face(..) if hl => (pal.violet_light, Stroke::new(2.5 * f.size, GRIDLINE)),
+                Part::Corner(_) => (fade(GRIDLINE, 0.9), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
                 Part::Face(i, _) => (axis_color(&pal, i), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
                 _ => continue,
             };
@@ -1198,9 +1295,10 @@ fn handle_pos(b: &Bounds, part: Part) -> Vec3 {
 // ---- hit tests
 
 fn pick_translate(cam: &Cam, f: &Frame, m: Pos2) -> Option<Part> {
+    let (cam, f) = f.at_pivot(cam);
     let piv = f.pivot;
     let g = f.grid.rotation;
-    let len = arrow_length(cam, f, piv);
+    let len = arrow_length(&cam, &f, piv);
     // Prefer the axis when a plane projects over its shaft or head. The
     // larger move arrows must remain safe to grab from an oblique view.
     // (depth of the end, part, start, end)
@@ -1219,7 +1317,7 @@ fn pick_translate(cam: &Cam, f: &Frame, m: Pos2) -> Option<Part> {
             return Some(part);
         }
     }
-    for (i, q) in plane_handles(cam, f).into_iter().enumerate() {
+    for (i, q) in plane_handles_local(&cam, &f).into_iter().enumerate() {
         if let Some(q) = q
             && in_quad(m, q)
         {
@@ -1364,6 +1462,13 @@ fn save_movers(world: &World, sel: &[ObjKey], linked: bool, mode: EditMode, now:
             position_scale: world.hud_position_scale(idx),
             parent_idx,
             parent,
+            worn_position: (mode == EditMode::Move && super::select_type(world, idx) == super::SelectType::Attachment).then(|| {
+                if root {
+                    crate::scene::draw_limits::attachment_offset(o.position)
+                } else {
+                    o.position
+                }
+            }),
             hud_offset: (mode == EditMode::Move && world.hud_root(idx) == Some(idx))
                 .then(|| (o.full_id, world.hud_scales.offset(o.full_id)))
                 .filter(|(_, offset)| *offset != Vec3::ZERO),
@@ -1530,7 +1635,12 @@ fn apply(world: &mut World, d: &Drag, targets: &[(Vec3, Quat, Vec3)]) {
             world.hud_scales.set_offset(id, Vec3::ZERO);
             parent = parent.map(|(pp, pr)| (pp - offset, pr));
         }
-        let (lp, lr) = match (m.root, parent) {
+        let (lp, lr) = match (m.worn_position, parent) {
+            (Some(start), Some((_, pr))) => {
+                let parent_moves = m.parent_idx.is_some_and(|idx| new_world.contains_key(&idx));
+                let delta = if parent_moves { Vec3::ZERO } else { pr.inverse() * d.delta };
+                (start + delta, (pr.inverse() * wr).normalize())
+            }
             (_, Some((pp, pr))) => (pr.inverse() * (wp - pp) / m.position_scale, (pr.inverse() * wr).normalize()),
             _ => (wp - m.region_off, wr.normalize()),
         };
@@ -1590,21 +1700,45 @@ fn drag_update(
         // Shift-drag leaves a copy behind (LLManipTranslate::handleHover, selectDuplicate)
         if d.mode == EditMode::Move && mods.shift && !mods.ctrl && cam.hud.is_none() {
             if d.linked {
-                // Firestorm refuses to copy individual parts
+                // Firestorm refuses to copy individual parts, once a drag
+                // (mWarningNoDragCopy): UISndInvalidOp
+                world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
+            } else if d
+                .movers
+                .iter()
+                .any(|m| super::select_type(world, m.idx) != super::SelectType::World)
+            {
+                // LLSelectMgr::selectDuplicate: no copy of an attachment,
+                // UISndInvalidOp
+                world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
             } else {
                 let mut by_region: HashMap<RegionHandle, Vec<u32>> = HashMap::new();
                 for m in d.movers.iter().filter(|m| super::copyable_object(world, m.idx)) {
                     by_region.entry(m.key.region).or_default().push(m.key.local_id);
                 }
-                for (handle, ids) in by_region {
-                    world.objects.expect_local_duplicates(handle, &ids, Vec3::ZERO, false, None);
-                    out.push(BuildCmd::Duplicate {
+                let group_id = world.group_for_rez(s.rez_under_land_group);
+                let copies: Vec<BuildCmd> = by_region
+                    .into_iter()
+                    .map(|(handle, local_ids)| BuildCmd::Duplicate {
                         handle,
-                        local_ids: ids,
+                        local_ids,
                         offset: Vec3::ZERO,
                         flags: 0,
-                        group_id: world.group_for_rez(s.rez_under_land_group),
-                    });
+                        group_id,
+                    })
+                    .collect();
+                // selectDuplicate under rlvCanDeleteOrReturn: refused before
+                // anything is sent (the send boundary's rule), UISndInvalidOp;
+                // the move itself goes on, as in the Legacy Viewer
+                if copies.iter().all(|c| world.rlva_allows_build(c)) {
+                    for c in copies {
+                        if let BuildCmd::Duplicate { handle, local_ids, .. } = &c {
+                            world.objects.expect_local_duplicates(*handle, local_ids, Vec3::ZERO, false, None);
+                        }
+                        out.push(c);
+                    }
+                } else {
+                    world.ui_sounds.push(crate::ui_sound::UiSound::InvalidOp);
                 }
             }
         }
@@ -1621,8 +1755,10 @@ fn drag_update(
         let offset = if matches!(d.part, Part::Plane(_)) {
             plane_offset
         } else {
-            cam.project_px(d.start_hit + d.delta)
-                .zip(cam.project_px(d.pivot + d.delta))
+            let local = cam.relative_to(d.pivot.as_dvec3());
+            local
+                .project_px(d.start_hit_offset + d.delta)
+                .zip(local.project_px(d.delta))
                 .map(|(grab, pivot)| (grab.0 - pivot.0, grab.1 - pivot.1))
                 .unwrap_or_default()
         };
@@ -1635,8 +1771,10 @@ fn drag_update(
     d.edge_pan_blocked = true;
     match d.part {
         Part::Arrow(i) => {
-            let Some(hit) = ray_plane(o, dir, d.pivot, d.normal) else { return };
-            let rel = hit - d.start_hit;
+            let Some(hit) = ray_plane(o - d.pivot, dir, Vec3::ZERO, d.normal) else {
+                return;
+            };
+            let rel = hit - d.start_hit_offset;
             if s.drag_limit().is_some_and(|max| rel.length() > max) {
                 return;
             }
@@ -1662,8 +1800,10 @@ fn drag_update(
             d.delta = d.axis * mag;
         }
         Part::Plane(i) => {
-            let Some(hit) = ray_plane(o, dir, d.pivot, d.normal) else { return };
-            let mut rel = hit - d.start_hit;
+            let Some(hit) = ray_plane(o - d.pivot, dir, Vec3::ZERO, d.normal) else {
+                return;
+            };
+            let mut rel = hit - d.start_hit_offset;
             if s.drag_limit().is_some_and(|max| rel.length() > max) {
                 return;
             }
@@ -1759,6 +1899,11 @@ fn drag_update(
             EditMode::Stretch => scale_target(d, m),
         })
         .collect();
+    let targets = if d.mode == EditMode::Move && cam.hud.is_none() {
+        clamp_world_moves(world, &d.movers, targets)
+    } else {
+        targets
+    };
     apply(world, d, &targets);
     if d.mode == EditMode::Stretch && adjust_textures(world, &d.textures, d.stretch_textures) {
         d.te_due = true;
@@ -1775,6 +1920,39 @@ fn drag_update(
         // the textures follow locally (adjustTexturesByScale(false) in
         // handleHover); the simulator gets them once, on release
     }
+}
+
+/// Highest place an object may be dragged to (LLWorld::getRegionMaxHeight,
+/// MAX_OBJECT_Z).
+const MAX_OBJECT_Z: f32 = 4096.0;
+
+/// The bounds of a world move, from LLManipTranslate::handleHover
+/// (indra/newview/llmaniptranslate.cpp, originally LGPL 2.1): an object's
+/// centre goes no deeper than half its diagonal under the ground
+/// (LLWorld::getMinAllowedZ), no higher than [`MAX_OBJECT_Z`], and a root is
+/// kept in the regions we see (LLWorld::clipToVisibleRegions), so a drag past
+/// the last region stops at its edge instead of sending the object off-world
+/// (#4877). The clip starts from where the object is drawn now, as the Legacy
+/// Viewer's does, so it slides along the edge. The ground is read under the
+/// new place, where the Legacy Viewer reads it under the current one: the
+/// same bound one frame sooner. Attachments are left alone.
+fn clamp_world_moves(world: &World, movers: &[Mover], mut targets: Vec<(Vec3, Quat, Vec3)>) -> Vec<(Vec3, Quat, Vec3)> {
+    for (m, target) in movers.iter().zip(targets.iter_mut()) {
+        if super::select_type(world, m.idx) != super::SelectType::World {
+            continue;
+        }
+        let mut to = target.0;
+        if let Some(ground) = world.ground_height(to) {
+            to.z = to.z.max(ground - 0.5 * m.scale.length());
+        }
+        to.z = to.z.min(MAX_OBJECT_Z);
+        if m.root && m.parent.is_none() {
+            let from = world.objects.get(m.idx).map_or(m.pos, |o| m.region_off + o.position);
+            to = world.clip_to_visible_regions(from, to);
+        }
+        target.0 = to;
+    }
+    targets
 }
 
 /// Snap to objects (`SnapMode::Objects`, an Aurora addition): where the
@@ -2077,7 +2255,7 @@ fn draw_plane_grid(p: &mut Painter3d, s: &BuildSettings, f: &Frame, d: &Drag, i:
                 if alpha > 0.01 {
                     let p0 = piv + b * off_b + a * t;
                     let p1 = piv + b * off_b + a * t1;
-                    p.line(p0, p1, fade(p.pal.ink, alpha * 0.6), 1.0);
+                    p.line(p0, p1, fade(GRIDLINE, alpha * 0.6), 1.0);
                 }
                 t = t1;
             }
@@ -2091,7 +2269,7 @@ fn draw_plane_grid(p: &mut Painter3d, s: &BuildSettings, f: &Frame, d: &Drag, i:
 fn draw_scale_ruler(p: &mut Painter3d, s: &BuildSettings, start: Vec3, dir: Vec3, unit_m: f32, value_scale: f32, in_snap: bool) {
     let cam = p.cam;
     let opacity = s.grid_opacity;
-    let white = p.pal.ink;
+    let white = GRIDLINE;
     let side = dir.cross(cam.at).try_normalize().unwrap_or(cam.up);
     let side = if side.dot(cam.up) < 0.0 { -side } else { side };
     let off = cam.meters_for_pixels(start, SNAP_GUIDE_SCREEN_OFFSET * cam.width);
@@ -2382,7 +2560,7 @@ mod tests {
             for grid_mode in 0..=2 {
                 settings.grid_mode = grid_mode;
                 let f = frame(&world, &settings, &tool.selection, linked, now, None).unwrap();
-                assert!(f.pivot.abs_diff_eq(pivot, 1e-5), "linked={linked}, grid={grid_mode}");
+                assert!(f.pivot.abs_diff_eq(pivot.as_vec3(), 1e-5), "linked={linked}, grid={grid_mode}");
             }
             if tool.selection.len() > 1 {
                 settings.actual_root = false;
@@ -2525,6 +2703,7 @@ mod tests {
                 half: Vec3::splat(0.5),
             },
             pivot: piv,
+            pivot_offset: Vec3::ZERO,
             grid: Grid {
                 origin: Vec3::ZERO,
                 rotation: Quat::IDENTITY,
@@ -2772,12 +2951,82 @@ mod tests {
         }
     }
 
+    #[test]
+    fn world_moves_stop_at_the_visible_regions_edge_and_the_height_limits() {
+        let world = hud_world();
+        let now = Instant::now();
+        let movers = world
+            .objects
+            .iter()
+            .filter(|(idx, o)| {
+                !o.is_avatar()
+                    && super::super::root_of(&world, *idx) == *idx
+                    && super::super::select_type(&world, *idx) == super::super::SelectType::World
+            })
+            .find_map(|(_, o)| Some(save_movers(&world, &[o.key], false, EditMode::Move, now)).filter(|m| !m.is_empty()))
+            .expect("a movable demo object");
+        let m = &movers[0];
+        let at = |to: Vec3| clamp_world_moves(&world, &movers, vec![(to, m.rot, m.scale)])[0].0;
+        let size = world.objects.get(m.idx).and_then(|o| world.region_offset(o.key.region)).unwrap();
+        let region = world.regions.values().next().unwrap();
+        let edge = size.x + region.heightmap.size_x as f32;
+        // Past the last region: held at its edge, like clipToVisibleRegions.
+        let held = at(Vec3::new(edge + 40.0, m.pos.y, m.pos.z));
+        assert!(held.x < edge && held.x > m.pos.x, "{held}");
+        // Too high: MAX_OBJECT_Z; underground: half the diagonal below the ground.
+        assert_eq!(at(Vec3::new(m.pos.x, m.pos.y, 9000.0)).z, MAX_OBJECT_Z);
+        let ground = world.ground_height(m.pos).unwrap();
+        let deep = at(Vec3::new(m.pos.x, m.pos.y, ground - 100.0));
+        assert!((deep.z - (ground - 0.5 * m.scale.length())).abs() < 1e-4, "{deep}");
+        // Inside the region, the move is left as it is.
+        let inside = m.pos + Vec3::new(0.5, 0.5, 1.0);
+        assert!(at(inside).abs_diff_eq(inside, 1e-5));
+    }
+
     fn hud_world() -> World {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         for ev in crate::demo::events().into_iter().chain(crate::demo::hud::events()) {
             world.apply(ev);
         }
         world
+    }
+
+    #[test]
+    fn selection_bounds_match_eight_corners_for_rotated_linksets_and_linked_parts() {
+        let mut world = hud_world();
+        for event in crate::demo::face_selection_events(false) {
+            world.apply(event);
+        }
+        let now = Instant::now();
+        for id in [crate::demo::action_id(99620), crate::demo::hud::object(31, false).full_id] {
+            let root = world.objects.index_of_uuid(&id).unwrap();
+            let family = super::super::family(&world, root);
+            assert_eq!(family.len(), 2);
+            let child = family[1];
+            world.objects.get_mut(root).unwrap().rotation = Quat::from_euler(EulerRot::ZYX, 0.63, -0.84, 0.21);
+            let object = world.objects.get_mut(child).unwrap();
+            object.rotation = Quat::from_euler(EulerRot::ZYX, -0.93, 0.42, 0.75);
+            object.scale = Vec3::new(0.13, 1.7, 0.4);
+            for (primary, linked, prims) in [(root, false, family.as_slice()), (child, true, std::slice::from_ref(&child))] {
+                let key = world.objects.get(primary).unwrap().key;
+                let (bounds, _, count) = selection_bounds(&world, &[key], linked, now).unwrap();
+                let (_, rotation, _) = Scene::object_transform(&world, primary, now, 0).unwrap();
+                let (mut lo, mut hi) = (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN));
+                for &idx in prims {
+                    let (p, r, _) = Scene::object_transform(&world, idx, now, 0).unwrap();
+                    let half = world.visual_scale(idx) * 0.5;
+                    for c in 0..8 {
+                        let corner = rotation.inverse() * (p + r * (half * corner_signs(c)));
+                        lo = lo.min(corner);
+                        hi = hi.max(corner);
+                    }
+                }
+                assert_eq!(count, prims.len());
+                assert_eq!(bounds.rotation, rotation);
+                assert!(bounds.center.abs_diff_eq(rotation * ((lo + hi) * 0.5), 1e-4));
+                assert!(bounds.half.abs_diff_eq((hi - lo) * 0.5, 1e-4));
+            }
+        }
     }
 
     #[test]
@@ -3367,5 +3616,61 @@ mod tests {
         let m = tool.ui.legacy_pending[&(id, 1)].1.clone().unwrap();
         assert_eq!(m.normal_st[..2], [2.0, 2.0]);
         assert_eq!(m.specular_st[..2], [2.0, 2.0]);
+    }
+
+    #[test]
+    fn a_drag_follows_its_object_into_the_next_region() {
+        // #4483: the updates go to the object's new region under its new
+        // number, and its place there counts from that region's corner
+        let mut world = hud_world();
+        let events = crate::demo::face_selection_events(false);
+        let update = events
+            .iter()
+            .find_map(|event| match event {
+                aurora_net::NetEvent::ObjectUpdates { objects, .. } => objects.iter().find(|o| o.local_id == 99622).cloned(),
+                _ => None,
+            })
+            .expect("demo object");
+        for event in events {
+            world.apply(event);
+        }
+        let settings = BuildSettings {
+            snap: false,
+            actual_root: false,
+            ..Default::default()
+        };
+        let idx = world.objects.index_of_uuid(&update.full_id).unwrap();
+        let key = world.objects.get(idx).unwrap().key;
+        let now = Instant::now();
+        let pivot = bounds_of(&world, &[key], false, now).unwrap().center;
+        let eye = pivot + Vec3::new(4.0, -6.0, 3.0);
+        let fov = 60f32.to_radians();
+        let projection = glam::camera::rh::proj::directx::perspective_infinite_reverse(fov, 1280.0 / 720.0, 0.01);
+        let cam = Cam::new(
+            eye,
+            pivot,
+            projection * glam::camera::rh::view::look_at_mat4(eye, pivot, Vec3::Z),
+            fov,
+            1280.0,
+            720.0,
+            1.0,
+        );
+        let start = cam.project_px(pivot + Vec3::X * cam.meters_for_pixels(pivot, 45.0)).unwrap();
+        let mut manip = Manip::default();
+        assert!(manip.try_grab(&mut world, &settings, &cam, &[key], false, EditMode::Move, start, now));
+        let new = super::super::selection_tests::cross_east(&mut world, update, 7622);
+        let rekeys = world.take_rekeyed();
+        manip.follow_rekeyed(&world, &rekeys);
+        let drag = manip.drag.take().unwrap();
+        let mover = &drag.movers[0];
+        assert_eq!(mover.key, new);
+        let target = (mover.pos + Vec3::X, mover.rot, mover.scale);
+        apply(&mut world, &drag, &[target]);
+        let off = world.region_offset(new.region).unwrap();
+        assert!(world.objects.get(idx).unwrap().position.abs_diff_eq(target.0 - off, 1e-4));
+        let mut out = Vec::new();
+        send_updates(&world, &drag, false, &mut out);
+        assert!(matches!(&out[..], [BuildCmd::Transform { handle, updates }]
+            if *handle == new.region && updates.len() == 1 && updates[0].local_id == new.local_id));
     }
 }

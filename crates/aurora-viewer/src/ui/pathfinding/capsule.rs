@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llfloaterpathfindingcharacters.cpp,
+//   newview/llfloaterpathfindingcharacters.h
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Show physics capsule of the Characters window: the selected character's
 //! capsule (CHARACTER_LENGTH, CHARACTER_RADIUS, vertical or horizontal) at
 //! its live position and rotation. The Legacy Viewer has Havok build and

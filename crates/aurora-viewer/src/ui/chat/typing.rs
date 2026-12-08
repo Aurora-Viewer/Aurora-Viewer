@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llagent.cpp,
+//   newview/llagent.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Is typing": the notices we send while writing to a resident, and what a
 //! conversation says of the others. Port of FSFloaterIM::setTyping,
 //! timedUpdate and processIMTyping (indra/newview/fsfloaterim.cpp,
@@ -122,6 +138,19 @@ impl LocalTyping {
             self.last_key = Some(now);
             return start.then_some(true);
         }
+        let idle = self.last_key.is_some_and(|k| now.duration_since(k) > IDLE);
+        if field.sent || !field.focused || field.typed == Some(false) || idle {
+            return self.stop().then_some(false);
+        }
+        None
+    }
+
+    /// The change due this frame while @redirchat or @rediremote holds the
+    /// typing start back: LLAgent::startTyping (indra/newview/llagent.cpp)
+    /// returns before mTypingTimer.reset(), so a key neither starts nor
+    /// keeps the typing up, while every stop (the line sent, the field left
+    /// or emptied, five seconds without a key that counts) still applies.
+    pub fn update_held(&mut self, now: Instant, field: LocalField) -> Option<bool> {
         let idle = self.last_key.is_some_and(|k| now.duration_since(k) > IDLE);
         if field.sent || !field.focused || field.typed == Some(false) || idle {
             return self.stop().then_some(false);
@@ -290,5 +319,31 @@ mod tests {
         assert!(!says_aloud(" :)", false, true));
         assert!(says_aloud(":waves", true, true));
         assert!(says_aloud("hello :)", false, true));
+    }
+
+    /// LLAgent::startTyping under @redirchat: a typing begun before the
+    /// rule goes on until it stops on its own, keys no longer refresh it,
+    /// and none starts it again.
+    #[test]
+    fn a_held_typing_start_lets_the_typing_run_out_and_starts_nothing() {
+        let t0 = Instant::now();
+        let key = LocalField {
+            focused: true,
+            typed: Some(true),
+            sent: false,
+        };
+        let mut local = LocalTyping::default();
+        assert_eq!(local.update(t0, key), Some(true));
+        // the rule comes: typing goes on, a key does not refresh it
+        assert_eq!(local.update_held(at(t0, 3000), key), None);
+        assert!(local.typing());
+        assert_eq!(local.update_held(at(t0, 5001), key), Some(false));
+        // and a key does not start it again
+        assert_eq!(local.update_held(at(t0, 6000), key), None);
+        assert!(!local.typing());
+        // the line sent still stops a typing begun before
+        assert_eq!(local.update(at(t0, 7000), key), Some(true));
+        let sent = LocalField { sent: true, ..key };
+        assert_eq!(local.update_held(at(t0, 7500), sent), Some(false));
     }
 }

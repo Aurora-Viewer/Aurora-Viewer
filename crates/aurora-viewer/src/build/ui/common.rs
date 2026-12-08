@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcolorswatch.cpp, newview/llcolorswatch.h, llui/lllineeditor.cpp,
+//   llui/lllineeditor.h, llmath/llmath.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Small building blocks of the build floater: labels, Firestorm-style
 //! spinners (LLSpinCtrl: drag or type, commit on release / Enter), three-
 //! state check boxes, combo boxes, texture and color swatches.
@@ -13,8 +27,64 @@ pub(super) const BODY: f32 = 12.0;
 pub(super) const SMALL: f32 = 11.0;
 pub(super) const TITLE: f32 = 13.0;
 
+/// Preference text size as a layout multiplier. Below 1.0 the fixed Build
+/// geometry already fits; above it, reserved strips and absolute slots must
+/// grow with the faces so controls stay inside the floater.
+pub(super) fn font_scale(ui: &egui::Ui) -> f32 {
+    crate::ui::fonts::scale(ui.ctx()).max(1.0)
+}
+
 pub(super) fn typography(ui: &mut egui::Ui) {
     crate::ui::widgets::organization_typography(ui);
+}
+
+fn wheel_on_hover_id() -> egui::Id {
+    egui::Id::unique("build-spinner-wheel-on-hover")
+}
+
+/// BuildSettings::wheel_on_hover for the number fields of this pass; the
+/// build window writes it before it draws them.
+pub(super) fn set_wheel_on_hover(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(wheel_on_hover_id(), on));
+}
+
+/// Which field takes the wheel, and whether the wheel leaves its number
+/// alone. On, the field under the pointer, as LLSpinCtrl::handleScrollWheel
+/// (indra/llui/llspinctrl.cpp), and a field being typed in keeps its text.
+/// Off, only the field clicked into: scrolling down the window over the
+/// other fields scrolls it and edits nothing. Once something is typed there
+/// the wheel leaves the draft alone too, until Enter or a click elsewhere.
+/// A context the build window never drew keeps the Legacy Viewer's rule.
+fn wheel_targets(ui: &egui::Ui, r: &egui::Response) -> (bool, bool) {
+    let on_hover = ui.data(|d| d.get_temp::<bool>(wheel_on_hover_id())).unwrap_or(true);
+    if on_hover {
+        return (true, r.has_focus());
+    }
+    let typed_id = r.id.with("build_field_typed");
+    if !r.has_focus() {
+        ui.data_mut(|d| d.remove::<bool>(typed_id));
+        return (false, false);
+    }
+    let typed = ui.data(|d| d.get_temp::<bool>(typed_id)).unwrap_or(false)
+        || ui.input(|i| {
+            i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Text(_)
+                        | egui::Event::Paste(_)
+                        | egui::Event::Cut
+                        | egui::Event::Key {
+                            key: egui::Key::Backspace | egui::Key::Delete,
+                            pressed: true,
+                            ..
+                        }
+                )
+            })
+        });
+    if typed {
+        ui.data_mut(|d| d.insert_temp(typed_id, true));
+    }
+    (true, typed)
 }
 
 /// How a build field's keyboard entry stands this pass.
@@ -51,7 +121,7 @@ pub(crate) fn field_end(ui: &egui::Ui, r: &egui::Response) -> FieldEnd {
         return FieldEnd::Open;
     }
     let ended_id = r.id.with("build_field_ended");
-    let pass = ui.ctx().cumulative_pass_nr();
+    let pass = ui.ctx().cumulative_pass_nr_for(egui::ViewportId::ROOT);
     if ui.data(|d| d.get_temp::<u64>(ended_id)).is_some_and(|ended| ended + 1 == pass) {
         return FieldEnd::Repeat;
     }
@@ -84,6 +154,27 @@ impl Edit {
 struct SpinnerDrag {
     widget: egui::Id,
     value: f32,
+    changed: bool,
+}
+
+/// Reads a Build number field like LLLineEditor::evaluateFloat
+/// (indra/llui/lllineeditor.cpp): a plain number first, in the interface's
+/// decimal separator, else the text as an LLCalc expression (`1.5+0.25`,
+/// `10/3`, `2*PI`), through the port of the `calc` command. `None` leaves
+/// the value as it was, like a failed evaluation in the Legacy Viewer.
+pub(crate) fn parse_expression(text: &str) -> Option<f64> {
+    if let Some(value) = aurora_i18n::parse_number(text) {
+        return Some(value);
+    }
+    let value = crate::cmdline::calc::eval(text).or_else(|| {
+        // A comma separator becomes the dot LLCalc reads, unless the text
+        // only parses with it as a function's argument separator (above).
+        let separator = aurora_i18n::tr!("number-decimal-separator");
+        (separator != ".")
+            .then(|| crate::cmdline::calc::eval(&text.replace(separator, ".")))
+            .flatten()
+    })?;
+    value.is_finite().then_some(f64::from(value))
 }
 
 pub fn label(ui: &mut egui::Ui, p: &Palette, t: &str) -> egui::Response {
@@ -105,9 +196,10 @@ pub fn section(ui: &mut egui::Ui, p: &Palette, title: &str) {
 
 /// A label of fixed width then the content (Firestorm's two-column rows).
 pub fn row<R>(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let row_h = 20.0 * font_scale(ui);
     ui.horizontal(|ui| {
         if super::legacy::active(ui) {
-            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, 20.0), egui::Sense::hover());
+            let (rect, _) = ui.allocate_exact_size(Vec2::new(width, row_h), egui::Sense::hover());
             let mut caption = ui.new_child(
                 egui::UiBuilder::new()
                     .max_rect(rect)
@@ -118,7 +210,7 @@ pub fn row<R>(ui: &mut egui::Ui, p: &Palette, name: &str, width: f32, body: impl
                 .add(egui::Label::new(RichText::new(name).size(BODY).color(p.muted)).truncate())
                 .on_hover_text(name);
         } else {
-            ui.allocate_ui_with_layout(Vec2::new(width, 20.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            ui.allocate_ui_with_layout(Vec2::new(width, row_h), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                 ui.set_min_width(width);
                 label(ui, p, name)
             });
@@ -182,7 +274,7 @@ pub fn transform_spin(
 
 /// An unavailable number has no numeric widget, draft or accessible value.
 pub fn empty_spin(ui: &mut egui::Ui, width: f32) -> Edit {
-    let height = if super::legacy::active(ui) { 20.0 } else { 26.0 };
+    let height = if super::legacy::active(ui) { 20.0 } else { 26.0 } * font_scale(ui);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_sized([(width - 13.0).max(16.0), height], egui::Label::new("—"));
@@ -238,13 +330,13 @@ fn spinner(
     .update_while_editing(false)
     .range(range.clone())
     .clamp_existing_to_range(false)
-    .custom_parser(aurora_i18n::parse_number)
+    .custom_parser(parse_expression)
     .max_decimals(decimals)
     .min_decimals(min_decimals.min(decimals));
     if tentative {
         dv = dv.custom_formatter(|_, _| "—".into());
     }
-    let height = if super::legacy::active(ui) { 20.0 } else { 26.0 };
+    let height = if super::legacy::active(ui) { 20.0 } else { 26.0 } * font_scale(ui);
     let row = ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let r = ui.add_sized([(width - 13.0).max(16.0), height], dv);
@@ -258,9 +350,12 @@ fn spinner(
     // Deliberate difference: LLSpinCtrl::handleScrollWheel calls onUpBtn /
     // onDownBtn, which step from the typed text and commit it; here the
     // wheel leaves a field being typed in alone, as a spin arrow pressed
-    // while typing does (TASKS.md).
-    let protect = r.has_focus() || r.dragged() || r.drag_stopped() || draft.is_some();
-    let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, !protect);
+    // while typing does (TASKS.md). With the window's "wheel on hover" off
+    // (the default) only the field clicked into takes the wheel, and steps
+    // while nothing is typed there yet (`wheel_targets`).
+    let (take, typed_keeps) = wheel_targets(ui, &r);
+    let protect = typed_keeps || r.dragged() || r.drag_stopped() || draft.is_some();
+    let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
     // A spin click or a drag is not a typed entry; otherwise an abandoned
     // or already ended entry writes nothing, even if DragValue parsed its
     // text again.
@@ -283,7 +378,17 @@ fn spinner(
     }
     let stepped = stepped && *v != before_step;
     if r.dragged() {
-        ui.data_mut(|data| data.insert_temp(draft_id, SpinnerDrag { widget: r.id, value: *v }));
+        let changed = draft.is_some_and(|d| d.changed) || *v != before;
+        ui.data_mut(|data| {
+            data.insert_temp(
+                draft_id,
+                SpinnerDrag {
+                    widget: r.id,
+                    value: *v,
+                    changed,
+                },
+            )
+        });
     }
     let mut e = Edit {
         changed: stepped,
@@ -298,7 +403,7 @@ fn spinner(
         }
     }
     if r.drag_stopped() {
-        e.changed |= draft.is_some();
+        e.changed |= draft.is_some_and(|d| d.changed);
         e.commit = true;
     }
     // LLSpinCtrl::onEditorCommit (indra/llui/llspinctrl.cpp) commits every
@@ -327,7 +432,7 @@ pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i3
             [(width - 13.0).max(16.0), height],
             egui::DragValue::new(&mut *v)
                 .update_while_editing(false)
-                .custom_parser(aurora_i18n::parse_number)
+                .custom_parser(parse_expression)
                 .speed(0.25)
                 .range(range.clone()),
         );
@@ -335,8 +440,9 @@ pub fn spin_i(ui: &mut egui::Ui, v: &mut i32, range: std::ops::RangeInclusive<i3
     });
     let row_rect = row.response.rect;
     let (r, step) = row.inner;
-    let protect = r.has_focus() || r.dragged() || r.drag_stopped();
-    let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, !protect);
+    let (take, typed_keeps) = wheel_targets(ui, &r);
+    let protect = typed_keeps || r.dragged() || r.drag_stopped();
+    let wheel = crate::ui::widgets::spin_wheel(ui, row_rect, r.id, take, !protect);
     let delta = scale.saturating_mul(step) + wheel.integer;
     if delta == 0 && !r.dragged() && !r.drag_stopped() && matches!(field_end(ui, &r), FieldEnd::Revert | FieldEnd::Repeat) {
         *v = before;
@@ -465,13 +571,7 @@ pub fn swatch(
             }
         }
         if multiple {
-            painter.text(
-                rect.center(),
-                egui::Align2::CENTER_CENTER,
-                aurora_i18n::tr!("build-ui-common-multiple"),
-                egui::FontId::proportional(11.0),
-                p.ink,
-            );
+            crate::ui::widgets::picture_label(ui, p, rect, aurora_i18n::tr!("build-ui-common-multiple"), 11.0);
         }
         let stroke = if resp.hovered() && enabled { p.violet_light } else { p.raised };
         painter.rect_stroke(
@@ -864,6 +964,7 @@ mod tests {
     #[test]
     fn arrow_and_wheel_modifiers_scale_the_increment() {
         let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.75);
         let value = std::cell::Cell::new(1.0f32);
         let run = |events: Vec<egui::Event>| {
             let mut shown = Shown {
@@ -1163,6 +1264,108 @@ mod tests {
         assert!(edit.changed && edit.commit);
     }
 
+    /// The build window's "wheel on hover" off (its default): the wheel over
+    /// a field scrolls the panel, and steps only the field clicked into.
+    #[test]
+    fn without_wheel_on_hover_only_the_clicked_field_takes_the_wheel() {
+        let show = |ctx: &egui::Context, value: &std::cell::Cell<f32>, time: f64, events: Vec<egui::Event>| {
+            let mut field = egui::Pos2::ZERO;
+            let mut edit = Edit::default();
+            let mut offset = 0.0;
+            let mut current = value.get();
+            let mut output = ctx.run_ui(input(time, events), |ui| {
+                let scrolled = egui::ScrollArea::vertical().max_height(90.0).show(ui, |ui| {
+                    ui.add_space(30.0);
+                    field = ui.cursor().min + egui::vec2(20.0, 10.0);
+                    edit = spin(ui, &mut current, 1.0, 0.0..=100.0, 2, 90.0, false);
+                    ui.add_space(400.0);
+                });
+                offset = scrolled.state.clamped_offset().y;
+            });
+            output.textures_delta.clear();
+            value.set(current);
+            (field, edit, offset)
+        };
+
+        let ctx = egui::Context::default();
+        set_wheel_on_hover(&ctx, false);
+        let value = std::cell::Cell::new(10.0f32);
+        let (field, _, _) = show(&ctx, &value, 0.0, vec![]);
+        let (_, edit, mut offset) = show(
+            &ctx,
+            &value,
+            0.1,
+            vec![
+                egui::Event::PointerMoved(field),
+                wheel(-1.0, egui::MouseWheelUnit::Line, Default::default()),
+            ],
+        );
+        assert_eq!(value.get(), 10.0, "a field that is only hovered does not step");
+        assert_eq!(edit, Edit::default());
+        for step in 1..8 {
+            offset = offset.max(show(&ctx, &value, 0.1 + step as f64 * 0.05, vec![egui::Event::PointerMoved(field)]).2);
+        }
+        assert!(offset > 0.0, "the wheel over the field scrolls the panel");
+
+        let ctx = egui::Context::default();
+        set_wheel_on_hover(&ctx, false);
+        let value = std::cell::Cell::new(10.0f32);
+        let (field, _, _) = show(&ctx, &value, 0.0, vec![]);
+        show(
+            &ctx,
+            &value,
+            0.0,
+            vec![egui::Event::PointerMoved(field), button(field, true, Default::default())],
+        );
+        show(&ctx, &value, 0.0, vec![button(field, false, Default::default())]);
+        let (_, edit, offset) = show(
+            &ctx,
+            &value,
+            0.1,
+            vec![
+                egui::Event::PointerMoved(field),
+                wheel(1.0, egui::MouseWheelUnit::Line, Default::default()),
+            ],
+        );
+        assert_eq!(value.get(), 11.0, "the field clicked into steps");
+        assert!(edit.changed && edit.commit);
+        assert_eq!(offset, 0.0, "and the panel stays still");
+        show(&ctx, &value, 0.2, vec![egui::Event::Text("4".into())]);
+        show(
+            &ctx,
+            &value,
+            0.3,
+            vec![
+                egui::Event::PointerMoved(field),
+                wheel(1.0, egui::MouseWheelUnit::Line, Default::default()),
+            ],
+        );
+        assert_eq!(value.get(), 11.0, "once typed in, the wheel leaves the draft alone");
+        show(
+            &ctx,
+            &value,
+            0.4,
+            vec![egui::Event::Key {
+                key: egui::Key::Enter,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: Default::default(),
+            }],
+        );
+        assert_eq!(value.get(), 4.0, "Enter commits the typed number");
+        show(
+            &ctx,
+            &value,
+            0.5,
+            vec![
+                egui::Event::PointerMoved(field),
+                wheel(1.0, egui::MouseWheelUnit::Line, Default::default()),
+            ],
+        );
+        assert_eq!(value.get(), 4.0, "after Enter the field no longer takes the wheel");
+    }
+
     #[test]
     fn integer_spinner_rounds_modifier_steps_and_keeps_its_drag() {
         let ctx = egui::Context::default();
@@ -1245,5 +1448,19 @@ mod tests {
         }
         assert_eq!(same([1, 1, 1].into_iter()), (Some(1), false));
         assert_eq!(same([1, 2].into_iter()), (Some(1), true));
+    }
+
+    #[test]
+    fn number_fields_evaluate_expressions_like_llcalc() {
+        assert_eq!(parse_expression(" 12.5 "), Some(12.5));
+        assert_eq!(parse_expression("1.5+0.25"), Some(1.75));
+        assert_eq!(parse_expression("2*(3+1)"), Some(8.0));
+        assert!((parse_expression("10/3").unwrap() - 10.0 / 3.0).abs() < 1e-5);
+        assert!((parse_expression("pi").unwrap() - std::f64::consts::PI).abs() < 1e-5);
+        assert_eq!(parse_expression("=4-6"), Some(-2.0));
+        // A failed evaluation keeps the field's value, like evaluateFloat.
+        assert_eq!(parse_expression("1+"), None);
+        assert_eq!(parse_expression("abc"), None);
+        assert_eq!(parse_expression("1/0"), None);
     }
 }

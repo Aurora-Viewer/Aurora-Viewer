@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Firestorm's shape editor layout with Aurora's shared surfaces and controls.
 use super::widgets::{self, ActionKind};
 use crate::{
@@ -168,7 +179,7 @@ fn category_wheel(
         *remainder = 0.0;
         return None;
     }
-    let frame = ctx.cumulative_frame_nr();
+    let frame = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
     if *last_frame == Some(frame) {
         return None;
     }
@@ -636,7 +647,7 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
         let response = widgets::Modal::new(egui::Id::unique("shape_unsaved")).show(ctx, |ui| {
             ui.set_width(350.0);
             ui.label(RichText::new(aurora_i18n::tr!("shape-close-title")).strong().size(17.0));
-            ui.label(aurora_i18n::tr!("shape-close-message"));
+            crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("shape-close-message"));
             ui.horizontal(|ui| {
                 discard = widgets::flat_button(ui, p, aurora_i18n::tr!("shape-discard")).clicked();
                 cancel = widgets::flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked();

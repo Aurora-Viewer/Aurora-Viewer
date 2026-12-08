@@ -1,9 +1,10 @@
 name: CI
 
 # Two stages. A pull request gets the quick checks (formatting, clippy,
-# secrets) while its author reviews it. The full run (tests too) happens in
-# the merge queue, on the PR combined with the latest main: what lands on
-# main is exactly what was tested, and nobody has to update a branch.
+# secrets, the translation catalogues' tests) while its author reviews it.
+# The full run (every test) happens in the merge queue, on the PR combined
+# with the latest main: what lands on main is exactly what was tested, and
+# nobody has to update a branch.
 #
 # A push to main is the commit the queue has just tested: its Windows jobs
 # neither lint nor test it again. They only rebuild the Rust cache when its
@@ -18,12 +19,13 @@ on:
     branches: [main]
 
 # a push to main that has started is never cancelled (as in macos.yml): when
-# the cache key changed, its jobs build the cache from nothing for about ten
-# minutes, and the next merge would otherwise cancel them before they save
-# it. A push still waiting is replaced by the next one all the same: GitHub
-# keeps one pending run per group. So a hung run of main holds every later
-# push back until it ends, hence the timeouts of the jobs and of the cache
-# saves below (a save hung 6 hours on 2026-11-04)
+# the cache key changed, its jobs build the cache from nothing for about
+# twenty minutes (the dependencies are optimised, see the "ci" profile), and
+# the next merge would otherwise cancel them before they save it. A push
+# still waiting is replaced by the next one all the same: GitHub keeps one
+# pending run per group. So a hung run of main holds every later push back
+# until it ends, hence the timeouts of the jobs and of the cache saves below
+# (a save hung 6 hours on 2026-11-04)
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name != 'push' }}
@@ -52,13 +54,12 @@ jobs:
       - name: Code changed?
         id: changes
         uses: ./.github/actions/code-changed
-      # the runner's toolchain carries two more targets (gnu, i686) that
-      # every update would download again for nothing
+      # the version of rust-toolchain.toml, the same as on every PC: not the
+      # runner's own stable, which changes the day a release comes out
       - name: Rust stable
         if: steps.changes.outputs.code == 'true'
         run: |
-          ./.github/drop-extra-targets.ps1
-          rustup update stable --no-self-update
+          rustup toolchain install --profile minimal --no-self-update
           rustup component add rustfmt clippy
       # caches are written from main only, and read by every PR and queue
       # run: PR caches would otherwise evict main's from the 10 GB quota.
@@ -73,14 +74,51 @@ jobs:
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         shell: powershell
         run: ./scripts/check-scripts.ps1
+      # the hook Claude Code runs before each shell command of an agent
+      # (.claude/hooks), on its table of refused and allowed commands
+      - name: Shell hook of the agents
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-agent-hook.ps1
+      # the claims of the maintainers' reviews
+      - name: Review claim rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-review-claim.ps1
+      # the order of the maintainers' review queue
+      - name: Review queue rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-review-queue.ps1
+      # which issue comments the Issue lure guard workflow hides as malware
+      # lures, on its table of comments
+      - name: Issue lure guard rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-issue-lure-guard.ps1
+      # which jobs the self-hosted Windows runner's job hook lets through
+      - name: Runner job hook rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-runner-job-hook.ps1
+      # which pull requests build-release.ps1 -Pr builds on a maintainer's PC
+      - name: Release build of a PR rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-build-release.ps1
       - name: Formatting
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: cargo fmt --all -- --check
-      # profile "ci" (Cargo.toml): unoptimized, no debug info, built fast;
-      # on main, only when the cache has to be written again (see the top)
+      # profile "ci" (Cargo.toml): the workspace unoptimised, no debug info,
+      # built fast; its dependencies, optimised a little, come from the cache.
+      # On main, only when the cache has to be written again (see the top)
       - name: Clippy (warnings are errors)
         if: steps.changes.outputs.code == 'true' && (github.event_name != 'push' || steps.cache.outputs.cache-hit != 'true')
         run: cargo clippy --profile ci --workspace --all-targets --locked -- -D warnings
+      # pull requests: the tests of the translation catalogues, which build
+      # aurora-i18n and its few dependencies only (seconds, not the viewer).
+      # A catalogue can break without its own change: a reworded or removed
+      # English message that en-GB overrides, a new one with an American
+      # spelling and no override, a removed key left in another catalogue.
+      # Here the author sees it on the PR, not when the queue rejects it.
+      # The merge queue runs them with every other test (tests below)
+      - name: Translation catalogues
+        if: steps.changes.outputs.code == 'true' && github.event_name == 'pull_request'
+        run: cargo test --profile ci --workspace --locked --test catalogs --test user_catalog --test user_catalog_regional
       # a few seconds to a minute; hung for hours once (see concurrency)
       - name: Save the Rust cache
         if: steps.changes.outputs.code == 'true' && github.event_name == 'push' && steps.cache.outputs.cache-hit != 'true'
@@ -122,7 +160,7 @@ jobs:
       - name: Rust stable
         if: steps.changes.outputs.needed == 'true'
         run: |
-          rustup update stable --no-self-update
+          rustup toolchain install --profile minimal --no-self-update
           rustup component add clippy
       # the key is named, not the job's: the old one holds clippy's output
       # only, and main, finding it, would never build the tests into it
@@ -171,7 +209,9 @@ jobs:
     # team's self-hosted runner (label aurora-mini, 10 cores, its build
     # folder kept between runs) when it is online and idle, GitHub's
     # otherwise, so that the queue never waits for a machine that is off.
-    # Never on pull requests: they could run anyone's code on it. Listing
+    # Never on pull requests: they could run anyone's code on it, and a pull
+    # request runs its own copy of this file, so the runner also refuses
+    # them itself, with a job hook (scripts/runner-job-hook.ps1). Listing
     # the runners needs the Administration permission, which GITHUB_TOKEN
     # cannot have: RUNNERS_TOKEN is a fine-grained token with Administration
     # read on this repository only. Without it, GitHub's runner.
@@ -196,16 +236,20 @@ jobs:
 
   tests:
     # Not on pull requests: the agent ran them locally (check.ps1) and the
-    # merge queue runs them on the combined code before anything lands.
+    # merge queue runs them on the combined code before anything lands. A
+    # pull request runs the catalogues' tests alone (lint, above).
     #
     # The run is split in three parts on three runners, each building the
-    # tests itself in about 5 minutes (the build is the same, the cache
-    # too): the chat tests of the viewer (`ui::chat::`, about 4 minutes of
-    # running), its other interface tests (`ui::`, about 4 minutes) and
-    # everything else (about 3 minutes). Filters and `--skip` are exact
-    # complements, so every test of every binary runs in one part and only
-    # one, whatever modules are added later; a new module only moves the
-    # balance. The interface part may run on the self-hosted runner (see
+    # tests itself in 4 to 7 minutes, by the processor GitHub's runner
+    # happens to have (the build is the same, the cache too): the chat tests
+    # of the viewer (`ui::chat::`, about 2 minutes of running), its other
+    # interface tests (`ui::`, 2 to 3 minutes) and everything else (about
+    # 5 minutes). The interface tests run mostly in the dependencies, which
+    # the "ci" profile optimises; the rest is the workspace's own code,
+    # unoptimised, and is now the longest part. Filters and `--skip` are
+    # exact complements, so every test of every binary runs in one part and
+    # only one, whatever modules are added later; a new module only moves
+    # the balance. The interface part may run on the self-hosted runner (see
     # windows-runner); main's cache builds stay on GitHub's runners.
     name: tests (Windows, ${{ matrix.part }})
     needs: windows-runner
@@ -245,11 +289,20 @@ jobs:
       - name: Code changed?
         id: changes
         uses: ./.github/actions/code-changed
+      # self-hosted: rustup's folder is the runner's own, next to its build
+      # folder, as on the Mac (.github/actions/mac-runner). Two runners of one
+      # machine that share the account's folder both install a new Rust
+      # version at the same moment, and each breaks the other's. PowerShell 7
+      # named, as below
+      - name: Rust folder (self-hosted)
+        if: runner.environment == 'self-hosted'
+        shell: pwsh
+        run: |
+          "RUSTUP_HOME=$(Join-Path (Split-Path $env:RUNNER_WORKSPACE) 'aurora-rustup')" >> $env:GITHUB_ENV
       - name: Rust stable
         if: steps.changes.outputs.code == 'true' && (github.event_name != 'push' || matrix.part == 'interface')
         run: |
-          ./.github/drop-extra-targets.ps1
-          rustup update stable --no-self-update
+          rustup toolchain install --profile minimal --no-self-update
       # self-hosted: the build folder stays between runs, outside the
       # checkout (which `git clean` empties), and takes no cache; it is
       # emptied when the disk runs low

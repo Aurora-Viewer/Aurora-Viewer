@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/llviewermediafocus.cpp, newview/llviewermediafocus.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Media focus and input (LLViewerMediaFocus, LLToolPie::handleMediaClick /
 //! handleMediaHover): a click on a media face focuses it (and loads it);
 //! the mouse, wheel and keyboard then go to the page.
@@ -92,10 +108,10 @@ impl MediaManager {
     /// Number of faces (texture entries) of an object: the prim volume's,
     /// or the mesh asset's submeshes once it is cached (the local mesh's
     /// during a preview).
-    pub fn face_count(&mut self, world: &World, scene: &Scene, idx: usize) -> Option<usize> {
+    pub fn face_count(&self, world: &World, scene: &Scene, idx: usize) -> Option<usize> {
         let volume = world.objects.get(idx)?.visual_volume();
         if volume.is_mesh() {
-            return self.cpu_faces(world, scene, idx).map(|f| f.len().max(1));
+            return scene.meshes.face_count(&volume.sculpt?.texture);
         }
         if volume.is_sculpt() {
             return Some(1);
@@ -149,17 +165,36 @@ impl MediaManager {
             let Some((pos, rot, _)) = Scene::object_transform(world, idx, now, 0) else {
                 continue;
             };
-            let model = Mat4::from_scale_rotation_translation(o.scale, rot, pos);
+            // the size drawn, as the object picking takes it
+            // (`Scene::face_hit_in`): a HUD resized on this screen only (the
+            // HUD key + wheel) or a size still easing in (#4111: its links
+            // were clicked off the cursor, sized as the simulator has it)
+            let model = Mat4::from_scale_rotation_translation(world.visual_scale_at(idx, now), rot, pos);
             let Some(faces) = self.cpu_faces(world, scene, idx) else {
                 continue;
             };
-            // LLVOVolume::lineSegmentIntersect: a face at alpha 0 is not
-            // picked unless its own prim shows the special cursor
-            // (specialHoverCursor: physics, a touch script, a click action),
-            // so a hidden media panel in front of a HUD button lets the
-            // button take the click
+            // A face at alpha 0 is not a media hit, except on a HUD.
+            // On a left press Firestorm picks alpha-0 faces through the
+            // transparent pick (LLToolPie::handleMouseDown, lltoolpie.cpp:125),
+            // with or without the special cursor, and
+            // LLToolPie::handleMediaClick gives the click to the hidden
+            // face's page whenever that pick finds the face. A HUD keeps that
+            // for click, hover and the wheel, but only on a prim with the
+            // special cursor (specialHoverCursor: physics, a touch script, a
+            // click action; #2967). A plain hidden HUD panel still lets the
+            // press through. Hover and the wheel call hit_test with no pick,
+            // so the gate is `hud`, not `picked`.
+            // The world search is different. It tests every media face along
+            // the ray, with a 0.15 m depth allowance below, where Firestorm
+            // looks only at the one face its pick found. So a hidden media
+            // face just behind the screen, or in front of it where the pick
+            // priority would skip it, took the click (#5483). Skipping a
+            // hidden face in the world, even when the pick finds it, is a
+            // deliberate difference: an invisible page cannot be used. The
+            // depth allowance is why the search needs the rule. Build mode
+            // still reaches the hidden face.
             let special_cursor = crate::interaction::special_hover_cursor(o);
-            let shown = |fi: usize| special_cursor || self.build_mode || o.te.as_ref().is_none_or(|te| te.face(fi).color[3] > 0.0);
+            let shown = |fi: usize| self.build_mode || (hud && special_cursor) || o.te.as_ref().is_none_or(|te| te.face(fi).color[3] > 0.0);
             let tris = faces.iter().enumerate().filter_map(|(fi, f)| {
                 let f = f.as_ref()?;
                 (with_media.get(fi).copied().unwrap_or(false) && shown(fi)).then_some(FaceTris {
@@ -205,24 +240,20 @@ impl MediaManager {
         Some(pick::media_pixel(st, tex, media))
     }
 
-    /// May the agent touch this face (RLVa)? perms_interact is not checked
+    /// May the agent click this face (RLVa)? perms_interact is not checked
     /// here: LLToolPie::handleMediaClick gives the click to the page anyway
     /// and LLVOVolume::mediaNavigated only refuses the navigation it leads
     /// to (`MediaImpl::may_navigate`). Refusing the click sent it to the
     /// object's script instead: a HUD page with interaction set to nobody
-    /// closed at the first click.
-    fn may_touch(&self, world: &World, key: &MediaKey, position: Option<Vec3>) -> bool {
+    /// closed at the first click. RLVa asks nothing either
+    /// (handleMediaClick runs before RlvActions::canInteract and canTouch
+    /// are asked): only under @interact is no face picked at all, a HUD's
+    /// included (`World::rlva_drops_picks`).
+    fn may_touch(&self, world: &World, key: &MediaKey) -> bool {
         let MediaKey::Prim { object, .. } = key else {
             return false;
         };
-        let Some(om) = self.objects.get(object) else {
-            return false;
-        };
-        !world.rlva.enabled()
-            || world
-                .objects
-                .get(om.idx)
-                .is_some_and(|o| world.rlva_can_touch_at(o.key.region, o.key.local_id, position))
+        self.objects.contains_key(object) && !(world.rlva.enabled() && world.rlva_drops_picks())
     }
 
     /// Owner and group of the linkset of a media face, from its
@@ -267,7 +298,7 @@ impl MediaManager {
             return false;
         };
         let position = Some(ray.0 + ray.1 * hit.t);
-        if !self.may_touch(world, &hit.key, position) {
+        if !self.may_touch(world, &hit.key) {
             return false;
         }
         let owner = self.owner_of(world, &hit.key, props);
@@ -357,7 +388,7 @@ impl MediaManager {
             .hit_test(world, scene, ray.0, ray.1, depth_t, hud, None)
             .filter(|h| h.key == focus)?;
         let position = Some(ray.0 + ray.1 * hit.t);
-        if !self.may_touch(world, &focus, position) {
+        if !self.may_touch(world, &focus) {
             self.unfocus();
             return None;
         }
@@ -393,7 +424,7 @@ impl MediaManager {
             return false;
         };
         let position = Some(ray.0 + ray.1 * hit.t);
-        if !self.may_touch(world, &focus, position) {
+        if !self.may_touch(world, &focus) {
             self.unfocus();
             return false;
         }
@@ -439,7 +470,7 @@ impl MediaManager {
         if world.rlva.enabled()
             && self
                 .focus
-                .is_some_and(|key| matches!(key, MediaKey::Prim { .. }) && !self.may_touch(world, &key, self.last_surface))
+                .is_some_and(|key| matches!(key, MediaKey::Prim { .. }) && !self.may_touch(world, &key))
         {
             self.unfocus();
         }
@@ -588,10 +619,100 @@ mod tests {
         // A touch script makes the transparent front face a deliberate clicker.
         world.objects.get_mut(front).unwrap().update_flags = crate::ui::context::flags::HANDLE_TOUCH;
         assert_eq!(press(&mut media, &world, &scene), front);
+        // Hover and the wheel call hit_test with no pick, even over a HUD.
+        // After the press has focused the hidden face, they must still find it.
+        let (_idx, _point, ray) = scene.hud_click_pick(&world, cursor).unwrap();
+        let hover = media
+            .hit_test(&world, &scene, ray.0, ray.1, None, true, None)
+            .expect("HUD hover and the wheel still reach the hidden face");
+        match hover.key {
+            MediaKey::Prim { object, .. } => {
+                assert_eq!(world.objects.get(front).unwrap().full_id, object);
+            }
+            other => panic!("expected a prim hit, got {other:?}"),
+        }
+    }
+
+    /// A HUD resized on this screen only (the HUD key + wheel): a click on
+    /// its page lands where the page is drawn under the cursor (#4111).
+    #[test]
+    fn a_locally_resized_hud_takes_media_clicks_where_it_is_drawn() {
+        let (mut world, mut scene, front, _) = crate::scene::picking::tests::scene_with_two_objects();
+        let own = world.objects.index_of_uuid(&world.agent_id).unwrap();
+        let parent = world.objects.get(own).unwrap().key.local_id;
+        let o = world.objects.get_mut(front).unwrap();
+        o.parent_id = parent;
+        o.state = 31u8.rotate_left(4);
+        o.position = Vec3::new(3.0, 0.0, 0.0);
+        o.rotation = glam::Quat::IDENTITY;
+        o.scale = Vec3::splat(0.4);
+        o.click_action = crate::interaction::code::NONE;
+        o.update_flags = 0;
+        let id = o.full_id;
+        let cache_key = o.visual_volume().cache_key() ^ (3u64 << 60);
+        let face = &mut Arc::make_mut(o.te.as_mut().unwrap()).faces[0];
+        face.color[3] = 1.0;
+        // the server marks a face with prim media (TEM_MEDIA_MASK); its
+        // texture not repeated, offset or turned: st is the face's uv
+        face.media_flags |= 1;
+        (face.scale_s, face.scale_t, face.offset_s, face.offset_t, face.rotation) = (1.0, 1.0, 0.0, 0.0, 0.0);
+        let mut media = MediaManager::default();
+        media.objects.insert(
+            id,
+            ObjMedia {
+                idx: front,
+                data: Some(ObjectMediaData {
+                    faces: vec![Some(MediaEntry {
+                        current_url: "https://example.invalid/media".into(),
+                        ..Default::default()
+                    })],
+                    ..Default::default()
+                }),
+                hud: true,
+                ..Default::default()
+            },
+        );
+        media.pick_cache.insert(
+            id,
+            (
+                cache_key,
+                Arc::new(vec![Some(CpuFace {
+                    positions: vec![[-0.5, -0.5, -0.5], [-0.5, 0.5, -0.5], [-0.5, 0.5, 0.5], [-0.5, -0.5, 0.5]],
+                    uvs: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                    indices: vec![0, 2, 1, 0, 3, 2],
+                })]),
+            ),
+        );
+        let g = &mut scene.gpu[front];
+        g.hud = true;
+        g.lod = 3;
+        g.owner_avatar = Some(own);
+        g.center = Vec3::new(3.0, 0.0, 0.0);
+        g.radius = 1.0;
+        crate::scene::picking::tests::index_test_objects(&mut scene);
+        // twice its size on this screen; the simulator's stays 40 cm
+        world.hud_scales.set(id, 2.0);
+        world.dirty_hud(front);
+        scene.build_huds(&world, [1280, 720], true, |_| None);
+        let now = Instant::now();
+        assert_eq!(world.visual_scale_at(front, now), Vec3::splat(0.8));
+        // the cursor over the page drawn at uv (0.7, 0.3) (sized as the
+        // simulator has it, the page under it was at uv (0.9, 0.1))
+        let (pos, rot, _) = Scene::object_transform(&world, front, now, 0).unwrap();
+        let drawn = pos + rot * (Vec3::new(-0.5, 0.2, -0.2) * 0.8);
+        let view = scene.lists.hud_view.expect("a HUD view");
+        let [x, y] = view.pixel(drawn);
+        let (picked, point, ray) = scene.hud_click_pick(&world, (x, y)).expect("the HUD under the cursor");
+        assert_eq!(picked, front);
+        let distance = (point - ray.0).dot(ray.1);
+        let hit = media
+            .hit_test(&world, &scene, ray.0, ray.1, Some(distance), true, Some(picked))
+            .expect("the page takes the click");
+        assert!((hit.st - Vec2::new(0.7, 0.3)).length() < 1e-3, "clicked st {:?}", hit.st);
     }
 
     #[test]
-    fn a_media_face_at_alpha_zero_lets_the_click_through_unless_its_prim_is_touchable() {
+    fn a_media_face_at_alpha_zero_lets_the_world_click_through_even_when_its_prim_is_touchable() {
         let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
         let mut world = World::new(library.clone());
         for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
@@ -659,9 +780,83 @@ mod tests {
         // a web HUD's collapsed panel: hidden in front of its root button
         set_alpha(&mut world, 0.0);
         assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_none());
-        // a prim with its own touch handler still takes it (specialHoverCursor)
+        // a touch script does not make the hidden face a media hit in the
+        // world search (#5483)...
         world.objects.get_mut(idx).unwrap().update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_none());
+        // build mode still selects it, and a visible face still does
+        media.build_mode = true;
         assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_some());
+        media.build_mode = false;
+        set_alpha(&mut world, 1.0);
+        assert!(media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_some());
+    }
+
+    /// The GPS tablet (#5483): a hidden media face sits in front of the
+    /// visible screen, on a prim whose touch script sets the special
+    /// cursor. The hidden face must not take the left click, so object
+    /// Touch reaches the screen.
+    #[test]
+    fn a_hidden_media_face_in_front_of_a_visible_one_lets_the_click_through() {
+        let library = Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = World::new(library.clone());
+        for event in crate::demo::events().into_iter().chain(crate::demo::action_events()) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(970)).unwrap();
+        let object = world.objects.get_mut(idx).unwrap();
+        object.position = Vec3::X * 3.0;
+        object.rotation = glam::Quat::from_rotation_z(std::f32::consts::PI);
+        object.scale = Vec3::ONE;
+        object.click_action = 0;
+        object.update_flags = crate::ui::context::flags::HANDLE_TOUCH;
+        let id = object.full_id;
+        let cache_key = object.visual_volume().cache_key() ^ (3u64 << 60);
+        let scene = Scene::new(std::path::PathBuf::new(), library);
+        let mut media = MediaManager::default();
+        media.objects.insert(
+            id,
+            ObjMedia {
+                idx,
+                data: Some(ObjectMediaData {
+                    faces: vec![
+                        Some(MediaEntry {
+                            current_url: "https://example.invalid/media".into(),
+                            ..Default::default()
+                        }),
+                        None,
+                    ],
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        );
+        let quad = |x: f32| {
+            Some(CpuFace {
+                positions: vec![[x, -0.5, -0.5], [x, 0.5, -0.5], [x, 0.5, 0.5], [x, -0.5, 0.5]],
+                uvs: vec![[0.0; 2]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            })
+        };
+        // local +X, after the half turn, is toward the ray's origin: the
+        // media face is the nearer one
+        media.pick_cache.insert(id, (cache_key, Arc::new(vec![quad(0.25), quad(0.0)])));
+        let mut te = world.objects.get(idx).unwrap().te.as_deref().cloned().unwrap_or_default();
+        te.faces[0].color[3] = 0.0;
+        te.faces[1].color[3] = 1.0;
+        world.objects.get_mut(idx).unwrap().te = Some(Arc::new(te));
+        assert!(
+            media.hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None).is_none(),
+            "the hidden media face must not swallow the click"
+        );
+        let o = world.objects.get_mut(idx).unwrap();
+        let mut te = o.te.as_deref().cloned().unwrap_or_default();
+        te.faces[0].color[3] = 1.0;
+        o.te = Some(Arc::new(te));
+        let hit = media
+            .hit_test(&world, &scene, Vec3::ZERO, Vec3::X, None, false, None)
+            .expect("the same face takes the click once it is visible");
+        assert!(matches!(hit.key, MediaKey::Prim { face: 0, .. }));
     }
 
     #[test]

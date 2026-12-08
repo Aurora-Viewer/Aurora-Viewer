@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/rlvdefines.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Additional inventory commands from LLInvFVBridge / LLFolderBridge and
 //! menu_inventory.xml (indra/newview). Presentation remains in the shared menu.
 use super::*;
@@ -213,8 +230,9 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             super::Command::Extra(Command::CopyFolderId(id)),
         );
     }
-    let folder_window = st.ui_id != super::super::listings::PANEL && !st.scope.is_nil() && st.scope != inv.root;
-    if (!trash && (st.result_view() || folder_window || st.ui_id == super::super::listings::PANEL)) || all {
+    let hosted = super::super::hosted_panel(st.ui_id);
+    let folder_window = !hosted && !st.scope.is_nil() && st.scope != inv.root;
+    if (!trash && (st.result_view() || folder_window || hosted)) || all {
         c.add(
             "show-main",
             TEXT,
@@ -224,7 +242,14 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             super::Command::Extra(Command::ShowMain(id)),
         );
     }
-    if folder && folder_window || all {
+    // LLFolderBridge::addOpenFolderMenuOptions: "Open" only where the list
+    // is a single folder (`comb_single_folder_inv`), not in the folder's tree
+    // of "Show in a new window". Aurora's explorer (its medium and wide
+    // widths) is that mode, the menus of its rows' buttons included.
+    let explorer = st
+        .aurora
+        .is_some_and(|frame| frame.layout != super::super::aurora::Layout::Compact && !st.result_view());
+    if folder && (st.lists_flat() || explorer) || all {
         c.add(
             "open-current",
             TEXT,
@@ -437,14 +462,22 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             .filter(|entry| matches!(entry.id.as_str(), "wear" | "add") || entry.id.starts_with("attach:"))
             .map(|entry| entry.id.clone())
             .collect();
+        let wear_entries: Vec<_> = ids
+            .iter()
+            .filter_map(|&id| {
+                let original = rules::original(inv, id)?;
+                Some((original, crate::world::appearance::wear_entry(inv, id, original)))
+            })
+            .collect();
         for key in keys {
             let point = key.strip_prefix("attach:").and_then(|point| point.parse().ok()).unwrap_or(0);
             let replace_items = key == "wear";
             let mut batch = Vec::new();
-            let ordinary: Vec<_> = selected
+            let ordinary: Vec<_> = wear_entries
                 .iter()
-                .filter(|item| !rules::library(inv, item.id))
-                .map(|item| item.id)
+                .copied()
+                .filter(|(original, _)| !rules::library(inv, *original))
+                .map(|(_, entry)| entry)
                 .collect();
             if !ordinary.is_empty() {
                 batch.push(InvAction::Appearance(Wear::WearItems {
@@ -462,15 +495,15 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             }
             if selected.len() > 1 && selected.iter().any(|item| rules::library(inv, item.id)) {
                 batch = vec![InvAction::WearSelection {
-                    items: selected.iter().map(|item| item.id).collect(),
+                    items: wear_entries.iter().map(|&(_, entry)| entry).collect(),
                     replace: replace_items,
                     point,
                 }];
             }
             // RLVa greys what a lock forbids, as LLObjectBridge and
             // LLWearableBridge::buildContextMenu do with ERlvWearMask.
-            let unlocked = selected.iter().all(|item| {
-                let wear = facts.rlva.wear(inv, item.id, point);
+            let unlocked = wear_entries.iter().all(|&(_, entry)| {
+                let wear = facts.rlva.wear(inv, entry, point);
                 if replace_items { wear.replace } else { wear.add }
             });
             let enabled = wearable
@@ -514,6 +547,12 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             "play-sound",
             complete_selection && selected.iter().all(|item| item.asset_type == 1 && !item.asset_id.is_nil()),
             super::Command::Batch(selected.iter().map(|item| InvAction::Sound(item.asset_id)).collect()),
+        );
+        replace(
+            c,
+            "play-sound-world",
+            complete_selection && selected.iter().all(|item| item.asset_type == 1 && !item.asset_id.is_nil()),
+            super::Command::Batch(selected.iter().map(|item| InvAction::TriggerSound(item.asset_id)).collect()),
         );
         replace(
             c,
@@ -563,7 +602,8 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             );
         }
         for (kind, key, label, local) in [
-            (1, "play-sound", aurora_i18n::tr!("common-play"), true),
+            (1, "play-sound", aurora_i18n::tr!("common-play-locally"), true),
+            (1, "play-sound-world", aurora_i18n::tr!("common-play-in-world"), false),
             (
                 20,
                 "play-world",
@@ -577,7 +617,11 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
                     .iter()
                     .map(|item| {
                         if kind == 1 {
-                            InvAction::Sound(item.asset_id)
+                            if local {
+                                InvAction::Sound(item.asset_id)
+                            } else {
+                                InvAction::TriggerSound(item.asset_id)
+                            }
                         } else {
                             InvAction::Animation {
                                 asset: item.asset_id,
@@ -590,7 +634,7 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
                 c.add(
                     key,
                     TEXT,
-                    "player-play-filled",
+                    if local { "player-play-filled" } else { "world-filled" },
                     label,
                     selected.iter().all(|item| !item.asset_id.is_nil()),
                     super::Command::Batch(batch),
@@ -752,26 +796,36 @@ pub(super) fn execute(
         Command::ShowMain(id) => {
             actions.push(InvAction::ShowMain(id));
         }
+        // LLInventorySingleFolderPanel::doToSelected("open_in_current_window"):
+        // the single folder list goes into the folder (changeFolderRoot).
         Command::OpenCurrent(id) => {
             if inv.folders.contains_key(&id) {
-                st.navigate_to = Some(id);
+                st.browse = id;
                 st.search.clear();
-                st.view = Default::default();
+                st.selection.clear();
+                st.selected = None;
             }
         }
         Command::NewOutfit(parent) => {
             if rules::in_type(inv, parent, 48) && !rules::in_type(inv, parent, 47) && rules::mutable(inv, parent) {
                 let id = Uuid::new_v4();
-                actions.push(InvAction::Edit(Mutation {
-                    operations: vec![Operation::Folder {
-                        id,
-                        parent,
-                        name: aurora_i18n::tr!("inventory-new-outfit").into(),
-                        type_default: 47,
-                    }],
-                    refresh: vec![parent, id],
-                    ..Default::default()
-                }));
+                // its name opens for editing once it exists, as for every
+                // type of menu_create_inventory_item (setNeedsAutoRename,
+                // indra/newview/llviewerinventory.cpp)
+                super::super::context::submit_named(
+                    st,
+                    actions,
+                    Ok(Mutation {
+                        operations: vec![Operation::Folder {
+                            id,
+                            parent,
+                            name: crate::text_validation::default_name("inventory-new-outfit").into(),
+                            type_default: 47,
+                        }],
+                        refresh: vec![parent, id],
+                        ..Default::default()
+                    }),
+                );
             }
         }
         Command::RecoverFolder(id) => {
@@ -793,6 +847,48 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         inv
+    }
+
+    #[test]
+    fn a_new_outfit_opens_its_name_for_editing() {
+        // menu_create_inventory_item asks for the rename for an "outfit"
+        // too, as for a New Folder (#5375)
+        let mut inv = seed();
+        let my_outfits = rules::system(&inv, 48).unwrap_or_else(|| {
+            let (my_outfits, root) = (Uuid::from_u128(8900), inv.root);
+            crate::world::inventory::undo::tests_support::folder(&mut inv, my_outfits, root, "My Outfits", 48);
+            inv.generation += 1;
+            my_outfits
+        });
+        let mut st = InventoryUi::default();
+        st.selection.insert(my_outfits);
+        st.selected = Some(my_outfits);
+        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+        let mut menu = super::super::build(&inv, my_outfits, &st, &prefs, &facts);
+        let entry = menu.entries.iter().find(|entry| entry.id == "new-outfit").expect("New Outfit");
+        assert!(entry.enabled);
+        let Kind::Action(index) = entry.kind else {
+            panic!("New Outfit is an action")
+        };
+        let mut command = menu.commands[index].take();
+        let mut actions = Vec::new();
+        let ctx = egui::Context::default();
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            let command = command.take().expect("its command, run once");
+            super::super::execute(command, ui, &inv, &mut st, &mut prefs, &facts, &mut actions);
+        }));
+        let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+            panic!("one inventory change");
+        };
+        // what `App::submit_inventory_edit` and `inventory_result` do
+        let rename = st.take_new_folder(&change);
+        st.expect_created(&change, None, rename);
+        let agent = inv.owner;
+        let reply = rules::demo_mutate(&mut inv, agent, change).expect("the demo applies the change");
+        st.finish_created(&inv, &reply.created);
+        let id = st.selected.expect("the outfit is selected");
+        assert_eq!(inv.folders.get(&id).map(|f| f.info.type_default), Some(47), "an outfit");
+        assert_eq!(st.rename.as_ref().map(|r| r.id), Some(id), "its name opens for editing");
     }
 
     #[test]
@@ -853,6 +949,32 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn inventory_wear_and_add_pass_the_clothing_link_from_the_selected_outfit() {
+        let mut inv = seed();
+        crate::world::appearance::seed_demo(&mut inv, Uuid::from_u128(2));
+        let shirt = Uuid::from_u128(722);
+        let folder = Uuid::from_u128(704);
+        let entry = inv.folders[&folder].items[0];
+        let link = inv.items.get_mut(&entry).unwrap();
+        link.asset_id = shirt;
+        link.desc = "@400".into();
+        let menu = super::super::build(
+            &inv,
+            entry,
+            &InventoryUi::default(),
+            &InventoryPreferences::default(),
+            &Facts::default(),
+        );
+        for (key, replace) in [("wear", true), ("add", false)] {
+            let command = menu.entries.iter().find(|e| e.id == key && e.enabled).expect("wearable menu entry");
+            let Kind::Action(index) = command.kind else { panic!("action") };
+            assert!(matches!(&menu.commands[index], Some(super::super::Command::Batch(batch))
+                if matches!(&batch[..], [InvAction::Appearance(Wear::WearItems { items, replace: mode, point: 0 })]
+                    if items == &[entry] && *mode == replace)));
         }
     }
 
@@ -988,7 +1110,7 @@ mod tests {
         inv.generation += 1;
         process_deferred(&mut inv, &mut state, &prefs, &Facts::default(), &mut actions);
         assert!(state.pending_cleanup.is_none());
-        assert!(matches!(&state.dialog,Some(EditDialog::Delete(ids,false)) if ids.contains(&broken)));
+        assert!(matches!(&state.dialog,Some(EditDialog::Delete { ids, purge: false, from_places: false }) if ids.contains(&broken)));
         assert!(actions.is_empty());
     }
 

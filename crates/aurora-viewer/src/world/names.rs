@@ -1,3 +1,42 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llavatarlist.cpp,
+//   newview/llavatarlist.h, llmessage/llavatarname.cpp,
+//   llmessage/llavatarname.h, llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/llblocklist.cpp,
+//   newview/llblocklist.h, llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llconversationloglist.cpp, newview/llconversationloglist.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llfloaterinspect.cpp,
+//   newview/llfloaterinspect.h, newview/llimprocessing.cpp,
+//   newview/llinspectobject.cpp, newview/llinspectobject.h,
+//   newview/llnetmap.cpp, newview/llnetmap.h, newview/llpanelgrouproles.cpp,
+//   newview/llpanelpermissions.cpp, newview/llpanelpermissions.h,
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, llui/llurlentry.cpp,
+//   newview/llviewermessage.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2001-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar display names, ported from LLAvatarName / LLAvatarNameCache
 //! (Second Life viewer and Firestorm, originally LGPL 2.1, Linden Research, Inc.):
 //! People API names through the GetDisplayNames capability, legacy names
@@ -94,10 +133,11 @@ impl Default for NameOptions {
 ///
 /// A lookup that names no scope is `World`: stricter than the Legacy Viewer
 /// where that one asks nothing, never looser.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NameScope {
     /// Someone met in the world: name tag, local chat, radar and nearby
-    /// lists, mini-map, hover tip, avatar menus, notices. Hidden unless
+    /// lists, mini-map, hover tip, avatar menus, the notices that are not
+    /// about a conversation (`notifications::Kind::names`). Hidden unless
     /// excepted, wherever they are (canShowName(SNC_DEFAULT, id) alone:
     /// LLVOAvatar::idleUpdateNameTagText, LLNetMap::draw,
     /// LLToolPie::handleTooltipObject…).
@@ -111,10 +151,18 @@ pub enum NameScope {
     /// object or standing in a region around (the same three functions:
     /// `owner == creator || RlvUtil::isNearbyAgent(creator)`).
     Creator { owner: Uuid },
-    /// A list of people known besides the world, and what opens from it:
-    /// friends list, group members and roles, a profile, an IM session.
-    /// Never hidden (FSFloaterContacts, LLPanelGroupMembersSubTab,
-    /// LLPanelProfile and FSFloaterIM have no `@shownames` test).
+    /// Someone known besides the world, and what opens from there: the
+    /// friends list, group members and roles, the recent people, contact
+    /// sets, search results, the blocked list, a profile and its partner,
+    /// an IM session, a group's or a conference's (lines, header,
+    /// participants, transcript, call) and the notices of a message, a
+    /// call, a teleport or friendship offer, a group or a friend going on
+    /// or off line. Never hidden (FSFloaterContacts,
+    /// LLPanelGroupMembersSubTab, LLPanelProfile, FSFloaterIM,
+    /// FSFloaterSearch, LLBlockList and LLConversationLogList have no
+    /// `@shownames` test, nor do the plain LLAvatarList of the recent
+    /// people and of the contact sets, nor process_improved_im for these
+    /// messages, llimprocessing.cpp).
     Roster,
 }
 
@@ -130,6 +178,70 @@ impl NameScope {
                 NameScope::Creator { owner } => owner != *id && !nearby(),
                 NameScope::Roster => true,
             }
+    }
+}
+
+/// A text about to be shown under RLVa's `@shownames` and `@showloc`: the
+/// names its avatar links and mentions give (`names`), and whether what is
+/// written in it is rewritten (the names of the residents around, the
+/// regions and the parcel replaced by their stand-ins).
+///
+/// The Legacy Viewer rewrites what no resident typed: an object's chat and
+/// instant messages, the system's messages, its own notices
+/// (LLFloaterIMNearbyChatHandler::processChat tests
+/// `CHAT_SOURCE_AGENT != mSourceType` before RlvUtil::filterNames and
+/// filterLocation, llfloaterimnearbychathandler.cpp; process_alert_core,
+/// llviewermessage.cpp). What a resident typed is shown as typed, in the
+/// nearby chat as in an IM session ("avatar => filter only their name",
+/// process_chat_from_simulator; process_improved_im runs neither filter),
+/// and so is what a script wrote in its dialog, its text box or its link
+/// prompt (process_script_dialog and process_load_url have no RLVa test).
+/// A scope alone (`NameScope::into`) is a rewritten text.
+///
+/// A `/mention` link is rewritten where RlvUtil::filterMentions
+/// (rlvcommon.cpp) runs: on every line of the nearby chat, a resident's
+/// included (LLFloaterIMNearbyChatHandler::processChat), and at the end of
+/// RlvUtil::filterNames, so in every rewritten text. Nothing runs it on a
+/// script's prompt, where LLUrlEntryAgentMention (indra/llui/llurlentry.cpp,
+/// no RLVa test) writes "@" and the resident's name: `mentions` is
+/// `NameScope::Roster` there, and `names` everywhere else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TextScope {
+    pub names: NameScope,
+    /// The names its `/mention` links give.
+    pub mentions: NameScope,
+    pub rewritten: bool,
+}
+
+impl TextScope {
+    /// A text shown as written, its links named as `names` names them: what
+    /// a resident typed.
+    pub fn verbatim(names: NameScope) -> Self {
+        Self {
+            names,
+            mentions: names,
+            rewritten: false,
+        }
+    }
+
+    /// A script's prompt (`notifications::Kind::as_received`): shown as
+    /// written, a mention in it naming its resident.
+    pub fn as_received(names: NameScope) -> Self {
+        Self {
+            names,
+            mentions: NameScope::Roster,
+            rewritten: false,
+        }
+    }
+}
+
+impl From<NameScope> for TextScope {
+    fn from(names: NameScope) -> Self {
+        Self {
+            names,
+            mentions: names,
+            rewritten: true,
+        }
     }
 }
 
@@ -212,6 +324,17 @@ impl AvatarName {
         }
     }
 
+    /// `name`, a legacy name ("Jane Doe", "Jane Resident", "Jane"), is this
+    /// resident's user name, whatever its case, with a "Resident" last name
+    /// written out or not: the test LLAvatarNameCache::findIdByName finds a
+    /// transcript's sender by (`AvatarNames::find_id_by_name`, on the
+    /// `build_legacy_name` of what the file wrote).
+    pub fn has_user_name(&self, name: &str) -> bool {
+        let name = name.trim();
+        let bare = name.strip_suffix(" Resident").unwrap_or(name);
+        !name.is_empty() && self.user_name().eq_ignore_ascii_case(bare)
+    }
+
     /// LLAvatarName::getLegacyName: "Firstname Lastname" with the last name
     /// whatever it is ("Resident" too), the display name without either.
     pub fn legacy_name(&self) -> String {
@@ -286,7 +409,14 @@ impl AvatarName {
     /// Username shown after the display name in chat headers
     /// (FSChatHistoryHeader: " - username" when a display name was chosen).
     pub fn chat_username(&self, o: &NameOptions) -> Option<String> {
-        (o.use_display_names && o.show_usernames && !self.is_default).then(|| self.user_name_for_display(o))
+        if !o.use_display_names || !o.show_usernames || self.is_default {
+            return None;
+        }
+        if self.legacy_first.is_empty() && self.legacy_last.is_empty() {
+            // A People API reply can supply only the account and display names.
+            return (!self.username.is_empty()).then(|| self.username.clone());
+        }
+        Some(self.user_name_for_display(o))
     }
 
     fn to_llsd(&self) -> Llsd {
@@ -406,15 +536,58 @@ impl AvatarNames {
         }
     }
 
+    /// A number that changes with what `shows` answers (RLVa's
+    /// `@shownames`, its exceptions, the residents around), for the views
+    /// that keep names a while (the inventory's creator column).
+    pub fn privacy_key(&self) -> u64 {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        if !self.rlva_private {
+            return 0;
+        }
+        let hasher = BuildHasherDefault::<std::collections::hash_map::DefaultHasher>::default();
+        // order-free: the sum of each id's hash
+        let sum = |ids: &HashSet<Uuid>| ids.iter().fold(0u64, |sum, id| sum.wrapping_add(hasher.hash_one(id)));
+        1u64.wrapping_add(sum(&self.rlva_allowed))
+            .wrapping_add(sum(&self.rlva_nearby).rotate_left(29))
+    }
+
     /// `scope` shows the real name of `id` (see `NameScope`).
     pub fn shows(&self, scope: NameScope, id: &Uuid) -> bool {
         !self.rlva_private || scope.shows(id, self.rlva_allowed.contains(id), || self.rlva_nearby.contains(id))
+    }
+
+    /// `id` stands in a region around while names are private
+    /// (`set_rlva_nearby`).
+    pub fn rlva_around(&self, id: &Uuid) -> bool {
+        self.rlva_nearby.contains(id)
+    }
+
+    /// `shows` for the Legacy windows that test `mID != gAgent.getID()`
+    /// where the others ask RlvActions::canShowName: `me` alone is named,
+    /// an `@shownames:<uuid>` exception is hidden as anyone.
+    pub fn shows_but_exceptions(&self, scope: NameScope, id: &Uuid, me: &Uuid) -> bool {
+        !self.rlva_private || scope.shows(id, id == me, || self.rlva_nearby.contains(id))
     }
 
     /// Canonical data for privacy filtering; never a display accessor.
     pub fn raw(&self, id: &Uuid) -> Option<&AvatarName> {
         self.cache.get(id)
     }
+    /// The display name RlvUtil::filterNames (indra/newview/rlvcommon.cpp)
+    /// replaces for `id`: the one LLAvatarNameCache::get gives with the
+    /// contact sets' custom name check (indra/llmessage/llavatarnamecache.cpp,
+    /// LGGContactSets::checkCustomName): the alias in quotes, or the legacy
+    /// name, "Resident" included, when the display name is removed. None
+    /// until the name is cached. Canonical data for privacy filtering.
+    pub fn rlva_filter_display_name(&self, id: &Uuid) -> Option<String> {
+        let n = self.cache.get(id)?;
+        Some(match self.aliases.get(id) {
+            Some(alias) if alias == super::contact_sets::DN_REMOVED => format!("{} {}", n.legacy_first, n.legacy_last),
+            Some(alias) => format!("'{alias}'"),
+            None => n.display_name.clone(),
+        })
+    }
+
     /// The cached name (even expired, which queues a refresh); a missing
     /// one is queued for the next request. The name of someone met in the
     /// world (`NameScope::World`): `get_in` for the other cases.
@@ -485,15 +658,22 @@ impl AvatarNames {
     /// what a transcript wrote in lower case, and user names are unique
     /// whatever their case). Queues nothing: a name not cached stays unknown.
     pub fn find_id_by_name(&self, name: &str) -> Option<Uuid> {
-        let name = name.trim();
-        if name.is_empty() {
+        if name.trim().is_empty() {
             return None;
         }
-        let bare = name.strip_suffix(" Resident").unwrap_or(name);
-        self.cache
-            .iter()
-            .find(|(_, n)| n.user_name().eq_ignore_ascii_case(bare))
-            .map(|(id, _)| *id)
+        self.cache.iter().find(|(_, n)| n.has_user_name(name)).map(|(id, _)| *id)
+    }
+
+    /// `from`, given as `id`'s complete name ("Jane Doe (janedoe)"),
+    /// without its username: the display name alone, as chat shows it while
+    /// Preferences › Chat hides usernames (`World::chat_name`). None when
+    /// `from` is not that complete name (the stand-in of RLVa's
+    /// `@shownames`, a name written before the cache knew it) or names no
+    /// username: a stand-in is never told by the id behind it.
+    pub fn without_username(&self, id: &Uuid, from: &str) -> Option<String> {
+        let n = self.get_in(NameScope::Roster, id)?;
+        n.chat_username(&self.options)?;
+        (n.complete(&self.options) == from).then(|| n.display(&self.options))
     }
 
     /// Complete name ("Jane Doe (janedoe)") if known.

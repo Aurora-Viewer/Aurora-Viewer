@@ -1,8 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llagentcamera.cpp, newview/llagentcamera.h,
+//   llui/llmultifloater.cpp, llui/llmultifloater.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The keyboard shortcuts of the Legacy Viewer's menus that run an Aurora
 //! feature reached otherwise from a menu, a window or the toolbar
-//! (menu_viewer.xml accelerators): People on a tab, the master mute,
-//! double-click teleport, selection outlines, the camera's angles and the
-//! build selection's focus.
+//! (menu_viewer.xml accelerators): People on a tab, Contacts, the master
+//! mute, double-click teleport, selection outlines, the camera's angles and
+//! the build selection's focus.
 
 use super::App;
 use crate::autopilot::DoubleClick;
@@ -10,6 +28,28 @@ use crate::camera::CameraPreset;
 use std::time::Instant;
 
 impl App {
+    /// A hidden address field can always be brought back from its configurable
+    /// shortcut. Opening refreshes the SLURL and obeys location privacy.
+    pub(super) fn set_address_bar_visible(&mut self, visible: bool) {
+        self.settings.toolbar.get_or_insert_default().show_address_bar(visible);
+        if visible && let Some(toolbar) = self.settings.toolbar.as_ref() {
+            crate::ui::toolbar::drawers::reveal_navigation(&self.egui_ctx, toolbar);
+        }
+        self.panels.nav_edit = if visible && !self.world.rlva.has("showloc") {
+            Some(crate::slurl::make(&self.world.region_name(), self.world.agent.position))
+        } else {
+            None
+        };
+        self.panels.nav_edit_new = self.panels.nav_edit.is_some();
+        if self.panels.nav_edit.is_none() {
+            self.egui_ctx
+                .memory_mut(|memory| memory.surrender_focus(egui::Id::unique("nav_location_edit")));
+        }
+        if !self.demo {
+            self.settings.save();
+        }
+    }
+
     /// Communicate › Friends / Groups / Contact Sets (togglePeoplePanel,
     /// llviewermenu.cpp): People closes when that tab shows, otherwise it
     /// opens, or expands, on the tab.
@@ -29,6 +69,38 @@ impl App {
             }
             self.panels.people_tab = tab;
         }
+    }
+
+    /// Communicate › Contacts (menu_viewer.xml, "Contacts",
+    /// Floater.Toggle imcontacts; FSFloaterContacts::onOpen): the Contacts
+    /// pane of Conversations, or its torn-off window. A command, not a
+    /// switch: shown already, it stays and comes to the front.
+    pub(super) fn reveal_contacts(&mut self) {
+        match crate::ui::contacts::placement(self.settings.contacts.torn_off) {
+            crate::ui::contacts::Placement::TornOff => {
+                crate::ui::widgets::open_floater(&self.egui_ctx, "contacts", &mut self.panels.contacts);
+            }
+            crate::ui::contacts::Placement::Docked => {
+                // the tab is drawn only while Preferences › Chat shows it
+                self.settings.show_contacts_tab = true;
+                // addFloater(this, true): docked into Conversations, selected
+                self.settings.contacts.torn_off = false;
+                self.panels.contacts = false;
+                crate::ui::widgets::open_floater(&self.egui_ctx, "conversations", &mut self.panels.chat);
+                self.chat_ui.contacts = true;
+            }
+        }
+    }
+
+    /// Preferences › Chat › Show the Contacts tab turned on: a torn-off
+    /// Contacts goes back into Conversations (LLMultiFloater::addFloater),
+    /// its window left as it is, as closing the torn-off one does.
+    pub(super) fn dock_contacts(&mut self) {
+        // LLMultiFloater::addFloater(this, true): docked into Conversations,
+        // selected
+        self.settings.contacts.torn_off = false;
+        self.panels.contacts = false;
+        self.chat_ui.contacts = true;
     }
 
     /// World.ToggleMasterAudio: all sound off, or back on, as the speaker of

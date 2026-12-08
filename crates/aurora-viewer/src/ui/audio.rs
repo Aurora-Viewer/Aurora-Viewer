@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Top-right audio controls (Firestorm style): parcel media and parcel
 //! music play toggles, and the speaker. A click on the speaker mutes or
 //! restores all sound (LLStatusBar::onClickVolume, MuteAudio); hovering it
@@ -73,8 +85,7 @@ fn toggle_master_mute(audio: &mut AudioSettings) {
 /// Preferences › Sound › Voice. Music and media switch their channel.
 fn enable_box(audio: &mut AudioSettings, i: usize) -> Option<&mut bool> {
     match i {
-        6 => Some(&mut audio.voice_enabled),
-        _ if PANEL_TOGGLES.contains(&i) => Some(&mut audio.enabled[i]),
+        _ if PANEL_TOGGLES.contains(&i) => Some(audio.channel_box(i)),
         _ => None,
     }
 }
@@ -90,7 +101,9 @@ pub enum MusicStatus {
     Waiting,
     Blocked,
     Connecting,
-    Playing,
+    /// Heard; with the failed certificate of an `https` station played
+    /// anyway (aurora-audio `tls.rs`), shown as a red warning.
+    Playing(Option<aurora_audio::CertificateIssue>),
     /// The last attempt failed, with its reason; kept while a retry connects.
     Error(aurora_audio::StreamError),
     NoDevice,
@@ -112,6 +125,48 @@ fn error_reason(error: aurora_audio::StreamError) -> String {
         StreamError::Worker => aurora_i18n::tr!("music-error-worker").to_owned(),
     }
 }
+
+/// What is wrong with the certificate of a station played anyway, and that
+/// its connection is not secure. An expiry says when, in local time.
+pub fn certificate_warning(issue: aurora_audio::CertificateIssue) -> String {
+    use aurora_audio::CertificateIssue;
+    use chrono::{Datelike, Timelike};
+    let reason = match issue {
+        CertificateIssue::Expired { not_after: Some(secs) } => match chrono::DateTime::from_timestamp(secs, 0) {
+            Some(at) => {
+                let at = at.with_timezone(&chrono::Local);
+                aurora_i18n::tr!(
+                    "music-certificate-expired-on",
+                    date = super::land::day_month(Some(i64::from(at.year())), at.month() as usize, i64::from(at.day())),
+                    time = format!("{:02}:{:02}", at.hour(), at.minute())
+                )
+            }
+            None => aurora_i18n::tr!("music-certificate-expired").to_owned(),
+        },
+        CertificateIssue::Expired { not_after: None } => aurora_i18n::tr!("music-certificate-expired").to_owned(),
+        CertificateIssue::NotYetValid => aurora_i18n::tr!("music-certificate-not-yet-valid").to_owned(),
+        CertificateIssue::Untrusted => aurora_i18n::tr!("music-certificate-untrusted").to_owned(),
+        CertificateIssue::WrongName => aurora_i18n::tr!("music-certificate-wrong-name").to_owned(),
+        CertificateIssue::Revoked => aurora_i18n::tr!("music-certificate-revoked").to_owned(),
+        CertificateIssue::Other => aurora_i18n::tr!("music-certificate-other").to_owned(),
+    };
+    aurora_i18n::tr!("music-certificate-warning", reason = reason)
+}
+
+/// A red warning line: the filled triangle, then `text` wrapped beside it.
+/// The music tooltips of both bar styles show the certificate warning so.
+pub fn warning_line(ui: &mut egui::Ui, p: &Palette, icons: &Icons, text: &str, size: f32) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 5.0;
+        if let Some(icon) = icons.get(WARNING_ICON) {
+            ui.add(egui::Image::new(icon).fit_to_exact_size(Vec2::splat(size + 2.0)).tint(p.danger));
+        }
+        ui.add(egui::Label::new(RichText::new(text).size(size).color(p.danger)).wrap());
+    });
+}
+
+/// The warning sign of the interface (a script error, a refused action).
+const WARNING_ICON: &str = "alert-triangle-filled";
 
 impl MusicStatus {
     pub fn read(
@@ -142,7 +197,7 @@ impl MusicStatus {
         }
         match stream {
             None => Self::NoDevice,
-            Some(aurora_audio::StreamStatus::Playing { .. }) => Self::Playing,
+            Some(aurora_audio::StreamStatus::Playing { certificate, .. }) => Self::Playing(*certificate),
             Some(aurora_audio::StreamStatus::Error(error)) => Self::Error(*error),
             Some(_) => Self::Connecting,
         }
@@ -152,7 +207,7 @@ impl MusicStatus {
         match self {
             Self::Unavailable => aurora_i18n::tr!("ui-bars-tip-music-none"),
             Self::Stopped => aurora_i18n::tr!("ui-bars-tip-music-stopped"),
-            Self::Playing => aurora_i18n::tr!("ui-bars-tip-music-playing"),
+            Self::Playing(_) => aurora_i18n::tr!("ui-bars-tip-music-playing"),
             Self::Disabled => aurora_i18n::tr!("ui-music-disabled"),
             Self::Muted => aurora_i18n::tr!("ui-music-muted"),
             Self::Waiting => aurora_i18n::tr!("ui-music-waiting"),
@@ -162,6 +217,14 @@ impl MusicStatus {
             Self::Error(error) => return aurora_i18n::tr!("music-state-error", reason = error_reason(error)),
         }
         .to_owned()
+    }
+
+    /// The certificate issue of the station heard, if any.
+    pub fn certificate(self) -> Option<aurora_audio::CertificateIssue> {
+        match self {
+            Self::Playing(issue) => issue,
+            _ => None,
+        }
     }
 }
 
@@ -258,9 +321,44 @@ pub fn top_controls(
     media: MediaState,
     slot: Vec2,
 ) -> AudioAction {
-    let toggle = |ui: &mut egui::Ui, icon: &str, tip: &str, active: bool, enabled: bool| {
-        slot_button(ui, p, icons, icon, active, enabled, slot).on_hover_text(tip)
-    };
+    controls(ui, p, icons, audio, st, media, slot, None)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TopControl {
+    Media,
+    Music,
+    Volume,
+}
+
+/// The same native control and volume panel, independently placed in a toolbar.
+/// Click rules follow LLStatusBar::onClickVolume/onClickStreamToggle/onClickMediaToggle
+/// (indra/newview/llstatusbar.cpp); moving a control does not change its availability.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn top_control(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    audio: &mut AudioSettings,
+    st: &mut AudioUi,
+    media: MediaState,
+    slot: Vec2,
+    control: TopControl,
+) -> AudioAction {
+    controls(ui, p, icons, audio, st, media, slot, Some(control))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn controls(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    icons: &Icons,
+    audio: &mut AudioSettings,
+    st: &mut AudioUi,
+    media: MediaState,
+    slot: Vec2,
+    only: Option<TopControl>,
+) -> AudioAction {
     let mut action = AudioAction::None;
     // demo captures: AURORA_DEMO_VOLUME=open pins the panel open, `muted`
     // also draws the speaker muted (display only, the settings stay)
@@ -274,59 +372,97 @@ pub fn top_controls(
             ui.spacing_mut().item_spacing.x = ICON_GAP;
             // speaker: all sound on / off on click, the volume panel on
             // hover (no tooltip: the panel opens where it would show)
-            let master = speaker_icon(audio.volume[0], audio.muted[0] || demo_muted);
-            let sp = slot_button(ui, p, icons, master, st.panel_open, true, slot);
-            if sp.clicked() {
-                toggle_master_mute(audio);
-                action = AudioAction::Changed;
+            let sp = only.is_none_or(|control| control == TopControl::Volume).then(|| {
+                let master = speaker_icon(audio.volume[0], audio.muted[0] || demo_muted);
+                let sp = slot_button(ui, p, icons, master, st.panel_open, true, slot);
+                if sp.clicked() {
+                    toggle_master_mute(audio);
+                    action = AudioAction::Changed;
+                }
+                sp
+            });
+            if only.is_none_or(|control| control == TopControl::Music) {
+                let action_tip = if !media.music_available {
+                    aurora_i18n::tr!("ui-audio-no-music-on-this-parcel")
+                } else if media.music_playing {
+                    aurora_i18n::tr!("ui-audio-stop-parcel-music")
+                } else {
+                    aurora_i18n::tr!("ui-audio-listen-to-parcel-music")
+                };
+                // A parcel without music says so alone, without a second "none".
+                let music_tip = if media.music_available {
+                    format!("{action_tip}\n{}", media.music_status.text())
+                } else {
+                    action_tip.to_owned()
+                };
+                let music = slot_button(ui, p, icons, "radio", media.music_playing, media.music_available, slot);
+                // a station heard under a failed certificate: the warning sign on
+                // the radio's corner, the reason in red in its tooltip
+                let warning = media.music_status.certificate().map(certificate_warning);
+                let music = match &warning {
+                    Some(text) => {
+                        if let Some(icon) = icons.get(WARNING_ICON) {
+                            let badge = egui::Rect::from_min_size(music.rect.right_bottom() - Vec2::splat(9.0), Vec2::splat(9.0));
+                            let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
+                            ui.painter().image(icon.id(), badge, uv, p.danger);
+                        }
+                        music.on_hover_ui(|ui| {
+                            ui.set_max_width(300.0);
+                            ui.label(&music_tip);
+                            warning_line(ui, p, icons, text, 12.0);
+                        })
+                    }
+                    None => music.on_hover_text(&music_tip),
+                };
+                if music.clicked() && media.music_available {
+                    action = AudioAction::ToggleMusic;
+                }
             }
-            let action_tip = if !media.music_available {
-                aurora_i18n::tr!("ui-audio-no-music-on-this-parcel")
-            } else if media.music_playing {
-                aurora_i18n::tr!("ui-audio-stop-parcel-music")
-            } else {
-                aurora_i18n::tr!("ui-audio-listen-to-parcel-music")
-            };
-            // A parcel without music says so alone, without a second "none".
-            let music_tip = if media.music_available {
-                format!("{action_tip}\n{}", media.music_status.text())
-            } else {
-                action_tip.to_owned()
-            };
-            let music = toggle(ui, "radio", &music_tip, media.music_playing, media.music_available);
-            if music.clicked() && media.music_available {
-                action = AudioAction::ToggleMusic;
+            if only.is_none_or(|control| control == TopControl::Media) {
+                // media: all media on / off on click, the nearby media panel on
+                // hover (no tooltip, as for the speaker: the panel shows there)
+                let med = slot_button(
+                    ui,
+                    p,
+                    icons,
+                    "brand-youtube-filled",
+                    media.media_playing,
+                    media.media_available,
+                    slot,
+                );
+                if med.clicked() && media.media_available {
+                    action = AudioAction::ToggleMedia;
+                }
+                if ui.is_enabled() {
+                    st.media_button = Some(med.rect);
+                    st.media_button_hovered = med.contains_pointer();
+                }
             }
-            // media: all media on / off on click, the nearby media panel on
-            // hover (no tooltip, as for the speaker: the panel shows there)
-            let med = slot_button(
-                ui,
-                p,
-                icons,
-                "brand-youtube-filled",
-                media.media_playing,
-                media.media_available,
-                slot,
-            );
-            if med.clicked() && media.media_available {
-                action = AudioAction::ToggleMedia;
-            }
-            st.media_button = Some(med.rect);
-            st.media_button_hovered = med.contains_pointer();
             sp
         })
         .inner;
 
+    let Some(sp) = sp else { return action };
+    if !ui.is_enabled() {
+        return action;
+    }
     let on_icon = sp.contains_pointer() || demo.is_some();
     if on_icon {
         st.hover(true, false, false, 0.0);
     }
     if st.panel_open {
-        let anchor = sp.rect.right_bottom() + Vec2::new(4.0, 6.0);
-        let area = egui::Area::new(egui::Id::unique("volume_panel"))
+        let id = egui::Id::unique("volume_panel");
+        let wanted = ui.ctx().memory(|memory| memory.area_rect(id)).map_or(250.0, |rect| rect.height());
+        let (anchor_y, above, _) = super::widgets::popup_vertical(ui.ctx().content_rect(), sp.rect, wanted, 6.0);
+        let anchor = egui::pos2(sp.rect.right() + 4.0, anchor_y);
+        let area = egui::Area::new(id)
             .fade_in(false)
             .order(egui::Order::Foreground)
-            .pivot(egui::Align2::RIGHT_TOP)
+            .pivot(if above {
+                egui::Align2::RIGHT_BOTTOM
+            } else {
+                egui::Align2::RIGHT_TOP
+            })
             .fixed_pos(anchor)
             .show(ui.ctx(), |ui| {
                 super::widgets::overlay(ui, p, egui::Margin::symmetric(10, 8), |ui| {
@@ -413,11 +549,61 @@ mod tests {
     use super::*;
 
     #[test]
+    fn independently_placed_media_retains_its_hover_anchor_and_edit_previews_do_not_register_one() {
+        for enabled in [false, true] {
+            let ctx = egui::Context::default();
+            crate::theme::Theme::default().apply(&ctx, 1.0);
+            let p = crate::theme::Theme::default().palette();
+            let mut state = AudioUi::default();
+            let mut audio = AudioSettings::default();
+            let icons = Icons::default();
+            ctx.run_ui(Default::default(), |ui| {
+                if !enabled {
+                    ui.disable();
+                }
+                top_control(
+                    ui,
+                    &p,
+                    &icons,
+                    &mut audio,
+                    &mut state,
+                    MediaState::default(),
+                    Vec2::splat(32.0),
+                    TopControl::Media,
+                );
+                let media = state.media_button;
+                for control in [TopControl::Music, TopControl::Volume] {
+                    top_control(
+                        ui,
+                        &p,
+                        &icons,
+                        &mut audio,
+                        &mut state,
+                        MediaState::default(),
+                        Vec2::splat(32.0),
+                        control,
+                    );
+                    assert_eq!(state.media_button, media, "other audio controls retain the media anchor");
+                }
+            })
+            .textures_delta
+            .clear();
+            assert_eq!(state.media_button.is_some(), enabled);
+            if let Some(rect) = state.media_button {
+                assert!(rect.is_positive());
+            }
+        }
+    }
+
+    #[test]
     fn parcel_music_status_distinguishes_intent_consent_and_engine_playback() {
         use crate::media::filter::Verdict;
         use aurora_audio::StreamStatus;
         let mut audio = AudioSettings::default();
-        let playing = StreamStatus::Playing { title: None };
+        let playing = StreamStatus::Playing {
+            title: None,
+            certificate: None,
+        };
         let failed = StreamStatus::Error(aurora_audio::StreamError::Connection);
         let read = |audio: &AudioSettings, verdict, stream| MusicStatus::read(true, true, audio, false, verdict, stream);
         assert_eq!(
@@ -430,7 +616,7 @@ mod tests {
         );
         assert_eq!(read(&audio, Verdict::Ask, Some(&playing)), MusicStatus::Waiting);
         assert_eq!(read(&audio, Verdict::Deny, Some(&playing)), MusicStatus::Blocked);
-        assert_eq!(read(&audio, Verdict::Allow, Some(&playing)), MusicStatus::Playing);
+        assert_eq!(read(&audio, Verdict::Allow, Some(&playing)), MusicStatus::Playing(None));
         audio.enabled[4] = false;
         assert_eq!(read(&audio, Verdict::Allow, Some(&playing)), MusicStatus::Disabled);
         audio.enabled[4] = true;
@@ -450,6 +636,40 @@ mod tests {
             MusicStatus::read(true, true, &audio, true, Verdict::Allow, Some(&playing)),
             MusicStatus::Muted
         );
+    }
+
+    #[test]
+    fn a_station_under_a_failed_certificate_plays_with_its_warning() {
+        use crate::media::filter::Verdict;
+        use aurora_audio::{CertificateIssue, StreamStatus};
+        let audio = AudioSettings::default();
+        // 2026-11-18 12:00 UTC: the same year in every time zone
+        let expired = CertificateIssue::Expired {
+            not_after: Some(1_795_003_200),
+        };
+        let playing = StreamStatus::Playing {
+            title: Some("Song".into()),
+            certificate: Some(expired),
+        };
+        let status = MusicStatus::read(true, true, &audio, false, Verdict::Allow, Some(&playing));
+        assert_eq!(status, MusicStatus::Playing(Some(expired)));
+        assert_eq!(status.certificate(), Some(expired));
+        assert_eq!(status.text(), MusicStatus::Playing(None).text(), "it plays: the warning is beside");
+        assert_eq!(MusicStatus::Playing(None).certificate(), None);
+        assert_eq!(MusicStatus::Connecting.certificate(), None);
+        // the date of the expiry, once readable
+        assert!(certificate_warning(expired).contains("2026"), "{}", certificate_warning(expired));
+        let issues = [
+            CertificateIssue::Expired { not_after: None },
+            CertificateIssue::NotYetValid,
+            CertificateIssue::Untrusted,
+            CertificateIssue::WrongName,
+            CertificateIssue::Revoked,
+            CertificateIssue::Other,
+        ];
+        let texts: std::collections::HashSet<_> = issues.iter().map(|issue| certificate_warning(*issue)).collect();
+        assert_eq!(texts.len(), issues.len(), "each issue has its own words: {texts:?}");
+        assert!(!texts.contains(&certificate_warning(expired)));
     }
 
     #[test]

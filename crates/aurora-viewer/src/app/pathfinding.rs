@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llfloaterpathfindingobjects.cpp,
+//   newview/llfloaterpathfindingobjects.h,
+//   newview/llfloaterpathfindinglinksets.cpp,
+//   newview/llfloaterpathfindinglinksets.h
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The pathfinding windows in the app: opening them (Build › Pathfinding,
 //! the object menu's Show in…), their requests and answers, the owner names,
 //! the enable rules from the in-world selection, the list selection made
@@ -158,11 +172,12 @@ impl App {
                     None
                 } else if group {
                     self.world.land.group_name(&id, &self.world.groups.groups)
-                } else if !self.world.rlva_can_name(id) {
-                    Some(aurora_i18n::tr!("scene-object-hidden-person").into())
                 } else {
+                    // LLFloaterPathfindingObjects names the owner with no
+                    // RLVa test: named under @shownames too, as the windows
+                    // that name whoever is around (NameScope::Roster)
                     self.world.social.want_name(id);
-                    self.world.person_name(&id)
+                    self.world.person_name_in(crate::world::names::NameScope::Roster, &id)
                 };
                 names.insert(id, name);
             }

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inspect the actual painted text in every chat renderer (#1323).
 
 use super::*;
@@ -45,6 +57,8 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                         origin: Origin::Live,
                         blocked: false,
                         beyond_range: false,
+                        speaker: Default::default(),
+                        private_history: false,
                     };
                     world.chat.clear();
                     world.chat.push_back(line.clone());
@@ -53,11 +67,12 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                             toasts(
                                 ui.ctx(),
                                 &p,
+                                &mut emoji,
                                 &world,
                                 &pics,
                                 &mut names,
                                 &mut wanted,
-                                850.0,
+                                LinesPlace::above(850.0),
                                 60.0,
                                 40,
                                 false,
@@ -74,12 +89,14 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                             emoji: &mut emoji,
                             pics: &pics,
                             world: &world,
+                            names: crate::world::names::NameScope::World,
                             want_names: &mut names,
                             wanted: &mut wanted,
                             own_name: "Speaker",
                             plain_history: false,
                             compact_automated: renderer == 4,
                             compact_notices: false,
+                            usernames: true,
                             menu: None,
                             bubbles: (renderer == 2).then_some(true),
                             previews: None,
@@ -160,6 +177,8 @@ fn object_volume_changes_start_a_new_console_card() {
         origin: Origin::Live,
         blocked: false,
         beyond_range: false,
+        speaker: Default::default(),
+        private_history: false,
     };
     let lines = [line(ChatType::Normal), line(ChatType::Whisper), line(ChatType::Shout)];
     assert_eq!(console::groups(&lines.iter().collect::<Vec<_>>()).len(), 3);

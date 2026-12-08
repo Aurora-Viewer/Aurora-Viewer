@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's private attachment factory and confirmed Movelock state.
 //! The library-copy/attach/script-upload sequence follows FSLSLBridge
 //! (indra/newview/fslslbridge.cpp, originally LGPL 2.1).
@@ -23,9 +48,15 @@ pub const NAME: &str = "#Aurora Bridge v1.0";
 pub(crate) const POINT: u8 = 31;
 // Stable inventory/script names let upgrades replace the existing controller
 // instead of wearing two bridges with competing physics.
-const VERSION: &str = "1.42";
+const VERSION: &str = "1.45";
 /// The controller's and query script's owner-say tags, never shown in chat.
-const PRIVATE_TAGS: [&str; 7] = [
+/// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
+/// replaced: portals are this viewer's own and no longer relayed.
+const PRIVATE_TAGS: [&str; 9] = [
+    // The retired IK relay's tags: a bridge made before its removal runs it
+    // until `RETIRED_IK_NAME` is deleted from the worn object.
+    "<auroraBridgeIK>",
+    "<auroraIKRelay>",
     "<auroraBridge>",
     "<auroraBridgeQuery>",
     "<auroraPose>",
@@ -49,7 +80,12 @@ const SOURCE: &str = include_str!("bridge/bridge.lsl");
 // second script: Mono gives each script 64 KB, and the controller has little left.
 pub const QUERY_NAME: &str = "#Aurora Bridge Query";
 const QUERY_SOURCE: &str = include_str!("bridge/query.lsl");
-pub(crate) mod ik;
+/// The third script older bridges carried: a relay that listened on a fixed
+/// region channel for hand contacts that objects published to Aurora viewers.
+/// It was removed (Second Life's shared experience policy; AGENTS.md, "No
+/// data of our own in shared places"), and the listing deletes it from a
+/// bridge that still has it.
+const RETIRED_IK_NAME: &str = "#Aurora Bridge IK";
 
 pub mod path;
 pub mod services;
@@ -76,11 +112,10 @@ pub mod demo;
 mod tests;
 
 /// The negative chat channel the viewer and its own worn bridge talk on,
-/// derived from a key both of them know: the worn root for the hello, the IK
-/// relay's random session for its commands. The worn root gets a new key at
-/// each rez, so the channel changes with every login and is never a fixed
-/// one that any listener could watch. The bridge scripts compute the same
-/// value: `-0x10000000 - (integer)("0x" + llGetSubString((string)key, 0, 6))`.
+/// derived from a key both of them know: the worn root for the hello. The
+/// worn root gets a new key at each rez, so the channel changes with every
+/// login and is never a fixed one that any listener could watch. The bridge
+/// scripts compute the same value: `-0x10000000 - (integer)("0x" + llGetSubString((string)key, 0, 6))`.
 /// The agent's own folder `name`, directly under the inventory root.
 fn root_folder(inv: &super::inventory::Inventory, name: &str) -> Option<Uuid> {
     inv.folders.get(&inv.root)?.children.iter().copied().find(|id| {
@@ -109,20 +144,31 @@ fn legacy_bridge_name(name: &str) -> bool {
 /// wears on `point` (FSLSLBridge::isBridgeValid and getAttachedID, used by
 /// RlvHandler::onGetAttach and RlvForceWear::isForceDetachable).
 pub(crate) fn viewer_bridge(world: &World, item: Uuid, point: u8) -> bool {
-    let inv = &world.inventory;
-    point == POINT
-        && inv.items.get(&item).is_some_and(|entry| {
-            let folder = if entry.name == NAME {
-                FOLDER
-            } else if legacy_bridge_name(&entry.name) {
-                "#Firestorm"
-            } else {
-                return false;
-            };
-            entry.owner == world.agent_id
-                && entry.asset_type == 6
-                && root_folder(inv, folder).is_some_and(|folder| super::inventory::actions::under(inv, item, folder))
-        })
+    point == POINT && bridge_item(&world.inventory, world.agent_id, item, true)
+}
+
+/// Aurora's own bridge item, by the rule of [`viewer_bridge`]: the outfit
+/// actions keep it worn and linked in the COF, as LLAppearanceMgr keeps
+/// `FSLSLBridge::getBridge` (updateCOF, removeItemsFromAvatar and
+/// updateIsDirty, indra/newview/llappearancemgr.cpp). A bridge the Legacy
+/// Viewer left worn is not this viewer's: an outfit change may take it off.
+pub(crate) fn own_bridge(inv: &super::inventory::Inventory, item: Uuid) -> bool {
+    bridge_item(inv, inv.owner, item, false)
+}
+
+fn bridge_item(inv: &super::inventory::Inventory, agent: Uuid, item: Uuid, legacy: bool) -> bool {
+    inv.items.get(&item).is_some_and(|entry| {
+        let folder = if entry.name == NAME {
+            FOLDER
+        } else if legacy && legacy_bridge_name(&entry.name) {
+            "#Firestorm"
+        } else {
+            return false;
+        };
+        entry.owner == agent
+            && entry.asset_type == 6
+            && root_folder(inv, folder).is_some_and(|folder| super::inventory::actions::under(inv, item, folder))
+    })
 }
 
 pub(crate) fn private_channel(key: Uuid) -> i32 {
@@ -277,7 +323,6 @@ pub struct Bridge {
     restarted: bool,
     query_upload: Option<Uuid>,
     query_script: Uuid,
-    ik: ik::Service,
     query_restarted: bool,
     query: Option<Endpoint>,
     query_candidate: Option<(ChatMessage, Instant)>,
@@ -331,6 +376,20 @@ impl Bridge {
     }
     pub fn folder(&self) -> Uuid {
         self.folder
+    }
+    /// Whether the bridge makes `#Aurora` when it is missing: it runs for
+    /// this account, on, worn, still looking for its folder, and the grid
+    /// lets it write (`inventory_writable_with_ais`). What else keeps its
+    /// folders under `#Aurora` at login waits for it instead of asking for
+    /// a second `#Aurora` in the same seconds (the Favorite Wearables; the
+    /// AO's bootstrap waits the same way).
+    pub fn makes_brand_folder(&self, world: &World) -> bool {
+        !self.agent.is_nil()
+            && self.agent == world.agent_id
+            && !self.disabled
+            && !self.user_detached
+            && matches!(self.phase, Phase::Inventory | Phase::Folder)
+            && (self.mutation.is_some() || world.inventory_writable_with_ais())
     }
     pub fn locked(&self) -> bool {
         self.phase == Phase::Ready && self.ack.locked && self.error.is_none()
@@ -496,7 +555,6 @@ impl Bridge {
         self.checked_script = None;
         self.restarted = false;
         self.query_restarted = false;
-        self.ik.restarted = false;
         self.watch = Watch::default();
         self.query_watch = Watch::default();
         // A query hello is valid from compilation until the next save or move.
@@ -532,7 +590,6 @@ impl Bridge {
         self.mutation = None;
         self.upload = None;
         self.query_upload = None;
-        self.ik.upload = None;
         self.query_candidate = None;
         self.commands.clear();
         self.refresh_inventory = true;
@@ -807,7 +864,7 @@ impl Bridge {
             self.rejection = Some(HandshakeError::Folder);
             return false;
         }
-        if self.phase == Phase::Verify && (self.query.is_none() || self.ik_candidate_relay(world).is_none()) {
+        if self.phase == Phase::Verify && self.query.is_none() {
             return false;
         }
         self.rejection = None;
@@ -958,8 +1015,6 @@ impl Bridge {
                 .filter(|(_, at)| now.duration_since(*at) < Duration::from_secs(3));
             self.upload = None;
             self.query_upload = None;
-            self.ik.upload = None;
-            world.hand_contacts.relay = None;
             // An explicit resume/repair must still discover and rez an absent
             // inventory item, even when the region changed while paused.
             self.enter(
@@ -976,11 +1031,8 @@ impl Bridge {
         if self.refresh_inventory {
             // A timed-out mutation may have succeeded. Refetch before any
             // creation so Repair cannot duplicate an unacknowledged copy.
-            for id in [world.inventory.root, self.container, self.folder] {
-                if let Some(folder) = world.inventory.folders.get_mut(&id) {
-                    folder.state = FetchState::Unknown;
-                }
-            }
+            let ids = [world.inventory.root, self.container, self.folder];
+            world.inventory.mark_unread(ids);
             self.refresh_inventory = false;
         }
         if matches!(
@@ -988,7 +1040,6 @@ impl Bridge {
             Phase::Attach | Phase::Listing | Phase::Verify | Phase::Starting | Phase::Handshake | Phase::Ready
         ) {
             self.accept_query(world);
-            self.accept_ik(world);
         }
         // Ready mode only walks our attachment list; provisioning polls at
         // most four times a second, never scanning the entire inventory per frame.
@@ -997,7 +1048,6 @@ impl Bridge {
             && self.accept_candidate(world, now)
         {
             if self.ready() {
-                self.accept_ik(world);
                 self.send_mode(prefs, now);
             }
             return;
@@ -1015,7 +1065,7 @@ impl Bridge {
                     // like a silent one: the simulator may report it stopped.
                     self.query_watch.silent_since.get_or_insert(now);
                 }
-                if self.error.is_some() || self.query.is_none() || world.hand_contacts.relay.is_none() {
+                if self.error.is_some() || self.query.is_none() {
                     self.discover(world, now);
                 }
                 if !self.watch_silence(world, now) {
@@ -1284,7 +1334,7 @@ impl Bridge {
                     && let Some(object) = world.objects.index_of_uuid(&self.object).and_then(|i| world.objects.get(i))
                 {
                     self.checked_script = Some(now);
-                    for item_id in [self.script, self.query_script, self.ik.script] {
+                    for item_id in [self.script, self.query_script] {
                         if !item_id.is_nil() {
                             self.commands.push(NetCommand::Build(BuildCmd::GetScriptRunning {
                                 handle: object.key.region,
@@ -1390,17 +1440,11 @@ impl Bridge {
                 NetEvent::Chat(chat) => {
                     chat.source_type == ChatSourceType::Object
                         && chat.chat_type == ChatType::OwnerSay
-                        && PRIVATE_TAGS
-                            .iter()
-                            .chain(["<auroraBridgeIK>", "<auroraIKRelay>"].iter())
-                            .any(|tag| chat.message.starts_with(tag))
+                        && PRIVATE_TAGS.iter().any(|tag| chat.message.starts_with(tag))
                 }
                 NetEvent::BridgeReply { .. } => true,
                 _ => false,
             };
-        }
-        if self.ik_event(world, event, now) {
-            return true;
         }
         match event {
             NetEvent::Chat(chat)
@@ -1426,18 +1470,6 @@ impl Bridge {
                             Err(_) => {}
                         }
                     } else if chat.source_id == self.object {
-                        if chat.message.starts_with("<auroraPortal>")
-                            && self.available()
-                            && world
-                                .objects
-                                .index_of_uuid(&self.object)
-                                .and_then(|i| world.objects.get(i))
-                                .is_some_and(|o| Some(o.key.region) == world.main_region)
-                        {
-                            let mut portals = std::mem::take(&mut world.portals);
-                            portals.receive(world, &chat.message, now, super::portals::unix_time());
-                            world.portals = portals;
-                        }
                         if chat.message.starts_with("<auroraPose>")
                             && self.available()
                             && world
@@ -1511,17 +1543,22 @@ impl Bridge {
                     return true;
                 };
                 let find = |name: &str| items.iter().find(|i| i.asset_type == 10 && i.name == name).map(|i| i.item_id);
-                if let (Some(script), Some(query), Some(ik)) = (find(NAME), find(QUERY_NAME), find(ik::NAME)) {
+                if let Some(retired) = find(RETIRED_IK_NAME) {
+                    self.commands.push(NetCommand::Build(BuildCmd::RemoveTaskInventory {
+                        handle: root.key.region,
+                        local_id: root.key.local_id,
+                        item_id: retired,
+                    }));
+                }
+                if let (Some(script), Some(query)) = (find(NAME), find(QUERY_NAME)) {
                     self.script = script;
                     self.query_script = query;
-                    self.ik.script = ik;
                     if self.phase == Phase::Listing && !self.force_update {
                         self.enter(Phase::Verify, now);
                         return true;
                     }
                     self.candidate = None;
                     self.query_candidate = None;
-                    self.ik.clear_candidate();
                     // Keep the update intent until every upload is confirmed;
                     // a circuit change during compilation must finish it.
                     self.force_update = true;
@@ -1539,17 +1576,15 @@ impl Bridge {
                     };
                     let controller = upload(script, SOURCE);
                     let query = upload(query, QUERY_SOURCE);
-                    let ik = upload(ik, ik::SOURCE);
                     self.upload = Some(controller);
                     self.query_upload = Some(query);
-                    self.ik.upload = Some(ik);
                     self.enter(Phase::Upload, now);
                 } else if self.phase == Phase::Listing {
                     // A bridge made before the query service gets only the
                     // missing script; the controller keeps its item. RezScript
                     // uses the active group (LLViewerObject::saveScript,
                     // indra/newview/llviewerobject.cpp), even for attachments.
-                    for name in [NAME, QUERY_NAME, ik::NAME] {
+                    for name in [NAME, QUERY_NAME] {
                         if find(name).is_none() {
                             self.commands.push(factory::rez_script(
                                 root.key.region,
@@ -1567,20 +1602,18 @@ impl Bridge {
                 true
             }
             NetEvent::ScriptSaved { request, result, .. }
-                if self.phase == Phase::Upload && [self.upload, self.query_upload, self.ik.upload].contains(&Some(*request)) =>
+                if self.phase == Phase::Upload && [self.upload, self.query_upload].contains(&Some(*request)) =>
             {
                 if self.upload == Some(*request) {
                     self.upload = None;
-                } else if self.query_upload == Some(*request) {
-                    self.query_upload = None;
                 } else {
-                    self.ik.upload = None;
+                    self.query_upload = None;
                 }
                 if result.as_ref().is_ok_and(|r| r.compiled) {
                     self.save_pending = true;
                     // An early hello can arrive before the HTTP upload reply.
                     // Keep it; Starting validates it against the exact object.
-                    if self.upload.is_none() && self.query_upload.is_none() && self.ik.upload.is_none() {
+                    if self.upload.is_none() && self.query_upload.is_none() {
                         self.force_update = false;
                         self.endpoint = None;
                         self.enter(Phase::Starting, now);
@@ -1597,17 +1630,13 @@ impl Bridge {
                 ..
             } if *object_id == self.object
                 && matches!(self.phase, Phase::Starting | Phase::Handshake | Phase::Verify)
-                && ((*item_id == self.script && !self.restarted)
-                    || (*item_id == self.query_script && !self.query_restarted)
-                    || (*item_id == self.ik.script && !self.ik.restarted)) =>
+                && ((*item_id == self.script && !self.restarted) || (*item_id == self.query_script && !self.query_restarted)) =>
             {
                 if let Some(object) = world.objects.index_of_uuid(&self.object).and_then(|i| world.objects.get(i)) {
                     if *item_id == self.script {
                         self.restarted = true;
-                    } else if *item_id == self.query_script {
-                        self.query_restarted = true;
                     } else {
-                        self.ik.restarted = true;
+                        self.query_restarted = true;
                     }
                     self.commands.push(NetCommand::Build(BuildCmd::SetScriptRunning {
                         handle: object.key.region,

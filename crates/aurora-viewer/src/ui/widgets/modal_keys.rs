@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llpanel.cpp, llui/llpanel.h, newview/lltoastalertpanel.cpp,
+//   newview/lltoastalertpanel.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The keyboard of the modal dialogs: Enter clicks the dialog's main button,
 //! and its first text field takes the focus, its text selected, when the
 //! dialog opens.
@@ -99,7 +111,7 @@ pub(super) fn show_default_hint(ui: &egui::Ui) -> bool {
 /// Before the dialog's body.
 pub(super) fn begin(ctx: &Context, layer: LayerId) -> Scope {
     let id = layer.id;
-    let pass = ctx.cumulative_pass_nr();
+    let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
     let mut state: State = ctx.data(|d| d.get_temp(state_id(id))).unwrap_or_default();
     if state.last_pass == 0 || state.last_pass + 1 < pass {
         // opening: not shown on the previous pass
@@ -167,7 +179,7 @@ pub(super) fn end(ctx: &Context, scope: Scope) {
             Some(field) => is_text_field(ctx, field) && focused_now != Some(field),
         };
         if let Some(button) = current.and_then(|c| c.primary.or(c.danger)).filter(|_| answers) {
-            let pass = ctx.cumulative_pass_nr();
+            let pass = ctx.cumulative_pass_nr_for(egui::ViewportId::ROOT);
             state.click = Some((button, pass + 1));
             ctx.request_repaint();
         }

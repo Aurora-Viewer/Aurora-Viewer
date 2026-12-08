@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/rlvF.glsl
+//     Copyright (c) 2018-2020, Kitty Barnett
+//     originally LGPL 2.1 only
+//   newview/rlveffects.cpp
+//     Copyright (c) 2021, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! RlvOverlayEffect::run (rlveffects.cpp, originally LGPL 2.1): compose after
 //! world labels and before HUD attachments. This also covers scene-only photos.
 use crate::OverlayEffect;
@@ -107,6 +121,6 @@ impl Overlays {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, &self.group, &[]);
         pass.set_bind_group(1, textures, &[]);
-        pass.draw(0..3, 0..effects.len() as u32);
+        pass.draw(0..6, 0..effects.len() as u32);
     }
 }

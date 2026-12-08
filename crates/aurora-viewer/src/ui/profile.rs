@@ -1,3 +1,30 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   llmessage/llcachename.cpp, llmessage/llcachename.h, llui/llfloater.cpp,
+//   llui/llfloater.h, newview/llfloaterprofile.cpp,
+//   newview/llfloaterprofile.h, newview/llfloaterprofiletexture.cpp,
+//   newview/llfloaterprofiletexture.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/llpanelprofile.cpp,
+//   newview/llpanelprofile.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofilepicks.cpp, newview/llpanelprofilepicks.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar profile windows, one per avatar, laid out like Firestorm's
 //! LLFloaterProfile (`newview/llfloaterprofile.cpp`, `llpanelprofile.cpp`,
 //! `llpanelprofilepicks.cpp`, `llpanelprofileclassifieds.cpp`,
@@ -35,11 +62,25 @@ use uuid::Uuid;
 /// Ask to open a profile from anywhere in the interface (names and agent
 /// links in text); the app reads it once per frame (LLAgentHandler).
 pub fn request_open(ctx: &egui::Context, id: Uuid) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("aurora_open_profile"), id));
+    request_open_in(ctx, NameScope::World, id);
 }
 
+/// `request_open` from a place that shows names in `scope` (a conversation
+/// names its people whoever is around: `ProfileUi::open_in`).
+pub fn request_open_in(ctx: &egui::Context, scope: NameScope, id: Uuid) {
+    // only the two places that name people in a text matter here; any other
+    // scope asks as the world does, the stricter one
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique("aurora_open_profile"), (scope == NameScope::Roster, id)));
+}
+
+#[cfg(test)]
 pub fn take_open_request(ctx: &egui::Context) -> Option<Uuid> {
-    ctx.data_mut(|d| d.remove_temp::<Uuid>(egui::Id::unique("aurora_open_profile")))
+    take_open_request_in(ctx).map(|(_, id)| id)
+}
+
+pub fn take_open_request_in(ctx: &egui::Context) -> Option<(NameScope, Uuid)> {
+    ctx.data_mut(|d| d.remove_temp::<(bool, Uuid)>(egui::Id::unique("aurora_open_profile")))
+        .map(|(roster, id)| (if roster { NameScope::Roster } else { NameScope::World }, id))
 }
 
 pub enum ProfileAction {
@@ -65,6 +106,9 @@ pub enum ProfileAction {
     },
     /// Chat of one of our groups (double-click in the group list).
     GroupChat(Uuid),
+    /// "Invite to group" (LLAvatarActions::inviteToGroup,
+    /// indra/newview/llavataractions.cpp): group picker then invitation.
+    InviteToGroup(Uuid),
     /// Picks and classifieds: "Show on map" / "Teleport"
     /// (LLFloaterWorldMap::trackLocation, gAgent.teleportViaLocation).
     ShowOnMap(DVec3),
@@ -97,6 +141,11 @@ const TAB_PICKS: usize = 2;
 const TAB_CLASSIFIEDS: usize = 3;
 const TAB_RL: usize = 4;
 const TAB_NOTES: usize = 5;
+/// The classic window's favorite: its description's least height (the
+/// fixed one it had), and what the rows under it are taken to need before
+/// they are first measured (#4986).
+const PICK_DESC_MIN_H: f32 = 80.0;
+const PICK_BELOW_GUESS: f32 = 110.0;
 
 /// Left column of the labels ("Name:", "Key:", "Info:"...), right-aligned.
 const LABEL_W: f32 = 60.0;
@@ -127,6 +176,7 @@ impl Edit {
 struct PickEdit {
     /// Nil for a pick being created.
     id: Uuid,
+    parcel: Uuid,
     name: String,
     desc: String,
     snapshot: Uuid,
@@ -216,9 +266,26 @@ struct Window {
     demo_classified: Option<bool>,
     /// Open a photo once the demo profile reply arrives.
     demo_photo: Option<(PictureSlot, bool)>,
+    /// Demo captures: the classic Picks tab clicks New once it shows.
+    demo_new_pick: bool,
+}
+
+enum CloseChoice {
+    Save,
+    Ignore,
+    Cancel,
 }
 
 impl Window {
+    fn answer_close(&mut self, choice: CloseChoice, actions: &mut Vec<ProfileAction>) {
+        match choice {
+            CloseChoice::Save if !save_all(self, actions) => return,
+            CloseChoice::Save | CloseChoice::Ignore => self.open = false,
+            CloseChoice::Cancel => {}
+        }
+        self.confirm_close = false;
+    }
+
     fn new(id: Uuid) -> Window {
         Window {
             id,
@@ -249,6 +316,103 @@ impl Window {
             notes_saved: false,
             demo_classified: None,
             demo_photo: None,
+            demo_new_pick: false,
+        }
+    }
+
+    /// A new pick or an explicit relocation asks the simulator for the parcel
+    /// it chose for those coordinates. A content-only save keeps that parcel.
+    fn save_pick(&mut self, actions: &mut Vec<ProfileAction>) -> bool {
+        if self.pick_save_waits() {
+            return false;
+        }
+        let Some((edit, base)) = &mut self.pick_edit else {
+            return true;
+        };
+        if edit == base {
+            return true;
+        }
+        let refresh = edit.id.is_nil() || edit.location.is_some();
+        let pick = pick_of(edit);
+        let id = pick.id;
+        edit.id = id;
+        edit.location = None;
+        *base = edit.clone();
+        self.pick_sel = Some(id);
+        actions.push(ProfileAction::Net(NetCommand::PickUpdate(Box::new(pick))));
+        if refresh {
+            self.asked.remove(&id);
+            self.ask(
+                id,
+                NetCommand::PickInfoRequest {
+                    creator: self.id,
+                    pick: id,
+                },
+                actions,
+            );
+        }
+        true
+    }
+
+    fn pick_save_waits(&self) -> bool {
+        self.pick_edit
+            .as_ref()
+            .is_some_and(|(e, base)| e != base && !e.id.is_nil() && e.location.is_none() && e.parcel.is_nil())
+    }
+
+    fn pick_wait_notice(&self, ui: &mut egui::Ui, p: &Palette, world: &World, actions: &mut Vec<ProfileAction>) {
+        if self.id != world.agent_id || (self.tab != TAB_PICKS && !self.pick_save_waits()) {
+            return;
+        }
+        let Some(id) = self.pick_edit.as_ref().map(|(e, _)| e.id).or(self.pick_sel) else {
+            return;
+        };
+        let Some(wait) = world.profiles.pick_retry_in(self.id, id, std::time::Instant::now()) else {
+            return;
+        };
+        ui.horizontal_wrapped(|ui| {
+            ui.label(aurora_i18n::tr!("voice-waiting-for-parcel"));
+            if wait.is_zero() {
+                if flat_button(ui, p, aurora_i18n::tr!("script-retry")).clicked() {
+                    actions.push(ProfileAction::Net(NetCommand::PickInfoRequest {
+                        creator: self.id,
+                        pick: id,
+                    }));
+                }
+            } else {
+                ui.ctx().request_repaint_after(wait);
+            }
+        });
+    }
+
+    /// Both styles edit a copy of the server's pick. A reply can resolve the
+    /// parcel while a name, description or picture is already being edited.
+    fn follow_pick(&mut self, info: &PickInfo) {
+        if let Some((edit, base)) = &mut self.pick_edit
+            && edit.id == info.id
+            && edit != base
+        {
+            // The simulator can also adjust the saved coordinates. A local
+            // Set Location remains the draft until Save or Cancel.
+            base.pos = info.pos_global;
+            base.parcel = info.parcel;
+            if edit.location.is_none() {
+                edit.pos = info.pos_global;
+                edit.parcel = info.parcel;
+            }
+            return;
+        }
+        let server = PickEdit {
+            id: info.id,
+            parcel: info.parcel,
+            name: info.name.clone(),
+            desc: info.desc.clone(),
+            snapshot: info.snapshot,
+            pos: info.pos_global,
+            location: None,
+        };
+        if self.pick_edit.as_ref().is_none_or(|(_, base)| *base != server) {
+            self.pick_edit = Some((server.clone(), server));
         }
     }
 
@@ -394,6 +558,28 @@ impl ProfileUi {
         }
     }
 
+    /// The residents whose profile is shown, written over `out`: RLVa asks
+    /// it for the giver of an inventory offer (`World::rlva_names_giver`).
+    /// LLAvatarActions::profileVisible is LLFloater::isShown: a minimized
+    /// window does not count, nor one that is not drawn (a resident whose
+    /// name the window may not show).
+    pub(crate) fn open_residents(&self, ctx: &egui::Context, world: &World, classic: bool, out: &mut std::collections::HashSet<Uuid>) {
+        out.clear();
+        out.extend(
+            self.windows
+                .iter()
+                .filter(|w| {
+                    let win_id = if classic {
+                        format!("profile-{}", w.id)
+                    } else {
+                        aurora::window_id(w.id)
+                    };
+                    w.open && world.rlva_shows_name(w.scope, w.id) && !widgets::floater_minimized(ctx, &win_id)
+                })
+                .map(|w| w.id),
+        );
+    }
+
     /// The windows open and the place each one names its resident from.
     #[cfg(test)]
     pub(crate) fn opened(&self) -> Vec<(Uuid, NameScope)> {
@@ -482,9 +668,11 @@ impl ProfileUi {
         // several at once: "edit:3", "compact:2"
         for option in option.split(':') {
             match option {
+                "classic" => {} // selected by the app; keep the chosen tab
                 "edit" => w.editing = true,
                 "form" => w.demo_classified = Some(false),
                 "publish" => w.demo_classified = Some(true),
+                "new-pick" => w.demo_new_pick = true,
                 "photo" => w.demo_photo = Some((PictureSlot::SecondLife, false)),
                 "first-photo" => {
                     w.tab = TAB_RL;
@@ -551,6 +739,19 @@ impl ProfileUi {
             if !world.rlva_shows_name(w.scope, w.id) {
                 continue;
             }
+            // Done and the close confirmation also work from other tabs. Merge
+            // the parcel into an existing draft before either style draws its buttons.
+            if w.id == world.agent_id
+                && w.pick_save_waits()
+                && let Some((edit, _)) = &w.pick_edit
+                && let Some(info) = world
+                    .profiles
+                    .picks
+                    .get(&edit.id)
+                    .filter(|p| p.creator == w.id && !p.parcel.is_nil())
+            {
+                w.follow_pick(info);
+            }
             if !classic {
                 let profile = world.profiles.get(&w.id);
                 if let Some(pr) = profile {
@@ -613,6 +814,7 @@ impl ProfileUi {
             floater.min_size = Vec2::new(500.0, 580.0);
             let own = w.id == world.agent_id;
             let shown = floater.show(ctx, p, &mut open, |ui| {
+                w.pick_wait_notice(ui, p, world, &mut actions);
                 if w.confirm_close {
                     unsaved_bar(ui, p, w, &mut actions);
                     ui.add_space(4.0);
@@ -839,14 +1041,17 @@ fn unsaved_bar(ui: &mut egui::Ui, p: &Palette, w: &mut Window, actions: &mut Vec
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if flat_button(ui, p, aurora_i18n::tr!("common-cancel")).clicked() {
-                        w.confirm_close = false;
+                        w.answer_close(CloseChoice::Cancel, actions);
                     }
                     if flat_button(ui, p, aurora_i18n::tr!("common-ignore")).clicked() {
-                        w.open = false;
+                        w.answer_close(CloseChoice::Ignore, actions);
                     }
-                    if flat_button(ui, p, aurora_i18n::tr!("common-save")).clicked() {
-                        save_all(w, actions);
-                        w.open = false;
+                    if ui
+                        .add_enabled_ui(!w.pick_save_waits(), |ui| flat_button(ui, p, aurora_i18n::tr!("common-save")))
+                        .inner
+                        .clicked()
+                    {
+                        w.answer_close(CloseChoice::Save, actions);
                     }
                 });
             });
@@ -875,7 +1080,10 @@ fn close_or_confirm(w: &mut Window, open: bool) {
     }
 }
 
-fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) {
+fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) -> bool {
+    if !w.save_pick(actions) {
+        return false;
+    }
     for (edit, key) in [
         (&mut w.about, "sl_about_text"),
         (&mut w.fl_about, "fl_about_text"),
@@ -887,17 +1095,6 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) {
             data.insert(key, edit.text.clone());
             actions.push(ProfileAction::Save { target: w.id, data });
         }
-    }
-    if let Some((e, base)) = &mut w.pick_edit
-        && e != base
-    {
-        // a new pick gets its id once: saved again, it is the same pick
-        let pick = pick_of(e);
-        e.id = pick.id;
-        e.location = None;
-        *base = e.clone();
-        w.pick_sel = Some(pick.id);
-        actions.push(ProfileAction::Net(NetCommand::PickUpdate(Box::new(pick))));
     }
     if let Some((e, base)) = &mut w.classified_edit
         && e != base
@@ -912,6 +1109,7 @@ fn save_all(w: &mut Window, actions: &mut Vec<ProfileAction>) {
             actions.push(ProfileAction::Net(NetCommand::ClassifiedUpdate(Box::new(classified_of(e)))));
         }
     }
+    true
 }
 
 /// The classified sent for an edit (LLPanelProfileClassified::sendUpdate): a
@@ -936,6 +1134,7 @@ fn classified_of(e: &ClassifiedEdit) -> aurora_net::ClassifiedInfo {
 fn pick_of(e: &PickEdit) -> PickInfo {
     PickInfo {
         id: if e.id.is_nil() { Uuid::new_v4() } else { e.id },
+        parcel: e.parcel,
         name: e.name.clone(),
         desc: e.desc.clone(),
         snapshot: e.snapshot,
@@ -974,13 +1173,9 @@ fn loading(ui: &mut egui::Ui, p: &Palette) {
 
 /// Text with emoji and clickable links, line by line.
 fn rich(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, world: &World, want_names: &mut HashSet<Uuid>, text: &str) {
-    for line in text.lines() {
-        if line.is_empty() {
-            ui.add_space(6.0);
-        } else {
-            super::chat::chat_text(ui, p, emoji, world, want_names, line, 12.5, p.ink, false);
-        }
-    }
+    super::chat::select::document(ui, p, "profile-rich-text", text, |ui, line| {
+        super::chat::chat_text(ui, p, emoji, world, want_names, line, 12.5, p.ink, false);
+    });
 }
 
 /// Bordered text: read with links, or edited (own profile).
@@ -1006,13 +1201,14 @@ fn text_area(
             .show(ui, |ui| {
                 // beside the scroll bar's strip once the text is longer
                 let width = ui.available_width();
-                ui.add_sized(
+                let field = ui.add_sized(
                     [width, size.y],
                     egui::TextEdit::multiline(&mut edit.text)
                         .desired_width(width)
                         .char_limit(max)
                         .font(egui::FontId::proportional(12.5)),
                 );
+                crate::ui::widgets::text_drag_autoscroll(ui, &field);
             });
         return;
     }
@@ -1318,7 +1514,7 @@ fn second_life_tab(
                     world.social.avatar_names.want(&partner);
                     let r = ui.add(
                         egui::Label::new(
-                            RichText::new(world.social.name_of(&partner))
+                            RichText::new(world.social.name_in(NameScope::Roster, &partner))
                                 .size(12.0)
                                 .color(super::colors::text(super::colors::get().chat_slurl)),
                         )
@@ -1328,7 +1524,7 @@ fn second_life_tab(
                         .on_hover_text(aurora_i18n::tr!("common-view-profile"))
                         .clicked()
                     {
-                        request_open(ui.ctx(), partner);
+                        super::context::request(ui.ctx(), super::context::CtxAction::RosterProfile(partner));
                     }
                 }
                 Some(_) => {
@@ -1379,13 +1575,9 @@ fn second_life_tab(
                 if !own {
                     ui.horizontal(|ui| {
                         ui.add_space(LABEL_W - 22.0);
-                        widgets::icon_button(
-                            ui,
-                            p,
-                            "users-plus",
-                            aurora_i18n::tr!("ui-profile-invite-to-group-coming-soon"),
-                            false,
-                        );
+                        if widgets::icon_button(ui, p, "users-plus", aurora_i18n::tr!("ui-context-invite-to-group"), true) {
+                            actions.push(ProfileAction::InviteToGroup(id));
+                        }
                     });
                 }
             });
@@ -1394,7 +1586,7 @@ fn second_life_tab(
                     .id_salt(("groups", id))
                     .max_height(groups_h - 8.0)
                     .auto_shrink([false, true])
-                    .show(ui, |ui| groups_list(ui, p, world, profile, own, actions));
+                    .show(ui, |ui| groups_list(ui, p, world, profile, own));
             });
         });
         ui.add_space(4.0);
@@ -1420,16 +1612,8 @@ fn second_life_tab(
     w.bottom_h = bottom.response.rect.height();
 }
 
-/// group_list: names as links (double-click: chat of one of our groups,
-/// there is no group profile in Aurora yet).
-fn groups_list(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    world: &World,
-    profile: Option<&AvatarProfile>,
-    own: bool,
-    actions: &mut Vec<ProfileAction>,
-) {
+/// The classic profile group list opens group info on a double-click.
+fn groups_list(ui: &mut egui::Ui, p: &Palette, world: &World, profile: Option<&AvatarProfile>, own: bool) {
     let Some(pr) = profile else {
         loading(ui, p);
         return;
@@ -1447,13 +1631,14 @@ fn groups_list(
     for g in groups {
         let member = world.groups.is_member(&g.id);
         let r = ui.add(egui::Label::new(RichText::new(&g.name).size(12.5).color(p.indigo_light)).sense(egui::Sense::click()));
-        let tip = if member {
-            aurora_i18n::tr!("ui-profile-double-click-group-chat")
+        let r = r.on_hover_text(aurora_i18n::tr!("common-view-info"));
+        if r.double_clicked() {
+            super::group_profile::request_open(ui.ctx(), g.id);
+        }
+        if member {
+            super::menu::context_menu(&r, p, |ui| super::context::group_menu(ui, p, world, g.id));
         } else {
-            aurora_i18n::tr!("ui-profile-group-profile-coming-soon")
-        };
-        if r.on_hover_text(tip).double_clicked() && member {
-            actions.push(ProfileAction::GroupChat(g.id));
+            super::context::group_link_menu(&r, p, world, g.id, Some(&g.name));
         }
     }
 }
@@ -1516,13 +1701,13 @@ fn action_buttons(ui: &mut egui::Ui, p: &Palette, world: &World, w: &Window, is_
             {
                 super::context::request(ui.ctx(), super::context::CtxAction::ShowOnMap(id));
             }
-            if ui
-                .add_enabled(
-                    super::context::can_pay_resident(world),
-                    egui::Button::new(aurora_i18n::tr!("common-pay")).min_size(size),
-                )
-                .clicked()
-            {
+            // Pay stays enabled under @pay: updateButtons
+            // (indra/newview/llpanelprofile.cpp) never tests it, and the
+            // click's LLAvatarActions::pay is refused where the pay window
+            // opens, with the "blocked" notice
+            // (RlvBehaviourToggleHandler<RLV_BHVR_PAY>,
+            // indra/newview/rlvhandler.cpp; here `App::open_pay`).
+            if ui.add(egui::Button::new(aurora_i18n::tr!("common-pay")).min_size(size)).clicked() {
                 crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::PayResident(id));
             }
         });
@@ -1549,8 +1734,20 @@ fn action_buttons(ui: &mut egui::Ui, p: &Palette, world: &World, w: &Window, is_
             } else {
                 aurora_i18n::tr!("ui-profile-add-friend")
             };
-            ui.add_enabled(false, egui::Button::new(friend_label).min_size(size))
-                .on_disabled_hover_text(aurora_i18n::tr!("ui-profile-coming-soon"));
+            // LLPanelProfileSecondLife::onCommitMenu, "add_friend" and
+            // "remove_friend" (indra/newview/llpanelprofile.cpp): both open
+            // their confirmation (LLAvatarActions::requestFriendshipDialog,
+            // removeFriendDialog); updateButtons shows one or the other and
+            // never disables it
+            if ui.add(egui::Button::new(friend_label).min_size(size)).clicked() {
+                use super::context::CtxAction;
+                let action = if is_friend {
+                    CtxAction::RemoveFriend(id)
+                } else {
+                    CtxAction::AddFriend(id)
+                };
+                super::context::request(ui.ctx(), action);
+            }
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
                 let bw = Vec2::new(col_w - 34.0, 20.0);
@@ -1589,8 +1786,9 @@ fn overflow_menu(
         if menu::item_if(ui, p, "map", aurora_i18n::tr!("common-map"), mappable) {
             super::context::request(ui.ctx(), super::context::CtxAction::ShowOnMap(id));
         }
-        let payable = super::context::can_pay_resident(world);
-        if menu::item_if(ui, p, "coin-filled", aurora_i18n::tr!("common-pay"), payable) {
+        // LLPanelProfileSecondLife::onEnableMenu has no rule for "pay": the
+        // entry stays enabled under @pay, like the button (`action_buttons`).
+        if menu::item(ui, p, "coin-filled", aurora_i18n::tr!("common-pay")) {
             crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::PayResident(id));
         }
         if menu::item(ui, p, "share", aurora_i18n::tr!("common-share")) {
@@ -1605,6 +1803,13 @@ fn overflow_menu(
             world.calls.voice_enabled,
         ) {
             crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::Call(id));
+        }
+        // menu_profile_other.xml's invite_to_group (LLPanelProfileSecondLife::
+        // onCommitMenu → LLAvatarActions::inviteToGroup, llpanelprofile.cpp):
+        // no enable callback, and never on our own profile (menu_profile_self.xml
+        // has none, mGroupInviteButton->setVisible(!own_profile))
+        if id != world.agent_id && menu::item(ui, p, "users-plus", aurora_i18n::tr!("ui-context-invite-to-group")) {
+            actions.push(ProfileAction::InviteToGroup(id));
         }
         let block = if blocked {
             aurora_i18n::tr!("common-unblock")
@@ -1646,7 +1851,7 @@ fn overflow_menu(
 fn copy_menu(ui: &mut egui::Ui, p: &Palette, world: &World, scope: NameScope, id: Uuid) {
     let names = &world.social.avatar_names;
     let display = names.get_in(scope, &id).map(|n| n.display(&names.options));
-    let legacy = world.legacy_name(&id);
+    let legacy = world.legacy_name_in(scope, &id);
     widgets::icon_menu(ui, p, "link-filled", aurora_i18n::tr!("common-copy-2"), |ui| {
         let display_name = aurora_i18n::tr!("ui-profile-copy-display-name");
         if menu::item_if(ui, p, "id-filled", display_name, display.is_some()) {
@@ -1738,12 +1943,12 @@ fn feed_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, web: &WebContext) {
 
 /// LLAvatarName::getAccountName ("first.last"), else
 /// LLCacheName::buildUsername from the legacy name.
-fn web_username(world: &World, scope: NameScope, id: &Uuid) -> Option<String> {
+pub(crate) fn web_username(world: &World, scope: NameScope, id: &Uuid) -> Option<String> {
     let names = &world.social.avatar_names;
     if let Some(u) = names.get_in(scope, id).map(|n| n.username.clone()).filter(|u| !u.is_empty()) {
         return Some(u.replace(' ', "."));
     }
-    world.legacy_name(id).map(|n| {
+    world.legacy_name_in(scope, id).map(|n| {
         let mut it = n.split_whitespace();
         let first = it.next().unwrap_or("");
         match it.next() {
@@ -1823,12 +2028,6 @@ fn picks_tab(
         loading(ui, p);
         return;
     };
-    let mut items = pr.picks.clone();
-    if let Some((e, _)) = &w.pick_edit
-        && e.id.is_nil()
-    {
-        items.push((Uuid::nil(), e.name.clone()));
-    }
     if own {
         ui.vertical_centered(|ui| {
             ui.label(
@@ -1841,10 +2040,12 @@ fn picks_tab(
         });
         ui.horizontal(|ui| {
             let creating = w.pick_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil());
-            let can_add = pr.picks.len() < picks_limit(world) && !creating && !world.rlva.has("showloc");
+            let can_add = pr.picks.len() < picks_limit(world) && !creating && !w.pick_save_waits() && !world.rlva.has("showloc");
+            let demo_click = can_add && std::mem::take(&mut w.demo_new_pick);
             if ui
                 .add_enabled(can_add, egui::Button::new(aurora_i18n::tr!("ui-profile-new")))
                 .clicked()
+                || demo_click
             {
                 w.pick_edit = Some((new_pick(world), PickEdit::default()));
                 w.pick_sel = Some(Uuid::nil());
@@ -1876,6 +2077,10 @@ fn picks_tab(
         });
         ui.add_space(4.0);
     }
+    // Listed after the buttons: a draft New just started is in the list
+    // this frame, so the selection stays on it (#4685).
+    let draft = w.pick_edit.as_ref().map(|(e, _)| e).filter(|e| e.id.is_nil());
+    let items = pick_items(&pr.picks, draft);
     if items.is_empty() {
         ui.add_space(120.0);
         ui.vertical_centered(|ui| {
@@ -1888,14 +2093,14 @@ fn picks_tab(
         });
         return;
     }
-    if w.pick_sel.is_none_or(|s| !items.iter().any(|(id, _)| *id == s)) {
-        w.pick_sel = items.first().map(|(id, _)| *id);
-    }
+    w.pick_sel = listed_pick_sel(w.pick_sel, &items);
     let height = ui.available_height() - 12.0;
     ui.horizontal_top(|ui| {
         let before = w.pick_sel;
         side_list(ui, p, &items, &mut w.pick_sel, height, "picks");
-        if before != w.pick_sel {
+        if before != w.pick_sel && w.pick_save_waits() {
+            w.pick_sel = before;
+        } else if before != w.pick_sel {
             // another pick: an unsaved new one is dropped
             w.pick_edit = None;
             w.confirm_delete = false;
@@ -1911,6 +2116,25 @@ fn picks_tab(
             }
         });
     });
+}
+
+/// The classic window's list of picks: the server's, then the one being
+/// created under the nil id, like the tab LLPanelProfilePicks::onClickNewBtn
+/// adds (indra/newview/llpanelprofilepicks.cpp).
+fn pick_items(picks: &[(Uuid, String)], draft: Option<&PickEdit>) -> Vec<(Uuid, String)> {
+    let mut items = picks.to_vec();
+    if let Some(e) = draft {
+        items.push((Uuid::nil(), e.name.clone()));
+    }
+    items
+}
+
+/// The selection kept while it is listed, else the first pick.
+fn listed_pick_sel(sel: Option<Uuid>, items: &[(Uuid, String)]) -> Option<Uuid> {
+    match sel {
+        Some(s) if items.iter().any(|(id, _)| *id == s) => Some(s),
+        _ => items.first().map(|(id, _)| *id),
+    }
 }
 
 /// A new pick at our position (LLPanelProfilePick::setAvatarId, null pick).
@@ -1931,6 +2155,7 @@ fn new_pick(world: &World) -> PickEdit {
     };
     PickEdit {
         id: Uuid::nil(),
+        parcel: Uuid::nil(),
         name,
         desc,
         snapshot,
@@ -1956,28 +2181,18 @@ fn pick_detail(
 ) {
     let (p, world, own) = (c.p, c.world, c.own);
     let info = world.profiles.picks.get(&sel);
-    if !sel.is_nil() && info.is_none() {
+    if !sel.is_nil() && info.is_none_or(|i| i.parcel.is_nil()) {
         w.ask(sel, NetCommand::PickInfoRequest { creator: w.id, pick: sel }, actions);
     }
     // our own picks are edited in a copy of the server's
     if own && let Some(i) = info {
-        let server = PickEdit {
-            id: i.id,
-            name: i.name.clone(),
-            desc: i.desc.clone(),
-            snapshot: i.snapshot,
-            pos: i.pos_global,
-            location: None,
-        };
-        let follow = match &w.pick_edit {
-            Some((e, base)) => e.id != i.id || (e == base && *base != server),
-            None => true,
-        };
-        if follow {
-            w.pick_edit = Some((server.clone(), server));
-        }
+        w.follow_pick(i);
     }
-    let width = (ui.available_width() - 8.0).min(300.0);
+    // panel_profile_pick.xml: the name, the description and the location
+    // follow the window's width (follows left|right), the picture keeps its
+    // size (follows left|top); every field stopped at 300 px (#4986)
+    let width = (ui.available_width() - 8.0).max(0.0);
+    let picture_w = width.min(300.0);
     ui.set_max_width(width);
     let (snapshot, pos, name, desc) = match (&w.pick_edit, info) {
         (Some((e, _)), _) if own => (e.snapshot, e.pos, e.name.clone(), e.desc.clone()),
@@ -1990,14 +2205,20 @@ fn pick_detail(
     if !snapshot.is_nil() {
         wanted_images.insert(snapshot);
     }
-    widgets::picture(
+    if widgets::picture(
         ui,
         p,
         c.images.get(&snapshot),
-        Vec2::new(width, width * 179.0 / 290.0),
+        Vec2::new(picture_w, picture_w * 179.0 / 290.0),
         "user-filled",
         "",
-    );
+    )
+    .on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo"))
+    .clicked()
+    {
+        // Same read-only preview as the Aurora profile: no asset id or export.
+        w.open_photo(PictureSlot::Pick(w.id), snapshot);
+    }
     ui.label(RichText::new(aurora_i18n::tr!("common-name-2")).size(12.0).strong().color(p.ink));
     if let (true, Some((e, _))) = (own, w.pick_edit.as_mut()) {
         ui.add(egui::TextEdit::singleline(&mut e.name).desired_width(width).char_limit(63));
@@ -2012,8 +2233,15 @@ fn pick_detail(
             .strong()
             .color(p.ink),
     );
-    // a fixed height: sizes taken from the space left would grow the window
-    let desc_h = 80.0;
+    // The description takes the height the pane has left (follows all),
+    // 80 px at the least: the pane's bottom is the bottom of the scroll
+    // area it is shown in, less what the rows under the description took
+    // at the frame before. The page is then as tall as the pane, never
+    // more, so the window does not grow from it (#4986).
+    let below_id = ui.scope_id().with(("pick_below", sel));
+    let below = ui.ctx().data(|d| d.get_temp::<f32>(below_id)).unwrap_or(PICK_BELOW_GUESS);
+    let room = ui.clip_rect().bottom() - ui.cursor().top() - below;
+    let desc_h = room.max(PICK_DESC_MIN_H).floor();
     if let (true, Some((e, _))) = (own, w.pick_edit.as_mut()) {
         egui::ScrollArea::vertical()
             .id_salt(("pick_desc", sel))
@@ -2022,10 +2250,11 @@ fn pick_detail(
             .show(ui, |ui| {
                 // beside the scroll bar's strip once the text is longer
                 let width = ui.available_width();
-                ui.add_sized(
+                let field = ui.add_sized(
                     [width, desc_h],
                     egui::TextEdit::multiline(&mut e.desc).desired_width(width).char_limit(1023),
                 );
+                crate::ui::widgets::text_drag_autoscroll(ui, &field);
             });
     } else {
         inset(ui, p, width, desc_h, |ui| {
@@ -2036,6 +2265,7 @@ fn pick_detail(
                 .show(ui, |ui| rich(ui, p, emoji, world, want_names, &desc));
         });
     }
+    let below_top = ui.cursor().top();
     ui.label(
         RichText::new(aurora_i18n::tr!("ui-profile-location-2"))
             .size(12.0)
@@ -2084,26 +2314,27 @@ fn pick_detail(
             let here = new_pick(world);
             if let Some((e, _)) = w.pick_edit.as_mut() {
                 e.pos = here.pos;
+                e.parcel = here.parcel;
                 e.location = here.location;
             }
         }
     });
-    let mut created = None;
+    let mut save = false;
+    let waiting = w.pick_save_waits();
     if own && let Some((e, base)) = w.pick_edit.as_mut() {
         widgets::divider(ui, p);
         ui.horizontal(|ui| {
             if e.id.is_nil() {
                 if ui.button(aurora_i18n::tr!("ui-profile-create-place")).clicked() {
-                    created = Some(pick_of(e));
+                    save = true;
                 }
             } else {
                 let dirty = e != base;
                 if ui
-                    .add_enabled(dirty, egui::Button::new(aurora_i18n::tr!("ui-profile-save-location")))
+                    .add_enabled(dirty && !waiting, egui::Button::new(aurora_i18n::tr!("ui-profile-save-location")))
                     .clicked()
                 {
-                    *base = e.clone();
-                    actions.push(ProfileAction::Net(NetCommand::PickUpdate(Box::new(pick_of(e)))));
+                    save = true;
                 }
                 if ui
                     .add_enabled(dirty, egui::Button::new(aurora_i18n::tr!("common-cancel")))
@@ -2114,10 +2345,15 @@ fn pick_detail(
             }
         });
     }
-    if let Some(pick) = created {
-        w.pick_sel = Some(pick.id);
-        w.pick_edit = None;
-        actions.push(ProfileAction::Net(NetCommand::PickUpdate(Box::new(pick))));
+    // what the rows under the description took, for its height at the next
+    // frame; a change is drawn again at once
+    let taken = (ui.cursor().top() - below_top).max(0.0).ceil();
+    if (taken - below).abs() > 0.5 {
+        ui.ctx().data_mut(|d| d.insert_temp(below_id, taken));
+        ui.ctx().request_discard("pick rows measured");
+    }
+    if save {
+        w.save_pick(actions);
     }
 }
 
@@ -2198,16 +2434,20 @@ fn classifieds_tab(
                 .id_salt(("classified", sel))
                 .max_height(height)
                 .auto_shrink([false, true])
-                .show(ui, |ui| classified_detail(ui, c, emoji, info, want_names, wanted_images, actions));
+                .show(ui, |ui| {
+                    classified_detail(ui, c, emoji, w, info, want_names, wanted_images, actions)
+                });
         });
     });
 }
 
 /// panel_profile_classified.xml (read only).
+#[allow(clippy::too_many_arguments)]
 fn classified_detail(
     ui: &mut egui::Ui,
     c: &TabCtx,
     emoji: &mut super::emoji::Emoji,
+    w: &mut Window,
     info: &aurora_net::ClassifiedInfo,
     want_names: &mut HashSet<Uuid>,
     wanted_images: &mut HashSet<Uuid>,
@@ -2218,14 +2458,19 @@ fn classified_detail(
     if !info.snapshot.is_nil() {
         wanted_images.insert(info.snapshot);
     }
-    widgets::picture(
+    if widgets::picture(
         ui,
         p,
         c.images.get(&info.snapshot),
         Vec2::new(width, width * 161.0 / 260.0),
         "user-filled",
         "",
-    );
+    )
+    .on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo"))
+    .clicked()
+    {
+        w.open_photo(PictureSlot::Classified(w.id), info.snapshot);
+    }
     ui.label(RichText::new(&info.name).size(14.0).strong().color(p.ink));
     let row = |ui: &mut egui::Ui, label: &str, value: &str| {
         ui.horizontal_top(|ui| {
@@ -2403,10 +2648,11 @@ fn notes_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, profile: Option<&Ava
         .show(ui, |ui| {
             // beside the scroll bar's strip once the notes are longer
             let width = ui.available_width();
-            ui.add_sized(
+            let field = ui.add_sized(
                 [width, size.y],
                 egui::TextEdit::multiline(&mut w.notes.text).desired_width(width).char_limit(65_530),
             );
+            crate::ui::widgets::text_drag_autoscroll(ui, &field);
         });
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -2422,6 +2668,310 @@ fn notes_tab(ui: &mut egui::Ui, c: &TabCtx, w: &mut Window, profile: Option<&Ava
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn profile_rich_text_copies_colour_emoji() {
+        use crate::ui::widgets::elide_tests::Frames;
+        use egui::{Event, Key, Modifiers, PointerButton};
+
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let p = crate::theme::Theme::default().palette();
+        let mut emoji = super::super::emoji::Emoji::load();
+        assert!(emoji.has('😀') && emoji.has('🐺'), "the colour emoji font is loaded");
+        for text in ["Before 😀 after 🐺 end", "Before 😀 after\n\nAnother 🐺 line"] {
+            let mut frames = Frames::new();
+            let mut names = HashSet::new();
+            let mut draw = |ui: &mut egui::Ui| rich(ui, &p, &mut emoji, &world, &mut names, text);
+            frames.run(Vec::new(), &mut draw);
+            let texts = frames.run(Vec::new(), &mut draw);
+            let at = texts
+                .iter()
+                .find(|t| t.source.starts_with("Before"))
+                .expect("profile text")
+                .rect
+                .center();
+            for pressed in [true, false] {
+                frames.run(
+                    vec![
+                        Event::PointerMoved(at),
+                        Event::PointerButton {
+                            pos: at,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        },
+                    ],
+                    &mut draw,
+                );
+            }
+            frames.run(
+                vec![Event::Key {
+                    key: Key::A,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }],
+                &mut draw,
+            );
+            let (_, output) = frames.run_with_output(vec![Event::Copy], &mut draw);
+            assert!(
+                output
+                    .commands
+                    .iter()
+                    .any(|c| matches!(c, egui::OutputCommand::CopyText(s) if s == text)),
+                "copy must retain the entire profile including emoji and paragraph breaks: {text:?}, got {:?}",
+                output.commands
+            );
+        }
+    }
+
+    /// New with picks already listed: the draft is listed in the same
+    /// frame, so the selection stays on it instead of going back to the
+    /// first pick (#4685).
+    #[test]
+    fn new_pick_stays_selected_beside_existing_picks() {
+        let picks = vec![
+            (Uuid::from_u128(1), "Beach".to_string()),
+            (Uuid::from_u128(2), "Workshop".to_string()),
+        ];
+        let draft = PickEdit {
+            name: "New pick".into(),
+            ..PickEdit::default()
+        };
+        let items = pick_items(&picks, Some(&draft));
+        assert_eq!(items.last(), Some(&(Uuid::nil(), "New pick".to_string())));
+        assert_eq!(listed_pick_sel(Some(Uuid::nil()), &items), Some(Uuid::nil()));
+        // without the draft (dropped or saved), the first pick is shown
+        let items = pick_items(&picks, None);
+        assert_eq!(listed_pick_sel(Some(Uuid::nil()), &items), Some(Uuid::from_u128(1)));
+        assert_eq!(listed_pick_sel(Some(Uuid::from_u128(2)), &items), Some(Uuid::from_u128(2)));
+        assert_eq!(listed_pick_sel(None, &[]), None);
+    }
+
+    /// One frame of our classic Favorites tab with two picks, New clicked
+    /// (the demo's click, on the button's own path): the draft is selected
+    /// and kept, not replaced by the first pick (#4685).
+    #[test]
+    fn classic_new_pick_beside_existing_picks_is_selected() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(4685);
+        world.profiles.merge_picks(
+            world.agent_id,
+            vec![(Uuid::from_u128(1), "Beach".into()), (Uuid::from_u128(2), "Workshop".into())],
+        );
+        let p = crate::theme::Theme::default().palette();
+        let mut emoji = super::super::emoji::Emoji::load();
+        let images = HashMap::new();
+        let c = TabCtx {
+            p: &p,
+            world: &world,
+            images: &images,
+            own: true,
+        };
+        let mut w = Window::new(world.agent_id);
+        w.tab = TAB_PICKS;
+        w.demo_new_pick = true;
+        let mut actions = Vec::new();
+        Frames::new().run(Vec::new(), &mut |ui: &mut egui::Ui| {
+            picks_tab(ui, &c, &mut emoji, &mut w, &mut HashSet::new(), &mut HashSet::new(), &mut actions);
+        });
+        assert!(!w.demo_new_pick, "New was clicked");
+        assert_eq!(w.pick_sel, Some(Uuid::nil()));
+        assert!(w.pick_edit.as_ref().is_some_and(|(e, _)| e.id.is_nil()), "the draft is kept");
+    }
+
+    #[test]
+    fn classic_profile_double_click_opens_member_and_nonmember_groups() {
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(4516);
+        let p = crate::theme::Theme::default().palette();
+        let mut emoji = super::super::emoji::Emoji::load();
+        let images = HashMap::new();
+        for (resident, member) in [(world.agent_id, true), (Uuid::from_u128(4517), false)] {
+            let id = Uuid::from_u128(resident.as_u128() + 10);
+            let name = "Builders";
+            world.profiles.merge_groups(
+                resident,
+                vec![aurora_net::profile::ProfileGroup {
+                    id,
+                    name: name.into(),
+                    insignia: Uuid::nil(),
+                }],
+            );
+            if member {
+                world.groups.groups.push(aurora_net::GroupMembership {
+                    id,
+                    name: name.into(),
+                    insignia: Uuid::nil(),
+                    powers: 0,
+                    accept_notices: false,
+                    list_in_profile: true,
+                    contribution: 0,
+                });
+            }
+            let c = TabCtx {
+                p: &p,
+                world: &world,
+                images: &images,
+                own: resident == world.agent_id,
+            };
+            let mut w = Window::new(resident);
+            let mut actions = Vec::new();
+            let mut draw = |ui: &mut egui::Ui| {
+                second_life_tab(
+                    ui,
+                    &c,
+                    &mut emoji,
+                    &images,
+                    &mut w,
+                    "Resident",
+                    &mut HashSet::new(),
+                    &mut HashSet::new(),
+                    &mut actions,
+                    &mut None,
+                );
+            };
+            let mut frames = Frames::new();
+            frames.run(Vec::new(), &mut draw);
+            let texts = frames.run(Vec::new(), &mut draw);
+            let pos = painted(&texts, name).rect.center();
+            for pressed in [true, false, true, false] {
+                frames.run(
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    &mut draw,
+                );
+            }
+            assert_eq!(
+                super::super::group_profile::take_open_request(&frames.ctx),
+                Some(id),
+                "member {member}"
+            );
+            assert!(!actions.iter().any(|a| matches!(a, ProfileAction::GroupChat(_))));
+        }
+    }
+
+    #[test]
+    fn classic_pick_and_classified_pictures_open_the_read_only_preview() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let p = crate::theme::Theme::default().palette();
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let snapshot = Uuid::from_u128(3869);
+        let pick = PickInfo {
+            id: Uuid::from_u128(3870),
+            parcel: Uuid::from_u128(3871),
+            snapshot,
+            ..Default::default()
+        };
+        world.profiles.picks.insert(pick.id, pick.clone());
+        world.profiles.parcels.insert(
+            pick.parcel,
+            aurora_net::ParcelSummary {
+                id: pick.parcel,
+                ..Default::default()
+            },
+        );
+        let classified = aurora_net::ClassifiedInfo {
+            snapshot,
+            ..Default::default()
+        };
+        let mut emoji = super::super::emoji::Emoji::load();
+        let images = HashMap::new();
+        let c = TabCtx {
+            p: &p,
+            world: &world,
+            images: &images,
+            own: false,
+        };
+        for is_pick in [true, false] {
+            let mut frames = Frames::new();
+            let mut w = Window::new(Uuid::from_u128(3868));
+            let mut names = HashSet::new();
+            let mut wanted = HashSet::new();
+            let mut actions = Vec::new();
+            let mut draw = |ui: &mut egui::Ui| {
+                let mut child = ui
+                    .new_child(egui::UiBuilder::new().max_rect(egui::Rect::from_min_size(egui::pos2(40.0, 40.0), Vec2::new(300.0, 700.0))));
+                if is_pick {
+                    pick_detail(&mut child, &c, &mut emoji, &mut w, pick.id, &mut names, &mut wanted, &mut actions);
+                } else {
+                    classified_detail(
+                        &mut child,
+                        &c,
+                        &mut emoji,
+                        &mut w,
+                        &classified,
+                        &mut names,
+                        &mut wanted,
+                        &mut actions,
+                    );
+                }
+            };
+            frames.run(Vec::new(), &mut draw);
+            let pos = egui::pos2(100.0, 100.0);
+            for pressed in [true, false] {
+                frames.run(
+                    vec![
+                        egui::Event::PointerMoved(pos),
+                        egui::Event::PointerButton {
+                            pos,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: egui::Modifiers::NONE,
+                        },
+                    ],
+                    &mut draw,
+                );
+            }
+            let photo = w.photo.expect("click opens the preview");
+            assert_eq!(photo.asset, snapshot);
+            assert!(matches!(
+                (is_pick, photo.slot),
+                (true, PictureSlot::Pick(_)) | (false, PictureSlot::Classified(_))
+            ));
+            assert!(actions.is_empty(), "viewing a photo sends no command");
+        }
+    }
+
+    /// A profile asked for from a place that names its resident (a group's
+    /// founder, a conversation) opens under RLVa's `@shownames`; one asked
+    /// for from the world around us does not (issue #3547).
+    #[test]
+    fn a_profile_asked_from_a_place_that_names_the_resident_opens_under_shownames() {
+        let ctx = egui::Context::default();
+        let id = Uuid::from_u128(0x35475);
+        request_open_in(&ctx, NameScope::Roster, id);
+        assert_eq!(take_open_request_in(&ctx), Some((NameScope::Roster, id)));
+        request_open(&ctx, id);
+        assert_eq!(take_open_request_in(&ctx), Some((NameScope::World, id)));
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.rlva.configure(true);
+        world.apply(aurora_net::NetEvent::Chat(aurora_net::ChatMessage {
+            from_name: "Privacy fixture".into(),
+            source_id: Uuid::from_u128(1),
+            owner_id: world.agent_id,
+            source_type: aurora_net::ChatSourceType::Object,
+            chat_type: aurora_net::ChatType::OwnerSay,
+            region: None,
+            position: glam::Vec3::ZERO,
+            message: "@shownames=n".into(),
+        }));
+        let mut ui = ProfileUi::default();
+        ui.open_in(&mut world, NameScope::World, id);
+        assert!(ui.windows.is_empty(), "the world's name is hidden");
+        ui.open_in(&mut world, NameScope::Roster, id);
+        assert_eq!(ui.windows.len(), 1, "a group's founder opens");
+    }
 
     /// Inventory released on another resident's profile gives it to them, in
     /// both styles, wherever on the window; never on our own, nor beside it
@@ -2581,6 +3131,111 @@ mod tests {
         }
     }
 
+    /// LLPanelProfileSecondLife::updateButtons (indra/newview/llpanelprofile.cpp)
+    /// leaves Pay enabled under @pay: the click reaches the pay window's
+    /// opening, which is what refuses (`App::open_pay`).
+    #[test]
+    fn classic_profile_pay_button_stays_enabled_under_rlva_pay() {
+        use crate::ui::context::{CtxAction, take_requests};
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.rlva.configure(true);
+        let id = Uuid::from_u128(7);
+        let p = crate::theme::Theme::default().palette();
+        let w = Window::new(id);
+        let mut actions = Vec::new();
+        let mut frames = Frames::new();
+        for restricted in [false, true] {
+            if restricted {
+                assert!(world.rlva.receive(&aurora_net::ChatMessage {
+                    from_name: String::new(),
+                    source_id: Uuid::from_u128(9000),
+                    owner_id: Uuid::from_u128(1),
+                    source_type: aurora_net::ChatSourceType::Object,
+                    chat_type: aurora_net::ChatType::OwnerSay,
+                    region: None,
+                    position: glam::Vec3::ZERO,
+                    message: "@pay=n".into(),
+                }));
+            }
+            assert_eq!(world.rlva_can_pay(), !restricted);
+            let mut point = egui::Pos2::ZERO;
+            for _ in 0..2 {
+                let texts = frames.run(Vec::new(), |ui| action_buttons(ui, &p, &world, &w, false, &mut actions));
+                point = painted(&texts, aurora_i18n::tr!("common-pay")).rect.center();
+            }
+            for pressed in [true, false] {
+                frames.run(
+                    vec![
+                        egui::Event::PointerMoved(point),
+                        egui::Event::PointerButton {
+                            pos: point,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    |ui| action_buttons(ui, &p, &world, &w, false, &mut actions),
+                );
+            }
+            let requests = take_requests(&frames.ctx);
+            assert!(
+                matches!(requests.as_slice(), [CtxAction::PayResident(target)] if *target == id),
+                "restricted {restricted}: {} request(s)",
+                requests.len()
+            );
+            assert!(actions.is_empty());
+        }
+    }
+
+    /// LLPanelProfileSecondLife::onCommitMenu (indra/newview/llpanelprofile.cpp):
+    /// the button asks for the friendship of a stranger and for the removal
+    /// of a friend; both go through the shared actions, which confirm first.
+    #[test]
+    fn classic_profile_friend_button_adds_a_stranger_and_removes_a_friend() {
+        use crate::ui::context::{CtxAction, take_requests};
+        use crate::ui::widgets::elide_tests::{Frames, painted};
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let id = Uuid::from_u128(7);
+        let p = crate::theme::Theme::default().palette();
+        let w = Window::new(id);
+        let mut actions = Vec::new();
+        let mut frames = Frames::new();
+        for is_friend in [false, true] {
+            let label = if is_friend {
+                aurora_i18n::tr!("ui-profile-remove-friend")
+            } else {
+                aurora_i18n::tr!("ui-profile-add-friend")
+            };
+            let mut point = egui::Pos2::ZERO;
+            for _ in 0..2 {
+                let texts = frames.run(Vec::new(), |ui| action_buttons(ui, &p, &world, &w, is_friend, &mut actions));
+                point = painted(&texts, label).rect.center();
+            }
+            for pressed in [true, false] {
+                frames.run(
+                    vec![
+                        egui::Event::PointerMoved(point),
+                        egui::Event::PointerButton {
+                            pos: point,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    |ui| action_buttons(ui, &p, &world, &w, is_friend, &mut actions),
+                );
+            }
+            let requests = take_requests(&frames.ctx);
+            match requests.as_slice() {
+                [CtxAction::RemoveFriend(target)] if is_friend => assert_eq!(*target, id),
+                [CtxAction::AddFriend(target)] if !is_friend => assert_eq!(*target, id),
+                other => panic!("friend {is_friend}: {} request(s)", other.len()),
+            }
+            assert!(actions.is_empty());
+        }
+    }
+
     #[test]
     fn edit_follows_the_server_until_changed() {
         let mut e = Edit::default();
@@ -2592,6 +3247,97 @@ mod tests {
         e.text = "a".into();
         e.sync("c");
         assert_eq!(e.text, "c");
+    }
+
+    #[test]
+    fn editing_pick_contents_preserves_the_saved_parcel_and_position() {
+        let mut edit = PickEdit {
+            id: Uuid::from_u128(41),
+            parcel: Uuid::from_u128(42),
+            pos: DVec3::new(300_001.0, 300_002.0, 30.0),
+            ..Default::default()
+        };
+        edit.name = "Changed name".into();
+        edit.desc = "Changed description".into();
+        edit.snapshot = Uuid::from_u128(43);
+        let saved = pick_of(&edit);
+        assert_eq!(saved.parcel, Uuid::from_u128(42));
+        assert_eq!(saved.pos_global, edit.pos);
+        assert_eq!(saved.id, edit.id);
+        assert_eq!(saved.snapshot, edit.snapshot);
+    }
+
+    #[test]
+    fn relocating_a_pick_refreshes_its_parcel_and_keeps_newer_content_edits() {
+        let owner = Uuid::from_u128(40);
+        let mut w = Window::new(owner);
+        let mut info = PickInfo {
+            id: Uuid::from_u128(41),
+            parcel: Uuid::from_u128(42),
+            pos_global: DVec3::new(256_001.0, 256_002.0, 30.0),
+            ..Default::default()
+        };
+        w.follow_pick(&info);
+        w.asked.insert(info.id);
+        let (edit, _) = w.pick_edit.as_mut().unwrap();
+        edit.pos.x += 256.0;
+        edit.parcel = Uuid::nil();
+        edit.location = Some("Moved".into());
+        let mut actions = Vec::new();
+        w.save_pick(&mut actions);
+        assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::PickUpdate(pick)),
+            ProfileAction::Net(NetCommand::PickInfoRequest { creator, pick: id })]
+            if pick.parcel.is_nil() && pick.pos_global.x == 256_257.0 && *creator == owner && *id == info.id));
+        w.ask(
+            info.id,
+            NetCommand::PickInfoRequest {
+                creator: owner,
+                pick: info.id,
+            },
+            &mut actions,
+        );
+        assert_eq!(actions.len(), 2);
+
+        let (edit, _) = w.pick_edit.as_mut().unwrap();
+        edit.desc = "New description".into();
+        let expected = edit.pos;
+        actions.clear();
+        assert!(!save_all(&mut w, &mut actions)); // Done or Save while waiting
+        close_or_confirm(&mut w, false);
+        w.answer_close(CloseChoice::Save, &mut actions);
+        assert!(w.open && w.confirm_close && has_unsaved(&w) && actions.is_empty());
+        w.answer_close(CloseChoice::Cancel, &mut actions);
+        assert!(w.open && !w.confirm_close && w.pick_save_waits());
+        info.pos_global = expected + DVec3::new(0.0, 0.0, 0.001);
+        info.parcel = Uuid::from_u128(43);
+        w.follow_pick(&info);
+        assert!(actions.is_empty() && has_unsaved(&w)); // receiving is never saving
+        close_or_confirm(&mut w, false);
+        w.answer_close(CloseChoice::Save, &mut actions);
+        assert!(!w.open && !w.confirm_close);
+        assert!(matches!(&actions[..], [ProfileAction::Net(NetCommand::PickUpdate(pick))]
+            if pick.parcel == info.parcel && pick.pos_global == info.pos_global && pick.desc == "New description"));
+
+        let (edit, _) = w.pick_edit.as_mut().unwrap();
+        edit.pos.y += 256.0;
+        edit.parcel = Uuid::nil();
+        edit.location = Some("Moved again".into());
+        w.follow_pick(&info);
+        let (edit, base) = w.pick_edit.as_ref().unwrap();
+        assert!(edit.parcel.is_nil() && edit.location.is_some());
+        assert_eq!(base.parcel, info.parcel);
+        let mut blocked = Window::new(owner);
+        let mut draft = PickEdit {
+            id: info.id,
+            ..Default::default()
+        };
+        blocked.pick_edit = Some((draft.clone(), draft.clone()));
+        draft.desc = "Discard this".into();
+        blocked.pick_edit.as_mut().unwrap().0 = draft;
+        close_or_confirm(&mut blocked, false);
+        actions.clear();
+        blocked.answer_close(CloseChoice::Ignore, &mut actions);
+        assert!(!blocked.open && !blocked.confirm_close && actions.is_empty());
     }
 
     #[test]

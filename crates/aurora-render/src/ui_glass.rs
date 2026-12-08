@@ -4,7 +4,8 @@
 //! The world's labels (`ui_world`) are drawn under the HUD attachments, and
 //! the windows over them: the labels sample a blur of the scene alone, made
 //! where they are, and the windows a blur of the scene with its labels and
-//! the HUD attachments.
+//! the HUD attachments. Preferences › Accessibility › Disable glass
+//! (`set_ui_blur`) skips the blur; the viewer also makes surfaces opaque.
 
 use std::sync::Arc;
 
@@ -48,6 +49,13 @@ pub fn glass_diamond(rect: egui::Rect, opacity: f32, shade: f32) -> egui::Shape 
 }
 
 fn region(rect: egui::Rect, radius: f32, opacity: f32, shade: f32, diamond: bool) -> egui::Shape {
+    blur_region(super::ui_blur::enabled(), rect, radius, opacity, shade, diamond)
+}
+
+fn blur_region(enabled: bool, rect: egui::Rect, radius: f32, opacity: f32, shade: f32, diamond: bool) -> egui::Shape {
+    if !enabled {
+        return egui::Shape::Noop;
+    }
     egui::Shape::Callback(egui::PaintCallback {
         rect,
         callback: Arc::new(Region {
@@ -57,6 +65,25 @@ fn region(rect: egui::Rect, radius: f32, opacity: f32, shade: f32, diamond: bool
             diamond,
         }),
     })
+}
+
+/// A glass region (`glass_region`, `glass_panel`'s blur) drawn `by` times
+/// bigger: its rect is scaled with the shapes around it, its radius is not
+/// (the viewer's bars at their own scale). Whether `shape` was one.
+pub fn scale_glass_radius(shape: &mut egui::Shape, by: f32) -> bool {
+    let egui::Shape::Callback(callback) = shape else {
+        return false;
+    };
+    let Some(region) = callback.callback.downcast_ref::<Region>() else {
+        return false;
+    };
+    callback.callback = Arc::new(Region {
+        radius: region.radius * by,
+        opacity: region.opacity,
+        shade: region.shade,
+        diamond: region.diamond,
+    });
+    true
 }
 
 pub(crate) fn requested(primitives: &[egui::ClippedPrimitive]) -> bool {
@@ -293,6 +320,29 @@ fn rounded_mesh(rect: egui::Rect, radius: f32, texture: egui::TextureId, screen:
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_glass_region_scaled_keeps_its_look_at_its_new_size() {
+        let mut shape = super::blur_region(
+            true,
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 20.0)),
+            6.0,
+            0.5,
+            0.8,
+            false,
+        );
+        assert!(super::scale_glass_radius(&mut shape, 1.5));
+        let egui::Shape::Callback(callback) = &shape else {
+            panic!("a callback")
+        };
+        let region = callback.callback.downcast_ref::<super::Region>().expect("a glass region");
+        assert_eq!(
+            (region.radius, region.opacity, region.shade, region.diamond),
+            (9.0, 0.5, 0.8, false)
+        );
+        let mut other = egui::Shape::Noop;
+        assert!(!super::scale_glass_radius(&mut other, 1.5));
+    }
+
     use super::*;
 
     #[test]
@@ -395,5 +445,12 @@ mod tests {
             }
         }
         assert!(tints > 0, "the tinted frame is still drawn");
+    }
+
+    #[test]
+    fn disable_glass_skips_the_blur_callback() {
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(40.0, 20.0));
+        assert!(matches!(blur_region(false, rect, 8.0, 1.0, 1.0, false), egui::Shape::Noop));
+        assert!(matches!(blur_region(true, rect, 8.0, 1.0, 1.0, false), egui::Shape::Callback(_)));
     }
 }

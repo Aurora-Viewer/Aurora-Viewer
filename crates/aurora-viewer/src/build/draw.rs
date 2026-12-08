@@ -1,17 +1,32 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmanip.cpp, newview/llmanip.h, newview/llreflectionmap.cpp,
+//   newview/llreflectionmap.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/colors.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Drawing 3D handles and guides with egui over the scene: lines clipped at
 //! the near plane, shaded triangles sorted back to front, labels.
 
 use super::geom::Cam;
 use crate::theme::Palette;
+use aurora_render::WORLD_OVERLAY_NEAR_W;
 use egui::{Color32, FontId, Pos2, Shape, Stroke};
-use glam::{Quat, Vec3, Vec4};
-
-const NEAR_W: f32 = 0.02;
+use glam::{Quat, Vec3};
 
 pub struct Painter3d<'a> {
     pub painter: egui::Painter,
     pub cam: &'a Cam,
-    /// Colors of the theme: handles and guides take them like a window does.
+    /// Colors of the theme: handles take them like a window does; the guides
+    /// stay white (`GRIDLINE`).
     pub pal: Palette,
     /// Triangles waiting for the depth sort: (depth, points, color).
     tris: Vec<(f32, [Pos2; 3], Color32)>,
@@ -27,9 +42,23 @@ pub fn rgba(r: f32, g: f32, b: f32, a: f32) -> Color32 {
 }
 
 /// Color of a grid axis, shared by the manipulators and the X / Y / Z fields
-/// of the build window: the red, green and blue of the palette.
+/// of the build window: the red, green and blue of the palette. Z has its
+/// own colour, which the interface accent leaves alone (#3657).
 pub fn axis_color(p: &Palette, axis: usize) -> Color32 {
-    [p.danger, p.success, p.indigo_light][axis.min(2)]
+    [p.danger, p.success, p.axis_z][axis.min(2)]
+}
+
+/// The snap guides, rulers, compass labels and plane grid of the
+/// manipulators: white whatever the theme, over the dark shadow of
+/// `guide_line` and `text` (`GridlineColor`, skins/default/colors.xml, read by
+/// LLManip::setupSnapGuideRenderPass). The theme's ink is dark in the light
+/// theme and vanished over a dark scene (#5214).
+pub const GRIDLINE: Color32 = Color32::WHITE;
+
+/// Neutral grey of the free-rotate sphere and the roll ring
+/// (LLManipRotate::render): the same in every theme.
+pub fn manip_grey(level: f32, alpha: f32) -> Color32 {
+    rgba(level, level, level, alpha)
 }
 
 /// Same color, alpha multiplied.
@@ -55,16 +84,7 @@ impl<'a> Painter3d<'a> {
     }
 
     fn clip_segment(&self, a: Vec3, b: Vec3) -> Option<(Pos2, Pos2)> {
-        let (mut ca, mut cb) = (self.cam.clip(a), self.cam.clip(b));
-        if ca.w < NEAR_W && cb.w < NEAR_W {
-            return None;
-        }
-        let cut = |p: Vec4, q: Vec4| p + (q - p) * ((NEAR_W - p.w) / (q.w - p.w));
-        if ca.w < NEAR_W {
-            ca = cut(ca, cb);
-        } else if cb.w < NEAR_W {
-            cb = cut(cb, ca);
-        }
+        let [ca, cb] = aurora_render::clip_world_line(self.cam.clip(a), self.cam.clip(b))?;
         Some((self.cam.clip_to_screen(ca), self.cam.clip_to_screen(cb)))
     }
 
@@ -121,7 +141,7 @@ impl<'a> Painter3d<'a> {
     /// theme are flat.
     pub fn tri_plain(&mut self, a: Vec3, b: Vec3, c: Vec3, color: Color32) {
         let (ca, cb, cc) = (self.cam.clip(a), self.cam.clip(b), self.cam.clip(c));
-        if ca.w < NEAR_W || cb.w < NEAR_W || cc.w < NEAR_W {
+        if ca.w < WORLD_OVERLAY_NEAR_W || cb.w < WORLD_OVERLAY_NEAR_W || cc.w < WORLD_OVERLAY_NEAR_W {
             return;
         }
         let depth = (ca.w + cb.w + cc.w) / 3.0;

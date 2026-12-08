@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lleventnotifier.cpp, newview/lleventnotifier.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llpanelplaceinfo.cpp, newview/llpanelplaceinfo.h,
+//   llinventory/llparcel.cpp, llinventory/llparcel.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The details pane of Aurora's search window: the selected row's picture
 //! or date first, its name and its rating, its figures, labelled fields and
 //! text, the actions in a bar at the bottom. What it shows and does is what
@@ -12,9 +26,11 @@ use crate::theme::Palette;
 use crate::ui::context::{self, CtxAction};
 use crate::ui::place_details::{self, Ctx};
 use crate::ui::{colors, menu, place_card, widgets};
+use crate::world::names::NameScope;
 use crate::world::place_details::{Place, Source, Stage};
 use crate::world::profiles::{self, Online};
 use crate::world::search::{self, Key, Row, RowIcon, Tab, Value};
+use aurora_i18n::UiUpper;
 use aurora_net::profile::classified_flags;
 use egui::{Color32, FontId, Pos2, Rect, RichText, Sense, Vec2};
 use glam::DVec3;
@@ -35,6 +51,9 @@ pub(super) fn show(
     row: Option<&Row>,
     actions: &mut Vec<SearchAction>,
 ) {
+    if tab == Tab::Places && super::web_place_details(ui, c, key, actions) {
+        return;
+    }
     let name = row.map_or("", |r| r.name.as_str());
     match (tab, key) {
         (Tab::People, Key::Id(id)) => person(ui, c, pics, wanted_pics, id, name),
@@ -100,7 +119,7 @@ fn stats(ui: &mut egui::Ui, p: &Palette, items: &[(&str, String)]) {
 fn caps(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.add_space(2.0);
     ui.label(
-        RichText::new(text.to_uppercase())
+        RichText::new(text.ui_upper())
             .size(11.0)
             .color(p.muted)
             .family(crate::ui::fonts::semibold(ui.ctx())),
@@ -142,8 +161,12 @@ fn person(
         wanted_pics.insert(id);
     }
     c.want_names.insert(id);
-    let name = world.social.avatar_names.complete(&id).unwrap_or_else(|| row_name.to_owned());
-    let gear = |ui: &mut egui::Ui| context::avatar_list_menu(ui, p, world, id, context::AvatarList::Name);
+    let name = world
+        .social
+        .avatar_names
+        .complete_in(NameScope::Roster, &id)
+        .unwrap_or_else(|| row_name.to_owned());
+    let gear = |ui: &mut egui::Ui| context::avatar_roster_menu(ui, p, world, id, context::AvatarList::Search);
     let buttons = [
         Btn::new("user-filled", aurora_i18n::tr!("search-aurora-profile")).primary(),
         Btn::new("message-circle-filled", aurora_i18n::tr!("search-aurora-message")).enabled(!own),
@@ -197,7 +220,7 @@ fn person(
     });
     let act = |a: CtxAction| context::request(ui.ctx(), a);
     match clicked {
-        Some(0) => act(CtxAction::Profile(id)),
+        Some(0) => act(CtxAction::RosterProfile(id)),
         Some(1) => act(CtxAction::Im(id)),
         Some(2) => act(CtxAction::OfferTeleport(id)),
         Some(3) => act(CtxAction::AddFriend(id)),
@@ -546,7 +569,7 @@ fn date_banner(ui: &mut egui::Ui, p: &Palette, start: i64, minutes: u32) {
                 let font = crate::ui::fonts::semibold(ui.ctx());
                 let mon = crate::ui::land::months()[(month.max(1) - 1).min(11)]
                     .trim_end_matches('.')
-                    .to_uppercase();
+                    .ui_upper();
                 let m = ui.painter().layout_no_wrap(mon, FontId::new(11.0, font.clone()), p.violet_light);
                 widgets::paint_ink_centered(ui.painter(), m, Pos2::new(rect.center().x, rect.top() + 7.0), p.violet_light);
                 let d = ui.painter().layout_no_wrap(day.to_string(), FontId::new(24.0, font), p.ink);

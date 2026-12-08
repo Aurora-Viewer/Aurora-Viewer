@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lljoystickbutton.cpp, newview/lljoystickbutton.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The photo viewfinder in the app (`ui::viewfinder`, the logic in
 //! `snapshot::viewfinder`): the depth under the AF point asked of the
 //! renderer and the hunt it starts, the avatar's face the focus takes, the
@@ -50,6 +62,65 @@ impl App {
         (at.x * w as f32, at.y * h as f32)
     }
 
+    /// While the viewfinder shows: its view, for the next opening once it
+    /// closes. None in mouselook: the view is the avatar's aim, which a
+    /// later opening outside mouselook could not take.
+    fn vf_keep_view(&mut self) {
+        let Some(origin) = self.world.main_origin() else {
+            return;
+        };
+        self.snapshots.view_kept = (!self.camera.mouselook()).then(|| vf::KeptView {
+            eye: crate::camera::presets::to_global(origin, self.camera.position),
+            at: crate::camera::presets::to_global(origin, self.camera.target),
+            avatar: crate::camera::presets::to_global(origin, self.world.agent.position),
+            fov: self.settings.camera.fov,
+            free: self.camera.free().is_some(),
+        });
+    }
+
+    /// The viewfinder opens: the camera goes back to the view it had when
+    /// it last closed (`vf_keep_view`), with its field of view, flown by
+    /// the free camera again if it was. Not in mouselook, nor while RLVa
+    /// holds the camera (as for a preset), nor past the draw distance (as
+    /// for a place preset), nor once the avatar has moved away from where
+    /// it stood (#4604, `vf::KEPT_VIEW_MOVE_MAX`): the view stays where it
+    /// is then. Whether the view came back (its tilt follows it:
+    /// `vf::tilt_back`).
+    fn vf_view_back(&mut self) -> bool {
+        let Some(kept) = self.snapshots.view_kept else {
+            return false;
+        };
+        if !self.in_world() || self.camera.mouselook() || self.world.rlva.camera_preset_locked(uuid::Uuid::nil()) {
+            return false;
+        }
+        let Some(origin) = self.world.main_origin() else {
+            return false;
+        };
+        let reach = self.settings.draw_distance.max(64.0);
+        let Some((eye, at)) = kept.back(origin, self.world.agent.position, reach) else {
+            log::info!("viewfinder: the view it closed on is out of reach or the avatar moved, kept where it is");
+            return false;
+        };
+        if kept.fov.is_finite() {
+            self.settings.camera.fov = kept.fov;
+        }
+        if kept.free && self.camera.free().is_none() {
+            self.snapshots.ui.free.on = true;
+            self.photo_free_camera();
+        }
+        let shown = vf::KeptView::shown(eye, at, self.camera.position, self.camera.target);
+        match self.camera.free_mut() {
+            Some(free) => *free = crate::camera::FreeCamera::from_view(eye, at),
+            None if shown => {}
+            None => self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera),
+        }
+        log::info!(
+            "viewfinder: view back at {eye:.1?}{}",
+            if self.camera.free().is_some() { " (free camera)" } else { "" }
+        );
+        true
+    }
+
     /// Each frame, before it is laid out: the depth that came back under
     /// the AF point, the hunt, the lens in AF-C and MF, the histogram.
     pub(super) fn viewfinder_frame(&mut self, renderer: &mut Renderer) {
@@ -65,10 +136,24 @@ impl App {
             log::info!("viewfinder: depth of field on (first opening)");
         }
         match (self.viewfinder_on(), self.snapshots.fov_before) {
-            (true, None) => self.snapshots.fov_before = Some(self.settings.camera.fov),
+            (true, None) => {
+                self.snapshots.fov_before = Some(self.settings.camera.fov);
+                // "Keep the framing" off: the photo mode opens on the camera
+                // as it is (the framing is still noted, for when it is on)
+                let keep = self.settings.snapshot.viewfinder.keep_framing;
+                let view_back = keep && self.vf_view_back();
+                // the tilt it had when it closed, with its view only
+                if let Some(roll) = vf::tilt_back(view_back, self.camera.roll, self.snapshots.roll_kept) {
+                    self.camera.roll = roll;
+                    log::info!("viewfinder: tilt back to {:.1}°", roll.to_degrees());
+                }
+            }
             (false, Some(fov)) => {
-                // Only closing the viewfinder resets its roll; ordinary camera
-                // controls also own roll while the viewfinder is closed.
+                // Closing the viewfinder levels the view (so does a
+                // teleport's arrival, Camera::on_teleport_arrival); ordinary
+                // camera controls also own roll while the viewfinder is
+                // closed. Its tilt is kept for the next opening.
+                self.snapshots.roll_kept = self.camera.roll;
                 self.camera.roll = 0.0;
                 self.snapshots.fov_before = None;
                 if (self.settings.camera.fov - fov).abs() > 1e-6 {
@@ -77,7 +162,10 @@ impl App {
                     log::info!("viewfinder: field of view back to {:.1}°", fov.to_degrees());
                 }
             }
-            _ => {}
+            // (not on the opening frame: the view taken back moves the
+            // camera at its next update)
+            (true, Some(_)) => self.vf_keep_view(),
+            (false, None) => {}
         }
         if !self.viewfinder_on() {
             let v = &mut self.snapshots.vf;
@@ -330,15 +418,11 @@ impl App {
         }
     }
 
-    /// What the lens takes on an avatar's head, whichever way its face is
-    /// turned: the side of the head nearest the camera (the face, or the
-    /// back of the head), not the mHead bone, which sits at the base of the
-    /// skull a hand behind the face: at f/1.8 close up, the face would blur.
+    /// What the lens takes on an avatar's head: its nearer eye, or the back
+    /// of its head from behind (`vf::face_focus`).
     fn vf_head(&self, id: &uuid::Uuid, now: Instant) -> Option<glam::Vec3> {
-        // the head's middle, about where the face box is centred
-        let centre = self.scene.head_world(&self.world, id, now)? + glam::Vec3::Z * 0.09;
-        let toward = (self.camera.position - centre).normalize_or_zero();
-        Some(centre + toward * HEAD_RADIUS)
+        let face = self.scene.face_world(&self.world, id, now)?;
+        Some(vf::face_focus(self.camera.position, face.head, face.forward, face.eyes))
     }
 
     /// The name the AF frame shows over an avatar's head: its display name
@@ -701,39 +785,20 @@ impl App {
         }
     }
 
-    /// The viewfinder's free-camera pad into `controls_free` (Look, Glide,
-    /// Forward rocker and Glide up / down). Must run before
-    /// `photo_free_move`: the free camera path returns before
-    /// `viewfinder_pad`, which used to leave the pad unread. Replaces the
-    /// sticks rather than adding to them: the full-frame viewfinder does not
-    /// draw the Controls window, the only thing that resets them each frame,
-    /// so a sum would grow every frame and keep the camera moving after the
-    /// pad is let go.
-    pub(super) fn apply_viewfinder_free_pad(&mut self) {
-        if !self.viewfinder_on() {
-            self.snapshots.vf_free_up = 0.0;
-            return;
-        }
-        let (mv, look, up) = free_pad_axes(&self.snapshots.vf.pad);
-        self.controls_free = (mv, look);
-        self.snapshots.vf_free_up = up;
-    }
-
-    /// The camera pad this frame (`dt` seconds): the free camera's flight
-    /// and look, the eyes' look and focal length in the first person
-    /// view; around the avatar, the rates of the camera keys it holds
-    /// (orbit right, left, over, under, zoom in, out, pan left, right, up,
-    /// down, like `CameraKeys`).
+    /// The camera pad this frame (`dt` seconds): the eyes' look and focal
+    /// length in the first person view; around the avatar, the rates of the
+    /// camera keys it holds (orbit right, left, over, under, zoom in, out,
+    /// pan left, right, up, down, like `CameraKeys`). The free camera takes
+    /// it in `photo_free_move` (`free_pad`).
     pub(super) fn viewfinder_pad(&mut self, dt: f32) -> Option<[f32; 10]> {
         if !self.viewfinder_on() {
             return None;
         }
+        let pad = self.snapshots.vf.pad;
         if self.camera.free().is_some() {
-            // Applied in `apply_viewfinder_free_pad` before `photo_free_move`.
+            // the free camera reads the pad itself (`free_pad`)
             return None;
         }
-        self.snapshots.vf_free_up = 0.0;
-        let pad = self.snapshots.vf.pad;
         if self.camera.mouselook() {
             // look around (about 90° a second at full tilt), the rocker on
             // the focal length
@@ -1162,19 +1227,56 @@ impl App {
 const PAD_TURN: f32 = 0.6;
 const PAD_PAN: f32 = 0.4;
 
-/// Free camera from the viewfinder pad: move (slide X, forward from the
-/// rocker), look (orbit), and rise (glide Y). Rocker up is negative, as
-/// for zoom-in, so forward is `-rocker`.
-fn free_pad_axes(pad: &crate::ui::viewfinder::Pad) -> (egui::Vec2, egui::Vec2, f32) {
-    (
-        egui::Vec2::new(pad.pan.x, -pad.rocker),
-        egui::Vec2::new(pad.orbit.x, -pad.orbit.y),
-        -pad.pan.y,
-    )
+/// What the pad gives the free camera, in the axes of the Controls window's
+/// free camera joysticks (`App::controls_free`): `fly` x right, y forward;
+/// `look` x right, y up; `rise` up.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct FreePad {
+    pub fly: Vec2,
+    pub look: Vec2,
+    pub rise: f32,
 }
 
-/// About half a head's depth (m): from its middle to the face.
-const HEAD_RADIUS: f32 = 0.09;
+/// The pad of the Free mode: Look turns the view where it is dragged, Glide
+/// slides the camera sideways and raises or lowers it, and the rocker flies
+/// forward when pushed up, back when pushed down. (The pad's sticks are
+/// right and down positive, its rocker up negative.)
+pub(super) fn free_pad(pad: crate::ui::viewfinder::Pad) -> FreePad {
+    FreePad {
+        fly: Vec2::new(pad.pan.x, -pad.rocker),
+        look: Vec2::new(pad.orbit.x, -pad.orbit.y),
+        rise: -pad.pan.y,
+    }
+}
+
+#[cfg(test)]
+mod free_pad_tests {
+    use super::{FreePad, free_pad};
+    use crate::ui::viewfinder::Pad;
+    use egui::Vec2;
+
+    #[test]
+    fn the_free_pad_looks_glides_and_flies_where_it_is_pushed() {
+        assert_eq!(free_pad(Pad::default()), FreePad::default());
+        // Look dragged right and up: the view turns right and up
+        let look = free_pad(Pad {
+            orbit: Vec2::new(1.0, -0.5),
+            ..Pad::default()
+        });
+        assert_eq!((look.look, look.fly, look.rise), (Vec2::new(1.0, 0.5), Vec2::ZERO, 0.0));
+        // Glide dragged left and down: slides left and sinks, no turn
+        let glide = free_pad(Pad {
+            pan: Vec2::new(-1.0, 0.75),
+            ..Pad::default()
+        });
+        assert_eq!((glide.fly, glide.rise, glide.look), (Vec2::new(-1.0, 0.0), -0.75, Vec2::ZERO));
+        // the rocker pushed up flies forward, down flies back
+        for (rocker, forward) in [(-1.0, 1.0), (0.5, -0.5)] {
+            let fly = free_pad(Pad { rocker, ..Pad::default() });
+            assert_eq!((fly.fly, fly.look, fly.rise), (Vec2::new(0.0, forward), Vec2::ZERO, 0.0));
+        }
+    }
+}
 
 /// The viewfinder's sounds (`snapshot::viewfinder`).
 #[derive(Debug, Clone, Copy)]
@@ -1253,26 +1355,5 @@ mod behind_dialog_tests {
         // usual handling, only the viewfinder's own actions skipped
         assert_eq!(behind_dialog(true, true, false, true), Some(BehindDialog::Usual));
         assert_eq!(behind_dialog(true, true, false, false), Some(BehindDialog::Usual));
-    }
-}
-
-#[cfg(test)]
-mod free_pad_tests {
-    use super::free_pad_axes;
-    use crate::ui::viewfinder::Pad;
-    use egui::Vec2;
-
-    #[test]
-    fn viewfinder_free_pad_maps_look_glide_and_forward() {
-        let pad = Pad {
-            orbit: Vec2::new(0.5, -0.25),
-            pan: Vec2::new(-0.4, 0.8),
-            rocker: -0.6, // Forward (+)
-        };
-        let (mv, look, up) = free_pad_axes(&pad);
-        assert!((mv.x - (-0.4)).abs() < 1e-5, "glide left/right");
-        assert!((mv.y - 0.6).abs() < 1e-5, "forward from rocker up");
-        assert!((look.x - 0.5).abs() < 1e-5 && (look.y - 0.25).abs() < 1e-5, "look");
-        assert!((up - (-0.8)).abs() < 1e-5, "glide stick down descends");
     }
 }

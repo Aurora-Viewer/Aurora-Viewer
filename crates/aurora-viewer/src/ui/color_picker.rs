@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lldraghandle.cpp, llui/lldraghandle.h, llui/llfloater.cpp,
+//   llui/llfloater.h, newview/llfloatercolorpicker.cpp,
+//   newview/llfloatercolorpicker.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   newview/lltoolpipette.cpp, newview/lltoolpipette.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora color picker, following LLFloaterColorPicker and LLToolPipette
 //! (Firestorm, originally LGPL 2.1). RGB/LSL/hex, HSL, saved palette,
 //! pipette and Apply/OK/Cancel use one shared, unquantized sRGB draft.
@@ -727,7 +741,7 @@ fn number(ui: &mut egui::Ui, value: &mut f32, max: f32, speed: f32, decimals: us
     // (floater_color_picker.xml), so they take the wheel like the build
     // spinners; not while the number is typed or dragged.
     let protect = response.has_focus() || response.dragged() || response.drag_stopped();
-    let wheel = widgets::spin_wheel(ui, row_rect, response.id, !protect);
+    let wheel = widgets::spin_wheel(ui, row_rect, response.id, true, !protect);
     if step != 0 || wheel.scaled != 0.0 {
         // clamp_precision, as LLSpinCtrl::onUpBtn: on a 0-decimal field
         // (R/G/B in 0-255) Ctrl and Shift round to no change.

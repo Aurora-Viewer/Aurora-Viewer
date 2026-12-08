@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorymodel.cpp, newview/llviewergenericmessage.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLDispatchBulkUpdateInventory and process_large_generic_message (Firestorm
 //! indra/newview/llinventorymodel.cpp, llviewergenericmessage.cpp, LGPL 2.1).
 //! Modern simulators send copy callbacks as notation in the HTTP event queue.
@@ -193,6 +204,7 @@ impl Session<'_> {
             NetEvent::InventoryUpdated {
                 folders: update.folders,
                 items,
+                bulk: true,
             },
         );
         if !update.transaction.is_nil() {
@@ -371,10 +383,12 @@ mod tests {
         let (inventory_udp_tx, _) = mpsc::unbounded_channel();
         let sim = Sim::new(address, 10);
         let mut session = Session {
+            default_perms: Default::default(),
             asset_imports: Default::default(),
             sh: &sh,
-            sock: sock.clone(),
+            sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock.clone())),
             login,
+            second_life: false,
             sims: [(address, sim)].into(),
             main: Some(address),
             last_run_sent: None,
@@ -395,6 +409,8 @@ mod tests {
             far: FarStep::new(Instant::now()),
             refuse_neighbours: false,
             fov: DEFAULT_FOV,
+            interest_regions: Vec::new(),
+            interest_list: InterestListMode::Default,
             logout_started: None,
             finished: false,
             agent_moved: false,
@@ -413,9 +429,13 @@ mod tests {
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             inventory_previews: Default::default(),
+            inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: Default::default(),
@@ -528,9 +548,17 @@ mod tests {
         }
         // Both inventory services preserve why a record was requested. A
         // late attachment read must use normal creation filing in the model,
-        // rather than the separate AIS orphan-recovery classification.
+        // rather than the separate AIS orphan-recovery classification. Offer
+        // checks must keep fresh results on their private reply channel.
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for (ais, attachment) in [(true, true), (false, true), (true, false), (false, false)] {
+        for (ais, attachment, private) in [
+            (true, true, false),
+            (false, true, false),
+            (true, false, false),
+            (false, false, false),
+            (true, false, true),
+            (false, false, true),
+        ] {
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local inventory service");
             let cap = format!("http://{}", listener.local_addr().expect("address"));
             session.sims.get_mut(&address).expect("sim").caps = Arc::new(HashMap::from([(
@@ -585,7 +613,14 @@ mod tests {
                 socket.write_all(&body).await.expect("response");
                 crate::test_http::finish(socket);
             });
-            session.on_command(if attachment {
+            let (offer_reply, offer_checked) = crossbeam_channel::bounded(1);
+            session.on_command(if private {
+                NetCommand::CheckInventoryOffer {
+                    session: session.session_id(),
+                    items: vec![Uuid::from_u128(103)],
+                    reply: offer_reply,
+                }
+            } else if attachment {
                 NetCommand::FetchAttachmentItems {
                     items: vec![Uuid::from_u128(103)],
                 }
@@ -597,10 +632,20 @@ mod tests {
             });
             let (was_attachment, items) = tokio::time::timeout(Duration::from_secs(5), async {
                 loop {
+                    if private && let Ok(reads) = offer_checked.try_recv() {
+                        assert!(reads.failed.is_empty() && reads.missing.is_empty());
+                        return (false, reads.items);
+                    }
                     while let Ok((_, event)) = received.try_recv() {
                         match event {
-                            NetEvent::AttachmentInventoryItems(items) => return (true, items),
-                            NetEvent::InventoryItems(items) => return (false, items),
+                            NetEvent::AttachmentInventoryItems { items, .. } => {
+                                assert!(!private, "offer check leaked into attachment events");
+                                return (true, items);
+                            }
+                            NetEvent::InventoryItems(items) => {
+                                assert!(!private, "offer check leaked into ordinary inventory events");
+                                return (false, items);
+                            }
                             NetEvent::InventoryItemsFailed { .. } => panic!("local item read failed"),
                             _ => {}
                         }
@@ -615,6 +660,18 @@ mod tests {
             assert!(items[0].parent.is_nil());
             assert_eq!(items[0].owner, agent);
             service.await.expect("service completed");
+            if private {
+                assert!(
+                    !received.try_iter().any(|(_, event)| matches!(
+                        event,
+                        NetEvent::InventoryItems(_)
+                            | NetEvent::AttachmentInventoryItems { .. }
+                            | NetEvent::InventoryItemsMissing { .. }
+                            | NetEvent::InventoryItemsFailed { .. }
+                    )),
+                    "private offer replies must not also enter the model event queue"
+                );
+            }
         }
     }
 }

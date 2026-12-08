@@ -1,7 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewerinput.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Water-key gestures use resolved movement actions, never physical key names.
 //! Unlike agent_jump (llviewerinput.cpp), one surface ascent press immediately
 //! requests a shore jump; a second press requests flight. These are extensions
 //! requested by the maintainer; the Legacy AO only supplies swim animations.
+//! Underwater, ascent rises only while held, like descent (the swim motor's
+//! depth follows the captured keys); a press only resumes a surface return
+//! already under way.
 use super::{Frame, State};
 use crate::agent::MoveInput;
 use std::time::{Duration, Instant};
@@ -60,7 +74,7 @@ impl Controls {
         }
         if up_edge {
             // A held underwater press cannot become a second action on arrival.
-            if state == State::Submerged || (surfacing && state.swimming()) {
+            if surfacing && state.swimming() {
                 self.surface_press = None;
                 return Some(Action::Surface);
             }

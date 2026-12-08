@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_report_abuse.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Report Abuse" window, floater_report_abuse.xml in the Aurora theme: the
 //! screenshot, who reports from where, the object picked in the world, the
 //! category, the abuser, the place, the summary and the details. The rules
@@ -376,13 +390,13 @@ impl ReportAbuseUi {
                     .color(p.muted),
             );
         });
-        if ui
-            .add(
-                egui::TextEdit::multiline(&mut self.form.details)
-                    .desired_width(width)
-                    .desired_rows(4),
-            )
-            .changed()
+        if crate::ui::widgets::text_edit(
+            ui,
+            egui::TextEdit::multiline(&mut self.form.details)
+                .desired_width(width)
+                .desired_rows(4),
+        )
+        .changed()
         {
             rules::clamp_chars(&mut self.form.details, rules::DETAILS_MAX_CHARS);
         }
@@ -431,7 +445,11 @@ impl ReportAbuseUi {
                 );
                 ui.add_space(6.0);
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(text).size(12.5).color(p.ink)).wrap());
+                    ui.add(
+                        egui::Label::new(RichText::new(text).size(12.5).color(p.ink))
+                            .wrap()
+                            .selectable(true),
+                    );
                 });
                 ui.add_space(10.0);
                 ok = primary_button_sized(ui, p, aurora_i18n::tr!("common-ok"), Vec2::new(90.0, 26.0)).clicked();

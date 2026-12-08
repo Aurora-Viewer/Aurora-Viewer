@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Objects" (LLPanelLandObjects): prim counts, returns, auto-return delay
 //! and the object owners list (ParcelObjectOwnersRequest).
 
@@ -246,7 +257,7 @@ fn owners_list(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World
                                     .unwrap_or_else(|| aurora_i18n::tr!("status-loading-4").into())
                             } else {
                                 world.social.want_name(o.id);
-                                world.social.name_of(&o.id)
+                                world.social.name_in(crate::world::names::NameScope::Roster, &o.id)
                             };
                             (o.clone(), name)
                         })
@@ -322,7 +333,7 @@ fn owners_list(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World
                         }
                         if r.double_clicked() && !o.is_group {
                             // onDoubleClickOwner: the profile (groups have no window yet)
-                            super::super::profile::request_open(ui.ctx(), o.id);
+                            super::super::profile::request_open_in(ui.ctx(), crate::world::names::NameScope::Roster, o.id);
                         }
                     }
                 }

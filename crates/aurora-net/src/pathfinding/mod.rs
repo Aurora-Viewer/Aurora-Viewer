@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/llpathfindingmanager.cpp,
+//   newview/llpathfindingmanager.h,
+//   newview/llpathfindinglinkset.cpp,
+//   newview/llpathfindinglinkset.h,
+//   newview/llpathfindingobject.cpp, newview/llpathfindingobject.h,
+//   newview/llpathfindingcharacter.cpp,
+//   newview/llpathfindingcharacter.h
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Pathfinding lists and edits: RegionObjects, CharacterProperties,
 //! ObjectNavMeshProperties and TerrainNavMeshProperties, following
 //! LLPathfindingManager (requestGetLinksets, requestSetLinksets,
@@ -6,7 +23,9 @@
 //! LGPL 2.1).
 //!
 //! No Havok: the navmesh source (RetrieveNavMeshSrc) is a blob only Linden's
-//! licensed Havok library reads; Aurora never requests it (`caps.rs` test).
+//! licensed Havok library reads. The seed names its capability like the
+//! Second Life viewer, but Aurora never fetches it (`caps.rs` test).
+
 pub mod linkset;
 pub mod navmesh;
 

@@ -1,5 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Complete local pose channels, including collision volumes and per-joint scale.
 use super::*;
+use crate::scene::anim::SkeletonBase;
 use std::collections::HashMap;
 
 #[derive(Clone)]
@@ -11,14 +24,18 @@ pub(crate) struct Pose {
     /// What each joint's rotation is authored from: the captured rotation
     /// until T-pose, a preset or a file replaces it. Lives in the pose so that
     /// undo restores it with the rotations. Port of FSJointState::mBaseRotation
-    /// (indra/newview/fsjointpose.h).
+    /// (indra/newview/fsjointpose.h, originally LGPL 2.1).
     pub origin: Vec<Quat>,
+    /// The user chose a complete T-pose. Its rotations are authored even
+    /// where numerically equal to rest; a joint reset can release one again.
+    pub hold_rotation: Vec<bool>,
 }
 impl Pose {
     pub fn capture(rig: &Rig, frame: &Frame) -> Option<Self> {
         let (pose, scales) = authoring::local_pose(rig, frame)?;
         Some(Self {
             origin: pose.rotations.clone(),
+            hold_rotation: vec![false; rig.len()],
             rotations: pose.rotations,
             positions: pose.positions,
             scales,
@@ -30,6 +47,7 @@ impl Pose {
             && self.positions.len() == rig.len()
             && self.scales.len() == rig.len()
             && self.origin.len() == rig.len()
+            && self.hold_rotation.len() == rig.len()
             && self
                 .rotations
                 .iter()
@@ -50,11 +68,15 @@ impl Pose {
             scales: self.scales.clone(),
             locks: HashMap::new(),
             origin: self.origin.clone(),
+            hold_rotation: self.hold_rotation.clone(),
         };
         for bone in self.locks.keys() {
             pose.locks.insert(*bone, joints[*bone]);
         }
         pose.valid(rig).then_some(pose)
+    }
+    pub(super) fn authored_rotation(&self, rig: &Rig, bone: usize) -> Quat {
+        (rig.local_rot[bone] * self.origin[bone].inverse() * self.rotations[bone]).normalize()
     }
     pub fn matrices(&self, rig: &Rig, model: Mat4) -> Vec<Mat4> {
         if self.locks.is_empty() {
@@ -80,6 +102,11 @@ pub(super) fn bounded_scale(scale: Vec3) -> Vec3 {
 
 #[derive(Clone)]
 pub(super) struct Session {
+    /// Shape and worn-mesh rest from which the local pose channels are based.
+    pub rest: Arc<SkeletonBase>,
+    /// Editor-only creation paths bind to Scene's authoritative rest on the
+    /// next animation tick, before rendering the pose.
+    pub rest_initialized: bool,
     pub base: Arc<Pose>,
     pub pose: Arc<Pose>,
     pub enabled: bool,
@@ -89,13 +116,42 @@ pub(super) struct Session {
 impl Session {
     pub fn new(pose: Pose) -> Self {
         let pose = Arc::new(pose);
+        let rest = Arc::new(SkeletonBase {
+            local_pos: pose.positions.clone(),
+            scale: pose.scales.clone(),
+        });
         Self {
+            rest,
+            rest_initialized: false,
             base: pose.clone(),
             pose,
             enabled: true,
             undo: Vec::new(),
             redo: Vec::new(),
         }
+    }
+    pub fn rebase(&mut self, rest: Arc<SkeletonBase>) {
+        if !self.rest_initialized {
+            self.rest = rest;
+            self.rest_initialized = true;
+            return;
+        }
+        if Arc::ptr_eq(&self.rest, &rest) {
+            return;
+        }
+        if *self.rest == *rest {
+            self.rest = rest;
+            return;
+        }
+        let old = &self.rest;
+        for pose in [&mut self.base, &mut self.pose]
+            .into_iter()
+            .chain(self.undo.iter_mut())
+            .chain(self.redo.iter_mut())
+        {
+            rebase_pose(Arc::make_mut(pose), old, &rest);
+        }
+        self.rest = rest;
     }
     pub fn checkpoint(&mut self) {
         if self.undo.len() == 64 {
@@ -127,17 +183,38 @@ impl Session {
     pub fn authored(&self, rig: &Rig, model: Mat4) -> Option<Pose> {
         let resolved = self.pose.snapshot(rig, model)?;
         let pose = Pose {
-            rotations: (0..rig.len())
-                .map(|b| (rig.local_rot[b] * resolved.origin[b].inverse() * resolved.rotations[b]).normalize())
-                .collect(),
+            rotations: (0..rig.len()).map(|b| resolved.authored_rotation(rig, b)).collect(),
             positions: (0..rig.len())
                 .map(|b| rig.local_pos[b] + resolved.positions[b] - self.base.positions[b])
                 .collect(),
             scales: rig.scale.clone(),
             locks: HashMap::new(),
             origin: rig.local_rot.clone(),
+            hold_rotation: resolved.hold_rotation,
         };
         pose.valid(rig).then_some(pose)
+    }
+}
+
+fn rebase_pose(pose: &mut Pose, old: &SkeletonBase, new: &SkeletonBase) {
+    let count = pose.positions.len().min(old.local_pos.len()).min(new.local_pos.len());
+    for bone in 0..count {
+        pose.positions[bone] += new.local_pos[bone] - old.local_pos[bone];
+    }
+    let count = pose.scales.len().min(old.scale.len()).min(new.scale.len());
+    for bone in 0..count {
+        let raw = new.scale[bone] * (pose.scales[bone] / old.scale[bone]);
+        let sign = pose.scales[bone].signum() * old.scale[bone].signum() * new.scale[bone].signum();
+        let rebased = sign * raw.abs().clamp(Vec3::splat(1e-5), Vec3::splat(100.0));
+        // A shape slider can flatten a rest axis to zero (#1249): the ratio
+        // is then meaningless, so that axis takes the new rest scale, held
+        // in the same bounds. A rest still flat after a later shape change
+        // would otherwise give the pose a zero axis, which `scale_valid`
+        // refuses: the whole pose, and every undo step rebased with it,
+        // would be dropped.
+        let fallback = new.scale[bone].signum() * new.scale[bone].abs().clamp(Vec3::splat(1e-5), Vec3::splat(100.0));
+        let usable = old.scale[bone].abs().cmpge(Vec3::splat(1e-5));
+        pose.scales[bone] = Vec3::select(usable, rebased, fallback);
     }
 }
 /// A joint's rotation mirrored on its counterpart, in that joint's own rest

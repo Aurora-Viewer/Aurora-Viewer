@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, llmessage/llcachename.cpp,
+//   llmessage/llcachename.h, newview/llenvironment.cpp,
+//   newview/llenvironment.h, newview/llfloaterland.cpp,
+//   newview/llfloaterland.h, newview/llfloatermyscripts.cpp,
+//   newview/llfloatermyscripts.h, newview/llfloaterscriptlimits.cpp,
+//   newview/llfloaterscriptlimits.h, newview/llfloaterurlentry.cpp,
+//   newview/llfloaterurlentry.h, newview/llpanelenvironment.cpp,
+//   newview/llpanelexperiencepicker.cpp, newview/llpanelexperiencepicker.h,
+//   newview/llpanelland.cpp, newview/llpanelwearing.cpp,
+//   newview/llpanelwearing.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
+//   newview/roles_constants.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The parcel shown in "About Land": LLViewerParcelMgr's selection
 //! (selectParcelAt, the selected LLParcel with its access / ban /
 //! experience lists, dwell), the estate covenant, the parcel environment,
@@ -22,12 +45,16 @@ pub mod powers {
     pub const LAND_DEED: u64 = 1 << 12;
     pub const LAND_RELEASE: u64 = 1 << 13;
     pub const LAND_SET_SALE_INFO: u64 = 1 << 14;
+    /// Divide and join parcels (roles_constants.h GP_LAND_DIVIDE_JOIN).
+    pub const LAND_DIVIDE_JOIN: u64 = 1 << 15;
     pub const LAND_FIND_PLACES: u64 = 1 << 17;
     pub const LAND_CHANGE_IDENTITY: u64 = 1 << 18;
     pub const LAND_SET_LANDING_POINT: u64 = 1 << 19;
     pub const LAND_CHANGE_MEDIA: u64 = 1 << 20;
     pub const LAND_EDIT: u64 = 1 << 21;
     pub const LAND_OPTIONS: u64 = 1 << 22;
+    /// Edit the terrain of the group's land whatever its options.
+    pub const LAND_ALLOW_EDIT_LAND: u64 = 1 << 23;
     pub const LAND_ALLOW_FLY: u64 = 1 << 24;
     /// Create and edit objects on the group's land whatever its options.
     pub const LAND_ALLOW_CREATE: u64 = 1 << 25;
@@ -64,7 +91,7 @@ const REFRESH_AFTER_UPDATE: Duration = Duration::from_secs(5);
 /// A refresh without an answer is forgotten after this long.
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(10);
 /// PARCEL_GRID_STEP_METERS.
-const GRID_STEP: f32 = 4.0;
+pub(super) const GRID_STEP: f32 = 4.0;
 
 /// Who the agent is, for the permission rules.
 pub struct AgentRights<'a> {
@@ -350,7 +377,8 @@ impl EnvSummary {
         };
         if name.is_empty() {
             name = self.track_name(index - 1);
-            if !name.starts_with('(') {
+            // already in brackets: the region's own message (full width in Japanese)
+            if !name.starts_with(['(', '（']) {
                 name = format!("({name})");
             }
         }
@@ -1239,6 +1267,56 @@ mod tests {
             list_in_profile: true,
             contribution: 0,
         }
+    }
+
+    /// Build › Land's Subdivide and Abandon land on group-owned land follow
+    /// "Divide and join parcels" (1 << 15) and "Release land" (1 << 13)
+    /// through the shared rule (LLPanelLandInfo::refresh with
+    /// isParcelOwnedByAgent), not Set Landing Point and Change Media.
+    #[test]
+    fn group_land_subdivide_and_abandon_follow_their_powers() {
+        assert_eq!(powers::LAND_DIVIDE_JOIN, 1 << 15);
+        assert_eq!(powers::LAND_RELEASE, 1 << 13);
+        let land = Uuid::from_u128(50);
+        let p = ParcelInfo {
+            owner_id: land,
+            group_id: land,
+            is_group_owned: true,
+            ..Default::default()
+        };
+        let check = |powers_held: u64, god: bool| {
+            let groups = [group(50, powers_held)];
+            let a = AgentRights {
+                id: me(),
+                groups: &groups,
+                god,
+            };
+            (
+                owned_by_agent(&p, &a, powers::LAND_DIVIDE_JOIN),
+                owned_by_agent(&p, &a, powers::LAND_RELEASE),
+            )
+        };
+        assert_eq!(check(powers::LAND_DIVIDE_JOIN, false), (true, false));
+        assert_eq!(check(powers::LAND_RELEASE, false), (false, true));
+        assert_eq!(check(powers::LAND_DIVIDE_JOIN | powers::LAND_RELEASE, false), (true, true));
+        // the powers the panel followed before do not count
+        assert_eq!(
+            check(powers::LAND_SET_LANDING_POINT | powers::LAND_CHANGE_MEDIA, false),
+            (false, false)
+        );
+        // a god has both
+        assert_eq!(check(powers::NONE, true), (true, true));
+        // our own land keeps both
+        let mine = ParcelInfo {
+            owner_id: me(),
+            ..Default::default()
+        };
+        let a = AgentRights {
+            id: me(),
+            groups: &[],
+            god: false,
+        };
+        assert!(owned_by_agent(&mine, &a, powers::LAND_DIVIDE_JOIN) && owned_by_agent(&mine, &a, powers::LAND_RELEASE));
     }
 
     #[test]

@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/lggcontactsets.cpp
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The list of sets of People › Contact sets: a column beside the members
 //! in a wide window, a picker above them in a narrow one. The sets in
 //! their priority order (dragged to reorder it), each with its tile, its
@@ -10,6 +26,7 @@ use crate::theme::Palette;
 use crate::ui::contacts::SetEdit;
 use crate::ui::{context, menu, widgets};
 use crate::world::contact_sets;
+use aurora_i18n::UiUpper;
 use egui::{FontId, Pos2, Rect, Sense, Vec2};
 
 /// The button of the options shared by every set and the import: the
@@ -94,7 +111,7 @@ fn header(ui: &mut egui::Ui, c: &mut Ctx) {
 /// A small capitals caption.
 fn caption(ui: &egui::Ui, p: &Palette, text: &str, left: f32, y: f32) {
     let g = ui.painter().layout_no_wrap(
-        text.to_uppercase(),
+        text.ui_upper(),
         crate::ui::fonts::semibold_format(&crate::ui::fonts::semibold(ui.ctx()), 10.5, p.muted).font_id,
         p.muted,
     );
@@ -696,6 +713,7 @@ mod tests {
                     actions: &mut actions,
                     embedded_contacts: false,
                     contact_sheet_on_click: false,
+                    contact_sheet_room: false,
                 };
                 set_rows(ui, &mut c, &mut st, "A", SET_ROW_H);
             });
