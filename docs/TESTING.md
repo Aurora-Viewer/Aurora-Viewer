@@ -3571,7 +3571,7 @@ as Properties on a multi-selection does: one window each, cascaded, none
 hiding another; Properties again on an item already shown adds no window.
 With `AURORA_DEMO_BUILD=contents-ready,object:118` and
 `AURORA_DEMO_BUILD_TAB=contents`, New script, Reset scripts and Refresh share a
-row. Rights, the inventory's shared CMT menu and the search field share the
+row. Permissions, the inventory's shared CMT menu and the search field share the
 following row; search fills the remaining width. The CMT
 choice belongs to this construction window, independently of inventory: Mine
 by default, Next owner, Both or Hidden. Switching it changes only the displayed
@@ -13007,7 +13007,7 @@ layer editors) opens the native file dialog.
 editor opens, to that file as the Export XML button does, without its save
 dialog: one `<param>` per shape parameter, no texture or other id; the footer
 says where it was saved. `readonly` (no modify rights) refuses it with the
-"needs modify rights" message, and the button is greyed out. The file reads
+"Exporting requires the Modify permission" message, and the button is greyed out. The file reads
 back with `AURORA_DEMO_SHAPE_XML`.
 Opening the editor stands our avatar up (a seated avatar leaves its seat, as
 in the Legacy Viewer), and while the editor is open our avatar plays the
