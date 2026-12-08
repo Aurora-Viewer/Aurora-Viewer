@@ -389,6 +389,13 @@ pub(crate) fn dismiss_on_window_change(ctx: &egui::Context) -> bool {
 /// Native move/resize events arrive between egui frames. Keep dismissal through
 /// the next frame and all its layout passes, including externally owned menus.
 pub(crate) fn window_geometry_changed(ctx: &egui::Context) {
+    hide_menus(ctx);
+}
+
+/// Close every open menu, the world's pie and list menus included, through
+/// the next frame: LLMenuHolderGL::hideMenus (indra/llui/llmenugl.cpp), as
+/// a command that runs with a menu open calls it (handle_object_delete).
+pub(crate) fn hide_menus(ctx: &egui::Context) {
     let through = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1;
     ctx.data_mut(|d| d.insert_temp(Id::unique("menus_native_window_change"), through));
     Popup::close_all(ctx);

@@ -5066,3 +5066,40 @@ fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
     assert_eq!(inspector.tool.tool, Tool::Create);
     assert_eq!(inspector.settings.create_shape, 0);
 }
+
+/// The build tools' Delete key closes the menus once the delete is sent, the
+/// world's pie menu included, which leaves the key to them while it shows
+/// over the build window (handle_object_delete, llviewermenu.cpp).
+#[test]
+fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+    let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    inspector.tool.out.clear();
+    assert!(!crate::ui::menu::dismiss_on_window_change(&inspector.ctx));
+    inspector.show(
+        [true, false]
+            .into_iter()
+            .map(|pressed| egui::Event::Key {
+                key: egui::Key::Delete,
+                physical_key: Some(egui::Key::Delete),
+                pressed,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            })
+            .collect(),
+    );
+    assert!(
+        inspector
+            .tool
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. }))),
+        "Delete sends the selection to the trash"
+    );
+    assert!(
+        crate::ui::menu::dismiss_on_window_change(&inspector.ctx),
+        "the menus close with the delete"
+    );
+}

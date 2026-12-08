@@ -524,6 +524,14 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
             }
             if !repeat || matches!(command, Shortcut::History(_)) {
                 command.run(tool, world, s);
+                // handle_object_delete (indra/newview/llviewermenu.cpp)
+                // closes the pie and context menus once the delete is sent:
+                // the world menu leaves Delete to the build tools while it
+                // shows its pie over them (app.rs, `delete_key`), and must
+                // not stay open on the object it deleted.
+                if command == Shortcut::Delete {
+                    crate::ui::menu::hide_menus(ctx);
+                }
             }
             // Repeated non-repeatable commands still own their keys.
             ctx.input_mut(|i| {
