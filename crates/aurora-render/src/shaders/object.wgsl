@@ -112,6 +112,45 @@ fn lod_fade_opaque(rec: DrawRecord) -> bool {
     return (rec.identity.w & 3u) != 0u && (rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;
 }
 
+// The fade at the draw distance (Preferences › Graphics, Aurora's own): an
+// object comes and goes over a moment instead of at once. The culling keeps
+// how much of each face is gone (cull.wgsl edge_fade) and draws an opaque one
+// that fades with the masked ones, whose shaders, unlike the opaque ones',
+// may leave pixels out; nothing else pays for it. Solid faces are dithered,
+// blended ones thin out.
+const EDGE_GONE: u32 = 0xffffu;
+const EDGE_BLEND: u32 = 0x10000u;
+
+// `tex_lod.y` stays a uniform in the folded pipelines (pipeline_fold.rs): the
+// objects' pass of AURORA_DEMO_EDGE_FADE took 0.101 ms with the fade off and
+// 0.106 ms with it on (RTX 3090, 2026-12-08).
+fn edge_gone(record: u32) -> f32 {
+    if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 0.0; }
+    return f32(edge_fades[record].y & EDGE_GONE) / f32(EDGE_GONE);
+}
+
+// The noise of the dither: the level-of-detail fade's (lod_fade_dither,
+// moving each frame under a temporal anti-aliasing), shifted by the object's
+// own share, so that two that fade over each other, or one that also
+// changes its level, do not leave out the very same pixels.
+fn edge_noise(record: u32, pixel: vec2<f32>) -> f32 {
+    let own = f32(record % 64u) * vec2<f32>(7.0, 3.0);
+    return lod_fade_dither(pixel + own, frame.anim_clock.x, (frame_features_x() & FEATURE_TEMPORAL_AA) != 0u);
+}
+
+// Whether a solid face leaves this pixel out.
+fn edge_out(record: u32, pixel: vec2<f32>) -> bool {
+    let gone = edge_gone(record);
+    return gone > 0.0 && edge_noise(record, pixel) < gone;
+}
+
+// What is left of a blended face's alpha.
+fn edge_alpha(record: u32) -> f32 {
+    if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 1.0; }
+    let edge = edge_fades[record].y;
+    return select(1.0, 1.0 - f32(edge & EDGE_GONE) / f32(EDGE_GONE), (edge & EDGE_BLEND) != 0u);
+}
+
 // Evaluated after skinning/attachment placement, in every surface/depth pass.
 // Outside the actual ellipse, even geometry beyond the plane stays visible.
 fn portal_clip(rec: DrawRecord, position: vec3<f32>) {
@@ -860,6 +899,13 @@ fn fs_depth_portal(in: DepthOut) {
     portal_clip(records[in.record], in.world_pos);
 }
 
+// The cutoff of a face the masked pipelines draw. An opaque one is there only
+// while it fades (edge_gone), and its record still holds a cutoff it never
+// uses: its texture's alpha must not cut it.
+fn mask_cutoff(rec: DrawRecord) -> f32 {
+    return select(0.0, rec.params.w, (rec.flags.x & FLAG_ALPHA_MASK) != 0u);
+}
+
 // The alpha the prepass tests a masked face with: the one eval_material
 // gives fs_mask (texture alpha times face alpha; an emissive mask's texture
 // alpha is not coverage, so the face alpha alone). Without MSAA, scene pass
@@ -878,7 +924,7 @@ fn fs_depth_mask(in: VsOut) {
     portal_clip(rec, in.world_pos);
     lod_fade_clip(rec, in.clip.xy);
     let a = prepass_mask_alpha(rec, in.uv);
-    if (a < rec.params.w) {
+    if (a < mask_cutoff(rec) || edge_out(in.record, in.clip.xy)) {
         discard;
     }
 }
@@ -982,7 +1028,7 @@ fn fs_depth_mask_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) ->
     portal_clip(rec, in.world_pos);
     lod_fade_clip(rec, in.clip.xy);
     let a = prepass_mask_alpha(rec, in.uv);
-    if (a < rec.params.w) {
+    if (a < mask_cutoff(rec) || edge_out(in.record, in.clip.xy)) {
         discard;
     }
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(rec));
@@ -2157,6 +2203,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
         m.unlit = base_s.a;
         m.color.a = rec.base_color.a;
     }
+    m.color.a *= edge_alpha(in.record);
     return m;
 }
 
@@ -2956,7 +3003,7 @@ fn gbuffer(s: Shaded) -> vec4<f32> {
 // cutoff of 0 draws the whole face, which creators use to show opaque a
 // texture whose alpha channel holds something else.
 fn mask_color(rec: DrawRecord, c: vec4<f32>) -> vec4<f32> {
-    let cutoff = rec.params.w;
+    let cutoff = mask_cutoff(rec);
     if (cutoff <= 0.0 || lod_fade_opaque(rec)) {
         return vec4<f32>(c.rgb, 1.0);
     }
@@ -2987,7 +3034,7 @@ fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     // Zero alpha-to-coverage contributes neither colour nor depth, just as discard.
     lod_fade_clip(rec, in.clip.xy);
     let alpha = mask_color(rec, m.color).a;
-    if (ALPHA_TO_COVERAGE && alpha <= 0.0) { discard; }
+    if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
     return vec4<f32>(shade_material(in, m).color.rgb, alpha);
 }
 
@@ -3019,7 +3066,7 @@ fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     let m = eval_material(in, front);
     lod_fade_clip(rec, in.clip.xy);
     let alpha = mask_color(rec, m.color).a;
-    if (ALPHA_TO_COVERAGE && alpha <= 0.0) { discard; }
+    if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
     let s = shade_material(in, m);
     var o: GOut;
     o.color = vec4<f32>(s.color.rgb, alpha);
@@ -4303,6 +4350,7 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
     rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
+    if (edge_out(in.record, in.clip.xy)) { discard; }
     water_clip(in.world_pos);
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
