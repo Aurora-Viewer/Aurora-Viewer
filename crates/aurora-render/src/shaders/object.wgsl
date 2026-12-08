@@ -4351,6 +4351,13 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
     if (edge_out(in.record, in.clip.xy)) { discard; }
+    // a change of level of detail: each level glows over the pixels its
+    // fade keeps, as its colour does (the scene lists the old level's
+    // glowing faces too), so a lamp's glow holds steady through it. A
+    // blended face shows its new level at once, and its glow with it.
+    if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {
+        lod_fade_clip(rec, in.clip.xy);
+    }
     water_clip(in.world_pos);
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;

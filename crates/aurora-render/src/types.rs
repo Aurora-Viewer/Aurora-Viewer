@@ -3892,6 +3892,13 @@ mod tests {
         // an opaque face drawn masked for its fade ignores its texture alpha
         assert!(body("mask_color").contains("cutoff <= 0.0 || lod_fade_opaque(rec)"));
         assert!(body("prepass_mask_alpha").contains("if (lod_fade_opaque(rec)) { return 1.0; }"));
+        // the glow of both levels, each over its own pixels; a blended face's
+        // shows at once, as its colour
+        let glow = body("glow_amount");
+        let fade = glow
+            .find("if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {\n        lod_fade_clip(rec, in.clip.xy);")
+            .expect("glow_amount fades a level's glow, blended faces left out");
+        assert!(fade < glow.find("let base = sample_tex(").expect("the glow's texel"));
     }
 
     /// The flags the shaders test in `frame.light_mode.z` (read through
