@@ -20,7 +20,9 @@
 //! `LOD_HIDDEN` set: the triangles enclosed in a closed shell
 //! (`mesh_lod::enclosed`), checked against renders of the model from
 //! outside, and the versions made with and without them
-//! (`LOD_HIDDEN_ONLY`: the check alone).
+//! (`LOD_HIDDEN_ONLY`: the check alone). `LOD_HIDDEN_GLASS=<faces>`: these
+//! faces of each model (numbers, or `each` for one after the other) let
+//! the eye through and make no shell.
 //!
 //! Prints, per mesh and per level (1/4, 1/16 and 1/64 of the triangles):
 //! the triangles reached, the time of the whole chain, and the distance
@@ -762,10 +764,17 @@ fn load_model(path: &std::path::Path) -> Vec<(String, Vec<MeshFace>)> {
 /// directions spread over the sphere, each drawn at `res` by `res` with a
 /// depth buffer of the faces turned to the eye (a one-sided face lets the
 /// eye through its back): what checks `mesh_lod::enclosed`, which may
-/// leave out none of them.
-fn drawn_from_outside(soup: &Soup, dirs: usize, res: usize) -> Vec<bool> {
+/// leave out none of them. Only the `solid` triangles hide what is behind
+/// them; the others (glass) show wherever no solid one stands in front,
+/// from either side. A pixel rounds the depth of a needle, and shows what
+/// stands a hair behind another: for the triangles of `doubt`, each pixel
+/// that draws one is asked again of an exact ray (`shows_along`, gaps
+/// narrower than `gap` shut). Returns the triangles drawn, by the pixels
+/// and by the rays.
+fn drawn_from_outside(soup: &Soup, solid: &[bool], doubt: &[bool], gap: f64, dirs: usize, res: usize) -> [Vec<bool>; 2] {
     let n = soup.triangles.len();
     let mut seen = vec![false; n];
+    let mut sure = vec![false; n];
     let (mut front_d, mut front_i) = (vec![f32::INFINITY; res * res], vec![u32::MAX; res * res]);
     let golden = std::f32::consts::PI * (3.0 - 5f32.sqrt());
     for k in 0..dirs {
@@ -788,48 +797,110 @@ fn drawn_from_outside(soup: &Soup, dirs: usize, res: usize) -> Vec<bool> {
         let to_px = |p: V3| [(p[0] - lo[0]) * scale, (p[1] - lo[1]) * scale, p[2]];
         front_d.fill(f32::INFINITY);
         front_i.fill(u32::MAX);
-        for (t, tri) in soup.triangles.iter().enumerate() {
-            // seen along +d: facing the eye when its normal points to -d
-            let world = tri.map(|i| soup.positions[i as usize]);
-            if dot(cross(sub(world[1], world[0]), sub(world[2], world[0])), d) >= 0.0 {
-                continue;
+        // the eye's ray through the middle of a pixel
+        let ask = |t: usize, x: usize, y: usize, seen: &mut [bool], sure: &mut [bool]| {
+            seen[t] = true;
+            if doubt[t] && !sure[t] {
+                let (a, b) = (lo[0] + (x as f32 + 0.5) / scale, lo[1] + (y as f32 + 0.5) / scale);
+                let from: [f64; 3] = std::array::from_fn(|k| f64::from(u[k]) * f64::from(a) + f64::from(v[k]) * f64::from(b));
+                sure[t] = shows_along(soup, solid, t, from, d.map(f64::from), gap);
             }
-            let [a, b, c] = tri.map(|i| to_px(proj[i as usize]));
-            let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-            if area == 0.0 || !area.is_finite() {
-                continue;
-            }
-            let x0 = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
-            let x1 = (a[0].max(b[0]).max(c[0]).ceil() as usize).min(res);
-            let y0 = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
-            let y1 = (a[1].max(b[1]).max(c[1]).ceil() as usize).min(res);
-            for y in y0..y1 {
-                for x in x0..x1 {
-                    let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
-                    let w0 = ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) / area;
-                    let w1 = ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) / area;
-                    let w2 = 1.0 - w0 - w1;
-                    // (an edge two triangles share covers its pixels, as on
-                    // a GPU, whatever the rounding of the weights)
-                    if w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5 {
-                        continue;
+        };
+        // the solid triangles first, then the others against their depths
+        for glass in [false, true] {
+            for (t, tri) in soup.triangles.iter().enumerate() {
+                if solid[t] == glass {
+                    continue;
+                }
+                // seen along +d: facing the eye when its normal points to -d
+                let world = tri.map(|i| soup.positions[i as usize]);
+                if !glass && dot(cross(sub(world[1], world[0]), sub(world[2], world[0])), d) >= 0.0 {
+                    continue;
+                }
+                let [a, b, c] = tri.map(|i| to_px(proj[i as usize]));
+                let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+                if area == 0.0 || !area.is_finite() {
+                    continue;
+                }
+                let x0 = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
+                let x1 = (a[0].max(b[0]).max(c[0]).ceil() as usize).min(res);
+                let y0 = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
+                let y1 = (a[1].max(b[1]).max(c[1]).ceil() as usize).min(res);
+                for y in y0..y1 {
+                    for x in x0..x1 {
+                        let (px, py) = (x as f32 + 0.5, y as f32 + 0.5);
+                        let w0 = ((b[0] - px) * (c[1] - py) - (b[1] - py) * (c[0] - px)) / area;
+                        let w1 = ((c[0] - px) * (a[1] - py) - (c[1] - py) * (a[0] - px)) / area;
+                        let w2 = 1.0 - w0 - w1;
+                        // (an edge two triangles share covers its pixels, as on
+                        // a GPU, whatever the rounding of the weights)
+                        if w0 < -1e-5 || w1 < -1e-5 || w2 < -1e-5 {
+                            continue;
+                        }
+                        let depth = w0 * a[2] + w1 * b[2] + w2 * c[2];
+                        let i = y * res + x;
+                        if glass {
+                            if depth < front_d[i] {
+                                ask(t, x, y, &mut seen, &mut sure);
+                            }
+                        } else if depth < front_d[i] {
+                            front_d[i] = depth;
+                            front_i[i] = t as u32;
+                        }
                     }
-                    let depth = w0 * a[2] + w1 * b[2] + w2 * c[2];
-                    let i = y * res + x;
-                    if depth < front_d[i] {
-                        front_d[i] = depth;
-                        front_i[i] = t as u32;
+                }
+            }
+            if !glass {
+                for (i, &id) in front_i.iter().enumerate() {
+                    if id != u32::MAX {
+                        ask(id as usize, i % res, i / res, &mut seen, &mut sure);
                     }
                 }
             }
         }
-        for &id in &front_i {
-            if id != u32::MAX {
-                seen[id as usize] = true;
-            }
-        }
     }
-    seen
+    [seen, sure]
+}
+
+/// Whether triangle `t` shows to an eye far away looking along `d`, on the
+/// line through `from`: the line meets it, and no solid triangle turned to
+/// the eye stands before it, nor within `gap` of the line (a slit narrower
+/// than the step the points are welded within is shut). In double
+/// precision.
+fn shows_along(soup: &Soup, solid: &[bool], t: usize, from: [f64; 3], d: [f64; 3], gap: f64) -> bool {
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let cross = |a: [f64; 3], b: [f64; 3]| [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+    // where the line meets the plane of a triangle, how far along it, and
+    // how far outside the triangle's edges at most (negative: inside)
+    let meet = |s: usize| {
+        let [a, b, c] = soup.triangles[s].map(|i| soup.positions[i as usize].map(f64::from));
+        let n = cross(sub(b, a), sub(c, a));
+        let len = dot(n, n).sqrt();
+        let along = dot(n, d);
+        if len == 0.0 || along == 0.0 {
+            return None;
+        }
+        let far = dot(sub(a, from), n) / along;
+        let x: [f64; 3] = std::array::from_fn(|k| from[k] + d[k] * far);
+        let outside = [(a, b), (b, c), (c, a)]
+            .into_iter()
+            .map(|(e0, e1)| {
+                let out = cross(sub(e1, e0), n);
+                dot(sub(x, e0), out) / dot(out, out).sqrt().max(f64::MIN_POSITIVE)
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        // (turned to the eye: its normal against the look)
+        Some((far, outside, along < 0.0))
+    };
+    let Some((far, outside, front)) = meet(t) else {
+        return false;
+    };
+    if outside > 0.0 || (solid[t] && !front) {
+        return false;
+    }
+    !(0..soup.triangles.len())
+        .any(|s| s != t && solid[s] && meet(s).is_some_and(|(at, outside, front)| front && at < far - gap && outside <= gap))
 }
 
 fn bench_model(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize, sample_count: usize, options: &LodOptions, relief: f32) {
@@ -844,27 +915,57 @@ fn bench_model(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize, samp
         size
     );
     if std::env::var_os("LOD_HIDDEN").is_some() {
-        let start = Instant::now();
-        let marks = aurora_assets::mesh_lod::enclosed::enclosed(faces);
-        let shut = marks.iter().flatten().filter(|m| **m).count();
-        println!(
-            "  enclosed in a closed shell: {shut} of {triangles} ({:.1} %), {:.0} ms",
-            shut as f64 * 100.0 / triangles.max(1) as f64,
-            start.elapsed().as_secs_f64() * 1e3
-        );
-        let marks: Vec<bool> = marks.into_iter().flatten().collect();
-        // (checked against renders from 1,024 directions)
-        let drawn = drawn_from_outside(&source, 1024, 1024);
-        let wrong: Vec<usize> = (0..triangles).filter(|&t| marks[t] && drawn[t]).collect();
-        println!("  enclosed yet drawn in front somewhere: {}", wrong.len());
-        for &t in wrong.iter().take(3) {
-            let tri = source.triangles[t].map(|i| source.positions[i as usize]);
-            println!("    triangle {t}: {tri:?}");
+        use aurora_assets::mesh_lod::enclosed::{ALL, enclosed, without_enclosed};
+        // the faces that let the eye through, one set a round
+        let glass: Vec<u32> = match std::env::var("LOD_HIDDEN_GLASS").as_deref() {
+            Ok("each") => (0..faces.len().min(32)).map(|face| 1 << face).collect(),
+            Ok(list) => vec![
+                list.split(',')
+                    .filter_map(|v| v.trim().parse::<u32>().ok())
+                    .fold(0, |m, face| m | 1 << face),
+            ],
+            Err(_) => vec![0],
+        };
+        for glass in glass {
+            let opaque = ALL & !glass;
+            let start = Instant::now();
+            let marks = enclosed(faces, opaque);
+            let shut = marks.iter().flatten().filter(|m| **m).count();
+            if glass != 0 {
+                let of: Vec<usize> = (0..faces.len()).filter(|&f| glass & (1 << f) != 0).collect();
+                let count: usize = of.iter().map(|&f| faces[f].indices.len() / 3).sum();
+                println!("  faces {of:?} of glass ({count} triangles):");
+            }
+            println!(
+                "  enclosed in a closed shell: {shut} of {triangles} ({:.1} %), {:.0} ms",
+                shut as f64 * 100.0 / triangles.max(1) as f64,
+                start.elapsed().as_secs_f64() * 1e3
+            );
+            let solid: Vec<bool> = marks
+                .iter()
+                .enumerate()
+                .flat_map(|(f, list)| std::iter::repeat_n(f < 32 && opaque & (1 << f) != 0, list.len()))
+                .collect();
+            let marks: Vec<bool> = marks.into_iter().flatten().collect();
+            // (checked against renders from 1,024 directions, a gap of the
+            // step the search welds the points within taken as shut)
+            let gap = f64::from(size) * 1.5 / 65535.0;
+            let [drawn, sure] = drawn_from_outside(&source, &solid, &marks, gap, 1024, 1024);
+            let wrong: Vec<usize> = (0..triangles).filter(|&t| sure[t]).collect();
+            let pixels = (0..triangles).filter(|&t| marks[t] && drawn[t]).count();
+            println!(
+                "  enclosed yet drawn in front somewhere: {} ({pixels} by the pixels alone)",
+                wrong.len()
+            );
+            for &t in wrong.iter().take(3) {
+                let tri = source.triangles[t].map(|i| source.positions[i as usize]);
+                println!("    triangle {t}: {tri:?}");
+            }
         }
         if std::env::var_os("LOD_HIDDEN_ONLY").is_some() {
             return;
         }
-        if let Some(open) = aurora_assets::mesh_lod::enclosed::without_enclosed(faces) {
+        if let Some(open) = without_enclosed(faces, ALL) {
             for &error in errors {
                 let options = LodOptions {
                     normal_detail: error * relief,

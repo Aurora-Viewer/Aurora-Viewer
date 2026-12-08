@@ -557,15 +557,17 @@ impl SyncCtx<'_> {
     /// 0: as uploaded) with `meshes::SHUT` when the object may draw it
     /// without the triangles enclosed in its shells, which no eye outside
     /// them can see, at full detail too: the lighter versions are on and
-    /// the mesh inspector forces no level (`high_lightened`), the object is
-    /// opaque (`scene::shut_opaque`) and no HUD attachment, and the camera
-    /// stands outside its bounding sphere (`scene::shut_distance`).
-    /// Anywhere else an enclosed triangle could be seen: through a face
-    /// that lets the eye through, from inside a shell. A rigged mesh has
-    /// such triangles only where they are bound to its joints as their
-    /// shell is (`mesh_lod::enclosed`), so it may be worn and bend; its
-    /// sphere is its skeleton's (`lod_frame`: the avatar's, an animated
-    /// object's box), and the one its last sync placed it in as posed
+    /// the mesh inspector forces no level (`high_lightened`), the object
+    /// has opaque faces (`scene::shut_opaque`, which make the shells: the
+    /// mesh keeps a set of versions for them, `MeshStreamer::shell_set`)
+    /// and is no HUD attachment, and the camera stands outside its
+    /// bounding sphere (`scene::shut_distance`). Anywhere else an enclosed
+    /// triangle could be seen: through a face that lets the eye through,
+    /// from inside a shell. A rigged mesh has such triangles only where
+    /// they are bound to its joints as their shell is
+    /// (`mesh_lod::enclosed`), so it may be worn and bend; its sphere is
+    /// its skeleton's (`lod_frame`: the avatar's, an animated object's
+    /// box), and the one its last sync placed it in as posed
     /// (`ObjGpu::center`), with room for the pose to move until the next.
     pub(super) fn shut(
         &self,
@@ -576,7 +578,7 @@ impl SyncCtx<'_> {
         (radius, distance): (f32, f32),
         hud: bool,
     ) -> u8 {
-        let Some(GeomKey::Mesh { lod: 3, .. }) = key else {
+        let Some(GeomKey::Mesh { id, lod: 3, .. }) = key else {
             return lightened;
         };
         let wanted = self.lod_lighten
@@ -584,14 +586,21 @@ impl SyncCtx<'_> {
             && !self.mesh_lod_overrides.contains_key(&o.key)
             && !hud
             && super::shut_versions()
-            && distance > super::shut_distance(radius)
-            && self.gpu.get(idx).is_some_and(|g| {
-                super::shut_opaque(g)
+            && distance > super::shut_distance(radius);
+        let set = self
+            .gpu
+            .get(idx)
+            .filter(|g| {
+                wanted
                     && (!g.rigged
                         || g.radius <= 0.0
                         || self.eye.distance(g.center) > super::shut_distance(g.radius) + super::SHUT_POSE_SLACK)
-            });
-        if wanted { lightened | super::meshes::SHUT } else { lightened }
+            })
+            .and_then(|g| self.meshes.shell_set(&id, super::shut_opaque(g)));
+        match set {
+            Some(set) => lightened | super::meshes::shut_series(set),
+            None => lightened,
+        }
     }
 
     /// What this frame's sync does with an object. A transform-only update

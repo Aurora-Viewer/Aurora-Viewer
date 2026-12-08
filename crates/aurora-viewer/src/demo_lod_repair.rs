@@ -63,6 +63,13 @@
 //! for the GPU and never lightened), drawn from the versions of what an
 //! avatar wears (`scene::worn_band`: from 2.5 m, 5 m and 10 m). From
 //! `AURORA_DEMO_POS=135,134` the crowd stands 3 to 18 m away.
+//!
+//! `AURORA_DEMO_LOD_GLASS=<faces>` (their numbers, with commas) makes those
+//! faces of the objects of `field` and `worn` of glass, blended at half
+//! their colour: the triangles enclosed in the shells of the other faces
+//! alone are left out (`meshes::SHUT`, the mesh's set for those faces).
+//! Each face of the file's models is then a face of its own (a list that
+//! names none: the same faces, all opaque).
 
 use super::*;
 use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
@@ -314,7 +321,9 @@ fn field_asset() -> Result<(Vec<u8>, Vec3), aurora_assets::AssetError> {
 
 /// The models of a glTF or COLLADA file as one static model: each instance
 /// placed as the file places it, the faces of one material together,
-/// without the skin.
+/// without the skin. With `AURORA_DEMO_LOD_GLASS` each face of each
+/// instance stays a face of its own instead (the eighth takes the rest),
+/// so that a part of the model can be of glass.
 fn file_model(path: &std::path::Path) -> Result<Model, aurora_assets::AssetError> {
     use aurora_assets::AssetError;
     let bytes = std::fs::read(path).map_err(|e| AssetError::invalid(e.to_string()))?;
@@ -328,14 +337,21 @@ fn file_model(path: &std::path::Path) -> Result<Model, aurora_assets::AssetError
         })?;
         import_mesh::gltf::parse(&document, &skeleton)?
     };
+    let apart = std::env::var_os("AURORA_DEMO_LOD_GLASS").is_some();
     let mut faces: Vec<Face> = Vec::new();
+    let mut number = 0;
     for instance in &scene.instances {
         let Some(source) = scene.models.get(instance.model) else {
             continue;
         };
         let turn = glam::Mat3::from_mat4(instance.transform).inverse().transpose();
         for face in &source.faces {
-            let material = instance.materials.get(face.material).copied().unwrap_or(face.material);
+            let material = if apart {
+                number += 1;
+                (number - 1).min(7)
+            } else {
+                instance.materials.get(face.material).copied().unwrap_or(face.material)
+            };
             let index = match faces.iter().position(|f| f.material == material) {
                 Some(index) => index,
                 None => {
@@ -444,6 +460,19 @@ fn install_worn(scene: &mut crate::scene::Scene) -> Result<(), aurora_assets::As
     Ok(())
 }
 
+/// What the objects of `field` and `worn` are dressed in: one colour, and
+/// the faces `AURORA_DEMO_LOD_GLASS` names blended at half of it.
+fn dress() -> Arc<TextureEntry> {
+    let mut entry = (*te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0)).clone();
+    let glass = std::env::var("AURORA_DEMO_LOD_GLASS").unwrap_or_default();
+    for face in glass.split(',').filter_map(|face| face.trim().parse::<usize>().ok()) {
+        if let Some(face) = entry.faces.get_mut(face) {
+            face.color[3] = 0.5;
+        }
+    }
+    Arc::new(entry)
+}
+
 /// `worn`: the rigged knot on the chest of each of the `n` avatars of
 /// `AURORA_DEMO_CROWD` (`demo::crowd_events`).
 fn worn_objects(n: u32) -> Vec<ObjectUpdate> {
@@ -463,7 +492,7 @@ fn worn_objects(n: u32) -> Vec<ObjectUpdate> {
                     sculpt: Some(sculpt),
                     ..Default::default()
                 },
-                te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0),
+                dress(),
                 ExtraParams {
                     sculpt: Some(sculpt),
                     ..Default::default()
@@ -500,7 +529,7 @@ fn field_objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
                     sculpt: Some(sculpt),
                     ..Default::default()
                 },
-                te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0),
+                dress(),
                 ExtraParams {
                     sculpt: Some(sculpt),
                     ..Default::default()

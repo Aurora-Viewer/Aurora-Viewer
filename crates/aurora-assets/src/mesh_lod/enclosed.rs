@@ -14,12 +14,18 @@
 //! from nought, so the line enters a shell through a triangle that faces
 //! the eye, and that triangle covers the point, whatever the faces cull.
 //! [`enclosed`] marks the triangles with such points just in front of them
-//! and just behind them, all over: copies of the triangle moved a little
-//! each way are inside, and cross no triangle of a shell.
+//! and just behind them, all over: the point a little way from its middle
+//! is inside, each way, and no triangle of a shell stands in the thin slab
+//! between the triangle and that point's height, so that nothing parts the
+//! space over the triangle from it.
 //!
-//! It holds only for an **opaque** object (an alpha face lets the eye
-//! through), and for an eye outside the shells: the viewer draws such a
-//! version only when the camera stands outside the object's bounding
+//! It holds only for shells nothing shows through, and for an eye outside
+//! them. The caller says which faces of the mesh are **opaque** as the
+//! object draws them ([`ALL`], or a bit a face): only their triangles make
+//! shells. A blended or masked face, or one left out, lets the eye through
+//! and encloses nothing, though a shell of the others hides its triangles
+//! like any other (a pane of glass sunk in a frame). The viewer draws such
+//! a version only when the camera stands outside the object's bounding
 //! sphere.
 //!
 //! A rigged mesh bends, and what a shell encloses in the bind pose can come
@@ -230,12 +236,18 @@ impl Tree {
 /// that differ.
 const NO_SET: u32 = u32::MAX;
 
+/// Every face of the mesh is opaque (`opaque` of [`enclosed`]; any other
+/// value: bit `i` for face `i`, and a face past the 32nd is not).
+pub const ALL: u32 = u32::MAX;
+
 struct Mesh {
     points: Vec<V3>,
     tris: Vec<[u32; 3]>,
     /// The set each triangle is searched in (`NO_SET`: none): those of one
     /// set move as one solid, whatever the pose.
     sets: Vec<u32>,
+    /// Whether each triangle may be part of a shell: one of an opaque face.
+    shell: Vec<bool>,
     boxes: Vec<Bounds>,
     /// Points closer than this are one, and triangles closer than this touch.
     eps: f64,
@@ -299,58 +311,78 @@ impl Mesh {
         RAYS.iter().all(|&d| self.winding(shell, p, d, work).is_some_and(|w| w >= 1))
     }
 
-    /// Whether segment `p`–`q` meets the triangle, within `eps`.
-    fn segment_meets(&self, p: V3, q: V3, [a, b, c]: [V3; 3]) -> bool {
-        let n = cross(sub(b, a), sub(c, a));
-        let len = dot(n, n).sqrt();
-        if len == 0.0 {
-            return false;
+    /// Whether triangle `s` passes over the flat triangle `under` at a
+    /// height of `low` to `high` above it, within `margin` sideways: some
+    /// of it stands in the slab over `under`. `frame`: a point of the plane
+    /// of `under`, its two axes (which `under` is given along) and the way
+    /// up.
+    fn over(&self, s: u32, frame: &[V3; 4], under: &[[f64; 2]; 3], (low, high): (f64, f64), margin: f64) -> bool {
+        let [origin, u, v, up] = *frame;
+        // (height, then the place along the plane)
+        let mut part: Vec<[f64; 3]> = self
+            .corners(s)
+            .iter()
+            .map(|&p| {
+                let d = sub(p, origin);
+                [dot(d, up), dot(d, u), dot(d, v)]
+            })
+            .collect();
+        // what of it lies between the two heights
+        for (bound, sign) in [(low, 1.0), (high, -1.0)] {
+            let mut kept = Vec::with_capacity(part.len() + 1);
+            for (k, &a) in part.iter().enumerate() {
+                let b = part[(k + 1) % part.len()];
+                let (da, db) = ((a[0] - bound) * sign, (b[0] - bound) * sign);
+                if da >= 0.0 {
+                    kept.push(a);
+                }
+                if (da >= 0.0) != (db >= 0.0) {
+                    let f = da / (da - db);
+                    kept.push(std::array::from_fn(|i| a[i] + (b[i] - a[i]) * f));
+                }
+            }
+            part = kept;
+            if part.is_empty() {
+                return false;
+            }
         }
-        let n = n.map(|v| v / len);
-        let (dp, dq) = (dot(sub(p, a), n), dot(sub(q, a), n));
-        if (dp > self.eps && dq > self.eps) || (dp < -self.eps && dq < -self.eps) {
-            return false;
+        // Apart when a line parts them by more than `margin`: along or across
+        // an edge of either (both: one of them may be flat, a wall seen
+        // from above or a needle).
+        let spans = |axis: [f64; 2]| {
+            let reach = |points: &mut dyn Iterator<Item = [f64; 2]>| {
+                points.fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), p| {
+                    let d = p[0] * axis[0] + p[1] * axis[1];
+                    (lo.min(d), hi.max(d))
+                })
+            };
+            let (a, b) = (reach(&mut part.iter().map(|p| [p[1], p[2]])), reach(&mut under.iter().copied()));
+            a.0 > b.1 + margin || b.0 > a.1 + margin
+        };
+        let edges = (0..part.len())
+            .map(|k| (part[k], part[(k + 1) % part.len()]))
+            .map(|(a, b)| [b[1] - a[1], b[2] - a[2]])
+            .chain((0..3).map(|k| [under[(k + 1) % 3][0] - under[k][0], under[(k + 1) % 3][1] - under[k][1]]));
+        for e in edges {
+            let len = (e[0] * e[0] + e[1] * e[1]).sqrt();
+            if len > 0.0 && (spans([e[0] / len, e[1] / len]) || spans([-e[1] / len, e[0] / len])) {
+                return false;
+            }
         }
-        if (dp - dq).abs() <= self.eps {
-            // along the plane, within reach of it: either end or the middle
-            // inside the triangle (an edge of the triangle that crosses the
-            // segment is found the other way round)
-            let middle = std::array::from_fn(|k| (p[k] + q[k]) * 0.5);
-            return [p, q, middle].into_iter().any(|x| self.within(x, [a, b, c], n));
-        }
-        let s = (dp / (dp - dq)).clamp(0.0, 1.0);
-        self.within(std::array::from_fn(|k| p[k] + (q[k] - p[k]) * s), [a, b, c], n)
-    }
-
-    /// Whether `x`, on the plane of the triangle, is inside it or within
-    /// `eps` of its edges.
-    fn within(&self, x: V3, [a, b, c]: [V3; 3], n: V3) -> bool {
-        [(a, b), (b, c), (c, a)].into_iter().all(|(e0, e1)| {
-            let edge = sub(e1, e0);
-            let out = cross(edge, n);
-            let len = dot(out, out).sqrt();
-            len == 0.0 || dot(sub(x, e0), out) / len <= self.eps
-        })
-    }
-
-    /// Whether triangle `t` of the mesh and the triangle `x` meet or come
-    /// within `eps` of each other.
-    fn touch(&self, t: u32, x: [V3; 3]) -> bool {
-        let a = self.corners(t);
-        (0..3).any(|k| self.segment_meets(a[k], a[(k + 1) % 3], x) || self.segment_meets(x[k], x[(k + 1) % 3], a))
+        true
     }
 }
 
-/// For each face, which of its triangles lie inside a closed shell of the
-/// mesh (see the module documentation). None of them when the mesh has
-/// too many triangles or unusable positions.
-pub fn enclosed(faces: &[MeshFace]) -> Vec<Vec<bool>> {
+/// For each face, which of its triangles lie inside a closed shell made of
+/// the `opaque` faces of the mesh (see the module documentation). None of
+/// them when the mesh has too many triangles or unusable positions.
+pub fn enclosed(faces: &[MeshFace], opaque: u32) -> Vec<Vec<bool>> {
     let mut out: Vec<Vec<bool>> = faces.iter().map(|f| vec![false; f.indices.len() / 3]).collect();
     let total: usize = out.iter().map(Vec::len).sum();
     if !(2..=MAX_TRIANGLES).contains(&total) {
         return out;
     }
-    let Some(mesh) = welded(faces) else { return out };
+    let Some(mesh) = welded(faces, opaque) else { return out };
     let hidden = hidden_triangles(&mesh);
     let mut i = 0;
     for list in &mut out {
@@ -365,8 +397,8 @@ pub fn enclosed(faces: &[MeshFace]) -> Vec<Vec<bool>> {
 /// For each face, the numbers of its enclosed triangles, in order: the
 /// compact form of [`enclosed`], kept by the viewer for the versions that
 /// leave them out.
-pub fn enclosed_triangles(faces: &[MeshFace]) -> Vec<Vec<u32>> {
-    enclosed(faces)
+pub fn enclosed_triangles(faces: &[MeshFace], opaque: u32) -> Vec<Vec<u32>> {
+    enclosed(faces, opaque)
         .iter()
         .map(|marks| (0..marks.len() as u32).filter(|&t| marks[t as usize]).collect())
         .collect()
@@ -402,23 +434,25 @@ pub fn leave_out(faces: &[MeshFace], lists: &[Vec<u32>]) -> Option<Vec<MeshFace>
 }
 
 /// The faces without their enclosed triangles; `None` when none is.
-pub fn without_enclosed(faces: &[MeshFace]) -> Option<Vec<MeshFace>> {
-    leave_out(faces, &enclosed_triangles(faces))
+pub fn without_enclosed(faces: &[MeshFace], opaque: u32) -> Option<Vec<MeshFace>> {
+    leave_out(faces, &enclosed_triangles(faces, opaque))
 }
 
 /// The triangles of all faces, on points welded within the faces' grids.
-fn welded(faces: &[MeshFace]) -> Option<Mesh> {
+fn welded(faces: &[MeshFace], opaque: u32) -> Option<Mesh> {
     let scale = faces.iter().find_map(|f| f.normalized_scale).unwrap_or([1.0; 3]);
     let mut raw: Vec<V3> = Vec::new();
     let mut tris: Vec<[u32; 3]> = Vec::new();
     let mut sets: Vec<u32> = Vec::new();
+    let mut shell: Vec<bool> = Vec::new();
     // the binding of a vertex: its joints and weights, the heaviest first
     // and the unused ones alike; a face without weights is one binding
     type Binding = [(u8, u32); 4];
     let mut bindings: std::collections::HashMap<Option<Binding>, u32> = std::collections::HashMap::new();
     let mut step = 0f32;
-    for f in faces {
+    for (face, f) in faces.iter().enumerate() {
         let base = raw.len() as u32;
+        let solid = opaque == ALL || (face < 32 && opaque & (1 << face) != 0);
         let rigged = f.joints.len() == f.positions.len() && f.weights.len() == f.positions.len();
         let bound: Vec<u32> = (0..f.positions.len())
             .map(|v| {
@@ -451,6 +485,7 @@ fn welded(faces: &[MeshFace]) -> Option<Mesh> {
             step = step.max(extent * (WELD_STEPS / 65535.0));
         }
         for t in f.indices.as_chunks::<3>().0 {
+            shell.push(solid);
             if t.iter().any(|&i| usize::from(i) >= f.positions.len()) {
                 // a triangle of the face counts, even unusable: keep the
                 // numbering of the face's triangles
@@ -520,6 +555,7 @@ fn welded(faces: &[MeshFace]) -> Option<Mesh> {
         points: raw,
         tris,
         sets,
+        shell,
         boxes,
         eps,
     })
@@ -556,16 +592,21 @@ fn hidden_triangles(mesh: &Mesh) -> Vec<bool> {
 }
 
 /// Marks in `hidden` the triangles of `list` (one set) enclosed in the
-/// closed shells its triangles make. `parent` is scratch, one entry a
-/// point. Stops once `work` passes `budget`.
+/// closed shells its triangles of opaque faces make. `parent` is scratch,
+/// one entry a point. Stops once `work` passes `budget`.
 fn hidden_in_set(mesh: &Mesh, list: &[u32], parent: &mut [u32], hidden: &mut [bool], work: &mut u64, budget: u64) {
+    // What may enclose: the triangles nothing shows through.
+    let shell: Vec<u32> = list.iter().copied().filter(|&t| mesh.shell[t as usize]).collect();
+    if shell.len() < 4 {
+        return;
+    }
     // Parts: triangles joined by a common point.
-    for &t in list {
+    for &t in &shell {
         for &i in &mesh.tris[t as usize] {
             parent[i as usize] = i;
         }
     }
-    for &t in list {
+    for &t in &shell {
         let t = &mesh.tris[t as usize];
         let a = find(parent, t[0]);
         for &i in &t[1..] {
@@ -577,7 +618,7 @@ fn hidden_in_set(mesh: &Mesh, list: &[u32], parent: &mut [u32], hidden: &mut [bo
     }
     // Closed parts: every edge walked as often one way as the other.
     let mut edges: std::collections::HashMap<(u32, u32), i32> = std::collections::HashMap::new();
-    for &t in list {
+    for &t in &shell {
         let t = &mesh.tris[t as usize];
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
@@ -590,9 +631,8 @@ fn hidden_in_set(mesh: &Mesh, list: &[u32], parent: &mut [u32], hidden: &mut [bo
             open.insert(find(parent, a));
         }
     }
-    let solid: Vec<u32> = list
-        .iter()
-        .copied()
+    let solid: Vec<u32> = shell
+        .into_iter()
         .filter(|&t| !open.contains(&find(parent, mesh.tris[t as usize][0])))
         .collect();
     if solid.len() < 4 {
@@ -602,12 +642,16 @@ fn hidden_in_set(mesh: &Mesh, list: &[u32], parent: &mut [u32], hidden: &mut [bo
     let bounds = solids.bounds();
 
     // A triangle is hidden when the space just in front of it and just
-    // behind it both lie inside the solids. Its copies moved a step each
-    // way are checked whole against every triangle of a solid but its
-    // neighbours (which meet it on an edge or a corner), and their insets
-    // (the edges moved in by two steps) against every one: none may touch.
-    // Then no surface parts their middle from the rest, and the middle is
-    // inside.
+    // behind it both lie inside the solids. The slab a step thick over it
+    // holds no triangle of a solid, on either side, from its plane up
+    // (what lies in the plane parts nothing): over the whole of it and
+    // `eps` around for every one but its neighbours, which meet it on an
+    // edge or a corner and rise from there; over its inset (the edges
+    // moved in by two steps, its middle when it is narrower) for those,
+    // within less than the middle stands from the edges. Then no surface
+    // parts the space over it from the point over its middle, and that
+    // point is inside. However thin the gap a surface leaves counts: a
+    // neighbour folded back over a needle, the roof of a groove.
     let step = mesh.eps * 4.0;
     for &t in list {
         if *work > budget {
@@ -643,17 +687,34 @@ fn hidden_in_set(mesh: &Mesh, list: &[u32], parent: &mut [u32], hidden: &mut [bo
             continue;
         }
         let neighbour = |s: u32| mesh.tris[s as usize].iter().any(|p| corners.contains(p));
+        let along = sub(c[1], c[0]).map(|v| v / sides[2]);
+        let across = cross(normal, along);
+        let flat = |p: V3| {
+            let d = sub(p, c[0]);
+            [dot(d, along), dot(d, across)]
+        };
+        let whole = c.map(flat);
+        let inner = c.map(|p| flat(std::array::from_fn(|k| incentre[k] + (p[k] - incentre[k]) * inset)));
         hidden[t as usize] = [1.0, -1.0].into_iter().all(|side| {
-            let l = lift(side);
-            let whole: [V3; 3] = c.map(|p| std::array::from_fn(|k| p[k] + l[k]));
-            let inner: [V3; 3] = c.map(|p| std::array::from_fn(|k| incentre[k] + (p[k] - incentre[k]) * inset + l[k]));
+            let up = normal.map(|v| v * side);
+            let frame = [c[0], along, across, up];
+            let heights = (mesh.eps * 1e-6, step + mesh.eps);
+            // (a neighbour that only bends away stays clear of the middle
+            // by the inradius)
+            let beside = mesh.eps.min(inradius * 0.5);
             let mut b = Bounds::EMPTY;
-            for p in whole {
+            for p in c {
                 b.add(p);
+                b.add(std::array::from_fn(|k| p[k] + up[k] * heights.1));
             }
             !solids.any_near(&b, mesh.eps, |s| {
                 *work += 1;
-                s != t && (mesh.touch(s, inner) || (!neighbour(s) && mesh.touch(s, whole)))
+                s != t
+                    && if neighbour(s) {
+                        mesh.over(s, &frame, &inner, heights, beside)
+                    } else {
+                        mesh.over(s, &frame, &whole, heights, mesh.eps)
+                    }
             })
         });
     }
@@ -702,14 +763,18 @@ mod tests {
     }
 
     fn hidden_count(faces: &[MeshFace]) -> Vec<usize> {
-        enclosed(faces).iter().map(|f| f.iter().filter(|h| **h).count()).collect()
+        hidden_behind(faces, ALL)
+    }
+
+    fn hidden_behind(faces: &[MeshFace], opaque: u32) -> Vec<usize> {
+        enclosed(faces, opaque).iter().map(|f| f.iter().filter(|h| **h).count()).collect()
     }
 
     #[test]
     fn a_box_inside_a_box_is_hidden() {
         let faces = [cube([0.0; 3], 1.0, true), cube([0.1, 0.0, -0.1], 0.3, true)];
         assert_eq!(hidden_count(&faces), [0, 12]);
-        let kept = without_enclosed(&faces).expect("something taken away");
+        let kept = without_enclosed(&faces, ALL).expect("something taken away");
         assert_eq!(kept[0].indices.len(), 36);
         assert!(kept[1].indices.is_empty());
     }
@@ -719,7 +784,7 @@ mod tests {
         // half in, half out: the side of the small box inside the large one
         // is hidden, the sides through the wall and the one outside are not
         let faces = [cube([0.0; 3], 1.0, true), cube([0.5, 0.0, 0.0], 0.3, true)];
-        let marks = enclosed(&faces);
+        let marks = enclosed(&faces, ALL);
         assert!(!marks[0].iter().any(|h| *h));
         let hidden: Vec<usize> = (0..12).filter(|&t| marks[1][t]).collect();
         // quad 4 is the side at -x
@@ -730,11 +795,38 @@ mod tests {
     fn a_face_pressed_on_another_solid_is_hidden() {
         // a leg under a slab: the top of the leg lies on the slab's bottom
         let faces = [cube([0.0; 3], 1.0, true), cube([0.0, 0.0, -0.6], 0.2, true)];
-        let marks = enclosed(&faces);
+        let marks = enclosed(&faces, ALL);
         assert!(!marks[0].iter().any(|h| *h));
         let hidden: Vec<usize> = (0..12).filter(|&t| marks[1][t]).collect();
         // quad 1 is the top
         assert_eq!(hidden, [2, 3]);
+    }
+
+    #[test]
+    fn a_face_the_eye_goes_through_encloses_nothing_but_can_be_enclosed() {
+        // a box in a box in a box, one face each
+        let faces = [cube([0.0; 3], 1.0, true), cube([0.0; 3], 0.6, true), cube([0.0; 3], 0.3, true)];
+        assert_eq!(hidden_count(&faces), [0, 12, 12]);
+        // the outer one of glass: the middle one shows, and hides the inner
+        assert_eq!(hidden_behind(&faces, 0b110), [0, 0, 12]);
+        // the middle one of glass: hidden in the outer one all the same
+        assert_eq!(hidden_behind(&faces, 0b101), [0, 12, 12]);
+        // the two outer ones of glass: the inner one shows through both
+        assert_eq!(hidden_behind(&faces, 0b100), [0, 0, 0]);
+        assert_eq!(hidden_behind(&faces, 0), [0, 0, 0]);
+        // a box closed by a lid of glass is open
+        let whole = cube([0.0; 3], 1.0, true);
+        let walls = MeshFace {
+            indices: whole.indices[..30].to_vec(),
+            ..whole.clone()
+        };
+        let lid = MeshFace {
+            indices: whole.indices[30..].to_vec(),
+            ..whole
+        };
+        let faces = [walls, lid, cube([0.0; 3], 0.3, true)];
+        assert_eq!(hidden_count(&faces), [0, 0, 12]);
+        assert_eq!(hidden_behind(&faces, 0b101), [0, 0, 0]);
     }
 
     #[test]
@@ -767,7 +859,7 @@ mod tests {
     fn a_box_beside_a_box_is_not_inside_it() {
         let faces = [cube([0.0; 3], 1.0, true), cube([2.0, 0.0, 0.0], 0.3, true)];
         assert_eq!(hidden_count(&faces), [0, 0]);
-        assert!(without_enclosed(&faces).is_none());
+        assert!(without_enclosed(&faces, ALL).is_none());
     }
 
     #[test]
@@ -776,7 +868,7 @@ mod tests {
         // search finds nothing rather than taking the square of the count
         let mut faces = vec![cube([0.0; 3], 1.0, true)];
         faces.extend((0..400).map(|i| cube([0.0, 0.0, i as f32 * 1e-4], 0.5, true)));
-        assert!(without_enclosed(&faces).is_none());
+        assert!(without_enclosed(&faces, ALL).is_none());
     }
 
     /// `face` bound to `joints` with `weights`, every vertex alike.

@@ -66,14 +66,21 @@ pub struct Made(Vec<u8>);
 
 /// The file of level `lod` (variant `alt`) of mesh `id` in the store `dir`;
 /// none with `AURORA_LOD_CACHE=off` (each level made again, to time the
-/// jobs or compare).
-pub fn path(dir: &Path, id: &uuid::Uuid, lod: u8, alt: u8) -> Option<std::path::PathBuf> {
+/// jobs or compare). `shell`: the opaque faces a `meshes::SHUT` version
+/// was made for (`MeshEntry::shell`).
+pub fn path(dir: &Path, id: &uuid::Uuid, lod: u8, alt: u8, shell: u32) -> Option<std::path::PathBuf> {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let off = *OFF.get_or_init(|| std::env::var("AURORA_LOD_CACHE").is_ok_and(|v| v.eq_ignore_ascii_case("off")));
-    // (`s`: a version made without the enclosed triangles, `meshes::SHUT`)
-    let shut = if alt & super::meshes::SHUT != 0 { "s" } else { "" };
+    // (`s`: a version made without the enclosed triangles, `meshes::SHUT`;
+    // then the faces its shells are made of, unless they are all of them)
+    let shut = alt & super::meshes::SHUT != 0;
     let band = super::meshes::band_of(alt);
-    (!off).then(|| crate::cache::path(dir, "mesh", id, &format!("lv{lod}{shut}{band}")))
+    let name = match (shut, shell) {
+        (false, _) => format!("lv{lod}{band}"),
+        (true, aurora_assets::mesh_lod::enclosed::ALL) => format!("lv{lod}s{band}"),
+        (true, faces) => format!("lv{lod}s{band}f{faces:02x}"),
+    };
+    (!off).then(|| crate::cache::path(dir, "mesh", id, &name))
 }
 
 /// The level kept at `path` for the error `max_error`; `None` when there is
