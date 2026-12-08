@@ -411,9 +411,10 @@ impl Circuit {
     /// The last ack pass, when the session ends: LLCircuit::sendAcks, which
     /// LLAppViewer::idleNetwork runs once more in the frame that read the
     /// LogoutReply (`processAcks(AckCollectTime)`, 0.1 s), sends a
-    /// circuit's acks only once the first of them has waited longer than
-    /// that. Fresher ones, the LogoutReply's own among them, go with the
-    /// circuits: the main loop stops on `forceQuit`, and neither
+    /// circuit's acks, all of them, only once the first of them has waited
+    /// longer than that. When none has, they go with the circuits (usually
+    /// the LogoutReply's own, unless an older ack was already waiting on
+    /// its circuit): the main loop stops on `forceQuit`, and neither
     /// `end_messaging_system` nor ~LLCircuitData sends anything. True when
     /// a PacketAck went out.
     pub fn flush_collected_acks(&mut self, now: Instant, sock: &impl DatagramOut, stats: &NetStats) -> bool {
