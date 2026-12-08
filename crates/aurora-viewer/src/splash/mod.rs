@@ -35,7 +35,8 @@
 //!
 //! Not on macOS: the main window is visible from its creation there (Metal
 //! presents into a visible layer), and a second process would add a second
-//! icon to the Dock. `AURORA_SPLASH=0` turns it off; automated captures
+//! icon to the Dock. Not on iPadOS, where an app is one process: its start
+//! cover (`ios/cover.rs`) shows the same steps. `AURORA_SPLASH=0` turns it off; automated captures
 //! (`AURORA_CAPTURE`) have none unless `AURORA_SPLASH_CAPTURE` asks for it.
 
 pub mod progress;
@@ -72,7 +73,8 @@ pub fn helper() -> anyhow::Result<bool> {
 
 /// Whether this launch shows a splash, from its environment.
 fn wanted(splash: Option<&str>, capture: bool, splash_capture: bool) -> bool {
-    // (iPadOS: an app is one process, and the system shows its launch screen)
+    // (iPadOS: an app is one process; its own cover, ios/cover.rs, shows
+    // the same steps)
     if cfg!(any(target_os = "macos", target_os = "ios")) {
         return false;
     }
@@ -262,6 +264,8 @@ pub fn settings() {
 /// The viewer's window showed its first frame: the splash closes.
 pub fn shown() {
     VIEWER.store(ViewerPhase::Shown as u8, Ordering::Relaxed);
+    #[cfg(target_os = "ios")]
+    crate::ios::cover::hide();
     let started = STARTED.get().copied();
     match (SHOWN_MS.load(Ordering::Relaxed), started) {
         (0, Some(t)) => log::info!(
@@ -280,6 +284,8 @@ pub fn shown() {
 /// message that says so.
 pub fn close() {
     CLOSE.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "ios")]
+    crate::ios::cover::hide();
 }
 
 /// The splash process, then its steps until the viewer shows.

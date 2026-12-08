@@ -9,6 +9,8 @@
 //! Everything here runs on the main thread, as UIKit wants: a call from
 //! another thread does nothing.
 
+pub mod cover;
+
 use block2::RcBlock;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
@@ -61,6 +63,10 @@ pub fn attach(window: &winit::window::Window) {
     // (made after the scene connected: it joins it now, else when it does)
     if let (Some(window), Some(scene)) = (main_window(), SCENE.with(|s| s.borrow().clone())) {
         join(&window, &scene);
+    }
+    match main_window() {
+        Some(window) => cover::show(&window),
+        None => log::warn!("iPadOS: the view has no window yet, the start shows no cover"),
     }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {

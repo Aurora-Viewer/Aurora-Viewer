@@ -4151,7 +4151,10 @@ pasteboard (egui-winit's clipboard has no iOS backend; it is read only when
 the user pastes, since iPadOS shows a notice at each read), the keychain as
 keyring-core's store, the audio session (a category that records, set
 before the sound output opens), and the background flag that stops the
-frames. iPadOS places the app's one window: `gpu_recovery.rs` asks for no
+frames. `ios/cover.rs` is the start's cover, the splash of an app that is
+one process: Core Animation layers over the window from its creation,
+their bar moved by a thread while the renderer's start holds the main
+thread, faded out on the first frame. iPadOS places the app's one window: `gpu_recovery.rs` asks for no
 size, place or full screen there, and `outside.rs` opens no second window.
 `finish_ios` (main.rs) is the end of a quit: winit cannot leave its event
 loop on iOS, so the saves are waited for and the process ends itself. The

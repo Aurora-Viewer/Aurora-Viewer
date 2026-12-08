@@ -267,9 +267,10 @@ The package is one app for both: install it on an iPhone the same way
   drag turns the camera. The movement stick is off while they are open.
 - iPadOS pauses the app when you leave it, and the region logs you out after
   about a minute of it: come back quickly, or log in again.
-- The first start after installing or updating the app takes about 25 seconds
-  on a black screen: Metal prepares the viewer's shaders for this
-  iPad once and keeps them. The next starts take a few seconds.
+- The first start after installing or updating the app takes about 25
+  seconds, with the Aurora cover and its bar on screen: Metal prepares the
+  viewer's shaders for this iPad once and keeps them. The next starts take
+  a few seconds.
 - Voice: the microphone and the sound are set up for it, and nobody has
   spoken through it on an iPad yet. With a Bluetooth headset, the sound
   goes to the headset and the iPad's own microphone listens: taking the
