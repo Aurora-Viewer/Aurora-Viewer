@@ -16,7 +16,8 @@
 //! unrestricted move_task_inventory_callback (indra/newview/llinventorybridge.cpp):
 //! on Agni the simulator rejected requests under sustained load, while the
 //! experiment delivered a 5,506-item box without losses at actual spacings
-//! of 5.6–6.4 ms. Use a 4 ms minimum and measure actual dispatch spacing across platforms.
+//! of 5.6–6.4 ms. Use a 6 ms minimum on Linux and 4 ms elsewhere;
+//! measure actual dispatch spacing across platforms.
 
 use crate::build::{TaskMoveInterruption, TaskMoveProgress};
 use std::collections::VecDeque;
@@ -24,6 +25,10 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+#[cfg(target_os = "linux")]
+pub(super) const SPACING: Duration = Duration::from_millis(6);
+
+#[cfg(not(target_os = "linux"))]
 pub(super) const SPACING: Duration = Duration::from_millis(4);
 
 /// Bind the whole transfer to its original circuit, even between batches.
@@ -202,6 +207,16 @@ impl<T> Pacer<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn task_move_pacing_uses_platform_minimum_spacing() {
+        let now = Instant::now();
+        let moves = Transfers::<u32, u32>::new(now);
+        #[cfg(target_os = "linux")]
+        assert_eq!(moves.pacer.spacing, Duration::from_millis(6));
+        #[cfg(not(target_os = "linux"))]
+        assert_eq!(moves.pacer.spacing, Duration::from_millis(4));
+    }
 
     #[test]
     fn task_move_pacing_preserves_order_and_minimum_spacing() {

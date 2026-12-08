@@ -4236,8 +4236,9 @@ against the current object before dispatch and refreshes the contents after drop
 Copies also observe the destination's received records, matching names/types
 with multiplicity despite the server assigning new IDs. Folder copies run one
 at a time. The network session's `task_move_pacing` FIFO spaces original
-MoveTaskInventory requests by at least four milliseconds without catch-up
-bursts or changes to reliable retransmission. Entirely copyable transfers
+MoveTaskInventory requests by at least six milliseconds on Linux and four
+milliseconds elsewhere, without catch-up bursts or changes to reliable
+retransmission. Entirely copyable transfers
 queue every request once in the network session, independently of the viewer's
 polling cycle and inventory arrivals. Mixed/no-copy transfers and Copy and wear
 retain arrival confirmation in batches of up to 16 items, refilled at the next
