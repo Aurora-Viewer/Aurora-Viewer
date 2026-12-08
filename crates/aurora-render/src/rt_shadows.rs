@@ -2790,100 +2790,151 @@ const MID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 
-/// `AURORA_RT_AB=<name>[+<name>...][,<seconds>|on|off]` (docs/TESTING.md), a
-/// diagnosis: the launch alternates the changes it names between two states,
-/// the first one first, so that one place is seen with and without a change
-/// in one session, and a fault seen on the grid is told from a change by
-/// whether it follows the alternation. (Whether it names the history's
-/// place, whether the uncovered pixels' rays, the seconds of each half, when
-/// it began); None without it, or with a name it does not know. A change to
-/// these passes that is to be compared on the grid takes a name here, and
-/// its old path a branch on it.
-fn ab() -> Option<(bool, bool, f32, std::time::Instant)> {
-    static AB: std::sync::OnceLock<Option<(bool, bool, f32, std::time::Instant)>> = std::sync::OnceLock::new();
-    *AB.get_or_init(|| {
-        let asked = std::env::var("AURORA_RT_AB").ok()?;
-        let mut fields = asked.split(',');
-        let names: Vec<&str> = fields.next()?.split('+').map(str::trim).collect();
-        if !names
-            .iter()
-            .all(|n| matches!(*n, "height" | "new" | "both" | "lift" | "turned" | "own") || ab_part(n) != 0)
-        {
-            return None;
-        }
-        let height = names.iter().any(|n| matches!(*n, "height" | "both"));
-        let new = names.iter().any(|n| matches!(*n, "new" | "both"));
-        // (`on` and `off` hold the first state and the second: no turn of
-        // the clock ends the one, every moment is in the other)
-        let seconds = match fields.next().map(str::trim) {
-            Some("on") => f32::INFINITY,
-            Some("off") => f32::NEG_INFINITY,
-            given => given
-                .and_then(|s| s.parse::<f32>().ok())
-                .filter(|s| s.is_finite() && *s > 0.0)
-                .unwrap_or(5.0),
-        };
-        log::info!("rt ab: {}, {seconds} s each half", names.join(" + "));
-        Some((height, new, seconds, std::time::Instant::now()))
-    })
-}
-
-/// Whether [`ab`]'s alternation is in its second half, None without it.
-fn ab_is_off() -> Option<bool> {
-    ab().map(|(_, _, seconds, since)| seconds == f32::NEG_INFINITY || (since.elapsed().as_secs_f32() / seconds) as u64 % 2 == 1)
-}
-
-/// With `lift`, whether [`ab`]'s alternation is in its second half (the
-/// ray's start as a launch has it), None for other names or none.
-fn ab_lift() -> Option<bool> {
-    if ab_named("lift") { ab_is_off() } else { None }
-}
-
-/// With `turned`, whether [`ab`]'s alternation is in its second half: the
-/// contact shadows then darken the surfaces turned from the light as they
-/// did (contact_shadows.wgsl `turned_from_light`).
-pub(crate) fn ab_turned_off() -> bool {
-    ab_named("turned") && ab_is_off() == Some(true)
-}
-
-/// With `own`, whether [`ab`]'s alternation is in its second half: a ray
-/// from a face turned from the light then goes through every face of its
-/// own mesh within 4 m, as it did (rt_common.wgsl `own_rounding`).
-fn ab_own_off() -> bool {
-    ab_named("own") && ab_is_off() == Some(true)
-}
-
-// The changes to the traced indirect light that `ab` takes out again, each
-// a bit rt_gi.wgsl reads (`PART_*`, `part`). `facing` and `twin` are two of
-// #5720's three, which #5972 took out. `still` is the third done again
-// (rt_gi.wgsl `follows`): #5720's let go of picks on avatars standing in
-// place on the grid and began their pixels' history again. `crease` is the
-// upsample's facing weight (`cs_gi_filter`). A launch runs with all four,
-// measured in the demo (TASKS.md): the names are there to take each out
-// again in one session on the grid.
+// The changes to the traced indirect light that `AURORA_RT_AB` takes out
+// again, each a bit rt_gi.wgsl reads (`PART_*`, `part`). `facing` and `twin`
+// are two of #5720's three, which #5972 took out. `still` is the third done
+// again (rt_gi.wgsl `follows`): #5720's let go of picks on avatars standing
+// in place on the grid and began their pixels' history again. `crease` is
+// the upsample's facing weight (`cs_gi_filter`). A launch runs with all
+// four, measured in the demo (TASKS.md): the names are there to take each
+// out again in one session on the grid.
 const PART_STILL: u32 = 1;
 const PART_FACING: u32 = 2;
 const PART_TWIN: u32 = 4;
 const PART_CREASE: u32 = 8;
 const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
 
-/// The parts `name` stands for in `AURORA_RT_AB`, 0 for none.
-fn ab_part(name: &str) -> u32 {
-    match name {
-        "glow" => PART_STILL | PART_FACING | PART_TWIN,
-        "still" => PART_STILL,
-        "facing" => PART_FACING,
-        "twin" => PART_TWIN,
-        "crease" => PART_CREASE,
-        _ => 0,
-    }
+/// What `AURORA_RT_AB` names (`ab_of`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ab {
+    /// `height` or `both`: where the history is read.
+    height: bool,
+    /// `new` or `both`: the uncovered pixels' rays.
+    new: bool,
+    /// `lift`: where a traced ray starts.
+    lift: bool,
+    /// `turned`: the contact shadow of a surface turned from the light.
+    turned: bool,
+    /// `own`: how far a turned face's ray passes the faces of its own mesh.
+    own: bool,
+    /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
+    /// light's parts (`PART_*`).
+    parts: u32,
+    /// The seconds of each half: infinite for `on` (the first state for the
+    /// whole launch), negative infinite for `off` (the second).
+    seconds: f32,
 }
 
-/// The parts a frame runs with: those `AURORA_RT_AB` names (`asked`, its
-/// first field) are on in the alternation's first half and off in its
-/// second, the others as a launch without it has them.
-fn gi_parts_of(asked: Option<&str>, first_half: bool) -> u32 {
-    let named = asked.map_or(0, |names| names.split('+').fold(0, |all, n| all | ab_part(n.trim())));
+/// `AURORA_RT_AB`'s value read: the names joined by `+`, then the seconds of
+/// each half (5 without them, or when they are no positive number), `on` or
+/// `off`. With a name that is none of them, that name: nothing alternates.
+fn ab_of(asked: &str) -> Result<Ab, &str> {
+    let mut fields = asked.split(',');
+    let mut ab = Ab {
+        height: false,
+        new: false,
+        lift: false,
+        turned: false,
+        own: false,
+        parts: 0,
+        seconds: 5.0,
+    };
+    for name in fields.next().unwrap_or_default().split('+').map(str::trim) {
+        match name {
+            "height" => ab.height = true,
+            "new" => ab.new = true,
+            "both" => (ab.height, ab.new) = (true, true),
+            "lift" => ab.lift = true,
+            "turned" => ab.turned = true,
+            "own" => ab.own = true,
+            "still" => ab.parts |= PART_STILL,
+            "facing" => ab.parts |= PART_FACING,
+            "twin" => ab.parts |= PART_TWIN,
+            "glow" => ab.parts |= PART_STILL | PART_FACING | PART_TWIN,
+            "crease" => ab.parts |= PART_CREASE,
+            _ => return Err(name),
+        }
+    }
+    // (`on` and `off` hold the first state and the second: no turn of the
+    // clock ends the one, every moment is in the other)
+    ab.seconds = match fields.next().map(str::trim) {
+        Some("on") => f32::INFINITY,
+        Some("off") => f32::NEG_INFINITY,
+        given => given
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(5.0),
+    };
+    Ok(ab)
+}
+
+/// `AURORA_RT_AB=<name>[+<name>...][,<seconds>|on|off]` (docs/TESTING.md), a
+/// diagnosis: the launch alternates the changes it names between two states,
+/// the first one first, so that one place is seen with and without a change
+/// in one session, and a fault seen on the grid is told from a change by
+/// whether it follows the alternation. What it names and when it began; None
+/// without it, or with a name it does not know. A change to these passes
+/// that is to be compared on the grid takes a name in `ab_of`, and its old
+/// path a branch on it.
+fn ab() -> Option<(Ab, std::time::Instant)> {
+    static AB: std::sync::OnceLock<Option<(Ab, std::time::Instant)>> = std::sync::OnceLock::new();
+    *AB.get_or_init(|| {
+        let asked = std::env::var("AURORA_RT_AB").ok()?;
+        match ab_of(&asked) {
+            Ok(ab) => {
+                let names: Vec<&str> = asked.split(',').next().unwrap_or_default().split('+').map(str::trim).collect();
+                log::info!("rt ab: {}, {} s each half", names.join(" + "), ab.seconds);
+                Some((ab, std::time::Instant::now()))
+            }
+            Err(name) => {
+                log::warn!("rt ab: AURORA_RT_AB names \"{name}\", which is none of its changes (docs/TESTING.md): nothing alternates");
+                None
+            }
+        }
+    })
+}
+
+/// Whether `elapsed` seconds into an alternation of `seconds` each half are
+/// in a second half.
+fn ab_second_half(seconds: f32, elapsed: f32) -> bool {
+    seconds == f32::NEG_INFINITY || (elapsed / seconds) as u64 % 2 == 1
+}
+
+/// Whether [`ab`]'s alternation is in its second half, None without it.
+fn ab_is_off() -> Option<bool> {
+    ab().map(|(ab, since)| ab_second_half(ab.seconds, since.elapsed().as_secs_f32()))
+}
+
+/// What [`ab`]'s alternation takes out this frame: what it names, in its
+/// second half; None in its first, and without it.
+fn ab_out() -> Option<Ab> {
+    ab().map(|(ab, _)| ab).filter(|_| ab_is_off() == Some(true))
+}
+
+/// With `lift`, whether [`ab`]'s alternation is in its second half (the
+/// ray's start as a launch has it), None for other names or none.
+fn ab_lift() -> Option<bool> {
+    if ab().is_some_and(|(ab, _)| ab.lift) { ab_is_off() } else { None }
+}
+
+/// Whether `turned` is taken out this frame: the contact shadows then
+/// darken the surfaces turned from the light as they did
+/// (contact_shadows.wgsl `turned_from_light`).
+pub(crate) fn ab_turned_off() -> bool {
+    ab_out().is_some_and(|ab| ab.turned)
+}
+
+/// Whether `own` is taken out this frame: a ray from a face turned from the
+/// light then goes through every face of its own mesh within 4 m, as it did
+/// (rt_common.wgsl `own_rounding`).
+fn ab_own_off() -> bool {
+    ab_out().is_some_and(|ab| ab.own)
+}
+
+/// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
+/// in the alternation's first half and off in its second, the others as a
+/// launch without it has them.
+fn gi_parts_of(named: u32, first_half: bool) -> u32 {
     if first_half {
         PARTS_DEFAULT | named
     } else {
@@ -2893,23 +2944,13 @@ fn gi_parts_of(asked: Option<&str>, first_half: bool) -> u32 {
 
 /// The parts this frame runs with ([`gi_parts_of`]).
 fn gi_parts() -> u32 {
-    let asked = ab().and_then(|_| std::env::var("AURORA_RT_AB").ok());
-    gi_parts_of(asked.as_deref().and_then(|v| v.split(',').next()), ab_is_off() != Some(true))
-}
-
-/// Whether `AURORA_RT_AB` names `name`.
-fn ab_named(name: &str) -> bool {
-    ab().is_some()
-        && std::env::var("AURORA_RT_AB").is_ok_and(|v| v.split(',').next().is_some_and(|l| l.split('+').any(|n| n.trim() == name)))
+    gi_parts_of(ab().map_or(0, |(ab, _)| ab.parts), ab_is_off() != Some(true))
 }
 
 /// (The history read at its old place, no uncovered pixels' rays) for this
-/// frame: what `height` and `new` take out in [`ab`]'s second half.
+/// frame: `height` and `new` taken out.
 fn ab_off() -> (bool, bool) {
-    match (ab(), ab_is_off()) {
-        (Some((height, new, _, _)), Some(true)) => (height, new),
-        _ => (false, false),
-    }
+    ab_out().map_or((false, false), |ab| (ab.height, ab.new))
 }
 
 /// The marker the debug pass draws for [`ab`]'s alternation
@@ -8491,8 +8532,11 @@ mod tests {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
         let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
-        assert_eq!(gi_parts_of(None, true), launch);
-        assert_eq!(gi_parts_of(None, false), launch);
+        assert_eq!(gi_parts_of(0, true), launch);
+        assert_eq!(gi_parts_of(0, false), launch);
+        fn parts(names: &str) -> Result<u32, &str> {
+            ab_of(names).map(|ab| ab.parts)
+        }
         // a launch has every part: a name keeps its part, then takes it out
         for (name, part) in [
             ("still", PART_STILL),
@@ -8500,14 +8544,92 @@ mod tests {
             ("twin", PART_TWIN),
             ("crease", PART_CREASE),
         ] {
-            assert_eq!(gi_parts_of(Some(name), true), launch, "{name}");
-            assert_eq!(gi_parts_of(Some(name), false), launch & !part, "{name}");
+            assert_eq!(parts(name), Ok(part), "{name}");
+            assert_eq!(gi_parts_of(part, true), launch, "{name}");
+            assert_eq!(gi_parts_of(part, false), launch & !part, "{name}");
         }
-        assert_eq!(gi_parts_of(Some("glow"), false), PART_CREASE);
-        assert_eq!(gi_parts_of(Some("twin + crease"), true), launch);
-        assert_eq!(gi_parts_of(Some("twin + crease"), false), PART_STILL | PART_FACING);
+        assert_eq!(parts("glow").map(|named| gi_parts_of(named, false)), Ok(PART_CREASE));
+        assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
+        assert_eq!(
+            parts("twin + crease").map(|named| gi_parts_of(named, false)),
+            Ok(PART_STILL | PART_FACING)
+        );
         // (the shadows' own names switch none of them)
-        assert_eq!(gi_parts_of(Some("both"), false), launch);
+        assert_eq!(parts("both+turned+own+lift"), Ok(0));
+    }
+
+    // `AURORA_RT_AB`'s value: every name, the seconds of each half, and a
+    // name that is none of them, which stops the whole alternation.
+    #[test]
+    fn rt_ab_reads_its_names_and_its_seconds() {
+        let none = Ab {
+            height: false,
+            new: false,
+            lift: false,
+            turned: false,
+            own: false,
+            parts: 0,
+            seconds: 5.0,
+        };
+        assert_eq!(ab_of("height"), Ok(Ab { height: true, ..none }));
+        assert_eq!(ab_of("new"), Ok(Ab { new: true, ..none }));
+        assert_eq!(
+            ab_of("both"),
+            Ok(Ab {
+                height: true,
+                new: true,
+                ..none
+            })
+        );
+        assert_eq!(ab_of("lift"), Ok(Ab { lift: true, ..none }));
+        assert_eq!(ab_of("turned"), Ok(Ab { turned: true, ..none }));
+        assert_eq!(ab_of("own"), Ok(Ab { own: true, ..none }));
+        assert_eq!(
+            ab_of("both+turned+own+glow+crease,8"),
+            Ok(Ab {
+                height: true,
+                new: true,
+                lift: false,
+                turned: true,
+                own: true,
+                parts: PARTS_DEFAULT,
+                seconds: 8.0,
+            })
+        );
+        assert_eq!(
+            ab_of(" own + turned , 2.5 ").map(|ab| (ab.own, ab.turned, ab.seconds)),
+            Ok((true, true, 2.5))
+        );
+        assert_eq!(ab_of("own,on").map(|ab| ab.seconds), Ok(f32::INFINITY));
+        assert_eq!(ab_of("own,off").map(|ab| ab.seconds), Ok(f32::NEG_INFINITY));
+        for seconds in ["own", "own,", "own,0", "own,-3", "own,soon", "own,inf", "own,NaN"] {
+            assert_eq!(ab_of(seconds).map(|ab| ab.seconds), Ok(5.0), "{seconds}");
+        }
+        assert_eq!(ab_of(""), Err(""));
+        assert_eq!(ab_of("glows"), Err("glows"));
+        assert_eq!(ab_of("own+shade,8"), Err("shade"));
+        assert_eq!(ab_of("own+,8"), Err(""));
+    }
+
+    // The halves of the alternation: the first state first, each for its
+    // seconds, `on` the first for good and `off` the second.
+    #[test]
+    fn rt_ab_alternates_by_its_seconds() {
+        for (elapsed, second) in [
+            (0.0, false),
+            (4.9, false),
+            (5.0, true),
+            (9.9, true),
+            (10.0, false),
+            (3600.0, false),
+            (3605.0, true),
+        ] {
+            assert_eq!(ab_second_half(5.0, elapsed), second, "{elapsed}");
+        }
+        for elapsed in [0.0, 1.0, 86_400.0] {
+            assert!(!ab_second_half(f32::INFINITY, elapsed), "{elapsed}");
+            assert!(ab_second_half(f32::NEG_INFINITY, elapsed), "{elapsed}");
+        }
     }
 
     /// A kept pick that is let go (rt_gi.wgsl `follows`) takes nothing with

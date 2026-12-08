@@ -15049,7 +15049,8 @@ What the inventory must show with these scenarios:
   green in the first state and red in the second; the `rt noise` line of
   `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2` (`ab 0` without the
   alternation), and the log says `rt ab: <names>, <seconds> s each half`
-  at the start. For each name but `lift`, the first state is what a launch
+  at the start. A name that is none of those below stops the whole
+  alternation, and the log names it. For each name but `lift`, the first state is what a launch
   without the variable does and the second the picture as it was before
   that change. The traced shadows' names:
   - `height`: the history of the traced lights, bounced light and
