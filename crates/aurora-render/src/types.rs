@@ -326,6 +326,23 @@ pub const AVATAR_SNOW: u32 = 260;
 pub const AVATAR_SNOW_ENTRIES: u32 = 16;
 /// Regions of an avatar's snow, the first (0) taking none.
 pub const AVATAR_SNOW_REGIONS: u32 = 26;
+/// The palette entry after the snow block, holding enhanced water on the
+/// avatar (the viewer's `scene/avatar_wet.rs`): its second column the water
+/// line around it (z = x + y·px + z·py over region coordinates, w the fully
+/// wet band above it, m; zero: no water near), x of its third column its
+/// block of wet memory in `AVATAR_WET` plus one (0: none), and the mark in
+/// its last element (`AVATAR_SNOW_MARK`) when the viewer wrote it. Apart
+/// from the snow's block: the snow's header turns with the avatar, the
+/// water line moves with the waves.
+pub const AVATAR_WATER: u32 = AVATAR_SNOW + AVATAR_SNOW_ENTRIES;
+/// Blocks of wet memory: the avatars that can be wet at once.
+pub const AVATAR_WET_BLOCKS: usize = 32;
+/// Entries per block: one per palette entry of a skeleton up to its
+/// attachment points (joints, then anchors), a `[u32; 4]` each: eight
+/// cells of wetness (unorm8) along the up the water had in the joint's
+/// frame when it got wet (two snorm16 and one), and how far either way
+/// they reach (snorm16, half of it: m).
+pub const AVATAR_WET_JOINTS: usize = 256;
 /// What the snow entry holds in its last element (w of its last column)
 /// when the viewer wrote it: anything else there (the identity a palette
 /// starts with, a joint's matrix, nothing written yet) is no snow. Read
@@ -333,7 +350,7 @@ pub const AVATAR_SNOW_REGIONS: u32 = 26;
 /// whose entry had not reached the GPU, whatever the weather.
 pub const AVATAR_SNOW_MARK: f32 = -2.0;
 /// Palette entries per skeleton (the viewer's `anim::PALETTE_JOINTS`).
-pub const PALETTE_STRIDE: u32 = AVATAR_SNOW + AVATAR_SNOW_ENTRIES;
+pub const PALETTE_STRIDE: u32 = AVATAR_WATER + 1;
 
 /// How long an object's change of level of detail fades (ms): its old faces
 /// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
@@ -805,6 +822,16 @@ pub struct DrawLists {
     pub water_events: Vec<crate::WaterEvent>,
     pub water_contacts: Vec<crate::WaterEvent>,
     pub water_ground: crate::WaterGround,
+    /// The wind's sea this frame (water_sea.rs): the swell every water
+    /// sampler shares.
+    pub water_sea: crate::water_sea::Sea,
+    /// The sea grid's shore map asked for this frame (water_shore.rs), with
+    /// the meshes drawn into it; its cells come back a few frames later in
+    /// `Renderer::shore_maps`.
+    pub water_shore: Option<crate::water_shore::ShoreRequest>,
+    /// The Sea panel's Spray (1: as a real sea throws; 0: none): how much
+    /// fuzz the breaking crests carry (water_effects.rs `crest_mist`).
+    pub water_spray: f32,
     /// Rain prototype: the terrain's heights around the camera.
     pub rain_ground: crate::RainGround,
     /// Aurora Weather's fog: the ground it pools on.
@@ -1061,6 +1088,9 @@ impl DrawLists {
         self.water_events.clone_from(&src.water_events);
         self.water_contacts.clone_from(&src.water_contacts);
         self.water_ground.clone_from(&src.water_ground);
+        self.water_sea = src.water_sea;
+        self.water_shore.clone_from(&src.water_shore);
+        self.water_spray = src.water_spray;
         self.rain_ground.clone_from(&src.rain_ground);
         self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
@@ -1131,6 +1161,7 @@ impl DrawLists {
         self.water_events.clear();
         self.water_contacts.clear();
         self.water_ground = Default::default();
+        self.water_shore = None;
         self.rain_ground = Default::default();
         self.fog_ground = Default::default();
         self.glow.clear();
@@ -2201,6 +2232,9 @@ pub struct RainLook {
     /// The lying snow's detail texture (normal and height): its bindless
     /// slot, 0 for none.
     pub snow_detail: u32,
+    /// Enhanced water's foam texture (a lace and its thickness): its
+    /// bindless slot, 0 for none (the foam is then the procedural pattern).
+    pub water_foam: u32,
     /// The broken snow round footprints (normal and height): its bindless
     /// slot, 0 for none.
     pub snow_rough: u32,
@@ -2332,6 +2366,7 @@ impl Default for RainLook {
             quality: 2,
             snow: 0.0,
             snow_detail: 0,
+            water_foam: 0,
             snow_rough: 0,
             memory_reach: 60.0,
             snow_distance: 60.0,
@@ -3689,6 +3724,7 @@ mod tests {
         // the snow block's place and size, as the shaders read it
         assert!(wgsl.contains(&format!("const AVATAR_SNOW: u32 = {AVATAR_SNOW}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
+        assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
         assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
         let mut skinned = DrawRecord {
             flags: [flags::SKINNED, 208, 7, 0],

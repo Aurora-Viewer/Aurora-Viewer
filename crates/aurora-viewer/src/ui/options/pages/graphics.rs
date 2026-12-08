@@ -1370,7 +1370,7 @@ fn reflections_and_water(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.stepped(
                 tr!("water-effects-quality"),
-                tr!("water-effects-quality-help"),
+                tr!("water-effects-quality-detail-help"),
                 &field!(water_effects.quality),
                 &[
                     tr!("ui-options-low"),
@@ -1390,6 +1390,11 @@ fn reflections_and_water(cx: &mut Cx) {
             cx.toggle(tr!("water-effects-caustics"), "", &field!(water_effects.caustics));
             cx.toggle(tr!("water-effects-splashes"), "", &field!(water_effects.splashes));
             cx.toggle(tr!("water-effects-bubbles"), "", &field!(water_effects.bubbles));
+            cx.toggle(
+                tr!("water-effects-wet-avatars"),
+                tr!("water-effects-wet-avatars-help"),
+                &field!(water_effects.wet_avatars),
+            );
         });
     });
 }
