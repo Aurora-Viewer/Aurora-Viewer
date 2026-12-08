@@ -162,6 +162,8 @@ const TIE: f32 = 1e-5;
 const FLIP_COS: f32 = 0.25;
 /// How far past the cost of the last collapse a level needs a pass may go.
 const PASS_BAND: f32 = 1.5;
+/// How far past that a pass nearly at its level goes to finish it.
+const FINISH_BAND: f32 = 4.0;
 /// Largest weight of a texture slide across a triangle, against one along it.
 const UV_STRETCH: f32 = 16.0;
 /// Passes that average the normals over the width of detail: what it
@@ -1640,7 +1642,14 @@ impl<'a> Work<'a> {
             // costs past the one of that rank belong to no level this fine:
             // they wait for a later pass, when the cheap ones are done and
             // what they left has been measured again. A pass that is nearly
-            // there finishes the level instead of leaving a pass for a few.
+            // there finishes the level instead of leaving a pass for a few,
+            // with collapses that cost about as much; one that could apply
+            // none of the cheap ones (their neighbours moved) takes the next.
+            // Past that, a pass that went on whatever the cost took the
+            // dearest collapses of the mesh before the cheap ones the next
+            // pass frees: under a ceiling with no error bound, the two
+            // triangles of a picture over its frame's backing (human report
+            // of 2026-12-08: frames drawn black from a few metres).
             let needed = (budget / 2) as usize;
             let goal = sorted.get(needed).map_or(f32::INFINITY, |c| c.key * PASS_BAND);
             let (mut removed, mut applied) = (0u32, false);
@@ -1648,7 +1657,8 @@ impl<'a> Work<'a> {
                 if removed >= budget {
                     break;
                 }
-                if c.key > goal && removed.saturating_mul(6) > budget && (budget - removed).saturating_mul(8) > budget {
+                let finishing = (budget - removed).saturating_mul(8) <= budget && c.key <= goal * FINISH_BAND;
+                if c.key > goal && applied && !finishing {
                     break;
                 }
                 if c.err > limit {

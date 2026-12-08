@@ -199,8 +199,54 @@ pub fn rebuild(high: &[MeshFace], uploaded_triangles: usize, lod: u8, max_error:
             max_error: f32::INFINITY,
         },
     ];
-    let level = worth_it(simplify(high, &targets, &options(max_error)).pop()?, count)?;
+    let mut levels = simplify(high, &targets, &options(max_error));
+    let (forced, bounded) = (levels.pop()?, levels.pop()?);
+    // a ceiling that took a visible face away gives way to the error bound
+    let level = if keeps_faces(&forced.faces, high) { forced } else { bounded };
+    let level = worth_it(level, count)?;
     (uploaded_triangles.saturating_mul(REBUILD_RATIO) < level.triangles).then_some(level)
+}
+
+/// Share of a mesh's area from which a face is one the eye sees.
+const SEEN_FACE: f32 = 0.01;
+/// Share of its area a seen face keeps in a level made with no error bound:
+/// a level within its error keeps over 90 % (a curved surface's silhouette
+/// draws in a little), one that took parts away whole keeps less.
+const KEPT_AREA: f32 = 0.8;
+
+/// Whether `level` still draws every face of `high` that the eye sees,
+/// with [`KEPT_AREA`] of its area at least. A level forced down to a ceiling with no
+/// error bound may take a face away whole: the picture of a frame over its
+/// backing, the slats of a blind (human report of 2026-12-08). Faces with
+/// no area to speak of (a face for a hidden detail) are not counted.
+fn keeps_faces(level: &[MeshFace], high: &[MeshFace]) -> bool {
+    let before: Vec<f32> = high.iter().map(face_area).collect();
+    let total: f32 = before.iter().sum();
+    if level.len() != high.len() {
+        return false;
+    }
+    if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return true;
+    }
+    before
+        .iter()
+        .zip(level)
+        .all(|(&area, face)| area < total * SEEN_FACE || face_area(face) >= area * KEPT_AREA)
+}
+
+/// Area of a face's triangles.
+fn face_area(face: &MeshFace) -> f32 {
+    let at = |i: u16| glam::Vec3::from(face.positions.get(usize::from(i)).copied().unwrap_or_default());
+    face.indices
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .map(|&[a, b, c]| {
+            let (a, b, c) = (at(a), at(b), at(c));
+            (b - a).cross(c - a).length() * 0.5
+        })
+        .filter(|a| a.is_finite())
+        .sum()
 }
 
 /// Level `lod` made again from the `high` level when the `uploaded` one has
@@ -214,8 +260,11 @@ pub fn rebuild(high: &[MeshFace], uploaded_triangles: usize, lod: u8, max_error:
 /// [`rebuild`] with up to [`POOR`] times the error. A shape that resists
 /// (separate leaves, blades, cards, which no collapse takes away without a
 /// hole) stays over the ceiling; then:
-/// - the level forced down to the ceiling, when it still stands close to
-///   the high level, or when the mesh is dense;
+/// - when the level forced down to the ceiling took a seen face away, or
+///   most of its area ([`keeps_faces`]): for a dense mesh, nothing (the
+///   creator's level stays); for a light one, the level of the error;
+/// - the forced level, when it still stands close to the high level, or
+///   when the mesh is dense;
 /// - for a light mesh, what the error lets through and no ceiling: at worst
 ///   the high level as it is, which costs little to draw.
 pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32) -> Option<(LodLevel, Fault)> {
@@ -243,7 +292,14 @@ pub fn reshape(high: &[MeshFace], uploaded: &[MeshFace], lod: u8, max_error: f32
     ];
     let mut levels = simplify(high, &targets, &options(max_error));
     let (forced, bounded) = (levels.pop()?, levels.pop()?);
-    let (level, after): (LodLevel, Deviation) = if bounded.triangles <= ceiling {
+    let wrecked = bounded.triangles > ceiling && !keeps_faces(&forced.faces, high);
+    if wrecked && count > HIGH_DENSE_FROM {
+        // the slats of a blind, the leaves of a plant: forced down, they
+        // go whole, and the high level is too heavy to stand in; the
+        // creator's level stays, as the reference viewers draw it
+        return None;
+    }
+    let (level, after): (LodLevel, Deviation) = if bounded.triangles <= ceiling || wrecked {
         let after = measure(&bounded.faces, high)?;
         (bounded, after)
     } else {
@@ -487,8 +543,8 @@ mod tests {
     }
 
     /// Separate leaves lose none without a hole: a light plant is drawn
-    /// whole in place of a wrong level, a heavy one keeps its level when
-    /// the forced one is no closer.
+    /// whole in place of a wrong level, a heavy one keeps its level, since
+    /// the forced one takes leaves away whole.
     #[test]
     fn a_shape_that_resists_is_not_wrecked() {
         let moved = |mut face: MeshFace| {
@@ -507,9 +563,14 @@ mod tests {
         let before = measure(&near, &heavy).unwrap().shape;
         assert!(before > 0.004 && before < 0.012, "{before}");
         assert!(reshape(&heavy, &near, 2, 0.001).is_none());
-        // against a level far from it, the forced one is the closest
-        let (level, _) = reshape(&heavy, &[sheet(4)], 2, 0.001).expect("made again");
-        assert!(level.triangles <= triangles(&heavy) / 2, "{}", level.triangles);
+        // against a level far from it too: the forced one has lost leaves
+        let ceiling = [LodTarget {
+            max_triangles: triangles(&heavy) / 2,
+            max_error: f32::INFINITY,
+        }];
+        let forced = simplify(&heavy, &ceiling, &options(0.001)).pop().expect("forced");
+        assert!(!keeps_faces(&forced.faces, &heavy));
+        assert!(reshape(&heavy, &[sheet(4)], 2, 0.001).is_none());
     }
 
     /// The right shape under scrambled texture coordinates, as an uploader
@@ -570,6 +631,99 @@ mod tests {
         assert_eq!(made.normal_weight, default.normal_weight);
         assert_eq!(made.uv_weight, default.uv_weight);
         assert_eq!(made.border_weight, default.border_weight);
+    }
+
+    /// A rectangle of two triangles at height `z`, facing up.
+    fn quad(half: [f32; 2], z: f32) -> MeshFace {
+        let mut face = MeshFace::default();
+        for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+            face.positions.push([x * half[0], y * half[1], z]);
+            face.normals.push([0.0, 0.0, 1.0]);
+            face.uvs.push([(x + 1.0) * 0.5, (y + 1.0) * 0.5]);
+        }
+        face.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+        face
+    }
+
+    /// A picture frame as the grid has them: a moulded oval ring, a dark
+    /// backing under it and the picture, a quad of two triangles over the
+    /// backing, each its own face (material).
+    fn frame() -> [MeshFace; 3] {
+        let (nu, nv) = (64u16, 6u16);
+        let mut ring = MeshFace::default();
+        for j in 0..=nv {
+            for i in 0..=nu {
+                let t = f32::from(i % nu) / f32::from(nu) * std::f32::consts::TAU;
+                let d = (f32::from(j) / f32::from(nv) - 0.5) * 0.1;
+                let out = [t.cos() * 0.45 / 0.35, t.sin()];
+                let len = (out[0] * out[0] + out[1] * out[1]).sqrt();
+                let out = [out[0] / len, out[1] / len];
+                let z = 0.02 * (1.0 - (d / 0.05).powi(2));
+                ring.positions.push([0.45 * t.cos() + out[0] * d, 0.35 * t.sin() + out[1] * d, z]);
+                let slope = -0.02 * 2.0 * d / 0.0025;
+                let n = [-out[0] * slope, -out[1] * slope, 1.0];
+                let l = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt();
+                ring.normals.push(n.map(|v| v / l));
+                ring.uvs.push([f32::from(i) / f32::from(nu), f32::from(j) / f32::from(nv)]);
+            }
+        }
+        let row = nu + 1;
+        for j in 0..nv {
+            for i in 0..nu {
+                let a = j * row + i;
+                ring.indices.extend_from_slice(&[a, a + 1, a + row + 1, a, a + row + 1, a + row]);
+            }
+        }
+        [ring, quad([0.42, 0.32], -0.005), quad([0.42, 0.32], 0.002)]
+    }
+
+    /// Area of each face of a level.
+    fn areas(faces: &[MeshFace]) -> Vec<f32> {
+        faces.iter().map(face_area).collect()
+    }
+
+    /// A rebuilt level keeps every face the eye sees: the picture of a
+    /// frame stays over its backing at every level, whatever the ceiling.
+    #[test]
+    fn a_rebuilt_level_keeps_the_picture_of_a_frame() {
+        let high = frame();
+        let before = areas(&high);
+        for (lod, error) in [(2u8, 0.0021), (1, 0.0085), (0, 0.017)] {
+            let level = rebuild(&high, 2, lod, error).expect("rebuilt");
+            let after = areas(&level.faces);
+            for (face, (a, b)) in before.iter().zip(&after).enumerate() {
+                assert!((b - a).abs() <= a * 0.25, "level {lod}, face {face}: area {b} of {a}");
+            }
+        }
+    }
+
+    /// A level that takes a seen face away, or most of its area, is told
+    /// apart from one that keeps them; a face with no area to speak of may go.
+    #[test]
+    fn a_level_without_a_seen_face_is_told_apart() {
+        let high = frame();
+        assert!(keeps_faces(&high, &high));
+        let emptied = [LodTarget {
+            max_triangles: 0,
+            max_error: f32::INFINITY,
+        }];
+        let level = simplify(&high, &emptied, &options(0.0)).pop().expect("level");
+        assert!(!keeps_faces(&level.faces, &high));
+        let mut no_picture = high.clone();
+        no_picture[2].indices.clear();
+        assert!(!keeps_faces(&no_picture, &high));
+        let mut most = high.clone();
+        most[0].indices.truncate(2112);
+        assert!(keeps_faces(&most, &high), "eleven twelfths of the ring are kept");
+        most[0].indices.truncate(1536);
+        assert!(!keeps_faces(&most, &high), "two thirds of the ring are not enough");
+        // a speck of a face, far under a hundredth of the area
+        let mut speck = high.to_vec();
+        speck.push(quad([0.01, 0.01], 0.0));
+        let mut gone = speck.clone();
+        gone[3].indices.clear();
+        assert!(keeps_faces(&gone, &speck));
+        assert!(!keeps_faces(&high[..2], &high), "a face count that differs");
     }
 
     #[test]
