@@ -263,12 +263,15 @@ pub enum Badge {
     /// Drawn as a silhouette by the resident's Never fully render setting.
     RenderNever,
     Blocked,
+    /// Shown without its look: the note of the full plate, on a pill.
+    LookMissing,
 }
 
-/// The badges of a plate, in drawing order.
+/// The badges of a plate, in drawing order: at most the six states, eight
+/// contact-set icons and the "more" count.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Badges {
-    list: [Option<Badge>; 14],
+    list: [Option<Badge>; 15],
     len: usize,
 }
 
@@ -314,6 +317,9 @@ pub struct Content {
     pub too_complex: bool,
     pub render_never: bool,
     pub blocked: bool,
+    /// Shown without its look: the simulator sent no usable appearance
+    /// (`Scene::look_missing`). A note under the name says so.
+    pub look_missing: bool,
     /// A member of the Aurora team or a Linden Lab employee
     /// (`world::staff`): the plate has its light and its tag (`mark.rs`).
     pub mark: Option<crate::world::staff::Mark>,
@@ -376,6 +382,7 @@ pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate:
         too_complex: false,
         render_never: false,
         blocked: false,
+        look_missing: false,
         mark: None,
         distance: None,
     };
@@ -414,15 +421,31 @@ pub enum SubLine<'a> {
     Username(&'a str, Option<&'a Detail>),
     Title(&'a str),
     Detail(&'a Detail),
+    /// The avatar is shown without its look (`Content::look_missing`).
+    LookMissing,
 }
 
 /// The lines under the name: none below the full level; at most two, a
-/// missing one leaving no empty line.
+/// missing one leaving no empty line. The look-missing note takes the last
+/// line: it says why the avatar looks wrong, which matters more than a
+/// group title. The complexity, which the options asked for, stays: after
+/// the username, or on the first line in place of the title.
 pub fn sub_lines(level: Level, c: &Content) -> [Option<SubLine<'_>>; 2] {
     if level != Level::Full {
         return [None, None];
     }
     let (user, title, detail) = (c.username.as_deref(), c.title.as_deref(), c.detail.as_ref());
+    if c.look_missing {
+        let first = match (user, title, detail) {
+            (Some(u), _, d) => Some(SubLine::Username(u, d)),
+            (None, _, Some(d)) => Some(SubLine::Detail(d)),
+            (None, t, None) => t.map(SubLine::Title),
+        };
+        return match first {
+            Some(first) => [Some(first), Some(SubLine::LookMissing)],
+            None => [Some(SubLine::LookMissing), None],
+        };
+    }
     match (user, title, detail) {
         (Some(u), Some(t), d) => [Some(SubLine::Username(u, d)), Some(SubLine::Title(t))],
         (Some(u), None, d) => [Some(SubLine::Username(u, None)), d.map(SubLine::Detail)],
@@ -445,6 +468,8 @@ pub fn badges(level: Level, c: &Content) -> Badges {
         (c.friend && !c.appearance.replace_friend, Badge::Friend),
         (c.too_complex, if c.render_never { Badge::RenderNever } else { Badge::TooComplex }),
         (c.blocked, Badge::Blocked),
+        // the full plate says it in words
+        (c.look_missing && level == Level::Compact, Badge::LookMissing),
     ] {
         if on {
             b.push(badge);

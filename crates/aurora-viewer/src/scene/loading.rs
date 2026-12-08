@@ -506,6 +506,31 @@ impl Scene {
         status
     }
 
+    /// Another avatar shown without its look: past its loading (by the time
+    /// limit, when nothing came), yet without a head, upper or lower bake.
+    /// The simulator sent no usable AvatarAppearance for it (one without
+    /// visual parameters is dropped, as LLVOAvatar::processAvatarAppearance
+    /// drops it), so its skin and shape are the system body's defaults.
+    /// Firestorm and the Second Life viewer keep such an avatar a cloud;
+    /// Aurora shows it, and its name tag says why (`ui::hud`). Never our own
+    /// avatar (the outfit rebakes it) nor a copy of it, and never a
+    /// silhouette (too complex: its look is not drawn anyway).
+    pub fn look_missing(&self, world: &World, idx: usize) -> bool {
+        let Some(o) = world.objects.get(idx) else {
+            return false;
+        };
+        let id = o.full_id;
+        if id == world.agent_id
+            || world.is_local_copy(&id)
+            || self.too_complex.contains(&idx)
+            || !self.loading.states.get(&id).is_some_and(|s| s.shown_once)
+        {
+            return false;
+        }
+        // 0: a head, upper or lower bake undefined (getHasMissingParts)
+        self.avatar_rez_status(world, idx, false) == 0
+    }
+
     /// Our own avatar fully shown in its new look: not loading, its bakes
     /// downloaded and shown (none held behind the last good one), what it
     /// wears built; what the rez effect waits for after an outfit change.
@@ -1056,6 +1081,43 @@ mod tests {
         }));
         let (_, _, missing) = scene.avatar_load_parts(&world, loup, Some(&mut hurry));
         assert_eq!(missing, [Missing::Appearance; 3]);
+    }
+
+    /// An avatar whose appearance never names its main bakes is a cloud
+    /// while it loads, then shown by the time limit with the note on its
+    /// tag; its real appearance takes the note away. Never on ourselves.
+    #[test]
+    fn an_avatar_shown_without_its_bakes_has_its_look_missing_until_they_come() {
+        let (mut world, mut scene, own, loup) = cloud_self();
+        let id = crate::demo::DEMO_LOUP;
+        let Some(aurora_net::NetEvent::Appearance(real)) = crate::demo::classic_events(&world.avatar_lib.shape_params).into_iter().nth(1)
+        else {
+            panic!("the wolf's appearance");
+        };
+        assert_eq!(real.avatar_id, id);
+        let mut unbaked = aurora_prim::te::TextureEntry::default();
+        for f in &mut unbaked.faces {
+            f.texture = Uuid::nil();
+        }
+        world.apply(aurora_net::NetEvent::Appearance(aurora_net::AvatarAppearance {
+            texture_entry: Some(Arc::new(unbaked)),
+            attachments: Vec::new(),
+            ..real.clone()
+        }));
+        let t0 = Instant::now();
+        scene.update_loading(&world, t0);
+        assert!(scene.loading_avatars().contains_key(&id), "a cloud while it loads");
+        assert!(!scene.look_missing(&world, loup), "no note on a cloud");
+        scene.update_loading(&world, t0 + secs(61.0));
+        assert!(!scene.loading_avatars().contains_key(&id), "shown by the time limit");
+        assert!(scene.look_missing(&world, loup));
+        assert!(!scene.look_missing(&world, own));
+        // drawn as a silhouette, its look is not shown anyway
+        scene.too_complex.insert(loup);
+        assert!(!scene.look_missing(&world, loup), "no note on a silhouette");
+        scene.too_complex.remove(&loup);
+        world.apply(aurora_net::NetEvent::Appearance(real));
+        assert!(!scene.look_missing(&world, loup), "its bakes came");
     }
 
     #[test]
