@@ -84,6 +84,16 @@ pub(super) fn face(ui: &egui::Ui, p: &Palette, rect: Rect, selected: bool, hot: 
     ui.painter().rect_filled(rect, ui.visuals().widgets.inactive.corner_radius, fill);
 }
 
+/// `face` for a group's row: the active group's has its own (teal).
+pub(super) fn group_face(ui: &egui::Ui, p: &Palette, rect: Rect, active: bool, selected: bool, hot: bool) {
+    if active {
+        let radius = ui.visuals().widgets.inactive.corner_radius;
+        crate::ui::widgets::paint_active_row(ui, p, rect, radius, selected, hot);
+    } else {
+        face(ui, p, rect, selected, hot);
+    }
+}
+
 /// The round picture at the left of a row, with the status dot of a
 /// resident when it is known; returns where the names start.
 pub(super) fn picture(

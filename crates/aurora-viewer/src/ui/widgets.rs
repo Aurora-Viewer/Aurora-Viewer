@@ -5648,9 +5648,31 @@ pub fn row_tag_ink(p: &Palette, active: bool) -> Color32 {
     if active { p.teal } else { p.muted }
 }
 
-/// Colors `(ink, fill)` for the active group tag pill.
+/// Colors `(ink, fill)` for the active group tag pill: sunk into the row's
+/// teal face (`active_row_fill`), where a teal fill would cost contrast.
 pub fn active_tag_colors(p: &Palette) -> (Color32, Color32) {
-    (p.teal, p.teal.gamma_multiply(0.14))
+    (p.teal, p.field)
+}
+
+/// The face of the active group's row: the field tinted with the teal of
+/// the "active" states, a little raised under the pointer. Opaque, so its
+/// texts read the same over any list.
+pub fn active_row_fill(p: &Palette, hot: bool) -> Color32 {
+    let tint = if p.high_contrast { 0.25 } else { 0.18 };
+    let fill = p.field.lerp_to_gamma(p.teal, tint);
+    if hot { fill.lerp_to_gamma(p.raised, 0.3) } else { fill }
+}
+
+/// Paint the active group's row in a groups list, so that it stands out
+/// while scrolling. Aurora's own: the Second Life viewer, Firestorm and Alchemy
+/// only write its name in bold (LLGroupListItem::setBold). The face stays teal when the row is
+/// selected; a violet outline then says so.
+pub fn paint_active_row(ui: &egui::Ui, p: &Palette, rect: egui::Rect, radius: egui::CornerRadius, selected: bool, hot: bool) {
+    ui.painter().rect_filled(rect, radius, active_row_fill(p, hot));
+    if selected {
+        ui.painter()
+            .rect_stroke(rect, radius, egui::Stroke::new(1.0, p.violet_light), egui::StrokeKind::Inside);
+    }
 }
 
 /// Measures a small row tag pill (such as "active" next to a group). Returns `(galley, total_width)`.

@@ -1665,7 +1665,10 @@ fn group_row(
         return;
     }
     let selected = st.group_sel == Some(id);
-    if selected {
+    let active = world.groups.active == id;
+    if active {
+        widgets::paint_active_row(ui, p, rect, egui::CornerRadius::ZERO, selected, resp.hovered());
+    } else if selected {
         ui.painter().rect_filled(rect, 0.0, p.violet.gamma_multiply(0.35));
     } else if resp.hovered() {
         ui.painter().rect_filled(rect, 0.0, p.raised.gamma_multiply(0.6));
@@ -1677,11 +1680,12 @@ fn group_row(
     }
     row_icon(ui, p, icon, insignia.and_then(|i| pics.images.get(&i)), "users-group");
     // active group in bold and active pill; hidden from the profile: GroupHiddenInProfile
-    let active = world.groups.active == id;
     let name = g
         .map(|g| g.name.clone())
         .unwrap_or_else(|| aurora_i18n::tr!("ui-contacts-none-no-group-tag").into());
     let col = match g {
+        // lighter on the active group's teal face, to read
+        Some(g) if g.list_in_profile && active => p.indigo_light.lerp_to_gamma(p.ink, 0.5),
         Some(g) if g.list_in_profile => p.indigo_light,
         _ => p.ink,
     };

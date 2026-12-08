@@ -1031,8 +1031,7 @@ fn groups_tab(ui: &mut egui::Ui, p: &Palette, world: &World, filter: &str, actio
             // "none" on top (LLGroupList::refresh), with the same
             // differences as Conversations › Contacts › Groups (#2788): it
             // reads "None (no group tag)" and stays while filtering
-            ui.horizontal(|ui| {
-                ui.set_min_height(22.0);
+            legacy_group_row(ui, p, world.groups.active.is_nil(), |ui| {
                 let name = aurora_i18n::tr!("ui-contacts-none-no-group-tag");
                 let r = legacy_group_name(ui, p, world, Uuid::nil(), name, p.ink, ui.available_width());
                 menu::context_menu(&r, p, |ui| {
@@ -1057,8 +1056,7 @@ fn groups_tab(ui: &mut egui::Ui, p: &Palette, world: &World, filter: &str, actio
             );
         }
         for &g in &plan.items {
-            ui.horizontal(|ui| {
-                ui.set_min_height(22.0);
+            legacy_group_row(ui, p, world.groups.active == g.id, |ui| {
                 let blocked = world.mutes.group_chat_muted(&g.id);
                 let col = if blocked { p.muted } else { p.ink };
                 let name_w = (ui.available_width() - 56.0).max(60.0);
@@ -1094,6 +1092,27 @@ fn groups_tab(ui: &mut egui::Ui, p: &Palette, world: &World, filter: &str, actio
     let at = egui::pos2(footer.left() + 2.0, footer.bottom() - 8.0);
     let font = egui::FontId::proportional(12.0);
     widgets::paint_elided(ui, &count, at, footer.width() - 4.0, font, p.muted);
+}
+
+/// A row of the Legacy look's groups list, on the active group's face when
+/// it is `active`.
+fn legacy_group_row(ui: &mut egui::Ui, p: &Palette, active: bool, add: impl FnOnce(&mut egui::Ui)) {
+    let (left, width) = (ui.cursor().left(), ui.available_width());
+    // under the row, whose height is known once it is laid out
+    let face = active.then(|| ui.painter().add(egui::Shape::Noop));
+    let row = ui
+        .horizontal(|ui| {
+            ui.set_min_height(22.0);
+            add(ui);
+        })
+        .response
+        .rect;
+    if let Some(face) = face {
+        let rect = egui::Rect::from_x_y_ranges(left..=left + width, row.y_range()).expand2(Vec2::new(3.0, 0.0));
+        let radius = ui.visuals().widgets.inactive.corner_radius;
+        ui.painter()
+            .set(face, egui::Shape::rect_filled(rect, radius, widgets::active_row_fill(p, false)));
+    }
 }
 
 /// A group's name in the Legacy look's groups list, `width` wide: the
