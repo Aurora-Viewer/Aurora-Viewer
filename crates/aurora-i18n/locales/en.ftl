@@ -7525,7 +7525,7 @@ cmdline-dice-to-use-a-modifier-provide-a-valid-number-and = To use a modifier, p
 ui-land-media-selecting-this-option-automatically-scales-the-content-of-this = Selecting this option automatically scales the content of this parcel. Visual quality may be reduced, but no further scaling or alignment is required.
 common-report = Report
 ui-options-report-in-chat = Report in chat
-ui-bars-report-ignored-residents-in-nearby-chat = Report blocked residents in nearby chat
+ui-bars-report-ignored-residents-in-nearby-chat = Report ignored residents in nearby chat
 ui-context-report-abuse = Report abuse
 report-abuse-title = Report abuse
 help-server-release-notes = Server release notes
@@ -10766,7 +10766,10 @@ update-check = Check for updates
 update-check-hint = Show available updates, including skipped versions.
 update-required-title = An update is required
 update-required = This version is no longer supported. Update Aurora before logging in.
-update-grace = This version is no longer supported. You can still log in for { $hours } hours. After that, you will need to update Aurora.
+update-grace = { $hours ->
+    [one] This version is no longer supported. You can still log in for { $hours } hour. After that, you will need to update Aurora.
+   *[other] This version is no longer supported. You can still log in for { $hours } hours. After that, you will need to update Aurora.
+    }
 update-grace-later = Log in anyway ({ $hours } h left)
 update-grace-later-hint = Close this window and log in. The update is offered again at the next launch.
 update-login-required = Login blocked: install the required update to continue.
@@ -11582,7 +11585,7 @@ ui-options-edge-left = Left
 ui-options-edge-right = Right
 ui-options-edge-bottom = Bottom
 ui-options-windows-tear-off = Drag a window outside the viewer's window
-ui-options-windows-tear-off-help = On, dragging a window's title bar past the viewer's edge makes it a window of its own, which you can move to another screen. Off, it slides off the screen like in Firestorm. The "Move outside the viewer's window" button of its title bar works either way.
+ui-options-windows-tear-off-help = On, dragging a window's title bar past the viewer's edge makes it a window of its own, which you can move to another screen. Off, it slides off the screen like in Firestorm. The "Move outside the viewer’s window" button of its title bar works either way.
 ui-snap-alt-no-snap = do not snap
 ui-snap-alt-snap = snap and attach
 ui-snap-alt-detach = detach this window

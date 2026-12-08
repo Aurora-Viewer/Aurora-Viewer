@@ -1129,7 +1129,7 @@ icon grid picks another bundled or skin icon; **Reset icon to default** clears t
 The **Report a bug** button offers version copying from its context menu;
 customize its appearance from the catalogue.
 
-The **SLURL address bar** button opens its own field beside the button, towards
+The **SLurl address bar** button opens its own field beside the button, towards
 the inside of the viewport. Reclicking closes it. Opening refreshes and selects
 the current SLURL for copying or entering a destination, independently of the
 integrated navigation field. **Ctrl+L** opens integrated navigation; this shortcut is configurable. Location

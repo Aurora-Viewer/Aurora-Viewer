@@ -1,6 +1,6 @@
 # Experimental VR scene viewing
 
-Click **VR View** in the toolbar and choose **First Person**, **Avatar Mode**, or **Flycam**.
+Click **VR View** in the toolbar and choose **First person**, **Avatar mode**, or **Flycam**.
 
 Keyboard and gamepad movement work while the headset view is active. VR hand
 controllers and in-headset menus are not implemented. No viewer UI, nameplates,

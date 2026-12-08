@@ -262,7 +262,7 @@ Viewer.)
   Give calling card, Voice call, Invite to group, Block and Offer teleport
   while `@shownames` hides that resident (`RLV.CanShowName`,
   `Avatar.EnableAddFriend`, `Avatar.EnableCall` and `Object.EnableMute`,
-  menu_avatar_other.xml); Block voice follows Ignore and a name-plate click
+  menu_avatar_other.xml); Block voice follows Block and a name-plate click
   that would run one of them does nothing (both stricter than the Legacy
   Viewer, which has neither). A conversation (an IM, a group chat, its
   members and header), the notices about them (an IM, a friendship offer),
