@@ -82,6 +82,8 @@ if ! "$python" -I -c 'import sys; assert sys.version_info[:3] == (3, 12, 13)' 2>
     fi
     tar -xzf "$archive" -C "$stage"
     [ -x "$stage/python/bin/python3.12" ]
+    # The verified archive is no longer needed when wheel installation starts.
+    rm -f -- "$archive"
     # The verified interpreter can take an OS-managed lock before replacing
     # an incomplete runtime. No directory lock remains after an interruption.
     "$stage/python/bin/python3.12" -I -c '
