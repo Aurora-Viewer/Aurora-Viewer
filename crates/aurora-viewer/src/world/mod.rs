@@ -1835,6 +1835,8 @@ impl World {
     /// object it rezzes for that item. One taken off on purpose, no longer
     /// in the Current Outfit, or with no item of ours (temporary) is
     /// removed, as before: nothing would bring it back or take it off.
+    /// A pending Current Outfit read or a missing item record is not an
+    /// unlink. Keep the carried object while waiting for inventory.
     fn drop_left_behind(&mut self, now: Instant) {
         const LEFT_BEHIND_AFTER: f32 = 15.0;
         // (what is kept is looked at again this often, not every frame)
@@ -1874,21 +1876,23 @@ impl World {
         let mut asked = Vec::new();
         for i in left {
             let Some(o) = self.objects.get(i) else { continue };
-            let kept = o
+            let Some(item) = o
                 .attachment_item_id()
                 .filter(|item| !item.is_nil() && *item != o.full_id && !arrived.contains(item))
                 .filter(|item| !self.taken_off.contains(item))
-                .filter(|item| linked.as_ref().is_some_and(|linked| linked.contains(item)))
-                .and_then(|item| self.inventory.items.get(&item));
-            match kept {
-                Some(item) => {
-                    if self.left_behind_asked.insert(item.id) {
-                        let mut request = outfit::attach_request(item, self.agent_id);
-                        request.point = o.attachment_point();
-                        asked.push(request);
-                    }
-                }
-                None => gone.push(i),
+            else {
+                gone.push(i);
+                continue;
+            };
+            let Some(linked) = &linked else { continue };
+            if !linked.contains(&item) {
+                gone.push(i);
+            } else if let Some(item) = self.inventory.items.get(&item)
+                && self.left_behind_asked.insert(item.id)
+            {
+                let mut request = outfit::attach_request(item, self.agent_id);
+                request.point = o.attachment_point();
+                asked.push(request);
             }
         }
         if !asked.is_empty() {
@@ -10521,6 +10525,34 @@ mod motion_tests {
         assert_eq!((w.key.region, w.key.local_id), (there, 7002));
         world.flush_arrival(t + Duration::from_secs(61));
         assert_eq!(world.objects.index_of_uuid(&worn.full_id), Some(worn_idx));
+    }
+
+    #[test]
+    fn worn_object_survives_incomplete_inventory_during_teleport() {
+        let item = Uuid::from_u128(LINKED_ITEM);
+        let cof = Uuid::from_u128(0x11);
+        for waiting_for_folder in [true, false] {
+            let (mut world, avatar, worn, here, there) = linked_worn_fixture();
+            let original = world.inventory.items.remove(&item).expect("original");
+            if waiting_for_folder {
+                world.inventory.folders.get_mut(&cof).expect("COF").state = inventory::FetchState::Fetching;
+                world.inventory.items.insert(item, original.clone());
+            }
+            arrive_without_attachments(&mut world, &avatar, here, there);
+            let t = Instant::now();
+            world.flush_arrival(t);
+            world.flush_arrival(t + Duration::from_secs(16));
+            assert!(world.objects.index_of_uuid(&worn.full_id).is_some());
+            assert!(asked_again(&world).is_empty());
+
+            world.inventory.folders.get_mut(&cof).expect("COF").state = inventory::FetchState::Fetched;
+            world.inventory.items.insert(item, original);
+            world.flush_arrival(t + Duration::from_secs(18));
+            assert!(world.objects.index_of_uuid(&worn.full_id).is_some());
+            assert_eq!(asked_again(&world), [(item, 2, true)]);
+            world.flush_arrival(t + Duration::from_secs(20));
+            assert_eq!(asked_again(&world), [(item, 2, true)]);
+        }
     }
 
     /// The region rezzes the item again under a new object id (it had lost
