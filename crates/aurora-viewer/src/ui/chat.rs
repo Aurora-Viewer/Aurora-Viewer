@@ -1516,12 +1516,32 @@ pub(crate) fn text_with_links(
     size: f32,
     color: Color32,
 ) {
+    text_with_links_emoji(ui, p, world, scope, text, names, size, color, None);
+}
+
+/// The same link dispatch, with color emoji in the script's ordinary text.
+pub(crate) fn text_with_links_emoji(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    world: &World,
+    scope: TextScope,
+    text: &str,
+    names: &[crate::world::notifications::NameLink],
+    size: f32,
+    color: Color32,
+    mut emoji: Option<&mut super::emoji::Emoji>,
+) {
     // the names of its links, and what is rewritten of its labels
     let (scope, wording) = (scope.names, scope);
     let segs = segments(text);
-    let plain = |ui: &mut egui::Ui, t: &str| {
+    let color_emoji = emoji.is_some();
+    let mut plain = |ui: &mut egui::Ui, t: &str| {
         if !t.is_empty() {
-            super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
+            if let Some(emoji) = emoji.as_deref_mut() {
+                super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
+            } else {
+                super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
+            }
         }
     };
     if segs.iter().all(|s| matches!(s, Seg::Text(_))) {
@@ -1530,7 +1550,7 @@ pub(crate) fn text_with_links(
     }
     let k = super::colors::get();
     let mut wanted = HashSet::new();
-    super::emoji::text_rows(ui, size, |ui| {
+    let draw = |ui: &mut egui::Ui| {
         for s in segs {
             match s {
                 Seg::Text(t) => plain(ui, t),
@@ -1609,7 +1629,12 @@ pub(crate) fn text_with_links(
                 }
             }
         }
-    });
+    };
+    if color_emoji {
+        super::emoji::text_rows_continued(ui, size, draw);
+    } else {
+        super::emoji::text_rows(ui, size, draw);
+    }
     app_links::want_agents(wanted);
 }
 

@@ -1015,6 +1015,8 @@ pub struct App {
     rain_last: Option<Instant>,
     /// The weather settings as last saved (saved again when changed).
     weather_saved: crate::weather::WeatherSettings,
+    /// The Sea panel's settings as last saved.
+    sea_saved: crate::weather::sea::SeaSettings,
     /// The weather's wind, in gusts.
     weather_wind: crate::weather::Wind,
     /// What lies on the ground is the sand's (blown sand gathered there,
@@ -2032,6 +2034,11 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
     }
+    // a view from under the ground (the soles of an avatar, the underside
+    // of what stands on the land) needs the camera's limits lifted
+    if let Ok(v) = std::env::var("AURORA_CAMERA_LIMITS") {
+        settings.camera.disable_constraints = v == "0";
+    }
     if let Ok(v) = std::env::var("AURORA_NORMAL_PRECISION") {
         match v.as_str() {
             "auto" => settings.normal_precision = crate::settings::NORMAL_PRECISION_AUTO,
@@ -2521,6 +2528,7 @@ impl App {
             rain_sound_dt: Instant::now(),
             rain_last: None,
             weather_saved: Default::default(),
+            sea_saved: Default::default(),
             weather_wind: Default::default(),
             lying_sand: false,
             fog_drift: Default::default(),
@@ -5025,6 +5033,10 @@ impl App {
                 Err(_) => {}
             },
             NetEvent::LoggedIn(l) => {
+                // a new session starts at the default angle: a relog with the
+                // camera zoomed sends its angle again (LLViewerCamera::setView
+                // sends each change, the login's setDefaultFOV included)
+                self.sent_fov = crate::camera::DEFAULT_FOV;
                 if !self.demo
                     && let Some(account) = self.legacy_lists_account()
                 {
@@ -7592,6 +7604,42 @@ impl App {
         }
     }
 
+    /// The linksets selected in Edit (their roots' object indices): they
+    /// stop riding the waves while they are (scene/water_ride.rs).
+    fn held_for_water(&self) -> Vec<usize> {
+        if !self.build.open {
+            return Vec::new();
+        }
+        self.build
+            .selection
+            .iter()
+            .filter_map(|key| self.world.objects.index_of(key))
+            .map(|i| self.world.objects.linkset_root(i))
+            .collect()
+    }
+
+    /// The wind that raises the sea of enhanced water (m/s, blowing
+    /// toward), as the Sea panel says (`weather::sea::SeaSettings::wind`):
+    /// by default Aurora Weather's while its wind blows, the region's at
+    /// the camera otherwise. In the water demo, its own
+    /// (`demo::water::sea_wind`), unless the panel sets the sea itself.
+    fn sea_wind(&self) -> glam::Vec2 {
+        let sea = &self.settings.sea;
+        if self.demo
+            && sea.source != crate::weather::sea::SeaSource::Mine
+            && let Some(wind) = crate::demo::water::sea_wind()
+        {
+            return wind;
+        }
+        let weather = (self.weather_now.wind_range().1 > 0.0).then_some(self.weather_wind.now);
+        let region = self
+            .world
+            .main()
+            .map_or(Vec3::ZERO, |r| r.wind.velocity(self.camera.position, r.heightmap.size_x as f32))
+            .truncate();
+        sea.wind(region, weather)
+    }
+
     /// audio_update_wind: the wind at our avatar, heard while flying above
     /// the water.
     fn update_wind_sound(&mut self, dt: f32) {
@@ -9840,6 +9888,10 @@ impl App {
     }
 
     fn finish_build_release(&mut self, release: click_pick::MouseRelease) {
+        // the press is over (the demo script's build release comes here
+        // without `apply_left_release`): the build windows come back
+        // (build/ui/held.rs)
+        self.left_down = false;
         self.build.mouse_up(
             &mut self.world,
             &self.settings.build,
@@ -12139,6 +12191,10 @@ impl App {
             if let Some((eye, at)) = crate::demo::snow_roof::view(self.frame_count) {
                 self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
             }
+            crate::demo::snow_drifts::tick(&mut self.world, self.frame_count);
+            if let Some((eye, at)) = crate::demo::snow_drifts::view(self.frame_count) {
+                self.camera.set_view(eye, at, &mut self.world.agent, &self.settings.camera);
+            }
             crate::demo::snow_spin::tick(&mut self.world, self.frame_count);
             crate::demo::footprints::tick(&mut self.scene, self.frame_count);
             if let Some((eye, at)) = crate::demo::footprints::view(self.frame_count) {
@@ -12517,6 +12573,7 @@ impl App {
         if self.demo {
             crate::demo::snow_spin::weather(self.frame_count, &mut self.weather_now);
             crate::demo::footprints::weather(self.frame_count, &mut self.weather_now);
+            crate::demo::snow_drifts::weather(&mut self.weather_now);
         }
         // Aurora Weather: the main switch off takes everything the weather
         // left on the ground with it (the Falling card off lets it melt)
@@ -12801,9 +12858,14 @@ impl App {
                 &mut self.panels,
                 self.frame_count,
                 self.start.elapsed().as_secs_f32(),
+                &self.scene.lists.water_sea,
             )
         {
             gfx.renderer.apply_settings(self.photo_render_settings());
+        }
+        // the water demo's reef, a mesh whose box is nothing like it
+        if self.demo && matches!(self.screen, Screen::World) && crate::demo::water::reef_to_install() {
+            self.scene.install_demo_reef(&mut gfx.renderer);
         }
         // the order of the blended faces: the user's, the exact one only
         // where the renderer draws it (not under MSAA, scene/blend_order.rs)
@@ -12921,6 +12983,7 @@ impl App {
         // the 3D drawing paused this frame (gaming mode, busy_pause.rs): no
         // weather, no shadows (`FrameParams::scene_paused`)
         let scene_paused = self.scene_paused();
+        self.scene.drawing_paused = scene_paused;
         if in_world {
             self.step_draw_distance();
             self.scene.draw_distance = self.settings.draw_distance;
@@ -13449,6 +13512,13 @@ impl App {
             self.scene.rez.log = self.demo;
             let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
             self.scene.update_rez(&mut gfx.renderer, &self.world, &cull, covered, effects_now());
+            // smooth changes of level of detail (Preferences › Graphics;
+            // AURORA_LOD_FADE=0|1 overrides it): the fades that are over
+            // give their old level back, on the shaders' clock
+            static LOD_FADE_ENV: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+            let lod_fade_env = *LOD_FADE_ENV.get_or_init(|| std::env::var("AURORA_LOD_FADE").ok().map(|v| v.trim() != "0"));
+            self.scene.lod_fade.enabled = lod_fade_env.unwrap_or(self.settings.smooth_lod);
+            self.scene.update_lod_fades(&mut gfx.renderer, effects_now());
             // the demo avatars have no real bakes: no clouds offline unless
             // AURORA_DEMO_CLOUD is set
             static DEMO_CLOUD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -13487,98 +13557,120 @@ impl App {
             );
             self.spinning_cat_frame(&mut gfx.renderer, dt);
             self.frame_profile.lap(Lap::Extras);
-            let overlays = self.settings.world_overlays;
-            self.scene
-                .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
-            self.scene.set_first_person(
-                (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
-            );
-            self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
-            self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
-            // the poser's subject drawn as meshes or not (an impostor, a
-            // jelly doll, first person): its part falls back to the bones
-            self.ik_editor
-                .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
-            // (the keyboard in any of the viewer's windows: the Create tool is
-            // chosen in the build tools' window, which may be outside)
-            let preview = if (self.in_front() || self.demo && self.capture.is_some())
-                && !covered
-                && !self.camera.mouselook()
-                && !self.exit_prompt.open
-                && self.cursor_pos.0 >= 0.0
-                && self.cursor_pos.1 >= 0.0
-                && self.cursor_pos.0 < w as f32
-                && self.cursor_pos.1 < h as f32
-                && !bare
-                && self.build.creation_preview_enabled(&self.settings.build, over_ui, mods)
-            {
-                let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
-                let ray = self.build.cam.ray(self.cursor_pos.0, self.cursor_pos.1);
-                let surface = self
-                    .scene
-                    .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
-                self.scene.creation_preview.candidates = candidates;
-                surface.and_then(|(point, target)| {
-                    let hit = crate::build::place::creation_hit(&self.world, &self.scene, &self.settings.build, ray, point, target);
-                    crate::scene::creation_preview::Placement::new(&self.world, &self.settings.build, hit)
-                })
-            } else {
-                None
-            };
-            self.scene.creation_preview.update(&mut gfx.renderer, preview);
-            self.scene.creation_preview.append(&mut self.scene.lists);
-            self.scene.spinning_cat.append(&mut self.scene.lists);
-            // the build tools' holograms: where Place on surface would put
-            // the selection, or a move's (scene/build_hologram.rs)
-            {
-                use crate::build::MoveHologram;
-                use crate::scene::build_hologram::Ghost;
-                let landing = (!bare && self.build.place.active).then_some(self.build.place.preview).flatten();
-                let moving = self.build.move_hologram(&self.world, &self.settings.build).filter(|_| !bare);
-                let now = moving.as_ref().map(|(_, m)| crate::build::Bounds {
-                    center: m.start.center + m.delta,
-                    ..m.start
-                });
-                let (copies, in_place) = match (&landing, &moving, &now) {
-                    (Some(l), _, _) => (Some((self.build.place.moving.as_slice(), Ghost::landing(l))), None),
-                    (None, Some((MoveHologram::Start, m)), _) => (Some((m.prims.as_slice(), Ghost::start(&m.start, m.delta))), None),
-                    (None, Some((_, m)), Some(now)) => (None, Some((m.prims.as_slice(), now))),
-                    _ => (None, None),
-                };
-                self.scene.update_build_hologram(&mut gfx.renderer, copies, in_place);
-            }
-            self.scene.build_hologram.append(&mut self.scene.lists);
-            let physics = if bare {
-                Vec::new()
-            } else {
-                crate::scene::physics_shapes::selection(&self.build, &self.world, &self.settings.build)
-            };
-            self.scene
-                .physics_shapes
-                .update(&mut gfx.renderer, &self.world, &mut self.scene.meshes, &physics);
-            // after the display, which may release a mesh the Features tab still needs
-            self.build.mesh_physics.apply(&mut self.scene.meshes);
-            self.scene.physics_shapes.append(&mut self.scene.lists);
-            // Aurora Weather's tumbleweeds: rolled, then drawn with the rest
-            {
-                let wind = self
-                    .weather_now
-                    .tumbleweeds
-                    .then_some((self.weather_wind.now, self.weather_now.gust(&self.weather_wind)));
-                let mut weeds = std::mem::take(&mut self.scene.tumbleweeds);
-                weeds.update(
-                    &mut gfx.renderer,
-                    &self.scene,
-                    &self.world,
-                    Instant::now(),
-                    wind,
-                    self.camera.position,
-                    self.camera.forward(),
-                    self.camera.fov_y,
+            // the 3D drawing paused (gaming mode, busy_pause.rs): no culling
+            // and no draw lists, nor what the build tools and the weather add
+            // to them: the frame draws the empty lists (`empty_lists`, below)
+            // and the lists are built again with the first frame drawn (as
+            // Firestorm skips its display(), culling and geometry included,
+            // while its window is minimised, llviewerdisplay.cpp)
+            if !scene_paused {
+                let overlays = self.settings.world_overlays;
+                self.scene
+                    .update_land_overlays(&mut gfx.renderer, &self.world, overlays, &self.palette);
+                self.scene.set_first_person(
+                    (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
                 );
-                weeds.append(&mut self.scene.lists);
-                self.scene.tumbleweeds = weeds;
+                self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
+                // (the frame's water clock, as FrameParams::time below)
+                self.scene.water_clock = if self.demo {
+                    crate::demo::water::inspection_time(world_clock())
+                } else {
+                    world_clock()
+                };
+                self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
+                // the poser's subject drawn as meshes or not (an impostor, a
+                // jelly doll, first person): its part falls back to the bones
+                self.ik_editor
+                    .set_poser_meshes_drawn(self.scene.poser_part.map(|_| self.scene.poser_part_skinned));
+                // (the keyboard in any of the viewer's windows: the Create tool is
+                // chosen in the build tools' window, which may be outside)
+                let preview = if (self.in_front() || self.demo && self.capture.is_some())
+                    && !covered
+                    && !self.camera.mouselook()
+                    && !self.exit_prompt.open
+                    && self.cursor_pos.0 >= 0.0
+                    && self.cursor_pos.1 >= 0.0
+                    && self.cursor_pos.0 < w as f32
+                    && self.cursor_pos.1 < h as f32
+                    && !bare
+                    && self.build.creation_preview_enabled(&self.settings.build, over_ui, mods)
+                {
+                    let mut candidates = std::mem::take(&mut self.scene.creation_preview.candidates);
+                    let ray = self.build.cam.ray(self.cursor_pos.0, self.cursor_pos.1);
+                    let surface = self
+                        .scene
+                        .creation_surface(&self.world, ray, self.settings.draw_distance, &mut candidates);
+                    self.scene.creation_preview.candidates = candidates;
+                    surface.and_then(|(point, target)| {
+                        let hit = crate::build::place::creation_hit(&self.world, &self.scene, &self.settings.build, ray, point, target);
+                        crate::scene::creation_preview::Placement::new(&self.world, &self.settings.build, hit)
+                    })
+                } else {
+                    None
+                };
+                self.scene.creation_preview.update(&mut gfx.renderer, preview);
+                self.scene.creation_preview.append(&mut self.scene.lists);
+                self.scene.spinning_cat.append(&mut self.scene.lists);
+                // the build tools' holograms: where Place on surface would put
+                // the selection, or a move's (scene/build_hologram.rs)
+                {
+                    use crate::build::MoveHologram;
+                    use crate::scene::build_hologram::Ghost;
+                    let landing = (!bare && self.build.place.active).then_some(self.build.place.preview).flatten();
+                    let moving = self.build.move_hologram(&self.world, &self.settings.build).filter(|_| !bare);
+                    let now = moving.as_ref().map(|(_, m)| crate::build::Bounds {
+                        center: m.start.center + m.delta,
+                        ..m.start
+                    });
+                    let (copies, in_place) = match (&landing, &moving, &now) {
+                        (Some(l), _, _) => (Some((self.build.place.moving.as_slice(), Ghost::landing(l))), None),
+                        (None, Some((MoveHologram::Start, m)), _) => (Some((m.prims.as_slice(), Ghost::start(&m.start, m.delta))), None),
+                        (None, Some((_, m)), Some(now)) => (None, Some((m.prims.as_slice(), now))),
+                        _ => (None, None),
+                    };
+                    self.scene.update_build_hologram(&mut gfx.renderer, copies, in_place);
+                }
+                self.scene.build_hologram.append(&mut self.scene.lists);
+                let physics = if bare {
+                    Vec::new()
+                } else {
+                    crate::scene::physics_shapes::selection(&self.build, &self.world, &self.settings.build)
+                };
+                self.scene
+                    .physics_shapes
+                    .update(&mut gfx.renderer, &self.world, &mut self.scene.meshes, &physics);
+                self.scene.physics_shapes.append(&mut self.scene.lists);
+                // Aurora Weather's tumbleweeds: rolled, then drawn with the rest
+                {
+                    let wind = self
+                        .weather_now
+                        .tumbleweeds
+                        .then_some((self.weather_wind.now, self.weather_now.gust(&self.weather_wind)));
+                    let mut weeds = std::mem::take(&mut self.scene.tumbleweeds);
+                    weeds.update(
+                        &mut gfx.renderer,
+                        &self.scene,
+                        &self.world,
+                        Instant::now(),
+                        wind,
+                        self.camera.position,
+                        self.camera.forward(),
+                        self.camera.fov_y,
+                    );
+                    weeds.append(&mut self.scene.lists);
+                    self.scene.tumbleweeds = weeds;
+                }
+            } else {
+                // nothing of the last lists is kept (what a view adds to
+                // them each frame, the Avatar Studio's podium, would pile
+                // up), and the textures' wants go on without them: gaming
+                // mode and the pause behind give their memory back there
+                self.scene.lists.clear();
+                self.scene.paused_texture_wants();
             }
+            // after the display, which may release a mesh the Features tab
+            // still needs (and while it is paused: the tab is still shown)
+            self.build.mesh_physics.apply(&mut self.scene.meshes);
             let huds_shown = self.huds_shown();
             self.scene
                 .build_huds(&self.world, [hud_size.width, hud_size.height], huds_shown, |id| {
@@ -13941,19 +14033,57 @@ impl App {
             f64::from(world_clock()),
         );
         t_part = self.scene.parts.lap(Part::ParamsEnv, t_part);
-        let mirror = if in_world && self.settings.mirrors > 0 {
+        // (nothing below that only feeds the drawing while the 3D drawing is
+        // paused: the mirror, the water's ripples and splashes, the
+        // particles' simulation and the local lights; the frame draws none
+        // of them, `FrameParams::scene_paused`)
+        let mirror = if in_world && !scene_paused && self.settings.mirrors > 0 {
             self.scene.find_mirror(&self.world, &cull, Instant::now())
         } else {
             None
         };
-        self.scene.mirror_plane = mirror.as_ref().map(|m| (m.point, m.normal));
+        // (kept while paused: the lists and the flexis of the first frame
+        // drawn again follow the mirror of the last frame drawn)
+        if !scene_paused {
+            self.scene.mirror_plane = mirror.as_ref().map(|m| (m.point, m.normal));
+        }
         t_part = self.scene.parts.lap(Part::ParamsMirror, t_part);
-        if in_world {
+        if in_world && !scene_paused {
+            if self.demo && crate::demo::water::sea_panel_setup(&mut self.settings) {
+                self.env_ui.weather_open = true;
+                self.env_ui.open_sea_page();
+            }
+            let wind = self.sea_wind();
+            let tune = self.settings.sea.tune();
             self.scene.update_water_effects(
                 &self.world,
                 self.camera.position,
+                // what it looks at, for where the sea grid lies
+                self.camera.target,
                 world_clock(),
                 self.settings.water_effects.render(),
+                wind,
+                tune,
+                // the sea grid's shore maps made since (water_shore.rs)
+                std::mem::take(&mut gfx.renderer.shore_maps),
+            );
+            // the avatars get wet in it (scene/avatar_wet.rs, run as the
+            // anchors are written)
+            self.scene.avatar_wet.settings = Some(self.settings.water_effects.render());
+            self.scene.avatar_wet.clock = world_clock();
+            self.scene.avatar_wet.eye = self.camera.position;
+            // and the flexible prims under it sway with it (scene/flexible.rs)
+            self.scene.flexi_water = Some((self.settings.water_effects.render(), world_clock()));
+            // floating objects ride the same sea (scene/water_ride.rs)
+            let held = self.held_for_water();
+            crate::scene::water_ride::update(
+                &mut self.world,
+                self.settings.water_effects.render(),
+                &self.scene.lists.water_sea,
+                &self.scene.lists.water_ground,
+                world_clock(),
+                self.camera.position,
+                &held,
             );
         }
         // particles
@@ -13968,6 +14098,7 @@ impl App {
                 &mut self.world,
                 dt,
                 frozen,
+                scene_paused,
                 self.camera.position,
                 max_particles,
                 self.settings.draw_distance,
@@ -13993,7 +14124,7 @@ impl App {
             }
             t_part = Instant::now();
         }
-        let (lights, spot_shadows) = if in_world && studio_view.is_none() {
+        let (lights, spot_shadows) = if in_world && !scene_paused && studio_view.is_none() {
             let view = crate::scene::lights::LightView {
                 eye: self.camera.position,
                 forward: self.camera.forward(),
@@ -14074,7 +14205,7 @@ impl App {
         // Weather window's main switch off, no avatar skeleton, prim scan or
         // ground ray)
         if self.in_world() && !scene_paused && self.weather_now.footprints_pressed(gfx.renderer.snow_lying()) {
-            let reach = self.weather_now.snow_footprints_reach.clamp(32.0, 64.0) * 0.5 - 1.0;
+            let reach = self.weather_now.footprints_reach() * 0.5 - 1.0;
             let centre = self.trail_centre();
             let snowing = if self.weather_now.snowing() { self.weather_now.fall() } else { 0.0 };
             crate::scene::snow_trail::SnowTrails::press(&mut self.scene, &self.world, centre, reach, world_clock(), snowing);
@@ -14102,7 +14233,7 @@ impl App {
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets
             // shrink, texture_budget::Background, busy_pause.rs)
-            rlva_resolution_divisor: if self.scene_paused() {
+            rlva_resolution_divisor: if scene_paused {
                 PAUSED_RESOLUTION_DIVISOR
             } else {
                 self.world.rlva.resolution_divisor.unwrap_or(1)
@@ -14300,7 +14431,22 @@ impl App {
             snow_prints_gen: self.scene.snow_trails.generation,
             snow_fallen: self.scene.snow_trails.fallen,
             rain_look: aurora_render::RainLook {
-                snow_detail: self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0),
+                // (made at the first frame with the weather on: its three
+                // images were decoded at start and kept in video memory with
+                // the weather off, where nothing of the snow is drawn)
+                snow_detail: if self.weather_now.enabled {
+                    self.scene.snow_detail.slot(&mut gfx.renderer).unwrap_or(0)
+                } else {
+                    0
+                },
+                snow_rough: self.scene.snow_detail.rough().unwrap_or(0),
+                // (made at the first frame with enhanced water on, decoded
+                // on a worker: with it off nothing draws the foam)
+                water_foam: if self.settings.water_effects.enabled {
+                    self.scene.water_foam.slot(&mut gfx.renderer).unwrap_or(0)
+                } else {
+                    0
+                },
                 // AURORA_SNOW_LYING=<0..1>: snow held at least that deep
                 // (demo captures of deep snow, which takes minutes to gather).
                 // Not with "Snow settles" off: the floor laid it again every
@@ -14804,6 +14950,9 @@ impl App {
             ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
             self.studio_overlay(ui.ctx());
+            if self.demo {
+                crate::demo::water::sea_panel(ui.ctx(), &self.scene.lists.water_sea);
+            }
             actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale, &mut self.settings.bar_scale);
             crate::outside::carry::hint(ui.ctx(), &self.palette);
             if inventory_drop.is_empty() {
@@ -15356,7 +15505,11 @@ impl App {
             self.scene
                 .update_fog_ground(&self.world, fp.camera_pos, fp.water_height, fp.fog.is_some());
         }
-        let lists = if self.in_world() && !self.scene_paused() {
+        // (the frame's own decision, `fp.scene_paused`, not the pause as it
+        // is now: the lists were not built for a frame that began paused,
+        // and the pause may end during it, the button pressed in the
+        // interface or the textures' pause behind lifted while streaming)
+        let lists = if self.in_world() && !fp.scene_paused {
             &self.scene.lists
         } else {
             &self.empty_lists
@@ -16973,6 +17126,19 @@ impl App {
         }
         self.demo_altgr_shortcuts();
         self.demo_look_at_last_chatter();
+        // AURORA_DEMO_LOD_FADE: forward then back between its two rows of
+        // shapes, from frame 300 (demo_lod_fade.rs), by the clock
+        if self.demo && self.frame_count >= 300 && crate::demo::lod_fade::enabled() {
+            static WALK: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let forward = crate::demo::lod_fade::forward(WALK.get_or_init(Instant::now).elapsed().as_secs_f32());
+            let (held, let_go) = if forward {
+                (KeyCode::ArrowUp, KeyCode::ArrowDown)
+            } else {
+                (KeyCode::ArrowDown, KeyCode::ArrowUp)
+            };
+            self.down.remove(&Input::key(let_go));
+            self.down.insert(Input::key(held));
+        }
         // AURORA_DEMO_KEY="down" (up, left, right): hold that arrow from frame
         // 235, log the agent and drawn body headings every 30 frames;
         // "up:pulse": 2 s held, 2 s released, over and over (by the clock,
@@ -21507,6 +21673,8 @@ impl App {
                         .draw_overlay(&ctx, &self.palette, &self.world, &self.settings.build, mods);
                     self.build
                         .draw_probe_volumes(&ctx, &self.palette, &self.world, &self.settings.build);
+                    // (read before `env` borrows the media)
+                    let pipette_press = self.left_down && (self.texture_pipette() || self.color_pipette());
                     let mut env = crate::build::ui::Env {
                         images: &self.ui_images,
                         media: &mut self.media,
@@ -21516,6 +21684,19 @@ impl App {
                         demo: self.demo,
                     };
                     self.settings.build.show_parcel_owners = self.settings.world_overlays.land_owners;
+                    // the build windows step aside while the world holds the
+                    // mouse (build/ui/held.rs, LLViewerWindow::updateLayout);
+                    // a world press only once it drags, so a click does not
+                    // flash them
+                    let ppp = ctx.pixels_per_point().max(0.1);
+                    let at = (self.cursor_pos.0 / ppp, self.cursor_pos.1 / ppp);
+                    let press_dragged = self.build.ui.press_drag.update(self.left_down, at);
+                    self.build.ui.world_hold = crate::build::ui::held::WorldHold {
+                        press: press_dragged,
+                        camera: self.mouse_mode != MouseMode::None,
+                        hud: self.hud_drag.is_some(),
+                        pipette: pipette_press,
+                    };
                     if crate::build::ui::show(&ctx, &p, &mut self.build, &mut self.world, &mut self.settings.build, mods, &mut env) {
                         self.settings.save();
                     }
@@ -22470,8 +22651,14 @@ impl App {
                 self.wearable_window(&ctx, &p);
                 self.ao_window(&ctx, &p);
                 t = self.ui_parts.lap(Part::UiInventory, t);
-                let mut facts = self.context_facts();
                 let had_menu = self.context_menu.is_some();
+                // nothing left to act on once its object left the world
+                // (`ContextMenu::object_gone`: deleted, taken, returned…)
+                if self.context_menu.as_ref().is_some_and(|m| m.object_gone(&self.world)) {
+                    self.context_menu = None;
+                    ui::menu::hide_menus(&ctx);
+                }
+                let mut facts = self.context_facts();
                 // Capture-only style override; leave the saved preference intact.
                 let use_pie = if self.demo {
                     match std::env::var("AURORA_DEMO_PIE").as_deref() {
@@ -23593,6 +23780,7 @@ impl App {
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
+                let water_before = self.settings.water_effects.clone();
                 let env_actions = self.env_ui.show_selector(
                     &ctx,
                     &p,
@@ -23602,11 +23790,24 @@ impl App {
                     &mut open,
                     &mut lighting,
                     &mut self.settings.weather,
+                    &mut self.settings.sea,
+                    // enhanced water's switch and the wet look, on the Sea page
+                    &mut self.settings.water_effects,
+                    // the sea drawn now, for the Sea page's preview
+                    &self.scene.lists.water_sea,
                 );
+                // applied (to the renderer too) and saved as a change of
+                // Preferences
+                if self.settings.water_effects != water_before {
+                    self.folders.settings_changed = true;
+                }
                 self.panels.environment = open;
                 // the weather saved once a slider is let go
-                if self.settings.weather != self.weather_saved && !ctx.input(|i| i.pointer.any_down()) {
+                if (self.settings.weather != self.weather_saved || self.settings.sea != self.sea_saved)
+                    && !ctx.input(|i| i.pointer.any_down())
+                {
                     self.weather_saved = self.settings.weather.clone();
+                    self.sea_saved = self.settings.sea.clone();
                     self.settings.save();
                 }
                 // Quick preferences' environment block shares the window's
@@ -25883,6 +26084,7 @@ impl ApplicationHandler for App {
             if let Some((eye, target)) = crate::demo::reflect_edge::view()
                 .or_else(crate::demo::thin_shadows::view)
                 .or_else(crate::demo::lamp_walk::view)
+                .or_else(crate::demo::skirt::view)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
@@ -27460,7 +27662,7 @@ impl ApplicationHandler for App {
             );
         }
         // Before the renderer goes, which takes the viewer's own reference
-        // to the device with it (#5344).
+        // to the device with it.
         if let Some(gfx) = &mut self.gfx {
             gfx.renderer.leak_device_at_exit();
         }

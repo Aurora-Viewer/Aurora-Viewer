@@ -545,6 +545,12 @@ ui-env-editor-sun-color = Sun & Moon Colour
 
 ui-env-editor-fog-color = Water Fog Colour
 
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
+    [minimized] Window minimised: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
+
 monitor-row-scene = Scene and synchronisation
 
 monitor-row-sync = Object synchronisation
@@ -826,6 +832,12 @@ ui-weather-presets-tip = Sets the colour of what falls, how it falls, the puddle
 ui-weather-thickness-tip = How thick the rain is: clear water is seen through and mirrors the sky; a thick liquid (blood, paint) is not seen through, and its puddles show its own colour, darker and duller
 ui-weather-fog-follows-fall = Fog takes this colour
 ui-weather-fog-follows-fall-tip = While it falls, the fog takes the colour of the rain or snow (not when it is white)
+
+ui-sea-preset-stylized = Stylised
+
+ui-sea-style-stylized = Stylised
+
+ui-sea-extreme-tip = Lets the sliders go far past any real sea: swell and chop up to six times, hurricane winds, waves tens of metres high. Boats and swimmers ride them too
 
 wearable-favorites-all = All Favourites
 

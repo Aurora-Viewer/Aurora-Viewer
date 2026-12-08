@@ -392,6 +392,17 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
         caustics,
         splashes,
         bubbles,
+        wet_avatars,
+        wet_beads,
+        wet_line,
+        wet_drips,
+        wet_others,
+        // (how dark, how glossy and how quick to dry the wet look is: the
+        // same shading at other strengths; the test level is Debug Settings')
+        wet_darken: _,
+        wet_shine: _,
+        wet_drying: _,
+        wet_test_level: _,
     } = settings.water_effects;
     let crate::motion_blur::Settings {
         enabled: motion_blur,
@@ -489,6 +500,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(true, "particles", Some(s.max_particles));
     word(s.attached_particles, "attached-particles", None);
     word(s.occlusion_culling, "occlusion", None);
+    word(s.smooth_lod, "smooth-lod", None);
     word(s.texture_budget_auto, "tex-auto", None);
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));
@@ -557,6 +569,13 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     ] {
         word(water && on, name, None);
     }
+    word(water && wet_avatars, "wet-avatars", None);
+    for (on, name) in [(wet_beads, "wet-beads"), (wet_drips, "wet-drips"), (wet_others, "wet-others")] {
+        word(water && wet_avatars && on, name, None);
+    }
+    // (the water line is its own switch: round what stands in the water
+    // too, wet avatars or not)
+    word(water && wet_line, "wet-line", None);
     // Image
     word(s.specular_aa, "specular-aa", None);
     word(true, "blend", Some(u32::from(s.blend_order)));
@@ -991,6 +1010,15 @@ mod tests {
             caustics: true,
             splashes: true,
             bubbles: true,
+            wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
         };
         s.motion_blur.enabled = true;
         s.world_look.on = true;

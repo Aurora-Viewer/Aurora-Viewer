@@ -182,24 +182,28 @@ impl Skip {
     }
 }
 
-/// Windows: a window outside had a swapchain made in this process, even one
-/// closed since, or on a device a GPU recovery replaced
-/// ([`device_kept_at_exit`]).
-#[cfg(windows)]
+/// Windows, and Linux with DLSS: a window outside had a swapchain made in
+/// this process, even one closed since, or on a device a GPU recovery
+/// replaced ([`device_kept_at_exit`]).
+#[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
 static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the viewer's device is left to the process at its exit, never
-/// destroyed: on Windows, once Streamline loaded frame generation and a
-/// window outside had a swapchain on the same device, destroying the device
-/// faults in the driver after Streamline's shutdown, even with that
-/// swapchain made past Streamline and destroyed before it (#5344). A render
-/// thread left behind in the GPU keeps the device by itself: it drops its own
-/// reference when its frame ends, and that frame might still start frame
-/// generation or make a swapchain after this is read. The flags are for the
+/// Why the viewer's device is left to the process at its exit, never
+/// destroyed, or None to destroy it. On Windows, once Streamline loaded
+/// frame generation and a window outside had a swapchain on the same device,
+/// destroying the device faults in the driver after Streamline's shutdown,
+/// even with that swapchain made past Streamline and destroyed before it
+/// (#5344). On Linux, once sl-ngx's presenter ran (frame generation, or
+/// Reflex alone) and a window outside had a swapchain on the same device,
+/// the teardown that follows (destroying the device, or unloading the driver
+/// with the instance) faults in a thread of the NVIDIA driver, after
+/// sl-ngx's shutdown or without it. A render thread left behind in the GPU
+/// keeps it whatever the flags say: its last frame may still start frame
+/// generation or the presenter, or make the swapchain, after this is read,
+/// then drop the device's last reference as it ends. The flags are for the
 /// process, not the device: after a GPU recovery the device kept may be one
-/// frame generation never ran on, which costs nothing more. The process ends
-/// right after, and the system frees what it held. `Some` names why, for the
-/// log.
+/// they never ran on, which costs nothing more. The process ends right
+/// after, and the system frees what it held.
 pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
     #[cfg(windows)]
     {
@@ -209,16 +213,28 @@ pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
             crate::dlss::fg_ever_loaded(),
         )
     }
-    #[cfg(not(windows))]
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
+            crate::dlss::presenter_ever_started(),
+        )
+    }
+    #[cfg(not(any(windows, all(feature = "dlss", target_os = "linux"))))]
     {
         None
     }
 }
 
 /// [`device_kept_at_exit`]'s rule, with the reason: a render thread left
-/// behind, by itself; otherwise frame generation ran (`presenter_ran`) and a
-/// swapchain outside was made.
-#[cfg_attr(not(windows), allow(dead_code, reason = "Windows' frame generation only, tested everywhere"))]
+/// behind, by itself (it may still start frame generation or the presenter
+/// and make a swapchain); otherwise frame generation or the presenter ran
+/// (`presenter_ran`) and a swapchain outside was made.
+#[cfg_attr(
+    not(any(windows, all(feature = "dlss", target_os = "linux"))),
+    allow(dead_code, reason = "Windows' frame generation and Linux's DLSS presenter only, tested everywhere")
+)]
 fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_ran: bool) -> Option<&'static str> {
     if thread_left_behind {
         Some("a render thread left behind in the GPU may still use it")
@@ -357,7 +373,7 @@ impl Surfaces {
                             if lost.get() {
                                 log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
                             } else {
-                                #[cfg(windows)]
+                                #[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
                                 if skip != Skip::Swapchain {
                                     SWAPCHAIN_MADE.store(true, std::sync::atomic::Ordering::Relaxed);
                                 }

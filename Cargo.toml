@@ -97,10 +97,7 @@ type_complexity = "allow"
 # wgpu 30.0.2 with eight commits on top, from the organisation's fork
 # `Aurora-Viewer/wgpu`, branch `aurora/v30.0.2-blas-update`, pinned by
 # `rev` (never delete or rewrite it, nor `aurora/v30.0.2-acquire-fence` and
-# the older `aurora/v30.0.1-*` branches that earlier builds pin). For now
-# from `circuskid/wgpu`, branch `aurora/v30.0.2-blas-update-outside-swapchain`,
-# the organisation's branch and the eighth, for a Windows test of PR #5714
-# before it goes to the organisation's fork:
+# the older `aurora/v30.0.1-*` branches that earlier builds pin):
 # - gfx-rs/wgpu#10124, merged upstream, in no release yet: a Vulkan
 #   descriptor pool with `poolSizeCount = 0` that the Intel driver of 6th to
 #   9th generation integrated GPUs (`igvk64`) reads past and crashes on at
@@ -129,14 +126,14 @@ type_complexity = "allow"
 # `wgpu-types` and one `naga`. Drop each commit with the release that
 # carries it, and this section once none is left.
 [patch.crates-io]
-naga = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-naga-types = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core-deps-apple = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core-deps-emscripten = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core-deps-wasm = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core-deps-windows-linux-android = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-hal = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-naga-bridge = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-types = { git = "https://github.com/circuskid/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+naga = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+naga-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu-core = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu-core-deps-apple = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu-core-deps-emscripten = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu-core-deps-wasm = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu-core-deps-windows-linux-android = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu-hal = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu-naga-bridge = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
