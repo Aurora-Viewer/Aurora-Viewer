@@ -1823,7 +1823,7 @@ mod tests {
             return;
         }
         let wanted = wgpu::DeviceDescriptor {
-            required_features: early | (adapter.features() & crate::blend_exact::WIDE_RANGE),
+            required_features: early | crate::blend_exact::wide_range(&adapter),
             ..Default::default()
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wanted)).expect("GPU device");

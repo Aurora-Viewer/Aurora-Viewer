@@ -3,8 +3,8 @@
 //! by depth gives, and more layers than a front holds what the shader says
 //! of them (`Pixel`, the same steps on the CPU).
 use crate::blend_exact::{
-    EARLY_TEST, HAZE_FORMAT, Lists, PAGES, SLOTS, TWO_SOURCES, WIDE_RANGE, both_blend, layouts, once_blend, range_blend, range_format,
-    range_shift, scene_source,
+    EARLY_TEST, HAZE_FORMAT, Lists, PAGES, SLOTS, TWO_SOURCES, both_blend, layouts, once_blend, range_blend, range_format, range_shift,
+    scene_source, wide_range,
 };
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::flags;
@@ -493,7 +493,9 @@ impl Bench {
             return None;
         }
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: EARLY_TEST | (adapter.features() & (if narrow { TWO_SOURCES } else { TWO_SOURCES | WIDE_RANGE })),
+            required_features: EARLY_TEST
+                | (adapter.features() & TWO_SOURCES)
+                | if narrow { wgpu::Features::empty() } else { wide_range(&adapter) },
             ..Default::default()
         }))
         .expect("blend order GPU device");
