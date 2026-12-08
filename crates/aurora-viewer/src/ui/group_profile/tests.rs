@@ -1228,6 +1228,7 @@ fn post_links_ability_follows_the_region() {
         currency_symbol: String::new(),
         export_supported: false,
         group_chat_post_links: enabled,
+        dynamic_pathfinding: false,
         game_control: false,
     };
     world.apply(features(true));

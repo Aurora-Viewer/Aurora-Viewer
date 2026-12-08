@@ -86,6 +86,14 @@ pub enum BarAction {
     SaveToObjectContents,
     /// Build › Options: the switches as the menu left them.
     BuildOptions(crate::build::MenuOptions),
+    /// Build › Pathfinding › Region objects / Characters.
+    Pathfinding(aurora_net::pathfinding::Kind),
+    /// Build › Pathfinding › View / test (the pathfinding console).
+    PathfindingConsole,
+    /// Build › Pathfinding › Rebake region (Tools.DoPathfindingRebakeRegion).
+    RebakeNavMesh,
+    /// A parcel icon whose click is not About Land (the pathfinding ones).
+    ParcelIcon(super::parcel_icons::Click),
     /// Build › Options › Default permissions (the Legacy Viewer's "Set
     /// Default Permissions...", Floater.ToggleOrBringToFront perms_default).
     DefaultPermissions,
@@ -471,6 +479,12 @@ pub struct StatusInfo<'a> {
     pub save_to_contents: bool,
     /// Build > Options: the selection filters and displays.
     pub build_options: crate::build::MenuOptions,
+    /// Build › Pathfinding applies: the region gives pathfinding
+    /// (Tools.EnablePathfinding).
+    pub pathfinding: bool,
+    /// Build › Pathfinding › Rebake region applies: the navmesh is not up to
+    /// date (Tools.EnablePathfindingRebakeRegion).
+    pub pathfinding_rebake: bool,
     pub health: HealthMenu,
     pub hover_tips: HoverTipsMenu,
     pub world_overlays: crate::world::beacons::Overlays,
@@ -1843,6 +1857,7 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             st.edit_particles,
             st.save_to_contents,
             st.build_options,
+            [st.pathfinding, st.pathfinding_rebake],
         );
     });
     menu::command(ui, p, "common-contents").submenu("briefcase-filled", aurora_i18n::tr!("common-contents"), true, |ui| {
@@ -2126,6 +2141,7 @@ fn build_menu(
     edit_particles: bool,
     save_to_contents: bool,
     options: crate::build::MenuOptions,
+    pathfinding: [bool; 2],
 ) {
     if menu::command(ui, p, "avatar-studio-title").check(
         "accessible-filled",
@@ -2219,6 +2235,24 @@ fn build_menu(
     }
     menu::command(ui, p, "build-options-menu").submenu("adjustments-filled", aurora_i18n::tr!("build-options-menu"), true, |ui| {
         build_options_menu(ui, p, action, options);
+    });
+    // Build › Pathfinding (menu_viewer.xml, Tools.EnablePathfinding): the
+    // windows open on the in-world selection
+    let [pathfinding, rebake] = pathfinding;
+    menu::command(ui, p, "pathfinding-menu").submenu("route", aurora_i18n::tr!("pathfinding-menu"), pathfinding, |ui| {
+        if menu::command(ui, p, "pathfinding-menu-linksets").item("list-details-filled", aurora_i18n::tr!("pathfinding-menu-linksets")) {
+            *action = BarAction::Pathfinding(aurora_net::pathfinding::Kind::Objects);
+        }
+        if menu::command(ui, p, "pathfinding-menu-characters").item("walk", aurora_i18n::tr!("pathfinding-menu-characters")) {
+            *action = BarAction::Pathfinding(aurora_net::pathfinding::Kind::Characters);
+        }
+        if menu::command(ui, p, "pathfinding-menu-console").item("route", aurora_i18n::tr!("pathfinding-menu-console")) {
+            *action = BarAction::PathfindingConsole;
+        }
+        // Tools.EnablePathfindingRebakeRegion: the navmesh is not up to date
+        if menu::command(ui, p, "pathfinding-menu-rebake").item_if("refresh", aurora_i18n::tr!("pathfinding-menu-rebake"), rebake) {
+            *action = BarAction::RebakeNavMesh;
+        }
     });
     menu::separator(ui, p);
     // Build › Import: the quick import bar's imports in its order, then the
@@ -3131,11 +3165,13 @@ pub fn top_bars(
                                     // the right edge of the field
                                     if icons_w > 0.0 {
                                         ui.add_space((ui.available_width() - icons_w + 8.0 - STAR_W).max(0.0));
-                                        ui.scope(|ui| {
-                                            if super::parcel_icons::show(ui, p, icons, &st.parcel_icons, p.field) {
+                                        ui.scope(|ui| match super::parcel_icons::show(ui, p, icons, &st.parcel_icons, p.field) {
+                                            Some(super::parcel_icons::Click::AboutLand) => {
                                                 let id = super::land::window_id(panels.about_land_classic);
                                                 super::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
                                             }
+                                            Some(click) => action = BarAction::ParcelIcon(click),
+                                            None => {}
                                         });
                                     } else {
                                         ui.add_space((ui.available_width() - STAR_W).max(0.0));

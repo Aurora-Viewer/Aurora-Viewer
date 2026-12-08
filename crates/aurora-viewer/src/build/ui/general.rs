@@ -348,7 +348,7 @@ fn pathfinding_attributes(world: &World, targets: &[usize]) -> &'static str {
     if all(permanent | character, false) {
         aurora_i18n::tr!("common-none")
     } else if all(permanent, true) {
-        aurora_i18n::tr!("scene-object-pathfinding-permanent")
+        aurora_i18n::tr!("scene-object-pathfinding-affects-navmesh")
     } else if all(character, true) {
         aurora_i18n::tr!("scene-object-pathfinding-character")
     } else {
@@ -1180,7 +1180,7 @@ mod tests {
         assert!(!property_policy(&tool, &world, &tool.prop_targets(&world)));
         assert_eq!(
             pathfinding_attributes(&world, &[index]),
-            aurora_i18n::tr!("scene-object-pathfinding-permanent")
+            aurora_i18n::tr!("scene-object-pathfinding-affects-navmesh")
         );
         world.objects.get_mut(index).unwrap().update_flags = 1 << 13;
         assert_eq!(

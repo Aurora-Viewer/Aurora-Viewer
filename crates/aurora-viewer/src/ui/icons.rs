@@ -193,6 +193,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "rotate-clockwise",
     "rotate-clockwise-2",
     "route",
+    "route-off",
     "rss",
     "ruler-2",
     "run",

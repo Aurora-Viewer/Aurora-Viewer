@@ -99,6 +99,7 @@ mod tests {
             currency_symbol: String::new(),
             export_supported: false,
             group_chat_post_links: false,
+            dynamic_pathfinding: false,
             game_control: false,
         });
         w

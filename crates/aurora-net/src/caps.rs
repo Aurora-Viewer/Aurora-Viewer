@@ -59,7 +59,8 @@ pub const REQUESTED_CAPS: &[&str] = &[
     "AgentExperiences",
     "AgentPreferences",
     "AgentProfile",
-    "AgentState", // asked like the Second Life viewer, unused yet
+    // whether the agent may rebake the navmesh (LLPathfindingManager::requestGetAgentState)
+    "AgentState",
     // the scripts of my attachments (Script info)
     "AttachmentResources",
     "AvatarPickerSearch",
@@ -150,14 +151,18 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // in the world draws with them, and Region / Estate › Terrain edits them
     // (LLPBRTerrainFeatures::queueQuery, session/estate.rs)
     "ModifyRegion",
-    "NavMeshGenerationStatus", // asked like the Second Life viewer, unused yet
+    // the navmesh's status and its rebake (LLPathfindingManager). The navmesh
+    // itself, RetrieveNavMeshSrc, is a Havok blob: named in the seed like the
+    // Second Life viewer, never fetched (test below).
+    "NavMeshGenerationStatus",
     // LLViewerRegionImpl::buildCapabilityNames (indra/newview/llviewerregion.cpp,
     // originally LGPL 2.1): advertise support so the simulator sends the
     // ObjectAnimation UDP messages. This capability needs no HTTP request.
     "ObjectAnimation",
     "ObjectMedia",
     "ObjectMediaNavigate",
-    "ObjectNavMeshProperties", // asked like the Second Life viewer, unused yet
+    // pathfinding linkset edits (LLPathfindingManager::requestSetLinksets)
+    "ObjectNavMeshProperties",
     // Legacy Viewer: LLViewerRegionImpl::buildCapabilityNames (llviewerregion.cpp).
     "ParcelPropertiesUpdate",
     "ParcelVoiceInfoRequest",
@@ -201,8 +206,9 @@ pub const REQUESTED_CAPS: &[&str] = &[
     // nearby voice moderation by estate managers and parcel owners
     // (LLNearbyVoiceModeration)
     "SpatialVoiceModerationRequest",
-    "StartGroupProposal",        // asked like the Second Life viewer, unused yet
-    "TerrainNavMeshProperties",  // asked like the Second Life viewer, unused yet
+    "StartGroupProposal", // asked like the Second Life viewer, unused yet
+    // the terrain's pathfinding properties, for estate managers (requestGetLinksets)
+    "TerrainNavMeshProperties",
     "TextureStats",              // asked like the Second Life viewer, unused yet
     "UntrustedSimulatorMessage", // asked like the Second Life viewer, unused yet
     "UpdateAvatarAppearance",
@@ -309,6 +315,32 @@ pub fn default_object_perms_body(masks: ObjectPermMasks) -> Llsd {
 #[cfg(test)]
 mod language_tests {
     use super::*;
+
+    /// The pathfinding tools use no Havok data: the navmesh source, which only
+    /// Linden's licensed Havok library reads, is never fetched. The seed names
+    /// its capability like the Second Life viewer (#5993), which only gets its
+    /// URL; no pathfinding code looks that capability up.
+    #[test]
+    fn pathfinding_requests_its_capabilities_but_never_the_havok_navmesh() {
+        for cap in [
+            "AgentState",
+            "CharacterProperties",
+            "NavMeshGenerationStatus",
+            "ObjectNavMeshProperties",
+            "RegionObjects",
+            "TerrainNavMeshProperties",
+        ] {
+            assert!(REQUESTED_CAPS.contains(&cap), "{cap}");
+        }
+        for source in [
+            include_str!("pathfinding/mod.rs"),
+            include_str!("pathfinding/linkset.rs"),
+            include_str!("pathfinding/navmesh.rs"),
+            include_str!("session/pathfinding_net.rs"),
+        ] {
+            assert!(!source.contains("\"RetrieveNavMeshSrc\""));
+        }
+    }
 
     #[test]
     fn parcel_rename_requests_the_properties_update_capability() {

@@ -59,6 +59,9 @@ pub fn physics_shape_for(is_root: bool, current: u8, asked: u8) -> u8 {
 pub enum CapPurpose {
     /// GetObjectCost for these objects.
     ObjectCost(Vec<Uuid>),
+    /// GetObjectPhysicsData of the pathfinding console's shapes, answered
+    /// to the app (app/pathfinding_view.rs), never into the build cache.
+    PathfindingPhysics,
     /// GetObjectCost owned by Area Search, with a separate bounded cache.
     AreaSearchCost,
     /// ResourceCostSelected for the current selection.

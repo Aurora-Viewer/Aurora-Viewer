@@ -54,7 +54,7 @@ fn import_menu_is_in_build_and_lists_the_imports_in_its_submenu() {
             |ui| {
                 egui::MenuBar::new().ui(ui, |ui| {
                     ui.menu_button(aurora_i18n::tr!("common-build"), |ui| {
-                        build_menu(ui, &p, &mut panels, &mut action, "", false, false, Default::default())
+                        build_menu(ui, &p, &mut panels, &mut action, "", false, false, Default::default(), [false; 2])
                     });
                     ui.menu_button(aurora_i18n::tr!("common-contents"), |ui| {
                         contents_menu(ui, &p, &mut panels, &mut action, true, false)
