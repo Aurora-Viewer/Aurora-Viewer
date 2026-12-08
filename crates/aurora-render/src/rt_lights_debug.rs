@@ -2,7 +2,8 @@
 //! history did with each pixel this frame, in colours over the image
 //! (shaders/rt_lights_debug.wgsl). The notes are those rt_lights.wgsl
 //! `cs_lights_reuse` writes with the diagnosis (rt_shadows.rs
-//! `lights_diag`, `Targets::lights_note`).
+//! `lights_diag`, `Targets::lights_note`). The same pass draws the bar of
+//! `AURORA_RT_AB` (rt_shadows.rs `ab_marker`), alone when no view is asked.
 
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
@@ -15,7 +16,7 @@ pub(crate) const LAMPS: u32 = 2;
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct Params {
-    /// x: the view.
+    /// x: the view, y: `AURORA_RT_AB`'s marker.
     view: [f32; 4],
 }
 
