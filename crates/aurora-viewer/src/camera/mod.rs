@@ -735,6 +735,30 @@ impl Camera {
         self.mode == CameraMode::ThirdPerson
     }
 
+    /// The camera is on the avatar: the settled third-person view behind it,
+    /// with nothing a reset would move — focus on the avatar, no orbit,
+    /// pitch, roll, zoom or lens offset from the settings' framing, no pan,
+    /// and no other camera (mouselook, scripted follow, flycam, free
+    /// camera, a track or a glide) holding the view. Escape uses it to
+    /// choose between recentring the camera and cancelling a follow
+    /// (`App::escape_reset_camera_view`).
+    pub fn on_avatar(&self) -> bool {
+        self.focus_on_avatar
+            && self.third_person()
+            && self.orbit_yaw == 0.0
+            && self.pitch == 0.0
+            && self.roll == 0.0
+            && self.zoom_fraction == 1.0
+            && self.fov_zoom == 0.0
+            && self.avatar_pan_offset == Vec3::ZERO
+            && self.flycam.is_none()
+            && self.flycam_lens.is_none()
+            && self.free.is_none()
+            && self.track.is_none()
+            && self.anim.is_none()
+            && self.drag_zoom.is_none()
+    }
+
     fn left_axis(&self) -> Vec3 {
         Vec3::Z.cross(self.forward()).normalize_or(Vec3::Y)
     }
@@ -5635,6 +5659,35 @@ mod tests {
         rlva_command(&mut w, "@setcam_eyeoffset:-4/0/1=y");
         settle(&mut cam, &mut w, &s);
         assert!(cam.scroll(1.0, false, true, &mut w.agent, &mut s), "the user's again once released");
+    }
+
+    #[test]
+    fn on_avatar_only_for_the_settled_view_a_reset_would_not_move() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.on_avatar(), "the settled view behind the avatar");
+        cam.orbit_yaw = 0.5;
+        assert!(!cam.on_avatar(), "orbited round the avatar");
+        cam.orbit_yaw = 0.0;
+        cam.zoom_fraction = 2.0;
+        assert!(!cam.on_avatar(), "zoomed from the settings' framing");
+        cam.zoom_fraction = 1.0;
+        cam.pitch = 0.2;
+        assert!(!cam.on_avatar(), "pitched");
+        cam.toggle_mouselook(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.on_avatar(), "mouselook: Escape leaves it by resetting");
+        cam.toggle_mouselook(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        let focus = Vec3::new(135.0, 130.0, 27.0);
+        cam.alt_focus(focus, None, (cam.position, cam.forward()), &mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.on_avatar(), "focused on a point off the avatar");
+        cam.handle_reset_view(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.on_avatar(), "the reset put it back on the avatar");
     }
 
     #[test]
