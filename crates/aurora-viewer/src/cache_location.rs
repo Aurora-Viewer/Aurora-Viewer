@@ -36,6 +36,43 @@ const MARKER: &str = "cache_location.txt";
 /// The chosen folder of this run (None: the default one).
 static CHOSEN: OnceLock<Option<PathBuf>> = OnceLock::new();
 
+/// The demo's scripted folder choice (`AURORA_DEMO_CACHE_MOVE`), held from
+/// the launch: the settings file keeps the folder it had (`ScriptedHold`).
+static SCRIPTED: OnceLock<ScriptedHold> = OnceLock::new();
+
+/// The folder `AURORA_DEMO_CACHE_MOVE` chooses, and the location the
+/// settings file held at the launch. Every save writes the held location
+/// in place of the scripted folder, whatever replaced the settings in the
+/// meantime (Debug Settings, a backup restored, Reset everything), so the
+/// demo's settings, shared by every worktree, never move their cache. A
+/// folder chosen by hand is not the scripted one and is saved as usual.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScriptedHold {
+    pub scripted: String,
+    pub stored: String,
+}
+
+impl ScriptedHold {
+    /// The location to write in place of `location`.
+    pub fn saved<'a>(&'a self, location: &'a str) -> &'a str {
+        if location == self.scripted { &self.stored } else { location }
+    }
+}
+
+/// The scripted demo choice of this run, if any (`init`).
+pub fn scripted_hold() -> Option<&'static ScriptedHold> {
+    SCRIPTED.get()
+}
+
+/// The folder `AURORA_DEMO_CACHE_MOVE` chooses in the demo, as the app
+/// gives it to the settings (`App::set_folder`).
+pub fn scripted_folder() -> Option<String> {
+    std::env::var_os("AURORA_DEMO")?;
+    std::env::var_os("AURORA_DEMO_CACHE_MOVE")
+        .filter(|f| !f.is_empty())
+        .map(|f| f.to_string_lossy().into_owned())
+}
+
 /// The cache root for a choice of the settings ("" = the default folder),
 /// before the demo's own subfolder.
 pub fn root_for(chosen: &str) -> Option<PathBuf> {
@@ -60,11 +97,32 @@ fn pending_from(wanted: Option<PathBuf>, in_use: Option<&Path>) -> Option<PathBu
     (wanted.as_deref() != in_use).then(|| wanted.unwrap_or_else(crate::settings::default_cache_root))
 }
 
+/// A folder as the user reads it: Windows' verbatim prefix taken off, a
+/// drive path (`\\?\C:\…` → `C:\…`) and a network share
+/// (`\\?\UNC\server\share` → `\\server\share`) alike.
+pub fn display(path: &Path) -> String {
+    let text = path.display().to_string();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{share}")
+    } else if let Some(local) = text.strip_prefix(r"\\?\") {
+        local.to_owned()
+    } else {
+        text
+    }
+}
+
 /// Reads the choice from the settings file, checks the folder can be
 /// written (else the default folder is used, like initCache's fallback),
 /// and removes the cache the previous run used when it was elsewhere.
 pub fn init() {
     let wanted = crate::settings::Settings::saved_text("cache_location");
+    // held before anything of the demo changes the settings
+    if let Some(scripted) = scripted_folder() {
+        let _ = SCRIPTED.set(ScriptedHold {
+            scripted,
+            stored: wanted.clone(),
+        });
+    }
     let chosen = root_for(&wanted).filter(|root| match std::fs::create_dir_all(root) {
         Ok(()) => true,
         Err(e) => {
@@ -138,6 +196,29 @@ mod tests {
             Some(crate::settings::default_cache_root()),
             "back to the default folder"
         );
+    }
+
+    #[test]
+    fn folders_read_without_the_verbatim_prefix() {
+        assert_eq!(display(Path::new(r"\\?\D:\Games\AuroraViewerCache")), r"D:\Games\AuroraViewerCache");
+        assert_eq!(display(Path::new(r"\\?\UNC\server\share\cache")), r"\\server\share\cache");
+        assert_eq!(display(Path::new(r"\\server\share")), r"\\server\share");
+        assert_eq!(display(Path::new("/home/someone/cache")), "/home/someone/cache");
+    }
+
+    #[test]
+    fn the_scripted_demo_folder_alone_is_held() {
+        let hold = ScriptedHold {
+            scripted: "/tmp/demo-cache".into(),
+            stored: String::new(),
+        };
+        assert_eq!(hold.saved("/tmp/demo-cache"), "", "the scenario's folder: the file keeps its own");
+        assert_eq!(
+            hold.saved("/a/folder/picked"),
+            "/a/folder/picked",
+            "a folder picked by hand is saved"
+        );
+        assert_eq!(hold.saved(""), "", "the default folder, chosen by hand");
     }
 
     #[test]

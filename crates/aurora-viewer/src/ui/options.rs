@@ -1010,8 +1010,7 @@ const COMBO_W: f32 = 190.0;
 /// A path as shown in the preferences: elided to the width, whole on hover.
 fn path_label(ui: &mut egui::Ui, p: &Palette, dir: &std::path::Path, width: f32) {
     // without the verbatim prefix Windows gives a canonical path
-    let path = dir.display().to_string();
-    let path = path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned();
+    let path = crate::cache_location::display(dir);
     ui.add(super::widgets::elided_label(
         ui,
         RichText::new(&path).size(11.5).color(p.muted),
@@ -1820,8 +1819,7 @@ fn cache_move_modal(ctx: &egui::Context, p: &Palette, st: &mut OptionsUi, open: 
         st.cache_move_notice = None;
         return;
     };
-    let path = folder.display().to_string();
-    let path = path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned();
+    let path = crate::cache_location::display(&folder);
     let modal = crate::ui::widgets::Modal::new(egui::Id::unique("options_cache_move")).show(ctx, |ui| {
         ui.set_width(380.0);
         ui.label(

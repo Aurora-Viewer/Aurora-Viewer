@@ -2273,11 +2273,6 @@ pub struct Settings {
     /// The folder the cache goes in, "" for the default one (the Legacy
     /// Viewer's CacheLocation): read at startup (cache_location.rs).
     pub cache_location: String,
-    /// What the file keeps in place of `cache_location` while the demo shows
-    /// a folder being chosen (AURORA_DEMO_CACHE_MOVE): never saved itself,
-    /// so that the demo's settings, every worktree's, keep their folder.
-    #[serde(skip)]
-    pub cache_location_held: Option<String>,
     /// The folder holding the conversation transcripts, one folder per
     /// account inside, "" for the default one (InstantMessageLogPath).
     pub chat_log_location: String,
@@ -3377,7 +3372,6 @@ impl Default for Settings {
             anisotropy: 8,
             cache_size_mb: 20480,
             cache_location: String::new(),
-            cache_location_held: None,
             chat_log_location: String::new(),
             chat_log_accounts: None,
             chat_log_legacy_default: None,
@@ -4552,6 +4546,11 @@ impl Settings {
     /// What is written to the file: the user's own graphics values while
     /// the photo quality raises them, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
+        self.to_saved_holding(crate::cache_location::scripted_hold())
+    }
+
+    /// `to_saved`, with the demo's scripted cache folder `hold` (`None`: none).
+    pub(crate) fn to_saved_holding(&self, hold: Option<&crate::cache_location::ScriptedHold>) -> Settings {
         let mut copy = self.clone();
         copy.remember_hover_account();
         copy.shared_autoresponse();
@@ -4570,8 +4569,9 @@ impl Settings {
         if let Some(hold) = copy.autotune_hold.take() {
             hold.restore(&mut copy);
         }
-        if let Some(held) = copy.cache_location_held.take() {
-            copy.cache_location = held;
+        // the demo's scripted cache folder is never written (cache_location.rs)
+        if let Some(hold) = hold {
+            copy.cache_location = hold.saved(&copy.cache_location).to_owned();
         }
         if !copy.remember_username {
             copy.username.clear();
@@ -7706,27 +7706,6 @@ mod tests {
         loaded.save_to(&path);
         let reopened = Settings::load_from(&path);
         assert_eq!(reopened.camera.third_person_follow_joint, None, "{}", read_back(&path)["camera"]);
-        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
-    }
-
-    #[test]
-    fn a_cache_folder_shown_by_the_demo_is_never_saved() {
-        // AURORA_DEMO_CACHE_MOVE: the folder chosen is shown, the file
-        // keeps the one it had
-        let path = scratch_settings_file();
-        let settings = Settings {
-            cache_location: "/somewhere/else".into(),
-            cache_location_held: Some(String::new()),
-            ..Settings::default()
-        };
-        settings.save_to(&path);
-        assert_eq!(Settings::load_from(&path).cache_location, "");
-        let chosen = Settings {
-            cache_location: "/a/folder".into(),
-            ..Settings::default()
-        };
-        chosen.save_to(&path);
-        assert_eq!(Settings::load_from(&path).cache_location, "/a/folder", "a real choice is saved");
         let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 

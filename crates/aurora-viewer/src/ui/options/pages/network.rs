@@ -1,8 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Firestorm and Alchemy sources (indra/):
 //   [Firestorm] newview/skins/default/xui/en/panel_preferences_setup.xml
-//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
-//     originally the sources' LICENSE (LGPL 2.1)
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 //   [Firestorm] newview/llfloaterpreference.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -127,9 +127,12 @@ pub fn page(cx: &mut Cx) {
                         Some(next) => {
                             path_label(ui, &p, &next, ui.available_width());
                             ui.label(
-                                RichText::new(tr!("ui-options-cache-folder-pending", path = in_use.display().to_string()))
-                                    .size(11.5)
-                                    .color(p.warn),
+                                RichText::new(tr!(
+                                    "ui-options-cache-folder-pending",
+                                    path = crate::cache_location::display(&in_use)
+                                ))
+                                .size(11.5)
+                                .color(p.warn),
                             );
                         }
                         None => path_label(ui, &p, &in_use, ui.available_width()),

@@ -14810,19 +14810,18 @@ impl App {
             // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
             // cache's at frame 600, as the folder dialog would (#3239): the
             // notice, and the row showing the move waiting for the restart.
-            // The file keeps the folder it had (`cache_location_held`).
-            if self.frame_count == 600
-                && let Some(folder) = std::env::var_os("AURORA_DEMO_CACHE_MOVE").filter(|f| !f.is_empty())
+            // The settings file keeps the location it had at the launch
+            // (`cache_location::ScriptedHold`); its OK is pressed at frame
+            // 1200, for the capture of the row.
+            if matches!(self.frame_count, 600 | 1200)
+                && let Some(folder) = crate::cache_location::scripted_folder()
             {
-                if self.settings.cache_location_held.is_none() {
-                    self.settings.cache_location_held = Some(self.settings.cache_location.clone());
+                if self.frame_count == 600 {
+                    ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                    self.set_folder(ui::options::Folder::Cache, folder);
+                } else {
+                    self.options_ui.cache_move_notice = None;
                 }
-                ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
-                self.set_folder(ui::options::Folder::Cache, folder.to_string_lossy().into_owned());
-            }
-            // its OK pressed at frame 1200, for the capture of the row
-            if self.frame_count == 1200 && std::env::var_os("AURORA_DEMO_CACHE_MOVE").is_some_and(|f| !f.is_empty()) {
-                self.options_ui.cache_move_notice = None;
             }
             if std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| matches!(mode.as_str(), "show-original" | "aurora-show-original")) {
                 match self.frame_count {
@@ -15305,6 +15304,13 @@ impl App {
         crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
         self.demo_gains_tick(Instant::now());
+        // Preferences saved once per closing, whatever closed them (their
+        // cross or Close in `draw_options`, or the toolbar button, the menu
+        // entry and Ctrl+P through toggle_floater), followed here on every
+        // frame, whether they are drawn or not (Loading, interface hidden)
+        if self.options_close_save.closed(self.panels.settings) {
+            self.settings.save();
+        }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
             crate::language_file::select(&self.settings.language, self.settings.custom_language);
             crate::crash::update(&self.skin.theme, &self.settings);
@@ -20086,12 +20092,6 @@ impl App {
             self.uninstall_asked();
         }
         self.uninstall_window(ctx, p);
-        // once per closing, whatever closed them: their cross or Close
-        // (`open`), or the toolbar button, the menu entry and Ctrl+P, which
-        // turned `panels.settings` off before this frame (toggle_floater)
-        if self.options_close_save.closed(open) {
-            self.settings.save();
-        }
         self.panels.settings = open;
     }
 

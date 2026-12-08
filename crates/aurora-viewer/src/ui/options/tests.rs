@@ -2982,3 +2982,30 @@ fn preferences_save_once_whatever_closes_them() {
     }
     assert_eq!(saves, 2, "the cross's closing saves once too");
 }
+
+/// #3239, #5166: a close while Preferences are not drawn (the Loading screen,
+/// the interface hidden: `draw_options` is skipped, Ctrl+P still toggles)
+/// is seen by the app's per-frame check, once, even when they open again
+/// before they are drawn.
+#[test]
+fn a_close_while_preferences_are_not_drawn_saves_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    // drawn and open
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(panel));
+    // not drawn from now on: Ctrl+P closes, the frames go on
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    for _ in 0..3 {
+        saves += usize::from(watch.closed(panel));
+    }
+    assert_eq!(saves, 1, "closed while not drawn: saved once");
+    // opened and closed again, a frame apart, still not drawn
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(panel));
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(panel));
+    assert_eq!(saves, 2);
+}
