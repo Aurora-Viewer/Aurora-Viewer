@@ -704,12 +704,17 @@ fn rows(
                     }
                 }
                 Kind::Empty => {
-                    let text = match inv.folders.get(&row.id).map(|f| f.state) {
-                        _ if st.plain.filtered_out > 0 => aurora_i18n::tr!("inventory-filter-nothing"),
-                        Some(FetchState::Fetched) => aurora_i18n::tr!("status-empty"),
-                        // asked again after `SHOWN_RETRY`, not loading meanwhile
-                        Some(FetchState::Failed) => aurora_i18n::tr!("ui-inventory-folder-not-loaded"),
-                        _ => aurora_i18n::tr!("ui-inventory-loading-folder"),
+                    let text = if st.plain.filtered_out > 0 {
+                        aurora_i18n::tr!("inventory-filter-nothing")
+                    } else {
+                        st.contents_delivery(row.id).unwrap_or_else(|| {
+                            match inv.folders.get(&row.id).map(|f| f.state) {
+                                Some(FetchState::Fetched) => aurora_i18n::tr!("status-empty"),
+                                // asked again after `SHOWN_RETRY`, not loading meanwhile
+                                Some(FetchState::Failed) => aurora_i18n::tr!("ui-inventory-folder-not-loaded"),
+                                _ => aurora_i18n::tr!("ui-inventory-loading-folder"),
+                            }
+                        })
                     };
                     if st.aurora.is_some() {
                         ui.add_space(super::aurora::rows::LEAD);
