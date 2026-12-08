@@ -27739,6 +27739,13 @@ impl ApplicationHandler for App {
         let mut event = event;
         #[cfg(windows)]
         crate::wide_chars::attach(id, &mut event);
+        // iPadOS's keyboard types Return and Tab as characters (touch.rs)
+        #[cfg(target_os = "ios")]
+        let mut event = event;
+        #[cfg(target_os = "ios")]
+        if let WindowEvent::KeyboardInput { event: key, .. } = &mut event {
+            crate::touch::typed_key_event(key);
+        }
         // the window of a lost device, on screen until its successor has
         // presented: its redraws and sizes are not the new renderer's
         if self.retired_window.as_ref().is_some_and(|w| w.id() == id) && !matches!(event, WindowEvent::CloseRequested) {
