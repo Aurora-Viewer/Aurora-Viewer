@@ -14188,6 +14188,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_STREAM_TITLE=[window\|history\|text][,stop]` | Stream title window with changing titles and their history |
 | `AURORA_DEMO_MEDIA_FILTER=ask`, `first`, `data`, `script`, `music`, `list`, `worn` or `hud` | Media filter question or list; media on our own worn items |
 | `AURORA_DEMO_SOUND=1`, `ui`, `hud` or `parcel-open\|parcel-local\|parcel-source` | World/HUD chime or parcel sound isolation; interface and media sounds audible (`ui`: with no chime) |
+| `AURORA_DEMO_OPTIONS=sound/0:friends-sounds` | Preview the account-only gesture and attachment sound switch without saving the override |
 | `AURORA_DEMO_SOUND_OCCLUSION=1` | Three looping sounds: in the open, behind a wall, shut in a box; each one's occlusion in the log |
 | `AURORA_SOUND_OCCLUSION=0` or `1` | "Muffle sounds behind walls" forced off or on for this launch, without saving it |
 | `AURORA_DEMO_SOUND_HRTF=1`, `circle` or `updown` | A sound circling the listener and one rising above it and falling, for the 3D sound for headphones |
@@ -14221,6 +14222,16 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_PLATE_COMBO=<clicks>` | "Click combo counter" for this run, and that many clicks on the hovered plate |
 
 ### Details
+
+**Friends-only gesture and attachment sounds.** `AURORA_DEMO_OPTIONS=sound/0:friends-sounds` opens Sound and voice with the
+account-only switch enabled for a synthetic account. The override and account
+are never saved. Check the label, explanatory hover text and neighbouring
+volume controls. With `sound/0` instead, the switch is disabled before login.
+Unit tests cover the wearer rather than owner rule, rezzed and unknown sources,
+loop suspension/resumption and stop messages, account isolation, restart,
+reset and backup restore. Human grid validation: compare own, friend and
+non-friend gestures/attachments, a rezzed sound source, and two accounts after
+relogging; check that existing mutes and sound categories still take priority.
 
 - **`AURORA_DEMO_MINIMIZED_MUTE=1|off`**: overrides the Sound preference
   for this offline launch. Combine with `AURORA_DEMO_SOUND=1` for the

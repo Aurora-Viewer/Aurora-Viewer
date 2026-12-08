@@ -933,6 +933,7 @@ pub struct World {
     aliases_synced: u64,
     /// Block list (LLMuteList).
     pub mutes: mutes::MuteList,
+    pub gesture_sounds_friends_only: bool,
     pub poser_consent: poser_consent::State,
     pub portals: portals::State,
     /// Firestorm LSL bridge messages kept out of nearby chat.
@@ -1426,6 +1427,7 @@ impl World {
             recent: Default::default(),
             aliases_synced: 0,
             mutes: mutes::MuteList::default(),
+            gesture_sounds_friends_only: false,
             poser_consent: poser_consent::State::default(),
             portals: portals::State::default(),
             lsl_bridge: lslbridge::LslBridge::default(),

@@ -17544,3 +17544,6 @@ vehicle-no-region = Aucune région devant
 vehicle-next-region = Région suivante
 vehicle-radar-restricted = Restriction RLVa
 vehicle-radar-risk = ROUTE DE COLLISION
+
+ui-options-friends-sounds = Sons des gestes et accessoires des amis uniquement
+ui-options-friends-sounds-help = Entendre vos sons de gestes et accessoires et ceux de vos amis. Les objets posés dans le monde ne sont pas concernés. Réglage enregistré séparément pour chaque compte.

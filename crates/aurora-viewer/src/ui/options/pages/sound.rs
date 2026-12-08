@@ -309,6 +309,23 @@ fn volumes(cx: &mut Cx) {
             0.0..=2.0,
             "",
         );
+        let p = cx.p;
+        let hint = if cx.s.friend_sounds_account.is_some() {
+            tr!("ui-options-friends-sounds-help")
+        } else {
+            tr!("ui-options-friends-only-keep-login")
+        };
+        cx.row(
+            tr!("ui-options-friends-sounds"),
+            hint,
+            &field!(audio.gesture_sounds_friends_only),
+            |ui, s| {
+                ui.add_enabled_ui(s.friend_sounds_account.is_some(), |ui| {
+                    super::super::toggle(ui, &p, &mut s.audio.gesture_sounds_friends_only)
+                })
+                .inner
+            },
+        );
         // The immersive sound (occlusion, 3D sound, reverb): Aurora's own and
         // experimental, marked as such.
         // Aurora's own (scene/sound_occlusion.rs): off, as in the Legacy Viewer

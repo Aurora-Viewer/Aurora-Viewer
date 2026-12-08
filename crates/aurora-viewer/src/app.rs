@@ -4175,6 +4175,7 @@ impl App {
         self.record_inventory_logout();
         // the session's photo reel and its copies
         self.photo_reel_end();
+        self.settings.release_friend_sounds_account();
         if !self.demo {
             self.settings.release_hover_account();
             self.settings.release_autoresponse_account();
@@ -4347,6 +4348,7 @@ impl App {
     }
 
     fn on_app_event(&mut self, ev: NetEvent) {
+        self.world.gesture_sounds_friends_only = self.settings.audio.gesture_sounds_friends_only;
         if matches!(&ev, NetEvent::AgentMovementComplete { .. })
             && let Some(recovery) = &mut self.follow_recovery
         {
@@ -5069,6 +5071,7 @@ impl App {
                     self.settings.select_autoresponse_account(
                         crate::settings::account_dir(&l.agent_id).join(crate::settings::autoresponse_account::FILE),
                     );
+                    self.settings.select_friend_sounds_account(l.agent_id);
                 }
                 // its own bars and selected interface, before the first frame
                 // in the world
@@ -5428,6 +5431,9 @@ impl App {
                 if object == owner && owner != self.world.agent_id && !a.gesture_sounds {
                     return;
                 }
+                if !self.world.friend_sound_allowed(object, owner) {
+                    return;
+                }
                 if let Some(off) = self.world.region_offset(handle) {
                     // process_sound_trigger: reject parcel-isolated sounds
                     // before asking for their assets.
@@ -5450,9 +5456,17 @@ impl App {
                 if !sound.is_nil() && (self.world.sound_blocked(&object, &owner) || self.world.sound_blacklisted(sound, object, owner)) {
                     return;
                 }
-                self.scene
-                    .sounds
-                    .set_attached(self.audio_engine.as_ref(), object, sound, gain, flags);
+                self.scene.sounds.set_attached_filtered(
+                    self.audio_engine.as_ref(),
+                    object,
+                    aurora_net::objects::AttachedSound {
+                        id: sound,
+                        gain,
+                        flags,
+                        ..Default::default()
+                    },
+                    self.world.friend_sound_allowed(object, owner),
+                );
                 self.scene.sounds.set_owner(object, owner);
             }
             NetEvent::AttachedSoundGain { object, gain } => {
@@ -5461,7 +5475,9 @@ impl App {
             }
             NetEvent::PreloadSounds(sounds) => {
                 for sound in sounds {
-                    if !self.world.sound_blacklisted(sound.sound, sound.object, sound.owner) {
+                    if !self.world.sound_blacklisted(sound.sound, sound.object, sound.owner)
+                        && self.world.friend_sound_allowed(sound.object, sound.owner)
+                    {
                         self.scene.sounds.want(sound.sound);
                     }
                 }
@@ -7096,6 +7112,7 @@ impl App {
     /// Sound changes carried by object updates, applied before a later
     /// sound message (the order LL handles them in).
     fn flush_object_sounds(&mut self) {
+        self.world.gesture_sounds_friends_only = self.settings.audio.gesture_sounds_friends_only;
         let engine = self.audio_engine.as_ref();
         // the block list changed: silence / restore the sounds it covers
         let version = self
@@ -7130,7 +7147,13 @@ impl App {
                         );
                     }
                 } else if self.sound_blocks.1.remove(&o.full_id) {
-                    self.scene.sounds.apply_object_sound(engine, o.full_id, o.sound);
+                    self.scene.sounds.set_radius(o.full_id, o.sound.radius);
+                    self.scene.sounds.set_attached_filtered(
+                        engine,
+                        o.full_id,
+                        o.sound,
+                        self.world.friend_sound_allowed(o.full_id, o.owner_id),
+                    );
                 }
             }
         }
@@ -7162,7 +7185,10 @@ impl App {
                 );
             } else {
                 self.sound_blocks.1.remove(&o.full_id);
-                self.scene.sounds.apply_object_sound(engine, o.full_id, o.sound);
+                self.scene.sounds.set_radius(o.full_id, o.sound.radius);
+                self.scene
+                    .sounds
+                    .set_attached_filtered(engine, o.full_id, o.sound, self.world.friend_sound_allowed(o.full_id, o.owner_id));
             }
         }
         changed.clear();
@@ -24367,6 +24393,9 @@ impl ApplicationHandler for App {
                 if value.split(':').nth(1) == Some("animations-sync") {
                     self.settings.synchronize_animations = true;
                 }
+                if value == "sound/0:friends-sounds" {
+                    self.settings.demo_friend_sounds();
+                }
                 if value == "avatars/1:group-titles" {
                     self.settings.group_titles = crate::world::names::GroupTitles::AllExceptMine;
                 }
@@ -24386,6 +24415,9 @@ impl ApplicationHandler for App {
                     self.options_ui.restore = Some(ui::options::backup::Pending::new(backup, logged_in));
                 }
                 ui::options::demo(&mut self.options_ui, &value);
+                if value == "sound/0:friends-sounds" {
+                    self.options_ui.open_setting("audio.gesture_sounds_friends_only".to_owned());
+                }
             }
             if let Ok(mode) = std::env::var("AURORA_DEMO_UNINSTALL") {
                 self.uninstall_demo(&mode);

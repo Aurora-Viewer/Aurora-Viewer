@@ -17535,3 +17535,6 @@ vehicle-no-region = No region ahead
 vehicle-next-region = Next region
 vehicle-radar-restricted = RLVa restriction
 vehicle-radar-risk = COLLISION COURSE
+
+ui-options-friends-sounds = Gesture and attachment sounds from friends only
+ui-options-friends-sounds-help = Hear your own and friends’ gesture and attachment sounds. Ordinary rezzed objects are unaffected. Saved separately for each account.
