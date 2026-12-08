@@ -386,10 +386,11 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
 
 /// The DLSS folder to list (`in_use`: where DLSS takes its files; `default`:
 /// the folder the viewer creates for them, None in a build without DLSS):
-/// only the default one, while DLSS uses it. A folder `AURORA_DLSS_DIR`
-/// names is the user's choice and may hold anything else (their home, an
-/// SDK): it is never offered for deletion, and a parent folder listed would
-/// swallow the other entries (`remaining`).
+/// only the default one, while DLSS uses it (with no `AURORA_DLSS_DIR`, or
+/// one naming that same folder). Another folder `AURORA_DLSS_DIR` names is
+/// the user's and may hold anything else (their home, an SDK): it is never
+/// offered for deletion, and a parent folder listed would swallow the other
+/// entries (`remaining`).
 pub fn dlss_listed(in_use: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
     let default = default?;
     (in_use? == default).then_some(default)
