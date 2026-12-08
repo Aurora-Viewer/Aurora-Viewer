@@ -276,7 +276,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
 
 /// Before the start, above the rows: "All outfits" (a dash while only some
 /// are ticked; a click then ticks them all, then none), how many are
-/// ticked, and "Without thumbnail" back to the opening choice.
+/// ticked, and "Without picture" back to the opening choice.
 fn selection_bar(ui: &mut egui::Ui, p: &Palette, view: &View, actions: &mut Vec<Action>) {
     let (chosen, total) = selection(&view.rows);
     let state = tick(chosen, total);

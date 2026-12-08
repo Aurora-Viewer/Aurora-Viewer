@@ -137,7 +137,7 @@ Reset on the selected joint, with Mirror chosen, also resets its
 counterpart, as the Legacy Viewer's mirror does (`FSPoserAnimator::resetJoint`).
 
 The pose captures the displayed shaped skeleton and overrides its final
-animation palette. Body, Face, Hands, Other bones and Physics expose the
+animation palette. Body, Face, Hands, Other joints and Physics expose the
 actual Bento joints and collision volumes. Whole-avatar movement is the
 first Body row. Each joint pair has one row: the **Side** selector above the
 list (Left / Right / Mirror) chooses which one is edited, and Mirror is the

@@ -86,7 +86,7 @@ Windows path. Headset tests use a local dev build.
 ## Deliberate limits
 
 **Where the view starts:** Preferences › Camera › VR, "Headset view". By
-default ("Mouselook") at the avatar's eyes, as in mouselook, with the head
+default ("First person") at the avatar's eyes, as in mouselook, with the head
 and what is worn on it hidden; "Camera position" starts where the desktop
 camera was. Either way the heading is kept and pitch/roll are levelled to the
 horizon, and the view stays anchored there.

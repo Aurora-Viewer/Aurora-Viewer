@@ -475,7 +475,7 @@ are planned or in progress: they are not in the viewer yet.
   favourites in a menu, row or dock, and windows that move over the whole
   screen. The Legacy Viewer's toolbar buttons are all there: Quick
   preferences, a built-in web browser on a home page you choose, the voice
-  controls, Statistics, Picks, Beacons, Snapshot to disk and Show Friends
+  controls, Statistics, Picks, Beacons, Save photo to disk and Show Friends
   Only, each one lit while its window is open.
 - **Right-click menus that do it all**: Inspect an avatar, Derender and the
   asset blacklist, invite to a group, add to a contact set, block particles,

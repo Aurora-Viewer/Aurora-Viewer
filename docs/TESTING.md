@@ -2153,8 +2153,8 @@ when unfocused") is ignored during a screenshot.
   server on Linux), a simulated US QWERTY / French AZERTY / German QWERTZ,
   or a failed detection (US QWERTY places); combine with
   `AURORA_DEMO_OPTIONS=8` to examine the shortcuts. With `zqsd`, Mouselook
-  shows M, World map Ctrl+M and Snapshot to disk Ctrl+Ù (the AZERTY keys
-  they are bound to); with `qwertz`, Snapshot to disk shows Ctrl+Ö. Saved
+  shows M, World map Ctrl+M and Save photo to disk Ctrl+Ù (the AZERTY keys
+  they are bound to); with `qwertz`, Save photo to disk shows Ctrl+Ö. Saved
   bindings keep their keys, except the one-time move of the former US QWERTY
   defaults (settings version 12).
 - **`AURORA_DEMO_CHATCMD="calc 2+2;rolld 2 20"`**: lines typed in the chat
@@ -13269,8 +13269,8 @@ gallery's double-click continues to open the outfit's contents.
   "Night" subfolder's outfit included), as the banner opens it with the
   showcase filtered to a folder: the headline "Outfits to photograph in
   Beach", one outfit unticked. The bar above the rows: "All outfits" with a
-  dash, "1 of 2", Without thumbnail. A click on All ticks both ("2 of 2",
-  Start (2)), a second unticks both (Start greyed), Without thumbnail ticks
+  dash, "1 of 2", Without picture. A click on All ticks both ("2 of 2",
+  Start (2)), a second unticks both (Start greyed), Without picture ticks
   those without a picture again and greys itself. Locked and empty outfits
   are never ticked.
 - `gallery-fit` / `gallery-fill`: local portrait, landscape and square preview
