@@ -743,6 +743,10 @@ parcel-visibility-same-owner = Include neighbouring parcels with the same owner
 
 demo-parcel-visibility-neighbour = Same owner's neighbouring parcel
 
+demo-experience-ferry-name = Harbour Ferry
+
+demo-experience-ferry-description = The ferries between the harbours: sit, and the boat takes you across.
+
 parcel-visibility-same-group = Include neighbouring parcels with the same group
 
 parcel-visibility-same-group-help = Match the current parcel’s assigned group, or its owning group if deeded. Neighbours may be assigned to that group or owned by it. Parcels without a group do not match.
