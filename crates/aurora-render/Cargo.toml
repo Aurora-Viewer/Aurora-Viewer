@@ -19,6 +19,7 @@ glam = { version = "0.34.1", features = ["bytemuck"] }
 log = "0.4.34"
 parking_lot = "0.13.0"
 pollster = "1.0.1"
+rayon = "1.12.0"
 thiserror = "2.0.21"
 # counters: bytes of the live textures and buffers, for the memory budget (vram.rs)
 wgpu = { version = "30.0.2", features = ["counters", "naga-ir"] }
@@ -76,8 +77,6 @@ dlss = ["dep:aurora-version"]
 # the sample mask route, oit_stochastic.rs)
 naga = { version = "30.0.2", features = ["wgsl-in", "spv-out", "msl-out", "hlsl-out"] }
 aurora-assets = { path = "../aurora-assets" }
-# (the cloud noise's tests and its generate_cloud_noise example)
-rayon = "1.12.0"
 
 [lints]
 workspace = true
