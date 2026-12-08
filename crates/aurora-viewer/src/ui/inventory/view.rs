@@ -1017,10 +1017,6 @@ impl FolderShape {
             favorite: f.info.favorite,
         }
     }
-
-    fn same_place(&self, other: &Self) -> bool {
-        (self.parent, self.kind, self.library) == (other.parent, other.kind, other.library)
-    }
 }
 
 /// Item changes the view follows one by one (`ViewCache::update`); past
@@ -1608,8 +1604,7 @@ impl ViewCache {
         for start in touched {
             let mut id = start;
             seen.clear();
-            loop {
-                let Some(f) = inv.folders.get(&id) else { break };
+            while let Some(f) = inv.folders.get(&id) {
                 if !seen.insert(id) {
                     return None;
                 }
