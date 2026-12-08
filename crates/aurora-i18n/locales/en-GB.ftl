@@ -833,6 +833,12 @@ ui-weather-thickness-tip = How thick the rain is: clear water is seen through an
 ui-weather-fog-follows-fall = Fog takes this colour
 ui-weather-fog-follows-fall-tip = While it falls, the fog takes the colour of the rain or snow (not when it is white)
 
+ui-sea-preset-stylized = Stylised
+
+ui-sea-style-stylized = Stylised
+
+ui-sea-extreme-tip = Lets the sliders go far past any real sea: swell and chop up to six times, hurricane winds, waves tens of metres high. Boats and swimmers ride them too
+
 wearable-favorites-all = All Favourites
 
 wearable-favorites-new-folder-tip = Create new favourites folder

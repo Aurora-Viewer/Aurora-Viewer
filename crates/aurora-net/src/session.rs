@@ -57,7 +57,8 @@
 //     originally LGPL 2.1 only
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
-//   newview/llstartup.cpp, newview/llviewermessage.cpp
+//   newview/llagent.cpp, newview/llstartup.cpp, newview/llstatusbar.cpp,
+//   newview/llviewercamera.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
@@ -911,6 +912,30 @@ impl Session<'_> {
     fn send_fov(&mut self, to: SocketAddr) {
         let fov = agent_fov(self.agent_id(), self.session_id(), self.login.circuit_code, self.fov);
         self.send(to, &fov, true);
+    }
+
+    /// What the Second Life viewer asks once the login region confirmed the
+    /// arrival, and never again at a teleport or a crossing
+    /// (process_agent_movement_complete sends none of it): the L$ balance and
+    /// the groups (llstartup.cpp, STATE_INVENTORY_SEND:
+    /// LLStatusBar::sendMoneyBalanceRequest,
+    /// LLAgent::sendAgentDataUpdateRequest). The economy data only off Second
+    /// Life, as Firestorm (llstartup.cpp, "OpenSim legacy economy support"):
+    /// the Second Life viewer never asks for it. The viewing angle is not
+    /// here: AgentFOV goes to the agent's region when the angle changes and
+    /// at no other time (LLViewerCamera::setView, `NetCommand::SetFov`).
+    fn send_login_requests(&mut self, to: SocketAddr) {
+        let mut balance = MoneyBalanceRequest::default();
+        balance.agent_data.agent_id = self.agent_id();
+        balance.agent_data.session_id = self.session_id();
+        self.send(to, &balance, true);
+        let mut groups = AgentDataUpdateRequest::default();
+        groups.agent_data.agent_id = self.agent_id();
+        groups.agent_data.session_id = self.session_id();
+        self.send(to, &groups, true);
+        if !self.second_life {
+            self.send(to, &EconomyDataRequest::default(), true);
+        }
     }
 
     fn send_main<M: Msg>(&mut self, msg: &M, reliable: bool) {
@@ -5542,6 +5567,7 @@ impl Session<'_> {
                 _ => Duration::from_secs(20),
             });
             self.agent_moved = true;
+            let first_arrival = self.regions_visited.is_empty();
             self.regions_visited.insert(m.data.region_handle);
             self.cam_requested_at = None;
             self.far.movement_complete(self.login_arrival, Instant::now());
@@ -5567,16 +5593,9 @@ impl Session<'_> {
                     look_at: m.data.look_at,
                 },
             );
-            let mut r = AgentDataUpdateRequest::default();
-            r.agent_data.agent_id = self.agent_id();
-            r.agent_data.session_id = self.session_id();
-            self.send(from, &r, true);
-            self.send_fov(from);
-            let mut mb = MoneyBalanceRequest::default();
-            mb.agent_data.agent_id = self.agent_id();
-            mb.agent_data.session_id = self.session_id();
-            self.send(from, &mb, true);
-            self.send(from, &EconomyDataRequest::default(), true);
+            if first_arrival {
+                self.send_login_requests(from);
+            }
             self.maybe_send_agent_update(Instant::now());
         } else if id == ChatFromSimulator::ID {
             let m: ChatFromSimulator = pkt.decode()?;
@@ -8197,6 +8216,74 @@ mod event_queue_tests {
         session.on_datagram(&bytes, main_addr);
         assert!(received.try_iter().next().is_some());
         assert_eq!(acks(&session), 1);
+    }
+
+    /// #5949: the balance and group requests go out once, at the login
+    /// arrival, as the Second Life viewer's STATE_INVENTORY_SEND; a teleport
+    /// or crossing sends none of them, nor AgentFOV. The economy data is asked
+    /// only off Second Life (Firestorm), and only at login.
+    #[tokio::test]
+    async fn the_login_requests_go_out_at_the_first_arrival_only() {
+        // the ids of the messages that reach a simulator within a short wait
+        async fn sent_to(sim: &UdpSocket) -> Vec<aurora_msg::MsgId> {
+            let mut ids = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(200), sim.recv_from(&mut datagram)).await {
+                ids.push(parse_packet(&datagram[..size]).expect("datagram").id);
+            }
+            ids
+        }
+        let login_requests = [
+            MoneyBalanceRequest::ID,
+            AgentDataUpdateRequest::ID,
+            EconomyDataRequest::ID,
+            AgentFOV::ID,
+        ];
+        let count = |ids: &[aurora_msg::MsgId], id: aurora_msg::MsgId| ids.iter().filter(|&&sent| sent == id).count();
+        for second_life in [true, false] {
+            let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+            let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+            let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+            let main_addr = main.local_addr().expect("simulator address");
+            let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+            sock.writable().await.expect("socket ready");
+            let (events, _received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+            session.second_life = second_life;
+            let mut bytes = Vec::new();
+            let mut arrive = |session: &mut Session<'_>, from: SocketAddr, handle: u64, sequence: u32| {
+                let mut arrival = AgentMovementComplete::default();
+                arrival.agent_data.agent_id = session.agent_id();
+                arrival.agent_data.session_id = session.session_id();
+                arrival.data.region_handle = handle;
+                bytes.clear();
+                aurora_msg::build_packet(&arrival, sequence, true, false, &[], &mut bytes);
+                session.on_datagram(&bytes, from);
+            };
+
+            // the login arrival: balance and groups, the economy off Second Life
+            arrive(&mut session, main_addr, 10, 1);
+            let login = sent_to(&main).await;
+            assert_eq!(count(&login, MoneyBalanceRequest::ID), 1, "second_life {second_life}");
+            assert_eq!(count(&login, AgentDataUpdateRequest::ID), 1, "second_life {second_life}");
+            assert_eq!(
+                count(&login, EconomyDataRequest::ID),
+                usize::from(!second_life),
+                "second_life {second_life}"
+            );
+            assert_eq!(count(&login, AgentFOV::ID), 0, "second_life {second_life}");
+
+            // a crossing, then a return to the first region: none of them
+            session.set_main(neighbour_addr, String::new());
+            arrive(&mut session, neighbour_addr, 20, 1);
+            session.set_main(main_addr, String::new());
+            arrive(&mut session, main_addr, 10, 2);
+            let later = [sent_to(&neighbour).await, sent_to(&main).await].concat();
+            for id in login_requests {
+                assert_eq!(count(&later, id), 0, "{id:?} after a crossing, second_life {second_life}");
+            }
+        }
     }
 
     /// process_teleport_finish sends UseCircuitCode to the destination

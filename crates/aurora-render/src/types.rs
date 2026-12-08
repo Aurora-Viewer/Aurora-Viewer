@@ -326,6 +326,23 @@ pub const AVATAR_SNOW: u32 = 260;
 pub const AVATAR_SNOW_ENTRIES: u32 = 16;
 /// Regions of an avatar's snow, the first (0) taking none.
 pub const AVATAR_SNOW_REGIONS: u32 = 26;
+/// The palette entry after the snow block, holding enhanced water on the
+/// avatar (the viewer's `scene/avatar_wet.rs`): its second column the water
+/// line around it (z = x + y·px + z·py over region coordinates, w the fully
+/// wet band above it, m; zero: no water near), x of its third column its
+/// block of wet memory in `AVATAR_WET` plus one (0: none), and the mark in
+/// its last element (`AVATAR_SNOW_MARK`) when the viewer wrote it. Apart
+/// from the snow's block: the snow's header turns with the avatar, the
+/// water line moves with the waves.
+pub const AVATAR_WATER: u32 = AVATAR_SNOW + AVATAR_SNOW_ENTRIES;
+/// Blocks of wet memory: the avatars that can be wet at once.
+pub const AVATAR_WET_BLOCKS: usize = 32;
+/// Entries per block: one per palette entry of a skeleton up to its
+/// attachment points (joints, then anchors), a `[u32; 4]` each: eight
+/// cells of wetness (unorm8) along the up the water had in the joint's
+/// frame when it got wet (two snorm16 and one), and how far either way
+/// they reach (snorm16, half of it: m).
+pub const AVATAR_WET_JOINTS: usize = 256;
 /// What the snow entry holds in its last element (w of its last column)
 /// when the viewer wrote it: anything else there (the identity a palette
 /// starts with, a joint's matrix, nothing written yet) is no snow. Read
@@ -333,7 +350,21 @@ pub const AVATAR_SNOW_REGIONS: u32 = 26;
 /// whose entry had not reached the GPU, whatever the weather.
 pub const AVATAR_SNOW_MARK: f32 = -2.0;
 /// Palette entries per skeleton (the viewer's `anim::PALETTE_JOINTS`).
-pub const PALETTE_STRIDE: u32 = AVATAR_SNOW + AVATAR_SNOW_ENTRIES;
+pub const PALETTE_STRIDE: u32 = AVATAR_WATER + 1;
+
+/// How long an object's change of level of detail fades (ms): its old faces
+/// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
+/// `LOD_FADE_MS`; the viewer's `scene/lod_fade.rs`).
+pub const LOD_FADE_MS: u32 = 250;
+
+/// The value of `DrawRecord::identity[3]` for a record taking part in a
+/// change of level that started at `start_ms` on the renderer's
+/// `AnimClock`: the new faces' ([`DrawRecord::LOD_FADE_IN`]) or the old
+/// ones' ([`DrawRecord::LOD_FADE_OUT`]). The start loses its two low bits
+/// (4 ms at most) to the mode; 0 is none.
+pub fn lod_fade_value(mode: u32, start_ms: u32) -> u32 {
+    if mode & 3 == 0 { 0 } else { (start_ms & !3) | (mode & 3) }
+}
 
 /// Per-face GPU record (must match `DrawRecord` in common.wgsl).
 #[repr(C)]
@@ -379,7 +410,8 @@ pub struct DrawRecord {
     /// same on every launch; the stochastic masks are seeded by it and the
     /// triangle, oit_stochastic.rs). y: the prim's scene index plus one,
     /// shared by all its faces in the selection outline (zero is background).
-    /// z: marks ([`DrawRecord::FOLIAGE`]). w: spare.
+    /// z: marks ([`DrawRecord::FOLIAGE`]). w: its part in a change of its
+    /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
 }
 
@@ -460,6 +492,19 @@ impl DrawRecord {
 
     pub fn set_foliage(&mut self, on: bool) {
         self.identity[2] = (self.identity[2] & !Self::FOLIAGE) | if on { Self::FOLIAGE } else { 0 };
+    }
+
+    /// [`lod_fade_value`] mode of the faces of an object's new level: shown
+    /// where the dither is below the fade's progress.
+    pub const LOD_FADE_IN: u32 = 1;
+    /// [`lod_fade_value`] mode of the faces of its old level: shown where
+    /// the new ones are not, until they go.
+    pub const LOD_FADE_OUT: u32 = 2;
+
+    /// Its part in a change of its object's level of detail
+    /// ([`lod_fade_value`], 0: none).
+    pub fn lod_fade(&self) -> u32 {
+        self.identity[3]
     }
 
     /// Keep picking metadata out of flags[0]'s packed HUD zoom and out of
@@ -777,6 +822,16 @@ pub struct DrawLists {
     pub water_events: Vec<crate::WaterEvent>,
     pub water_contacts: Vec<crate::WaterEvent>,
     pub water_ground: crate::WaterGround,
+    /// The wind's sea this frame (water_sea.rs): the swell every water
+    /// sampler shares.
+    pub water_sea: crate::water_sea::Sea,
+    /// The sea grid's shore map asked for this frame (water_shore.rs), with
+    /// the meshes drawn into it; its cells come back a few frames later in
+    /// `Renderer::shore_maps`.
+    pub water_shore: Option<crate::water_shore::ShoreRequest>,
+    /// The Sea panel's Spray (1: as a real sea throws; 0: none): how much
+    /// fuzz the breaking crests carry (water_effects.rs `crest_mist`).
+    pub water_spray: f32,
     /// Rain prototype: the terrain's heights around the camera.
     pub rain_ground: crate::RainGround,
     /// Aurora Weather's fog: the ground it pools on.
@@ -1033,6 +1088,9 @@ impl DrawLists {
         self.water_events.clone_from(&src.water_events);
         self.water_contacts.clone_from(&src.water_contacts);
         self.water_ground.clone_from(&src.water_ground);
+        self.water_sea = src.water_sea;
+        self.water_shore.clone_from(&src.water_shore);
+        self.water_spray = src.water_spray;
         self.rain_ground.clone_from(&src.rain_ground);
         self.fog_ground.clone_from(&src.fog_ground);
         self.glow.clone_from(&src.glow);
@@ -1103,6 +1161,7 @@ impl DrawLists {
         self.water_events.clear();
         self.water_contacts.clear();
         self.water_ground = Default::default();
+        self.water_shore = None;
         self.rain_ground = Default::default();
         self.fog_ground = Default::default();
         self.glow.clear();
@@ -1834,6 +1893,9 @@ pub struct RenderSettings {
     pub hdr: bool,
     /// Shadow map resolution per cascade (0 = shadows off).
     pub shadow_resolution: u32,
+    /// With the shadows off, the resolution the weather's shelter map is
+    /// made for (twice its side; 0: the smallest): deep snow is shaped by it.
+    pub shelter_resolution: u32,
     /// Maximum simultaneous projector shadow maps (0 disables them).
     pub projector_shadow_limit: u8,
     /// Screen-space ambient occlusion: 0 off, 1 low, 2 high.
@@ -1947,6 +2009,7 @@ impl Default for RenderSettings {
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
             shadow_resolution: 2048,
+            shelter_resolution: 0,
             projector_shadow_limit: 2,
             ssao: 1,
             ao_method: AoMethod::Legacy,
@@ -2169,6 +2232,12 @@ pub struct RainLook {
     /// The lying snow's detail texture (normal and height): its bindless
     /// slot, 0 for none.
     pub snow_detail: u32,
+    /// Enhanced water's foam texture (a lace and its thickness): its
+    /// bindless slot, 0 for none (the foam is then the procedural pattern).
+    pub water_foam: u32,
+    /// The broken snow round footprints (normal and height): its bindless
+    /// slot, 0 for none.
+    pub snow_rough: u32,
     /// How far the weather lying on the ground is drawn at most (m): the
     /// farther of the puddles' and the snow's distances. The wetness
     /// memory's square covers it (128, 256 or 512 m).
@@ -2297,6 +2366,8 @@ impl Default for RainLook {
             quality: 2,
             snow: 0.0,
             snow_detail: 0,
+            water_foam: 0,
+            snow_rough: 0,
             memory_reach: 60.0,
             snow_distance: 60.0,
             deep_reach: 15.0,
@@ -3653,6 +3724,7 @@ mod tests {
         // the snow block's place and size, as the shaders read it
         assert!(wgsl.contains(&format!("const AVATAR_SNOW: u32 = {AVATAR_SNOW}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
+        assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
         assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
         let mut skinned = DrawRecord {
             flags: [flags::SKINNED, 208, 7, 0],
@@ -3777,6 +3849,48 @@ mod tests {
         let body = &object[start..start + object[start..].find("\n}").expect("end")];
         assert!(body.contains("(rec.flags.w & FLAG_PICK_IGNORES_ALPHA) == 0u"));
         assert!(!body.contains("FLAG_EMISSIVE_MASK"));
+    }
+
+    /// A change of level of detail keeps its mode in the two low bits and
+    /// its start, to 4 ms, above them; none is 0.
+    #[test]
+    fn a_lod_fade_value_holds_its_mode_and_start() {
+        assert_eq!(lod_fade_value(0, 1234), 0);
+        let fade_in = lod_fade_value(DrawRecord::LOD_FADE_IN, 1237);
+        assert_eq!((fade_in & 3, fade_in & !3), (DrawRecord::LOD_FADE_IN, 1236));
+        let fade_out = lod_fade_value(DrawRecord::LOD_FADE_OUT, u32::MAX);
+        assert_eq!((fade_out & 3, fade_out & !3), (DrawRecord::LOD_FADE_OUT, !3));
+        // (a start that wraps to 0 still marks the record)
+        assert_ne!(lod_fade_value(DrawRecord::LOD_FADE_IN, 0), 0);
+        let mut rec = DrawRecord::default();
+        assert_eq!(rec.lod_fade(), 0);
+        rec.identity[3] = fade_in;
+        assert_eq!(rec.lod_fade(), fade_in);
+    }
+
+    /// The shader fades for the same time, with the modes of the records,
+    /// in every masked pass the GPU lists draw a fading face with, and
+    /// reads the temporal anti-aliasing bit the renderer writes.
+    #[test]
+    fn the_shader_fades_like_the_records() {
+        let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+        let temporal = crate::renderer::FEATURE_TEMPORAL_AA;
+        assert!(common.contains(&format!("const FEATURE_TEMPORAL_AA: u32 = {temporal}u;")));
+        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        assert!(object.contains(&format!("const LOD_FADE_MS: f32 = {LOD_FADE_MS}.0;")));
+        assert!(object.contains(&format!("return select((d < t), (d >= t), mode == {}u);", DrawRecord::LOD_FADE_IN)));
+        assert_eq!(DrawRecord::LOD_FADE_OUT, 2);
+        let body = |name: &str| {
+            let start = object.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
+            object[start..start + object[start..].find("\n}").expect("end")].to_string()
+        };
+        for name in ["fs_depth_mask", "fs_depth_mask_normal", "fs_mask", "fs_mask_g", "fs_reflect"] {
+            assert!(body(name).contains("lod_fade_clip(rec, in.clip.xy);"), "{name}");
+        }
+        assert!(body("fs_shadow").contains("lod_fade_hides(rec, in.clip.xy, shadow_params.anim_clock.x, false)"));
+        // an opaque face drawn masked for its fade ignores its texture alpha
+        assert!(body("mask_color").contains("cutoff <= 0.0 || lod_fade_opaque(rec)"));
+        assert!(body("prepass_mask_alpha").contains("if (lod_fade_opaque(rec)) { return 1.0; }"));
     }
 
     /// The flags the shaders test in `frame.light_mode.z` (read through

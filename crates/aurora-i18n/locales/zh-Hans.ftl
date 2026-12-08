@@ -14282,7 +14282,6 @@ water-effects-title = 水体
 water-effects-enabled = 增强水体效果
 water-effects-help = 区域的本地水体效果。物件和化身仍使用其模拟主机物理。
 water-effects-quality = 效果质量
-water-effects-quality-help = 控制交互距离、模拟细节以及水滴和气泡数量。各自的选项会被保留。
 water-effects-waves = 几何波浪
 water-effects-shore = 岸边泡沫
 water-effects-contact = 物件周围泡沫

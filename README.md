@@ -1433,7 +1433,7 @@ oldest first.
 
 Aurora follows three reference viewers, whose sources are expected next to the
 repository (AGENTS.md, section 2): the network protocol and the rendering follow
-the latest release of the Second Life viewer (`../secondlife-viewer`, from
+the Default release of the Second Life viewer (`../secondlife-viewer`, from
 [secondlife/viewer](https://github.com/secondlife/viewer)); the features follow
 the better of Firestorm (`../phoenix-firestorm`, from
 [FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm))
