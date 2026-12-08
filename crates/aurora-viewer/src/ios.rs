@@ -3,7 +3,8 @@
 //! on-screen keyboard's height is followed, since winit 0.30 does not
 //! report it; the system's pasteboard is read and written, since
 //! egui-winit's clipboard (arboard) has no iOS backend and keeps its text
-//! inside the app.
+//! inside the app. The window is put in the window scene UIKit connects,
+//! since winit 0.30 makes it outside of any scene.
 //!
 //! Everything here runs on the main thread, as UIKit wants: a call from
 //! another thread does nothing.
@@ -15,9 +16,10 @@ use objc2::{MainThreadMarker, Message};
 use objc2_avf_audio::{AVAudioSession, AVAudioSessionCategoryOptions, AVAudioSessionCategoryPlayAndRecord};
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue, NSString, NSValue};
 use objc2_ui_kit::{
-    NSValueUIGeometryExtensions, UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification, UIDevice,
-    UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIKeyboardFrameEndUserInfoKey, UIKeyboardWillChangeFrameNotification,
-    UIKeyboardWillHideNotification, UIPasteboard, UIUserInterfaceIdiom, UIView,
+    NSValueUIGeometryExtensions, UIApplicationDidEnterBackgroundNotification, UIApplicationWillEnterForegroundNotification,
+    UICoordinateSpace, UIDevice, UIImpactFeedbackGenerator, UIImpactFeedbackStyle, UIKeyboardFrameEndUserInfoKey,
+    UIKeyboardWillChangeFrameNotification, UIKeyboardWillHideNotification, UIPasteboard, UISceneDidDisconnectNotification,
+    UISceneWillConnectNotification, UIUserInterfaceIdiom, UIView, UIWindow, UIWindowScene,
 };
 use std::cell::RefCell;
 use std::ptr::NonNull;
@@ -28,6 +30,8 @@ use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 thread_local! {
     /// The main window's view.
     static VIEW: RefCell<Option<Retained<UIView>>> = const { RefCell::new(None) };
+    /// The window scene UIKit connected, while it is connected.
+    static SCENE: RefCell<Option<Retained<UIWindowScene>>> = const { RefCell::new(None) };
 }
 
 /// Points of the view's bottom the on-screen keyboard covers (f32 bits).
@@ -54,11 +58,82 @@ pub fn attach(window: &winit::window::Window) {
     // and we are on the main thread; `retain` keeps it for as long as we do.
     let view = unsafe { (*view).retain() };
     VIEW.with(|v| *v.borrow_mut() = Some(view));
+    // (made after the scene connected: it joins it now, else when it does)
+    if let (Some(window), Some(scene)) = (main_window(), SCENE.with(|s| s.borrow().clone())) {
+        join(&window, &scene);
+    }
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
         follow_keyboard(mtm);
         follow_background(mtm);
     });
+}
+
+/// The UIScene life cycle: an app built with the iOS 27 SDK that does not
+/// adopt it is ended by UIKit at launch, before any of its code runs
+/// (Info.plist declares the one window scene). winit 0.30 still makes its
+/// window the older way, outside of any scene, and such a window is never
+/// shown: it is put in the scene UIKit connects, whichever of the two comes
+/// first, and in the next one when the system lets a scene go in the
+/// background (to free memory) and connects another on the return.
+///
+/// Called before the event loop runs, so the first scene is seen connect.
+pub fn follow_scenes() {
+    if MainThreadMarker::new().is_none() {
+        return;
+    }
+    let center = NSNotificationCenter::defaultCenter();
+    let connected = RcBlock::new(|note: NonNull<NSNotification>| {
+        // SAFETY: UIKit hands the block a live notification, on the main
+        // thread (no queue is given below).
+        let Some(scene) = unsafe { note.as_ref() }.object().and_then(|o| o.downcast::<UIWindowScene>().ok()) else {
+            return;
+        };
+        log::info!("iPadOS: window scene connected");
+        if let Some(window) = main_window() {
+            join(&window, &scene);
+        }
+        SCENE.with(|s| *s.borrow_mut() = Some(scene));
+    });
+    let disconnected = RcBlock::new(|note: NonNull<NSNotification>| {
+        // SAFETY: as above.
+        let gone = unsafe { note.as_ref() }.object();
+        SCENE.with(|s| {
+            let mut s = s.borrow_mut();
+            if s.as_deref()
+                .zip(gone.as_deref())
+                .is_some_and(|(scene, gone)| std::ptr::eq(scene.as_ref(), gone))
+            {
+                log::info!("iPadOS: window scene disconnected");
+                *s = None;
+            }
+        });
+    });
+    // SAFETY: the names are UIKit's constants and the blocks run on the
+    // main thread. No queue: they run as UIKit posts, so the window is in
+    // its scene before the scene shows. The observers live as long as the
+    // app: their tokens are leaked on purpose.
+    unsafe {
+        let a = center.addObserverForName_object_queue_usingBlock(Some(UISceneWillConnectNotification), None, None, &connected);
+        let b = center.addObserverForName_object_queue_usingBlock(Some(UISceneDidDisconnectNotification), None, None, &disconnected);
+        std::mem::forget((a, b));
+    }
+}
+
+/// The window winit draws in, once it exists.
+fn main_window() -> Option<Retained<UIWindow>> {
+    VIEW.with(|v| v.borrow().as_ref().and_then(|view| view.window()))
+}
+
+/// `window` in `scene`, filling it: a window made at another size keeps that
+/// size in its scene, and winit makes it at the screen's.
+fn join(window: &UIWindow, scene: &UIWindowScene) {
+    if window.windowScene().is_some_and(|s| std::ptr::eq(&*s, scene)) {
+        return;
+    }
+    window.setWindowScene(Some(scene));
+    window.setFrame(scene.effectiveGeometry().coordinateSpace(MainThreadMarker::from(window)).bounds());
+    window.makeKeyAndVisible();
 }
 
 /// The audio session plays and records: without a category that records,
@@ -108,9 +183,10 @@ fn follow_background(_mtm: MainThreadMarker) {
         BACKGROUND.store(true, Ordering::Relaxed);
     });
     let back = RcBlock::new(|_: NonNull<NSNotification>| {
+        log::info!("iPadOS: in front again, the frames resume");
         BACKGROUND.store(false, Ordering::Relaxed);
     });
-    // SAFETY: both blocks run on the main queue and only touch an atomic;
+    // SAFETY: both blocks run on the main queue and only log and touch an atomic;
     // the names are UIKit's constants. The observers live as long as the
     // app: their tokens are leaked on purpose.
     unsafe {

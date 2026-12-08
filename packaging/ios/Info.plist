@@ -82,6 +82,24 @@
 		<string>arm64</string>
 		<string>metal</string>
 	</array>
+	<!-- the UIScene life cycle, without which UIKit ends an app built with the
+	     iOS 27 SDK at launch: one window scene, no delegate class (ios.rs
+	     follows the scene's notifications and puts winit's window in it) -->
+	<key>UIApplicationSceneManifest</key>
+	<dict>
+		<key>UIApplicationSupportsMultipleScenes</key>
+		<false/>
+		<key>UISceneConfigurations</key>
+		<dict>
+			<key>UIWindowSceneSessionRoleApplication</key>
+			<array>
+				<dict>
+					<key>UISceneConfigurationName</key>
+					<string>Default Configuration</string>
+				</dict>
+			</array>
+		</dict>
+	</dict>
 	<!-- a trackpad or a mouse arrives as a pointer, not as a finger -->
 	<key>UIApplicationSupportsIndirectInputEvents</key>
 	<true/>
