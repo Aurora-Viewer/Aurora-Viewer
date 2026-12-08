@@ -653,6 +653,8 @@ impl App {
             &mut self.movement_ui,
             &mut prefs,
             status,
+            // (the viewer's own, not the account's: saved on `Preferences`)
+            &mut self.settings.ao.preview_hidden,
         ));
         self.panels.ao = open;
         self.panels.ao_mini = account.mini_open;
