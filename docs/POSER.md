@@ -307,7 +307,7 @@ Aurora keeps the choice at the next opening.
 With stop on close, closing the window (its cross, Ctrl+W, the photo
 viewfinder's wand) loses the edited joints of every subject. When some are
 edited, a dialog asks first: **Minimize** keeps the pose in the window's bar,
-**Close anyway** closes, Escape or a click beside it cancels; "Don't ask
+**Close anyway** closes, Escape or a click beside it cancels; "Do not ask
 again" turns the setting off. The Legacy Viewer closes at once
 (`FSFloaterPoser::onClose`); Aurora asks so that no pose is lost by mistake.
 

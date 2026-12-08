@@ -3235,7 +3235,7 @@ the scripts and follows the first one ("Demo editor: following the
 script."); the demo saves the script with a syntax error, and the editor
 gets the compile result ("Demo editor: compile result received, 1 error,
 line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo editor sync:` for each step. Nothing leaves
-the computer. A port already in use shows "Failed to start external editor
+the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
 **`AURORA_DEMO_HOVER_TIPS=bubble|card|readout|legacy[:all][:noland][:avatars]`** — the
@@ -3959,7 +3959,7 @@ pathfinding lists in supported/unsupported regions, including a non-character
 absent from the character list. Navmesh editing and terrain rows are not covered
 by this read-only implementation.
 
-At frame 600, a violet bell of ours (scripted, touch text "Ring the
+At frame 600, a violet bell of ours (scripted, touch text "Ring
 bell", sit text "Lie down"), a teal crate of ours and a cloud of large
 amber particles another resident owns stand in a row 5 m ahead, where the
 camera looks. At frame 700 the right click opens the menu of the bell
@@ -4504,7 +4504,7 @@ That ignored test creates and removes its own isolated profile.
   only the grid shows. Accept/withdraw modes select the peer and edit its
   head at 510. `close` asks to close the window at 700, the
   head edited: capture 760 for the confirmation (Minimize, Close anyway,
-  Don't ask again). `square-head` sets our Head Shape slider to 100 at frame
+  Do not ask again). `square-head` sets our Head Shape slider to 100 at frame
   300, which mirrors the forehead joints' scale on one axis (#1249): capture
   620 must show the pose on (status "Posing", Stop button) and the head
   turned, as in `self`. `shape-change` edits the head as in `self`, then
@@ -4719,7 +4719,7 @@ shown, a click then closes it) and Settings, the set picker (the login set
 starred; picking a set keeps the panel open) beside the power button, what
 plays (live dot, state and place, the name, and on a timer "Switches every …"
 with the time left on a track), previous / cycle (its time in a word: Off,
-Auto or the seconds) / next, and the Override sits, Swimming and Walk on water
+Automatic or the seconds) / next, and the Override sits, Swimming and Walk on water
 tiles (Swimming dimmed with an amber triangle while required animations are
 missing; Swimming and Walk on water exclude each other). Inspect
 English/French/Japanese. Check Escape, click-away and repeated toolbar clicks.
@@ -4866,7 +4866,7 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
   jump, only its pace changes, for the avatars and `AURORA_DEMO_ANIMESH=1`
   animesh alike. Slow Motion Animations slows only our avatar (0.2), the
   others keep the global speed. Nothing is saved: a restart is back at 1.0.
-- **`AURORA_DEMO_AO=interface|interface-group|interface-track|interface-combine|interface-sets|interface-essentials|interface-swim|interface-swim-missing`**: the AO window, one page per group. `interface` opens General with Standing open (six synthetic standing entries); `interface-group` unfolds a group that plays together, `interface-track` opens a layer tab, `interface-combine` the guided dialog, `interface-sets` the "Your sets" panel, `interface-essentials` the six Essentials slots, and `interface-swim` the Swimming page with all eight required slots resolved. `interface-swim-missing` removes Floating: its slot shows the amber warning triangle, assigned slots a green check, empty optional slots a dashed circle, and the page the missing-animation message. Check EN/FR/JA, the set card and its panel (a click on a set opens it to edit, "Use this set" puts it in use and "Active" marks the set in use; sets dragged into a new order keep it; rename in place, duplicate, load at login, delete with its confirmation, the open set's sit and mouselook options, the New set and Import tiles, migration and reload), groups and their counts, slots folded until opened and each group keeping its open slot, drops from the inventory onto any slot, the take-turns card (the track of stops from Auto to 2 min, seconds, the time left on the knob while the slot plays, order menu), row drag reordering (the dropped row stays in place while it is saved; a move during a save waits its turn), together stacks (made from an entry's menu, add, rename, split, remove), layers (the + Layer tab, rename, move, dissolve, remove), Up / Down between slots, and the preview column: our outfit on the Inspect window's 3D stage, posed by a hidden copy of our avatar playing the previewed entry with its layers over our own face, tail and deformer animations (the slot's stock animation while empty), framed upright and held still, turned by a drag; its left edge resizes it; "Updating inventory…" then "Set saved" show beside the entry's name; the world must show no second avatar, shadow, light or name tag. A window saved at the old one-column size opens once at the three-column size. Inventory operations use the normal mutation/acknowledgement path against the offline simulator. Examples never seed a user's inventory.
+- **`AURORA_DEMO_AO=interface|interface-group|interface-track|interface-combine|interface-sets|interface-essentials|interface-swim|interface-swim-missing`**: the AO window, one page per group. `interface` opens General with Standing open (six synthetic standing entries); `interface-group` unfolds a group that plays together, `interface-track` opens a layer tab, `interface-combine` the guided dialog, `interface-sets` the "Your sets" panel, `interface-essentials` the six Essentials slots, and `interface-swim` the Swimming page with all eight required slots resolved. `interface-swim-missing` removes Floating: its slot shows the amber warning triangle, assigned slots a green check, empty optional slots a dashed circle, and the page the missing-animation message. Check EN/FR/JA, the set card and its panel (a click on a set opens it to edit, "Use this set" puts it in use and "Active" marks the set in use; sets dragged into a new order keep it; rename in place, duplicate, load at login, delete with its confirmation, the open set's sit and mouselook options, the New set and Import tiles, migration and reload), groups and their counts, slots folded until opened and each group keeping its open slot, drops from the inventory onto any slot, the take-turns card (the track of stops from Automatic to 2 min, seconds, the time left on the knob while the slot plays, order menu), row drag reordering (the dropped row stays in place while it is saved; a move during a save waits its turn), together stacks (made from an entry's menu, add, rename, split, remove), layers (the + Layer tab, rename, move, dissolve, remove), Up / Down between slots, and the preview column: our outfit on the Inspect window's 3D stage, posed by a hidden copy of our avatar playing the previewed entry with its layers over our own face, tail and deformer animations (the slot's stock animation while empty), framed upright and held still, turned by a drag; its left edge resizes it; "Updating inventory…" then "Set saved" show beside the entry's name; the world must show no second avatar, shadow, light or name tag. A window saved at the old one-column size opens once at the three-column size. Inventory operations use the normal mutation/acknowledgement path against the offline simulator. Examples never seed a user's inventory.
 - **`AURORA_DEMO_AO=unavailable`**: seeds a native AO, then at frame 360 applies the same in-place rename OpenSim sends on a Hypergrid teleport (`#Aurora` becomes `#Aurora (Unavailable)`, version −1). The AO window must still list its set. Inventory opens beside it on that renamed folder. Offline only; a reload while the folder is renamed finds no sets. The Legacy Viewer would make a second `#Firestorm` and `#AO` there; Aurora deliberately makes no twin `#Aurora`.
 - **`AURORA_DEMO_AO=folder-names`**: seeds an existing native AO (including all eight swimming slots) and an empty bridge directory under their previous `AO` / `Bridge` names. The real acknowledged startup edits must rename both to `#Aurora/Aurora AO` and `#Aurora/Aurora Bridge`; the AO selection and links remain unchanged. Opens the real inventory beside the AO after frame 360 with both sibling folders visible; capture at 1050 after bridge provisioning. Regression tests additionally cover an already worn current bridge retaining its folder/item/object identity and valid handshake without another copy/upload/detach, new-name precedence, pending/failed acknowledgements, an authoritative empty old AO and old interrupted-import protection. Human grid validation: confirm the two existing folders are renamed on login, the selected set and animations still work, and a second login creates no duplicate folder or legacy AO import.
 - **`AURORA_DEMO_AO=folder-names-wait`**: uses the same cached old native folders but withholds both inventory services until frame 720. Capture at 450: `AO` and `Bridge` are unchanged, the selected set still works and no metadata edit is sent. Capture at 1200: both folders have their new names and the bridge reaches Ready after its five-second inventory save. The factory must wait beyond its normal timeout if services are delayed, rename an already worn controller without replacing its identities, and still time out a request that was actually sent. The readiness gate is shared with AO startup; running/ready bridge commands continue independently of inventory availability. Offline only.
@@ -8329,7 +8329,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 - **`AURORA_DEMO_IMPORTS=quick-texture|quick-texture-free|quick-texture-preview|quick-texture-preview-free`**
   runs the toolbar's "Import textures" on two copies of the demo image, at
   L$10 each or free (`-free`), with no import window. `quick-texture` asks
-  "Import 2 textures for L$20?" and `quick-texture-free` sends them at once,
+  "Upload 2 textures for L$20?" and `quick-texture-free` sends them at once,
   as with the image preview setting off (its default). The `-preview` modes
   turn that setting on for the launch, without saving it: the image preview
   (Firestorm's LLFloaterImagePreview) opens, even when free, with "Image 1 of
@@ -10611,7 +10611,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   channel sees it, with its notes since a nightly has no news (the other
   modes take the newest built-in news as the release's own: its summary
   and date); `grace` is the offer below a new minimum version during
-  its grace period (12 h left): "Sign in anyway" and "Update", no "Skip".
+  its grace period (12 h left): "Log in anyway" and "Update", no "Skip".
   `protected` is the offer on an installation that cannot replace itself
   (a folder this account cannot write, a sandbox): the reason in red and
   "Open the release page" instead of "Update" (here it only closes the
@@ -10619,7 +10619,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (`AURORA_PACKAGED`): "update through your package manager", "Skip this
   version" and "Later" only.
   "Update" animates a simulated progress; "Cancel" goes back to the
-  offer. No download and no file replacement. Login
+  offer. No download and no file replacement. Log in
   is inert and the login preferences stay intact.
   After "Skip this version" or "Later", the "Check for
   updates" button of the login screen's footer, bottom right beside Quit,
@@ -11640,7 +11640,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   clock does not change it in that run), `clockslt` (SLT the same way),
   `noseconds` (without its
   seconds), `clock12` / `clock24` (12 / 24 hours instead of the saved
-  format; Auto writes the `clock:` log line at startup with the system's
+  format; Automatic writes the `clock:` log line at startup with the system's
   12 or 24 hours). In demo the network's graphs show a synthetic minute of
   traffic (about 1.2 Mb/s in, waves), no packet lost. The hidden interface:
   `hidden` (hidden at frame 600 as Alt+Shift+U does: the bars and the
@@ -11839,8 +11839,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     `conversation.log` of its own (entries for Nova and Tess); it is
     picked as the transcripts folder for this run only (never saved in
     the demo's settings). Preferences › Chat opens on History with the
-    question under Account folder: "Existing chat log found in
-    <first_last>.demo (2 files) — share it with the Legacy Viewer?", a
+    question under Account folder: "Found existing chat history in
+    <first_last>.demo (2 files). Share it with the Legacy Viewer?", a
     violet Share button and a plain Cancel one. Cancel: the notice goes,
     the folder stays Aurora's own and nothing is moved or shared. Share:
     the folder shown becomes `…\demo-legacy-viewer\<first_last>.demo`
@@ -12140,7 +12140,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Leave, "Me in this group"); `officer`: an officer, who sees Invite and
   the Roles and Donation columns; `owner`: an owner, every ability;
   `guest`: the profile of "Boreal Photographers", a group we are not in,
-  with an open enrollment and a L$ 250 fee: "Join · L$ 250" asks to
+  with an open enrollment and a L$ 250 fee: "Join for L$250" asks to
   confirm (or says the balance is short), then the group joins our list
   and the window becomes a member's. `:members` opens the Members tab with
   a builder selected; `:invite` opens "Invite to Aurora Builders" with
@@ -12750,7 +12750,7 @@ the balls and the hops): `1` wears a physics layer with the lively values of
 `AURORA_DEMO_PHYSICS` and opens its editor, Breasts bounce open; moving a slider
 changes the balls' bounce at once, Cancel restores it. `new` runs the outfit
 gallery's "New physics": a "New Physics" layer is created, worn (it shows in
-Appearance › Worn) and its editor opens; every Max Effect is at 0, so the
+Appearance › Worn) and its editor opens; every Maximum effect is at 0, so the
 balls follow the body rigidly. `drag`: the same, then four seconds after the
 editor opens every slider moves in two seconds to the lively values, as a
 hand would (log: `demo physics edit: sliders at the lively layer`); the
@@ -13215,7 +13215,7 @@ gallery's double-click continues to open the outfit's contents.
   Cancel / Take the photo, then Retake / Use this photo, and the link to the
   photo mode. Check that the whole body, the bust or the face fills the
   square with a small margin, from the front, three-quarter or profile; the
-  A pose lowers the arms to about 45°, Arms by the sides to the body; the
+  A-pose lowers the arms to about 45°, Arms by the sides to the body; the
   backdrops flatten the cut-out avatar over dark, grey or light, The scene
   keeps the region; Studio lights the avatar from behind the camera. Cancel
   (or the X) puts the camera, the pose and the light back. Not worn: Take
@@ -13223,7 +13223,7 @@ gallery's double-click continues to open the outfit's contents.
   cancelled, a small window offers "Wear … again" or "Keep this outfit".
   Photo mode: the viewfinder with a square frame whatever the photo window
   chosen, the banner "Photo for the outfit …", the helpers Reframe on
-  avatar / A pose / Studio backdrop, the shutter shows the photo with Use for
+  avatar / A-pose / Studio backdrop, the shutter shows the photo with Use for
   outfit / Retake. The log says `outfit portrait: …` at each step.
 - `portrait-hd`, `portrait-hd-poor`, `photo-mode-hd`: the same, with the
   paid HD image chosen at 1024 × 1024 and a fictional balance (L$500, or
@@ -13847,8 +13847,8 @@ separate searches enabled and disabled; that preference controls only the text.
   `AURORA_DEMO_INVENTORY_FAULT=transient[=<n>]` fails the first `n` tree
   reads (default 1, recovered by the 15 s background retry),
   `too-big` makes the unsorted 2,000-object folder over the limit (the
-  alert "Your inventory is experiencing issues (status 403). Please
-  contact support.", its direct items stay missing, its subfolders still
+  alert "Your inventory is experiencing issues (status 403).
+  Contact support.", its direct items stay missing, its subfolders still
   load) and `limit=<n>` changes the simulated reply budget. Example:
   `AURORA_DEMO_INVENTORY=big:480000,fetch` loads 480,015 objects in about
   100 s, the last `1 folders left` being the Marketplace listings the walk
