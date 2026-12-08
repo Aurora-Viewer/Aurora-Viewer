@@ -97,7 +97,7 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   on a PR that closes or refers to an issue, How to test: numbered steps
   for the testers, each with an `Expect:` line (or "Not applicable."),
   which Aurora Hub shows to the QA on its Test bench (PRs opened before
-  2026-12-08 are not asked for it). When
+  2026-12-08, UTC, are not asked for it). When
   one is missing, the PR description workflow posts a comment listing what
   is missing (the PR panel shows `■ CHANGES ASKED`) and adds the
   `needs-description` label; both go away as soon as the author edits the

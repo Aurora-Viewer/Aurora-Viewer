@@ -1424,8 +1424,8 @@ its own task in its own git worktree:
 - [docs/IK_EDIT.md](docs/IK_EDIT.md) — frozen-pose skeleton editor
 
 Pull requests follow the [pull request template](.github/pull_request_template.md),
-whose How to test section gives the testers their steps:
-a check lists what a description is missing, and maintainers review a PR
+whose How to test section gives the testers their steps. A check lists what
+a description is missing, and maintainers review a PR
 once its description and its CI are complete. An outside contributor's PR
 still incomplete 3 days later is closed, and can be reopened once it is
 complete. Each outside contributor has up to 10 pull requests in review at

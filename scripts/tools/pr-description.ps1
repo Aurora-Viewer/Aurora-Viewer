@@ -63,7 +63,7 @@ function Find-PrSection($Sections, [string]$Name) {
     if ($Name -eq 'What changes') { $names += 'What changed' }
     foreach ($key in $Sections.Keys) {
         foreach ($n in $names) {
-            if ($key -ieq $n -or $key -like "$n *" -or $key -like "${n}:*") { return $key }
+            if ($key -ieq $n -or $key -like "$n *" -or $key -like "${n}:*" -or $key -like "${n}[?]*") { return $key }
         }
     }
     $null
@@ -79,42 +79,74 @@ $PrTestSection = 'How to test'
 # section the template didn't have when it was written.
 $PrTestStepsSince = [datetime]::Parse('2026-12-08T00:00:00Z', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
 
-# Whether a PR opened at $CreatedAt (UTC) is asked for its test steps.
-function Test-PrTestStepsDue([datetime]$CreatedAt) {
-    $CreatedAt.ToUniversalTime() -ge $PrTestStepsSince
+# A PR's created_at as GitHub's API gives it, in UTC: a string under
+# Windows PowerShell 5.1, already a DateTime under PowerShell 7.
+function ConvertTo-PrUtc($Value) {
+    if ($Value -is [datetime]) { return $Value.ToUniversalTime() }
+    [datetime]::Parse([string]$Value, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+}
+
+# Whether a PR opened at $CreatedAt is asked for its test steps.
+function Test-PrTestStepsDue($CreatedAt) {
+    (ConvertTo-PrUtc $CreatedAt) -ge $PrTestStepsSince
 }
 $PrTestPurpose = 'numbered steps in the viewer, each followed by an `Expect:` line saying what the tester should see (for example `1. Open the world map.` then `   Expect: the region shows within a second.`); `Not applicable.` is fine for a change a tester can''t see (docs, CI, scripts, a refactor)'
 
-# The steps of a How to test section, in order: their number, the step and
-# what to expect (empty when it has no `Expect:` line). Lines before the
-# first numbered step are left out; a line after a step continues it, or
-# its expectation once that has started.
+# A line of the section without its quote mark or list bullet. Its text is
+# kept as written (`AURORA_DEMO=1` keeps its underscore).
+function ConvertTo-PrPlain([string]$Line) {
+    ($Line.Trim() -replace '^>\s*', '') -replace '^[-*+]\s+', ''
+}
+
+# `Expect:` and the ways authors write it (Expected, Expected result(s),
+# Expected behaviour, Expectation, Result), bold or italic around it
+# (`**Expect:**`, `**Expect**:`, `_Expect:_`); the colon is required.
+$PrExpectWord = '[*_]{0,2}(?:expect(?:ed)?(?:\s+(?:results?|behaviou?r))?|expectation|results?)(?::[*_]{0,2}|[*_]{0,2}\s*:)'
+
+# The steps of a How to test section, in order: their position (from 1,
+# whatever number the author wrote: Markdown lists often repeat `1.`), the
+# step and what to expect (empty when it has none). A numbered line indented
+# under a step, and a fenced block, belong to that step. Lines before the
+# first step are left out, and so is unindented text after a blank line
+# once the step has its expectation (a note after the list).
 function Get-PrTestSteps([string]$Text) {
     $steps = New-Object System.Collections.Generic.List[object]
     $current = $null
-    foreach ($line in ((Remove-PrComments $Text) -split "\r?\n")) {
-        $l = $line.Trim()
-        if (-not $l) { continue }
-        if ($l -match '^(\d+)[.)]\s+(.+)$') {
-            $current = [pscustomobject]@{ Number = [int]$Matches[1]; Step = $Matches[2].Trim(); Expect = '' }
+    $fence = $false
+    $gap = $false
+    foreach ($raw in ((Remove-PrComments $Text) -split "\r?\n")) {
+        $line = $raw.TrimEnd()
+        if ($line.Trim() -match '^(```|~~~)') { $fence = -not $fence; continue }
+        if (-not $line.Trim()) { $gap = $true; continue }
+        $indent = $line.Length - $line.TrimStart().Length
+        $plain = ConvertTo-PrPlain $line
+        if (-not $fence -and $indent -lt 3 -and $line.Trim() -match '^\d+[.)]\s+(.+)$') {
+            $current = [pscustomobject]@{ Number = $steps.Count + 1; Step = (ConvertTo-PrPlain $Matches[1]); Expect = ''; Expecting = $false }
             # On one line: `1. Open the map. Expect: the region shows.`
-            if ($current.Step -match '^(.*?)\s*\bexpect(?:ed)?(?: result)?\s*:\s*(.*)$') {
+            if ($current.Step -match "^(.*?)\s*(?<![\w*_])$PrExpectWord\s*(.*)$") {
                 $current.Step = $Matches[1].Trim()
                 $current.Expect = $Matches[2].Trim()
+                $current.Expecting = $true
             }
             $steps.Add($current)
+            $gap = $false
             continue
         }
         if ($null -eq $current) { continue }
-        if ($l -match '^(?:[-*+]\s*)?expect(?:ed)?(?: result)?\s*:\s*(.*)$') {
+        if (-not $fence -and $plain -match "^$PrExpectWord\s*(.*)$") {
             $current.Expect = ($current.Expect + ' ' + $Matches[1]).Trim()
-        } elseif ($current.Expect) {
-            $current.Expect += " $l"
+            $current.Expecting = $true
+        } elseif (-not $fence -and $gap -and $indent -lt 2 -and $current.Expecting) {
+            $current = $null
+            continue
+        } elseif ($current.Expecting) {
+            $current.Expect = ($current.Expect + ' ' + $plain).Trim()
         } else {
-            $current.Step += " $l"
+            $current.Step = ($current.Step + ' ' + $plain).Trim()
         }
+        $gap = $false
     }
-    $steps.ToArray()
+    @($steps | ForEach-Object { [pscustomobject]@{ Number = $_.Number; Step = $_.Step; Expect = $_.Expect } })
 }
 
 # What each required section is for, told to the author when it is missing
@@ -187,16 +219,19 @@ function Get-PrDescriptionProblems([string]$Body, [bool]$TestSteps = $true) {
                 if ($needed) {
                     $problems.Add("**``## $testKey``**: the heading is there, but nothing is written under it (the template's guidance is a hidden comment and does not count). Please add $PrTestPurpose.")
                 }
-            } elseif ($own[0].Trim() -notmatch '^(not applicable|n/?a|none)\b') {
+            } else {
                 $steps = @(Get-PrTestSteps $sections[$testKey])
                 if (-not $steps.Count) {
-                    $problems.Add("**``## $testKey``**: no numbered step was found (a line starting with ``1.``), so the testers can't follow it step by step. Write $PrTestPurpose.")
+                    # "Not applicable." and the like, for a change a tester can't see.
+                    if (((ConvertTo-PrPlain $own[0]) -replace '[*_]', '') -notmatch '^(not applicable|n/?a|none|no|nothing to test)\b') {
+                        $problems.Add("**``## $testKey``**: no numbered step was found (a line starting with ``1.``), so the testers can't follow it step by step. Write $PrTestPurpose.")
+                    }
                 } else {
-                    $missing = @($steps | Where-Object { -not $_.Expect } | ForEach-Object { $_.Number })
-                    if ($missing.Count -eq 1) {
-                        $problems.Add("**``## $testKey``**: step $($missing[0]) has no ``Expect:`` line, so the tester can't tell whether it passed. Add one under it saying what they should see.")
-                    } elseif ($missing.Count) {
-                        $problems.Add("**``## $testKey``**: steps $($missing -join ', ') have no ``Expect:`` line, so the tester can't tell whether they passed. Add one under each saying what they should see.")
+                    $noExpect = @($steps | Where-Object { -not $_.Expect } | ForEach-Object { $_.Number })
+                    if ($noExpect.Count -eq 1) {
+                        $problems.Add("**``## $testKey``**: step $($noExpect[0]) has no ``Expect:`` line, so the tester can't tell whether it passed. Add one under it saying what they should see (``Expect:``, ``Expected:`` or ``Expected result:``).")
+                    } elseif ($noExpect.Count) {
+                        $problems.Add("**``## $testKey``**: steps $($noExpect -join ', ') have no ``Expect:`` line, so the tester can't tell whether they passed. Add one under each saying what they should see (``Expect:``, ``Expected:`` or ``Expected result:``).")
                     }
                 }
             }

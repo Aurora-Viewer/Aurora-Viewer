@@ -859,9 +859,11 @@ origin`, `## What changes`, `## How to test`, `## Screenshots`, `## Tests`,
 workflow reads them on every pull request, the team's included. When the
 issue line is missing, or one of `What it is for`, `Legacy Viewer origin`,
 `What changes` and `Tests` is missing or left as the template has it, or
-`How to test` on a PR that closes or refers to an issue (or a step of it
-without its `Expect:` line; a PR opened before 2026-12-08 is not asked for
-it), it posts a comment
+`How to test` is missing or empty on a PR that closes or refers to an
+issue, or one of its steps has no `Expect:` line (also checked on a `No
+issue` PR that has steps; `Expected:` and `Expected result:` count, and
+`Not applicable.` is enough for a change a tester can't see; a PR opened
+before 2026-12-08, UTC, is not asked for it), it posts a comment
 opening with `## Changes requested` and the `needs-description` label; both
 go away once the description is edited. Check your draft before
 `gh pr create`:

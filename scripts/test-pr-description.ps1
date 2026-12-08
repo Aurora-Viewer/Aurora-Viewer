@@ -136,7 +136,6 @@ try {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
-
 # How to test: the testers' steps (Aurora Hub's Test bench reads them)
 $noTest = $good -replace '(?s)## How to test.*?(?=## Screenshots)', ''
 Assert-Misses $noTest 'a PR on an issue with no How to test' @('`## How to test`**: this pull request closes or refers to an issue')
@@ -171,5 +170,33 @@ Assert-Pr ($steps[1].Step -eq 'Leave mouselook.' -and $steps[1].Expect -eq 'the 
 $wrapped = @(Get-PrTestSteps "Before.`n1) Open the map`n   on a busy region.`n   Expected: it shows`n   within a second.")
 Assert-Pr ($wrapped.Count -eq 1 -and $wrapped[0].Step -eq 'Open the map on a busy region.' -and $wrapped[0].Expect -eq 'it shows within a second.') "wrapped: $($wrapped[0].Step) / $($wrapped[0].Expect)"
 
-Write-Host 'PR description fixtures: all passed.'
+# the ways authors write the steps: each counts, as the Hub will read it
+function Steps([string]$Section) { @(Get-PrTestSteps $Section) }
+function Assert-Steps([string]$Section, [string[]]$Expected, [string]$Name) {
+    $got = @(Steps $Section | ForEach-Object { "$($_.Number)|$($_.Step)|$($_.Expect)" })
+    Assert-Pr (($got -join ' / ') -eq ($Expected -join ' / ')) "$Name`: got $($got -join ' / ')"
+}
+Assert-Steps "1. Open the map.`n   **Expect:** it shows." @('1|Open the map.|it shows.') 'bold Expect on its own line'
+Assert-Steps "1. Open the map. **Expect**: it shows." @('1|Open the map.|it shows.') 'bold Expect inline'
+Assert-Steps "1. Open the map.`n   _Expected result:_ it shows." @('1|Open the map.|it shows.') 'italic Expected result'
+Assert-Steps "1. Open the map.`n   Expected results:`n   - it shows`n   - fast" @('1|Open the map.|it shows fast') 'Expect with its text on the next lines'
+Assert-Steps "1. Open the map.`n   > Expected behaviour: it shows." @('1|Open the map.|it shows.') 'a quoted Expected behaviour'
+Assert-Steps "1. A.`n   Expect: a.`n1. B.`n   Expect: b." @('1|A.|a.', '2|B.|b.') 'a list numbered 1. throughout'
+Assert-Steps "1. Open preferences.`n   1. Click Graphics.`n   2. Set Ultra.`n   Expect: it applies.`n2. Close them. Expect: saved." @('1|Open preferences. 1. Click Graphics. 2. Set Ultra.|it applies.', '2|Close them.|saved.') 'sub-steps belong to their step'
+Assert-Steps "1. Run it:`n   ```````n   2. not a step`n   ```````n   Expect: it runs." @('1|Run it: 2. not a step|it runs.') 'a fenced block belongs to its step'
+Assert-Steps "1. Open it. Expect: it shows.`n`nThis only applies on Windows." @('1|Open it.|it shows.') 'a note after the list'
+Assert-Steps "1. Set AURORA_DEMO=1 and *start* it. Expect: the demo_world loads." @('1|Set AURORA_DEMO=1 and *start* it.|the demo_world loads.') 'the text as written'
+foreach ($na in @('No.', '_Not applicable._', '- N/A', 'Nothing to test: docs only.')) {
+    Assert-Complete ($good -replace '(?s)(## How to test\s*).*?(?=## Screenshots)', "`$1$na`n`n") "How to test: $na"
+}
+# a first line that only starts like "none", with steps after it: the steps are checked
+$noneThen = $good -replace '(?s)(## How to test\s*).*?(?=## Screenshots)', "`$1None of this on Linux; on Windows:`n`n1. Open it.`n`n"
+Assert-Misses $noneThen 'steps after a None line' @('step 1 has no `Expect:` line')
+# a heading ending with a question mark is the section
+Assert-Complete ($good -replace '## How to test', '## How to test?') 'How to test?'
+# created_at, as Windows PowerShell 5.1 (a string) and PowerShell 7 (a DateTime) give it
+Assert-Pr (-not (Test-PrTestStepsDue '2026-12-07T23:59:59Z')) 'the day before, as a string'
+Assert-Pr (Test-PrTestStepsDue '2026-12-08T00:00:01Z') 'the day the rule starts, as a string'
+Assert-Pr (Test-PrTestStepsDue ([datetime]::SpecifyKind([datetime]'2026-12-08T00:00:01', 'Utc'))) 'as a DateTime'
 
+Write-Host 'PR description fixtures: all passed.'
