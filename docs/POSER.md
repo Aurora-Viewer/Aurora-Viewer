@@ -100,7 +100,7 @@ an oval that follows the head.
 The subject menu (both windows) uses the People list's rows: the picture,
 the name over the account name, and the distance at the right in Near
 you's colours. A nearby avatar's square button reads Ask, Asked (a click
-cancels), Accepted (a click poses them), Refused or No answer.
+cancels), Accepted (a click poses them), Declined or No answer.
 
 **Markers on hover** (Settings › Handling, and the compact window's eye /
 hand button): the joints and shafts fade in while the pointer is over the

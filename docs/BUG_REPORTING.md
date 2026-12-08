@@ -35,7 +35,7 @@ words, whatever the Preferences say. "Connect to
 GitHub" starts the GitHub App's Device Flow (`crash/github.rs`): the tester
 enters the code shown on github.com, in their browser; the viewer never sees
 a password. "Publish on GitHub" then creates the issue in the tester's
-name, with no label (the crash triage below sets the type). "Open in the
+name, with no label (the crash triage below sets the type). "Open in
 browser" opens a new issue with the same title and text instead (text in
 the clipboard when the link would be too long).
 
@@ -365,12 +365,12 @@ after a lost response, to avoid duplicates.
 ### Data and files
 
 The form has two steps: prepare the report, then choose how to send it.
-The window offers three tabs: Description, Picture and Data. It is larger
+The window offers three tabs: Description, Image and Data. It is larger
 to leave room for the input fields; its dimensions stay limited to the
 space available on the screen.
 The four fields of Description stay visible together without scrolling the
 form at the normal size. Long texts scroll in their own input area. In
-Picture, the controls are on the left and the preview on the right.
+Image, the controls are on the left and the preview on the right.
 The tabs stay visible while scrolling. The Data tab lets the tester read
 and untick each piece of automatic information. The labels and the
 diagnostics follow the interface language each time they are displayed. The
@@ -429,7 +429,7 @@ Preferences, launch without the `--language` argument, which would force
 the language of the process.
 Test the unticked fields, the copy, the export, an image with removal then
 re-adding, a screenshot with and without the interface, the resizing and
-both languages. Change the text, choose Picture or Data, close then reopen
+both languages. Change the text, choose Image or Data, close then reopen
 from Report a bug: check that the text, the checkboxes, the image and the
 tab are kept. Also test the entry from the login screen and the Help menu.
 

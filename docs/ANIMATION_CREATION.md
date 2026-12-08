@@ -186,7 +186,7 @@ per axis. An invalid capture reports an error without writing a partial key.
 
 ## Set priorities and playback
 
-**Tracks** enables each track and sets its priority independently; the Bone
+**Tracks** enables each track and sets its priority independently; the Joint
 page sets the selected bone's priority and interpolation too.
 `-1` inherits the global animation priority. Disabling a track excludes it
 from preview/export while keeping its keys in the draft. Turning off the final

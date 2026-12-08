@@ -796,7 +796,7 @@ the same: start the preview in Aurora's **LiveMesh** window first.
 
 **Install.** In Aurora's LiveMesh window, open the **Plugins** tab: under
 the Blender plug-ins, the **Aurora LiveMesh for Maya** row has **Save Maya
-plug-in…**. Extract the ZIP anywhere, then drag
+plugin…**. Extract the ZIP anywhere, then drag
 `install.mel` into a Maya viewport. It copies the `aurora_live_maya` folder to
 your Maya scripts folder, adds a **LiveMesh** button to an **Aurora** shelf
 and opens the window. Dragging a newer `install.mel` replaces the old copy.
