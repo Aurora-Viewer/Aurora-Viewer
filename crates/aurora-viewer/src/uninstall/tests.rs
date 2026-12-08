@@ -302,3 +302,55 @@ fn the_printed_report_names_every_part_and_place() {
     assert!(text.contains(aurora_i18n::tr!("uninstall-dry-run")), "{text}");
     assert!(!report.failed());
 }
+
+#[test]
+fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
+    // #5832: the ffmpeg pack, the LiveMesh secrets and the viewers' status
+    // files were left behind unlisted. The viewer's local data folder holds
+    // the folders its helpers join to `data_local_dir()`, or put beside
+    // `logs_dir()` or `media_plugins_dir()` with `with_file_name`: every one
+    // found in the sources must be a candidate, so that a folder added there
+    // is not forgotten here.
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("source folder").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let patterns = [
+        "data_local_dir().join(\"",
+        "logs_dir().with_file_name(\"",
+        "media_plugins_dir().with_file_name(\"",
+    ];
+    let mut written = std::collections::BTreeSet::new();
+    for file in files {
+        let text = std::fs::read_to_string(&file).expect("source");
+        for pattern in patterns {
+            for (at, _) in text.match_indices(pattern) {
+                let rest = &text[at + pattern.len()..];
+                if let Some(end) = rest.find('"') {
+                    written.insert(rest[..end].to_owned());
+                }
+            }
+        }
+    }
+    for name in ["logs", "media-plugins", "ffmpeg", "blender-live", "instances"] {
+        assert!(written.contains(name), "{name} no longer found in the sources: update this test");
+    }
+    let listed: Vec<String> = folder_candidates(&[], &[], &[])
+        .into_iter()
+        .filter_map(|(_, path)| path.file_name().map(|n| n.to_string_lossy().into_owned()))
+        .collect();
+    for name in &written {
+        assert!(listed.contains(name), "{name} is written by the viewer but not listed for removal");
+    }
+    // the DLSS folder only in a build that has DLSS (it writes it nowhere else)
+    let dlss = folder_candidates(&[], &[], &[]).into_iter().find(|(kind, _)| *kind == Kind::Dlss);
+    assert_eq!(dlss.map(|(_, path)| path), aurora_render::dlss_folder());
+}
