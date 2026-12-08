@@ -2647,9 +2647,7 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     if st.fetch_all
         && st.fetch_generation == Some(key)
         && st.fetch_walked == Some((inv.generation, inv.queue.len()))
-        && st
-            .fetch_poll
-            .is_some_and(|poll| poll.elapsed() < std::time::Duration::from_secs(1))
+        && st.fetch_poll.is_some_and(|poll| poll.elapsed() < std::time::Duration::from_secs(1))
     {
         return;
     }

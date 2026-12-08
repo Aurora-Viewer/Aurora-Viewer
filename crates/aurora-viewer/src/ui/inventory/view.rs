@@ -1110,7 +1110,9 @@ impl ViewCache {
             if !self.update(inv, sort) {
                 self.rebuild(inv, sort);
             }
-        } else if self.basis.is_some_and(|(root, library, _, language, _)| (root, library, language) == (basis.0, basis.1, basis.3))
+        } else if self
+            .basis
+            .is_some_and(|(root, library, _, language, _)| (root, library, language) == (basis.0, basis.1, basis.3))
             && self.generation == Some(inv.generation)
         {
             // another sort of the same entries
@@ -1196,11 +1198,13 @@ impl ViewCache {
             SortColumn::Description => e.key.clone_from(&e.desc),
             SortColumn::Rights => e.rank = rights_rank(inv, e.id),
             SortColumn::Creator => {
-                let name = inv
-                    .items
-                    .get(&e.id)
-                    .filter(|it| it.asset_type != 25)
-                    .and_then(|it| self.context.creators.get(&super::aurora::rows::creator_key(inv, it)).cloned().flatten());
+                let name = inv.items.get(&e.id).filter(|it| it.asset_type != 25).and_then(|it| {
+                    self.context
+                        .creators
+                        .get(&super::aurora::rows::creator_key(inv, it))
+                        .cloned()
+                        .flatten()
+                });
                 e.rank = u32::from(name.is_none());
                 e.key = name.unwrap_or_default().to_lowercase();
             }
@@ -1357,7 +1361,10 @@ impl ViewCache {
             return false;
         }
         // an item id that is a folder's too would be two entries
-        if items.iter().any(|id| inv.folders.contains_key(id) || self.entries.get(id).is_some_and(|e| e.folder)) {
+        if items
+            .iter()
+            .any(|id| inv.folders.contains_key(id) || self.entries.get(id).is_some_and(|e| e.folder))
+        {
             return false;
         }
         self.items_revision = inv.items.revision();
@@ -1429,7 +1436,11 @@ impl ViewCache {
         let Some(redated) = self.date_folders(inv, touched) else {
             return false;
         };
-        let ids: Vec<Uuid> = redated.iter().map(|(id, _)| *id).filter(|id| self.entries.contains_key(id)).collect();
+        let ids: Vec<Uuid> = redated
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| self.entries.contains_key(id))
+            .collect();
         self.unlist(&ids, sort);
         for (id, date) in redated {
             if let Some(e) = self.entries.get_mut(&id) {
@@ -1460,7 +1471,9 @@ impl ViewCache {
         let within = |set: &IdSet, start: Uuid| {
             let mut id = start;
             for _ in 0..=new.len() {
-                let Some(parent) = inv.folders.get(&id).map(|f| f.info.parent) else { return false };
+                let Some(parent) = inv.folders.get(&id).map(|f| f.info.parent) else {
+                    return false;
+                };
                 if set.contains(&parent) {
                     return true;
                 }
@@ -1485,7 +1498,9 @@ impl ViewCache {
 
     /// Where `id` sorts among `ids` (sorted), by its current entry.
     fn place(&self, ids: &[Uuid], id: Uuid, sort: Sort) -> Result<usize, usize> {
-        let Some(entry) = self.entries.get(&id) else { return Err(ids.len()) };
+        let Some(entry) = self.entries.get(&id) else {
+            return Err(ids.len());
+        };
         ids.binary_search_by(|other| match self.entries.get(other) {
             Some(other) => compare(other, entry, sort),
             None => Ordering::Less,
@@ -1775,7 +1790,11 @@ impl ViewCache {
         let recent_limit = tab == 2 && !smart.is_some_and(|q| q.uses(SmartField::Date));
         let matcher = smart.map(|q| Matcher::new(q, &query.names, recent, time));
         let folder_names: HashMap<Uuid, &str> = if smart.is_some_and(|q| q.uses(SmartField::Folder)) {
-            self.entries.values().filter(|e| e.folder).map(|e| (e.id, e.name.as_str())).collect()
+            self.entries
+                .values()
+                .filter(|e| e.folder)
+                .map(|e| (e.id, e.name.as_str()))
+                .collect()
         } else {
             HashMap::new()
         };
@@ -4034,8 +4053,30 @@ mod tests {
             ..Default::default()
         };
         for (text, tab) in [("", 2), ("b", 0), ("", 4)] {
-            warm.search(inv, inv.root, text, &prefs, &Filters::default(), tab, None, facts, facts.agent, 1000);
-            cold.search(inv, inv.root, text, &prefs, &Filters::default(), tab, None, facts, facts.agent, 1000);
+            warm.search(
+                inv,
+                inv.root,
+                text,
+                &prefs,
+                &Filters::default(),
+                tab,
+                None,
+                facts,
+                facts.agent,
+                1000,
+            );
+            cold.search(
+                inv,
+                inv.root,
+                text,
+                &prefs,
+                &Filters::default(),
+                tab,
+                None,
+                facts,
+                facts.agent,
+                1000,
+            );
             assert_eq!(warm.results, cold.results, "search {text:?} on tab {tab} after step {step}");
             let results = |cache: &ViewCache| -> std::collections::BTreeMap<Uuid, Vec<Uuid>> {
                 cache.result_children.iter().map(|(k, v)| (*k, v.clone())).collect()
@@ -4073,7 +4114,11 @@ mod tests {
                 let parent = if n < 24 { inv.root } else { id(20 + (n % 4)) };
                 folder(&mut inv, n, parent, -1, &format!("folder {}", n % 5));
             }
-            inv.add_items((100..400).map(|n| item(n, id(20 + n % 12), &format!("b item {}", n % 37), (n as i64 * 7919) % 1000)).collect());
+            inv.add_items(
+                (100..400)
+                    .map(|n| item(n, id(20 + n % 12), &format!("b item {}", n % 37), (n as i64 * 7919) % 1000))
+                    .collect(),
+            );
             inv.generation += 1;
             let mut warm = ViewCache::default();
             warm.prepare(&inv, sort);

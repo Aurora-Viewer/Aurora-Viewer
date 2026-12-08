@@ -305,7 +305,13 @@ impl Counts {
             return;
         }
         let cutoff = view::recent_cutoff(prefs, view::now());
-        let key = (cutoff, prefs.search_trash, prefs.search_library, prefs.search_outfits, Self::shape(inv));
+        let key = (
+            cutoff,
+            prefs.search_trash,
+            prefs.search_library,
+            prefs.search_outfits,
+            Self::shape(inv),
+        );
         let followed = self.key == Some(key)
             && inv
                 .items
@@ -353,7 +359,12 @@ impl Counts {
             self.skipped = skipped;
             self.cutoff = cutoff;
             let this = &*self;
-            let recent_ids = inv.items.par_iter().filter(|(_, it)| this.is_recent(it)).map(|(id, _)| *id).collect();
+            let recent_ids = inv
+                .items
+                .par_iter()
+                .filter(|(_, it)| this.is_recent(it))
+                .map(|(id, _)| *id)
+                .collect();
             // Count explicit favorites, not every outfit link whose original
             // has a star (LLInventoryFavoritesItemsPanel::findAndInitRootContent).
             let favorite_items = inv.items.par_iter().filter(|(_, it)| it.favorite).map(|(id, _)| *id).collect();
