@@ -680,8 +680,42 @@ impl VideoMemoryProbe {
         let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
         let device = hal.raw_device();
         let budget = device.recommendedMaxWorkingSetSize();
-        (budget > 0).then_some((budget, device.currentAllocatedSize() as u64, 0, 0))
+        let allocated = device.currentAllocatedSize() as u64;
+        #[cfg(target_os = "ios")]
+        let budget = app_budget(budget, allocated, app_memory_left());
+        (budget > 0).then_some((budget, allocated, 0, 0))
     }
+}
+
+/// What the app may still take before iPadOS ends it (`os_proc_available_memory`):
+/// its limit less its footprint, the GPU's memory included (one memory for
+/// both). Without the increased memory limit entitlement, which a free
+/// developer profile does not give, the limit is far under Metal's
+/// recommended working set, and a world that streamed in past it ended the
+/// app while flying, with no warning (2026-12-07, M5 iPad Pro).
+#[cfg(target_os = "ios")]
+pub fn app_memory_left() -> u64 {
+    unsafe extern "C" {
+        fn os_proc_available_memory() -> usize;
+    }
+    // SAFETY: a libSystem call (iOS 13 and later) that takes nothing and
+    // only reads the process's memory accounting.
+    unsafe { os_proc_available_memory() as u64 }
+}
+
+/// Room kept for the rest of the app, outside the GPU's budget: what the
+/// processor's side (meshes decoded, avatars, sounds, caches) may take
+/// between two readings of the budget, and while the textures come down.
+#[cfg(any(test, target_os = "ios"))]
+const APP_RESERVE: u64 = 1 << 30;
+
+/// The GPU's budget on iPadOS: what it holds now plus what the app may
+/// still take, less the reserve, and never above Metal's own figure. It
+/// falls as the app fills up, whichever side fills it, so the textures come
+/// down before the limit (`texture_budget::texture_target`).
+#[cfg(any(test, target_os = "ios"))]
+fn app_budget(recommended: u64, allocated: u64, left: u64) -> u64 {
+    recommended.min(allocated.saturating_add(left.saturating_sub(APP_RESERVE)))
 }
 
 #[cfg(test)]
@@ -690,6 +724,17 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const MB: u64 = 1 << 20;
+
+    #[test]
+    fn an_ipads_budget_follows_what_the_app_may_still_take() {
+        let working_set = 10_922 * MB;
+        // a fresh start: plenty left, Metal's figure stands
+        assert_eq!(app_budget(working_set, 200 * MB, 12_000 * MB), working_set);
+        // a world streamed in: what is held plus what is left, less the reserve
+        assert_eq!(app_budget(working_set, 3_800 * MB, 1_500 * MB), 3_800 * MB + 476 * MB);
+        // under the reserve: no more than what is held, so the pages come down
+        assert_eq!(app_budget(working_set, 3_800 * MB, 600 * MB), 3_800 * MB);
+    }
 
     #[test]
     fn a_blocked_driver_query_cannot_block_cached_reads_or_shutdown() {

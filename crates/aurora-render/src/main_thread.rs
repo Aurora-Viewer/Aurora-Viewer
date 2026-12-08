@@ -2709,6 +2709,18 @@ fn detect_vram_mb(adapter: &wgpu::Adapter) -> Option<u64> {
     // device property changes no state.
     let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
     let bytes = hal.raw_device().recommendedMaxWorkingSetSize();
+    // iPadOS: what the app may take at its start, under its limit, is the
+    // memory its textures are sized from (vram.rs, `app_memory_left`)
+    #[cfg(target_os = "ios")]
+    let bytes = {
+        let left = crate::vram::app_memory_left();
+        log::info!(
+            "iPadOS: the app may take {} MB (Metal's working set {} MB)",
+            left >> 20,
+            bytes >> 20
+        );
+        if left > 0 { bytes.min(left) } else { bytes }
+    };
     (bytes > 0).then_some(bytes / (1024 * 1024))
 }
 
