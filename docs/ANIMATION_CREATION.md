@@ -77,8 +77,8 @@ editor over the Studio avatar; the existing orbit, pan, focus and zoom controls
 remain available. A left drag turns around the avatar and, up or down, tilts
 the view to see it from above or from below (never from under the stage's
 floor); **Reset** returns to the default view. Create an animation or resume the current draft in the
-Animations tab. Pose with the existing bone handles, then use **Key this bone**,
-**Key changes**, **Key full pose**, or auto-key to record the edit. Auto-key
+Animations tab. Pose with the existing bone handles, then use **Keyframe joint**,
+**Keyframe changes**, **Keyframe full pose**, or auto-key to record the edit. Auto-key
 records when you finish moving a bone, then advances the playhead by the chosen
 step (0.5 seconds by default) so you can edit the next pose without selecting a
 new time first. Adjust the step beside the toggle, or turn auto-key off for
@@ -131,11 +131,11 @@ it, and while creating, the avatar shows the rest skeleton and your keys. Manual
 joint edits made in IK Edit stay there; pose them here. Choose a
 frame in the timeline, pick a bone, pose the avatar, then record it:
 
-- **Key this bone** records the selected joint. When its IK chain is being
+- **Keyframe joint** records the selected joint. When its IK chain is being
   edited, the affected ancestors are recorded too; symmetry includes the
   edited counterpart.
-- **Key changes** records the joints affected by the staged pose edits.
-- **Key full pose** records the real skeletal joints in the displayed pose.
+- **Keyframe changes** records the joints affected by the staged pose edits.
+- **Keyframe full pose** records the real skeletal joints in the displayed pose.
 
 Recording is applied after the pose has been evaluated. The temporary pose
 correction is removed when its new sampled keys are ready, so influence
@@ -167,7 +167,7 @@ handle or its bone on the avatar, its dot in the skeleton, its row in Tracks)
 adds it to the selected joint, or takes it out; a plain click selects one
 joint again. The joints added are ringed in teal and get the selected joint's
 change on top of their own pose (the same turn in their own frame, the same
-offset for a move), and **Key this bone** keys them with it. The Bone page
+offset for a move), and **Keyframe joint** keys them with it. The Bone page
 says how many follow, with **Only this one** to drop them.
 
 In the Avatar Studio timeline, zoom in around the current frame to place or

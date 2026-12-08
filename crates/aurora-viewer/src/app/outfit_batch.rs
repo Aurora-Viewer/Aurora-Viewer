@@ -226,7 +226,7 @@ fn set_all(entries: &mut [Entry], on: bool) {
     }
 }
 
-/// "Without picture": back to the opening choice.
+/// "Without thumbnail": back to the opening choice.
 fn select_missing(entries: &mut [Entry]) {
     for e in entries.iter_mut() {
         e.chosen = chosen_by_default(e);

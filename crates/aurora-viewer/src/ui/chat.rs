@@ -5995,7 +5995,7 @@ fn object_menu(ui: &mut egui::Ui, p: &Palette, world: &World, line: &crate::worl
     let (icon, label) = if world.object_block_entry(&id).is_some() {
         ("circle-check-filled", aurora_i18n::tr!("common-stop-ignoring"))
     } else {
-        ("ban", aurora_i18n::tr!("common-ignore"))
+        ("ban", aurora_i18n::tr!("common-block"))
     };
     if super::menu::item(ui, p, icon, label) {
         super::context::request(

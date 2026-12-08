@@ -341,7 +341,7 @@ are planned or in progress: they are not in the viewer yet.
 - **Camera presets**: save a whole shot by name and bring it back in one
   click: where the camera stands (held by your avatar, at a place, or
   following an object), the lens, the filters and the light.
-- **Quiet snapshots**: like the Legacy Viewer, the shutter is heard around you
+- **Quiet photos**: like the Legacy Viewer, the shutter is heard around you
   and your avatar plays the snapshot animation; one switch keeps both quiet.
 - **Isolate your subject**: your avatar alone, or the avatars and objects you
   click, on a transparent background: a PNG ready for a poster or a profile,
@@ -1125,7 +1125,7 @@ Right-click a
 button or menu entry and choose **Button appearance** to override just that
 command: icon, label, both, or the containing block/drawer/menu default. Individual
 button overrides retain priority. The menu entry and its toolbar copy have independent overrides. The searchable
-icon grid picks another bundled or skin icon; **Restore default icon** clears that override.
+icon grid picks another bundled or skin icon; **Reset icon to default** clears that override.
 The **Report a bug** button offers version copying from its context menu;
 customize its appearance from the catalogue.
 

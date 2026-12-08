@@ -399,7 +399,7 @@ limited to 16 MiB, decoded with dimension/memory limits and re-encoded as a
 PNG of at most 1920 pixels a side. Metadata, path and name of the original
 file are never attached. A screenshot can still contain visible names and
 chat: the tester must review it.
-After a first screenshot, changing "Include the interface in the picture"
+After a first screenshot, changing "Include interface in screenshot"
 takes the screenshot again automatically, without re-ticking its inclusion
 if the tester had excluded it.
 This option never replaces an image imported from a file.

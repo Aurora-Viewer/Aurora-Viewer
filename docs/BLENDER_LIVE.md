@@ -107,7 +107,7 @@ script is started. Rigged sources continue to follow the avatar as before.
    Blender major/minor version can share one profile.
 
    For installation on another computer or manual control, expand
-   **Manual installation (ZIP)** and click **Save Blender plug-in…**. The viewer
+   **Manual installation (ZIP)** and click **Save Blender plugin…**. The viewer
    bundles both matching formats; no source checkout, download or external Python
    installation is needed. Install the ZIP matching your Blender version:
    - **Blender 4.2 or later:** choose the **extension** package in Aurora.

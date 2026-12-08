@@ -229,7 +229,7 @@ pub struct ObjectFacts {
     /// enable_save_into_task_inventory: Build › Save back to object
     /// contents applies to the menu's selection.
     pub save_to_contents: bool,
-    /// Blocked (LLMuteList), for "Ignore" / "Stop ignoring".
+    /// Blocked (LLMuteList), for "Ignore" / "Unblock".
     pub blocked: bool,
     /// Name from ObjectProperties (block list entry).
     pub name: String,
@@ -573,7 +573,7 @@ pub enum CtxAction {
     /// "Invite to group" (LLAvatarActions::inviteToGroup): the groups where
     /// we may invite, then the chosen group's invitation window.
     InviteToGroup(Uuid),
-    /// "Give my calling card" (LLAvatarGiveCard: OfferCallingCard).
+    /// "Give calling card" (LLAvatarGiveCard: OfferCallingCard).
     GiveCallingCard(Uuid),
     /// "Create landmark" where the agent is (About Land's Landmark).
     CreateLandmark,
@@ -1040,7 +1040,7 @@ fn name_menu_restricted(kind: AvatarList, own_menu: bool, shownames: bool) -> bo
     kind == AvatarList::Name && !own_menu && shownames
 }
 
-/// "Become friends" is offered to `named`, a resident `@shownames` does not
+/// "Add friend" is offered to `named`, a resident `@shownames` does not
 /// hide (RlvActions::canShowName): the people lists test it
 /// (PeopleContextMenu "can_add", indra/newview/llpanelpeoplemenus.cpp,
 /// LLPanelPeople::updateButtons); the menu of a name does not
@@ -1237,7 +1237,7 @@ fn avatar_menu_reporting(
         }
     };
     let block = |ui: &mut egui::Ui| {
-        if menu::check(ui, p, "ban", aurora_i18n::tr!("common-ignore"), blocked, true) {
+        if menu::check(ui, p, "ban", aurora_i18n::tr!("common-block"), blocked, true) {
             act(CtxAction::ToggleBlock(id));
         }
     };
@@ -2098,7 +2098,7 @@ pub enum GridLinkAnswer {
 
 /// A link opened from outside the viewer names another grid than the login
 /// screen's: switch to `address` (`name`: the grid manager's name for it)?
-/// `Switch` on "Switch grid", `Add` on "Add in the grid manager…" (an
+/// `Switch` on "Switch grid", `Add` on "Add in grid manager…" (an
 /// unknown grid only), `Cancel` on "Cancel" or a click outside.
 pub fn grid_link_confirm(ctx: &egui::Context, p: &Palette, address: &str, name: Option<&str>) -> Option<GridLinkAnswer> {
     use egui::RichText;
