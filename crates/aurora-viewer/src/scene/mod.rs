@@ -1600,16 +1600,16 @@ pub fn high_far(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> bool
 pub const HIGH_BANDS: u8 = 3;
 
 /// How many of the lighter versions of a dense high level are drawn: all
-/// of them, or the first ones only (`AURORA_LOD_HIGH_BANDS`, 1 to
-/// `HIGH_BANDS`; 1 is the single version of before, for an A/B
-/// measurement). Read once.
+/// of them, or the first ones only (`AURORA_LOD_HIGH_BANDS`, 0 to
+/// `HIGH_BANDS`; 0 draws the high levels as uploaded, 1 the single
+/// version of before, for an A/B measurement). Read once.
 pub fn high_bands_drawn() -> u8 {
     static DRAWN: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
     *DRAWN.get_or_init(|| {
         std::env::var("AURORA_LOD_HIGH_BANDS")
             .ok()
             .and_then(|v| v.trim().parse::<u8>().ok())
-            .map_or(HIGH_BANDS, |n| n.clamp(1, HIGH_BANDS))
+            .map_or(HIGH_BANDS, |n| n.min(HIGH_BANDS))
     })
 }
 

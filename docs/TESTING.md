@@ -15013,7 +15013,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
-| `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 1 to 3 (3 by default): with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
+| `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
 | `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination, a global switch that changes the level of detail factor too, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |

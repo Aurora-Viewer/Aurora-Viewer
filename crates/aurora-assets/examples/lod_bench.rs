@@ -791,6 +791,23 @@ fn bench_model(name: &str, faces: &[MeshFace], errors: &[f32], runs: usize, samp
                 .and_then(|m| m.texture)
                 .map_or_else(|| "-".to_owned(), |t| format!("{t:.6}")),
         );
+        // meshoptimizer within the same error, on the welded positions
+        // (no seam, texture nor normal held: what the shape alone allows)
+        let indices: Vec<u32> = source.triangles.iter().flatten().copied().collect();
+        let theirs = meshopt::simplify_decoder(&indices, &source.positions, 0, error, meshopt::SimplifyOptions::None, None);
+        let other = Soup {
+            positions: source.positions.clone(),
+            normals: Vec::new(),
+            triangles: theirs.as_chunks::<3>().0.iter().map(|t| [t[0], t[1], t[2]]).collect(),
+        };
+        let (their_rms, their_worst) = deviation(&source, &other, sample_count);
+        println!(
+            "      meshopt shape only: {:7} tris ({:5.1} %)  rms {:.6} max {:.6}",
+            other.triangles.len(),
+            other.triangles.len() as f64 * 100.0 / triangles.max(1) as f64,
+            their_rms / size,
+            their_worst / size,
+        );
     }
 }
 
