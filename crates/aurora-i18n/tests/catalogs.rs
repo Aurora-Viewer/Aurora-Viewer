@@ -548,6 +548,7 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("analogue", "analog"),
     ("analyse", "analyze"),
     ("analysing", "analyzing"),
+    ("anticlockwise", "counterclockwise"),
     ("artefact", "artifact"),
     ("artefacts", "artifacts"),
     ("authorisation", "authorization"),

@@ -903,3 +903,5 @@ ui-options-dlss-fg-help-windows = DLSS makes a frame between each two the viewer
 ui-options-dlss-reflex-help = Enable NVIDIA Reflex to shorten the time between your input and the screen by keeping the graphics card from queueing up frames. On + Boost also keeps the card’s clocks up while the processor holds it back, using more power. Frame generation keeps Reflex at least On, as NVIDIA requires. On Windows, restart the viewer to apply the change when you enable Reflex from Off, unless frame generation was on at the start. On Linux, sl-ngx’s presenter runs it on a swapchain of its own, which presents under vertical synchronisation whatever that setting, with a copy of each frame. Experimental, off by default.
 ui-options-plates-friend-tint = Colour friends’ name tag backgrounds
 ui-options-spelling-extra-hint = Words in these dictionaries are also recognised as correctly spelled.
+director-shot-ccw = Anticlockwise
+keybinds-orbit-counterclockwise = Orbit anticlockwise
