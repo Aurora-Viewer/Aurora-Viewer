@@ -77,7 +77,7 @@ const THIS_PC_NESTED: &[(&str, &[&str])] = &[
     ("gifs", THIS_PC_GIFS),
     (
         "chat_translation",
-        &["enabled", "automatic_nearby", "azure_key", "azure_region", "use_deepl", "deepl_key"],
+        &["enabled", "automatic_nearby", "azure_key", "azure_region", "use_deepl"],
     ),
 ];
 
@@ -496,6 +496,7 @@ mod tests {
         let backup = Backup::parse(&Backup::new(&other, Some("layout".into())).to_bytes().unwrap()).unwrap();
         let current = this_pc();
         let restored = backup.settings(&current).unwrap();
+        assert_eq!(restored.chat_translation.deepl_key, current.chat_translation.deepl_key);
         assert_eq!(restored.draw_distance, 256.0);
         assert_eq!(restored.vsync, other.vsync);
         assert_eq!(restored.colors.chat_direct, [1, 2, 3, 255]);

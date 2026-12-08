@@ -17,6 +17,7 @@ pub struct Settings {
     pub azure_key: String,
     pub azure_region: String,
     pub use_deepl: bool,
+    #[serde(skip)]
     pub deepl_key: String,
 }
 

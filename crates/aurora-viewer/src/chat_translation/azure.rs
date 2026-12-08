@@ -370,6 +370,18 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_deepl_key_is_session_only() {
+        let settings = Settings {
+            deepl_key: "test-secret".into(),
+            ..Settings::default()
+        };
+        let value = serde_json::to_value(&settings).unwrap();
+        assert!(value.get("deepl_key").is_none());
+        let from_file: Settings = serde_json::from_value(serde_json::json!({"deepl_key":"untrusted"})).unwrap();
+        assert!(from_file.deepl_key.is_empty());
+    }
+
+    #[test]
     fn deepl_uses_only_its_own_key_and_routes_legacy_free_keys() {
         let client = reqwest::Client::new();
         let mut settings = Settings {

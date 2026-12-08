@@ -31,7 +31,11 @@ In the experimental build, open **Preferences › Chat**, select **Use DeepL
 instead of Azure**, enter your own key and a target such as `EN-US`, then
 enable translation. DeepL is available for manual Nearby Chat translation.
 Switching providers clears the active opt-in and the automatic Nearby setting.
-Each provider has its own local key, and both keys are excluded from backups.
+Each provider has its own key. DeepL's key is held in memory for this run
+and must be entered again after restarting. Neither key is included in
+settings backups. DeepL's API terms prohibit using the Developer plan
+to process personal data. Use it only on non-personal text that you are
+allowed to share.
 
 DeepL's Developer plan advertises card-free signup and gives one million
 characters in total. That allowance does not reset. Existing legacy API
@@ -41,6 +45,7 @@ requires card verification.
 
 [DeepL Developer signup](https://www.deepl.com/en/developers) ·
 [DeepL API plans](https://support.deepl.com/hc/en-us/articles/360021200939-DeepL-API-plans) ·
+[DeepL API terms, section 8.3](https://www.deepl.com/en/pro-license) ·
 [Azure signup](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account)
 
 [Aurora's DLSS compiler/updater](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/6013)
