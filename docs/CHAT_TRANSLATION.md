@@ -75,7 +75,7 @@ mode.
 | `1` | The Azure Nearby demo displays the Spanish fixture and its English translation. |
 | `manual` | Click the Azure action beside the Spanish line. The fixed translation appears and the original stays visible. |
 | `deepl` | The DeepL Nearby demo shows both texts. |
-| `deepl-manual` | The Nearby action is offered before the fixed translation appears. For the DeepL setup page, also set `AURORA_DEMO_OPTIONS=translation`. Expect an empty key field, translation off, and the notice about personal data. |
+| `deepl-manual` | The Nearby action is offered before the fixed translation appears. For the DeepL setup page, also set `AURORA_DEMO_OPTIONS=chat:translation`. Expect an empty key field, translation off, and the notice about personal data. |
 | `private` or `private-result` | Inspect the existing Azure private IM fixture before or after translation. |
 
 Unset `AURORA_DEMO_OPTIONS` when testing the conversation view.
