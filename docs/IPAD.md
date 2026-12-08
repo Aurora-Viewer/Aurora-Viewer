@@ -193,7 +193,7 @@ hold your Second Life password.
 | Drag with two fingers | moves the camera sideways and up and down |
 | Tap with two fingers | puts the camera back behind the avatar; when the interface is hidden, brings it back |
 | Left thumb, lower left of the world | the movement stick: up and down walk forward and back, sideways turns, the rim of the stick runs. In mouselook, sideways steps aside. |
-| Buttons, lower right | up (jump, or rise when flying), down (crouch, or descend), fly, mouselook, reset view |
+| Buttons, lower right | up (jump, a big arrow; rise when flying, a double chevron), down (crouch, or descend), fly, mouselook, reset view (the camera) |
 
 The stick appears where the thumb lands. A thumb on the ring drawn at rest
 is always the stick's; beside it, in the same corner, a thumb that does not
@@ -210,6 +210,16 @@ the menu gives.
 **Preferences › Controls › Touch screen** turns the touch controls on or
 off; "Automatic", its default, shows them on a tablet from the start and on
 a computer from its first touch.
+
+## Graphics
+
+Preferences › Graphics › Anti-aliasing offers **Apple MetalFX** on an iPad
+whose graphics have it (an M-series or a recent A-series chip): the world is
+drawn smaller and MetalFX brings it to the screen's size. On an iPad Pro
+13-inch (M5) in the offline demo, MetalFX at FSR's quality mode drew 52 to
+59 frames a second, against 46 at full size with FXAA and 34 to 38 with
+FSR, for the same picture. FSR's balanced and performance modes go further
+(58 and 66).
 
 ## On an iPhone
 
@@ -255,10 +265,9 @@ The package is one app for both: install it on an iPhone the same way
   drag turns the camera. The movement stick is off while they are open.
 - iPadOS pauses the app when you leave it, and the region logs you out after
   about a minute of it: come back quickly, or log in again.
-- **iPadOS 27**: Apple asks the apps built with its newest tools for a way
-  of starting (scenes) that winit, the library the viewer's window comes
-  from, does not have yet. The app is expected not to open there until it
-  does. Not tried.
+- The first start after installing or updating the app takes about 25 seconds
+  on a black screen: Metal prepares the viewer's shaders for this
+  iPad once and keeps them. The next starts take a few seconds.
 - Voice: the microphone and the sound are set up for it, and nobody has
   spoken through it on an iPad yet. With a Bluetooth headset, the sound
   goes to the headset and the iPad's own microphone listens: taking the
