@@ -198,6 +198,17 @@ use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, ModifiersState, PhysicalKey};
 use winit::window::{Window, WindowId};
 
+/// Time one call of the frame and name it in the log when it is slow
+/// (`frame_profile::slow_step`).
+macro_rules! timed {
+    ($name:literal, $e:expr) => {{
+        let started = Instant::now();
+        let result = $e;
+        crate::frame_profile::slow_step($name, started);
+        result
+    }};
+}
+
 mod about;
 mod animation_explorer;
 mod ao;
@@ -22634,11 +22645,11 @@ impl App {
                     }
                 }
                 t = self.ui_parts.lap(Part::UiPeople, t);
-                self.poll_inventory_animation_stats();
-                self.poll_preview_animations();
-                self.show_imports(&ctx, &p);
-                self.show_lod_repair_bar(&ctx, &p);
-                self.show_blender_live(&ctx, &p);
+                timed!("poll_inventory_animation_stats", self.poll_inventory_animation_stats());
+                timed!("poll_preview_animations", self.poll_preview_animations());
+                timed!("show_imports", self.show_imports(&ctx, &p));
+                timed!("show_lod_repair_bar", self.show_lod_repair_bar(&ctx, &p));
+                timed!("show_blender_live", self.show_blender_live(&ctx, &p));
                 let inventory_preferences = self.settings.inventory.clone();
                 let import_preferences = self.settings.imports.clone();
                 let mut open = self.panels.inventory;
@@ -22649,36 +22660,43 @@ impl App {
                     self.inventory_ui.merchant_requested = true;
                     self.send(NetCommand::RequestInventoryMerchant);
                 }
-                self.prepare_inventory_marketplace_commands();
-                for ia in ui::inventory::show(
-                    &ctx,
-                    &p,
-                    &self.skin.icons,
-                    &mut self.world,
-                    &mut self.inventory_ui,
-                    self.panels.inventory_dual.then_some(&mut self.dual_inventory_ui),
-                    &mut self.settings.inventory,
-                    &mut open,
-                    self.appearance_ui.pending.is_some(),
-                    &self.ui_images,
-                    &self.inventory_hover_images.ready,
-                    &self.avatar_pics,
-                    &self.settings.script_editor,
-                    // the inventory scenarios were written for the Legacy window,
-                    // but for Aurora's own
-                    if self.demo && ui::inventory::aurora_demo_active() {
-                        false
-                    } else {
-                        self.settings.classic_inventory || (self.demo && ui::inventory::legacy_demo())
-                    },
-                ) {
+                timed!(
+                    "prepare_inventory_marketplace_commands",
+                    self.prepare_inventory_marketplace_commands()
+                );
+                let inventory_actions = timed!(
+                    "inventory::show",
+                    ui::inventory::show(
+                        &ctx,
+                        &p,
+                        &self.skin.icons,
+                        &mut self.world,
+                        &mut self.inventory_ui,
+                        self.panels.inventory_dual.then_some(&mut self.dual_inventory_ui),
+                        &mut self.settings.inventory,
+                        &mut open,
+                        self.appearance_ui.pending.is_some(),
+                        &self.ui_images,
+                        &self.inventory_hover_images.ready,
+                        &self.avatar_pics,
+                        &self.settings.script_editor,
+                        // the inventory scenarios were written for the Legacy window,
+                        // but for Aurora's own
+                        if self.demo && ui::inventory::aurora_demo_active() {
+                            false
+                        } else {
+                            self.settings.classic_inventory || (self.demo && ui::inventory::legacy_demo())
+                        },
+                    )
+                );
+                for ia in inventory_actions {
                     match ia {
                         ui::inventory::InvAction::TeleportLandmark(asset) => a.landmark = Some(asset),
                         ui::inventory::InvAction::Panel { editor, action } => match *action {
                             ui::inventory::InvAction::TeleportLandmark(asset) => a.landmark = Some(asset),
                             other => self.apply_inventory_action_from(editor, other),
                         },
-                        other => self.apply_inventory_action(other),
+                        other => timed!("apply_inventory_action", self.apply_inventory_action(other)),
                     }
                 }
                 self.panels.inventory = open;
@@ -22690,8 +22708,8 @@ impl App {
                     &mut self.settings.imports,
                 );
                 ui::inventory::view::set_picker_sort(&ctx, self.settings.inventory.sort);
-                self.show_gestures(&ctx, &p);
-                self.show_texture_library(&ctx, &p);
+                timed!("show_gestures", self.show_gestures(&ctx, &p));
+                timed!("show_texture_library", self.show_texture_library(&ctx, &p));
                 // the dual-panel layout, from the toolbar or the window's button
                 self.settings.inventory.dual_panel = self.panels.inventory_dual;
                 // LLFloaterPermsDefault::ok: changed defaults are posted again
@@ -22709,11 +22727,15 @@ impl App {
                 self.inventory_ui.preferences_dirty |= self.settings.imports != import_preferences;
                 if self.inventory_ui.preferences_dirty && !ctx.input(|input| input.pointer.any_down()) {
                     self.inventory_ui.preferences_dirty = false;
-                    self.settings.save();
+                    timed!("settings.save", self.settings.save());
                 }
                 if self.panels.appearance {
-                    let worn = self.world.outfit_attachment_items();
-                    for command in self.appearance_ui.prepare(&mut self.world.inventory, self.world.agent_id, &worn) {
+                    let worn = timed!("outfit_attachment_items", self.world.outfit_attachment_items());
+                    let commands = timed!(
+                        "appearance_ui.prepare",
+                        self.appearance_ui.prepare(&mut self.world.inventory, self.world.agent_id, &worn)
+                    );
+                    for command in commands {
                         self.send(command);
                     }
                 }
@@ -22722,46 +22744,56 @@ impl App {
                 self.appearance_ui.fill_previews = self.settings.appearance_fill_previews;
                 self.appearance_ui.showcase = !self.settings.classic_outfit_gallery;
                 self.appearance_ui.sort = self.settings.appearance_outfit_sort;
-                for action in ui::appearance::show(
-                    &ctx,
-                    &p,
-                    &mut self.world,
-                    &mut self.appearance_ui,
-                    &mut open,
-                    complexity,
-                    &self.ui_images,
-                ) {
-                    self.apply_appearance_action(action);
+                let appearance_actions = timed!(
+                    "appearance::show",
+                    ui::appearance::show(
+                        &ctx,
+                        &p,
+                        &mut self.world,
+                        &mut self.appearance_ui,
+                        &mut open,
+                        complexity,
+                        &self.ui_images,
+                    )
+                );
+                for action in appearance_actions {
+                    timed!("apply_appearance_action", self.apply_appearance_action(action));
                 }
                 if let Some(request) = self.appearance_ui.take_clipboard() {
                     self.appearance_clipboard(&ctx, request);
                 }
                 if self.settings.appearance_fill_previews != self.appearance_ui.fill_previews {
                     self.settings.appearance_fill_previews = self.appearance_ui.fill_previews;
-                    self.settings.save();
+                    timed!("settings.save", self.settings.save());
                 }
                 if self.settings.appearance_outfit_sort != self.appearance_ui.sort {
                     self.settings.appearance_outfit_sort = self.appearance_ui.sort;
-                    self.settings.save();
+                    timed!("settings.save", self.settings.save());
                 }
                 self.panels.appearance = open;
-                self.wearable_favorites_window(&ctx, &p);
-                self.outfit_portrait_window(&ctx, &p);
-                self.outfit_batch_window(&ctx, &p);
-                self.update_demo_shape_mesh();
-                self.shape_ui.update(&mut self.world, &self.scene, &ctx);
+                timed!("wearable_favorites_window", self.wearable_favorites_window(&ctx, &p));
+                timed!("outfit_portrait_window", self.outfit_portrait_window(&ctx, &p));
+                timed!("outfit_batch_window", self.outfit_batch_window(&ctx, &p));
+                timed!("update_demo_shape_mesh", self.update_demo_shape_mesh());
+                timed!("shape_ui.update", self.shape_ui.update(&mut self.world, &self.scene, &ctx));
                 let shape_preferences = (self.shape_ui.hints, self.shape_ui.feet);
                 let shape_group = self.shape_ui.group;
-                let (shape_actions, visible) = ui::shape::show(&ctx, &p, &mut self.world, &mut self.shape_ui, (&self.settings).into());
-                self.demo_shape_drag();
+                let (shape_actions, visible) = timed!(
+                    "shape::show",
+                    ui::shape::show(&ctx, &p, &mut self.world, &mut self.shape_ui, (&self.settings).into())
+                );
+                timed!("demo_shape_drag", self.demo_shape_drag());
                 if shape_preferences != (self.shape_ui.hints, self.shape_ui.feet) {
                     self.settings.shape_show_hints = self.shape_ui.hints;
                     self.settings.shape_height_feet = self.shape_ui.feet;
-                    self.settings.save();
+                    timed!("settings.save", self.settings.save());
                 }
-                self.shape_ui.request_hints(&self.world, &self.scene.jobs, &ctx, &visible);
+                timed!(
+                    "shape_ui.request_hints",
+                    self.shape_ui.request_hints(&self.world, &self.scene.jobs, &ctx, &visible)
+                );
                 for action in shape_actions {
-                    self.shape_action(action);
+                    timed!("shape_action", self.shape_action(action));
                 }
                 if self.shape_ui.open && self.shape_camera.is_some() && (self.shape_ui.group != shape_group || self.shape_ui.camera_pending)
                 {
@@ -22773,9 +22805,9 @@ impl App {
                 {
                     self.camera = camera;
                 }
-                self.physics_window(&ctx, &p);
-                self.wearable_window(&ctx, &p);
-                self.ao_window(&ctx, &p);
+                timed!("physics_window", self.physics_window(&ctx, &p));
+                timed!("wearable_window", self.wearable_window(&ctx, &p));
+                timed!("ao_window", self.ao_window(&ctx, &p));
                 t = self.ui_parts.lap(Part::UiInventory, t);
                 let had_menu = self.context_menu.is_some();
                 // nothing left to act on once its object left the world

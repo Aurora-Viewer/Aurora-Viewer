@@ -14067,7 +14067,12 @@ separate searches enabled and disabled; that preference controls only the text.
   `toggle=<s>` (opens and closes the window every `s` seconds, to compare
   closed and open in one run; each change is logged as
   `demo inventory window open=…`), `churn=<ms>` (one item changes every
-  `ms` milliseconds, like the server's inventory updates), `replace`
+  `ms` milliseconds, like the server's inventory updates), `wear=<ms>`
+  (links an object into the Current Outfit, then unlinks it, each every
+  `ms` milliseconds, as the replies of a wear and a detach are applied;
+  each logs `demo inventory worn: … ms` or `taken off: … ms`: with
+  `big:300000` they must stay under about 10 ms, against 260 to 400 ms
+  when every folder was sorted again at each reply), `replace`
   (opens Replace links on the first object, which a link of every fifty
   items points to: with `big:300000`, about 120,000 objects to choose
   from; the frame rate must stay that of the window closed) and `fetch`
@@ -17878,6 +17883,11 @@ parts, against the scene without weather. `--scenes` picks some,
   (`sync`, `lists`, `poses`, `r_finish`) wait there for their threads by
   construction; those that wait by nature (`render`, `limiter`,
   `r_acquire`, `r_present`) are not listed there.
+- `slow step: <name> took <ms> ms` (its own line, not in the summary): a
+  call of the `u_inventory` lap (the inventory, Appearance, shape,
+  wearable and AO windows) or a network event (`world event …` for the
+  world's part, `app event …` for the viewer's) that took 20 ms or more
+  in one frame, named, so that a stall in `max:` points to its call.
 - `thread=on|off`, then where the two threads meet:
   - `packet` (main thread, in `render`): the closing of the frame — the
     modified ranges of the scene tables in the frame's write journal, a

@@ -1167,9 +1167,60 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     out
 }
 
+/// A step of the frame that takes this long is named in the log while
+/// profiling (AURORA_PROFILE): the laps say which part of the frame
+/// stalled, this line says which call.
+pub const SLOW_STEP: Duration = Duration::from_millis(20);
+
+/// Log `name` when the step started at `started` took [`SLOW_STEP`] or
+/// more, while profiling.
+pub fn slow_step(name: &str, started: Instant) {
+    static PROFILING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*PROFILING.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some()) {
+        return;
+    }
+    let took = started.elapsed();
+    if took >= SLOW_STEP {
+        log::info!("slow step: {name} took {:.1} ms", took.as_secs_f64() * 1000.0);
+    }
+}
+
+/// The start of a value's `Debug` text, at most `max` bytes, without
+/// formatting the rest (an inventory reply can hold thousands of items).
+pub fn debug_head(value: &dyn std::fmt::Debug, max: usize) -> String {
+    struct Head(String, usize);
+    impl Write for Head {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let room = self.1.saturating_sub(self.0.len());
+            if s.len() <= room {
+                self.0.push_str(s);
+                return Ok(());
+            }
+            let mut cut = room;
+            while !s.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            self.0.push_str(&s[..cut]);
+            Err(std::fmt::Error)
+        }
+    }
+    let mut head = Head(String::new(), max);
+    let _ = write!(head, "{value:?}");
+    head.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_head_stops_at_its_length() {
+        let long: Vec<u32> = (0..100_000).collect();
+        let head = debug_head(&long, 12);
+        assert_eq!(head, "[0, 1, 2, 3,");
+        assert_eq!(debug_head(&Some("é"), 7), "Some(\"");
+        assert_eq!(debug_head(&3u8, 40), "3");
+    }
 
     #[test]
     fn the_windows_outside_are_in_the_summary_only_when_one_was_drawn() {
