@@ -37,7 +37,12 @@ its normal avatar animations to the grid.
    grant camera access when the OS requests it. The first download is about
    260 MB on Windows, 310 MB on Linux, 246 MB on Apple silicon, and 318 MB
    on Intel macOS, including the Python runtime and transitive dependencies.
-   Allow 1.5 GiB for unpacking.
+   Allow 1.5 GiB free for the worker and temporary files during setup, in
+   addition to the Viewer itself. The installed environment is larger than
+   the download because the runtime and wheels are compressed. Setup avoids
+   retaining a wheel cache and Python compiles bytecode as modules are used.
+   Optional web-video tools, downloaded media, recordings and Linux system
+   packages need additional space.
    When packaging an experimental macOS Viewer, pass `-MotionCapture` to
    `scripts/package-macos.ps1` to declare why the build can request a camera.
    The installer has a separate Intel macOS lock. The normal macOS Viewer

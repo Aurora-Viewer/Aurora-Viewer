@@ -114,7 +114,8 @@ def install(root, lock, source):
             venv.EnvBuilder(with_pip=True, clear=True).create(environment)
         subprocess.run(
             [str(python), "-I", "-m", "pip", "--isolated", "install",
-             "--disable-pip-version-check", "--progress-bar", "off", "--no-cache-dir", "--require-hashes",
+             "--disable-pip-version-check", "--progress-bar", "off", "--no-cache-dir",
+             "--no-compile", "--require-hashes",
              "--only-binary", ":all:", "--timeout", "25", "--retries", "2",
              *(["--force-reinstall"] if reinstall and pip_works else []),
              "--index-url", "https://pypi.org/simple",
