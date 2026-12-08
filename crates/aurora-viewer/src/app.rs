@@ -15285,6 +15285,8 @@ impl App {
                 }
             });
             crate::ios::keyboard::follow(field);
+            let r = &self.last_render;
+            crate::ios::log_memory(&gfx.renderer.device, r.texture_page_bytes, r.geometry_bytes);
         }
         gfx.egui_state
             .handle_platform_output_with_event_loop(&gfx.window, event_loop, full.platform_output);

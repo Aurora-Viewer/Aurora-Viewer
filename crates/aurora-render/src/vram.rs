@@ -28,7 +28,8 @@
 //! Two measures of what the process holds: `usage` is what the driver
 //! counts, the memory blocks wgpu's allocator took from it and the texture
 //! pages' memory of their own (dedicated.rs); `allocated` is the textures
-//! and buffers alive in all that. The difference is the free room of the
+//! and buffers alive in all that (`live_bytes`; on Metal the device counts
+//! both as one, and they are equal). The difference is the free room of the
 //! blocks, which goes back to the driver only once every resource in a
 //! block is gone. Texture pages used to be carved out of those blocks too:
 //! on the grid, 3.9 GB of pages freed brought `usage` down by 1 GB only,
@@ -535,11 +536,7 @@ impl VideoMemoryProbe {
     pub fn read(&self, device: &wgpu::Device) -> Option<VideoMemory> {
         let (budget, usage, shared_budget) = self.sampler.read()?;
         let budget = forced_budget().unwrap_or(budget);
-        // (wgpu's counters: a few atomics, no lock; every buffer counts,
-        // those in system memory too, a few hundred MB at most)
-        let live = device.get_internal_counters().hal;
-        // (the texture pages in memory of their own are not in them)
-        let allocated = (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes();
+        let allocated = live_bytes(device);
         Some(VideoMemory {
             budget,
             usage,
@@ -685,6 +682,28 @@ impl VideoMemoryProbe {
         let budget = app_budget(budget, allocated, app_memory_left());
         (budget > 0).then_some((budget, allocated, 0, 0))
     }
+}
+
+/// The bytes of this device's live textures and buffers. On Vulkan and
+/// Direct3D, wgpu's counters (a few atomics, no lock; every buffer counts,
+/// those in system memory too) and the texture pages in memory of their
+/// own, which they do not see. wgpu's Metal backend counts no bytes: there
+/// the device's own figure (`currentAllocatedSize`), which counts every
+/// resource of this process's device, heaps included. Without it the
+/// render targets, the TAA history and the memory monitor's "other" all
+/// read zero on a Mac and an iPad.
+pub fn live_bytes(device: &wgpu::Device) -> u64 {
+    #[cfg(target_vendor = "apple")]
+    {
+        use objc2_metal::MTLDevice;
+        // SAFETY: the hal device is only borrowed for this call; MTLDevice
+        // is thread-safe and this property changes no state.
+        if let Some(hal) = unsafe { device.as_hal::<wgpu::hal::api::Metal>() } {
+            return hal.raw_device().currentAllocatedSize() as u64;
+        }
+    }
+    let live = device.get_internal_counters().hal;
+    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes()
 }
 
 /// What the app may still take before iPadOS ends it (`os_proc_available_memory`):

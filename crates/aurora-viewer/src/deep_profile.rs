@@ -579,6 +579,7 @@ mod tests {
                 peak_working_set: 3072 << 20,
                 private: 2560 << 20,
                 page_faults: 5000,
+                ..ProcessMemory::default()
             }),
             gpu: GpuMemory {
                 video: Some(aurora_render::vram::VideoMemory {

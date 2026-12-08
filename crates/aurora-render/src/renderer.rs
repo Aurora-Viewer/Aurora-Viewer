@@ -9401,8 +9401,7 @@ impl Backend {
 
     /// The bytes of the live textures and buffers (wgpu's counters).
     fn live_bytes(&self) -> u64 {
-        let live = self.device.get_internal_counters().hal;
-        (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64
+        crate::vram::live_bytes(&self.device)
     }
 
     /// The TAA history at the current size, measured (`taa_bytes`). A
@@ -12084,13 +12083,11 @@ impl Backend {
             return;
         };
         // the video memory at the photo's peak (its targets still alive)
-        let live = self.device.get_internal_counters().hal;
         log::info!(
-            "snapshot {} x {}: {} MB of textures, {} MB of buffers at its peak, {} sample(s) per pixel",
+            "snapshot {} x {}: {} MB of video memory at its peak, {} sample(s) per pixel",
             self.config.width,
             self.config.height,
-            live.texture_memory.read().max(0) >> 20,
-            live.buffer_memory.read().max(0) >> 20,
+            self.live_bytes() >> 20,
             self.msaa_samples
         );
         self.config.width = w;

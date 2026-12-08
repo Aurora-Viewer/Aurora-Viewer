@@ -290,6 +290,43 @@ pub fn in_background() -> bool {
     BACKGROUND.load(Ordering::Relaxed)
 }
 
+/// The app's memory against its limit, in the log (`iPadOS memory`): the
+/// footprint iPadOS ends the app past; what the GPU holds of it, split into
+/// the texture pages, the geometry arenas and the rest (render targets,
+/// probes, shadows, acceleration structures…); what else the app holds (the
+/// processor's side: decoded assets, the world, the caches); and what is
+/// left. iPadOS ends an app with no report and no last word, so these
+/// lines, every second near the limit, are what tells which side filled it.
+pub fn log_memory(device: &aurora_render::wgpu::Device, pages: u64, geometry: u64) {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+    }
+    let now = std::time::Instant::now();
+    let left = aurora_render::vram::app_memory_left();
+    if LAST
+        .get()
+        .is_some_and(|last| now.duration_since(last) < crate::sys_probe::memory_line_every(left))
+    {
+        return;
+    }
+    LAST.set(Some(now));
+    let Some(m) = crate::sys_probe::process_memory() else {
+        return;
+    };
+    let gpu = aurora_render::vram::live_bytes(device);
+    log::info!(
+        "iPadOS memory: {} MB footprint (peak {} MB): {} MB on the GPU ({} MB texture pages, {} MB geometry, {} MB the rest), {} MB else; {} MB left before the limit",
+        m.footprint >> 20,
+        m.peak_footprint >> 20,
+        gpu >> 20,
+        pages >> 20,
+        geometry >> 20,
+        gpu.saturating_sub(pages + geometry) >> 20,
+        m.footprint.saturating_sub(gpu) >> 20,
+        left >> 20
+    );
+}
+
 /// The keychain as the store of the remembered passwords and of the cache
 /// key (credentials.rs, cache_key.rs), before anything asks for an entry.
 pub fn credential_store() {
