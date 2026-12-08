@@ -16904,6 +16904,11 @@ lod-repair-bar-show-light = { $count ->
 lod-repair-bar-show-light-hint = Makes the objects drawn from a lighter version of their high level of detail flash for a moment.
 lod-repair-bar-both = Repaired and lightened, LOD factor { $factor }: { $fps } fps · { $triangles } triangles
 lod-repair-bar-lightened = Lightened, LOD factor { $factor }: { $fps } fps · { $triangles } triangles
+lod-repair-bar-gpu = GPU { $ms } ms
+lod-repair-bar-jobs = Last { $seconds } s: mesh jobs { $ms } ms of processor ({ $levels ->
+    [one] { $levels } level
+   *[other] { $levels } levels
+    }) · frames over { $slow } ms: { $count }, slowest { $worst } ms
 lod-repair-bar-global = Level of detail optimisation
 lod-repair-bar-global-hint = Turns the two settings below on or off together, and sets the level of detail factor to the value given for that side.
 lod-repair-bar-factor-on = LOD factor on

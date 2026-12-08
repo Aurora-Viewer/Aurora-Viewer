@@ -15023,7 +15023,7 @@ What the inventory must show with these scenarios:
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
-| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination, a global switch that changes the level of detail factor too, and the close-up of avatars (as uploaded or not, and its distance) |
+| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
@@ -16506,9 +16506,16 @@ What the inventory must show with these scenarios:
   the triangles drawn for each combination of the two switches shown so
   far, a mean of the last 240 frames shown that way (the 45 frames after a
   switch or a change of factor are left out, and another factor starts the
-  mean of its combination again). They grow the bar upwards: the controls
-  under them do not move. With vertical sync the frame rate is capped:
-  compare the triangles.
+  mean of its combination again), and the time of the graphics card over
+  the same frames when it reports one (`GPU … ms`). Under them, a line
+  gives the processor time of the mesh jobs (repaired levels and lighter
+  versions) over the last 10 seconds, the levels they made, and the frames
+  longer than 50 ms then with the longest: what the jobs cost while a
+  region arrives, or the first time a switch builds the other versions.
+  The bar writes the same to the log every 10 seconds (`lod repair bar:`),
+  to read a test on the grid afterwards. The lines grow the bar upwards:
+  the controls under them do not move. With vertical sync the frame rate
+  is capped: compare the time of the graphics card and the triangles.
 - **`AURORA_MESH_ORDER=asset`**: the triangles of every mesh face are drawn
   in the order the Legacy Viewer draws them, reordered for the vertex cache
   when the mesh is loaded (`LLVolumeFace::cacheOptimize`,

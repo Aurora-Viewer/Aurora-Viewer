@@ -16916,6 +16916,11 @@ lod-repair-bar-show-light = { $count ->
 lod-repair-bar-show-light-hint = Fait clignoter un instant les objets dessinés à partir d'une version allégée de leur niveau de détail haut.
 lod-repair-bar-both = Réparé et allégé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
 lod-repair-bar-lightened = Allégé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-gpu = GPU { $ms } ms
+lod-repair-bar-jobs = { $seconds } dernières s : calculs des meshes { $ms } ms de processeur ({ $levels ->
+    [one] { $levels } niveau
+   *[other] { $levels } niveaux
+    }) · images de plus de { $slow } ms : { $count }, la plus lente { $worst } ms
 lod-repair-bar-global = Optimisation des niveaux de détail
 lod-repair-bar-global-hint = Active ou désactive ensemble les deux réglages ci-dessous, et met le facteur LOD à la valeur donnée pour cet état.
 lod-repair-bar-factor-on = Facteur LOD activé

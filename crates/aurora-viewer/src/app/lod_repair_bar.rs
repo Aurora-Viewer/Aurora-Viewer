@@ -14,8 +14,13 @@
 //! - a switch for the close-up of avatars (what they wear as uploaded up
 //!   close, or from its lighter version at any distance) and the distance
 //!   of that close-up in a field (`Scene::worn_near`);
-//! - the frame rate and the triangles drawn, measured for each combination
-//!   of the two switches while it is the one shown.
+//! - the frame rate, the time of the graphics card and the triangles drawn,
+//!   measured for each combination of the two switches while it is the one
+//!   shown;
+//! - the processor time of the mesh jobs (repaired levels and lighter
+//!   versions) over the last seconds, and the frames that took long then:
+//!   what the jobs cost while a region arrives or a switch builds the other
+//!   versions. The same is written to the log every `RECENT`.
 //!
 //! The controls are the bottom of the bar and the measures stand over
 //! them: a line that comes in grows the bar upwards, and its left edge is
@@ -24,6 +29,7 @@
 use super::App;
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind};
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 /// How long the objects flash after a button.
@@ -36,6 +42,12 @@ const WINDOW: f32 = 240.0;
 const FACTORS: std::ops::RangeInclusive<f32> = 0.5..=4.0;
 /// From the middle of the screen to the left edge of the bar.
 const HALF_WIDTH: f32 = 300.0;
+/// How far back the line of the mesh jobs looks, and how often it is
+/// written to the log.
+const RECENT: Duration = Duration::from_secs(10);
+/// A frame longer than this is a hitch the eye sees (under 20 frames a
+/// second).
+const SLOW_MS: f32 = 50.0;
 
 /// What one mode cost while it was shown: running means, at one level of
 /// detail factor.
@@ -45,10 +57,14 @@ pub struct Cost {
     pub factor: f32,
     pub ms: f32,
     pub triangles: f32,
+    /// The time of the graphics card, over the frames it was given for
+    /// (none without timestamps).
+    gpu_frames: u32,
+    pub gpu_ms: f32,
 }
 
 impl Cost {
-    fn add(&mut self, factor: f32, ms: f32, triangles: u64) {
+    fn add(&mut self, factor: f32, ms: f32, triangles: u64, gpu_ms: Option<f32>) {
         if !ms.is_finite() || ms <= 0.0 {
             return;
         }
@@ -61,11 +77,40 @@ impl Cost {
         let share = 1.0 / (self.frames as f32).min(WINDOW);
         self.ms += (ms - self.ms) * share;
         self.triangles += (triangles as f32 - self.triangles) * share;
+        if let Some(gpu) = gpu_ms.filter(|g| g.is_finite() && *g > 0.0) {
+            self.gpu_frames = self.gpu_frames.saturating_add(1);
+            self.gpu_ms += (gpu - self.gpu_ms) * (1.0 / (self.gpu_frames as f32).min(WINDOW));
+        }
     }
 
     pub fn measured(&self) -> bool {
         self.frames > 0
     }
+
+    pub fn gpu_measured(&self) -> bool {
+        self.gpu_frames > 0
+    }
+}
+
+/// A frame of the last `RECENT`: when it ended, its time, and the time and
+/// the levels of the mesh jobs so far (`MeshStreamer::repairs`).
+#[derive(Clone, Copy, Debug)]
+struct Sample {
+    at: Instant,
+    ms: f32,
+    jobs_ms: f64,
+    levels: u64,
+}
+
+/// The mesh jobs and the long frames of the last `RECENT`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Recently {
+    pub seconds: f32,
+    pub jobs_ms: f64,
+    pub levels: u64,
+    /// Frames longer than `SLOW_MS`, and the longest.
+    pub slow: u32,
+    pub worst: f32,
 }
 
 /// A combination of the two settings, as an index of `State::costs`: the
@@ -89,6 +134,10 @@ pub struct State {
     /// settings on, and with both off. None until the bar is first shown,
     /// when the side the settings are on takes the factor in use.
     factors: Option<(f32, f32)>,
+    /// The frames of the last `RECENT`, oldest first.
+    recent: VecDeque<Sample>,
+    /// When the bar last wrote its measures to the log.
+    logged_at: Option<Instant>,
 }
 
 impl Default for State {
@@ -100,6 +149,8 @@ impl Default for State {
             settle: 0,
             costs: [Cost::default(); 4],
             factors: None,
+            recent: VecDeque::new(),
+            logged_at: None,
         }
     }
 }
@@ -125,7 +176,7 @@ fn switched(repair: bool, lighten: bool, (factor_on, factor_off): (f32, f32)) ->
 impl State {
     /// A frame drawn in `mode` at level of detail factor `factor`: its
     /// time and its triangles.
-    pub fn frame(&mut self, mode: usize, factor: f32, ms: f32, triangles: u64) {
+    pub fn frame(&mut self, mode: usize, factor: f32, ms: f32, triangles: u64, gpu_ms: Option<f32>) {
         if self.last.is_none_or(|(m, f)| m != mode || (f - factor).abs() > 1e-3) {
             self.last = Some((mode, factor));
             self.settle = SETTLE;
@@ -135,8 +186,43 @@ impl State {
             return;
         }
         if let Some(cost) = self.costs.get_mut(mode) {
-            cost.add(factor, ms, triangles);
+            cost.add(factor, ms, triangles, gpu_ms);
         }
+    }
+
+    /// A frame of `ms` ended `at`, with the mesh jobs at `jobs_ms` and
+    /// `levels` since the start: kept for `RECENT`.
+    fn note(&mut self, at: Instant, ms: f32, jobs_ms: f64, levels: u64) {
+        self.recent.push_back(Sample { at, ms, jobs_ms, levels });
+        while self.recent.front().is_some_and(|s| at.saturating_duration_since(s.at) > RECENT) {
+            self.recent.pop_front();
+        }
+    }
+
+    /// The mesh jobs and the long frames of the last `RECENT`: None before
+    /// two frames.
+    pub fn recently(&self) -> Option<Recently> {
+        let (first, last) = (self.recent.front()?, self.recent.back()?);
+        if self.recent.len() < 2 {
+            return None;
+        }
+        let times = self.recent.iter().map(|s| s.ms).filter(|ms| ms.is_finite());
+        Some(Recently {
+            seconds: last.at.saturating_duration_since(first.at).as_secs_f32(),
+            jobs_ms: (last.jobs_ms - first.jobs_ms).max(0.0),
+            levels: last.levels.saturating_sub(first.levels),
+            slow: times.clone().filter(|&ms| ms > SLOW_MS).count() as u32,
+            worst: times.fold(0.0, f32::max),
+        })
+    }
+
+    /// Whether the measures are due in the log (every `RECENT`).
+    fn log_due(&mut self, now: Instant) -> bool {
+        let due = self.logged_at.is_none_or(|at| now.saturating_duration_since(at) >= RECENT);
+        if due {
+            self.logged_at = Some(now);
+        }
+        due
     }
 
     /// What the lighter high levels draw changed (the close-up of avatars):
@@ -258,13 +344,32 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                     }
                     let (fps, triangles) = cost_text(cost);
                     let factor = factor_text(if cost.measured() { cost.factor } else { now.factor });
-                    let text = match shown {
+                    let mut text = match shown {
                         3 => aurora_i18n::tr!("lod-repair-bar-both", factor = factor, fps = fps, triangles = triangles),
                         1 => aurora_i18n::tr!("lod-repair-bar-repaired", factor = factor, fps = fps, triangles = triangles),
                         2 => aurora_i18n::tr!("lod-repair-bar-lightened", factor = factor, fps = fps, triangles = triangles),
                         _ => aurora_i18n::tr!("lod-repair-bar-uploaded", factor = factor, fps = fps, triangles = triangles),
                     };
+                    // (with vertical sync the frame rate is held: the
+                    // graphics card's time tells the modes apart)
+                    if cost.gpu_measured() {
+                        let ms = aurora_i18n::number(f64::from(cost.gpu_ms), 2);
+                        text = format!("{text} · {}", aurora_i18n::tr!("lod-repair-bar-gpu", ms = ms));
+                    }
                     let color = if shown == current { p.ink } else { p.muted };
+                    ui.label(egui::RichText::new(text).size(12.0).color(color));
+                }
+                if let Some(r) = state.recently() {
+                    let text = aurora_i18n::tr!(
+                        "lod-repair-bar-jobs",
+                        seconds = r.seconds.round() as i64,
+                        ms = aurora_i18n::integer(r.jobs_ms.round() as i64),
+                        levels = r.levels,
+                        slow = SLOW_MS as i64,
+                        count = r.slow,
+                        worst = aurora_i18n::integer(r.worst.round() as i64)
+                    );
+                    let color = if r.slow > 0 { p.ink } else { p.muted };
                     ui.label(egui::RichText::new(text).size(12.0).color(color));
                 }
                 ui.add_space(4.0);
@@ -386,8 +491,16 @@ impl App {
             .factors
             .get_or_insert_with(|| first_factors(now.repair, now.lighten, now.factor));
         if let Some(&ms) = self.perf.frame_ms.back() {
+            let gpu = self.last_render.gpu_ms;
             self.lod_repair_bar
-                .frame(mode(now.repair, now.lighten), now.factor, ms, self.last_render.triangles);
+                .frame(mode(now.repair, now.lighten), now.factor, ms, self.last_render.triangles, gpu);
+            let r = crate::scene::meshes::MeshStreamer::repairs();
+            let levels = r.rebuilt + r.reshaped + r.retextured + r.lightened + r.kept + r.high_lightened + r.high_kept;
+            let at = Instant::now();
+            self.lod_repair_bar.note(at, ms, r.ms + r.high_ms, levels);
+            if self.lod_repair_bar.log_due(at) {
+                self.log_lod_repair_bar(&now);
+            }
         }
         let mut save = true;
         match show(ctx, palette, &self.lod_repair_bar, &now) {
@@ -430,6 +543,55 @@ impl App {
         }
     }
 
+    /// The bar's measures in the log, every `RECENT`: the mode shown, the
+    /// means of each mode measured, and the jobs and long frames of the
+    /// last seconds, to read a test on the grid afterwards.
+    fn log_lod_repair_bar(&self, now: &Shown) {
+        let state = &self.lod_repair_bar;
+        let modes: Vec<String> = [(3usize, "both"), (1, "repaired"), (2, "lightened"), (0, "uploaded")]
+            .into_iter()
+            .filter(|(m, _)| state.costs[*m].measured())
+            .map(|(m, name)| {
+                let c = &state.costs[m];
+                format!(
+                    "{name} (factor {}) {:.1} fps, gpu {}, {:.0} triangles",
+                    c.factor,
+                    1000.0 / c.ms.max(0.01),
+                    if c.gpu_measured() {
+                        format!("{:.2} ms", c.gpu_ms)
+                    } else {
+                        "-".to_owned()
+                    },
+                    c.triangles
+                )
+            })
+            .collect();
+        let r = state.recently().unwrap_or_default();
+        log::info!(
+            "lod repair bar: shown {} (repair {}, lighten {}, factor {}, avatars as uploaded closer than {}); \
+             means: {}; last {:.0} s: {:.0} ms of mesh jobs, {} levels, {} frames over {SLOW_MS} ms, longest {:.0} ms",
+            mode(now.repair, now.lighten),
+            now.repair,
+            now.lighten,
+            now.factor,
+            if now.worn_original {
+                format!("{} m", now.worn_distance)
+            } else {
+                "off".to_owned()
+            },
+            if modes.is_empty() {
+                "none yet".to_owned()
+            } else {
+                modes.join("; ")
+            },
+            r.seconds,
+            r.jobs_ms,
+            r.levels,
+            r.slow,
+            r.worst
+        );
+    }
+
     /// The objects that flash now, for the scene's face selection overlay
     /// (every face of each): those drawn with a repaired level, or from a
     /// lighter high level.
@@ -460,18 +622,18 @@ mod tests {
         let (both, uploaded) = (mode(true, true), mode(false, false));
         assert_eq!((both, mode(true, false), mode(false, true), uploaded), (3, 1, 2, 0));
         for _ in 0..SETTLE {
-            state.frame(both, 2.0, 100.0, 9_000_000);
+            state.frame(both, 2.0, 100.0, 9_000_000, None);
         }
         assert!(!state.costs[both].measured());
         for _ in 0..50 {
-            state.frame(both, 2.0, 10.0, 1_000_000);
+            state.frame(both, 2.0, 10.0, 1_000_000, None);
         }
         assert!((state.costs[both].ms - 10.0).abs() < 1e-3 && (state.costs[both].triangles - 1e6).abs() < 1.0);
         assert!(!state.costs[uploaded].measured());
         // another mode: its own mean, the switch left out
-        state.frame(uploaded, 4.0, 500.0, 0);
+        state.frame(uploaded, 4.0, 500.0, 0, None);
         for _ in 0..SETTLE + 20 {
-            state.frame(uploaded, 4.0, 20.0, 3_000_000);
+            state.frame(uploaded, 4.0, 20.0, 3_000_000, None);
         }
         assert!((state.costs[uploaded].ms - 20.0).abs() < 1e-3 && (state.costs[uploaded].triangles - 3e6).abs() < 1.0);
         assert_eq!((state.costs[both].factor, state.costs[uploaded].factor), (2.0, 4.0));
@@ -480,16 +642,16 @@ mod tests {
         // the close-up of avatars changes what the lighter levels draw
         state.remeasure();
         assert!(!state.costs[both].measured() && state.costs[uploaded].measured());
-        state.frame(uploaded, 4.0, 500.0, 0);
+        state.frame(uploaded, 4.0, 500.0, 0, None);
         assert!((state.costs[uploaded].ms - 20.0).abs() < 1e-3, "the mode settles again");
         for _ in 0..SETTLE {
-            state.frame(uploaded, 4.0, 20.0, 3_000_000);
+            state.frame(uploaded, 4.0, 20.0, 3_000_000, None);
         }
         // a frame without a time counts for nothing, nor a mode there is not
-        state.frame(uploaded, 4.0, f32::NAN, 5);
-        state.frame(uploaded, 4.0, 0.0, 5);
+        state.frame(uploaded, 4.0, f32::NAN, 5, None);
+        state.frame(uploaded, 4.0, 0.0, 5, None);
         assert!((state.costs[uploaded].triangles - 3e6).abs() < 1.0);
-        state.frame(9, 4.0, 10.0, 5);
+        state.frame(9, 4.0, 10.0, 5, None);
     }
 
     /// Another level of detail factor draws other levels: the mode settles
@@ -498,14 +660,14 @@ mod tests {
     fn a_mode_is_measured_again_at_another_factor() {
         let mut state = State::default();
         for _ in 0..SETTLE + 10 {
-            state.frame(0, 4.0, 20.0, 3_000_000);
+            state.frame(0, 4.0, 20.0, 3_000_000, None);
         }
         assert!(state.costs[0].measured());
         for _ in 0..SETTLE {
-            state.frame(0, 2.0, 99.0, 9_000_000);
+            state.frame(0, 2.0, 99.0, 9_000_000, None);
         }
         assert!((state.costs[0].ms - 20.0).abs() < 1e-3, "the frames after the change are left out");
-        state.frame(0, 2.0, 10.0, 1_000_000);
+        state.frame(0, 2.0, 10.0, 1_000_000, None);
         assert_eq!(state.costs[0].factor, 2.0);
         assert!((state.costs[0].ms - 10.0).abs() < 1e-3 && (state.costs[0].triangles - 1e6).abs() < 1.0);
     }
@@ -522,6 +684,48 @@ mod tests {
         assert_eq!(switched(true, true, (2.0, 4.0)), (false, 4.0));
         assert_eq!(switched(false, false, (2.0, 4.0)), (true, 2.0));
         assert_eq!(switched(true, false, (1.5, 3.0)), (true, 1.5));
+    }
+
+    /// The graphics card's time is a mean of the frames that have one; a
+    /// time that is not a number counts for nothing.
+    #[test]
+    fn each_mode_keeps_the_time_of_the_graphics_card() {
+        let mut state = State::default();
+        for _ in 0..SETTLE {
+            state.frame(3, 2.0, 16.7, 1_000, Some(9.0));
+        }
+        assert!(!state.costs[3].gpu_measured());
+        state.frame(3, 2.0, 16.7, 1_000, None);
+        assert!(state.costs[3].measured() && !state.costs[3].gpu_measured());
+        for gpu in [Some(4.0), Some(f32::NAN), Some(f32::INFINITY), Some(-1.0), Some(6.0)] {
+            state.frame(3, 2.0, 16.7, 1_000, gpu);
+        }
+        assert!((state.costs[3].gpu_ms - 5.0).abs() < 1e-4, "{}", state.costs[3].gpu_ms);
+    }
+
+    /// The line of the jobs looks back `RECENT`: the processor time and the
+    /// levels in that while, the frames longer than `SLOW_MS` and the
+    /// longest.
+    #[test]
+    fn the_jobs_and_the_long_frames_of_the_last_seconds() {
+        let mut state = State::default();
+        let start = Instant::now();
+        assert!(state.recently().is_none());
+        state.note(start, 16.0, 100.0, 10);
+        assert!(state.recently().is_none());
+        state.note(start + Duration::from_secs(2), 80.0, 400.0, 25);
+        state.note(start + Duration::from_secs(4), f32::NAN, 450.0, 26);
+        state.note(start + Duration::from_secs(6), 60.0, 500.0, 30);
+        let r = state.recently().expect("frames");
+        assert_eq!((r.seconds, r.jobs_ms, r.levels, r.slow, r.worst), (6.0, 400.0, 20, 2, 80.0));
+        // the first frames leave the window
+        state.note(start + Duration::from_secs(13), 16.0, 500.0, 30);
+        let r = state.recently().expect("frames");
+        assert_eq!((r.seconds, r.jobs_ms, r.levels, r.slow, r.worst), (9.0, 50.0, 4, 1, 60.0));
+        // written to the log once in a while
+        assert!(state.log_due(start));
+        assert!(!state.log_due(start + Duration::from_secs(3)));
+        assert!(state.log_due(start + RECENT));
     }
 
     #[test]
