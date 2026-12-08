@@ -1303,9 +1303,9 @@ mod tests {
 
     /// #5999: the 32 MiB this limit was at first refused an account of
     /// 80,633 folders (a 38,770,590-byte reply). The parse of a skeleton
-    /// holds about the same heap per byte whatever its size (within 1 % from
-    /// 2,000 to 100,000 folders), so a small reply tells what one at the
-    /// limit takes.
+    /// asks for about the same bytes per byte of XML whatever its size
+    /// (within 2 % from 2,000 to 100,000 folders), so a small reply tells
+    /// what one at the limit takes.
     #[test]
     fn a_login_reply_at_its_limit_fits_its_tree_budget() {
         const { assert!(http_body::LOGIN_REPLY > 5 * 38_770_590) };
@@ -1316,12 +1316,17 @@ mod tests {
         assert!((460..=500).contains(&per_folder), "{per_folder} bytes per folder");
         let cost = aurora_llsd::xml::tree_cost(reply.as_bytes()).expect("a login reply") as u128;
         let at_limit = cost * http_body::LOGIN_REPLY as u128 / reply.len() as u128;
-        // a tenth to spare for the growth steps of the largest lists
-        assert!(
-            at_limit * 10 / 9 <= http_body::LOGIN_TREE_BYTES as u128,
-            "{at_limit} bytes for a reply at the limit, {} allowed",
-            http_body::LOGIN_TREE_BYTES
-        );
+        if cfg!(target_pointer_width = "64") {
+            // a tenth to spare for the growth steps of the largest lists
+            assert!(
+                at_limit * 10 / 9 <= http_body::LOGIN_TREE_BYTES as u128,
+                "{at_limit} bytes for a reply at the limit, {} allowed",
+                http_body::LOGIN_TREE_BYTES
+            );
+        } else {
+            // a 32-bit build stops well inside its address space instead
+            assert!(http_body::LOGIN_TREE_BYTES <= isize::MAX as usize / 2);
+        }
         // the cap of every other document would refuse it: the login needs its own
         assert!(at_limit > aurora_llsd::xml::MAX_TREE_BYTES as u128, "{at_limit}");
         // and a real login is held to these two

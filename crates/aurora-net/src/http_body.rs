@@ -36,17 +36,21 @@ pub const CAPABILITY_REPLY: usize = 32 * 1024 * 1024;
 /// at this limit, against an endless reply.
 pub const LOGIN_REPLY: usize = 256 * 1024 * 1024;
 
-/// The most heap the parse of the login reply may hold. Every other document
-/// is held to `aurora_llsd::xml::MAX_TREE_BYTES` (768 MiB), which a login
-/// reply passes at about 130,000 folders: the parse of a skeleton holds about
-/// 12.5 times the size of its XML, the allocator's share of its many small
-/// blocks included (test
-/// `login::tests::a_login_reply_at_its_limit_fits_its_tree_budget`). 16 times
-/// [`LOGIN_REPLY`] (4 GiB) leaves room for shorter folder names and for the
+/// The most bytes the parse of the login reply may hold at once. Every other
+/// document is held to `aurora_llsd::xml::MAX_TREE_BYTES` (512 MiB), which a
+/// login reply passes at about 120,000 folders: the parse of a skeleton asks
+/// the allocator for about 9 times the size of its XML (test
+/// `login::tests::a_login_reply_at_its_limit_fits_its_tree_budget`). 12 times
+/// [`LOGIN_REPLY`] (3 GiB) leaves room for shorter folder names and for the
 /// growth steps of the largest lists. The per-byte budget of the parser still
-/// applies under it. (A 32-bit build cannot hold that much: there it is the
-/// whole address space.)
-pub const LOGIN_TREE_BYTES: usize = LOGIN_REPLY.saturating_mul(16);
+/// applies under it.
+#[cfg(target_pointer_width = "64")]
+pub const LOGIN_TREE_BYTES: usize = 12 * LOGIN_REPLY;
+
+/// On 32-bit, half the largest block the allocator may give (1 GiB), well
+/// inside the address space: the largest login replies are refused there.
+#[cfg(not(target_pointer_width = "64"))]
+pub const LOGIN_TREE_BYTES: usize = isize::MAX as usize / 2;
 
 /// Inventory replies (AIS, inventory fetch capabilities, outfit and
 /// category reads): the contents of a folder or of a whole subtree, about

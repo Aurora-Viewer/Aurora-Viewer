@@ -11,25 +11,24 @@ use std::fmt;
 /// a few dozen levels deep at most (an inventory skeleton is about ten).
 const MAX_DEPTH: usize = 256;
 
-/// Heap allowed per input byte, as the parser counts it: every block it holds
-/// at once, spare room and the allocator's share included (see
-/// `tests/tree_heap.rs`). An inventory or a login reply takes 9 to 13, a
-/// text-heavy file near 1; the densest shapes, short elements each followed by
-/// a newline (two nodes for five bytes), up to 96. It was 32 when only the
-/// nodes in use were counted, and the heap really held was then up to three
-/// times that.
-const TREE_BYTES_PER_INPUT_BYTE: usize = 128;
+/// Bytes allowed per input byte: what the parse asks the allocator to hold
+/// at once, spare room included (see `tests/tree_heap.rs`). A login reply
+/// asks for 9, an inventory reply 6.5, a text-heavy file about 1; the densest
+/// shapes, short elements each followed by a newline (two nodes for five
+/// bytes), up to 83. It was 32 when only the nodes in use were counted, which
+/// let those through while they asked for more than twice that.
+const TREE_BYTES_PER_INPUT_BYTE: usize = 96;
 /// Small documents are never refused by the per-byte rule.
 const TREE_BYTES_FLOOR: usize = 64 * 1024;
-/// Hard cap on the heap one parse holds, whatever the input size. A reply is
-/// capped on its way in (see `aurora-net`'s `http_body`), so this stops a
+/// Hard cap on the bytes one parse holds, whatever the input size. A reply
+/// is capped on its way in (see `aurora-net`'s `http_body`), so this stops a
 /// document that is small enough to download but expands into a huge tree.
-/// An inventory reply takes about 9 times its size, so one at its read limit
-/// (64 MiB) takes about 580 MiB, and a COLLADA import, mostly text, about its
-/// own size: both stay under it. It was 512 MiB when only the nodes in use
-/// were counted, which let the same replies through. The login reply alone
-/// may be larger than that and gives its own cap ([`parse_with_max_tree`]).
-pub const MAX_TREE_BYTES: usize = 768 * 1024 * 1024;
+/// An inventory reply asks for about 6.5 times its size, so one at its read
+/// limit (64 MiB) for about 420 MiB, and a COLLADA import, mostly text, about
+/// its own size: both stay under it. The login reply alone may be larger than
+/// that and gives its own cap ([`parse_with_max_tree`]). What the allocator
+/// adds to each block is its own, and not counted.
+pub const MAX_TREE_BYTES: usize = 512 * 1024 * 1024;
 
 /// The message of the error that refuses a tree over its budget, so that a
 /// caller can tell it from a malformed document.
@@ -100,9 +99,9 @@ impl Element {
 struct Parser<'a> {
     src: &'a [u8],
     pos: usize,
-    /// Heap the parse may hold at once.
+    /// Bytes the parse may hold at once, as asked of the allocator.
     budget: usize,
-    /// Heap the parse holds now: the tree made so far and its working lists.
+    /// Bytes the parse holds now: the tree made so far and its working lists.
     live: usize,
     /// The most `live` has been.
     peak: usize,
@@ -134,32 +133,50 @@ impl<'a> Parser<'a> {
         }
     }
 
-    /// Count a block of `bytes` before it is allocated.
+    /// Count a block of `bytes` before it is allocated. A sum that does not
+    /// fit counts as over the budget, whatever the budget.
     fn alloc(&mut self, bytes: usize) -> Result<(), XmlError> {
-        let live = self.live.saturating_add(heap(bytes));
-        if live > self.budget {
-            return Err(self.err(TOO_LARGE));
+        match self.live.checked_add(bytes) {
+            Some(live) if live <= self.budget => {
+                self.live = live;
+                self.peak = self.peak.max(live);
+                Ok(())
+            }
+            _ => Err(self.err(TOO_LARGE)),
         }
-        self.live = live;
-        self.peak = self.peak.max(live);
-        Ok(())
+    }
+
+    /// Count `count` slots of `slot` bytes before they are allocated.
+    fn alloc_slots(&mut self, count: usize, slot: usize) -> Result<(), XmlError> {
+        let bytes = count.checked_mul(slot).ok_or_else(|| self.err(TOO_LARGE))?;
+        self.alloc(bytes)
     }
 
     /// Count a block of `bytes` as given back.
     fn free(&mut self, bytes: usize) {
-        self.live = self.live.saturating_sub(heap(bytes));
+        self.live = self.live.saturating_sub(bytes);
     }
 
-    /// Room for one more pending child. The list grows by doubling, and the
-    /// new block is counted before the old one is given back: both are held
-    /// while it is copied.
+    /// Grow `list` to `grown` slots of `slot` bytes. The new block is counted
+    /// before the old one is given back (both are held while it is copied),
+    /// and a block the allocator cannot give is refused, not a panic.
+    fn grow<T>(&mut self, list: &mut Vec<T>, grown: usize, slot: usize) -> Result<(), XmlError> {
+        let cap = list.capacity();
+        self.alloc_slots(grown, slot)?;
+        list.try_reserve_exact(grown - list.len()).map_err(|_| self.err(TOO_LARGE))?;
+        self.free(cap * slot);
+        Ok(())
+    }
+
+    /// Room for one more pending child. The list grows by doubling.
     fn reserve_child(&mut self) -> Result<(), XmlError> {
         let cap = self.pending.capacity();
         if self.pending.len() == cap {
-            let grown = (cap * 2).max(16);
-            self.alloc(grown * NODE_COST)?;
-            self.pending.reserve_exact(grown - self.pending.len());
-            self.free(cap * NODE_COST);
+            let grown = cap.checked_mul(2).ok_or_else(|| self.err(TOO_LARGE))?.max(16);
+            let mut pending = std::mem::take(&mut self.pending);
+            let grew = self.grow(&mut pending, grown, NODE_COST);
+            self.pending = pending;
+            grew?;
         }
         Ok(())
     }
@@ -172,27 +189,26 @@ impl<'a> Parser<'a> {
     /// Room for `more` bytes of text, grown as [`Parser::reserve_child`].
     fn reserve_text(&mut self, more: usize) -> Result<(), XmlError> {
         let cap = self.text.capacity();
-        let needed = self.text.len().saturating_add(more);
+        let needed = self.text.len().checked_add(more).ok_or_else(|| self.err(TOO_LARGE))?;
         if needed > cap {
-            let grown = needed.max(cap * 2).max(64);
-            self.alloc(grown)?;
-            self.text.reserve_exact(grown - self.text.len());
-            self.free(cap);
+            let grown = needed.max(cap.saturating_mul(2)).max(64);
+            let mut text = std::mem::take(&mut self.text);
+            let grew = self.grow(&mut text, grown, 1);
+            self.text = text;
+            grew?;
         }
         Ok(())
     }
 
-    /// An owned copy of `bytes`, counted. Bytes that are not UTF-8 are
-    /// replaced (up to three bytes for one), so the copy is made before it is
-    /// counted; it is never larger than three times its piece of the input.
+    /// An owned copy of `bytes`, counted before it is made. Bytes that are
+    /// not UTF-8 are replaced as `String::from_utf8_lossy` replaces them.
     fn string(&mut self, bytes: &[u8]) -> Result<String, XmlError> {
-        let s = String::from_utf8_lossy(bytes);
-        let size = match &s {
-            std::borrow::Cow::Borrowed(b) => b.len(),
-            std::borrow::Cow::Owned(o) => o.capacity(),
-        };
-        self.alloc(size)?;
-        Ok(s.into_owned())
+        let len = lossy_len(bytes);
+        self.alloc(len)?;
+        let mut s = String::new();
+        s.try_reserve_exact(len).map_err(|_| self.err(TOO_LARGE))?;
+        push_lossy(bytes, &mut s);
+        Ok(s)
     }
 
     fn peek(&self) -> Option<u8> {
@@ -282,10 +298,34 @@ impl<'a> Parser<'a> {
         Ok(())
     }
 
-    /// Append decoded or CDATA text to the pending text.
+    /// Append CDATA to the pending text, as it is.
     fn add_text(&mut self, bytes: &[u8]) -> Result<(), XmlError> {
         self.reserve_text(bytes.len())?;
         self.text.extend_from_slice(bytes);
+        Ok(())
+    }
+
+    /// Append a run of text to the pending text, its entities decoded in
+    /// place (never longer than the raw run) and, as [`unescape`] does, its
+    /// bytes that are not UTF-8 replaced, run by run.
+    fn add_decoded(&mut self, raw: &[u8]) -> Result<(), XmlError> {
+        self.reserve_text(raw.len())?;
+        let from = self.text.len();
+        decode_into(raw, &mut self.text);
+        if std::str::from_utf8(&self.text[from..]).is_err() {
+            // the replaced run is made aside, counted, then takes the raw one's place
+            let mut text = std::mem::take(&mut self.text);
+            let fixed = self.string(&text[from..]);
+            text.truncate(from);
+            self.text = text;
+            let fixed = fixed?;
+            let grew = self.reserve_text(fixed.len());
+            if grew.is_ok() {
+                self.text.extend_from_slice(fixed.as_bytes());
+            }
+            self.free(fixed.len());
+            grew?;
+        }
         Ok(())
     }
 
@@ -294,8 +334,11 @@ impl<'a> Parser<'a> {
     fn close(&mut self, start: usize, el: &mut Element) -> Result<(), XmlError> {
         let count = self.pending.len() - start;
         if count > 0 {
-            self.alloc(count * NODE_COST)?;
-            el.children = self.pending.drain(start..).collect();
+            self.alloc_slots(count, NODE_COST)?;
+            let mut children = Vec::new();
+            children.try_reserve_exact(count).map_err(|_| self.err(TOO_LARGE))?;
+            children.extend(self.pending.drain(start..));
+            el.children = children;
         }
         Ok(())
     }
@@ -355,16 +398,20 @@ impl<'a> Parser<'a> {
                     let cap = el.attrs.capacity();
                     if el.attrs.len() == cap {
                         // grown as the pending children, but kept: few elements have many
-                        let grown = (cap * 2).max(4);
-                        self.alloc(grown * ATTR_COST)?;
-                        el.attrs.reserve_exact(grown - el.attrs.len());
-                        self.free(cap * ATTR_COST);
+                        let grown = cap.saturating_mul(2).max(4);
+                        self.grow(&mut el.attrs, grown, ATTR_COST)?;
                     }
-                    // (the decoded copy is never longer than the raw bytes,
-                    // nor than three times them with replacement characters)
-                    let v = unescape(raw);
-                    self.alloc(v.capacity())?;
-                    el.attrs.push((k, v));
+                    // decoded in the text buffer, empty in a start tag (the
+                    // parent's text became a node before it), then copied
+                    debug_assert!(self.text.is_empty());
+                    let decoded = self.add_decoded(raw).and_then(|()| {
+                        let text = std::mem::take(&mut self.text);
+                        let v = self.string(&text);
+                        self.text = text;
+                        v
+                    });
+                    self.text.clear();
+                    el.attrs.push((k, decoded?));
                 }
                 None => return Err(self.err("eof in tag")),
             }
@@ -380,7 +427,7 @@ impl<'a> Parser<'a> {
                 self.pos += 2;
                 // (compared where it lies, not copied)
                 let end = self.name_bytes()?;
-                if String::from_utf8_lossy(end) != el.name {
+                if !lossy_eq(end, &el.name) {
                     return Err(self.err("mismatched end tag"));
                 }
                 self.skip_ws();
@@ -410,9 +457,8 @@ impl<'a> Parser<'a> {
                 while self.peek().is_some_and(|c| c != b'<') {
                     self.pos += 1;
                 }
-                // (a short-lived copy, freed before the next is made)
-                let decoded = unescape(&self.src[from..self.pos]);
-                self.add_text(decoded.as_bytes())?;
+                let src = self.src;
+                self.add_decoded(&src[from..self.pos])?;
             }
         }
     }
@@ -422,21 +468,41 @@ impl<'a> Parser<'a> {
 const NODE_COST: usize = size_of::<Node>();
 /// One attribute pair in its element's list, before the bytes of its strings.
 const ATTR_COST: usize = size_of::<(String, String)>();
-/// The allocator's granule: a block and its header (half a granule) are
-/// rounded up to it, and no block is smaller than two (glibc's chunks; the
-/// Windows heap and mimalloc, the viewer's, take less).
-const ALLOC_GRANULE: usize = 2 * size_of::<usize>();
+/// The length `String::from_utf8_lossy` gives `bytes`: each invalid
+/// sequence becomes one U+FFFD.
+fn lossy_len(bytes: &[u8]) -> usize {
+    bytes
+        .utf8_chunks()
+        .map(|c| c.valid().len() + if c.invalid().is_empty() { 0 } else { '\u{FFFD}'.len_utf8() })
+        .sum()
+}
 
-/// What a block of `bytes` takes from the allocator.
-fn heap(bytes: usize) -> usize {
-    if bytes == 0 {
-        0
-    } else {
-        bytes
-            .saturating_add(ALLOC_GRANULE / 2)
-            .next_multiple_of(ALLOC_GRANULE)
-            .max(2 * ALLOC_GRANULE)
+/// Append `bytes` to `out` as `String::from_utf8_lossy` would read them.
+fn push_lossy(bytes: &[u8], out: &mut String) {
+    for chunk in bytes.utf8_chunks() {
+        out.push_str(chunk.valid());
+        if !chunk.invalid().is_empty() {
+            out.push('\u{FFFD}');
+        }
     }
+}
+
+/// Whether `String::from_utf8_lossy(bytes)` is `s`, without making it.
+fn lossy_eq(bytes: &[u8], s: &str) -> bool {
+    let mut rest = s;
+    for chunk in bytes.utf8_chunks() {
+        let Some(after) = rest.strip_prefix(chunk.valid()) else {
+            return false;
+        };
+        rest = after;
+        if !chunk.invalid().is_empty() {
+            let Some(after) = rest.strip_prefix('\u{FFFD}') else {
+                return false;
+            };
+            rest = after;
+        }
+    }
+    rest.is_empty()
 }
 
 /// Decode XML entities in raw text.
@@ -445,6 +511,14 @@ pub fn unescape(raw: &[u8]) -> String {
         return String::from_utf8_lossy(raw).into_owned();
     }
     let mut out: Vec<u8> = Vec::with_capacity(raw.len());
+    decode_into(raw, &mut out);
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Append `raw` to `out` with its entities decoded. The decoded bytes are
+/// never more than the raw ones: the shortest entity, `&#9;`, is four bytes
+/// for one, and a character of four bytes takes at least `&#65536;`.
+fn decode_into(raw: &[u8], out: &mut Vec<u8>) {
     let mut i = 0;
     while i < raw.len() {
         if raw[i] == b'&' {
@@ -464,7 +538,6 @@ pub fn unescape(raw: &[u8]) -> String {
         out.push(raw[i]);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
 }
 
 /// The character an entity name (the bytes between `&` and `;`) stands for.
@@ -502,7 +575,7 @@ pub fn escape(s: &str, out: &mut String) {
     }
 }
 
-/// Heap a parse may hold for an input of `len` bytes, at most
+/// Bytes a parse may hold for an input of `len` bytes, at most
 /// `max_tree_bytes`.
 fn tree_budget(len: usize, max_tree_bytes: usize) -> usize {
     len.saturating_mul(TREE_BYTES_PER_INPUT_BYTE)
@@ -525,9 +598,9 @@ pub fn parse_with_max_tree(src: &[u8], max_tree_bytes: usize) -> Result<Element,
     run(Parser::new(src, tree_budget(src.len(), max_tree_bytes))).map(|(root, _)| root)
 }
 
-/// The most heap [`parse`] holds at once for `src`, as its budget counts it
-/// (the tree, its working lists and the allocator's share of each block),
-/// whatever the budget. The callers' limits are checked against it.
+/// The most bytes [`parse`] asks the allocator to hold at once for `src`, as
+/// its budget counts them (the tree and its working lists), whatever the
+/// budget. The callers' limits are checked against it.
 pub fn tree_cost(src: &[u8]) -> Result<usize, XmlError> {
     run(Parser::new(src, usize::MAX)).map(|(_, peak)| peak)
 }
@@ -668,11 +741,11 @@ mod tests {
     #[test]
     fn the_budget_grows_with_the_input_up_to_the_cap() {
         assert_eq!(tree_budget(0, MAX_TREE_BYTES), TREE_BYTES_FLOOR);
-        assert_eq!(tree_budget(1000, MAX_TREE_BYTES), TREE_BYTES_FLOOR + 128_000);
+        assert_eq!(tree_budget(1000, MAX_TREE_BYTES), TREE_BYTES_FLOOR + 96_000);
         assert_eq!(tree_budget(MAX_TREE_BYTES, MAX_TREE_BYTES), MAX_TREE_BYTES);
         assert_eq!(tree_budget(usize::MAX, MAX_TREE_BYTES), MAX_TREE_BYTES);
         // a larger cap of the caller's lifts the cap only, not the per-byte rule
-        assert_eq!(tree_budget(1000, 4 * MAX_TREE_BYTES), TREE_BYTES_FLOOR + 128_000);
+        assert_eq!(tree_budget(1000, 4 * MAX_TREE_BYTES), TREE_BYTES_FLOOR + 96_000);
         assert_eq!(tree_budget(MAX_TREE_BYTES, 4 * MAX_TREE_BYTES), 4 * MAX_TREE_BYTES);
     }
 
@@ -694,7 +767,7 @@ mod tests {
         let src = b"<a>t<b x='1'/></a>";
         // the strings a, t, b, x and 1; the text buffer; the pending list;
         // b's list of attributes; a's list of its two children
-        let cost = 5 * heap(1) + heap(64) + heap(16 * NODE_COST) + heap(4 * ATTR_COST) + heap(2 * NODE_COST);
+        let cost = 5 + 64 + 16 * NODE_COST + 4 * ATTR_COST + 2 * NODE_COST;
         assert_eq!(tree_cost(src), Ok(cost));
         let mut p = Parser::new(src, cost);
         assert!(p.element(0).is_ok());
@@ -716,13 +789,44 @@ mod tests {
     }
 
     #[test]
-    fn a_block_is_counted_with_the_allocator_s_share() {
-        assert_eq!(heap(0), 0);
-        // no block under two granules (32 bytes on 64-bit)
-        assert_eq!(heap(1), 2 * ALLOC_GRANULE);
-        assert_eq!(heap(ALLOC_GRANULE), 2 * ALLOC_GRANULE);
-        // the header takes half a granule: 36 bytes take 48 on 64-bit
-        assert_eq!(heap(ALLOC_GRANULE * 3 / 2), 2 * ALLOC_GRANULE);
-        assert_eq!(heap(ALLOC_GRANULE * 3 / 2 + 1), 3 * ALLOC_GRANULE);
+    fn an_overflowing_count_or_an_impossible_block_is_refused_not_a_panic() {
+        // the largest budget still refuses a sum that does not fit
+        let mut p = Parser::new(b"", usize::MAX);
+        assert!(p.alloc(usize::MAX - 10).is_ok());
+        assert_eq!(p.alloc(11).unwrap_err().msg, TOO_LARGE);
+        assert_eq!(p.live, usize::MAX - 10);
+        // slots whose size does not fit
+        let mut p = Parser::new(b"", usize::MAX);
+        assert_eq!(p.alloc_slots(usize::MAX / 2, NODE_COST).unwrap_err().msg, TOO_LARGE);
+        assert_eq!(p.live, 0);
+        // a block over what the allocator may give (`isize::MAX`) is refused
+        // before anything is asked of it
+        let mut p = Parser::new(b"", usize::MAX);
+        let mut list: Vec<Node> = Vec::new();
+        let too_many = isize::MAX as usize / NODE_COST + 1;
+        assert_eq!(p.grow(&mut list, too_many, NODE_COST).unwrap_err().msg, TOO_LARGE);
+        assert_eq!(list.capacity(), 0);
+    }
+
+    #[test]
+    fn bytes_that_are_not_utf8_read_as_from_utf8_lossy_reads_them() {
+        for bytes in [&b"plain"[..], b"a\xFFb", b"\xE2\x82", b"\xF0\x9F\x98\x80\xC0", b"", b"\xFF\xFE"] {
+            let lossy = String::from_utf8_lossy(bytes);
+            let mut pushed = String::new();
+            push_lossy(bytes, &mut pushed);
+            assert_eq!(pushed, lossy, "{bytes:?}");
+            assert_eq!(lossy_len(bytes), lossy.len(), "{bytes:?}");
+            assert!(lossy_eq(bytes, &lossy), "{bytes:?}");
+            assert!(!lossy_eq(bytes, &format!("{lossy}x")), "{bytes:?}");
+        }
+        let root = parse(b"<a\xFF x='\xFE&amp;'>t\xFF&lt;<![CDATA[\xC0]]></a\xFF>").expect("a document");
+        assert_eq!(root.name, "a\u{FFFD}");
+        assert_eq!(root.attr("x"), Some("\u{FFFD}&"));
+        // a decoded run is replaced on its own, as `unescape` did; CDATA when
+        // the text becomes a node
+        assert_eq!(root.text(), "t\u{FFFD}<\u{FFFD}");
+        // end tags compare as the names read, as before
+        assert!(parse(b"<a\xFF></a\xFE>").is_ok());
+        assert_eq!(parse(b"<a\xFF></a>").unwrap_err().msg, "mismatched end tag");
     }
 }

@@ -1,11 +1,12 @@
 //! The XML parser's heap budget against the heap really asked for.
 //!
-//! The parser refuses a tree once its estimate of the heap held passes the
-//! budget (`xml::tree_cost`). This test binary counts every allocation of its
-//! own thread and checks, on documents shaped like the real ones and on the
-//! dense shapes a hostile server could send, that the estimate is never under
-//! the most the parse really held: the budget is a bound on memory, not a
-//! guess at it.
+//! The parser refuses a document once the bytes it has asked the allocator
+//! to hold at once pass its budget (`xml::tree_cost`). This test binary counts
+//! every allocation of its own thread and checks, on documents shaped like the
+//! real ones and on the shapes a hostile server could send, that the count is
+//! never under what the parse really asked for, refused documents included.
+//! What the allocator adds to each block (its rounding and headers) is its
+//! own, and not counted.
 
 use aurora_llsd::xml;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -66,13 +67,20 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static GLOBAL: Counting = Counting;
 
-/// The most heap `xml::parse` held for `doc`, beyond what was held before.
-fn measured(doc: &[u8]) -> usize {
+/// The most bytes `parse` held at once, beyond what was held before.
+fn peak_of(parse: impl FnOnce()) -> usize {
     let before = LIVE.with(Cell::get);
     PEAK.with(|peak| peak.set(before));
-    // (`tree_cost` parses with no budget, and drops the tree)
-    xml::tree_cost(doc).expect("a document");
+    parse();
     PEAK.with(Cell::get) - before
+}
+
+/// The most bytes a parse of `doc` held, with no budget.
+fn measured(doc: &[u8]) -> usize {
+    // (`tree_cost` parses with no budget, and drops the tree)
+    peak_of(|| {
+        xml::tree_cost(doc).expect("a document");
+    })
 }
 
 /// A login reply as the login server writes it (Python's xmlrpc.client: a
@@ -159,8 +167,31 @@ fn shapes() -> Vec<(&'static str, Vec<u8>)> {
         let _ = write!(attrs, " k{i}='v'");
     }
     attrs.push_str("/></r>");
+    let mut entity_text = String::from("<r>");
+    for i in 0..20_000 {
+        let _ = write!(entity_text, "a&amp;b&#233;&#x1F600;{i}&lt;");
+    }
+    entity_text.push_str("</r>");
+    // text that grows the buffer piece by piece, between comments and CDATA
+    let mut growing = String::from("<r>");
+    for i in 0..20_000 {
+        let _ = write!(growing, "run {i} <!-- c --><![CDATA[ and ]]>");
+    }
+    growing.push_str("</r>");
+    let mut invalid = b"<r\xFF x='\xFE&amp;\xC0'>".to_vec();
+    for _ in 0..20_000 {
+        invalid.extend_from_slice(b"<a\xFF k='\xF0\x9F'>t\xFF&lt;\xE2\x82<![CDATA[\xC0]]></a\xFE>");
+    }
+    invalid.extend_from_slice(b"</r\xFF>");
     vec![
         ("login reply", login_reply(2_000)),
+        (
+            "entity-heavy attribute",
+            format!("<r a='{}'/>", "&amp;".repeat(100_000)).into_bytes(),
+        ),
+        ("entity-heavy text", entity_text.into_bytes()),
+        ("growing text", growing.into_bytes()),
+        ("bytes that are not UTF-8", invalid),
         ("inventory reply", inventory_reply(1_000)),
         ("COLLADA", collada_like(20)),
         ("pretty LLSD undef lines", flood("<undef />\n", 50_000)),
@@ -175,8 +206,27 @@ fn the_budget_is_never_under_the_heap_the_parse_holds() {
     for (name, doc) in shapes() {
         let cost = xml::tree_cost(&doc).expect("a document");
         let real = measured(&doc);
-        assert!(cost >= real, "{name}: counted {cost} bytes, held {real}");
-        // the allocator's share keeps it above, not far above
-        assert!(cost <= 3 * real, "{name}: counted {cost} bytes, held {real}");
+        assert!(cost >= real, "{name}: counted {cost} bytes, asked for {real}");
+        // and it counts what it asks for, not more
+        assert!(cost <= real + real / 10, "{name}: counted {cost} bytes, asked for {real}");
+    }
+}
+
+#[test]
+fn a_refused_document_never_held_more_than_its_cap() {
+    for (name, doc) in shapes() {
+        let cost = xml::tree_cost(&doc).expect("a document");
+        for cap in [cost / 2, cost - 1, cost / 50] {
+            let mut refused = None;
+            let real = peak_of(|| refused = Some(xml::parse_with_max_tree(&doc, cap)));
+            let refused = refused.expect("parsed");
+            assert!(
+                matches!(&refused, Err(e) if e.msg == xml::TOO_LARGE),
+                "{name} under {cap}: {:?}",
+                refused.as_ref().map(|_| ())
+            );
+            drop(refused);
+            assert!(real <= cap, "{name}: asked for {real} bytes under a cap of {cap}");
+        }
     }
 }
