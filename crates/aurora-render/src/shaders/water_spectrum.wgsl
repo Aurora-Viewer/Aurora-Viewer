@@ -60,7 +60,12 @@ struct WaterSeaAt { depth: f32, slope: vec2<f32>, shelter: f32, cap: f32, phase:
 // camera (water_fx_ocean_fold_foam); only the whitecaps' test reads it, the
 // slope and the light keep `jacobian`, as consistent with the slope.
 struct WaterOceanAt { offset: vec3<f32>, slope: vec2<f32>, jacobian: vec3<f32>, foam: f32, fold: vec3<f32> };
-const WATER_OCEAN_NONE=WaterOceanAt(vec3<f32>(0.0),vec2<f32>(0.0),vec3<f32>(0.0),0.0,vec3<f32>(0.0));
+// No spectrum: all zero. A function, not a module constant: Metal refuses a
+// program-scope constant of this struct, whose vec3s naga packs
+// (`packed_float3`) and so builds with a global constructor.
+fn water_ocean_none() -> WaterOceanAt {
+    return WaterOceanAt(vec3<f32>(0.0), vec2<f32>(0.0), vec3<f32>(0.0), 0.0, vec3<f32>(0.0));
+}
 // `swash`: how much of the surface here is the swash running up the beach
 // and draining back (its foam is the lace of water_swash_foam). `linger`:
 // the wind sea's folding now or in the last seconds (water_fft.rs), the

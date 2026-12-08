@@ -4231,7 +4231,7 @@ fn water_fx_sea_cell(p: vec2<f32>) -> WaterSeaCell {
 // (water_ocean_weights): the open sea's two, or the lakes' chop over a
 // short fetch (the third cascade, `sea.lake`).
 fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> WaterOceanAt {
-    var o=WATER_OCEAN_NONE;
+    var o=water_ocean_none();
     if(water_fx.sea.shore.w<=0.0){return o;}
     let shares=water_ocean_weights(at.chop);
     for(var c=0;c<3;c++){
@@ -4780,7 +4780,7 @@ fn water_caustic_light(pos:vec3<f32>,normal:vec3<f32>)->vec3<f32> {
         let at=water_fx_sea_at(project);
         // (the spectrum's chop left out: the micro waves' map draws the short
         // caustics, and its texture reads would cost every lit pixel underwater)
-        project-=water_sea(project,frame.camera_pos.w,water_fx.counts.w,sea,at,WATER_OCEAN_NONE,0.0).gradient*min(depth,7.0)*0.25;
+        project-=water_sea(project,frame.camera_pos.w,water_fx.counts.w,sea,at,water_ocean_none(),0.0).gradient*min(depth,7.0)*0.25;
         rough=clamp(sea.frame.w*clamp(at.chop,0.0,1.0)*clamp(at.shelter,0.0,1.0),0.0,1.0);
     } else {
         // (low quality: the light stays where the swell would sway it, and

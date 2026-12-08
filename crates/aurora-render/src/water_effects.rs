@@ -2099,9 +2099,9 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
     at.chop=array<f32,3>(1.0,0.6,0.3)[query%3u];
     var here=at;
     var p=xy;
-    for(var i=0u;i<3u;i++){here.phase=at.phase+dot(at.wave,p-xy);p=xy-water_sea(p,time,quality,sea,here,WATER_OCEAN_NONE,0.0).offset.xy;}
+    for(var i=0u;i<3u;i++){here.phase=at.phase+dot(at.wave,p-xy);p=xy-water_sea(p,time,quality,sea,here,water_ocean_none(),0.0).offset.xy;}
     here.phase=at.phase+dot(at.wave,p-xy);
-    result[id.x]=vec4<f32>(20.0+water_sea(p,time,quality,sea,here,WATER_OCEAN_NONE,0.0).offset.z,0.0,0.0,0.0);
+    result[id.x]=vec4<f32>(20.0+water_sea(p,time,quality,sea,here,water_ocean_none(),0.0).offset.z,0.0,0.0,0.0);
 }
 "#
         );
