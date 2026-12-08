@@ -203,7 +203,9 @@ impl<'a> Parser<'a> {
     /// An owned copy of `bytes`, counted before it is made. Bytes that are
     /// not UTF-8 are replaced as `String::from_utf8_lossy` replaces them.
     fn string(&mut self, bytes: &[u8]) -> Result<String, XmlError> {
-        let len = lossy_len(bytes);
+        // a length past usize (each invalid byte can grow to three) is
+        // refused like any other block over the budget
+        let len = lossy_len(bytes).ok_or_else(|| self.err(TOO_LARGE))?;
         self.alloc(len)?;
         let mut s = String::new();
         s.try_reserve_exact(len).map_err(|_| self.err(TOO_LARGE))?;
@@ -469,12 +471,13 @@ const NODE_COST: usize = size_of::<Node>();
 /// One attribute pair in its element's list, before the bytes of its strings.
 const ATTR_COST: usize = size_of::<(String, String)>();
 /// The length `String::from_utf8_lossy` gives `bytes`: each invalid
-/// sequence becomes one U+FFFD.
-fn lossy_len(bytes: &[u8]) -> usize {
-    bytes
-        .utf8_chunks()
-        .map(|c| c.valid().len() + if c.invalid().is_empty() { 0 } else { '\u{FFFD}'.len_utf8() })
-        .sum()
+/// sequence becomes one U+FFFD. `None` when it does not fit a `usize`
+/// (a 32-bit slice of invalid bytes can decode to over 4 GiB).
+fn lossy_len(bytes: &[u8]) -> Option<usize> {
+    bytes.utf8_chunks().try_fold(0usize, |len, c| {
+        let replacement = if c.invalid().is_empty() { 0 } else { '\u{FFFD}'.len_utf8() };
+        len.checked_add(c.valid().len())?.checked_add(replacement)
+    })
 }
 
 /// Append `bytes` to `out` as `String::from_utf8_lossy` would read them.
@@ -815,7 +818,7 @@ mod tests {
             let mut pushed = String::new();
             push_lossy(bytes, &mut pushed);
             assert_eq!(pushed, lossy, "{bytes:?}");
-            assert_eq!(lossy_len(bytes), lossy.len(), "{bytes:?}");
+            assert_eq!(lossy_len(bytes), Some(lossy.len()), "{bytes:?}");
             assert!(lossy_eq(bytes, &lossy), "{bytes:?}");
             assert!(!lossy_eq(bytes, &format!("{lossy}x")), "{bytes:?}");
         }
