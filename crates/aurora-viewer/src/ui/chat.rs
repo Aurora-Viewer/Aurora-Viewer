@@ -1173,6 +1173,48 @@ pub fn parse_channel(text: &str) -> (i32, String) {
     (0, text.to_owned())
 }
 
+/// The nearby chat's chat-type triggers (sChatTypeTriggers), in the
+/// Second Life viewer's and Firestorm's order.
+const CHAT_TYPE_TRIGGERS: [(&str, ChatType); 2] = [("/whisper", ChatType::Whisper), ("/shout", ChatType::Shout)];
+
+/// "/whisper" or "/shout" at the start of a nearby chat line: the trigger
+/// (and one space after it) leaves the line, and the line takes its volume
+/// when it was going out at normal volume; a whisper or a shout chosen
+/// otherwise (the volume menu, a send key) keeps its volume. Matched without
+/// case and as a plain prefix, like the source: "/SHOUT hi" shouts "hi".
+/// Port of LLFloaterIMNearbyChat::processChatTypeTriggers (Second Life
+/// viewer, indra/newview/llfloaterimnearbychat.cpp) and
+/// FSNearbyChat::processChatTypeTriggers (Firestorm,
+/// indra/newview/fsnearbychathub.cpp), the same rule in both, originally
+/// LGPL 2.1.
+pub fn chat_type_trigger(text: &mut String, chat_type: ChatType) -> ChatType {
+    let start = text.len() - text.trim_start().len();
+    for (trigger, volume) in CHAT_TYPE_TRIGGERS {
+        let end = start + trigger.len();
+        if !text.get(start..end).is_some_and(|head| head.eq_ignore_ascii_case(trigger)) {
+            continue;
+        }
+        let cut = end + usize::from(text[end..].starts_with(' '));
+        text.replace_range(..cut, "");
+        return if chat_type == ChatType::Normal { volume } else { chat_type };
+    }
+    chat_type
+}
+
+/// The chat-type trigger a "/" line typed in the nearby chat completes to,
+/// when no gesture completes it: the whole trigger and a space, the caret
+/// after it (LLFloaterIMNearbyChat::onChatBoxKeystroke and
+/// FSNearbyChat::handleChatBarKeystroke, matchChatTypeTrigger).
+pub fn complete_chat_type_trigger(prefix: &str) -> Option<&'static str> {
+    if prefix.len() < 2 {
+        return None;
+    }
+    CHAT_TYPE_TRIGGERS
+        .iter()
+        .map(|(trigger, _)| *trigger)
+        .find(|trigger| trigger.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)))
+}
+
 /// A MU* pose as an emote, when ":" stands for "/me" (AllowMUpose):
 /// ":waves" becomes "/me waves" and ":'s here" "/me's here". A line of three
 /// bytes or less, or a colon followed by a digit, a punctuation mark or a
@@ -1234,14 +1276,22 @@ impl LineRewrite {
 /// llgesturemgr.cpp), then the channel is read from the text really sent
 /// (FSNearbyChat::sendChatFromViewer → stripChannelNumber, fsnearbychathub.cpp,
 /// llfloaterimnearbychat.cpp). A replacement opening with "/1" therefore speaks
-/// on channel 1 (#1916). The gesture id is returned to be played, as
-/// triggerAndReviseString does.
-pub fn prepare_local_line(manager: &mut crate::gestures::Manager, text: &str, rewrite: LineRewrite) -> (i32, String, Option<uuid::Uuid>) {
+/// on channel 1 (#1916). The "/whisper" and "/shout" triggers are read
+/// between the two ([`chat_type_trigger`], FSNearbyChat::sendChat), so a
+/// gesture may say them and "/shout /5 hi" shouts on channel 5. The gesture
+/// id is returned to be played, as triggerAndReviseString does.
+pub fn prepare_local_line(
+    manager: &mut crate::gestures::Manager,
+    text: &str,
+    rewrite: LineRewrite,
+    chat_type: ChatType,
+) -> (i32, String, ChatType, Option<uuid::Uuid>) {
     let mut text = text.to_owned();
     rewrite.apply(&mut text);
-    let (revised, gesture) = manager.revise(&text);
+    let (mut revised, gesture) = manager.revise(&text);
+    let chat_type = chat_type_trigger(&mut revised, chat_type);
     let (channel, message) = parse_channel(&revised);
-    (channel, message, gesture)
+    (channel, message, chat_type, gesture)
 }
 
 fn color_for(kind: ChatKind, p: &Palette) -> Color32 {
@@ -7739,7 +7789,7 @@ mod tests {
             },
         );
         manager.active.insert(id);
-        let (channel, message, gesture) = prepare_local_line(&mut manager, "/wave", LineRewrite::default());
+        let (channel, message, _, gesture) = prepare_local_line(&mut manager, "/wave", LineRewrite::default(), ChatType::Normal);
         assert_eq!((channel, message.as_str(), gesture), (0, "", Some(id)));
         assert!(!sends_local_line(channel, &message));
     }
@@ -7786,28 +7836,28 @@ mod tests {
         );
         manager.active.insert(id);
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (1, "capture".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (1, "capture".into(), ChatType::Normal, Some(id))
         );
         // only a leading channel is read: further in the line it stays text
         assert_eq!(
-            prepare_local_line(&mut manager, "say /cap", LineRewrite::default()),
-            (0, "say /1capture".into(), Some(id))
+            prepare_local_line(&mut manager, "say /cap", LineRewrite::default(), ChatType::Normal),
+            (0, "say /1capture".into(), ChatType::Normal, Some(id))
         );
         // the same channel forms as parse_channel
         if let Some(entry) = manager.entries.get_mut(&id) {
             entry.definition.replacement = "/-4242 ping".into();
         }
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (-4242, "ping".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (-4242, "ping".into(), ChatType::Normal, Some(id))
         );
         if let Some(entry) = manager.entries.get_mut(&id) {
             entry.definition.replacement = "/5 test".into();
         }
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (5, "test".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (5, "test".into(), ChatType::Normal, Some(id))
         );
         // no gesture: the MU* pose alone, and only when asked for
         assert_eq!(
@@ -7817,20 +7867,87 @@ mod tests {
                 LineRewrite {
                     colon_emote: true,
                     ..Default::default()
-                }
+                },
+                ChatType::Normal
             ),
-            (0, "/me waves".into(), None)
+            (0, "/me waves".into(), ChatType::Normal, None)
         );
         assert_eq!(
-            prepare_local_line(&mut manager, ":waves", LineRewrite::default()),
-            (0, ":waves".into(), None)
+            prepare_local_line(&mut manager, ":waves", LineRewrite::default(), ChatType::Normal),
+            (0, ":waves".into(), ChatType::Normal, None)
         );
         // disabled gestures leave the line untouched
         manager.enabled = false;
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (0, "/cap".into(), None)
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (0, "/cap".into(), ChatType::Normal, None)
         );
+    }
+
+    /// processChatTypeTriggers (Second Life viewer and Firestorm): the
+    /// trigger and one space leave the line, which takes the trigger's
+    /// volume only when it was going out at normal volume.
+    #[test]
+    fn whisper_and_shout_triggers_set_the_volume_of_a_normal_line() {
+        let trigger = |text: &str, volume: ChatType| {
+            let mut text = text.to_owned();
+            let volume = chat_type_trigger(&mut text, volume);
+            (text, volume)
+        };
+        assert_eq!(trigger("/shout hello", ChatType::Normal), ("hello".into(), ChatType::Shout));
+        assert_eq!(trigger("/whisper psst", ChatType::Normal), ("psst".into(), ChatType::Whisper));
+        // without case, one space taken, the trigger alone leaves nothing
+        assert_eq!(trigger("/SHOUT hi", ChatType::Normal), ("hi".into(), ChatType::Shout));
+        assert_eq!(trigger("/shout  two", ChatType::Normal), (" two".into(), ChatType::Shout));
+        assert_eq!(trigger("/whisper", ChatType::Normal), (String::new(), ChatType::Whisper));
+        // a plain prefix, as in the source
+        assert_eq!(trigger("/shouted", ChatType::Normal), ("ed".into(), ChatType::Shout));
+        // a volume chosen otherwise is kept, the trigger still leaves
+        assert_eq!(trigger("/shout hi", ChatType::Whisper), ("hi".into(), ChatType::Whisper));
+        assert_eq!(trigger("/whisper hi", ChatType::Shout), ("hi".into(), ChatType::Shout));
+        // only at the start of the line
+        assert_eq!(trigger("say /shout", ChatType::Normal), ("say /shout".into(), ChatType::Normal));
+        assert_eq!(trigger("/sho", ChatType::Normal), ("/sho".into(), ChatType::Normal));
+        assert_eq!(trigger("/é", ChatType::Normal), ("/é".into(), ChatType::Normal));
+
+        // in the nearby chat line: after the gesture, before the channel
+        let mut manager = crate::gestures::Manager::default();
+        assert_eq!(
+            prepare_local_line(&mut manager, "/shout /5 open", LineRewrite::default(), ChatType::Normal),
+            (5, "open".into(), ChatType::Shout, None)
+        );
+        assert_eq!(
+            prepare_local_line(&mut manager, "/5 /shout open", LineRewrite::default(), ChatType::Normal),
+            (5, "/shout open".into(), ChatType::Normal, None)
+        );
+        let id = uuid::Uuid::from_u128(3);
+        manager.entries.insert(
+            id,
+            crate::gestures::Entry {
+                asset: uuid::Uuid::nil(),
+                definition: aurora_assets::gesture::Gesture {
+                    trigger: "/yell".into(),
+                    replacement: "/shout HEY".into(),
+                    ..Default::default()
+                },
+            },
+        );
+        manager.active.insert(id);
+        assert_eq!(
+            prepare_local_line(&mut manager, "/yell", LineRewrite::default(), ChatType::Normal),
+            (0, "HEY".into(), ChatType::Shout, Some(id))
+        );
+    }
+
+    #[test]
+    fn chat_type_triggers_complete_from_two_letters() {
+        assert_eq!(complete_chat_type_trigger("/s"), Some("/shout"));
+        assert_eq!(complete_chat_type_trigger("/WH"), Some("/whisper"));
+        assert_eq!(complete_chat_type_trigger("/shout"), Some("/shout"));
+        assert_eq!(complete_chat_type_trigger("/"), None);
+        assert_eq!(complete_chat_type_trigger("/shout "), None);
+        assert_eq!(complete_chat_type_trigger("/x"), None);
+        assert_eq!(complete_chat_type_trigger("/é"), None);
     }
 
     /// ":" as "/me" (FSCommon::applyMuPose): poses and possessives become
