@@ -17419,11 +17419,11 @@ impl Backend {
         // A's targets, reading that depth; the copy, the reflections and
         // Ray Reconstruction's guides then hold the snow, where scene pass
         // A drew nothing behind it. With MSAA, whose samples that prepass
-        // does not give, or without the prepass: whole in one pass, writing
-        // its depth, as before
-        if snow_drawn {
+        // does not give: whole in one pass, writing its depth. (Without the
+        // prepass it is drawn after the copy, as it was: `scene b`.)
+        if snow_in_prepass {
             let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
-            if snow_in_prepass && self.targets.color_msaa.is_none() {
+            if self.targets.color_msaa.is_none() {
                 let keep = wgpu::Operations {
                     load: wgpu::LoadOp::Load,
                     store: wgpu::StoreOp::Store,
@@ -17970,6 +17970,19 @@ impl Backend {
         };
         let exact_glow = glow_on && glow_skip & 8 == 0;
         {
+            // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
+            // mark for it): its surface whole, after the copy and before
+            // the rest of pass B (what is drawn there, the wet pass and the
+            // blended faces, comes over it), as it was drawn before it had
+            // a prepass; it writes the depth, so the frame group without it
+            if snow_drawn && !snow_in_prepass {
+                let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
+                let mut pass = begin_scene_b(&mut encoder, &self.targets, "deep snow", false, true);
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_mesh);
+                // twice: an edge's lower side and its upper one
+                pass.draw(0..mesh.vertices(), 0..2);
+            }
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b", !split && !st_on, false);
             bind_mesh(&mut pass, &self.groups.b);
             let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
