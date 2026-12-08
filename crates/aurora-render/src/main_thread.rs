@@ -188,7 +188,7 @@ impl Drop for ExitDevice {
             return;
         }
         if let Some(why) = crate::outside::device_kept_at_exit() {
-            log::info!("DLSS: the device is left to the process at exit, {why}");
+            log::info!("the device is left to the process at exit: {why}");
             std::mem::forget(self.device.clone());
         }
     }

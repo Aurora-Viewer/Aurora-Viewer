@@ -136,17 +136,17 @@ pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
 }
 
 /// [`device_kept_at_exit`]'s rule: a render thread left behind (which may
-/// still start the presenter and make a swapchain), or the presenter
-/// started and a swapchain outside made.
+/// still start the presenter and make a swapchain), or the presenter ran
+/// and a swapchain outside was made.
 #[cfg_attr(
     not(all(feature = "dlss", target_os = "linux")),
     allow(dead_code, reason = "Linux's DLSS presenter only, tested everywhere")
 )]
-fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_started: bool) -> Option<&'static str> {
+fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_ran: bool) -> Option<&'static str> {
     if thread_left_behind {
         Some("a render thread left behind in the GPU may still use it")
-    } else if swapchain_made && presenter_started {
-        Some("sl-ngx's presenter ran and a window outside had a swapchain on it")
+    } else if swapchain_made && presenter_ran {
+        Some("frame generation or Reflex ran and a window outside had a swapchain on it")
     } else {
         None
     }
@@ -565,18 +565,20 @@ mod tests {
     }
 
     #[test]
-    fn the_device_stays_at_exit_after_a_swapchain_outside_with_the_presenter_or_a_thread_left_behind() {
-        assert!(kept_at_exit(true, false, true).is_some());
-        assert!(kept_at_exit(true, false, false).is_none());
-        assert!(kept_at_exit(false, false, true).is_none());
-        assert!(kept_at_exit(false, false, false).is_none());
-        // a render thread left behind may still make the first swapchain,
-        // or start the presenter after the exit looked
-        assert!(kept_at_exit(false, true, true).is_some());
-        assert!(kept_at_exit(false, true, false).is_some());
-        assert!(kept_at_exit(true, true, false).is_some());
-        // the log names the reason that held
-        assert_ne!(kept_at_exit(false, true, false), kept_at_exit(true, false, true));
+    fn the_device_stays_at_exit_for_a_thread_left_behind_or_frame_generation_with_a_swapchain_outside() {
+        let left_behind = Some("a render thread left behind in the GPU may still use it");
+        let ran = Some("frame generation or Reflex ran and a window outside had a swapchain on it");
+        for swapchain_made in [false, true] {
+            for presenter_ran in [false, true] {
+                // a render thread left behind may still make the first
+                // swapchain, or start the presenter, after the exit looked
+                assert_eq!(kept_at_exit(swapchain_made, true, presenter_ran), left_behind);
+            }
+        }
+        assert_eq!(kept_at_exit(true, false, true), ran);
+        assert_eq!(kept_at_exit(true, false, false), None);
+        assert_eq!(kept_at_exit(false, false, true), None);
+        assert_eq!(kept_at_exit(false, false, false), None);
     }
 
     #[test]
