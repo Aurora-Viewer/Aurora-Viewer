@@ -439,8 +439,8 @@ const LEAVE_WAIT: Duration = Duration::from_secs(3);
 
 /// Linux with DLSS: a render thread of this process was left behind in the
 /// GPU (`Host`'s drop), even one that returned since: its last frame may
-/// have made a window outside's first swapchain after the exit looked
-/// (`outside::device_kept_at_exit`).
+/// have started sl-ngx's presenter or made a window outside's first
+/// swapchain after the exit looked (`outside::device_kept_at_exit`).
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 static LEFT_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

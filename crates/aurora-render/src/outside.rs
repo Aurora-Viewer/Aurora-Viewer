@@ -108,17 +108,19 @@ struct Entry {
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the viewer's device is left to the process at its exit, never
-/// destroyed: on Linux, once sl-ngx's presenter ran (frame generation, or
-/// Reflex alone) and a window outside had a swapchain on the same device,
-/// destroying the device faults in the NVIDIA driver (`vkDestroyDevice`),
-/// after sl-ngx's shutdown or without it. A render thread left behind in
-/// the GPU counts as a swapchain: its last frame may make one after this is
-/// read. The flags are for the process, not the device: after a GPU
-/// recovery the device kept may be one the presenter never ran on, which
-/// costs nothing more. The process ends right after, and the system frees
-/// what it held.
-pub(crate) fn device_kept_at_exit() -> bool {
+/// Why the viewer's device is left to the process at its exit, never
+/// destroyed, or None to destroy it: on Linux, once sl-ngx's presenter ran
+/// (frame generation, or Reflex alone) and a window outside had a swapchain
+/// on the same device, the teardown that follows (destroying the device, or
+/// unloading the driver with the instance) faults in a thread of the NVIDIA
+/// driver, after sl-ngx's shutdown or without it. A render thread left
+/// behind in the GPU keeps it whatever the flags say: its last frame may
+/// still start the presenter or make the swapchain after this is read, then
+/// drop the device's last reference as it ends. The flags are for the
+/// process, not the device: after a GPU recovery the device kept may be one
+/// the presenter never ran on, which costs nothing more. The process ends
+/// right after, and the system frees what it held.
+pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     {
         kept_at_exit(
@@ -129,18 +131,25 @@ pub(crate) fn device_kept_at_exit() -> bool {
     }
     #[cfg(not(all(feature = "dlss", target_os = "linux")))]
     {
-        false
+        None
     }
 }
 
-/// [`device_kept_at_exit`]'s rule: the presenter started, and a swapchain
-/// outside made or a render thread left behind (which may still make one).
+/// [`device_kept_at_exit`]'s rule: a render thread left behind (which may
+/// still start the presenter and make a swapchain), or the presenter
+/// started and a swapchain outside made.
 #[cfg_attr(
     not(all(feature = "dlss", target_os = "linux")),
     allow(dead_code, reason = "Linux's DLSS presenter only, tested everywhere")
 )]
-fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_started: bool) -> bool {
-    (swapchain_made || thread_left_behind) && presenter_started
+fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_started: bool) -> Option<&'static str> {
+    if thread_left_behind {
+        Some("a render thread left behind in the GPU may still start sl-ngx's presenter on it")
+    } else if swapchain_made && presenter_started {
+        Some("sl-ngx's presenter ran and a window outside had a swapchain on it")
+    } else {
+        None
+    }
 }
 
 /// The render thread's side: the surfaces of the windows outside.
@@ -556,14 +565,18 @@ mod tests {
     }
 
     #[test]
-    fn the_device_stays_at_exit_only_after_a_swapchain_outside_with_the_presenter() {
-        assert!(kept_at_exit(true, false, true));
-        assert!(!kept_at_exit(true, false, false));
-        assert!(!kept_at_exit(false, false, true));
-        assert!(!kept_at_exit(false, false, false));
-        // a render thread left behind may still make the first one
-        assert!(kept_at_exit(false, true, true));
-        assert!(!kept_at_exit(false, true, false));
+    fn the_device_stays_at_exit_after_a_swapchain_outside_with_the_presenter_or_a_thread_left_behind() {
+        assert!(kept_at_exit(true, false, true).is_some());
+        assert!(kept_at_exit(true, false, false).is_none());
+        assert!(kept_at_exit(false, false, true).is_none());
+        assert!(kept_at_exit(false, false, false).is_none());
+        // a render thread left behind may still make the first swapchain,
+        // or start the presenter after the exit looked
+        assert!(kept_at_exit(false, true, true).is_some());
+        assert!(kept_at_exit(false, true, false).is_some());
+        assert!(kept_at_exit(true, true, false).is_some());
+        // the log names the reason that held
+        assert_ne!(kept_at_exit(false, true, false), kept_at_exit(true, false, true));
     }
 
     #[test]
