@@ -40,13 +40,18 @@ impl App {
             }
         }
         // a phone is held sideways: its interface is laid out for a wide
-        // screen (Info.plist says the same to the system)
+        // screen (Info.plist says the same to the system). The system's
+        // status bar would lie over the top bar: the view controller decides
+        // it (UIViewControllerBasedStatusBarAppearance), so it is told here
         #[cfg(target_os = "ios")]
-        let attrs = if super::touch::device() == crate::touch::Device::Phone {
+        let attrs = {
             use winit::platform::ios::{ValidOrientations, WindowAttributesExtIOS};
-            attrs.with_valid_orientations(ValidOrientations::Landscape)
-        } else {
-            attrs
+            let attrs = attrs.with_prefers_status_bar_hidden(true);
+            if super::touch::device() == crate::touch::Device::Phone {
+                attrs.with_valid_orientations(ValidOrientations::Landscape)
+            } else {
+                attrs
+            }
         };
         let window = Arc::new(event_loop.create_window(attrs)?);
         self.current_window = Arc::downgrade(&window);
