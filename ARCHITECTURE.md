@@ -5109,7 +5109,11 @@ whose watcher died with it (process tree ended, Windows gone) gets its
 duration from `alive.txt`. The app saves the render thread's stack in
 `gpu-stall.txt` when the GPU keeps a frame (`app/gpu_stall.rs`), reported as
 "GPU not responding", and `gpu-lost.txt` when it closes after a device loss,
-reported as "GPU device lost". Each known overlay hook that arrives in the
+reported as "GPU device lost". At the first loss of a run of losses (none
+in the 5 minutes before it), the state kept at the loss is written to
+`state-at-loss.txt` (`crash::note_state_at_loss`), which the report shows as
+"State at the GPU loss" and takes the Risk factors from: after a recovery,
+`alive.txt` follows the new renderer. Each known overlay hook that arrives in the
 process (`overlay_hooks.rs`) is added to `overlay-hooks.txt`, which the report
 names as "Overlay hooks" (checked again against the fixed list). A session ended with one of these files, or a
 GPU device loss in its log, leaves a `gpu-trouble` mark in the crash root, consumed by
