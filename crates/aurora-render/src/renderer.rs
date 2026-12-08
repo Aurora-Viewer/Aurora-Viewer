@@ -2681,6 +2681,8 @@ pub(crate) struct Backend {
     rlva_spheres: Option<crate::rlva::Spheres>,
     /// The motion vectors' view (AURORA_DEBUG_MOTION).
     motion_debug: Option<crate::motion_debug::MotionDebug>,
+    /// The traced shadows' history in colours (AURORA_RT_LIGHTS_DIAG).
+    lights_debug: Option<crate::rt_lights_debug::LightsDebug>,
     /// Frame generation (frame_gen.rs): Preferences › Graphics, or the
     /// test modes of AURORA_FG_PROTO.
     frame_gen: Option<crate::frame_gen::FrameGen>,
@@ -6317,6 +6319,8 @@ impl Backend {
         let cull = GpuCull::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
         let motion_debug = crate::motion_debug::asked().then(|| crate::motion_debug::MotionDebug::new(&device, config.format));
+        let lights_debug = crate::rt_shadows::lights_diag()
+            .map(|(view, blink)| crate::rt_lights_debug::LightsDebug::new(&device, config.format, view, blink));
         // (the test modes from the start; the setting's when it is first on)
         let frame_gen =
             crate::frame_gen::mode().map(|mode| crate::frame_gen::FrameGen::new(&device, &queue, mode, crate::frame_gen::presents()));
@@ -6484,6 +6488,7 @@ impl Backend {
             look_thumbs: None,
             rlva_spheres: None,
             motion_debug,
+            lights_debug,
             frame_gen,
             frame_gen_refused: false,
             frame_gen_resized: None,
@@ -18679,6 +18684,18 @@ impl Backend {
                 Mat4::from_cols_array_2d(&main.motion_reproj),
                 world_size,
                 scene_target,
+            );
+            calls.set(calls.get() + 1);
+        }
+
+        if let (Some(debug), Some(notes)) = (&self.lights_debug, self.targets.rt.as_ref().and_then(|t| t.lights_note())) {
+            debug.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                notes,
+                scene_target,
+                crate::rt_shadows::ab_marker(),
             );
             calls.set(calls.get() + 1);
         }
