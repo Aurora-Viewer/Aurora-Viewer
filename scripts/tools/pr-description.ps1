@@ -102,6 +102,9 @@ function ConvertTo-PrPlain([string]$Line) {
 # Expected behaviour, Expectation, Result), bold or italic around it
 # (`**Expect:**`, `**Expect**:`, `_Expect:_`); the colon is required.
 $PrExpectWord = '[*_]{0,2}(?:expect(?:ed)?(?:\s+(?:results?|behaviou?r))?|expectation|results?)(?::[*_]{0,2}|[*_]{0,2}\s*:)'
+# Within a step's own line, only the Expect words: "Check the result: it
+# shows" is a step, not a step and its expectation.
+$PrInlineExpectWord = '[*_]{0,2}(?:expect(?:ed)?(?:\s+(?:results?|behaviou?r))?|expectation)(?::[*_]{0,2}|[*_]{0,2}\s*:)'
 
 # The steps of a How to test section, in order: their position (from 1,
 # whatever number the author wrote: Markdown lists often repeat `1.`), the
@@ -123,7 +126,7 @@ function Get-PrTestSteps([string]$Text) {
         if (-not $fence -and $indent -lt 3 -and $line.Trim() -match '^\d+[.)]\s+(.+)$') {
             $current = [pscustomobject]@{ Number = $steps.Count + 1; Step = (ConvertTo-PrPlain $Matches[1]); Expect = ''; Expecting = $false }
             # On one line: `1. Open the map. Expect: the region shows.`
-            if ($current.Step -match "^(.*?)\s*(?<![\w*_])$PrExpectWord\s*(.*)$") {
+            if ($current.Step -match "^(.*?)\s*(?<![\w*_])$PrInlineExpectWord\s*(.*)$") {
                 $current.Step = $Matches[1].Trim()
                 $current.Expect = $Matches[2].Trim()
                 $current.Expecting = $true

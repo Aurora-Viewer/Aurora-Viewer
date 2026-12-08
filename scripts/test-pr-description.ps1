@@ -186,6 +186,13 @@ Assert-Steps "1. Open preferences.`n   1. Click Graphics.`n   2. Set Ultra.`n   
 Assert-Steps "1. Run it:`n   ```````n   2. not a step`n   ```````n   Expect: it runs." @('1|Run it: 2. not a step|it runs.') 'a fenced block belongs to its step'
 Assert-Steps "1. Open it. Expect: it shows.`n`nThis only applies on Windows." @('1|Open it.|it shows.') 'a note after the list'
 Assert-Steps "1. Set AURORA_DEMO=1 and *start* it. Expect: the demo_world loads." @('1|Set AURORA_DEMO=1 and *start* it.|the demo_world loads.') 'the text as written'
+Assert-Steps "1. Check the result: it is shown.`n   Expect: no error." @('1|Check the result: it is shown.|no error.') 'result inside a step is the step''s'
+Assert-Steps "1. Open it.`n   Result: it opens." @('1|Open it.|it opens.') 'Result on its own line'
+Assert-Steps "1. Open it.`n   Expected behavior: it opens." @('1|Open it.|it opens.') 'Expected behavior, US spelling'
+Assert-Steps "1. Open it. Expect: it opens`n`n   and stays open." @('1|Open it.|it opens and stays open.') 'indented text after a blank line continues the expectation'
+Assert-Steps "1. Open it. Expect: it opens.`n`n- a note" @('1|Open it.|it opens.') 'an unindented bullet after a blank line is left out'
+Assert-Steps "1. Run:`n   ~~~`n   2. no`n   ~~~`n   Expect: ok." @('1|Run: 2. no|ok.') 'a tilde fence'
+Assert-Steps "1. Run:`n   ```````n   2. no`n   Expect: no" @('1|Run: 2. no Expect: no|') 'an unclosed fence keeps the rest in its step'
 foreach ($na in @('No.', '_Not applicable._', '- N/A', 'Nothing to test: docs only.')) {
     Assert-Complete ($good -replace '(?s)(## How to test\s*).*?(?=## Screenshots)', "`$1$na`n`n") "How to test: $na"
 }
