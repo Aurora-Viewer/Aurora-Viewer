@@ -15041,7 +15041,14 @@ What the inventory must show with these scenarios:
   dark triangles in steps along the edge of shade of a rounded mesh, an
   avatar's chest or a dress (demo `AURORA_DEMO_SHEER=skinsolid`,
   `AURORA_DEMO_TOD=2`, `AURORA_DEMO_SUN=300,30`,
-  `AURORA_DEMO_CAMERA=drift,810,720,45,10,1200`, frame 1400). The traced
+  `AURORA_DEMO_CAMERA=drift,810,720,45,10,1200`, frame 1400). `own` (a
+  launch has it): a ray from a face turned from the light goes through
+  the faces of its own mesh that it meets from behind only within 2 of
+  their longest sides (rt_common.wgsl `own_rounding`), then within 4 m as
+  before: pale triangles with saw-toothed outlines in a body's own shade,
+  where the wall of a crease was lit through the body (the same demo
+  without `AURORA_DEMO_SHEER`, the bare avatar: the pale triangle at
+  x 902, y 273). The traced
   indirect light's names, each on in the
   first state and off in the second whatever a launch without the
   variable does: `facing` and `twin` (a launch has both): a hit takes the

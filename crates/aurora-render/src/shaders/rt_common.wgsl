@@ -749,9 +749,11 @@ fn stops(c: RayIntersection, posed: bool, dir: vec3<f32>) -> bool {
     return !masked_out(h.record, uv_at(h.record, h.primitive, c.barycentrics));
 }
 
-// How far from a pixel of the view its own curved surface may still be met
-// from behind (m): `shadows`.
+// How far from a pixel of the view its own rounded surface may still be
+// met from behind: `OWN_FACES` times the longest side of the face met
+// (`face_span`), and never further than `OWN_REACH` (m): `shadows`.
 const OWN_REACH: f32 = 4.0;
+const OWN_FACES: f32 = 2.0;
 
 // Whether a candidate hit stops a shadow ray from a pixel of the view:
 // `stops`, but for the pixel's own curved surface. `curved` says the
@@ -759,11 +761,29 @@ const OWN_REACH: f32 = 4.0;
 // still catches it, the band along a low-poly mesh's terminator: the ray
 // then goes through the mesh as its triangles are, and each triangle of
 // the band would be dark whole beside lit ones (the shadow terminator
-// problem). What such a ray meets from behind by the smooth normals,
-// within `OWN_REACH`, is that rounded surface itself, which the shading's
-// own N·L already darkens: only what it meets from the front shadows it.
-// (Such a ray is traced with RAY_FLAG_FORCE_NO_OPAQUE, so the opaque faces
-// come here too.)
+// problem). What such a ray meets from behind by the smooth normals is
+// that rounded surface itself, which the shading's own N·L already
+// darkens: only what it meets from the front shadows it. (Such a ray is
+// traced with RAY_FLAG_FORCE_NO_OPAQUE, so the opaque faces come here
+// too.)
+//
+// Only as far as the faces beside the pixel's own, though (`own_rounding`).
+// On a rounding of faces `s` wide, a pixel its smooth normal still lights
+// lies in the half of its face nearer the light, and its ray dips under
+// that face by less than half the angle to the next: it comes out through
+// the next face within half of `s` (twice that with the light 60° along
+// the rounding). `OWN_FACES` longest sides of the face it comes out
+// through leave room for a mesh's uneven triangles, and a prim's large
+// faces their large reach. Further than that the ray has crossed the mesh
+// itself: the wall of a crease turned from the sun, the body between it
+// and the sun, whose far side's normals catch the light all the same. With
+// `OWN_REACH` alone those triangles came out sunlit, whole, in the body's
+// own shade: pale shapes with saw-toothed outlines in the small of an
+// avatar's back (2026-12-07, grid report), which the contact shadows had
+// hidden by darkening such triangles whole until they stopped
+// (contact_shadows.wgsl `turned_from_light`). In the demo (docs/TESTING.md,
+// `AURORA_RT_AB`'s `own`) 2 sides take the pale triangle and a second pale
+// spot, 3 leave the spot, 4 a part of the triangle.
 fn shadows(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool) -> bool {
     return shadows_but(c, posed, dir, curved, 0.0);
 }
@@ -781,10 +801,41 @@ fn shadows_but(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, ow
         return false;
     }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
-    if (curved && s.back && c.t < OWN_REACH) {
+    if (curved && s.back && own_rounding(c.t, h.record, h.primitive)) {
         return false;
     }
     return !masked_out(h.record, s.uv);
+}
+
+// Whether triangle `primitive` of `record`, which a curved pixel's ray
+// meets from behind `t` along it (m), is that pixel's own rounding
+// (`shadows`): within `OWN_FACES` times its longest side, and `OWN_REACH`.
+fn own_rounding(t: f32, record: u32, primitive: u32) -> bool {
+    if (t >= OWN_REACH) {
+        return false;
+    }
+    // SCRATCH-AB: `own`'s second half, every face within OWN_REACH (the low
+    // bit of the clock's last word, rt_shadows.rs `encode`)
+    if ((tex_clock.w & 1u) != 0u) {
+        return true;
+    }
+    return t < OWN_FACES * face_span(record, primitive);
+}
+
+// The longest side of triangle `primitive` of `record`, as placed (m; by
+// its first vertex's placement, which a face's three share but for the
+// little a skin bends within it).
+fn face_span(record: u32, primitive: u32) -> f32 {
+    let face = cull_face(record);
+    let first = face.first_index + primitive * 3u;
+    let base = u32(max(face.base_vertex, 0));
+    let v0 = base + index_at(first);
+    let a = vertex_pos(v0);
+    let m = placed_matrix(record, v0);
+    let ab = (m * vec4<f32>(vertex_pos(base + index_at(first + 1u)) - a, 0.0)).xyz;
+    let ac = (m * vec4<f32>(vertex_pos(base + index_at(first + 2u)) - a, 0.0)).xyz;
+    let bc = ac - ab;
+    return sqrt(max(dot(ab, ab), max(dot(ac, ac), dot(bc, bc))));
 }
 
 // What a pane of glass (a blended face, the `GLASS` instances) that a

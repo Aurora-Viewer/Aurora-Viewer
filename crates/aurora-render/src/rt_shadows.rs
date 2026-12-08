@@ -2805,7 +2805,7 @@ fn ab() -> Option<(bool, bool, f32, std::time::Instant)> {
         let names: Vec<&str> = fields.next()?.split('+').map(str::trim).collect();
         if !names
             .iter()
-            .all(|n| matches!(*n, "height" | "new" | "both" | "lift" | "turned") || ab_part(n) != 0)
+            .all(|n| matches!(*n, "height" | "new" | "both" | "lift" | "turned" | "own") || ab_part(n) != 0)
         {
             return None;
         }
@@ -2842,6 +2842,13 @@ fn ab_lift() -> Option<bool> {
 // they did (contact_shadows.wgsl `turned_from_light`).
 pub(crate) fn ab_turned_off() -> bool {
     ab_named("turned") && ab_is_off() == Some(true)
+}
+
+// SCRATCH-AB: with `own`, whether the alternation is in its second half:
+// a ray from a face turned from the light then goes through every face of
+// its own mesh within 4 m, as it did (rt_common.wgsl `shadows`).
+fn ab_own_off() -> bool {
+    ab_named("own") && ab_is_off() == Some(true)
 }
 
 // SCRATCH-AB: the changes to the traced indirect light that are not proven
@@ -4978,7 +4985,10 @@ impl RtShadows {
         if ab_lift() == Some(false) {
             late = [0.0, 0.0];
         }
-        queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&late));
+        // SCRATCH-AB: `own`'s second half in the low bit of the last word (a
+        // distance in metres, which its last bit does not move)
+        let words = [late[0].to_bits(), (late[1].to_bits() & !1) | u32::from(ab_own_off())];
+        queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
             let last = std::mem::replace(&mut self.paced.0, started);
