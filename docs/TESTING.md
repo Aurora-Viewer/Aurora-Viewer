@@ -5129,6 +5129,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_DEEP=0\|1` | Deep snow off or on until the Aurora Weather window is used |
 | `AURORA_SNOW_FOOTPRINTS_REACH=<m>` | The footprints' distance (32 to 64 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
+| `AURORA_SNOW_DEPTH=0\|alt` | Deep snow left out of the depth prepass, as it was drawn before (`alt`: in and out every two seconds) |
 | `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
 | `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |
@@ -5341,7 +5342,17 @@ both open states and the selection count. Capture at frame 620.
   yellow its upper surface's snow at that edge (cut pixel by pixel where
   the surface ends); white snow is the flat snow on an object's own
   surface. Yellow or green hanging in the air means deep snow took
-  something for ground that is not. `AURORA_THUNDER_AT=<s>` makes one strike
+  something for ground that is not. `AURORA_SNOW_DEPTH=0` draws deep
+  snow as it was before it entered the depth prepass: whole in one pass
+  after the scene copy, so that the occlusion, the contact shadows, the
+  traced sun, lamps and indirect light and the motion read the surface it
+  buries (feet and slabs under the snow show through it under traced
+  lamps; with MSAA the buried ground's flat snow lies over it). `alt`
+  switches between the two every two seconds in one session, to compare
+  them in place; neither is saved. With `AURORA_PROFILE=1`,
+  `g_deep_snow` is the GPU time of its two passes (the depth and the
+  colour); it reads 0 with `AURORA_SNOW_DEPTH=0`, whose single pass is
+  counted with the scene. `AURORA_THUNDER_AT=<s>` makes one strike
   1 km away, `s` seconds after the start, whether Thunder is on or not: its
   flash at once and, for most strikes, a bolt in the sky in its direction,
   then its thunder as sound travels, about 3 s later (heard only with
@@ -9513,7 +9524,7 @@ failure. Grid validation and any paid upload are performed by the human.
   textures load again once it ends (`textures load as before`).
   Weather: with `AURORA_SNOW=1` (or `AURORA_RAIN=1`), `AURORA_FOG=0.5`
   and `AURORA_DEBRIS=leaves`, `AURORA_PROFILE=1` shows the GPU time of
-  the weather (`g_weather`, `g_drops`, `g_weather_memory`), of the
+  the weather (`g_weather`, `g_drops`, `g_weather_memory`, `g_deep_snow`), of the
   shadows and of the fog near zero while gaming mode lasts (profiling
   leaves the frame cap off, so these are per frame at the full rate). Once
   it ends, the snow or the wet ground lies as it did when it started and
@@ -17663,12 +17674,13 @@ parts, against the scene without weather. `--scenes` picks some,
     reflection probe face with its filtering, the copy of the scene for
     refraction and SSR (the cut-out pass and the submerged water particles
     are counted with it), and SSR;
-  - `g_shelter`, `g_weather_memory`, `g_wet_ground`, `g_drops`: what
-    `g_weather` is made of: the shelter map (drawn with the shadows while
-    it rains or snows, or the ground is still wet), the wetness and
-    footprints memories, the wet ground with the snow lying (deep snow
-    included), and the drops or flakes with their splashes and the distant
-    layers;
+  - `g_shelter`, `g_weather_memory`, `g_wet_ground`, `g_drops`,
+    `g_deep_snow`: what `g_weather` is made of: the shelter map (drawn
+    with the shadows while it rains or snows, or the ground is still wet),
+    the wetness and footprints memories, the wet ground with the snow
+    lying, the drops or flakes with their splashes and the distant
+    layers, and deep snow's surface (its depth in the prepass and its
+    colour after the opaque scene);
   - `g_bloom`: the bloom levels alone (`AURORA_BLOOM`, 0 while off), also
     counted in `g_post`;
   - `g_fg`: DLSS frame generation's work, after the frame's and **not**
