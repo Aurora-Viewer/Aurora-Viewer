@@ -1,7 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcommon/indra_constants.cpp, llcommon/indra_constants.h,
-//   newview/llagent.cpp, newview/llagent.h,
+//   [Firestorm] llcommon/indra_constants.h, newview/llagent.cpp,
+//   newview/llagent.h,
 //   newview/llagentwearables.cpp, newview/llagentwearables.h,
 //   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
 //   newview/llappviewer.cpp, llmessage/llavatarname.cpp,
@@ -48,22 +48,27 @@
 //   newview/llviewerobject.cpp, newview/llviewerobject.h,
 //   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
 //   newview/llviewerregion.cpp, newview/llviewerregion.h,
-//   newview/llvlcomposition.cpp, newview/llvlcomposition.h,
 //   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
 //   newview/llvoavatarself.h, newview/llworld.cpp, newview/llworld.h,
 //   newview/llworldmap.cpp, newview/llworldmap.h,
 //   llmessage/mean_collision_data.h, llmath/xform.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloateravataralign.cpp, newview/fsfloateravataralign.h
+//   [Firestorm] newview/fsfloateravataralign.cpp,
+//   newview/fsfloateravataralign.h
 //     Copyright (C) 2026, Ayane Lyla
 //     originally LGPL 2.1 only
-//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
-//   newview/llfloaterscriptrecover.cpp, newview/llfloaterscriptrecover.h
+//   [Firestorm] newview/llfloaterscriptrecover.cpp,
+//   newview/llfloaterscriptrecover.h
 //     Copyright (c) 2011-2012, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] llcommon/indra_constants.cpp,
+//   newview/llvlcomposition.cpp, newview/llvlcomposition.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
