@@ -147,6 +147,9 @@ pub(crate) const SLOTS: u32 = 6;
 /// Pages a pixel may take from the pool (`BLEND_PAGES` of object.wgsl): the
 /// blended fragments composed in their exact order are `SLOTS` x (1 +
 /// `PAGES`) a pixel at most, those past it are mixed behind them.
+#[cfg(target_os = "macos")]
+pub(crate) const PAGES: u32 = 1;
+#[cfg(not(target_os = "macos"))]
 pub(crate) const PAGES: u32 = 6;
 
 /// Words of a pixel, in planes of four: its head (its count, its cut, the
@@ -205,14 +208,32 @@ pub(crate) fn once_blend() -> wgpu::BlendState {
 /// And into its second: the greatest of the places, the sum of what is
 /// stopped.
 pub(crate) fn range_blend() -> wgpu::BlendState {
-    let component = |operation| wgpu::BlendComponent {
-        src_factor: wgpu::BlendFactor::One,
-        dst_factor: wgpu::BlendFactor::One,
-        operation,
-    };
-    wgpu::BlendState {
-        color: component(wgpu::BlendOperation::Max),
-        alpha: component(wgpu::BlendOperation::Add),
+    #[cfg(target_os = "macos")]
+    {
+        wgpu::BlendState {
+            color: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::One,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+            alpha: wgpu::BlendComponent {
+                src_factor: wgpu::BlendFactor::OneMinusDstAlpha,
+                dst_factor: wgpu::BlendFactor::One,
+                operation: wgpu::BlendOperation::Add,
+            },
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let component = |operation| wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation,
+        };
+        wgpu::BlendState {
+            color: component(wgpu::BlendOperation::Max),
+            alpha: component(wgpu::BlendOperation::Add),
+        }
     }
 }
 
