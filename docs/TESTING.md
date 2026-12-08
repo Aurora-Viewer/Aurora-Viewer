@@ -15043,10 +15043,13 @@ What the inventory must show with these scenarios:
   variable does: `facing` and `twin` (a launch has both): a hit takes the
   screen's colour only from the face the view shows, met from its front
   (rt_gi.wgsl `seen_before`), and a hit from behind on a one-sided face
-  brings no light (`other_side`). `still` (a launch does not have it): a
-  pick on an avatar is kept only while a face still stands where it met
-  one (`still_there`); on the grid it let go of picks on avatars that
-  stood in place (#5972). `glow`: those three together, #5720's. `crease`
+  brings no light (`other_side`). `still` (a launch has it): a pick kept
+  on something that moves goes with it along its direction, and is let go
+  once nothing that moves stands that way within half a metre of where it
+  was (`follows`), then kept as long as any other; the pixel's history
+  stays either way. (#5720's test, a face within 5 cm of the hit, let go
+  of picks on avatars that stood in place on the grid and began their
+  pixels' history again, #5972.) `glow`: those three together. `crease`
   (a launch does not have it): the bounced light brought up to full
   resolution from the traced pixels of the same face, same depth and
   facing, then by depth alone (`cs_gi_filter`). Under the traced lights,

@@ -2845,15 +2845,17 @@ pub(crate) fn ab_turned_off() -> bool {
 }
 
 // SCRATCH-AB: the changes to the traced indirect light that are not proven
-// on the grid yet, each a bit rt_gi.wgsl reads (`PART_*`, `part`). `still`,
-// `facing` and `twin` are #5720's three, which #5972 took out: `still` let
-// go of picks on avatars standing in place there, so a launch runs without
-// it; `crease` is the upsample's facing weight, not measured yet.
+// on the grid yet, each a bit rt_gi.wgsl reads (`PART_*`, `part`). `facing`
+// and `twin` are two of #5720's three, which #5972 took out. `still` is the
+// third done again (rt_gi.wgsl `follows`): #5720's let go of picks on
+// avatars standing in place there and began their pixels' history again.
+// `crease` is the upsample's facing weight, not measured yet: a launch runs
+// without it.
 const PART_STILL: u32 = 1;
 const PART_FACING: u32 = 2;
 const PART_TWIN: u32 = 4;
 const PART_CREASE: u32 = 8;
-const PARTS_DEFAULT: u32 = PART_FACING | PART_TWIN;
+const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN;
 
 // SCRATCH-AB: the parts `name` stands for in `AURORA_RT_AB`, 0 for none.
 fn ab_part(name: &str) -> u32 {
@@ -8469,33 +8471,42 @@ mod tests {
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        assert_eq!(gi_parts_of(None, true), PART_FACING | PART_TWIN);
-        assert_eq!(gi_parts_of(None, false), PART_FACING | PART_TWIN);
+        let launch = PART_STILL | PART_FACING | PART_TWIN;
+        assert_eq!(gi_parts_of(None, true), launch);
+        assert_eq!(gi_parts_of(None, false), launch);
         // a part a launch leaves out: on, then out again
-        assert_eq!(gi_parts_of(Some("still"), true), PART_STILL | PART_FACING | PART_TWIN);
-        assert_eq!(gi_parts_of(Some("still"), false), PART_FACING | PART_TWIN);
+        assert_eq!(gi_parts_of(Some("crease"), true), launch | PART_CREASE);
+        assert_eq!(gi_parts_of(Some("crease"), false), launch);
         // a part a launch has: kept, then out
-        assert_eq!(gi_parts_of(Some("twin"), true), PART_FACING | PART_TWIN);
-        assert_eq!(gi_parts_of(Some("twin"), false), PART_FACING);
+        assert_eq!(gi_parts_of(Some("twin"), true), launch);
+        assert_eq!(gi_parts_of(Some("twin"), false), PART_STILL | PART_FACING);
+        assert_eq!(gi_parts_of(Some("still"), false), PART_FACING | PART_TWIN);
         assert_eq!(gi_parts_of(Some("glow"), false), 0);
-        assert_eq!(gi_parts_of(Some("twin + crease"), true), PART_FACING | PART_TWIN | PART_CREASE);
-        assert_eq!(gi_parts_of(Some("twin + crease"), false), PART_FACING);
+        assert_eq!(gi_parts_of(Some("twin + crease"), true), launch | PART_CREASE);
+        assert_eq!(gi_parts_of(Some("twin + crease"), false), PART_STILL | PART_FACING);
         // (the shadows' own names switch none of them)
-        assert_eq!(gi_parts_of(Some("both"), false), PART_FACING | PART_TWIN);
+        assert_eq!(gi_parts_of(Some("both"), false), launch);
     }
 
-    /// A pick let go with no weight is stored as `-LEFT_WEIGHT` in a 16-bit
-    /// float and read back as none (rt_gi.wgsl `unpack_pick`): the constant
-    /// is a number such a float holds exactly.
+    /// A kept pick that is let go (rt_gi.wgsl `follows`) takes nothing with
+    /// it: the reuse is told nothing of it, so the pixel's history is not
+    /// begun again, and a pick on what moves is held for as many rays as any
+    /// other. #5720 did both, and the bounced light around whatever moved
+    /// was twice as noisy (#5972; measured again on 2026-12-07, each alone
+    /// doubled a part of it). The kept pick is looked for over a stretch of
+    /// its direction, not at its hit alone.
     #[test]
-    fn rt_gi_a_pick_let_go_without_weight_is_read_back_as_none() {
-        let gi = include_str!("shaders/rt_gi.wgsl");
-        assert!(gi.contains("const LEFT_WEIGHT: f32 = 1.0 / 8192.0;"));
-        assert!(gi.contains("abs(light.a) <= LEFT_WEIGHT"));
-        let left = 1.0f32 / 8192.0;
-        // a power of two among a 16-bit float's normal numbers (2^-14 and up)
-        assert_eq!(left.to_bits() & 0x007f_ffff, 0);
-        assert!(left >= 2.0f32.powi(-14));
+    fn rt_gi_a_pick_let_go_leaves_the_history_alone() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains("textureStore(out_pick, hp, vec4<f32>(pick.light, pick.weight));"));
+        assert!(gi.contains("let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);"));
+        assert!(gi.contains("RayDesc(0u, SOLID, max(far - FOLLOW, 0.0), far + FOLLOW, origin, to / max(far, 1e-6))"));
+        let reuse = gi.split("fn cs_gi_reuse(").nth(1).expect("cs_gi_reuse");
+        let reuse = reuse.split("\n}\n").next().expect("its body");
+        // (the history's length: the frame's, a moving surface's, a lamp's
+        // that moves, a light's that changed, and no other)
+        assert_eq!(reuse.matches("most = ").count(), 3, "the history's length follows something more");
+        assert!(!reuse.contains("pick_moves"), "the history's length follows what the pick met");
     }
 
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30

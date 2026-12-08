@@ -4,7 +4,9 @@
 //! flipped facing for mirrored instances, forced opacity) and the candidate
 //! loop of a non-opaque BLAS, where an alpha-masked face accepts or refuses
 //! a hit, and where a ray keeps only the faces it meets from their front
-//! (rt_gi.wgsl `other_side`); and a bottom level updated in place, as the
+//! (rt_gi.wgsl `other_side`); a ray over a stretch of its line, which meets
+//! the face that stands in it and none before or past it (rt_gi.wgsl
+//! `follows`); and a bottom level updated in place, as the
 //! skeletons' are (rt_levels.rs `blas_update`). Ignored by default, like the
 //! crate's other GPU tests: run with
 //! `cargo test --workspace rt_flags -- --ignored --nocapture`.
@@ -19,6 +21,7 @@ const SHADER: &str = r#"
 enable wgpu_ray_query;
 
 struct Case {
+    // (w: where the ray starts along its line, and `dir.w` where it ends)
     origin: vec4<f32>,
     dir: vec4<f32>,
     // x: ray flags, y: cull mask, z: 1 = alpha test in the candidate loop
@@ -29,14 +32,15 @@ struct Case {
 
 @group(0) @binding(0) var tlas: acceleration_structure;
 @group(0) @binding(1) var<storage, read> cases: array<Case>;
-// x: hit, y: front face, z: candidates seen, w: instance custom data
+// x: hit (1) and front face (2), y: how far along the ray (mm), z:
+// candidates seen, w: instance custom data
 @group(0) @binding(2) var<storage, read_write> results: array<vec4<u32>>;
 
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cases[id.x];
     var rq: ray_query;
-    rayQueryInitialize(&rq, tlas, RayDesc(c.params.x, c.params.y, 0.001, 100.0, c.origin.xyz, c.dir.xyz));
+    rayQueryInitialize(&rq, tlas, RayDesc(c.params.x, c.params.y, c.origin.w, c.dir.w, c.origin.xyz, c.dir.xyz));
     var candidates = 0u;
     while (rayQueryProceed(&rq)) {
         let cand = rayQueryGetCandidateIntersection(&rq);
@@ -48,7 +52,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let hit = rayQueryGetCommittedIntersection(&rq);
     var out = vec4<u32>(0u, 0u, candidates, 0u);
     if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
-        out = vec4<u32>(1u, select(0u, 1u, hit.front_face), candidates, hit.instance_custom_data);
+        out = vec4<u32>(1u + select(0u, 2u, hit.front_face), u32(hit.t * 1000.0 + 0.5), candidates, hit.instance_custom_data);
     }
     results[id.x] = out;
 }
@@ -75,6 +79,8 @@ struct Case {
 struct Seen {
     hit: bool,
     front: bool,
+    /// How far along the ray, in millimetres.
+    at: u32,
     candidates: u32,
     custom: u32,
 }
@@ -91,10 +97,19 @@ const REFUSED: (f32, f32) = (-0.5, -0.8);
 fn case(instance: u32, front: bool, flags: u32, at: (f32, f32), alpha: bool) -> Case {
     let z = if front { 5.0 } else { -5.0 };
     Case {
-        origin: [instance as f32 * STEP + at.0, at.1, z, 0.0],
-        dir: [0.0, 0.0, -z.signum(), 0.0],
+        origin: [instance as f32 * STEP + at.0, at.1, z, 0.001],
+        dir: [0.0, 0.0, -z.signum(), 100.0],
         params: [flags, 1 << instance, alpha as u32, 0],
     }
+}
+
+/// A ray from the front at `instance`, 5 m from it, over the stretch of its
+/// line from `from` to `to` (m) alone.
+fn stretch(instance: u32, from: f32, to: f32) -> Case {
+    let mut ray = case(instance, true, NONE, (0.0, -0.5), false);
+    ray.origin[3] = from;
+    ray.dir[3] = to;
+    ray
 }
 
 /// A ray at `instance`'s place that meets the instances of `mask`, every
@@ -272,8 +287,9 @@ fn trace(device: &wgpu::Device, queue: &wgpu::Queue, tlas: &wgpu::Tlas, cases: &
     bytemuck::cast_slice::<u8, [u32; 4]>(&data)
         .iter()
         .map(|r| Seen {
-            hit: r[0] == 1,
-            front: r[1] == 1,
+            hit: r[0] & 1 == 1,
+            front: r[0] & 2 == 2,
+            at: r[1],
             candidates: r[2],
             custom: r[3],
         })
@@ -322,6 +338,9 @@ fn check(backend: wgpu::Backends) -> Result<String, String> {
         case(7, true, NONE, ACCEPTED, true), // 14
         front_only(1, 1 << 1, true),         // 15
         front_only(1, 1 << 1, false),        // 16
+        stretch(0, 4.5, 5.5),                // 17
+        stretch(0, 5.2, 6.2),                // 18
+        stretch(0, 3.8, 4.8),                // 19
     ];
     let s = trace(&device, &queue, &built.tlas, &cases);
     // Two faces back to back in one place, as a skeleton's are met: from
@@ -392,6 +411,12 @@ fn check(backend: wgpu::Backends) -> Result<String, String> {
     }
     if s[15..17].iter().any(|r| r.hit && !r.front) {
         return fail("a candidate kept for its front is not front-facing");
+    }
+    // A stretch of the ray's line: the face that stands in it is met, at
+    // its distance from the ray's start, and none that stands before it or
+    // past it.
+    if !s[17].hit || !(4999..=5001).contains(&s[17].at) || s[18].hit || s[19].hit {
+        return fail("a ray over a stretch of its line");
     }
     // Back to back: each side of the pair keeps the face turned to it,
     // whichever of the two the traversal offers first (the second is no
