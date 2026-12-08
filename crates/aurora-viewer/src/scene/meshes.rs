@@ -474,8 +474,9 @@ pub struct MeshStreamer {
 /// The bit of `GeomKey::Mesh::alt` that marks a lighter version of the
 /// high level made without the triangles shut inside the mesh's closed
 /// shells (`mesh_lod::enclosed`): `SHUT | band` is version `band` of it.
-/// Drawn only by an opaque, unrigged object seen from outside its
-/// bounding sphere (`SyncCtx::shut`), the one case they cannot be seen in.
+/// Drawn only by an opaque object seen from outside its bounding sphere
+/// (`SyncCtx::shut`), the one case they cannot be seen in; in a rigged
+/// mesh they are those bound to its joints as their shell is.
 pub const SHUT: u8 = 4;
 
 /// The lighter version `alt` stands for, with or without `SHUT`.

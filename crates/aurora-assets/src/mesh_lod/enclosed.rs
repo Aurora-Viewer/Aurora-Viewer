@@ -18,9 +18,19 @@
 //! each way are inside, and cross no triangle of a shell.
 //!
 //! It holds only for an **opaque** object (an alpha face lets the eye
-//! through) whose shape does not move (a rigged mesh bends), and for an eye
-//! outside the shells: the viewer draws such a version only when the camera
-//! stands outside the object's bounding sphere.
+//! through), and for an eye outside the shells: the viewer draws such a
+//! version only when the camera stands outside the object's bounding
+//! sphere.
+//!
+//! A rigged mesh bends, and what a shell encloses in the bind pose can come
+//! out of it in another. Not where the shell and what it encloses are bound
+//! alike: vertices with the same joints and the same weights are moved by
+//! one matrix (the blend of their joints'), and an affine map keeps inside
+//! what is inside. So the triangles of a rigged mesh are sorted by the
+//! binding their three corners share (those whose corners differ belong to
+//! none), and each set is searched alone, against its own closed shells: a
+//! rivet bound to one bone inside a buckle bound to it too, never a body
+//! under a coat.
 //!
 //! Points are welded within the step of the faces' 16-bit grids first: two
 //! faces of one shell (two materials) store their common edge on two grids.
@@ -216,9 +226,16 @@ impl Tree {
     }
 }
 
+/// The triangles of no set: unusable, or bound to their joints by corners
+/// that differ.
+const NO_SET: u32 = u32::MAX;
+
 struct Mesh {
     points: Vec<V3>,
     tris: Vec<[u32; 3]>,
+    /// The set each triangle is searched in (`NO_SET`: none): those of one
+    /// set move as one solid, whatever the pose.
+    sets: Vec<u32>,
     boxes: Vec<Bounds>,
     /// Points closer than this are one, and triangles closer than this touch.
     eps: f64,
@@ -394,9 +411,29 @@ fn welded(faces: &[MeshFace]) -> Option<Mesh> {
     let scale = faces.iter().find_map(|f| f.normalized_scale).unwrap_or([1.0; 3]);
     let mut raw: Vec<V3> = Vec::new();
     let mut tris: Vec<[u32; 3]> = Vec::new();
+    let mut sets: Vec<u32> = Vec::new();
+    // the binding of a vertex: its joints and weights, the heaviest first
+    // and the unused ones alike; a face without weights is one binding
+    type Binding = [(u8, u32); 4];
+    let mut bindings: std::collections::HashMap<Option<Binding>, u32> = std::collections::HashMap::new();
     let mut step = 0f32;
     for f in faces {
         let base = raw.len() as u32;
+        let rigged = f.joints.len() == f.positions.len() && f.weights.len() == f.positions.len();
+        let bound: Vec<u32> = (0..f.positions.len())
+            .map(|v| {
+                let key = rigged.then(|| {
+                    let mut b: Binding = std::array::from_fn(|k| {
+                        let w = f.weights[v][k];
+                        if w > 0.0 { (f.joints[v][k], w.to_bits()) } else { (0, 0) }
+                    });
+                    b.sort_unstable_by(|a, c| c.1.cmp(&a.1).then(c.0.cmp(&a.0)));
+                    b
+                });
+                let next = bindings.len() as u32;
+                *bindings.entry(key).or_insert(next)
+            })
+            .collect();
         let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
         for p in &f.positions {
             let q: [f32; 3] = std::array::from_fn(|k| p[k] * scale[k]);
@@ -418,8 +455,11 @@ fn welded(faces: &[MeshFace]) -> Option<Mesh> {
                 // a triangle of the face counts, even unusable: keep the
                 // numbering of the face's triangles
                 tris.push([u32::MAX; 3]);
+                sets.push(NO_SET);
                 continue;
             }
+            let [a, b, c] = t.map(|i| bound[usize::from(i)]);
+            sets.push(if a == b && b == c { a } else { NO_SET });
             tris.push(t.map(|i| base + u32::from(i)));
         }
     }
@@ -479,6 +519,7 @@ fn welded(faces: &[MeshFace]) -> Option<Mesh> {
     Some(Mesh {
         points: raw,
         tris,
+        sets,
         boxes,
         eps,
     })
@@ -487,13 +528,48 @@ fn welded(faces: &[MeshFace]) -> Option<Mesh> {
 fn hidden_triangles(mesh: &Mesh) -> Vec<bool> {
     let n = mesh.tris.len();
     let usable = |t: &[u32; 3]| t[0] != u32::MAX && t[0] != t[1] && t[1] != t[2] && t[2] != t[0];
-
-    // Parts: triangles joined by a common point.
+    // The triangles of each set that can hold a shell and something in it,
+    // in an order of their own (not the hash's: the budget is one for all).
+    let mut by_set: std::collections::HashMap<u32, Vec<u32>> = std::collections::HashMap::new();
+    for t in 0..n as u32 {
+        let set = mesh.sets[t as usize];
+        if set != NO_SET && usable(&mesh.tris[t as usize]) {
+            by_set.entry(set).or_default().push(t);
+        }
+    }
+    let mut lists: Vec<Vec<u32>> = by_set.into_values().filter(|list| list.len() > 4).collect();
+    lists.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then(a[0].cmp(&b[0])));
+    // (one thread: the viewer runs it as a job of its pool, beside the
+    // others, and a parallel loop there would run other jobs while it
+    // waits, see `Jobs::spawn_many`)
+    let budget = (WORK_PER_TRIANGLE * n as u64).min(MAX_WORK);
+    let mut work = 0u64;
+    let mut hidden = vec![false; n];
     let mut parent: Vec<u32> = (0..mesh.points.len() as u32).collect();
-    for t in mesh.tris.iter().filter(|t| usable(t)) {
-        let a = find(&mut parent, t[0]);
+    for list in &lists {
+        hidden_in_set(mesh, list, &mut parent, &mut hidden, &mut work, budget);
+        if work > budget {
+            return vec![false; n];
+        }
+    }
+    hidden
+}
+
+/// Marks in `hidden` the triangles of `list` (one set) enclosed in the
+/// closed shells its triangles make. `parent` is scratch, one entry a
+/// point. Stops once `work` passes `budget`.
+fn hidden_in_set(mesh: &Mesh, list: &[u32], parent: &mut [u32], hidden: &mut [bool], work: &mut u64, budget: u64) {
+    // Parts: triangles joined by a common point.
+    for &t in list {
+        for &i in &mesh.tris[t as usize] {
+            parent[i as usize] = i;
+        }
+    }
+    for &t in list {
+        let t = &mesh.tris[t as usize];
+        let a = find(parent, t[0]);
         for &i in &t[1..] {
-            let b = find(&mut parent, i);
+            let b = find(parent, i);
             if a != b {
                 parent[a.max(b) as usize] = a.min(b);
             }
@@ -501,7 +577,8 @@ fn hidden_triangles(mesh: &Mesh) -> Vec<bool> {
     }
     // Closed parts: every edge walked as often one way as the other.
     let mut edges: std::collections::HashMap<(u32, u32), i32> = std::collections::HashMap::new();
-    for t in mesh.tris.iter().filter(|t| usable(t)) {
+    for &t in list {
+        let t = &mesh.tris[t as usize];
         for k in 0..3 {
             let (a, b) = (t[k], t[(k + 1) % 3]);
             *edges.entry((a.min(b), a.max(b))).or_default() += if a < b { 1 } else { -1 };
@@ -510,14 +587,16 @@ fn hidden_triangles(mesh: &Mesh) -> Vec<bool> {
     let mut open = std::collections::HashSet::new();
     for (&(a, _), &count) in &edges {
         if count != 0 {
-            open.insert(find(&mut parent, a));
+            open.insert(find(parent, a));
         }
     }
-    let solid: Vec<u32> = (0..n as u32)
-        .filter(|&t| usable(&mesh.tris[t as usize]) && !open.contains(&find(&mut parent, mesh.tris[t as usize][0])))
+    let solid: Vec<u32> = list
+        .iter()
+        .copied()
+        .filter(|&t| !open.contains(&find(parent, mesh.tris[t as usize][0])))
         .collect();
     if solid.len() < 4 {
-        return vec![false; n];
+        return;
     }
     let solids = Tree::new(solid, &mesh.boxes);
     let bounds = solids.bounds();
@@ -530,18 +609,12 @@ fn hidden_triangles(mesh: &Mesh) -> Vec<bool> {
     // Then no surface parts their middle from the rest, and the middle is
     // inside.
     let step = mesh.eps * 4.0;
-    // (one thread: the viewer runs it as a job of its pool, beside the
-    // others, and a parallel loop there would run other jobs while it
-    // waits, see `Jobs::spawn_many`)
-    let budget = (WORK_PER_TRIANGLE * n as u64).min(MAX_WORK);
-    let mut work = 0u64;
-    let mut hidden = vec![false; n];
-    for t in 0..n as u32 {
-        if work > budget {
-            return vec![false; n];
+    for &t in list {
+        if *work > budget {
+            return;
         }
         let corners = mesh.tris[t as usize];
-        if !usable(&corners) || !bounds.contains(&mesh.boxes[t as usize]) {
+        if !bounds.contains(&mesh.boxes[t as usize]) {
             continue;
         }
         let c = mesh.corners(t);
@@ -565,7 +638,7 @@ fn hidden_triangles(mesh: &Mesh) -> Vec<bool> {
         // sooner than the touches
         if ![1.0, -1.0].into_iter().all(|side| {
             let l = lift(side);
-            mesh.inside(&solids, std::array::from_fn(|k| incentre[k] + l[k]), &mut work)
+            mesh.inside(&solids, std::array::from_fn(|k| incentre[k] + l[k]), work)
         }) {
             continue;
         }
@@ -579,15 +652,11 @@ fn hidden_triangles(mesh: &Mesh) -> Vec<bool> {
                 b.add(p);
             }
             !solids.any_near(&b, mesh.eps, |s| {
-                work += 1;
+                *work += 1;
                 s != t && (mesh.touch(s, inner) || (!neighbour(s) && mesh.touch(s, whole)))
             })
         });
     }
-    if work > budget {
-        return vec![false; n];
-    }
-    hidden
 }
 
 #[cfg(test)]
@@ -708,6 +777,46 @@ mod tests {
         let mut faces = vec![cube([0.0; 3], 1.0, true)];
         faces.extend((0..400).map(|i| cube([0.0, 0.0, i as f32 * 1e-4], 0.5, true)));
         assert!(without_enclosed(&faces).is_none());
+    }
+
+    /// `face` bound to `joints` with `weights`, every vertex alike.
+    fn bound(mut face: MeshFace, joints: [u8; 4], weights: [f32; 4]) -> MeshFace {
+        face.joints = vec![joints; face.positions.len()];
+        face.weights = vec![weights; face.positions.len()];
+        face
+    }
+
+    #[test]
+    fn a_rigged_box_hides_only_what_is_bound_as_it_is() {
+        let outer = || bound(cube([0.0; 3], 1.0, true), [3, 7, 0, 0], [0.75, 0.25, 0.0, 0.0]);
+        let inner = cube([0.1, 0.0, -0.1], 0.3, true);
+        // the same joints and weights (listed in another order, the unused
+        // joints named otherwise): one matrix moves both
+        let alike = bound(inner.clone(), [7, 3, 9, 9], [0.25, 0.75, 0.0, 0.0]);
+        assert_eq!(hidden_count(&[outer(), alike]), [0, 12]);
+        // another joint, or the same joints weighted otherwise: a pose can
+        // bring the small box out of the large one
+        let elsewhere = bound(inner.clone(), [4, 7, 0, 0], [0.75, 0.25, 0.0, 0.0]);
+        assert_eq!(hidden_count(&[outer(), elsewhere]), [0, 0]);
+        let otherwise = bound(inner.clone(), [3, 7, 0, 0], [0.5, 0.5, 0.0, 0.0]);
+        assert_eq!(hidden_count(&[outer(), otherwise]), [0, 0]);
+        // not rigged inside a rigged shell
+        assert_eq!(hidden_count(&[outer(), inner.clone()]), [0, 0]);
+    }
+
+    #[test]
+    fn a_rigged_shell_that_bends_hides_nothing() {
+        // the large box bends (one corner bound to another joint): it is no
+        // shell of the set the small box belongs to
+        let mut outer = bound(cube([0.0; 3], 1.0, true), [3, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+        outer.joints[0] = [5, 0, 0, 0];
+        let inner = bound(cube([0.0; 3], 0.3, true), [3, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(hidden_count(&[outer, inner.clone()]), [0, 0]);
+        // while two boxes inside a rigid one, bound as it is, both go, and a
+        // third bound elsewhere stays
+        let rigid = bound(cube([0.0; 3], 1.0, true), [3, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+        let other = bound(cube([0.2, 0.2, 0.2], 0.1, true), [5, 0, 0, 0], [1.0, 0.0, 0.0, 0.0]);
+        assert_eq!(hidden_count(&[rigid, inner, other]), [0, 12, 0]);
     }
 
     #[test]

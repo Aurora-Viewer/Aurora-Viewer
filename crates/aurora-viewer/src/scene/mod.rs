@@ -4719,9 +4719,9 @@ impl Scene {
             self.meshes.mark_worn(&id);
         }
         let opaque = shut_opaque(self.gpu.get(idx), o);
-        let lightened =
-            self.sync_ctx(world, &renderer.records, view.eye, now)
-                .shut(idx, o, key, lightened, (lod_radius, lod_dist, worn), hud);
+        let lightened = self
+            .sync_ctx(world, &renderer.records, view.eye, now)
+            .shut(idx, o, key, lightened, (lod_radius, lod_dist), hud);
         self.gpu[idx].shut_opaque = Some(opaque);
         let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, key);
         // a plant the trees' detail stops (tree_detail.rs), or a large
@@ -7989,6 +7989,10 @@ struct AvatarSkeleton {
 /// (`camera::second::NEAR`, 0.05 m) cuts nothing of the object off, with
 /// room to spare.
 const SHUT_CLEARANCE: f32 = 0.25;
+
+/// How far a rigged mesh may move with its pose between two syncs, on top
+/// of `SHUT_CLEARANCE`: its posed sphere is the one of its last sync.
+const SHUT_POSE_SLACK: f32 = 0.5;
 
 /// The distance from its centre past which an object of bounding radius
 /// `radius` may draw a `SHUT` version: from inside its sphere the camera

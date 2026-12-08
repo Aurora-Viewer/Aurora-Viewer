@@ -57,8 +57,9 @@
 //! an A/B measurement.
 //!
 //! `AURORA_DEMO_LOD_REPAIR=worn` dresses the avatars of `AURORA_DEMO_CROWD`
-//! instead: each wears the knot rigged to its chest (a real mesh asset with
-//! its skin, where the dense mesh of `AURORA_DEMO_ANIMESH` is built straight
+//! instead: each wears the knot rigged to its chest, or the model of
+//! `AURORA_DEMO_LOD_FILE` at the knot's size (a real mesh asset with its
+//! skin, where the dense mesh of `AURORA_DEMO_ANIMESH` is built straight
 //! for the GPU and never lightened), drawn from the versions of what an
 //! avatar wears (`scene::worn_band`: from 2.5 m, 5 m and 10 m). From
 //! `AURORA_DEMO_POS=135,134` the crowd stands 3 to 18 m away.
@@ -378,8 +379,9 @@ fn install_field(scene: &mut crate::scene::Scene) -> Result<Vec3, aurora_assets:
     Ok(modelled / modelled.max_element().max(1e-6) * FIELD_SIZE)
 }
 
-/// `worn`: the knot rigged to the chest, 0.5 m across in front of it, its
-/// four levels the same (a heavy mesh body); the asset and its skin.
+/// `worn`: the knot, or the model of the file `AURORA_DEMO_LOD_FILE` names,
+/// rigged to the chest, 0.5 m across in front of it, its four levels the
+/// same (a heavy mesh body); the asset and its skin.
 fn worn_asset(
     rig: &crate::scene::anim::Rig,
 ) -> Result<(Vec<u8>, aurora_assets::MeshHeader, Option<Arc<aurora_assets::SkinInfo>>), aurora_assets::AssetError> {
@@ -389,13 +391,24 @@ fn worn_asset(
     let chest = inverse.inverse().w_axis.truncate();
     // the knot's plane faces the avatar's front (+X)
     let turn = |v: [f32; 3]| Vec3::new(v[2], v[0], v[1]);
-    let mut knot = knot();
-    for vertex in &mut knot.vertices {
-        vertex.position = (chest + Vec3::X * 0.3 + turn(vertex.position) * 0.16).to_array();
+    // (the knot is some 2.9 across; a file's model is brought to the same
+    // 0.46 m)
+    let (mut faces, centre, scale) = match std::env::var_os("AURORA_DEMO_LOD_FILE") {
+        Some(path) => {
+            let faces = file_model(std::path::Path::new(&path))?.faces;
+            let points = || faces.iter().flat_map(|f| &f.vertices).map(|v| Vec3::from(v.position));
+            let (min, max) = points().fold((Vec3::MAX, Vec3::MIN), |(min, max), p| (min.min(p), max.max(p)));
+            (faces, (min + max) * 0.5, 0.46 / (max - min).max_element().max(1e-6))
+        }
+        None => (vec![knot()], Vec3::ZERO, 0.16),
+    };
+    for vertex in faces.iter_mut().flat_map(|f| &mut f.vertices) {
+        vertex.position = (chest + Vec3::X * 0.3 + turn((Vec3::from(vertex.position) - centre).to_array()) * scale).to_array();
         vertex.normal = turn(vertex.normal).to_array();
+        vertex.joints = [0; 4];
         vertex.weights = [1.0, 0.0, 0.0, 0.0];
     }
-    let mut model = model(vec![knot]);
+    let mut model = model(faces);
     model.skin = Some(import_mesh::Skin {
         names: vec!["mChest".into()],
         inverse_bind: vec![inverse],
