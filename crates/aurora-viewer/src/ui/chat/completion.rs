@@ -230,6 +230,31 @@ mod tests {
         let mut f = Fixture::new();
         f.text("/e");
         assert_eq!(f.chat.input, "/eject");
+        // two gestures under "/s" with nothing in common past it: no
+        // completion, and no trigger either (any gesture match wins)
+        let mut f = Fixture::new();
+        f.gestures.entries.get_mut(&Uuid::from_u128(1)).expect("gesture").definition.trigger = "/shrug".into();
+        let smile = Uuid::from_u128(2);
+        f.gestures.entries.insert(
+            smile,
+            crate::gestures::Entry {
+                asset: Uuid::nil(),
+                definition: Gesture {
+                    trigger: "/smile".into(),
+                    ..Default::default()
+                },
+            },
+        );
+        f.gestures.active.insert(smile);
+        f.text("/s");
+        assert_eq!(f.chat.input, "/s");
+        f.text("h");
+        assert_eq!(f.chat.input, "/shrug");
+        // gestures turned off: the triggers still complete
+        let mut f = Fixture::new();
+        f.gestures.enabled = false;
+        f.text("/s");
+        assert_eq!(f.chat.input, "/shout ");
         // past the trigger, or not its start: left as typed
         let mut f = Fixture::new();
         f.text("/shouting");

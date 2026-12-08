@@ -1182,11 +1182,11 @@ const CHAT_TYPE_TRIGGERS: [(&str, ChatType); 2] = [("/whisper", ChatType::Whispe
 /// when it was going out at normal volume; a whisper or a shout chosen
 /// otherwise (the volume menu, a send key) keeps its volume. Matched without
 /// case and as a plain prefix, like the source: "/SHOUT hi" shouts "hi".
-/// Port of LLFloaterIMNearbyChat::processChatTypeTriggers (Second Life
-/// viewer, indra/newview/llfloaterimnearbychat.cpp) and
-/// FSNearbyChat::processChatTypeTriggers (Firestorm,
-/// indra/newview/fsnearbychathub.cpp), the same rule in both, originally
-/// LGPL 2.1.
+/// Port of FSNearbyChat::processChatTypeTriggers (Firestorm,
+/// indra/newview/fsnearbychathub.cpp, originally LGPL 2.1); Firestorm's
+/// copy of LLFloaterIMNearbyChat::processChatTypeTriggers
+/// (indra/newview/llfloaterimnearbychat.cpp, from the Second Life viewer)
+/// has the same rule.
 pub fn chat_type_trigger(text: &mut String, chat_type: ChatType) -> ChatType {
     let start = text.len() - text.trim_start().len();
     for (trigger, volume) in CHAT_TYPE_TRIGGERS {
@@ -1203,8 +1203,8 @@ pub fn chat_type_trigger(text: &mut String, chat_type: ChatType) -> ChatType {
 
 /// The chat-type trigger a "/" line typed in the nearby chat completes to,
 /// when no gesture completes it: the whole trigger and a space, the caret
-/// after it (LLFloaterIMNearbyChat::onChatBoxKeystroke and
-/// FSNearbyChat::handleChatBarKeystroke, matchChatTypeTrigger).
+/// after it (FSNearbyChat::handleChatBarKeystroke and
+/// LLFloaterIMNearbyChat::onChatBoxKeystroke, matchChatTypeTrigger).
 pub fn complete_chat_type_trigger(prefix: &str) -> Option<&'static str> {
     if prefix.len() < 2 {
         return None;
@@ -5189,12 +5189,8 @@ fn classic_pane(
             st.input_history.entry(st.selected).or_default().record(conv_input, &draft);
             match st.selected {
                 None => {
-                    let (channel, message) = channel::resolve(&text, st.selector_channel());
-                    actions.push(ConvAction::Local(OutgoingChat {
-                        message,
-                        channel,
-                        chat_type: send.chat_type(ChatType::Normal),
-                    }));
+                    let chat_type = send.chat_type(ChatType::Normal);
+                    actions.push(ConvAction::Local(channel::resolve(&text, st.selector_channel(), chat_type)));
                 }
                 Some(to) => actions.push(ConvAction::Im { to, text }),
             }
@@ -6323,12 +6319,7 @@ pub(crate) fn bar_input(
             if key == SendKey::Ooc {
                 text = ooc(&text);
             }
-            let (channel, message) = channel::resolve(&text, st.selector_channel());
-            out = Some(OutgoingChat {
-                message,
-                channel,
-                chat_type: key.chat_type(ChatType::Normal),
-            });
+            out = Some(channel::resolve(&text, st.selector_channel(), key.chat_type(ChatType::Normal)));
             // CloseChatOnReturn off keeps the keyboard. A second Enter in
             // this pass is start-chat even when that preference is off
             // (the bar was let go by the first Enter).
