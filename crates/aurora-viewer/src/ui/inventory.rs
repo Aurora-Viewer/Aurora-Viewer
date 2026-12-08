@@ -1398,6 +1398,18 @@ impl InventoryUi {
         self.filters_open = true;
     }
 
+    /// Demo (`AURORA_DEMO_INVENTORY=recent-date-cleared`): the creation
+    /// date filter of the tab shown, and a search typed.
+    pub fn demo_age_filter(&mut self, age: view::Age, hours: u32, search: &str) {
+        self.filters = view::Filters {
+            age,
+            hours,
+            ..view::Filters::default()
+        };
+        self.filters_initialized = true;
+        self.search = search.to_owned();
+    }
+
     /// show_item_original: clear filters, expand ancestors, select and scroll to the original.
     pub fn show_original(&mut self, inv: &Inventory, id: Uuid) {
         self.show_original_in(inv, id, 0);
@@ -1693,6 +1705,31 @@ impl InventoryUi {
             self.filters = filters;
             if !self.advanced {
                 self.filters.smart = None;
+            }
+        }
+    }
+    /// The search field's clear button. Typed text goes alone: the filters
+    /// stay, the creation date included (#5494), as Firestorm keeps them
+    /// (LLPanelMainInventory::onClearSearch, FIRE-5160 "Don't reset inventory
+    /// filter when clearing search term", indra/newview/llpanelmaininventory.cpp).
+    /// Firestorm is followed over Alchemy and the Second Life viewer, whose
+    /// onClearSearch also resets the types and the links: a filter set on
+    /// purpose should outlive a search. Find links mode gives back the
+    /// filters it set aside. With nothing typed, the button (shown while a
+    /// filter is on) resets the filters, as the finder's Reset does.
+    pub(crate) fn clear_search_field(&mut self) {
+        if self.links_filter.take().is_some() {
+            self.restore_saved_filters();
+        } else if !self.search.is_empty() {
+            self.search.clear();
+        } else {
+            self.filters = view::Filters::default();
+            self.saved_filters = None;
+            if self.advanced {
+                // Clearing empties the rules; the window stays in advanced mode.
+                self.filters.smart = Some(Default::default());
+                self.active_smart = None;
+                self.similar = false;
             }
         }
     }
@@ -4403,6 +4440,47 @@ mod tests {
     }
 
     #[test]
+    fn clearing_the_search_keeps_the_creation_date_filter() {
+        // #5494: "newer than 250 days" on Recent, a search, its text cleared.
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        st.filters.age = view::Age::Newer;
+        st.filters.hours = 250 * 24;
+        st.filters.types = 1 << 6;
+        let set = st.filters.clone();
+        remember_recent_filters(&mut st, &mut prefs);
+        st.search = "hat".into();
+        st.clear_search_field();
+        assert!(st.search.is_empty());
+        assert_eq!(st.filters, set, "only the typed text goes");
+        remember_recent_filters(&mut st, &mut prefs);
+        assert_eq!(prefs.filters_for(RECENT_TAB), &set, "and the next session keeps it");
+
+        // Back from another tab, the window still shows it.
+        set_tab(&mut st, &prefs, 0);
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters, set);
+
+        // Find links: clearing gives back the filters it set aside.
+        set_tab(&mut st, &prefs, 0);
+        st.filters.age = view::Age::Older;
+        st.filters.hours = 48;
+        let main = st.filters.clone();
+        st.find_links(Uuid::from_u128(8100));
+        assert_eq!(st.filters.links, view::Links::Only);
+        st.clear_search_field();
+        assert_eq!(st.filters, main);
+        assert!(st.links_filter.is_none());
+
+        // Nothing typed: the button clears the filters, as the finder's Reset.
+        st.clear_search_field();
+        assert_eq!(st.filters, view::Filters::default());
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters, set, "on its own tab only");
+    }
+
+    #[test]
     fn inventory_recent_filters_two_windows_never_overwrite_each_other() {
         let mut prefs = InventoryPreferences::default();
         let (mut a, mut b) = (InventoryUi::default(), InventoryUi::default());
@@ -6845,7 +6923,8 @@ mod tests {
                         frame(&mut st, vec![]);
                     }
                     assert!(st.search.is_empty());
-                    assert_eq!(st.filters.active(), keep_filter && keyboard);
+                    // the clear button takes the text alone, like the keys (#5494)
+                    assert_eq!(st.filters.active(), keep_filter);
                     assert_eq!(st.selection, HashSet::from([id(target)]));
                     assert!(
                         st.visible.contains(&id(target)),
@@ -7069,6 +7148,11 @@ mod tests {
             st.filters.types = 1 << 6;
             frame(&mut st, &mut prefs, vec![]);
             let clear_pos = field.right_center() - egui::vec2(14.0, 0.0);
+            frame(&mut st, &mut prefs, pointer(clear_pos, true));
+            frame(&mut st, &mut prefs, pointer(clear_pos, false));
+            // the text goes, the filter stays (#5494); a second press, the
+            // field empty, clears the filter
+            assert!(st.search.is_empty() && st.filters.active());
             frame(&mut st, &mut prefs, pointer(clear_pos, true));
             let output = frame(&mut st, &mut prefs, pointer(clear_pos, false));
             assert!(st.search.is_empty() && !st.filters.active());
