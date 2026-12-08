@@ -369,8 +369,7 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
             .filter_map(|b| b.backups.clone().map(|dir| (Kind::BlenderBackups, dir))),
     );
     out.extend(crate::blender_live::token_folder().map(|dir| (Kind::BlenderLive, dir)));
-    // None in a build without the `dlss` feature, the only one that writes it
-    out.extend(aurora_render::dlss_folder().map(|dir| (Kind::Dlss, dir)));
+    out.extend(dlss_listed(aurora_render::dlss_folder(), aurora_render::dlss_default_folder()).map(|dir| (Kind::Dlss, dir)));
     // docs/LINUX.md, "Start the viewer": installed by the user, from the archive
     if cfg!(target_os = "linux")
         && let Some(base) = directories::BaseDirs::new()
@@ -383,6 +382,17 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
         out.push((Kind::Viewer, viewer_location(&exe)));
     }
     out
+}
+
+/// The DLSS folder to list (`in_use`: where DLSS takes its files; `default`:
+/// the folder the viewer creates for them, None in a build without DLSS):
+/// only the default one, while DLSS uses it. A folder `AURORA_DLSS_DIR`
+/// names is the user's choice and may hold anything else (their home, an
+/// SDK): it is never offered for deletion, and a parent folder listed would
+/// swallow the other entries (`remaining`).
+pub fn dlss_listed(in_use: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
+    let default = default?;
+    (in_use? == default).then_some(default)
 }
 
 /// The interface's name of a part.
