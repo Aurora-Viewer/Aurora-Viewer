@@ -31,7 +31,7 @@ pub(crate) use files::live_folder;
 mod focus;
 mod folding;
 mod indent;
-mod preprocessor;
+pub(crate) mod preprocessor;
 pub mod recovery;
 mod reference;
 pub mod settings;
@@ -115,6 +115,9 @@ pub struct Editor {
     raise: bool,
     tools: view::Tools,
     recompile_allowed: bool,
+    /// Compile errors of a recompile (`build::recompile`) to show once the
+    /// source is there, so that a click on one goes to its line.
+    reported: Option<Vec<String>>,
     processor_settings: settings::ScriptSettings,
     processor_environment: preprocessor::Environment,
     processing: Option<preprocessor::Job>,
@@ -254,6 +257,16 @@ struct PendingInclude {
     owner: ScriptTarget,
     asset: Uuid,
     reply: std::sync::mpsc::Sender<Result<preprocessor::Include, String>>,
+}
+
+/// A recompile's errors in the editor: the status and list of a failed
+/// save, counted in the processed text when the source has one (the
+/// recompile uploaded it).
+fn show_reported(e: &mut Editor, errors: Vec<String>) {
+    e.errors = errors;
+    e.compile_failed = true;
+    e.status = aurora_i18n::tr!("script-compile-failed").into();
+    e.tools.diagnostics_processed = e.tools.has_processed;
 }
 
 impl Editors {
@@ -629,6 +642,7 @@ impl Editors {
             raise: true,
             tools: view::Tools::opening(),
             recompile_allowed: false,
+            reported: None,
             processor_settings: settings::ScriptSettings::default(),
             processor_environment: preprocessor::Environment::default(),
             processing: None,
@@ -661,8 +675,24 @@ impl Editors {
                 e.compile_failed = false;
                 e.errors.clear();
                 e.status.clear();
+                if let Some(errors) = e.reported.take() {
+                    show_reported(e, errors);
+                }
             }
             Err(reason) => e.status = reason,
+        }
+    }
+
+    /// The errors a recompile got for `target`, shown in its editor as a
+    /// save's are (now, or once its source has loaded).
+    pub fn report_errors(&mut self, target: ScriptTarget, errors: Vec<String>) {
+        let Some(e) = self.documents.iter_mut().find(|e| e.target == target) else {
+            return;
+        };
+        if e.loaded && e.loading.is_none() {
+            show_reported(e, errors);
+        } else {
+            e.reported = Some(errors);
         }
     }
 

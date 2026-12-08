@@ -249,6 +249,9 @@ pub struct ObjectFacts {
     /// script actions); EditableSelectedMono adds UpdateScriptTask.
     pub scripts: bool,
     pub mono: bool,
+    /// EditableSelectedLua: the script actions on a region that runs SLua
+    /// (is_lua_scripts_enabled), for the Lua and LSL on Luau recompiles.
+    pub lua: bool,
     /// Our attachment's inventory item is a favorite (None: not known).
     pub favorite: Option<bool>,
     /// Attachment.EnableDrop: ours, its item in the inventory, building

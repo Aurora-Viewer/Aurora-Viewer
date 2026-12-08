@@ -96,15 +96,15 @@ end
 greet("Avatar")
 "#;
 
-struct ScriptInfo {
-    name: String,
-    handle: u64,
-    owner: Uuid,
-    asset: Uuid,
-    can_read: bool,
-    can_edit: bool,
+pub(super) struct ScriptInfo {
+    pub(super) name: String,
+    pub(super) handle: u64,
+    pub(super) owner: Uuid,
+    pub(super) asset: Uuid,
+    pub(super) can_read: bool,
+    pub(super) can_edit: bool,
     /// The item's flags: its low byte is the script language.
-    flags: u32,
+    pub(super) flags: u32,
 }
 
 /// Read and edit rights: copy and modify, or copy alone for the library
@@ -542,7 +542,7 @@ impl App {
         }
     }
 
-    fn script_info(&self, target: ScriptTarget) -> Option<ScriptInfo> {
+    pub(super) fn script_info(&self, target: ScriptTarget) -> Option<ScriptInfo> {
         if target.object.is_nil() {
             let inv = &self.world.inventory;
             let it = inv.items.get(&target.item).filter(|it| it.asset_type == 10)?;
@@ -587,6 +587,56 @@ impl App {
                 flags: it.flags,
             })
         }
+    }
+
+    /// The inventory script an `#include` of `name` reads, with its rights
+    /// and the asset its `__ASSETID__` gives (nil but for a full permission
+    /// script), or why there is none. Of the scripts of that name, the one
+    /// the include may use most (FSLSLPreprocessor::findInventoryByName
+    /// takes the first one); read on a user action (a save, a preview or a
+    /// recompile).
+    pub(super) fn find_include(&self, name: &str) -> Result<(ScriptTarget, ScriptInfo, Uuid), String> {
+        let inv = &self.world.inventory;
+        let found = inv
+            .items
+            .values()
+            .filter(|item| item.asset_type == 10 && item.name == name)
+            .map(|item| {
+                let library = !inv.lib_root.is_nil() && crate::world::inventory::actions::under(inv, item.id, inv.lib_root);
+                (
+                    item.id,
+                    include_use(
+                        crate::world::inventory::actions::held(inv, item),
+                        library,
+                        item.creator,
+                        self.world.agent_id,
+                    ),
+                )
+            })
+            .max_by_key(|(_, use_)| *use_);
+        let target = found.filter(|(_, use_)| *use_ >= IncludeUse::Source).map(|(item, use_)| {
+            let target = ScriptTarget { object: Uuid::nil(), item };
+            (target, use_)
+        });
+        let info = target.and_then(|(target, use_)| {
+            self.script_info(target)
+                .filter(|info| info.can_read)
+                .map(|info| (target, use_, info))
+        });
+        if let Some((target, use_, info)) = info {
+            // __ASSETID__: the asset only of a full permission script
+            let asset = if use_ == IncludeUse::SourceAndAsset {
+                info.asset
+            } else {
+                Uuid::nil()
+            };
+            return Ok((target, info, asset));
+        }
+        Err(if found.is_some_and(|(_, use_)| use_ == IncludeUse::NoTransfer) {
+            aurora_i18n::tr!("script-preproc-include-no-transfer", name = name.to_string())
+        } else {
+            aurora_i18n::tr!("script-preproc-include-missing", name = name.to_string())
+        })
     }
 
     pub(super) fn open_script(&mut self, target: ScriptTarget) {
@@ -701,44 +751,8 @@ impl App {
                     }
                 }
             }
-            Action::Include { request, name } => {
-                // of the scripts of that name, the one the include may use
-                // most (FSLSLPreprocessor::findInventoryByName takes the
-                // first one); read on a user action (a save or a preview)
-                let inv = &self.world.inventory;
-                let found = inv
-                    .items
-                    .values()
-                    .filter(|item| item.asset_type == 10 && item.name == name)
-                    .map(|item| {
-                        let library = !inv.lib_root.is_nil() && crate::world::inventory::actions::under(inv, item.id, inv.lib_root);
-                        (
-                            item.id,
-                            include_use(
-                                crate::world::inventory::actions::held(inv, item),
-                                library,
-                                item.creator,
-                                self.world.agent_id,
-                            ),
-                        )
-                    })
-                    .max_by_key(|(_, use_)| *use_);
-                let target = found.filter(|(_, use_)| *use_ >= IncludeUse::Source).map(|(item, use_)| {
-                    let target = ScriptTarget { object: Uuid::nil(), item };
-                    (target, use_)
-                });
-                let info = target.and_then(|(target, use_)| {
-                    self.script_info(target)
-                        .filter(|info| info.can_read)
-                        .map(|info| (target, use_, info))
-                });
-                if let Some((target, use_, info)) = info {
-                    // __ASSETID__: the asset only of a full permission script
-                    let asset = if use_ == IncludeUse::SourceAndAsset {
-                        info.asset
-                    } else {
-                        Uuid::nil()
-                    };
+            Action::Include { request, name } => match self.find_include(&name) {
+                Ok((target, info, asset)) => {
                     self.script_editors.include_asset(request, asset);
                     self.send(NetCommand::LoadScript {
                         request,
@@ -747,22 +761,16 @@ impl App {
                         owner: info.owner,
                         asset: info.asset,
                     });
-                } else {
-                    let reason = if found.is_some_and(|(_, use_)| use_ == IncludeUse::NoTransfer) {
-                        aurora_i18n::tr!("script-preproc-include-no-transfer", name = name)
-                    } else {
-                        aurora_i18n::tr!("script-preproc-include-missing", name = name)
-                    };
-                    self.script_editors.loaded(
-                        request,
-                        ScriptTarget {
-                            object: Uuid::nil(),
-                            item: Uuid::nil(),
-                        },
-                        Err(reason),
-                    );
                 }
-            }
+                Err(reason) => self.script_editors.loaded(
+                    request,
+                    ScriptTarget {
+                        object: Uuid::nil(),
+                        item: Uuid::nil(),
+                    },
+                    Err(reason),
+                ),
+            },
             Action::SettingsChanged => {
                 if !self.demo {
                     self.settings.save();
@@ -989,6 +997,14 @@ impl App {
             return;
         }
         if let Ok(saved) = result {
+            self.script_asset_saved(target, &saved);
+        }
+    }
+
+    /// After a save (the editor's or a recompile's): the item's new asset,
+    /// the object's contents and the script's running state asked again.
+    pub(super) fn script_asset_saved(&mut self, target: ScriptTarget, saved: &ScriptSaved) {
+        {
             if target.object.is_nil() {
                 if let Some(mut item) = self.world.inventory.items.get(&target.item).cloned() {
                     item.asset_id = saved.asset;

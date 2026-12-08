@@ -111,6 +111,28 @@ fn owner_of(world: &World, id: Uuid) -> Uuid {
         .unwrap_or(crate::demo::DEMO_AGENT)
 }
 
+/// The scripts the recompile scenario adds to an object: one that
+/// compiles, one whose text the demo fails (`recompile_broken`), one
+/// without copy and an SLua one.
+fn recompile_items(object: Uuid) -> Vec<TaskItem> {
+    let mut no_copy = demo_item(object, 7, aurora_i18n::tr!("demo-recompile-vendor"), 10, 10);
+    no_copy.owner_mask &= !perm::COPY;
+    let mut lua = demo_item(object, 8, aurora_i18n::tr!("demo-recompile-lua"), 10, 10);
+    // SST_LUA in the low byte of the flags
+    lua.flags = 1;
+    vec![
+        demo_item(object, 5, aurora_i18n::tr!("demo-recompile-greeter"), 10, 10),
+        demo_item(object, 6, aurora_i18n::tr!("demo-recompile-counter"), 10, 10),
+        no_copy,
+        lua,
+    ]
+}
+
+/// The script of [`recompile_items`] whose save the demo fails.
+pub fn recompile_broken(object: Uuid) -> Uuid {
+    demo_item(object, 6, "", 10, 10).item_id
+}
+
 fn demo_item(object: Uuid, n: u128, name: &str, asset_type: i8, inv_type: i8) -> TaskItem {
     TaskItem {
         item_id: Uuid::from_u128(object.as_u128() ^ (0x17E0 << 64) ^ n),
@@ -299,6 +321,11 @@ impl DemoSim {
                 // an object to drag out onto the land (rez from contents)
                 demo_item(id, 4, aurora_i18n::tr!("build-demo-sim-chair"), 6, 6),
             ];
+            // AURORA_DEMO_OBJECT_MENU=recompile: one script of each result
+            // (compiled, failed, no copy, the other language)
+            if crate::demo::object_menu::mode().is_some_and(|m| m.starts_with("recompile")) {
+                items.extend(recompile_items(id));
+            }
             if std::env::var("AURORA_DEMO_BUILD").is_ok_and(|v| v.starts_with("contents-move-plain,")) {
                 items.retain(|i| i.asset_type != 10);
             }
