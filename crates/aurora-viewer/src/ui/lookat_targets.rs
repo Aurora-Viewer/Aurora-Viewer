@@ -338,14 +338,12 @@ mod tests {
         assert_eq!(ids(&Settings::default()), vec![other]);
         let shown = Settings {
             hide_own: false,
+            private: false,
+            private_local: false,
             ..Settings::default()
         };
         assert_eq!(ids(&shown), vec![world.agent_id, other]);
-        let private = Settings {
-            hide_own: false,
-            private: true,
-            ..Settings::default()
-        };
+        let private = Settings { private: true, ..shown };
         assert_eq!(ids(&private), vec![other]);
         world.avatar_studio = true;
         assert!(

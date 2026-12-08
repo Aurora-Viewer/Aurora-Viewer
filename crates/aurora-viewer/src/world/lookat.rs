@@ -104,7 +104,9 @@ pub fn clamped(kind: u8) -> bool {
 
 /// Look-at preferences, those of Firestorm with its defaults: Privacy ›
 /// LookAt (panel_preferences_privacy.xml) and Firestorm › Avatar
-/// (panel_preferences_firestorm.xml).
+/// (panel_preferences_firestorm.xml). One exception, Aurora's own choice:
+/// a new install sends no look-at target (`private` and `private_local` on,
+/// see `Default`).
 #[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Settings {
@@ -172,8 +174,16 @@ impl Default for Settings {
             show_names: 1,
             hide_own: true,
             lines: false,
-            private: false,
-            private_local: false,
+            // Private by default, unlike Firestorm and Alchemy, whose
+            // PrivateLookAtTarget / PrivateLocalLookAtTarget are off (and
+            // Alchemy's EnableLookAtTarget on): anyone nearby with look-at
+            // crosshairs sees what we look at and click, so a new install
+            // sends nothing until the user chooses to share it (Preferences ›
+            // Privacy). A settings file that already holds these keys keeps
+            // its choice; a former "look_at" switch carries over in
+            // `from_former`.
+            private: true,
+            private_local: true,
             private_point_at: false,
             private_edit_beam: false,
             limit_distance: false,
@@ -942,6 +952,29 @@ mod tests {
     }
 
     #[test]
+    fn a_new_install_sends_no_look_at_target_and_a_saved_choice_stays() {
+        let me = Uuid::from_u128(1);
+        let target = Target {
+            kind: FOCUS,
+            object: Some(Uuid::from_u128(7)),
+            offset: DVec3::ZERO,
+        };
+        // a clean install, or a settings file saved before the look-at
+        // settings existed: nothing goes out
+        for s in [
+            Settings::default(),
+            serde_json::from_str::<Settings>("{}").expect("empty look-at settings"),
+        ] {
+            assert!(s.private && s.private_local);
+            assert_eq!(outgoing(target, me, s.private, s.private_local), None);
+        }
+        // a user who shares their target keeps sharing it
+        let shared: Settings = serde_json::from_str(r#"{"private":false,"private_local":false}"#).expect("saved look-at settings");
+        assert!(!shared.private && !shared.private_local);
+        assert_eq!(outgoing(target, me, shared.private, shared.private_local), Some(target));
+    }
+
+    #[test]
     fn a_point_is_kept_in_the_frame_of_its_object() {
         let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
         let at = Vec3::new(10.0, 10.0, 20.0);
@@ -977,7 +1010,8 @@ mod tests {
     fn firestorm_defaults() {
         let s = Settings::default();
         assert!(!s.show_targets && s.show_names == 1 && s.hide_own && !s.lines);
-        assert!(!s.private && !s.private_local && !s.limit_distance);
+        // Aurora's own choice: no target sent by default (see `Default`)
+        assert!(s.private && s.private_local && !s.limit_distance);
         assert_eq!((s.max_distance, s.head_yaw, s.head_pitch, s.static_eyes), (1.0, 90.0, 90.0, false));
         // Aurora's look, Firestorm's kept as the legacy one
         assert_eq!(s.style, Style::Aurora);

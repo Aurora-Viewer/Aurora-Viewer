@@ -7632,10 +7632,16 @@ mod tests {
         assert!(again.get("look_at").is_none() && again.get("look_at_range").is_none());
         let s = serde_json::from_value::<Settings>(again).expect("read new settings").sanitized();
         assert!(s.lookat.private && s.lookat.private_local);
-        // on, without a limit
+        // on, without a limit: the user chose to share, which stays even
+        // though a new install no longer shares by default
         let file = serde_json::json!({ "look_at": true, "look_at_range": 64.0 });
         let s = serde_json::from_value::<Settings>(file).expect("read old settings").sanitized();
-        assert_eq!(s.lookat, crate::world::lookat::Settings::default());
+        let shared = crate::world::lookat::Settings {
+            private: false,
+            private_local: false,
+            ..Default::default()
+        };
+        assert_eq!(s.lookat, shared);
     }
 
     /// The snooze was saved in seconds (#945): it comes back in whole

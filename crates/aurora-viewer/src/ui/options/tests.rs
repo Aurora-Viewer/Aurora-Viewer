@@ -622,7 +622,7 @@ fn a_page_reset_leaves_the_other_pages_alone() {
         ..Settings::default()
     };
     s.lookat.style = crate::world::lookat::Style::Legacy;
-    s.lookat.private = true;
+    s.lookat.private = !Settings::default().lookat.private;
     s.anti_spam.enabled = true;
     s.anti_spam.newlines = 5;
     s.lookat.head_yaw = 10.0;
@@ -646,10 +646,10 @@ fn a_page_reset_leaves_the_other_pages_alone() {
     assert_eq!(s.lookat.style, crate::world::lookat::Style::Legacy);
     assert_eq!(s.lookat.head_yaw, 10.0);
     assert!(s.anti_spam.enabled, "Privacy reset preserves Protections");
-    s.lookat.private = true;
+    s.lookat.private = !d.lookat.private;
     reset_page_settings(Page::Protections, &mut s);
     assert_eq!(s.anti_spam, d.anti_spam);
-    assert!(s.lookat.private, "Protections reset preserves Privacy");
+    assert_eq!(s.lookat.private, !d.lookat.private, "Protections reset preserves Privacy");
     reset_page_settings(Page::Aurora, &mut s);
     assert_eq!(s.lookat.style, d.lookat.style);
     assert_eq!(s.lookat.head_yaw, 10.0);
