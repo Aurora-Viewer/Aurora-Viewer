@@ -1398,6 +1398,22 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
             if let Some(found) = services::clip_from_head(service, &page, &html) {
                 return Ok(Content::Clip(fetch_found_clip(client, found).await));
             }
+            if service == Service::Site
+                && let Some((post, poster)) = services::configured_page_card(&page, &html)
+            {
+                let picture = match poster.filter(|source| {
+                    !waits_for_click(source)
+                        && match crate::link_trust::classify(source) {
+                            Trust::Dangerous(_) => false,
+                            Trust::Unknown => !trusted_only,
+                            Trust::Trusted => true,
+                        }
+                }) {
+                    Some(source) => post_picture(client, source).await,
+                    None => None,
+                };
+                return Ok(Content::Post(post, picture));
+            }
             services::from_head(service, &html)
         }
         Step::PublisherLink(_) => return Err(Failure::Unavailable),
@@ -1483,7 +1499,13 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
             let channel = services::metadata(&html, &["author", "og:site_name"])
                 .or_else(|| host(&page))
                 .unwrap_or_default();
-            let summary = services::metadata(&html, &["og:description", "twitter:description"]).unwrap_or_default();
+            let summary = services::metadata(&html, &["og:description", "twitter:description"])
+                .or_else(|| {
+                    (owner.as_deref() == Some("xiaohongshu.com"))
+                        .then(|| services::metadata(&html, &["description"]))
+                        .flatten()
+                })
+                .unwrap_or_default();
             let picture = match services::publisher_poster(&page, &html) {
                 Some(source) => post_picture(client, source).await,
                 None => None,

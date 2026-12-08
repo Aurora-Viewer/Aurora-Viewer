@@ -1304,6 +1304,61 @@ pub(super) fn from_head(service: Service, html: &str) -> Option<String> {
     twitter
 }
 
+/// An opted-in picture site can also describe the page itself. Relative
+/// posters stay on its origin; absolute posters use the configured host list.
+pub(super) fn configured_page_card(page: &str, html: &str) -> Option<(super::PostInfo, Option<String>)> {
+    let page = Url::parse(page).ok()?;
+    let title = metadata(html, &["og:title", "twitter:title"]);
+    let summary = metadata(html, &["og:description", "twitter:description", "description"]);
+    if title.is_none() && summary.is_none() {
+        return None;
+    }
+    let host = page.host_str()?.to_owned();
+    let picture = from_head(Service::Site, html).or_else(|| {
+        let value = metadata_url(html, &["og:image", "og:image:url", "twitter:image"])?;
+        let url = page.join(&value).ok()?;
+        (url.scheme() == "https"
+            && url.origin() == page.origin()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && !site_icon(url.as_str()))
+        .then(|| url.into())
+    });
+    let post = super::PostInfo {
+        title: title.unwrap_or_else(|| host.clone()),
+        channel: metadata(html, &["og:site_name", "author"]).unwrap_or(host),
+        summary: summary.unwrap_or_default(),
+    };
+    Some((post, picture))
+}
+
+#[test]
+fn configured_web_card_preserves_text_and_limits_relative_posters() {
+    let page = "https://example.invalid/articles/one";
+    let head = r#"<meta property="og:title" content="A trip &amp; a photo">
+        <meta name="description" content="A caption">
+        <meta property="og:site_name" content="Photo journal">
+        <meta property="og:image" content="../cover.gif">"#;
+    let (card, image) = configured_page_card(page, head).unwrap();
+    assert_eq!(card.title, "A trip & a photo");
+    assert_eq!(card.channel, "Photo journal");
+    assert_eq!(card.summary, "A caption");
+    assert_eq!(image.as_deref(), Some("https://example.invalid/cover.gif"));
+    assert!(
+        configured_page_card(page, &head.replace("../cover.gif", "//unconfigured.invalid/cover.gif"))
+            .unwrap()
+            .1
+            .is_none()
+    );
+    assert!(
+        configured_page_card(page, &head.replace("../cover.gif", "/favicon.ico"))
+            .unwrap()
+            .1
+            .is_none()
+    );
+    assert!(configured_page_card(page, "<title>Ordinary page</title>").is_none());
+}
+
 #[test]
 fn reddit_permalink_can_supply_its_own_poster() {
     let page = r#"<meta property="og:image" content="https://external-preview.redd.it/post.png?width=640&amp;format=pjpg">"#;

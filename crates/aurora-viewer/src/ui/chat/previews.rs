@@ -238,14 +238,15 @@ impl Playing {
         }
         ui.horizontal_wrapped(|ui| {
             if ui.button(aurora_i18n::tr!("ui-chat-preview-tiktok-open-here")).clicked() {
+                // Start a fresh top-level document so the old iframe cannot
+                // remain in the player while the publisher page loads.
+                self.web = WebView::default();
                 self.web.navigate(&post);
                 self.tiktok_original = true;
-                // The full publisher page needs more room than the portrait embed.
                 self.window = true;
-                self.minimum_width = 500.0_f32.min(crate::ui::layout::work_area(ui.ctx()).width());
-                self.aspect = 4.0 / 3.0;
                 self.inline_target = None;
-                self.fitted = false;
+                let work = crate::ui::layout::work_area(ui.ctx());
+                crate::ui::widgets::size_floater(ui.ctx(), PLAYER_WINDOW, tiktok_post_window_size(work.size(), self.chrome));
             }
             if ui
                 .button(aurora_i18n::tr!("ui-chat-preview-open"))
@@ -849,10 +850,15 @@ impl Previews {
         let mut open = true;
         let (mut browser, mut copy_link, mut settings, mut toggle_sound, mut dock) = (false, false, false, false, false);
         let work = crate::ui::layout::work_area(ctx);
-        let can_dock = v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2);
+        let can_dock = !v.tiktok_original && v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2);
         let dock_height = if can_dock { 27.0 } else { 0.0 };
         let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect) + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
-        let default = window_size(WINDOW_WIDTH, v.chrome, v.aspect, work.height() * 0.8).max(minimum);
+        let default = if v.tiktok_original {
+            tiktok_post_window_size(work.size(), v.chrome)
+        } else {
+            window_size(WINDOW_WIDTH, v.chrome, v.aspect, work.height() * 0.8)
+        }
+        .max(minimum);
         let pos = work.center() - default * 0.5;
         let browser_tip = link_tip(&v.link, false);
         let copy_tip = link_tip(&v.link, true);
@@ -868,8 +874,10 @@ impl Previews {
             .action("settings-filled", aurora_i18n::tr!("ui-chat-preview-settings"), &mut settings)
             .action("external-link-filled", &browser_tip, &mut browser)
             .action("link-filled", &copy_tip, &mut copy_link)
-            .flush_body()
-            .keep_aspect(v.aspect, v.chrome);
+            .flush_body();
+        if !v.tiktok_original {
+            floater = floater.keep_aspect(v.aspect, v.chrome);
+        }
         floater.min_size = floater.min_size.max(minimum);
         let body = floater.show(ctx, p, &mut open, |ui| {
             if can_dock {
@@ -907,6 +915,7 @@ impl Previews {
             v.chrome = (outer.size() - body).max(Vec2::ZERO);
         }
         if let (Some(_), Some(outer)) = (body, outer)
+            && !v.tiktok_original
             && !ctx.input(|i| i.pointer.any_down())
             && !crate::ui::widgets::floater_minimized(ctx, PLAYER_WINDOW)
         {
@@ -961,6 +970,20 @@ fn window_size(width: f32, chrome: Vec2, aspect: f32, max_height: f32) -> Vec2 {
         picture = ((max_height - chrome.y).max(90.0) * aspect).max(160.0 - chrome.x);
     }
     Vec2::new((picture + chrome.x).round(), (chrome.y + picture / aspect).round())
+}
+
+fn tiktok_post_window_size(work: Vec2, chrome: Vec2) -> Vec2 {
+    window_size(WINDOW_WIDTH.min(work.x * 0.8), chrome, 9.0 / 16.0, work.y * 0.8).min(work)
+}
+
+#[test]
+fn tiktok_post_starts_in_a_portrait_window_that_fits_the_screen() {
+    let chrome = Vec2::new(0.0, TITLE_BAR);
+    for screen in [Vec2::new(1440.0, 900.0), Vec2::new(800.0, 640.0), Vec2::new(360.0, 400.0)] {
+        let size = tiktok_post_window_size(screen, chrome);
+        assert!(size.x < size.y);
+        assert!(size.x <= screen.x && size.y <= screen.y * 0.8 + 1.0);
+    }
 }
 
 /// A video's size in a card `width` wide: within a square of that side, as
@@ -1627,7 +1650,8 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
     // Provider minimums apply only while using that provider in the chat.
     // A clip coming into view must not resize its own card by starting.
     let playing_width = width.max(minimum_width).min(ui.available_width().max(width));
-    let fits_inline = video_size(playing_width, aspect).x >= active.map_or(minimum_width, |v| v.minimum_width);
+    let fits_inline = active.is_none_or(|v| !v.tiktok_original)
+        && video_size(playing_width, aspect).x >= active.map_or(minimum_width, |v| v.minimum_width);
     let width = if here == Some(false) { playing_width } else { width };
     // the video in its own shape; the card no narrower than its text needs
     let size = video_size(width, aspect);
