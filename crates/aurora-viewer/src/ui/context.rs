@@ -229,7 +229,7 @@ pub struct ObjectFacts {
     /// enable_save_into_task_inventory: Build › Save back to object
     /// contents applies to the menu's selection.
     pub save_to_contents: bool,
-    /// Blocked (LLMuteList), for "Ignore" / "Unblock".
+    /// Blocked (LLMuteList), for "Block" / "Unblock".
     pub blocked: bool,
     /// Name from ObjectProperties (block list entry).
     pub name: String,

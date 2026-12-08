@@ -115,7 +115,7 @@ ui-options-fsr-fg-help = Use AMD FidelityFX frame interpolation to show up to tw
 
 ui-options-favorites-access = Favourites access
 
-ui-options-favorites-access-help = Choose where to access favourites: from a button and menu in the place island, a favourites bar below the islands or a button and grid in the dock.
+ui-options-favorites-access-help = Choose where to access favourites: from a button and menu in the place island, a favourites bar below the top bar or a button and grid in the dock.
 
 ui-options-traffic-indicator-help = Show a small curve of the network traffic in the system island, coloured by the losses, like the Legacy Viewer’s indicator. A click opens Performance › Network.
 

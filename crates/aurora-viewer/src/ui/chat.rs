@@ -5993,7 +5993,7 @@ fn object_menu(ui: &mut egui::Ui, p: &Palette, world: &World, line: &crate::worl
         super::context::request(ui.ctx(), object_inspect(world, line));
     }
     let (icon, label) = if world.object_block_entry(&id).is_some() {
-        ("circle-check-filled", aurora_i18n::tr!("common-stop-ignoring"))
+        ("circle-check-filled", aurora_i18n::tr!("common-unblock"))
     } else {
         ("ban", aurora_i18n::tr!("common-block"))
     };

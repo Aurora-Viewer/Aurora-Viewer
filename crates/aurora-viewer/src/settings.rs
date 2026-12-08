@@ -3822,7 +3822,7 @@ impl Settings {
             }
         }
         // the shutter's switch of the interface sounds became the photos'
-        // own ("Quiet snapshots"): a shutter turned off there stays off
+        // own ("Quiet photos"): a shutter turned off there stays off
         if self.audio.ui.play.remove("Snapshot") == Some(false) {
             self.snapshot.sound = false;
         }

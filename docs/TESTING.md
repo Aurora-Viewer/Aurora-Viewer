@@ -11461,7 +11461,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   asked for, then the teleport leaves (and fails offline); the card says
   "Accepted". `blocked`: the demo account is not adult: the card and the
   entry say the region is for adults only, without a button, and the
-  sender gets "The resident cannot visit this region." then the decline
+  sender gets "The Resident cannot visit this region." then the decline
   (in the log of the demo commands). `god`: no notification, the
   teleport starts at once and fails offline (two lines in the nearby chat).
   `answers`: her conversation is open with "Tess … declined your teleport

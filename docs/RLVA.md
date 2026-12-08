@@ -259,7 +259,7 @@ Viewer.)
   filenames stay intact. Hidden-name avatar menus expose the reference's
   limited actions. The right-click menu of an avatar in the world (and of what
   they wear) greys View profile, Add friend, Add to contact set, Send IM,
-  Give calling card, Voice call, Invite to group, Ignore and Offer teleport
+  Give calling card, Voice call, Invite to group, Block and Offer teleport
   while `@shownames` hides that resident (`RLV.CanShowName`,
   `Avatar.EnableAddFriend`, `Avatar.EnableCall` and `Object.EnableMute`,
   menu_avatar_other.xml); Block voice follows Ignore and a name-plate click
