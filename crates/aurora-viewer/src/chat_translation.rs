@@ -8,7 +8,7 @@ mod azure;
 #[cfg(feature = "chat-translation")]
 pub use azure::{DEMO_ORIGINAL, Nearby, Outcome, detect_source, eligible_body, targets_source};
 
-#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
@@ -19,20 +19,6 @@ pub struct Settings {
     pub use_deepl: bool,
     #[serde(skip)]
     pub deepl_key: String,
-}
-
-impl Default for Settings {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            automatic_nearby: false,
-            target: "en".into(),
-            azure_key: String::new(),
-            azure_region: String::new(),
-            use_deepl: false,
-            deepl_key: String::new(),
-        }
-    }
 }
 
 impl std::fmt::Debug for Settings {
@@ -47,8 +33,19 @@ impl std::fmt::Debug for Settings {
 
 #[cfg(feature = "chat-translation")]
 impl Settings {
-    pub fn ready(&self) -> bool {
+    /// An empty override follows the active interface language, which already
+    /// follows the system language when the viewer language is set to default.
+    pub fn default_target(&self) -> &'static str {
+        interface_target(aurora_i18n::language(), self.use_deepl)
+    }
+
+    pub fn target_language(&self) -> &str {
         let target = self.target.trim();
+        if target.is_empty() { self.default_target() } else { target }
+    }
+
+    pub fn ready(&self) -> bool {
+        let target = self.target_language();
         (2..=24).contains(&target.len())
             && target
                 .split('-')
@@ -72,4 +69,36 @@ impl Settings {
     pub fn automatic_nearby(&self) -> bool {
         !self.use_deepl && self.automatic_nearby
     }
+}
+
+#[cfg(feature = "chat-translation")]
+fn interface_target(language: &str, use_deepl: bool) -> &str {
+    match (language, use_deepl) {
+        ("en-GB" | "en-AU", true) => "en-GB",
+        ("en", true) => "en-US",
+        ("zh" | "zh-Hans", _) => "zh-Hans",
+        ("zh-Hant" | "pt-BR" | "pt-PT", _) => language,
+        _ => aurora_i18n::grid_code(language),
+    }
+}
+
+#[cfg(all(test, feature = "chat-translation"))]
+#[test]
+fn automatic_target_preserves_supported_language_variants() {
+    for (locale, azure, deepl) in [
+        ("en-AU", "en", "en-GB"),
+        ("en", "en", "en-US"),
+        ("fr", "fr", "fr"),
+        ("zh", "zh-Hans", "zh-Hans"),
+        ("zh-Hant", "zh-Hant", "zh-Hant"),
+        ("pt-PT", "pt-PT", "pt-PT"),
+    ] {
+        assert_eq!(interface_target(locale, false), azure);
+        assert_eq!(interface_target(locale, true), deepl);
+    }
+    let settings = Settings {
+        target: " ja ".into(),
+        ..Default::default()
+    };
+    assert_eq!(settings.target_language(), "ja");
 }

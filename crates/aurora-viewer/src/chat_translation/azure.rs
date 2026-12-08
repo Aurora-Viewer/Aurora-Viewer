@@ -80,7 +80,7 @@ fn request(client: &reqwest::Client, settings: &Settings, text: &str) -> reqwest
     let mut url = reqwest::Url::parse(AZURE).expect("fixed Azure endpoint");
     url.query_pairs_mut()
         .append_pair("api-version", "3.0")
-        .append_pair("to", settings.target.trim());
+        .append_pair("to", settings.target_language());
     let mut key = HeaderValue::from_str(settings.azure_key.trim()).expect("validated API key header");
     key.set_sensitive(true);
     let mut req = client
@@ -102,7 +102,7 @@ fn deepl_request(client: &reqwest::Client, settings: &Settings, text: &str) -> r
     let endpoint = if key.ends_with(":fx") { DEEPL_FREE } else { DEEPL };
     let mut authorization = HeaderValue::from_str(&format!("DeepL-Auth-Key {key}")).expect("validated API key header");
     authorization.set_sensitive(true);
-    let code = settings.target.trim().to_ascii_uppercase();
+    let code = settings.target_language().to_ascii_uppercase();
     let target = match code.as_str() {
         "EN" => "EN-US",
         "PT" => "PT-BR",
@@ -159,7 +159,7 @@ async fn translate(client: &reqwest::Client, settings: &Settings, text: &str) ->
     if settings.use_deepl {
         parse_deepl(&body, text)
     } else {
-        parse(&body, text, settings.target.trim())
+        parse(&body, text, settings.target_language())
     }
 }
 
@@ -231,6 +231,7 @@ pub struct Nearby {
     pause_until: Option<Instant>,
     characters: usize,
     usage_deepl: bool,
+    interface_target: Option<&'static str>,
 }
 
 impl Nearby {
@@ -242,7 +243,9 @@ impl Nearby {
             self.characters = 0;
         }
         let settings = settings.filter(|s| s.enabled && s.ready());
-        if self.settings.as_ref() != settings {
+        let interface_target = settings.filter(|s| s.target.trim().is_empty()).map(Settings::default_target);
+        if self.settings.as_ref() != settings || self.interface_target != interface_target {
+            self.interface_target = interface_target;
             self.jobs.clear();
             self.outcomes.clear();
             self.pause_until = None;
@@ -285,7 +288,7 @@ impl Nearby {
         let Some(text) = eligible_body(text) else {
             return;
         };
-        if !manual && likely_target_language(text, settings.target.trim()) {
+        if !manual && likely_target_language(text, settings.target_language()) {
             return;
         }
         if self.client.is_none() {
@@ -308,7 +311,10 @@ impl Nearby {
         };
         self.outcomes.remove(&line);
         let (send, result) = bounded(1);
-        let (settings, client, text) = (settings.clone(), client.clone(), text.to_owned());
+        let (mut settings, client, text) = (settings.clone(), client.clone(), text.to_owned());
+        if let Some(target) = self.interface_target {
+            settings.target = target.to_owned();
+        }
         let characters = text.chars().count();
         let task = handle.spawn(async move {
             let _ = send.send(translate(&client, &settings, &text).await);
@@ -386,6 +392,7 @@ mod tests {
         let client = reqwest::Client::new();
         let mut settings = Settings {
             use_deepl: true,
+            target: "en".into(),
             automatic_nearby: true,
             azure_key: "azure-fixture".into(),
             ..Settings::default()

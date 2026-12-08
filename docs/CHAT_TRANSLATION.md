@@ -27,11 +27,12 @@ on privacy and release scope before extending IM coverage.
 
 ## Try DeepL without a card
 
-In the experimental build, open **Preferences › Chat**, select **Use DeepL
-instead of Azure**, enter your own key and a target such as `EN-US`, then
-enable translation. DeepL is available for manual Nearby Chat translation.
+In the experimental build, open **Preferences › Chat › Nearby chat**, select **DeepL** under
+**Translation service**, paste your key, then enable translation. DeepL is available for manual Nearby Chat translation.
 Switching providers clears the active opt-in and the automatic Nearby setting.
-Each provider has its own key. DeepL's key is held in memory for this run
+Leave the target language blank to follow the viewer language, or enter a
+provider language code to override it. Each provider has its own key, and
+the settings apply as you type or paste. DeepL's key is held in memory for this run
 and must be entered again after restarting. Neither key is included in
 settings backups. DeepL's API terms prohibit using the Developer plan
 to process personal data. Use it only on non-personal text that you are
@@ -88,9 +89,8 @@ Unset `AURORA_DEMO_OPTIONS` when testing the conversation view.
 
 ## Azure setup and data flow
 
-In an experimental build, open **Preferences › Chat**, supply an Azure
-Translator resource key, region when required, and a target language, then
-enable translation. The client is created on the first eligible request and
+In an experimental build, select **Azure** in **Preferences › Chat › Nearby chat**,
+enter an Azure Translator key and any required region, then enable translation. The client is created on the first eligible request and
 released when disabled. A per-message click works for Nearby and supported
 one-to-one IM. Automatic translation is a separate option for newly received,
 eligible Nearby lines. Both switches start off. Use cloud translation only

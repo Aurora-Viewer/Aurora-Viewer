@@ -26,7 +26,8 @@ impl Controls {
         self.enabled = settings.enabled && self.ready;
         self.automatic = settings.automatic_nearby();
         self.use_deepl = settings.use_deepl;
-        self.target.clone_from(&settings.target);
+        self.target.clear();
+        self.target.push_str(settings.target_language());
     }
 
     pub fn offline_demo(&mut self, use_deepl: bool) {

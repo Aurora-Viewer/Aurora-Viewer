@@ -862,7 +862,13 @@ fn chat_translation(cx: &mut Cx) {
     let p = cx.p;
     cx.group(tr!("ui-options-chat-translation"), |cx| {
         let previous_provider = cx.s.chat_translation.use_deepl;
-        cx.toggle(tr!("ui-options-chat-translation-deepl"), "", &field!(chat_translation.use_deepl));
+        cx.toggle(tr!("ui-options-chat-translation-on"), "", &field!(chat_translation.enabled));
+        cx.choice(
+            tr!("ui-options-chat-translation-provider"),
+            tr!("ui-options-chat-translation-provider-hint"),
+            &field!(chat_translation.use_deepl),
+            &[(true, "DeepL", true), (false, "Azure", true)],
+        );
         let use_deepl = cx.s.chat_translation.use_deepl;
         if previous_provider != use_deepl {
             cx.s.chat_translation.enabled = false;
@@ -873,7 +879,6 @@ fn chat_translation(cx: &mut Cx) {
         } else {
             tr!("ui-options-chat-translation-cloud-disclosure")
         });
-        cx.toggle(tr!("ui-options-chat-translation-on"), "", &field!(chat_translation.enabled));
         if !use_deepl {
             cx.toggle(
                 tr!("ui-options-chat-translation-auto"),
@@ -881,6 +886,7 @@ fn chat_translation(cx: &mut Cx) {
                 &field!(chat_translation.automatic_nearby),
             );
         }
+        let default_target = cx.s.chat_translation.default_target();
         cx.row(
             tr!("ui-options-chat-translation-target"),
             if use_deepl {
@@ -892,8 +898,9 @@ fn chat_translation(cx: &mut Cx) {
             |ui, s| {
                 ui.add(
                     egui::TextEdit::singleline(&mut s.chat_translation.target)
+                        .hint_text(tr!("ui-options-chat-translation-follow", code = default_target))
                         .char_limit(24)
-                        .desired_width(100.0),
+                        .desired_width(super::super::COMBO_W),
                 )
                 .changed()
             },
