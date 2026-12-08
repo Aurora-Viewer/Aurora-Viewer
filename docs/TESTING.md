@@ -13680,12 +13680,14 @@ separate searches enabled and disabled; that preference controls only the text.
   its chip bar.
 - `recent-date-cleared`, `aurora-recent-date-cleared`: the Recent tab
   under the quick filter "Newer than 250 days" with "Item" typed in the
-  search field; at frame 900 the field's clear button is pressed (#5494).
-  The text goes and the date filter stays, as Firestorm keeps the filters
-  when a search is cleared: `recent-date-cleared` shows it in the classic
-  window's Filters floater, `aurora-recent-date-cleared` as the chip of
-  Aurora's wide window. Capture after frame 900 (1500); press the × again
-  with the field empty: the filters reset.
+  search field; at frame 900 the search is cleared the way the field's ×
+  clears it (#5494: the scenario calls the same function, it does not
+  click). The text goes and the date filter stays, as Firestorm keeps the
+  filters when a search is cleared: `recent-date-cleared` shows it in the
+  classic window's Filters floater, `aurora-recent-date-cleared` as the
+  chip of Aurora's wide window. Capture after frame 900 (1500). To try the
+  button itself, type a search and press ×: the filter stays; press × with
+  the field empty: the filters reset.
 - `aurora-worn`, `aurora-worn-medium`, `aurora-worn-wide`: Aurora's three
   widths on the clothing folder with no selection. Worn clothing names stay
   semi-bold and use the exact text colour of their Worn tag beside the
