@@ -272,7 +272,8 @@ pub(super) fn effects(settings: &crate::settings::Settings, drawn: (u8, u8), vr:
 
 /// [`effects`], with what drew in FSR 3.1's place: `aa-dlss` (with FSR's
 /// quality, which sets DLSS's render size) or `aa-dlaa` when DLSS drew the
-/// last frame, `aa-fsr` when FSR did (the setting is the same for both,
+/// last frame, `aa-metalfx` when Apple MetalFX did on a Mac (with FSR's
+/// quality too), `aa-fsr` when FSR did (the setting is the same for all,
 /// and FSR stands in for a DLSS that failed or is still being made).
 pub(super) fn effects_drawn(
     settings: &crate::settings::Settings,
@@ -319,6 +320,7 @@ pub(super) fn effects_drawn(
             Some(aurora_render::DlssDrawing::Dlss) => word(true, format_args!("aa-dlss{}", settings.fsr_quality)),
             Some(aurora_render::DlssDrawing::Dlaa) => word(true, format_args!("aa-dlaa")),
             Some(aurora_render::DlssDrawing::Rr) => word(true, format_args!("aa-dlss-rr{}", settings.fsr_quality)),
+            Some(aurora_render::DlssDrawing::MetalFx) => word(true, format_args!("aa-metalfx{}", settings.fsr_quality)),
             None => word(true, format_args!("aa-fsr{}", settings.fsr_quality)),
         },
         _ => {}
@@ -328,6 +330,7 @@ pub(super) fn effects_drawn(
     word(settings.blend_order > 0, format_args!("blend-exact{}", settings.blend_order));
     word(settings.bloom, format_args!("bloom"));
     word(settings.planet_curvature, format_args!("curvature"));
+    word(crate::far_terrain::wanted(settings).is_some(), format_args!("far-terrain"));
     word(settings.glow, format_args!("glow"));
     word(
         ao && settings.ao_method == 1 && settings.screen_indirect_light,
@@ -389,6 +392,17 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
         caustics,
         splashes,
         bubbles,
+        wet_avatars,
+        wet_beads,
+        wet_line,
+        wet_drips,
+        wet_others,
+        // (how dark, how glossy and how quick to dry the wet look is: the
+        // same shading at other strengths; the test level is Debug Settings')
+        wet_darken: _,
+        wet_shine: _,
+        wet_drying: _,
+        wet_test_level: _,
     } = settings.water_effects;
     let crate::motion_blur::Settings {
         enabled: motion_blur,
@@ -457,9 +471,12 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     // another anti-aliasing
     let upscaler = s.antialiasing == 7;
     let dlss = upscaler && s.dlss;
-    let fsr = upscaler && !s.dlss;
+    let metalfx = upscaler && s.metalfx;
+    let fsr = upscaler && !s.dlss && !s.metalfx;
     word(true, "aa", Some(u32::from(s.antialiasing)));
     word(dlss, "dlss", None);
+    word(metalfx, "metalfx", None);
+    word(metalfx && s.metalfx_reactive, "metalfx-reactive", None);
     word(s.allow_overlays, "overlays", None);
     word(!upscaler && s.render_scale_auto, "scale-auto", None);
     word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
@@ -483,6 +500,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(true, "particles", Some(s.max_particles));
     word(s.attached_particles, "attached-particles", None);
     word(s.occlusion_culling, "occlusion", None);
+    word(s.smooth_lod, "smooth-lod", None);
     word(s.texture_budget_auto, "tex-auto", None);
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));
@@ -551,6 +569,13 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     ] {
         word(water && on, name, None);
     }
+    word(water && wet_avatars, "wet-avatars", None);
+    for (on, name) in [(wet_beads, "wet-beads"), (wet_drips, "wet-drips"), (wet_others, "wet-others")] {
+        word(water && wet_avatars && on, name, None);
+    }
+    // (the water line is its own switch: round what stands in the water
+    // too, wet avatars or not)
+    word(water && wet_line, "wet-line", None);
     // Image
     word(s.specular_aa, "specular-aa", None);
     word(true, "blend", Some(u32::from(s.blend_order)));
@@ -903,6 +928,7 @@ mod tests {
             rt_gi_probes: true,
             antialiasing: 7,
             dlss: true,
+            metalfx_reactive: true,
             allow_overlays: true,
             render_scale_auto: true,
             vsync: true,
@@ -984,6 +1010,15 @@ mod tests {
             caustics: true,
             splashes: true,
             bubbles: true,
+            wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
         };
         s.motion_blur.enabled = true;
         s.world_look.on = true;
@@ -1036,6 +1071,15 @@ mod tests {
                 true,
             ),
             options(&Settings::default(), true),
+            // MetalFX on a Mac, in DLSS's place
+            options(
+                &Settings {
+                    dlss: false,
+                    metalfx: true,
+                    ..every_option_on()
+                },
+                false,
+            ),
         ];
         // the report publishes each: a word it does not know, or a list
         // over its length, would drop the whole row
@@ -1109,6 +1153,13 @@ mod tests {
             assert!(named(&longest, word) && !named(&no_hdr, word), "{word}: {no_hdr}");
         }
         // FSR's sharpening in the place of the other, not under DLSS
+        let metalfx = &variants[5];
+        assert!(has(metalfx, "metalfx") && !has(metalfx, "dlss"), "{metalfx}");
+        assert!(
+            has(metalfx, "metalfx-reactive") && !has(&variants[1], "metalfx-reactive"),
+            "{metalfx}"
+        );
+        assert!(named(metalfx, "sharpen") && !named(metalfx, "fsr-sharpness"), "{metalfx}");
         let fsr = &variants[1];
         assert!(named(fsr, "fsr-sharpness") && !named(fsr, "sharpen"), "{fsr}");
         assert!(!named(&longest, "fsr-sharpness"), "{longest}");
@@ -1143,6 +1194,7 @@ mod tests {
             bloom: true,
             screen_indirect_light: true,
             planet_curvature: true,
+            far_terrain: true,
             ..Default::default()
         };
         let list = effects(&settings, (settings.shadow_quality, settings.ssao), true);
@@ -1154,6 +1206,7 @@ mod tests {
             "aa-smaa",
             "bloom",
             "curvature",
+            "far-terrain",
             "indirect-light",
             "vr",
             "scale",
@@ -1195,6 +1248,20 @@ mod tests {
         assert!(crate::crash::summary_state_value(&dlss).is_some(), "{dlss}");
         assert!(crate::crash::summary_state_value(&dlaa).is_some(), "{dlaa}");
         assert!(crate::crash::summary_state_value(&words(None)).is_some(), "{}", words(None));
+    }
+
+    #[test]
+    fn a_metalfx_frame_is_named_for_it() {
+        let settings = crate::settings::Settings {
+            antialiasing: 7,
+            fsr_quality: 1,
+            metalfx: true,
+            ..Default::default()
+        };
+        let drawn = (settings.shadow_quality, settings.ssao);
+        let words = effects_drawn(&settings, drawn, false, Some(aurora_render::DlssDrawing::MetalFx));
+        assert!(words.split(',').any(|w| w == "aa-metalfx1") && !words.contains("aa-fsr"), "{words}");
+        assert!(crate::crash::summary_state_value(&words).is_some(), "{words}");
     }
 
     #[test]

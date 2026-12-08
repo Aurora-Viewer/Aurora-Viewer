@@ -35,6 +35,12 @@
 //! are blended though they look opaque) and the impostor cards; those
 //! blended faces then also receive them.
 //!
+//! What takes none: a surface turned from the light (`turned_from_light`,
+//! contact_shadows.wgsl). The march finds that surface itself in front of
+//! its ray, and on a rounded mesh, whose smooth normals still light the
+//! faces just past the edge of shade, each such face came out dark as a
+//! whole: steps of shade along the triangles of an avatar or of a dress.
+//!
 //! `AURORA_CONTACT_SHADOWS=0|1|alt|prepass|shell` overrides the setting for
 //! a comparison; `alt` switches every second, `prepass`: the prepass alone
 //! casts (before the blended faces and the cards were added), `shell`: the
@@ -908,7 +914,9 @@ impl ContactShadows {
         for (i, d) in self.list.dispatches().iter().enumerate() {
             let u = ParamsU {
                 light: self.list.light,
-                wave_offset: [d.wave_offset[0], d.wave_offset[1], 0, 0],
+                // z: 1 for the surfaces turned from the light shadowed as they
+                // were (`AURORA_RT_AB`'s `turned` taken out)
+                wave_offset: [d.wave_offset[0], d.wave_offset[1], i32::from(crate::rt_shadows::ab_turned_off()), 0],
                 tuning: [SURFACE_THICKNESS, BILINEAR_THRESHOLD, SHADOW_CONTRAST, occluder],
             };
             let at = i * self.stride as usize;
@@ -1563,6 +1571,67 @@ mod tests {
                 let left = a.iter().zip(&b).enumerate().filter(|(i, (a, b))| a != b && writes[*i] < 2).count();
                 assert_eq!(left, 0, "{variant:?}, light {light:?}: {left} pixels keep what the mask held");
             }
+        }
+    }
+
+    /// A rounded mesh's faces turned from the light: the ray of each of their
+    /// pixels goes under the faces between it and the light, which Bend's
+    /// march takes for a caster, so each such face came out dark as a whole
+    /// where its smooth normal still lit it: a stepped edge of shade along
+    /// the triangles of an avatar's chest or of a dress (2026-12-07, demo
+    /// `AURORA_DEMO_SHEER`). A ridge seen from in front, the light on its
+    /// left: its right side, turned from the light, takes no shadow from the
+    /// ridge itself, and its left side keeps the shadow of the box on it.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_face_turned_from_the_light_takes_no_shadow_of_its_own_mesh() {
+        let (w, h) = (320u32, 192u32);
+        let Some(rig) = Rig::new(
+            w,
+            h,
+            "let ridge = select(0.052 - 0.0001 * (pos.x - 160.0), 0.02 + 0.0002 * pos.x, pos.x < 160.0);
+            let in_box = pos.x >= 60.0 && pos.x < 80.0 && pos.y >= 80.0 && pos.y < 112.0;
+            return select(ridge, ridge * 1.02, in_box);",
+        ) else {
+            return;
+        };
+        // the light in front of the camera, its point a screen's width to
+        // the left of the image at mid height
+        let light = [-3.0, 0.0, 0.0, 1.0];
+        let at = |x: u32, y: u32| (y * w + x) as usize;
+        for variant in [Variant::Bend, Variant::NoShared] {
+            let (raw, soft) = rig.run(variant, 1.0, light, 0);
+            // the side turned from the light, two pixels clear of the ridge
+            // and of the image's edges
+            let turned: Vec<(u32, u32)> = (4..h - 4).flat_map(|y| (164..w - 4).map(move |x| (x, y))).collect();
+            let dark = turned.iter().filter(|&&(x, y)| raw[at(x, y)] != 0).count();
+            assert_eq!(
+                dark,
+                0,
+                "{variant:?}: {dark} of {} pixels turned from the light are in contact shadow",
+                turned.len()
+            );
+            let dark = turned.iter().filter(|&&(x, y)| soft[at(x, y)] != 0).count();
+            assert_eq!(
+                dark, 0,
+                "{variant:?}: {dark} pixels turned from the light are in shadow after the filter"
+            );
+            // the box's shadow on the side that faces the light, right of it
+            let cast = (84..92)
+                .flat_map(|y| (81..86).map(move |x| (x, y)))
+                .filter(|&(x, y)| raw[at(x, y)] > 128)
+                .count();
+            assert!(cast >= 20, "{variant:?}: {cast} of 40 pixels behind the box are in its shadow");
+            // and the rest of that side is lit
+            let lit = (4..h - 4)
+                .flat_map(|y| (4..56).map(move |x| (x, y)))
+                .filter(|&(x, y)| raw[at(x, y)] == 0)
+                .count();
+            assert_eq!(
+                lit,
+                (h as usize - 8) * 52,
+                "{variant:?}: the side that faces the light, away from the box, is lit"
+            );
         }
     }
 

@@ -1495,10 +1495,7 @@ mod tests {
         let cos_s = (-std::f32::consts::LOG2_10 * a * a).exp2().min(0.9);
         let cos_b = bent.dot(r);
         let open = caps(0.0, cos_s, cos_b);
-        if open <= 1e-6 {
-            return 1.0;
-        }
-        let so = caps(cos_v, cos_s, cos_b) / open;
+        let so = if open > 1e-6 { caps(cos_v, cos_s, cos_b) / open } else { 0.0 };
         1.0 + (so.clamp(0.0, 1.0).max(visibility) - 1.0) * smooth(0.01, 0.09, a)
     }
 
@@ -1534,6 +1531,32 @@ mod tests {
                 assert!((0.0..=1.0).contains(&so), "{vis} {rough} {so}");
             }
         }
+    }
+
+    /// Under something that hovers low over a floor seen along it, the bent
+    /// normal leans to the camera and the mirrored ray leaves the other
+    /// way, the whole lobe behind the bent normal's hemisphere: the
+    /// reflection is as hidden there as just before the lobe left, where it
+    /// was shown whole (a pale patch in the middle of the shade).
+    #[test]
+    fn specular_occlusion_does_not_jump_behind_the_bent_normal() {
+        let bent = glam::Vec3::Z;
+        let ray = |degrees: f32| {
+            let a = degrees.to_radians();
+            glam::Vec3::new(a.sin(), 0.0, a.cos())
+        };
+        // (at a roughness of 0.6 the lobe is 42 degrees wide: it leaves the
+        // hemisphere at 132 degrees from the bent normal)
+        for vis in [0.1, 0.35, 0.8] {
+            let before = cone_specular_occlusion(bent, vis, ray(125.0), 0.6);
+            let behind = cone_specular_occlusion(bent, vis, ray(140.0), 0.6);
+            assert!((before - vis).abs() < 1e-5, "{vis} {before}");
+            assert!((behind - vis).abs() < 1e-5, "{vis} {behind}");
+        }
+        // open surroundings keep their reflection whole, behind too
+        assert!((cone_specular_occlusion(bent, 1.0, ray(140.0), 0.6) - 1.0).abs() < 1e-5);
+        // and a mirror is left alone
+        assert!((cone_specular_occlusion(bent, 0.2, ray(140.0), 0.1) - 1.0).abs() < 1e-6);
     }
 
     /// The view depth the shader rebuilds from the projection's terms is the

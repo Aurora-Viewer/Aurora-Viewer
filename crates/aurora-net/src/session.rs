@@ -55,6 +55,12 @@
 //   llmessage/net.cpp
 //     Copyright (C) 2002-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llmessage/llmessagetemplate.cpp,
+//   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
+//   newview/llagent.cpp, newview/llstartup.cpp, newview/llstatusbar.cpp,
+//   newview/llviewercamera.cpp, newview/llviewermessage.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
@@ -382,10 +388,41 @@ struct DefaultPerms {
     sent: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// apply_udp_blacklist (indra/newview/llstartup.cpp),
+/// LLMessageSystem::banUdpMessage (indra/llmessage/message.cpp) and
+/// LLMessageTemplate::banUdp (indra/llmessage/llmessagetemplate.cpp): the
+/// login reply's `udp_blacklist`, message names separated by commas. A name
+/// the template does not know is logged and skipped, and a message the
+/// template marks Deprecated stays as it is.
+fn udp_banned(csv: &str) -> std::collections::HashSet<aurora_msg::MsgId> {
+    if !csv.trim().is_empty() {
+        log::info!("udp_blacklist: {csv}");
+    }
+    csv.split(',')
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .filter_map(|name| {
+            let Some(id) = aurora_msg::message_id(name) else {
+                log::warn!("udp_blacklist names an unknown message: {name}");
+                return None;
+            };
+            if aurora_msg::message_info(id).is_some_and(|i| i.deprecated) {
+                log::info!("udp_blacklist: {name} is already Deprecated, left as it is");
+                return None;
+            }
+            Some(id)
+        })
+        .collect()
+}
+
 struct Session<'a> {
     sh: &'a Shared,
     sock: Arc<CircuitSocket>,
     login: Arc<LoginResponse>,
+    /// The login is Linden Lab's (`login::is_linden_login`): the seed
+    /// request carries the Second Life viewer's list exactly
+    /// (`caps::requested_caps`).
+    second_life: bool,
     sims: HashMap<SocketAddr, Sim>,
     main: Option<SocketAddr>,
     last_run_sent: Option<(SocketAddr, bool)>,
@@ -459,6 +496,11 @@ struct Session<'a> {
     terrain_raw: terrain_raw::RawXfers,
     /// Decode failures per message name, to rate-limit their warnings.
     decode_failures: HashMap<&'static str, u64>,
+    /// Messages the login reply's `udp_blacklist` names: dropped when they
+    /// come by UDP (`udp_banned`).
+    udp_banned: std::collections::HashSet<aurora_msg::MsgId>,
+    /// Those received by UDP, per name, to rate-limit their warnings.
+    udp_banned_seen: HashMap<&'static str, u64>,
     /// ObjectUpdate blocks `objects::parse_full` did not read, by simulator
     /// and size: warned once each (issue #2747).
     rejected_full: std::collections::HashSet<(SocketAddr, usize)>,
@@ -466,6 +508,7 @@ struct Session<'a> {
     asset_imports: asset_imports::Imports,
     inventory_previews: inventory_preview::Previews,
     inventory_reads: Option<inventory_reads::Reader>,
+    inventory_folder_scope: Arc<()>,
     script_transfers: scripts::ScriptTransfers,
     inventory_callbacks: HashMap<u32, (Instant, bool)>,
     inventory_copies: inventory_copies::Pending,
@@ -535,9 +578,9 @@ fn send_item_reads(events: &crate::EventSender, reads: crate::inventory::ais::It
 type CapsSender = mpsc::UnboundedSender<(SocketAddr, String, Result<HashMap<String, String>, String>)>;
 
 /// One request of a seed capability, answered on the session loop (on_caps).
-async fn resolve_seed_task(http: reqwest::Client, tx: CapsSender, addr: SocketAddr, seed: String) {
+async fn resolve_seed_task(http: reqwest::Client, tx: CapsSender, addr: SocketAddr, seed: String, second_life: bool) {
     let alive = tx.clone();
-    let r = caps::resolve_seed(&http, &seed, caps::SeedRetry::FIRESTORM, move || !alive.is_closed())
+    let r = caps::resolve_seed(&http, &seed, second_life, caps::SeedRetry::FIRESTORM, move || !alive.is_closed())
         .await
         .map_err(|e| e.to_string());
     let _ = tx.send((addr, seed, r));
@@ -660,6 +703,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         sh,
         sock: sock.clone(),
         login: login.clone(),
+        second_life: login::is_linden_login(&req.login_uri),
         sims: HashMap::new(),
         main: None,
         last_run_sent: None,
@@ -693,11 +737,14 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         estate_invoice: Uuid::nil(),
         terrain_raw: Default::default(),
         decode_failures: HashMap::new(),
+        udp_banned: udp_banned(login.raw["udp_blacklist"].as_str()),
+        udp_banned_seen: HashMap::new(),
         rejected_full: Default::default(),
         inventory_uploads: Default::default(),
         asset_imports: Default::default(),
         inventory_previews: Default::default(),
         inventory_reads: None,
+        inventory_folder_scope: Arc::default(),
         script_transfers: Default::default(),
         inventory_callbacks: HashMap::new(),
         inventory_copies: inventory_copies::Pending::default(),
@@ -867,6 +914,30 @@ impl Session<'_> {
         self.send(to, &fov, true);
     }
 
+    /// What the Second Life viewer asks once the login region confirmed the
+    /// arrival, and never again at a teleport or a crossing
+    /// (process_agent_movement_complete sends none of it): the L$ balance and
+    /// the groups (llstartup.cpp, STATE_INVENTORY_SEND:
+    /// LLStatusBar::sendMoneyBalanceRequest,
+    /// LLAgent::sendAgentDataUpdateRequest). The economy data only off Second
+    /// Life, as Firestorm (llstartup.cpp, "OpenSim legacy economy support"):
+    /// the Second Life viewer never asks for it. The viewing angle is not
+    /// here: AgentFOV goes to the agent's region when the angle changes and
+    /// at no other time (LLViewerCamera::setView, `NetCommand::SetFov`).
+    fn send_login_requests(&mut self, to: SocketAddr) {
+        let mut balance = MoneyBalanceRequest::default();
+        balance.agent_data.agent_id = self.agent_id();
+        balance.agent_data.session_id = self.session_id();
+        self.send(to, &balance, true);
+        let mut groups = AgentDataUpdateRequest::default();
+        groups.agent_data.agent_id = self.agent_id();
+        groups.agent_data.session_id = self.session_id();
+        self.send(to, &groups, true);
+        if !self.second_life {
+            self.send(to, &EconomyDataRequest::default(), true);
+        }
+    }
+
     fn send_main<M: Msg>(&mut self, msg: &M, reliable: bool) {
         if let Some(a) = self.main {
             self.send(a, msg, reliable);
@@ -934,6 +1005,9 @@ impl Session<'_> {
 
     fn set_main(&mut self, addr: SocketAddr, seed: String) {
         let changed = self.main != Some(addr);
+        if changed {
+            self.inventory_folder_scope = Arc::default();
+        }
         self.main = Some(addr);
         self.set_seed(addr, seed);
         if changed {
@@ -983,6 +1057,7 @@ impl Session<'_> {
             old.abort();
         }
         if self.main == Some(addr) {
+            self.inventory_folder_scope = Arc::default();
             self.sync_inventory_reader(false);
         }
         self.request_caps(addr);
@@ -1081,7 +1156,7 @@ impl Session<'_> {
         if let Some(old) = sim.features_task.take() {
             old.abort();
         }
-        sim.caps_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed)));
+        sim.caps_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
     /// The seed the region already had, asked again beside the first
@@ -1099,7 +1174,7 @@ impl Session<'_> {
         if let Some(old) = sim.caps_again_task.take() {
             old.abort();
         }
-        sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed)));
+        sim.caps_again_task = Some(tokio::spawn(resolve_seed_task(http, tx, addr, seed, self.second_life)));
     }
 
     fn on_caps(&mut self, addr: SocketAddr, seed: &str, r: Result<HashMap<String, String>, String>) {
@@ -1135,10 +1210,21 @@ impl Session<'_> {
                     // ModifyRegion granted only now: the handshake could not ask it
                     let modify_new = !sim.caps.contains_key("ModifyRegion") && caps.contains_key("ModifyRegion");
                     let caps = Arc::new(caps);
+                    let inventory_cap_changed = [
+                        "InventoryAPIv3",
+                        "LibraryAPIv3",
+                        "FetchInventoryDescendents2",
+                        "FetchLibDescendents2",
+                    ]
+                    .iter()
+                    .any(|name| sim.caps.get(*name) != caps.get(*name));
                     sim.caps = caps.clone();
                     let handle = sim.handle;
                     let terrain_handle = (sim.handshake_seen && modify_new).then_some(handle);
                     if self.main == Some(addr) {
+                        if inventory_cap_changed {
+                            self.inventory_folder_scope = Arc::default();
+                        }
                         self.sync_inventory_reader(true);
                     }
                     emit(self.sh, NetEvent::Capabilities { handle, caps });
@@ -1561,6 +1647,7 @@ impl Session<'_> {
         }
         if self.main == Some(addr) {
             self.main = None;
+            self.inventory_folder_scope = Arc::default();
             self.sync_inventory_reader(false);
         }
         self.sh.stats.sim_count.store(self.sims.len() as u32, Ordering::Relaxed);
@@ -3716,6 +3803,7 @@ impl Session<'_> {
     }
 
     fn fetch_inventory(&mut self, folders: Vec<uuid::Uuid>, owner: uuid::Uuid, library: bool) {
+        let scope = Arc::downgrade(&self.inventory_folder_scope);
         if !library && let Some(cap) = self.main_cap("InventoryAPIv3") {
             let http = self.sh.caps_http.clone();
             let events = self.sh.events.clone();
@@ -3729,7 +3817,9 @@ impl Session<'_> {
                         // one alone, so that only the folder the server
                         // refuses by itself is over the limit
                         // (BGFolderHttpHandler::processFailure splits a 403).
-                        Err(error) if error.kind == crate::inventory::ais::FetchFailure::TooBig && chunk.len() > 1 => {
+                        Err(error)
+                            if error.kind == crate::inventory::ais::FetchFailure::TooBig && chunk.len() > 1 && scope.strong_count() > 0 =>
+                        {
                             for id in chunk {
                                 match crate::inventory::ais::fetch_folders(&http, &cap, owner, std::slice::from_ref(id)).await {
                                     Ok(contents) => {
@@ -3741,6 +3831,7 @@ impl Session<'_> {
                                             folders: vec![*id],
                                             too_big: error.kind == crate::inventory::ais::FetchFailure::TooBig,
                                             status: error.status,
+                                            read_scope: Some(scope.clone()),
                                         });
                                     }
                                 }
@@ -3753,6 +3844,7 @@ impl Session<'_> {
                                 folders: chunk.to_vec(),
                                 too_big,
                                 status: error.status,
+                                read_scope: Some(scope.clone()),
                             });
                         }
                     }
@@ -3776,6 +3868,7 @@ impl Session<'_> {
                     folders,
                     too_big: false,
                     status: None,
+                    read_scope: None,
                 },
             );
             return;
@@ -3785,7 +3878,8 @@ impl Session<'_> {
         tokio::spawn(async move {
             // BGFolderHttpHandler::processFailure: a batch refused with 403 is
             // too large and split; only a folder refused alone is over the
-            // limit (InventoryLimitReachedAIS).
+            // limit (InventoryLimitReachedAIS). A superseded capability's
+            // refusal is handed back for retry on the current region.
             let mut batches: Vec<Vec<uuid::Uuid>> = folders.chunks(16).rev().map(<[uuid::Uuid]>::to_vec).collect();
             while let Some(chunk) = batches.pop() {
                 let body = crate::inventory::fetch_request_body(&chunk, owner);
@@ -3794,7 +3888,7 @@ impl Session<'_> {
                         let contents = crate::inventory::parse_fetch_response(&v);
                         let _ = events.send(NetEvent::InventoryContents(contents));
                     }
-                    Err(caps::CapsError::Status(403)) if chunk.len() > 1 => {
+                    Err(caps::CapsError::Status(403)) if chunk.len() > 1 && scope.strong_count() > 0 => {
                         let (first, second) = chunk.split_at(chunk.len() / 2);
                         batches.push(second.to_vec());
                         batches.push(first.to_vec());
@@ -3809,6 +3903,7 @@ impl Session<'_> {
                             too_big: status == Some(403),
                             folders: chunk,
                             status,
+                            read_scope: Some(scope.clone()),
                         });
                     }
                 }
@@ -3834,6 +3929,7 @@ impl Session<'_> {
         } else {
             "FetchInventoryDescendents2"
         });
+        let read_scope = (ais.is_some() || legacy.is_some()).then(|| Arc::downgrade(&self.inventory_folder_scope));
         let http = self.sh.caps_http.clone();
         let events = self.sh.events.clone();
         tokio::spawn(async move {
@@ -3856,7 +3952,11 @@ impl Session<'_> {
             if let Err(error) = result {
                 log::warn!("background inventory fetch of {parent} failed ({count} folders, depth {depth}): {error}");
             }
-            let _ = events.send(NetEvent::InventoryTreeFetched { request, result });
+            let _ = events.send(NetEvent::InventoryTreeFetched {
+                request,
+                result,
+                read_scope,
+            });
         });
     }
 
@@ -4593,6 +4693,11 @@ impl Session<'_> {
             }
             "TeleportFinish" => {
                 let info = &b["Info"][0];
+                // process_teleport_finish: only our own agent's
+                if info["AgentID"].as_uuid() != self.login.agent_id {
+                    log::warn!("TeleportFinish for another agent ({}): ignored", info["AgentID"].as_uuid());
+                    return;
+                }
                 transition::step(|| {
                     format!(
                         "TeleportFinish to region {}, flags {:#x}",
@@ -4624,6 +4729,12 @@ impl Session<'_> {
             }
             "CrossedRegion" => {
                 let rd = &b["RegionData"][0];
+                // process_crossed_region: only our own agent and session
+                let agent = &b["AgentData"][0];
+                if agent["AgentID"].as_uuid() != self.login.agent_id || agent["SessionID"].as_uuid() != self.login.session_id {
+                    log::warn!("CrossedRegion with another agent or session id: ignored");
+                    return;
+                }
                 transition::begin(
                     transition::Kind::Crossing,
                     || format!("CrossedRegion to region {}", transition::grid(rd["RegionHandle"].as_u64())),
@@ -4788,6 +4899,19 @@ impl Session<'_> {
                 crate::viewer_stats::Download::Object => stats.object_bytes.fetch_add(bytes, Ordering::Relaxed),
                 crate::viewer_stats::Download::World => stats.world_bytes.fetch_add(bytes, Ordering::Relaxed),
             };
+        }
+        // LLTemplateMessageReader::validateMessage: a message the template
+        // marks UDPBlackListed, or the login reply's udp_blacklist names,
+        // comes through the event queue only. One that arrives by UDP is
+        // neither read nor acked (LLMessageSystem::checkMessages).
+        if aurora_msg::message_info(pkt.id).is_some_and(|i| i.udp_blacklisted) || self.udp_banned.contains(&pkt.id) {
+            let name = aurora_msg::message_info(pkt.id).map(|i| i.name).unwrap_or("?");
+            let n = self.udp_banned_seen.entry(name).or_default();
+            *n += 1;
+            if *n <= 3 || n.is_multiple_of(100) {
+                log::warn!("received {name} by UDP from {from}, which the grid sends only through the event queue: ignored (#{n})");
+            }
+            return;
         }
         match self.dispatch(from, &pkt) {
             // ack only now (the handler may also have removed the circuit)
@@ -5443,6 +5567,7 @@ impl Session<'_> {
                 _ => Duration::from_secs(20),
             });
             self.agent_moved = true;
+            let first_arrival = self.regions_visited.is_empty();
             self.regions_visited.insert(m.data.region_handle);
             self.cam_requested_at = None;
             self.far.movement_complete(self.login_arrival, Instant::now());
@@ -5468,16 +5593,9 @@ impl Session<'_> {
                     look_at: m.data.look_at,
                 },
             );
-            let mut r = AgentDataUpdateRequest::default();
-            r.agent_data.agent_id = self.agent_id();
-            r.agent_data.session_id = self.session_id();
-            self.send(from, &r, true);
-            self.send_fov(from);
-            let mut mb = MoneyBalanceRequest::default();
-            mb.agent_data.agent_id = self.agent_id();
-            mb.agent_data.session_id = self.session_id();
-            self.send(from, &mb, true);
-            self.send(from, &EconomyDataRequest::default(), true);
+            if first_arrival {
+                self.send_login_requests(from);
+            }
             self.maybe_send_agent_update(Instant::now());
         } else if id == ChatFromSimulator::ID {
             let m: ChatFromSimulator = pkt.decode()?;
@@ -7476,7 +7594,8 @@ mod event_queue_tests {
                 body: aurora_llsd::llsd_map! {
                     "Info" => Llsd::Array(vec![aurora_llsd::llsd_map! {
                         "RegionHandle" => 10,
-                        "TeleportFlags" => flags
+                        "TeleportFlags" => flags,
+                        "AgentID" => session.agent_id()
                     }])
                 },
             });
@@ -7580,6 +7699,7 @@ mod event_queue_tests {
             sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login,
+            second_life: false,
             sims: [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into(),
             main: Some(main_addr),
             last_run_sent: None,
@@ -7621,11 +7741,14 @@ mod event_queue_tests {
             estate_invoice: Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
             inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: inventory_copies::Pending::default(),
@@ -7839,10 +7962,16 @@ mod event_queue_tests {
         };
 
         // EstablishAgentCommunication: the neighbour's seed, its first answer
+        let previous_read = Arc::downgrade(&session.inventory_folder_scope);
         session.set_seed(neighbour_addr, seed.clone());
         assert!(session.sims[&neighbour_addr].caps_requested);
         session.on_caps(neighbour_addr, &seed, Ok(child.clone()));
         assert_eq!(caps_events(&received), [(20, 2)]);
+        assert_eq!(
+            previous_read.strong_count(),
+            1,
+            "a neighbour's seed does not invalidate the main region"
+        );
 
         // the crossing gives the same seed: its capabilities stay meanwhile
         session.switch_region(
@@ -7854,6 +7983,7 @@ mod event_queue_tests {
             false,
         );
         assert_eq!(session.main, Some(neighbour_addr));
+        assert_eq!(previous_read.strong_count(), 0, "the old region's folder read expired");
         assert!(session.sims[&neighbour_addr].caps_again_task.is_some());
         assert_eq!(session.main_cap("ViewerAsset").as_deref(), Some("http://127.0.0.1:9/ViewerAsset"));
         assert_eq!(session.main_cap("InventoryAPIv3"), None);
@@ -7872,8 +8002,14 @@ mod event_queue_tests {
 
         // a new seed drops them until its own answer comes; the answer to
         // the old seed still on its way is ignored
+        let active_read = Arc::downgrade(&session.inventory_folder_scope);
         let new_seed = "http://127.0.0.1:9/new-seed".to_owned();
         session.set_seed(neighbour_addr, new_seed.clone());
+        assert_eq!(
+            active_read.strong_count(),
+            0,
+            "replacing the active seed invalidates its folder reads"
+        );
         assert!(session.sims[&neighbour_addr].caps.is_empty());
         assert!(session.sims[&neighbour_addr].caps_again_task.is_none());
         session.on_caps(neighbour_addr, &seed, Ok(agent.clone()));
@@ -7939,6 +8075,11 @@ mod event_queue_tests {
     }
 
     fn region_change(sim: SocketAddr, message: &str, block: &str, to: SocketAddr, handle: u64) -> EqEvent {
+        // the agent and session of `two_regions`' login
+        region_change_as(sim, message, block, to, handle, Uuid::from_u128(1), Uuid::from_u128(2))
+    }
+
+    fn region_change_as(sim: SocketAddr, message: &str, block: &str, to: SocketAddr, handle: u64, agent: Uuid, session: Uuid) -> EqEvent {
         let SocketAddr::V4(to) = to else {
             panic!("an IPv4 simulator");
         };
@@ -7957,9 +8098,191 @@ mod event_queue_tests {
                     ip_key => Llsd::Binary(to.ip().octets().to_vec()),
                     port_key => i32::from(to.port()),
                     "SeedCapability" => "http://127.0.0.1:9/seed",
-                    "TeleportFlags" => 0x2010
+                    "TeleportFlags" => 0x2010,
+                    "AgentID" => agent
+                }]),
+                "AgentData" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+                    "AgentID" => agent,
+                    "SessionID" => session
                 }])
             },
+        }
+    }
+
+    /// process_teleport_finish and process_crossed_region
+    /// (indra/newview/llviewermessage.cpp) act only on our own agent's ids.
+    #[tokio::test]
+    async fn a_region_change_for_another_agent_or_session_is_ignored() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, _received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+
+        let (us, our_session, other) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(9));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "TeleportFinish",
+            "Info",
+            neighbour_addr,
+            20,
+            other,
+            our_session,
+        ));
+        assert_eq!(session.main, Some(main_addr));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "CrossedRegion",
+            "RegionData",
+            neighbour_addr,
+            20,
+            us,
+            other,
+        ));
+        assert_eq!(session.main, Some(main_addr));
+        session.on_eq_event(region_change_as(
+            main_addr,
+            "CrossedRegion",
+            "RegionData",
+            neighbour_addr,
+            20,
+            Uuid::nil(),
+            Uuid::nil(),
+        ));
+        assert_eq!(session.main, Some(main_addr));
+
+        session.on_eq_event(region_change(main_addr, "CrossedRegion", "RegionData", neighbour_addr, 20));
+        assert_eq!(session.main, Some(neighbour_addr));
+    }
+
+    /// apply_udp_blacklist (indra/newview/llstartup.cpp): names separated
+    /// by commas; LLMessageSystem::banUdpMessage skips unknown names.
+    #[test]
+    fn the_login_udp_list_is_read_by_name() {
+        let banned = udp_banned("ChatFromSimulator, NoSuchMessage,,ImprovedInstantMessage,ObjectScale");
+        // ObjectScale is Deprecated in the template: LLMessageTemplate::banUdp leaves it
+        assert_eq!(banned.len(), 2);
+        assert!(banned.contains(&ChatFromSimulator::ID));
+        assert!(banned.contains(&ImprovedInstantMessage::ID));
+        assert!(udp_banned("").is_empty());
+    }
+
+    /// LLTemplateMessageReader::validateMessage: a message the login reply
+    /// bans from UDP is neither read nor acked when it comes that way.
+    #[tokio::test]
+    async fn a_message_banned_from_udp_is_ignored_when_it_comes_by_udp() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let main_addr = main.local_addr().expect("simulator address");
+        let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+        let mut chat = ChatFromSimulator::default();
+        chat.chat_data.chat_type = 1;
+        chat.chat_data.audible = 1;
+        chat.chat_data.message = b"hello\0".to_vec();
+        let mut bytes = Vec::new();
+
+        let acks = |session: &Session<'_>| session.sims[&main_addr].circuit.pending_ack_count();
+        assert_eq!(acks(&session), 0);
+
+        // named by the login reply: not read, not acked, and its resend neither
+        session.udp_banned = udp_banned("ChatFromSimulator");
+        aurora_msg::build_packet(&chat, 1, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        bytes.clear();
+        aurora_msg::build_packet(&chat, 1, true, true, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(received.try_iter().next().is_none());
+        assert_eq!(acks(&session), 0);
+
+        // marked UDPBlackListed in the template: the same, with no login list
+        session.udp_banned.clear();
+        let finish = TeleportFinish::default();
+        bytes.clear();
+        aurora_msg::build_packet(&finish, 2, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert_eq!(session.main, Some(main_addr));
+        assert_eq!(acks(&session), 0);
+
+        // allowed: read and acked
+        bytes.clear();
+        aurora_msg::build_packet(&chat, 3, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(received.try_iter().next().is_some());
+        assert_eq!(acks(&session), 1);
+    }
+
+    /// #5949: the balance and group requests go out once, at the login
+    /// arrival, as the Second Life viewer's STATE_INVENTORY_SEND; a teleport
+    /// or crossing sends none of them, nor AgentFOV. The economy data is asked
+    /// only off Second Life (Firestorm), and only at login.
+    #[tokio::test]
+    async fn the_login_requests_go_out_at_the_first_arrival_only() {
+        // the ids of the messages that reach a simulator within a short wait
+        async fn sent_to(sim: &UdpSocket) -> Vec<aurora_msg::MsgId> {
+            let mut ids = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(200), sim.recv_from(&mut datagram)).await {
+                ids.push(parse_packet(&datagram[..size]).expect("datagram").id);
+            }
+            ids
+        }
+        let login_requests = [
+            MoneyBalanceRequest::ID,
+            AgentDataUpdateRequest::ID,
+            EconomyDataRequest::ID,
+            AgentFOV::ID,
+        ];
+        let count = |ids: &[aurora_msg::MsgId], id: aurora_msg::MsgId| ids.iter().filter(|&&sent| sent == id).count();
+        for second_life in [true, false] {
+            let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+            let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+            let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+            let main_addr = main.local_addr().expect("simulator address");
+            let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+            sock.writable().await.expect("socket ready");
+            let (events, _received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+            session.second_life = second_life;
+            let mut bytes = Vec::new();
+            let mut arrive = |session: &mut Session<'_>, from: SocketAddr, handle: u64, sequence: u32| {
+                let mut arrival = AgentMovementComplete::default();
+                arrival.agent_data.agent_id = session.agent_id();
+                arrival.agent_data.session_id = session.session_id();
+                arrival.data.region_handle = handle;
+                bytes.clear();
+                aurora_msg::build_packet(&arrival, sequence, true, false, &[], &mut bytes);
+                session.on_datagram(&bytes, from);
+            };
+
+            // the login arrival: balance and groups, the economy off Second Life
+            arrive(&mut session, main_addr, 10, 1);
+            let login = sent_to(&main).await;
+            assert_eq!(count(&login, MoneyBalanceRequest::ID), 1, "second_life {second_life}");
+            assert_eq!(count(&login, AgentDataUpdateRequest::ID), 1, "second_life {second_life}");
+            assert_eq!(
+                count(&login, EconomyDataRequest::ID),
+                usize::from(!second_life),
+                "second_life {second_life}"
+            );
+            assert_eq!(count(&login, AgentFOV::ID), 0, "second_life {second_life}");
+
+            // a crossing, then a return to the first region: none of them
+            session.set_main(neighbour_addr, String::new());
+            arrive(&mut session, neighbour_addr, 20, 1);
+            session.set_main(main_addr, String::new());
+            arrive(&mut session, main_addr, 10, 2);
+            let later = [sent_to(&neighbour).await, sent_to(&main).await].concat();
+            for id in login_requests {
+                assert_eq!(count(&later, id), 0, "{id:?} after a crossing, second_life {second_life}");
+            }
         }
     }
 
@@ -8056,6 +8379,69 @@ mod script_dialog_tests {
         })
     }
 
+    #[tokio::test]
+    async fn a_legacy_inventory_batch_refused_after_crossing_is_not_split_on_the_old_capability() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let old_addr = server.local_addr().unwrap();
+        let mut old_sim = Sim::new(old_addr, 10);
+        old_sim.caps = Arc::new([("FetchInventoryDescendents2".into(), format!("http://{old_addr}/inventory"))].into());
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let new_addr = neighbour.local_addr().unwrap();
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.unwrap());
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(old_addr, old_sim), (new_addr, Sim::new(new_addr, 20))].into();
+        let mut session = test_session(&sh, sock, sims, old_addr);
+        let folders = vec![Uuid::from_u128(3), Uuid::from_u128(4)];
+        session.fetch_inventory(folders.clone(), Uuid::from_u128(1), false);
+
+        let (stream, _) = tokio::time::timeout(Duration::from_secs(5), server.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut request_line = String::new();
+        tokio::time::timeout(Duration::from_secs(5), stream.read_line(&mut request_line))
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(request_line.starts_with("POST /inventory "));
+        session.set_main(new_addr, String::new());
+        stream
+            .write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .await
+            .unwrap();
+        crate::test_http::finish(stream.into_inner());
+
+        let failed = tokio::task::spawn_blocking(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while let Ok((_, event)) = received.recv_deadline(deadline) {
+                if let NetEvent::InventoryFetchFailed {
+                    folders,
+                    too_big,
+                    status,
+                    read_scope,
+                } = event
+                {
+                    return Some((folders, too_big, status, read_scope));
+                }
+            }
+            None
+        });
+        tokio::select! {
+            next = server.accept() => panic!("the expired capability received another request: {}", next.is_ok()),
+            result = failed => {
+                let (failed_folders, too_big, status, scope) = result.unwrap().expect("failure event for the original batch");
+                assert_eq!(failed_folders, folders);
+                assert!(too_big);
+                assert_eq!(status, Some(403));
+                assert_eq!(scope.expect("source capability lifetime").strong_count(), 0);
+            }
+        }
+    }
+
     pub(in crate::session) fn test_session<'a>(
         sh: &'a Shared,
         sock: Arc<UdpSocket>,
@@ -8071,6 +8457,7 @@ mod script_dialog_tests {
             sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock)),
             login: test_login(main.port()),
+            second_life: false,
             sims,
             main: Some(main),
             last_run_sent: None,
@@ -8112,11 +8499,14 @@ mod script_dialog_tests {
             estate_invoice: uuid::Uuid::nil(),
             terrain_raw: Default::default(),
             decode_failures: HashMap::new(),
+            udp_banned: Default::default(),
+            udp_banned_seen: HashMap::new(),
             rejected_full: Default::default(),
             inventory_uploads: Default::default(),
             asset_imports: Default::default(),
             inventory_previews: Default::default(),
             inventory_reads: None,
+            inventory_folder_scope: Arc::default(),
             script_transfers: Default::default(),
             inventory_callbacks: HashMap::new(),
             inventory_copies: super::inventory_copies::Pending::default(),

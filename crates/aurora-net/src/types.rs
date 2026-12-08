@@ -1532,6 +1532,8 @@ pub enum NetEvent {
     InventoryTreeFetched {
         request: u64,
         result: Result<Vec<crate::inventory::FolderContents>, crate::inventory::ais::FetchError>,
+        /// Session-owned lifetime of the inventory capability used by this read.
+        read_scope: Option<std::sync::Weak<()>>,
     },
     InventoryFetchFailed {
         folders: Vec<Uuid>,
@@ -1539,6 +1541,7 @@ pub enum NetEvent {
         too_big: bool,
         /// The HTTP status the refusal carried, when one was read.
         status: Option<u16>,
+        read_scope: Option<std::sync::Weak<()>>,
     },
     /// Items fetched by id (FetchInventory2).
     InventoryItems(Vec<crate::inventory::InvItem>),
@@ -1974,8 +1977,8 @@ pub enum NetCommand {
     /// (FSDisableNeighbourRegionConnections): the viewer sends false while
     /// the agent is outside its region, so that a crossing still connects.
     RefuseNeighbourRegions(bool),
-    /// The camera's vertical viewing angle (radians) changed: AgentFOV now,
-    /// and again at each arrival (LLViewerCamera::setView).
+    /// The camera's vertical viewing angle (radians) changed: AgentFOV to the
+    /// agent's region now, and only then (LLViewerCamera::setView).
     SetFov(f32),
     /// The interest list mode (LLAgent::changeInterestListMode): posted to
     /// the InterestList capability of every region that has it, and again

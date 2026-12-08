@@ -787,7 +787,7 @@ fn show_dialog(ctx: &egui::Context, p: &Palette, s: &mut RegionUi, v: &View, wor
                             } else {
                                 aurora_i18n::tr!("ui-land-picker-environment-none")
                             };
-                            ui.label(RichText::new(text).size(12.0).color(p.muted));
+                            crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.0).color(p.muted));
                         }
                     });
                 let ok = selected.is_some();
