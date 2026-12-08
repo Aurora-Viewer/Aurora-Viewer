@@ -27655,6 +27655,11 @@ impl ApplicationHandler for App {
                 usize::from(current)
             );
         }
+        // Before the renderer goes, which takes the viewer's own reference
+        // to the device with it.
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.leak_device_at_exit();
+        }
         self.gfx = None;
         #[cfg(target_os = "linux")]
         crate::crash::renderer_dropped();
