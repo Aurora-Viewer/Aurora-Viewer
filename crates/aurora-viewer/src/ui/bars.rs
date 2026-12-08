@@ -867,6 +867,14 @@ fn render_types_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &m
             changed = true;
         }
     }
+    // Aurora's own: the objects not loaded at all (render_types::Hidden::unloaded)
+    let mut loaded = !h.unloaded;
+    if menu::identified(ui, "type-load-objects", |ui| {
+        menu::toggle(ui, p, "download", tr!("render-types-load-objects"), &mut loaded)
+    }) {
+        h.unloaded = !loaded;
+        changed = true;
+    }
     let any_hidden = h != Default::default() || particles;
     if menu::command(ui, p, "render-types-show-all").item_if(RENDER_TYPE_ICONS[11], tr!("render-types-show-all"), any_hidden) {
         h = Default::default();
@@ -2119,8 +2127,12 @@ fn build_menu(
     save_to_contents: bool,
     options: crate::build::MenuOptions,
 ) {
-    if menu::command(ui, p, "avatar-studio-title").check("man-filled", aurora_i18n::tr!("avatar-studio-title"), panels.avatar_studio, true)
-    {
+    if menu::command(ui, p, "avatar-studio-title").check(
+        "accessible-filled",
+        aurora_i18n::tr!("avatar-studio-title"),
+        panels.avatar_studio,
+        true,
+    ) {
         *action = run_command(ui.ctx(), "avatar_studio", panels);
     }
     if menu::command(ui, p, "poser-title").item("wand", aurora_i18n::tr!("poser-title")) {

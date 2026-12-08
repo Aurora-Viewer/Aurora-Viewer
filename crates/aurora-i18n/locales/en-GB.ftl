@@ -173,6 +173,8 @@ ui-options-planet-curvature-help = Draws the world on a round planet: open water
 
 ui-options-planet-radius-help = The radius of the planet drawn, in kilometres. The Earth's is 6,371 km: from 10 m up, the sea ends about 11 km away. A smaller planet brings the horizon closer
 
+ui-options-far-terrain-distance-help = How far the distant land goes, in kilometres. 0.25 km fills in about one region around you. With planet curvature it ends at the horizon
+
 ui-options-login-favorites = Show my favourite landmarks at login
 
 ui-context-attach-cancelled = Attach cancelled.
@@ -543,6 +545,12 @@ ui-env-editor-sun-color = Sun & Moon Colour
 
 ui-env-editor-fog-color = Water Fog Colour
 
+monitor-info-textures-given-back = { $place ->
+    [gaming] Gaming mode: the textures have given their video memory back to your other programs. They load again when gaming mode ends.
+    [minimized] Window minimised: the textures have given their video memory back to your other programs. They load again when you come back.
+   *[behind] Window in the background: the textures have given their video memory back to your other programs. They load again when you come back.
+}
+
 monitor-row-scene = Scene and synchronisation
 
 monitor-row-sync = Object synchronisation
@@ -816,6 +824,20 @@ ui-weather-fog-follow-sky = Colour of the sky’s light
 ui-weather-fog-follow-sky-tip = The fog takes the colour of the sky’s light, as the haze does; off, it takes its own colour
 
 ui-weather-fog-colour-tip = The fog’s own colour
+ui-weather-tint = Colour
+ui-weather-rain-colour = Rain colour
+ui-weather-snow-colour = Snow colour
+ui-weather-fall-colour-tip = The colour of what falls, and of what it leaves on the ground and on avatars. White is the plain rain or snow
+ui-weather-presets-tip = Sets the colour of what falls, how it falls, the puddles, the fog, the wind’s strength and the debris together; Plain puts them all back as they were at first
+ui-weather-thickness-tip = How thick the rain is: clear water is seen through and mirrors the sky; a thick liquid (blood, paint) is not seen through, and its puddles show its own colour, darker and duller
+ui-weather-fog-follows-fall = Fog takes this colour
+ui-weather-fog-follows-fall-tip = While it falls, the fog takes the colour of the rain or snow (not when it is white)
+
+ui-sea-preset-stylized = Stylised
+
+ui-sea-style-stylized = Stylised
+
+ui-sea-extreme-tip = Lets the sliders go far past any real sea: swell and chop up to six times, hurricane winds, waves tens of metres high. Boats and swimmers ride them too
 
 wearable-favorites-all = All Favourites
 

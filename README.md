@@ -1246,7 +1246,8 @@ git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
 
 The tools check the environment and offer to **repair** it: they install
 whatever is missing (GitHub CLI, the Visual Studio C++ tools, Rust), clone
-the Legacy Viewer sources next to the repository, and download the Rust
+the reference viewers' sources (the Second Life viewer, Firestorm and
+Alchemy) next to the repository, and download the Rust
 toolchain and the crates. On Linux, `aurora-tools.sh` is the same tool (see
 [Installing on Linux](docs/LINUX.md#development-environment)). Then, driven by
 the keyboard: release /
@@ -1422,17 +1423,23 @@ its own task in its own git worktree:
   captures, diagnostics) and profiling
 - [docs/IK_EDIT.md](docs/IK_EDIT.md) — frozen-pose skeleton editor
 
-Pull requests follow the [pull request template](.github/pull_request_template.md):
-a check lists what a description is missing, and maintainers review a PR
+Pull requests follow the [pull request template](.github/pull_request_template.md),
+whose How to test section gives the testers their steps. A check lists what
+a description is missing, and maintainers review a PR
 once its description and its CI are complete. An outside contributor's PR
 still incomplete 3 days later is closed, and can be reopened once it is
 complete. Each outside contributor has up to 10 pull requests in review at
 a time; the others wait in a queue and come back to review on their own,
 oldest first.
 
-Behaviour follows the Legacy Viewer: its sources are expected next to the repository
-(`../phoenix-firestorm`, cloned from
-[FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm)).
+Aurora follows three reference viewers, whose sources are expected next to the
+repository (AGENTS.md, section 2): the network protocol and the rendering follow
+the Default release of the Second Life viewer (`../secondlife-viewer`, from
+[secondlife/viewer](https://github.com/secondlife/viewer)); the features follow
+the better of Firestorm (`../phoenix-firestorm`, from
+[FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm))
+and the newest release of Alchemy (`../alchemy-viewer`, from
+[AlchemyViewer/Alchemy](https://github.com/AlchemyViewer/Alchemy)).
 
 Questions and ideas are welcome on [Discord](https://discord.gg/TK4nbMGmKt).
 

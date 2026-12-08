@@ -1977,8 +1977,8 @@ pub enum NetCommand {
     /// (FSDisableNeighbourRegionConnections): the viewer sends false while
     /// the agent is outside its region, so that a crossing still connects.
     RefuseNeighbourRegions(bool),
-    /// The camera's vertical viewing angle (radians) changed: AgentFOV now,
-    /// and again at each arrival (LLViewerCamera::setView).
+    /// The camera's vertical viewing angle (radians) changed: AgentFOV to the
+    /// agent's region now, and only then (LLViewerCamera::setView).
     SetFov(f32),
     /// The interest list mode (LLAgent::changeInterestListMode): posted to
     /// the InterestList capability of every region that has it, and again

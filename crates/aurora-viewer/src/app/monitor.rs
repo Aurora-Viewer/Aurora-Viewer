@@ -258,6 +258,7 @@ impl App {
             target: tex.target_bytes,
             pressure: tex.pressure,
             max_pressure: crate::scene::texture_budget::MAX_PRESSURE,
+            stepped_back: tex.stepped_back,
             reduced: tex.reduced,
             budget_auto: self.settings.texture_budget_auto,
             jobs: self.scene.stats.jobs,

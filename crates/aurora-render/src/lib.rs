@@ -34,6 +34,7 @@ mod contact_shadows;
 pub mod curvature;
 mod cutout;
 // (Vulkan only: Metal textures stay with wgpu's allocator)
+mod debris;
 #[cfg_attr(target_os = "macos", path = "dedicated_none.rs")]
 mod dedicated;
 mod device_lost;
@@ -61,6 +62,28 @@ pub fn dlss_retry() {
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
 }
+/// Whether MetalFX draws now: Preferences reads it each frame, since MetalFX
+/// can refuse a scaler after the device opened (`MetalFxSupport::Failed`).
+pub fn metalfx_support() -> MetalFxSupport {
+    metalfx::support()
+}
+/// MetalFX draws in FSR's place: the setting (`RenderSettings::metalfx`),
+/// unless `AURORA_METALFX` overrides it for this launch (metalfx.rs), and
+/// only on macOS. Preferences asks it too, so that its page names what draws.
+pub fn metalfx_wanted(setting: bool) -> bool {
+    metalfx::wanted(setting)
+}
+/// MetalFX can read FSR's reactive mask on this Mac (macOS 14.4 and
+/// later): Preferences greys its experimental switch otherwise.
+pub fn metalfx_reactive_supported() -> bool {
+    metalfx::reactive_supported()
+}
+/// MetalFX reads FSR's reactive mask: the setting
+/// (`RenderSettings::metalfx_reactive`), unless `AURORA_METALFX_REACTIVE`
+/// overrides it for this launch, where the system has it (metalfx.rs).
+pub fn metalfx_reactive_wanted(setting: bool) -> bool {
+    metalfx::reactive_wanted(setting)
+}
 /// DLSS frame generation is wanted, for the setting given:
 /// `AURORA_DLSS_FG` wins over it (what `RenderSettings::frame_generation`
 /// asks), so that Preferences shows its status when the variable turns it on.
@@ -75,6 +98,9 @@ mod dof;
 mod drawn_pick;
 mod equirect;
 mod exposure;
+pub mod far_objects;
+pub mod far_survey;
+pub mod far_terrain;
 mod film_readback;
 mod fit_clip;
 pub use fit_clip::FitClipParams;
@@ -97,6 +123,7 @@ pub mod light_tiles;
 pub mod look_thumbs;
 pub mod looks;
 pub mod main_thread;
+mod metalfx;
 mod motion_blur;
 mod motion_debug;
 mod motion_history;
@@ -130,6 +157,7 @@ mod rt_gi_probes;
 mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
+mod rt_lights_debug;
 mod rt_noise;
 mod rt_shadows;
 pub mod second_view;
@@ -167,7 +195,11 @@ pub mod vram;
 pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
+pub mod water_fft;
+mod water_ocean_gpu;
 mod water_optics;
+pub mod water_sea;
+pub mod water_shore;
 mod water_wake;
 pub use rt_shadows::LampQuality;
 pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
@@ -408,6 +440,20 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
     }
 }
 
+/// env.wgsl as the device takes it: without the early depth test of deep
+/// snow's surface (`fs_snow_mesh`, which then runs for the pixels the depth
+/// would have ruled out, and writes the same) where the device does not know
+/// it, as `object_shader_source` does for object.wgsl. Every module made
+/// from env.wgsl takes it from here.
+pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
+    let source = water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"));
+    if features.contains(blend_exact::EARLY_TEST) {
+        source.into_owned()
+    } else {
+        source.replace("@early_depth_test(less_equal)", "")
+    }
+}
+
 const SSAO_SHADER: &str = concat!(include_str!("shaders/ssao_kernel.wgsl"), include_str!("shaders/ssao.wgsl"));
 
 /// Whether FSR frame generation is on at the renderer's start
@@ -529,6 +575,8 @@ mod shader_tests {
             include_str!("shaders/env.wgsl")
         );
         validate(&src);
+        // and with the debris drawn as the scene module has them
+        validate(&format!("{src}\n{}", include_str!("shaders/debris.wgsl")));
     }
 
     /// Use the actual water projection/depth entry points with a constant
@@ -1104,7 +1152,8 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32
         let source = format!(
             r#"
 struct FogFrame {{camera_pos:vec4<f32>,params:vec4<f32>,water_params:vec4<f32>,water_fog:vec4<f32>,
-    sun_color:vec4<f32>,sun_dir:vec4<f32>,sky_zenith:vec4<f32>,cam_up:vec4<f32>,water_air:vec4<f32>}};
+    sun_color:vec4<f32>,sun_dir:vec4<f32>,sky_zenith:vec4<f32>,cam_up:vec4<f32>,water_air:vec4<f32>,
+    water_void:vec4<f32>}};
 var<private> enhanced:bool;
 var<private> fine_wake:f32;
 var<private> reflection:bool;
@@ -1112,6 +1161,8 @@ fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
+fn water_fx_under_waves(p:vec3<f32>)->bool {{return false;}}
+fn water_drawn_over(p:vec3<f32>)->i32 {{return -1;}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
 {}
@@ -1123,6 +1174,8 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     frame.camera_pos=vec4<f32>(0.0,0.0,-2.0,0.0);
     frame.params=vec4<f32>(0.0);
     frame.cam_up=vec4<f32>(0.0);
+    // (no void water of its own: the agent region's everywhere)
+    frame.water_void=vec4<f32>(-1e30,-1e30,1e30,1e30);
     fine_wake=select(0.0,0.3,id.x==15u);
     reflection=id.x==14u;
     frame.water_params=vec4<f32>(1.0);
@@ -1409,10 +1462,21 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         }
         let mask = fn_lines(src, "mask_color");
         has_line(&mask, "let cutoff = rec.params.w;", "mask_color cutoff");
-        has_line(&mask, "if (cutoff <= 0.0) {", "mask_color cutoff 0 keeps the face");
+        // (an opaque face drawn masked while its level of detail fades
+        // keeps its texels on both sides: only the fade's dither cuts it)
+        has_line(
+            &mask,
+            "if (cutoff <= 0.0 || lod_fade_opaque(rec)) {",
+            "mask_color cutoff 0 keeps the face",
+        );
         has_line(&mask, "if (c.a < cutoff) {", "mask_color test");
         // the prepass: the same alpha, the same test
         let alpha = fn_lines(src, "prepass_mask_alpha");
+        has_line(
+            &alpha,
+            "if (lod_fade_opaque(rec)) { return 1.0; }",
+            "prepass_mask_alpha fading opaque face",
+        );
         has_line(&alpha, "let t = sample_tex(rec.tex.x, uv).a;", "prepass_mask_alpha texel");
         has_line(
             &alpha,
