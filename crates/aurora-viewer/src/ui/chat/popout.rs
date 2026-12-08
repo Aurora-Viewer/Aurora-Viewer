@@ -213,6 +213,13 @@ impl Popped {
         }
     }
 
+    /// A torn-off conversation is on screen, expanded.
+    pub(super) fn any_shown(&self, ctx: &egui::Context) -> bool {
+        self.windows
+            .iter()
+            .any(|w| !w.hidden && !crate::ui::widgets::floater_minimized(ctx, &w.floater))
+    }
+
     /// The window of `conversation` is on screen: popped out, not put away.
     pub(super) fn shown(&self, conversation: Option<Uuid>) -> bool {
         self.windows.iter().any(|w| w.conversation == conversation && !w.hidden)
@@ -559,6 +566,9 @@ pub(super) fn show(ctx: &egui::Context, env: Env, world: &mut World, st: &mut Ch
             floater = floater.flush_body();
         }
         floater.min_size = floater.min_size.max(MIN_SIZE);
+        if super::over_photo(ctx) {
+            floater.order = egui::Order::Foreground;
+        }
         w.view.swap(st);
         WINDOW.with(|cell| cell.set(Some(w.conversation)));
         let (conversation, minimized) = (w.conversation, crate::ui::widgets::floater_minimized(ctx, &w.floater));
