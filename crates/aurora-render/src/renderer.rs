@@ -8209,7 +8209,8 @@ impl Backend {
             })
         });
         let ssr_parts = ssr.then(|| {
-            let src = format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
+            let f16_dir = if device.features().contains(wgpu::Features::SHADER_F16) { "enable f16;\n" } else { "" };
+            let src = format!("{f16_dir}{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some("ssr"),
                 bind_group_layouts: &[Some(frame_layout), None, None, Some(gbuf_layout)],
@@ -11871,7 +11872,7 @@ impl Backend {
                     ];
                     // (also those made later from the same files: SSR, the
                     // fog or the stochastic transparency turned on after)
-                    modules.push(("SSR", format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"))));
+                    modules.push(("SSR", format!("{}{}\n{}", if device.features().contains(wgpu::Features::SHADER_F16) { "enable f16;\n" } else { "" }, common_shader_for(paths), include_str!("shaders/ssr.wgsl"))));
                     modules.push(("fog", crate::fog::shader_source()));
                     modules.push(("stochastic transparency", crate::oit_stochastic::st_scene_source(&device)));
                     for (label, source) in &modules {
