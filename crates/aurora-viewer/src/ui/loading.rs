@@ -212,7 +212,8 @@ pub const FADE_SECONDS: f32 = 0.7;
 /// Background of the loading screens: the last view (blurred) or the
 /// aurora background.
 pub fn draw_backdrop(ui: &egui::Ui, p: &Palette, backdrop: Option<&super::backdrop::Backdrop>) {
-    let rect = ui.ctx().content_rect();
+    // the whole viewport, as the login's sky (`login::draw_background`)
+    let rect = ui.ctx().viewport_rect();
     let painter = ui.ctx().layer_painter(egui::LayerId::background());
     if !backdrop.is_some_and(|b| b.paint(&painter, p, rect, 1.0)) {
         super::login::draw_background(ui, p);
@@ -370,9 +371,12 @@ fn banner(
     let navy = |opacity: f32| Color32::from_rgba_unmultiplied(p.navy.r(), p.navy.g(), p.navy.b(), (255.0 * opacity * a) as u8);
 
     // veils: the bottom one carries the text, a light one keeps the brand readable
-    let low = Rect::from_min_max(Pos2::new(screen.left(), screen.top() + screen.height() * 0.42), screen.max);
+    // (over the whole viewport, as the backdrop; the text stays in `screen`,
+    // clear of a tablet's home bar and notch)
+    let full = ctx.viewport_rect();
+    let low = Rect::from_min_max(Pos2::new(full.left(), screen.top() + screen.height() * 0.42), full.max);
     gradient_rect(painter, low, navy(0.0), navy(0.9), false);
-    let high = Rect::from_min_max(screen.min, Pos2::new(screen.right(), screen.top() + screen.height() * 0.2));
+    let high = Rect::from_min_max(full.min, Pos2::new(full.right(), screen.top() + screen.height() * 0.2));
     gradient_rect(painter, high, navy(0.45), navy(0.0), false);
 
     // brand, top left
@@ -600,24 +604,26 @@ pub fn teleport_overlay(
     cancel: bool,
 ) -> bool {
     let a = alpha.clamp(0.0, 1.0);
+    // the screen covers the whole viewport; its text stays in the safe area
+    let full = ctx.viewport_rect();
     let rect = ctx.content_rect();
     let t = ctx.input(|i| i.time) as f32;
     let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("teleport_overlay"));
     egui::Area::new(layer.id)
         .order(layer.order)
-        .fixed_pos(rect.min)
+        .fixed_pos(full.min)
         .fade_in(false)
         .interactable(a > 0.5)
         .show(ctx, |ui| {
             // swallow clicks while it covers the screen
-            ui.allocate_exact_size(rect.size(), egui::Sense::click_and_drag());
+            ui.allocate_exact_size(full.size(), egui::Sense::click_and_drag());
         });
     // Painted on the layer of the area, not through its `Ui`: egui hides a
     // new area for its first frame (sizing pass), and the world showed for
     // that frame between the loading screen and its fade out.
-    let painter = ctx.layer_painter(layer).with_clip_rect(rect);
-    if !backdrop.is_some_and(|b| b.paint(&painter, p, rect, a)) {
-        super::aurora_bg::paint(&painter, p, rect, t, a, super::aurora_bg::snow::amount(ctx));
+    let painter = ctx.layer_painter(layer).with_clip_rect(full);
+    if !backdrop.is_some_and(|b| b.paint(&painter, p, full, a)) {
+        super::aurora_bg::paint(&painter, p, full, t, a, super::aurora_bg::snow::amount(ctx));
     }
     let corner = banner(ctx, &painter, p, rect, logo, title, dest, detail, fraction, place, t, a);
     ctx.request_repaint();

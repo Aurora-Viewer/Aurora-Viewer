@@ -281,10 +281,11 @@ pub fn fill_from_signup(settings: &mut Settings, form: &mut LoginForm, username:
 }
 
 /// Animated aurora background (also behind the loading screens without a
-/// last view).
+/// last view), over the whole viewport: a tablet's home bar and notch keep
+/// the content clear of them (`content_rect`), not the sky.
 pub fn draw_background(ui: &egui::Ui, p: &Palette) {
     let ctx = ui.ctx();
-    let rect = ctx.content_rect();
+    let rect = ctx.viewport_rect();
     let painter = ctx.layer_painter(egui::LayerId::background());
     let t = ctx.input(|i| i.time) as f32;
     super::aurora_bg::paint(&painter, p, rect, t, 1.0, super::aurora_bg::snow::amount(ctx));
