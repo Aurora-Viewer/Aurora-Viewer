@@ -238,13 +238,29 @@ pub fn bin(view: Mat4, proj: Mat4, eye: Vec3, size: [u32; 2], lights: &[PointLig
     let size = [size[0].max(1) as f32, size[1].max(1) as f32];
     let forward = view_forward(view);
     let (mut columns, mut rows, mut slices) = ([0u64; TILES], [0u64; TILES], [0u64; SLICES]);
-    for (i, light) in lights.iter().take(LIGHTS).enumerate() {
+    let count = lights.len().min(LIGHTS);
+    let mut order: Vec<usize> = (0..count).collect();
+    order.sort_by(|&a, &b| {
+        let score = |idx: usize| -> f32 {
+            let l = &lights[idx];
+            if l.projector.is_some() {
+                return f32::MAX;
+            }
+            let lum = (l.color.x * 0.2126 + l.color.y * 0.7152 + l.color.z * 0.0722).max(0.05);
+            lum * l.radius.max(0.1)
+        };
+        score(b).total_cmp(&score(a))
+    });
+    for i in order {
+        let light = &lights[i];
         let Some(reach) = reach(view, proj, eye, forward, size, light.position, light.radius) else {
             continue;
         };
         for (sets, [from, to]) in [(&mut columns[..], reach.x), (&mut rows[..], reach.y), (&mut slices[..], reach.z)] {
             for set in &mut sets[from..=to] {
-                *set |= 1 << i;
+                if light.projector.is_some() || set.count_ones() < 24 {
+                    *set |= 1 << i;
+                }
             }
         }
     }

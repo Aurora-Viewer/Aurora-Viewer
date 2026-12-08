@@ -284,8 +284,18 @@ pub fn tiles(view: Mat4, proj: Mat4, eye: Vec3, size: [u32; 2], probes: &[ProbeG
     sets.mode[0] = 1;
     sets.grid = [TILES as f32 / size[0], TILES as f32 / size[1], 0.0, 0.0];
     sets.forward = forward.extend(0.0).to_array();
-    for (i, p) in probes.iter().take(MAX_PROBES).enumerate() {
-        let (centre, radius) = extent(p);
+    let p_count = probes.len().min(MAX_PROBES);
+    let mut p_order: Vec<usize> = (0..p_count).collect();
+    p_order.sort_by(|&a, &b| {
+        let score = |idx: usize| -> f32 {
+            let (c, r) = extent(&probes[idx]);
+            let d2 = c.distance_squared(eye) + 1.0;
+            (r * r) / d2
+        };
+        score(b).total_cmp(&score(a))
+    });
+    for i in p_order {
+        let (centre, radius) = extent(&probes[i]);
         let Some(reach) = light_tiles::reach(view, proj, eye, forward, size, centre, radius) else {
             continue;
         };
@@ -296,7 +306,10 @@ pub fn tiles(view: Mat4, proj: Mat4, eye: Vec3, size: [u32; 2], probes: &[ProbeG
             (&mut sets.slices[..], reach.z),
         ] {
             for set in &mut table[from..=to] {
-                set[word] |= bit;
+                let count: u32 = set.iter().map(|w| w.count_ones()).sum();
+                if count < 6 {
+                    set[word] |= bit;
+                }
             }
         }
     }
