@@ -1380,7 +1380,6 @@ impl InventoryUi {
         self.reveal_path.clear();
     }
 
-    /// Demo: `id` selected and scrolled to in the folder that holds it.
     /// AURORA_DEMO_INVENTORY's `menu`: the item menu of `first`, open on a
     /// selection of `ids`, as a right click on a selected row leaves it.
     pub fn demo_menu_on(&mut self, first: Uuid, ids: Vec<Uuid>) {
@@ -1390,6 +1389,7 @@ impl InventoryUi {
         self.background_menu = false;
     }
 
+    /// Demo: `id` selected and scrolled to in the folder that holds it.
     pub fn demo_reveal(&mut self, id: Uuid) {
         self.selection.clear();
         self.selection.insert(id);
