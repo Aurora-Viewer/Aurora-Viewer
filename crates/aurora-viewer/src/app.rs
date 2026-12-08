@@ -5028,6 +5028,10 @@ impl App {
                 Err(_) => {}
             },
             NetEvent::LoggedIn(l) => {
+                // a new session starts at the default angle: a relog with the
+                // camera zoomed sends its angle again (LLViewerCamera::setView
+                // sends each change, the login's setDefaultFOV included)
+                self.sent_fov = crate::camera::DEFAULT_FOV;
                 if !self.demo
                     && let Some(account) = self.legacy_lists_account()
                 {
