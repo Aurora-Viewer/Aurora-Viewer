@@ -13999,7 +13999,11 @@ separate searches enabled and disabled; that preference controls only the text.
   `ms` milliseconds, like the server's inventory updates), `replace`
   (opens Replace links on the first object, which a link of every fifty
   items points to: with `big:300000`, about 120,000 objects to choose
-  from; the frame rate must stay that of the window closed) and `fetch`
+  from; the frame rate must stay that of the window closed),
+  `appearance` (opens the Appearance window instead of the Inventory
+  window: with `big:300000`, `AURORA_DEMO_OUTFITS=2000` and `churn=1000`,
+  the outfits are not walked again at each change, `ui` stays near what it
+  is with the window closed) and `fetch`
   (load through a simulated AIS server instead of seeding the folders
   ready: the live inventory starts at 0 and the background walk loads it;
   every reply over 20,000 folders and items is refused like the server's
