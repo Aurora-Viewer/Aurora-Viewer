@@ -13892,7 +13892,8 @@ separate searches enabled and disabled; that preference controls only the text.
 - `big[:<items>]`: a long-time resident's inventory, 30,000 items by
   default in about a tenth as many folders, five levels deep (store
   brands, products, extras, fit packs) and a loose folder of 2,000 objects,
-  open with the first top folder, three of its brands and their products.
+  open with the first top folder, three of its brands and their products,
+  in the Legacy-style window (`aurora-big[:<items>]`: the same in Aurora's).
   Options after commas: `recent` (Recent tab), `search=<text>`,
   `toggle=<s>` (opens and closes the window every `s` seconds, to compare
   closed and open in one run; each change is logged as
@@ -13900,7 +13901,9 @@ separate searches enabled and disabled; that preference controls only the text.
   `ms` milliseconds, like the server's inventory updates), `replace`
   (opens Replace links on the first object, which a link of every fifty
   items points to: with `big:300000`, about 120,000 objects to choose
-  from; the frame rate must stay that of the window closed) and `fetch`
+  from; the frame rate must stay that of the window closed), `menu` (holds
+  the item menu open on nine selected objects of the loose folder, from the
+  fourth second) and `fetch`
   (load through a simulated AIS server instead of seeding the folders
   ready: the live inventory starts at 0 and the background walk loads it;
   every reply over 20,000 folders and items is refused like the server's

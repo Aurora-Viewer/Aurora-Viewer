@@ -904,6 +904,13 @@ pub struct InventoryUi {
     pub(super) column_fit: aurora::ColumnFit,
     fetch_poll: Option<std::time::Instant>,
     fetch_generation: Option<(Uuid, u64, bool, bool, bool)>,
+    /// The search walk's inventory generation and request queue length
+    /// (`request_search`): while a load runs, the walk is redone only when
+    /// one of them moved, or once a second.
+    fetch_walked: Option<(u64, usize)>,
+    /// The last `load_tree` walk: its root, inventory generation, request
+    /// queue length and time.
+    tree_walked: Option<(Uuid, u64, usize, std::time::Instant)>,
     /// The clipboard's folders were all loaded at this inventory generation.
     clipboard_loaded: Option<(u64, Vec<Uuid>)>,
     pub ui_id: Uuid,
@@ -1374,6 +1381,15 @@ impl InventoryUi {
     }
 
     /// Demo: `id` selected and scrolled to in the folder that holds it.
+    /// AURORA_DEMO_INVENTORY's `menu`: the item menu of `first`, open on a
+    /// selection of `ids`, as a right click on a selected row leaves it.
+    pub fn demo_menu_on(&mut self, first: Uuid, ids: Vec<Uuid>) {
+        self.selection = ids.into_iter().collect();
+        self.selected = Some(first);
+        self.row_menu = Some((first, egui::pos2(300.0, 300.0)));
+        self.background_menu = false;
+    }
+
     pub fn demo_reveal(&mut self, id: Uuid) {
         self.selection.clear();
         self.selection.insert(id);
@@ -1753,6 +1769,8 @@ impl InventoryUi {
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
         self.fetch_generation = None;
+        self.fetch_walked = None;
+        self.tree_walked = None;
     }
     /// The list is the flattened result tree, drawn row by row in sight only
     /// (`search_scroll`): a search or a filter, and every tab but the plain
@@ -2390,7 +2408,7 @@ fn folder_window_contents(
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
-        st.fetch_all = !rules::request_tree(inv, root);
+        load_tree(inv, root, st);
     }
     if filtered {
         st.view.search(
@@ -2621,6 +2639,20 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     {
         return;
     }
+    // A load still running: walk again only when a reply moved the tree or
+    // emptied a request slot. The walk visits every folder of the scope
+    // (17,000 on a large account), and a folder that never loads (too big,
+    // the Marketplace's) kept it going four times a second. Once a second
+    // whatever happens, for a read that failed and is asked again.
+    if st.fetch_all
+        && st.fetch_generation == Some(key)
+        && st.fetch_walked == Some((inv.generation, inv.queue.len()))
+        && st
+            .fetch_poll
+            .is_some_and(|poll| poll.elapsed() < std::time::Duration::from_secs(1))
+    {
+        return;
+    }
     // Same bounded FetchInventoryDescendents2 batches as request_tree, with
     // explicit search scopes. Hidden trash/outfit subtrees aren't fetched.
     let mut todo = if received {
@@ -2659,6 +2691,7 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     }
     st.fetch_all = !complete;
     st.fetch_generation = Some(key);
+    st.fetch_walked = Some((inv.generation, inv.queue.len()));
     st.fetch_poll = Some(std::time::Instant::now());
 }
 
@@ -3043,7 +3076,7 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
     } else if !filtered && st.fetch_all && !st.scope.is_nil() {
         // a folder window loads its whole tree when an operation asks (the
         // main window does it for the root in `show`)
-        st.fetch_all = !rules::request_tree(inv, root);
+        load_tree(inv, root, st);
     } else if filtered {
         request_search(inv, root, st, prefs);
         st.view.search(
@@ -3316,8 +3349,24 @@ fn inventory_contents(
 /// search scopes.
 fn fetch_whole_inventory(inv: &mut Inventory, st: &mut InventoryUi) {
     if st.fetch_all && st.search.trim().is_empty() && !st.filters.active() && st.links_filter.is_none() && st.tab == 0 {
-        st.fetch_all = !rules::request_tree(inv, inv.root);
+        let root = inv.root;
+        load_tree(inv, root, st);
     }
+}
+
+/// `rules::request_tree` while a window loads its whole tree, walked again
+/// only when it can find something new: a reply that changed the inventory,
+/// a request slot freed, another root, or a second gone by (a failed read
+/// asked again). It walked every folder each frame before, 17,000 on a large
+/// account, for as long as one folder stayed unloaded.
+fn load_tree(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi) {
+    if st.tree_walked.is_some_and(|(at, generation, queued, when)| {
+        at == root && generation == inv.generation && queued == inv.queue.len() && when.elapsed() < std::time::Duration::from_secs(1)
+    }) {
+        return;
+    }
+    st.fetch_all = !rules::request_tree(inv, root);
+    st.tree_walked = Some((root, inv.generation, inv.queue.len(), std::time::Instant::now()));
 }
 
 /// The additional window first opens on the left of the main one, so that
