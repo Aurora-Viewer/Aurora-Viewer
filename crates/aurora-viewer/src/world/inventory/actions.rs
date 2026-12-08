@@ -1494,6 +1494,44 @@ mod texture_asset_tests {
     }
 
     #[test]
+    fn any_texture_or_snapshot_fits_whatever_its_owner_or_rights() {
+        // Firestorm's LLTextureCtrl DND filter is PERM_NONE: the profile
+        // stores sl_image_id as a reference, not a copy of the pixels, so
+        // the strictest reference rule is that every item fits.
+        let agent = Uuid::from_u128(0xA);
+        let library = Uuid::from_u128(0xB);
+        let cases = [
+            ("owned, full", agent, false, FULL, 0),
+            ("owned, no copy", agent, false, MODIFY | TRANSFER, 0),
+            ("owned, no modify", agent, false, COPY | TRANSFER, 0),
+            ("owned, no transfer", agent, false, COPY | MODIFY, 0),
+            ("group-owned", agent, true, 0, 0),
+            ("someone else's", Uuid::from_u128(0xC), false, 0, 0),
+            ("Library", library, false, 0, FULL),
+            ("none", agent, false, 0, 0),
+        ];
+        for (case, owner, group_owned, owner_mask, everyone_mask) in cases {
+            let mut inv = Inventory::default();
+            let item = Uuid::from_u128(20);
+            let asset = Uuid::from_u128(21);
+            inv.items.insert(
+                item,
+                InvItem {
+                    id: item,
+                    asset_id: asset,
+                    asset_type: 0,
+                    owner,
+                    group_owned,
+                    owner_mask,
+                    everyone_mask,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(texture_asset(&inv, item), Some(asset), "{case}");
+        }
+    }
+
+    #[test]
     fn folders_and_other_assets_give_nothing() {
         let mut inv = Inventory::default();
         let folder = Uuid::from_u128(5);

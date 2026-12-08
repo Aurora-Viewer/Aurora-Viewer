@@ -3,7 +3,8 @@
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llfloaterprofile.cpp, newview/llfloaterprofile.h,
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
-//   newview/llpanelprofile.cpp, newview/llpanelprofile.h
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/llprofileimagectrl.cpp, newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h
@@ -657,12 +658,18 @@ fn photo(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect, ring: f32
     status
 }
 
-/// Inventory dropped on our own picture changes it at once, as Firestorm's
-/// profile picture (LLTextureCtrl::handleDragAndDrop → doDrop → the panel's
-/// commit, indra/newview/lltexturectrl.cpp, llpanelprofile.cpp): any texture
-/// or snapshot the agent has, whatever its rights (the control's DND filter
-/// is PERM_NONE). One item per drop; a folder or a selection promises
-/// nothing.
+/// Inventory dropped on our own picture changes it at once. Firestorm is the
+/// only reference that takes this drop: the Second Life viewer and Alchemy
+/// draw an LLProfileImageCtrl there, and their
+/// LLPanelProfileSecondLife::handleDragAndDrop returns false for the own
+/// profile (llprofileimagectrl.cpp, llpanelprofile.cpp), so nothing lands.
+/// Firestorm's LLTextureCtrl::handleDragAndDrop → doDrop → the panel's commit
+/// (lltexturectrl.cpp, llpanelprofile.cpp) has a PERM_NONE DND filter: any
+/// texture or snapshot the agent has is accepted, whatever its rights. The
+/// picture writes the asset id as the standard `sl_image_id` reference, not a
+/// copy of the pixels, so the shared rights masks (`agent_mask`, `held`,
+/// `FULL`) do not gate it; `asset_uuid_shown` is not either, since the id is
+/// not shown. One item per drop; a folder or a selection promises nothing.
 fn photo_drop(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect) -> bool {
     let carried = crate::ui::inventory::drag::carried_ids(ui.ctx());
     let (inside, down, released) = (
