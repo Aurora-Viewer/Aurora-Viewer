@@ -40,8 +40,18 @@ impl App {
         if self.rlva_selftest.runner.event(&mut self.world, &event) {
             return;
         }
+        // The bridge consumes its private messages here, before
+        // `on_app_event`; keep the scripted AO state they carry.
+        let scripted = match &event {
+            NetEvent::Chat(chat) if chat.message.starts_with("<auroraAO") && self.bridge_runtime.owns_scripted_ao(chat.source_id) => {
+                crate::world::bridge::scripted_ao_tag(&chat.message)
+            }
+            _ => None,
+        };
         if let Some(event) = self.bridge_runtime.receive(&mut self.world, event, Instant::now(), sent) {
             self.on_app_event(event);
+        } else if let Some(state) = scripted {
+            self.apply_scripted_ao(state);
         }
     }
 

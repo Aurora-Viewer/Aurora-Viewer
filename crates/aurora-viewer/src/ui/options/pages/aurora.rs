@@ -188,6 +188,29 @@ fn warned(help: &str, warning: &str) -> String {
     format!("{help}\n{warning}")
 }
 
+/// A per-account AO control of the worn bridge (Firestorm's
+/// BridgeIntegrationOC / BridgeIntegrationLM, panel_preferences_firestorm.xml):
+/// greyed until a login and while the bridge is off.
+fn scripted_ao_row(cx: &mut Cx, label: &str, hint: &str, state: Option<bool>, set: fn(&mut crate::ui::options::OptionsResult, bool)) {
+    use aurora_i18n::tr;
+    let p = cx.p;
+    let enabled = state.is_some() && cx.s.use_bridge;
+    let mut on = state.unwrap_or(true);
+    let why = if state.is_none() {
+        tr!("ui-options-friends-only-keep-login")
+    } else if !cx.s.use_bridge {
+        tr!("ui-options-aurora-scripted-ao-bridge-off")
+    } else {
+        hint
+    };
+    cx.row_with(label, why, &super::super::cx::Nothing, |ui, _, _, r| {
+        if ui.add_enabled_ui(enabled, |ui| super::super::toggle(ui, &p, &mut on)).inner {
+            set(r, on);
+        }
+        false
+    });
+}
+
 pub fn page(cx: &mut Cx, tab: usize) {
     use aurora_i18n::tr;
     let aurora = tr!("ui-options-aurora-about-land-aurora");
@@ -499,6 +522,22 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-aurora-use-bridge"),
                     tr!("ui-options-aurora-use-bridge-help"),
                     &field!(use_bridge),
+                );
+                let opencollar = cx.st.opencollar_ao;
+                let lockmeister = cx.st.lockmeister_ao;
+                scripted_ao_row(
+                    cx,
+                    tr!("ui-options-aurora-opencollar-ao"),
+                    tr!("ui-options-aurora-opencollar-ao-help"),
+                    opencollar,
+                    |r, on| r.opencollar_ao = Some(on),
+                );
+                scripted_ao_row(
+                    cx,
+                    tr!("ui-options-aurora-lockmeister-ao"),
+                    tr!("ui-options-aurora-lockmeister-ao-help"),
+                    lockmeister,
+                    |r, on| r.lockmeister_ao = Some(on),
                 );
             });
             cx.group(tr!("ui-options-aurora-gaze"), |cx| {

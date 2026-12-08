@@ -1464,10 +1464,15 @@ pub struct Settings {
     pub ims_in_notification_center: bool,
     /// Seconds a message toast stays (NotificationToastLifeTime, 30).
     pub im_toast_seconds: f32,
-    /// Seconds a friend's online / offline toast stays with the Legacy
-    /// Viewer's toasts (NotificationTipToastLifeTime, 10, its slider 1–30);
-    /// Aurora's center keeps its own timing.
+    /// Seconds a notify tip stays: a friend's online / offline toast in the
+    /// Legacy Viewer's toasts, and a scripted attachment's AO notice in
+    /// Aurora's center (NotificationTipToastLifeTime, 10, its slider 1–30).
     pub tip_toast_seconds: f32,
+    /// Tell the resident when a scripted attachment pauses, resumes or
+    /// changes the AO's standing poses (Firestorm's FSAOScriptedNotification
+    /// notify tip, and its "Warn me when…" ignore; on by default). Off only
+    /// hides the tip: the AO still follows the script.
+    pub scripted_ao_notice: bool,
     /// Points between two stacked toasts, in both notification styles
     /// (ToastGap, 7, its slider 0–30; LLScreenChannel::redrawToasts).
     pub toast_gap: f32,
@@ -3112,6 +3117,7 @@ impl Default for Settings {
             ims_in_notification_center: false,
             im_toast_seconds: 30.0,
             tip_toast_seconds: 10.0,
+            scripted_ao_notice: true,
             toast_gap: TOAST_GAP,
             notification_width: 0.0,
             log_im: true,

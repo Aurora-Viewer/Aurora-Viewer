@@ -48,18 +48,18 @@ fn a_card_unrolls_then_folds_into_the_bell() {
     let mut list = Notifications::default();
     let mut c = CenterUi::default();
     let id = info(&mut list, "Lune paid you L$50");
-    assert!(update(&list, &mut c, at(0.0), 30.0));
+    assert!(update(&list, &mut c, at(0.0), 30.0, 30.0));
     assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![id]);
     assert_eq!(bell_count(&list, &c), 0);
     // still out a moment before its time
-    update(&list, &mut c, at(SHOW_INFO - 0.1), 30.0);
+    update(&list, &mut c, at(SHOW_INFO - 0.1), 30.0, 30.0);
     assert!(c.peek[0].folding.is_none());
     // runs out: folds
-    update(&list, &mut c, at(SHOW_INFO + 0.01), 30.0);
+    update(&list, &mut c, at(SHOW_INFO + 0.01), 30.0, 30.0);
     assert!(c.peek[0].folding.is_some());
     // folded in: counted, the bell bounced and rang
     let t = SHOW_INFO + 0.02 + FOLD;
-    update(&list, &mut c, at(t), 30.0);
+    update(&list, &mut c, at(t), 30.0, 30.0);
     assert!(c.peek.is_empty());
     assert_eq!(bell_count(&list, &c), 1);
     assert_eq!(c.bump_at, Some(t));
@@ -76,7 +76,7 @@ fn a_quiet_card_never_unrolls() {
     if let Some(n) = list.list.iter_mut().find(|n| n.id == id) {
         n.quiet = true;
     }
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     assert!(c.peek.is_empty());
     assert_eq!(bell_count(&list, &c), 1);
 }
@@ -97,18 +97,18 @@ fn hovering_pauses_and_answers_stay_longer() {
             change_rating: false,
         },
     );
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     assert_eq!(c.peek[0].total, SHOW_ANSWER);
     let hovered = |now| Moment {
         now,
         hovered: true,
         ..Moment::default()
     };
-    update(&list, &mut c, hovered(5.0), 30.0);
-    update(&list, &mut c, hovered(60.0), 30.0);
+    update(&list, &mut c, hovered(5.0), 30.0, 30.0);
+    update(&list, &mut c, hovered(60.0), 30.0, 30.0);
     assert_eq!(c.peek[0].left, SHOW_ANSWER);
     assert!(c.peek[0].folding.is_none());
-    update(&list, &mut c, at(61.0), 30.0);
+    update(&list, &mut c, at(61.0), 30.0, 30.0);
     assert_eq!(c.peek[0].left, SHOW_ANSWER - 1.0);
 }
 
@@ -118,7 +118,7 @@ fn a_burst_shows_three_and_counts_the_rest() {
     let mut list = Notifications::default();
     let mut c = CenterUi::default();
     let ids: Vec<u64> = (0..5).map(|i| info(&mut list, &format!("n{i}"))).collect();
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     let (shown, behind) = visible(&c);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), ids[2..].to_vec());
     assert_eq!(behind, 2);
@@ -136,7 +136,7 @@ fn do_not_disturb_pauses_the_bell() {
         dnd: true,
         ..Moment::default()
     };
-    update(&list, &mut c, m, 30.0);
+    update(&list, &mut c, m, 30.0, 30.0);
     assert!(c.peek.is_empty());
     assert_eq!(bell_count(&list, &c), 1);
     assert_eq!(c.bump_at, Some(1.0));
@@ -148,7 +148,7 @@ fn do_not_disturb_pauses_the_bell() {
         hidden: true,
         ..Moment::default()
     };
-    update(&list, &mut c, m, 30.0);
+    update(&list, &mut c, m, 30.0, 30.0);
     assert!(c.peek.is_empty());
 }
 
@@ -158,7 +158,7 @@ fn a_friend_online_never_enters_the_center() {
     let mut list = Notifications::default();
     let mut c = CenterUi::default();
     let id = list.push_presence(Uuid::from_u128(2), "Orion is online.", true);
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     assert!(c.peek.is_empty());
     assert_eq!(bell_count(&list, &c), 0);
     // its own small toast, gone after a few seconds
@@ -170,7 +170,7 @@ fn a_friend_online_never_enters_the_center() {
             shown: Some(0.0)
         }]
     );
-    update(&list, &mut c, at(PRESENCE + 1.0), 30.0);
+    update(&list, &mut c, at(PRESENCE + 1.0), 30.0, 30.0);
     assert!(c.presence.is_empty());
 }
 
@@ -187,21 +187,21 @@ fn at_the_top_right_a_friend_waits_for_the_cards_to_fold() {
     let mut list = Notifications::default();
     let mut c = CenterUi::default();
     info(&mut list, "Lune paid you L$50");
-    update(&list, &mut c, under_bell(0.0), 30.0);
+    update(&list, &mut c, under_bell(0.0), 30.0, 30.0);
     let late = list.push_presence(Uuid::from_u128(2), "Orion is online.", true);
-    update(&list, &mut c, under_bell(2.0), 30.0);
+    update(&list, &mut c, under_bell(2.0), 30.0, 30.0);
     let early = list.push_presence(Uuid::from_u128(3), "Lune is online.", true);
-    update(&list, &mut c, under_bell(5.0), 30.0);
+    update(&list, &mut c, under_bell(5.0), 30.0, 30.0);
     assert_eq!(c.presence.len(), 2);
     assert!(c.presence.iter().all(|t| t.shown.is_none()), "{:?}", c.presence);
     // the first one waited too long: dropped before the card folds
-    update(&list, &mut c, under_bell(2.0 + PRESENCE + 0.1), 30.0);
+    update(&list, &mut c, under_bell(2.0 + PRESENCE + 0.1), 30.0, 30.0);
     assert_eq!(c.presence.iter().map(|t| t.id).collect::<Vec<_>>(), vec![early]);
     // the card folds in: the other one shows
-    update(&list, &mut c, under_bell(SHOW_INFO + 0.01), 30.0);
+    update(&list, &mut c, under_bell(SHOW_INFO + 0.01), 30.0, 30.0);
     assert!(c.presence[0].shown.is_none(), "still folding");
     let free = SHOW_INFO + 0.01 + FOLD + 0.01;
-    update(&list, &mut c, under_bell(free), 30.0);
+    update(&list, &mut c, under_bell(free), 30.0, 30.0);
     assert!(c.peek.is_empty());
     assert_eq!(c.presence[0].shown, Some(free));
     assert!(!c.presence.iter().any(|t| t.id == late));
@@ -212,7 +212,7 @@ fn at_the_top_right_a_friend_waits_for_the_cards_to_fold() {
     let mut c = CenterUi::default();
     info(&mut list, "Lune paid you L$50");
     list.push_presence(Uuid::from_u128(2), "Orion is online.", true);
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     assert_eq!(c.peek.len(), 1);
     assert_eq!(c.presence[0].shown, Some(0.0));
 }
@@ -231,20 +231,20 @@ fn at_the_top_right_a_friend_waits_for_the_list_to_close() {
     let mut list = Notifications::default();
     let mut c = CenterUi::default();
     let shown = list.push_presence(Uuid::from_u128(2), "Orion is online.", true);
-    update(&list, &mut c, m(0.0, false), 30.0);
+    update(&list, &mut c, m(0.0, false), 30.0, 30.0);
     assert_eq!(c.presence[0].shown, Some(0.0));
-    update(&list, &mut c, m(0.5, true), 30.0);
+    update(&list, &mut c, m(0.5, true), 30.0, 30.0);
     assert!(!c.presence.iter().any(|t| t.id == shown), "under the open list");
     let id = list.push_presence(Uuid::from_u128(3), "Lune is online.", true);
-    update(&list, &mut c, m(1.0, true), 30.0);
-    update(&list, &mut c, m(2.0, false), 30.0);
+    update(&list, &mut c, m(1.0, true), 30.0, 30.0);
+    update(&list, &mut c, m(2.0, false), 30.0, 30.0);
     assert_eq!(
         c.presence.iter().map(|t| (t.id, t.shown)).collect::<Vec<_>>(),
         vec![(id, Some(2.0))]
     );
     let id = list.push_presence(Uuid::from_u128(4), "Tess is online.", true);
-    update(&list, &mut c, m(10.0, true), 30.0);
-    update(&list, &mut c, m(10.0 + PRESENCE + 0.1, false), 30.0);
+    update(&list, &mut c, m(10.0, true), 30.0, 30.0);
+    update(&list, &mut c, m(10.0 + PRESENCE + 0.1, false), 30.0, 30.0);
     assert!(!c.presence.iter().any(|t| t.id == id), "waited too long");
 }
 
@@ -254,11 +254,11 @@ fn an_answered_card_folds_away() {
     let mut list = Notifications::default();
     let mut c = CenterUi::default();
     let id = info(&mut list, "n");
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     list.list.retain(|n| n.id != id);
-    update(&list, &mut c, at(0.5), 30.0);
+    update(&list, &mut c, at(0.5), 30.0, 30.0);
     assert!(c.peek[0].folding.is_some());
-    update(&list, &mut c, at(0.5 + FOLD), 30.0);
+    update(&list, &mut c, at(0.5 + FOLD), 30.0, 30.0);
     assert!(c.peek.is_empty());
     assert_eq!(bell_count(&list, &c), 0);
 }
@@ -292,17 +292,17 @@ fn a_script_menu_stays_out_until_answered() {
         },
     );
     let others: Vec<u64> = (0..4).map(|i| info(&mut list, &format!("n{i}"))).collect();
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     let (shown, behind) = visible(&c);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), vec![menu, others[2], others[3]]);
     assert_eq!(behind, 2);
     // long after the others folded in, the menu is still out
-    update(&list, &mut c, at(SHOW_ANSWER * 3.0), 30.0);
-    update(&list, &mut c, at(SHOW_ANSWER * 3.0 + FOLD + 0.1), 30.0);
+    update(&list, &mut c, at(SHOW_ANSWER * 3.0), 30.0, 30.0);
+    update(&list, &mut c, at(SHOW_ANSWER * 3.0 + FOLD + 0.1), 30.0, 30.0);
     assert_eq!(c.peek.iter().map(|p| (p.id, p.folding)).collect::<Vec<_>>(), vec![(menu, None)]);
     // answered: it folds away
     list.list.retain(|n| n.id != menu);
-    update(&list, &mut c, at(SHOW_ANSWER * 4.0), 30.0);
+    update(&list, &mut c, at(SHOW_ANSWER * 4.0), 30.0, 30.0);
     assert!(c.peek[0].folding.is_some());
 }
 
@@ -313,7 +313,7 @@ fn do_not_disturb_rolls_out_only_script_menus() {
     let mut list = Notifications::default();
     let mut c = CenterUi::default();
     let early = info(&mut list, "before");
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![early]);
     info(&mut list, "Lune paid you L$50");
     let menu = list.push(
@@ -329,7 +329,7 @@ fn do_not_disturb_rolls_out_only_script_menus() {
             buttons: vec!["Violet".into()],
         },
     );
-    update(&list, &mut c, Moment { dnd: true, ..at(0.1) }, 30.0);
+    update(&list, &mut c, Moment { dnd: true, ..at(0.1) }, 30.0, 30.0);
     assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![menu]);
 }
 
@@ -365,9 +365,9 @@ fn mark_all_read_clears_the_count_and_keeps_what_waits() {
             confirming: false,
         },
     );
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     // the list is open: no card out, everything counted
-    update(&list, &mut c, Moment { open: true, ..at(0.1) }, 30.0);
+    update(&list, &mut c, Moment { open: true, ..at(0.1) }, 30.0, 30.0);
     assert_eq!(bell_count(&list, &c), 3);
     list.read_all();
     assert_eq!(list.listed().map(|n| n.id).collect::<Vec<_>>(), vec![menu, offer]);
@@ -432,7 +432,7 @@ fn every_scripted_window_stays_out_until_answered() {
     for i in 0..4 {
         info(&mut list, &format!("n{i}"));
     }
-    update(&list, &mut c, at(0.0), 30.0);
+    update(&list, &mut c, at(0.0), 30.0, 30.0);
     let pinned = |c: &CenterUi| {
         c.peek
             .iter()
@@ -446,30 +446,30 @@ fn every_scripted_window_stays_out_until_answered() {
     let (shown, _) = visible(&c);
     assert_eq!(shown.iter().map(|p| p.id).collect::<Vec<_>>(), windows[1..].to_vec());
     // long after: still out
-    update(&list, &mut c, at(SHOW_ANSWER * 5.0), 30.0);
-    update(&list, &mut c, at(SHOW_ANSWER * 5.0 + FOLD + 0.1), 30.0);
+    update(&list, &mut c, at(SHOW_ANSWER * 5.0), 30.0, 30.0);
+    update(&list, &mut c, at(SHOW_ANSWER * 5.0 + FOLD + 0.1), 30.0, 30.0);
     assert_eq!(pinned(&c), windows);
     assert_eq!(c.peek.len(), windows.len());
     // the list opened (everything read), then closed: back out
-    update(&list, &mut c, Moment { open: true, ..at(100.0) }, 30.0);
+    update(&list, &mut c, Moment { open: true, ..at(100.0) }, 30.0, 30.0);
     assert!(c.peek.is_empty());
     list.read_all();
-    update(&list, &mut c, at(100.1), 30.0);
+    update(&list, &mut c, at(100.1), 30.0, 30.0);
     assert_eq!(pinned(&c), windows);
     // mouselook, then back
-    update(&list, &mut c, Moment { hidden: true, ..at(101.0) }, 30.0);
+    update(&list, &mut c, Moment { hidden: true, ..at(101.0) }, 30.0, 30.0);
     assert!(c.peek.is_empty());
-    update(&list, &mut c, at(101.1), 30.0);
+    update(&list, &mut c, at(101.1), 30.0, 30.0);
     assert_eq!(pinned(&c), windows);
     // do not disturb keeps all but the text box in, until it ends
-    update(&list, &mut c, Moment { dnd: true, ..at(102.0) }, 30.0);
+    update(&list, &mut c, Moment { dnd: true, ..at(102.0) }, 30.0, 30.0);
     assert_eq!(pinned(&c), vec![windows[0]]);
-    update(&list, &mut c, at(102.1), 30.0);
+    update(&list, &mut c, at(102.1), 30.0, 30.0);
     assert_eq!(pinned(&c), windows);
     // answered: it folds away and stays away
     list.list.retain(|n| n.id != windows[1]);
-    update(&list, &mut c, at(103.0), 30.0);
-    update(&list, &mut c, at(103.0 + FOLD + 0.1), 30.0);
+    update(&list, &mut c, at(103.0), 30.0, 30.0);
+    update(&list, &mut c, at(103.0 + FOLD + 0.1), 30.0, 30.0);
     assert_eq!(pinned(&c), vec![windows[0], windows[2], windows[3]]);
 }
 
@@ -481,9 +481,9 @@ fn a_scripted_window_kept_in_comes_out_afterwards() {
         let mut list = Notifications::default();
         let mut c = CenterUi::default();
         let windows = scripted_windows(&mut list);
-        update(&list, &mut c, kept, 30.0);
+        update(&list, &mut c, kept, 30.0, 30.0);
         assert!(c.peek.is_empty());
-        update(&list, &mut c, at(0.1), 30.0);
+        update(&list, &mut c, at(0.1), 30.0, 30.0);
         assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), windows);
     }
 }
@@ -547,4 +547,29 @@ fn a_broken_saved_center_width_comes_back_to_the_default() {
     }
     .sanitized();
     assert_eq!(s.notification_width, 540.0);
+}
+
+/// A scripted AO tip is a card that lives for the notify tip's lifetime
+/// (not the info lifetime), and a new state replaces the previous one.
+#[test]
+fn a_scripted_ao_tip_is_one_card_for_the_tip_lifetime() {
+    let mut list = Notifications::default();
+    let mut c = CenterUi::default();
+    let first = list.scripted_ao("AO", "Paused by a scripted attachment.");
+    assert!(update(&list, &mut c, at(0.0), 30.0, 12.0));
+    assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![first]);
+    assert_eq!(c.peek[0].total, 12.0);
+    assert_eq!(bell_count(&list, &c), 0);
+    // a new state folds the previous card away and unrolls the new one
+    let second = list.scripted_ao("AO", "Resumed by a scripted attachment.");
+    assert!(update(&list, &mut c, at(1.0), 30.0, 12.0));
+    assert!(c.peek.iter().any(|p| p.id == second));
+    assert!(c.peek.iter().find(|p| p.id == first).is_some_and(|p| p.folding.is_some()));
+    assert_eq!(bell_count(&list, &c), 0);
+    // after the tip's life the new card folds too, without counting
+    let end = 13.01;
+    update(&list, &mut c, at(end), 30.0, 12.0);
+    update(&list, &mut c, at(end + FOLD + 0.1), 30.0, 12.0);
+    assert!(c.peek.is_empty());
+    assert_eq!(bell_count(&list, &c), 0);
 }

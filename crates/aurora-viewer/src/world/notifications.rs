@@ -358,6 +358,11 @@ pub enum Data {
     Complexity {
         seconds: u32,
     },
+    /// A scripted attachment paused, resumed or changed the AO's standing
+    /// poses (the OpenCollar/LockMeister integration): a notify tip only,
+    /// replaced by the next one and never kept in the list (Firestorm's
+    /// FSAOScriptedNotification: a notifytip with `unique cancel_old`).
+    ScriptedAo,
 }
 
 /// What the question of an experience shows besides the permissions.
@@ -529,7 +534,12 @@ impl Notification {
     /// Needs an answer (stays until answered).
     pub fn interactive(&self) -> bool {
         match &self.data {
-            Data::None | Data::Presence { .. } | Data::Message { .. } | Data::Delivery { .. } | Data::RegionMessage { .. } => false,
+            Data::None
+            | Data::Presence { .. }
+            | Data::Message { .. }
+            | Data::Delivery { .. }
+            | Data::RegionMessage { .. }
+            | Data::ScriptedAo => false,
             Data::GroupNotice { .. } => self.offered_attachment().is_some(),
             _ => true,
         }
@@ -579,7 +589,8 @@ impl Notification {
             | Data::RegionMessage { .. }
             | Data::CallingCard { .. }
             | Data::Permissions { .. }
-            | Data::Delivery { .. } => false,
+            | Data::Delivery { .. }
+            | Data::ScriptedAo => false,
             Data::Inventory { object, .. } => object.is_nil(),
             // closing the notice's toast declines its attachment
             // (LLToastGroupNotifyPanel::close, IOR_DECLINE)
@@ -893,6 +904,18 @@ impl Notifications {
             n.transient = true;
         }
         Some(id)
+    }
+
+    /// The scripted AO notice: a notify tip that replaces the previous one
+    /// (Firestorm's FSAOScriptedNotification, `unique combine="cancel_old"`),
+    /// a toast only and never kept in the bell or the history.
+    pub fn scripted_ao(&mut self, title: impl Into<String>, body: impl Into<String>) -> u64 {
+        self.list.retain(|n| !matches!(n.data, Data::ScriptedAo));
+        let id = self.push(Kind::Info, title, body, Data::ScriptedAo);
+        if let Some(n) = self.list.iter_mut().find(|n| n.id == id) {
+            n.transient = true;
+        }
+        id
     }
 
     /// A message of a conversation out of sight: it replaces the entry of
@@ -1729,5 +1752,25 @@ mod tests {
                 aurora_i18n::tr!("world-notifications-attach-to-your-avatar")
             ]
         );
+    }
+
+    /// The scripted AO notice is one transient tip: a new state replaces the
+    /// previous one, and it is never kept in the bell or the history.
+    #[test]
+    fn a_scripted_ao_tip_replaces_the_previous_one_and_is_toast_only() {
+        let mut list = Notifications::default();
+        let first = list.scripted_ao("AO", "Paused by a scripted attachment.");
+        assert_eq!(list.list.len(), 1);
+        assert!(list.list[0].transient);
+        assert!(matches!(list.list[0].data, Data::ScriptedAo));
+        assert!(!list.list[0].interactive());
+        assert!(!list.list[0].close_declines());
+        assert_eq!(list.listed().count(), 0);
+        let second = list.scripted_ao("AO", "Resumed by a scripted attachment.");
+        assert_ne!(first, second);
+        assert_eq!(list.list.len(), 1);
+        assert_eq!(list.list[0].id, second);
+        assert!(matches!(list.list[0].data, Data::ScriptedAo));
+        assert_eq!(list.listed().count(), 0);
     }
 }

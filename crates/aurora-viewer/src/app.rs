@@ -4400,6 +4400,12 @@ impl App {
             return;
         }
         if self.bridge_runtime.event(&mut self.world, &ev, Instant::now()) {
+            if let NetEvent::Chat(chat) = &ev
+                && self.bridge_runtime.owns_scripted_ao(chat.source_id)
+                && let Some(state) = crate::world::bridge::scripted_ao_tag(&chat.message)
+            {
+                self.apply_scripted_ao(state);
+            }
             return;
         }
         if let NetEvent::MoneyTransaction {
@@ -19816,6 +19822,10 @@ impl App {
         self.options_ui.login_favorites = self.login_favorites.key().map(|key| self.login_form.favorites.shown(key));
         self.options_ui.friends_only = (!self.world.agent_id.is_nil()).then_some(self.world.friends_only());
         self.options_ui.friends_only_keep = (!self.world.agent_id.is_nil()).then_some(self.world.friends_only.keep_after_teleport);
+        let bridge_ao =
+            (!self.world.agent_id.is_nil()).then(|| self.settings.bridge.get(&self.world.agent_id).copied().unwrap_or_default());
+        self.options_ui.opencollar_ao = bridge_ao.map(|prefs| prefs.opencollar_ao);
+        self.options_ui.lockmeister_ao = bridge_ao.map(|prefs| prefs.lockmeister_ao);
         let time_of_day = self.settings.time_of_day;
         self.options_ui.parcel_environments = self.world.parcel_env.saves.rows();
         if self.options_ui.anti_spam_version != self.world.anti_spam.version {
@@ -19935,6 +19945,30 @@ impl App {
         }
         if let Some(keep) = res.friends_only_keep {
             self.world.friends_only.keep_after_teleport = keep;
+        }
+        // BridgeIntegrationOC / BridgeIntegrationLM: the worn bridge listens
+        // for these protocols only while the account allows it (Firestorm's
+        // checkboxes of the same names, on by default). A change reaches the
+        // script with the next bridge command (`send_mode`).
+        if !self.world.agent_id.is_nil() {
+            if let Some(on) = res.opencollar_ao {
+                let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
+                if prefs.opencollar_ao != on {
+                    prefs.opencollar_ao = on;
+                    if !self.demo {
+                        self.settings.save();
+                    }
+                }
+            }
+            if let Some(on) = res.lockmeister_ao {
+                let prefs = self.settings.bridge.entry(self.world.agent_id).or_default();
+                if prefs.lockmeister_ao != on {
+                    prefs.lockmeister_ao = on;
+                    if !self.demo {
+                        self.settings.save();
+                    }
+                }
+            }
         }
         if let Some(maturity) = res.maturity {
             self.world.set_maturity_preference(maturity);
