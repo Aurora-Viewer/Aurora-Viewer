@@ -707,6 +707,9 @@ impl App {
             #[cfg(feature = "chat-translation")]
             CtxAction::TranslateChatLine { conversation, token, seq } => {
                 let demo = self.demo && std::env::var_os("AURORA_DEMO_CHAT_TRANSLATION").is_some();
+                if !demo && self.settings.chat_translation.use_deepl && conversation.is_some() {
+                    return;
+                }
                 self.world
                     .chat_translation
                     .configure((!self.demo).then_some(&self.settings.chat_translation), self.net.runtime());

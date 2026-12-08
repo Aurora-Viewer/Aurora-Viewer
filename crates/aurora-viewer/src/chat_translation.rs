@@ -16,6 +16,8 @@ pub struct Settings {
     pub target: String,
     pub azure_key: String,
     pub azure_region: String,
+    pub use_deepl: bool,
+    pub deepl_key: String,
 }
 
 impl Default for Settings {
@@ -26,6 +28,8 @@ impl Default for Settings {
             target: "en".into(),
             azure_key: String::new(),
             azure_region: String::new(),
+            use_deepl: false,
+            deepl_key: String::new(),
         }
     }
 }
@@ -48,10 +52,23 @@ impl Settings {
             && target
                 .split('-')
                 .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_alphanumeric()))
-            && !self.azure_key.trim().is_empty()
-            && self.azure_key.trim().len() <= 256
-            && self.azure_key.trim().bytes().all(|b| b.is_ascii_graphic())
-            && self.azure_region.trim().len() <= 64
-            && self.azure_region.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !self.active_key().is_empty()
+            && self.active_key().len() <= 256
+            && self.active_key().bytes().all(|b| b.is_ascii_graphic())
+            && (self.use_deepl
+                || (self.azure_region.trim().len() <= 64
+                    && self.azure_region.trim().bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')))
+    }
+
+    pub fn active_key(&self) -> &str {
+        if self.use_deepl {
+            self.deepl_key.trim()
+        } else {
+            self.azure_key.trim()
+        }
+    }
+
+    pub fn automatic_nearby(&self) -> bool {
+        !self.use_deepl && self.automatic_nearby
     }
 }

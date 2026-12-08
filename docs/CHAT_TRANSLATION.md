@@ -23,7 +23,25 @@ option follows the reference viewers. This experiment also offers per-line
 controls so readers can choose which line to send. One-to-one IM is a
 separate scope decision for Aurora and requires independent review.
 For an upstream proposal, review manual Nearby translation first and agree
-on privacy and release scope before adding DeepL or extending IM coverage.
+on privacy and release scope before extending IM coverage.
+
+## Try DeepL without a card
+
+In the experimental build, open **Preferences › Chat**, select **Use DeepL
+instead of Azure**, enter your own key and a target such as `EN-US`, then
+enable translation. DeepL is available for manual Nearby Chat translation.
+Switching providers clears the active opt-in and the automatic Nearby setting.
+Each provider has its own local key, and both keys are excluded from backups.
+
+DeepL's Developer plan advertises card-free signup and gives one million
+characters in total. That allowance does not reset. Existing legacy API
+Free keys ending in `:fx` use DeepL's Free endpoint. Azure Translator F0
+offers a recurring monthly allowance. Microsoft's standard Azure signup
+requires card verification.
+
+[DeepL Developer signup](https://www.deepl.com/en/developers) ·
+[DeepL API plans](https://support.deepl.com/hc/en-us/articles/360021200939-DeepL-API-plans) ·
+[Azure signup](https://azure.microsoft.com/en-us/pricing/purchase-options/azure-account)
 
 [Aurora's DLSS compiler/updater](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/6013)
 automates a private Windows build with the DLSS feature enabled. Aurora also
@@ -54,7 +72,7 @@ The demo uses a fixture and makes no Azure requests.
 | Linux x86-64 | Prefix the Cargo command with `AURORA_DEMO=1 AURORA_DEMO_CHAT_TRANSLATION=manual`. Use the normal Linux build prerequisites. |
 | macOS arm64 | Use the same shell syntax as Linux and the normal macOS build prerequisites. |
 
-## What goes to Microsoft
+## Azure setup and data flow
 
 In an experimental build, open **Preferences › Chat**, supply an Azure
 Translator resource key, region when required, and a target language, then

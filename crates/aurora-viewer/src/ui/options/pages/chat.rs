@@ -861,16 +861,33 @@ fn chat_translation(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("ui-options-chat-translation"), |cx| {
-        cx.note(tr!("ui-options-chat-translation-cloud-disclosure"));
+        let previous_provider = cx.s.chat_translation.use_deepl;
+        cx.toggle(tr!("ui-options-chat-translation-deepl"), "", &field!(chat_translation.use_deepl));
+        let use_deepl = cx.s.chat_translation.use_deepl;
+        if previous_provider != use_deepl {
+            cx.s.chat_translation.enabled = false;
+            cx.s.chat_translation.automatic_nearby = false;
+        }
+        cx.note(if use_deepl {
+            tr!("ui-options-chat-translation-deepl-disclosure")
+        } else {
+            tr!("ui-options-chat-translation-cloud-disclosure")
+        });
         cx.toggle(tr!("ui-options-chat-translation-on"), "", &field!(chat_translation.enabled));
-        cx.toggle(
-            tr!("ui-options-chat-translation-auto"),
-            tr!("ui-options-chat-translation-auto-hint"),
-            &field!(chat_translation.automatic_nearby),
-        );
+        if !use_deepl {
+            cx.toggle(
+                tr!("ui-options-chat-translation-auto"),
+                tr!("ui-options-chat-translation-auto-hint"),
+                &field!(chat_translation.automatic_nearby),
+            );
+        }
         cx.row(
             tr!("ui-options-chat-translation-target"),
-            tr!("ui-options-chat-translation-target-hint"),
+            if use_deepl {
+                tr!("ui-options-chat-translation-deepl-target")
+            } else {
+                tr!("ui-options-chat-translation-target-hint")
+            },
             &field!(chat_translation.target),
             |ui, s| {
                 ui.add(
@@ -881,6 +898,40 @@ fn chat_translation(cx: &mut Cx) {
                 .changed()
             },
         );
+        if use_deepl {
+            cx.wide().row(
+                tr!("ui-options-chat-translation-deepl-key"),
+                "",
+                &field!(chat_translation.deepl_key),
+                |ui, s| {
+                    let changed = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut s.chat_translation.deepl_key)
+                                .password(true)
+                                .char_limit(256)
+                                .desired_width(super::super::COMBO_W),
+                        )
+                        .changed();
+                    if widgets::action_button(
+                        ui,
+                        &p,
+                        "external-link",
+                        tr!("ui-options-chat-translation-deepl-setup"),
+                        widgets::ActionKind::Flat,
+                        egui::vec2(0.0, 24.0),
+                    )
+                    .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.deepl.com/en/developers"));
+                    }
+                    changed
+                },
+            );
+            if cx.s.chat_translation.enabled && !cx.s.chat_translation.ready() {
+                cx.note(tr!("ui-options-chat-translation-deepl-incomplete"));
+            }
+            return;
+        }
         cx.wide().row(
             tr!("ui-options-chat-translation-key"),
             "",

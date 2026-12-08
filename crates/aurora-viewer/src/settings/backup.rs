@@ -75,7 +75,10 @@ const THIS_PC_GIFS: &[&str] = &["giphy_key", "klipy_key", "customer_id"];
 const THIS_PC_NESTED: &[(&str, &[&str])] = &[
     ("audio", THIS_PC_AUDIO),
     ("gifs", THIS_PC_GIFS),
-    ("chat_translation", &["enabled", "automatic_nearby", "azure_key", "azure_region"]),
+    (
+        "chat_translation",
+        &["enabled", "automatic_nearby", "azure_key", "azure_region", "use_deepl", "deepl_key"],
+    ),
 ];
 
 /// Whether the path of a setting (`gifs.giphy_key`) names a setting of the
@@ -331,6 +334,8 @@ impl Settings {
         self.gifs.klipy_key = current.gifs.klipy_key.clone();
         self.gifs.customer_id = current.gifs.customer_id.clone();
         self.chat_translation.enabled = current.chat_translation.enabled;
+        self.chat_translation.use_deepl = current.chat_translation.use_deepl;
+        self.chat_translation.deepl_key.clone_from(&current.chat_translation.deepl_key);
         self.chat_translation.automatic_nearby = current.chat_translation.automatic_nearby;
         self.chat_translation.azure_key.clone_from(&current.chat_translation.azure_key);
         self.chat_translation
@@ -421,6 +426,8 @@ mod tests {
         s.chat_translation.enabled = true;
         s.chat_translation.automatic_nearby = true;
         s.chat_translation.azure_key = "translation-key-of-this-pc".into();
+        s.chat_translation.deepl_key = "deepl-key-of-this-pc".into();
+        s.chat_translation.use_deepl = true;
         s.chat_translation.azure_region = "translation-region-of-this-pc".into();
         s
     }
@@ -445,6 +452,7 @@ mod tests {
             "klipy-key-of-this-pc",
             "id-of-this-pc",
             "translation-key-of-this-pc",
+            "deepl-key-of-this-pc",
             "translation-region-of-this-pc",
         ] {
             assert!(!text.contains(value), "{value} written in the backup");

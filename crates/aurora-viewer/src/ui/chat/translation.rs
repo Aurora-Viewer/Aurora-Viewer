@@ -16,6 +16,7 @@ pub(crate) struct Controls {
     ready: bool,
     pub(super) enabled: bool,
     automatic: bool,
+    use_deepl: bool,
     target: String,
 }
 
@@ -23,7 +24,8 @@ impl Controls {
     pub fn update(&mut self, settings: &Settings) {
         self.ready = settings.ready();
         self.enabled = settings.enabled && self.ready;
-        self.automatic = settings.automatic_nearby;
+        self.automatic = settings.automatic_nearby();
+        self.use_deepl = settings.use_deepl;
         self.target.clone_from(&settings.target);
     }
 
@@ -31,6 +33,7 @@ impl Controls {
         self.ready = true;
         self.enabled = true;
         self.automatic = false;
+        self.use_deepl = false;
         self.target.clear();
         self.target.push_str("en");
     }
@@ -53,17 +56,19 @@ pub(super) fn toolbar_menu(button: &egui::Response, p: &Palette, controls: &Cont
         ) {
             request(ui.ctx(), CtxAction::EnableChatTranslation(!controls.enabled));
         }
-        if menu::check(
-            ui,
-            p,
-            "message",
-            tr!("ui-options-chat-translation-auto"),
-            controls.automatic,
-            controls.enabled,
-        ) {
+        if !controls.use_deepl
+            && menu::check(
+                ui,
+                p,
+                "message",
+                tr!("ui-options-chat-translation-auto"),
+                controls.automatic,
+                controls.enabled,
+            )
+        {
             request(ui.ctx(), CtxAction::AutoTranslateNearby(!controls.automatic));
         }
-        let label = if controls.ready {
+        let label = if controls.ready || controls.use_deepl {
             tr!("ui-chat-translation-settings")
         } else {
             tr!("ui-chat-translation-connect")
@@ -73,8 +78,10 @@ pub(super) fn toolbar_menu(button: &egui::Response, p: &Palette, controls: &Cont
         }
         let count = aurora_i18n::integer(characters as i64);
         ui.label(RichText::new(tr!("ui-chat-translation-used", count = count.as_str())).color(p.muted));
-        ui.label(RichText::new(tr!("ui-chat-translation-f0")).color(p.muted));
-        if menu::item(ui, p, "external-link", tr!("ui-chat-translation-azure-usage")) {
+        if !controls.use_deepl {
+            ui.label(RichText::new(tr!("ui-chat-translation-f0")).color(p.muted));
+        }
+        if !controls.use_deepl && menu::item(ui, p, "external-link", tr!("ui-chat-translation-azure-usage")) {
             ui.ctx().open_url(egui::OpenUrl::new_tab("https://portal.azure.com/"));
         }
     });
@@ -94,6 +101,7 @@ pub(super) fn message(
     let pending = worker.pending(token, seq);
     let mut detected = None;
     let offer = controls.enabled
+        && (!controls.use_deepl || conversation.is_none())
         && !pending
         && !matches!(outcome, Some(Outcome::Translated(_) | Outcome::SameLanguage))
         && env.world.translation_text(conversation, line).is_some_and(|text| {
@@ -128,17 +136,23 @@ pub(super) fn message(
             );
             return;
         }
-        let tip = detected.map_or_else(
-            || tr!("ui-chat-translate-message").to_owned(),
-            |source| tr!("ui-chat-translate-detected", language = source.name()),
-        );
+        let tip = if controls.use_deepl {
+            tr!("ui-chat-translate-deepl").to_owned()
+        } else {
+            detected.map_or_else(
+                || tr!("ui-chat-translate-message").to_owned(),
+                |source| tr!("ui-chat-translate-detected", language = source.name()),
+            )
+        };
         if offer && widgets::icon_button(ui, env.p, "language", &tip, true) {
             request(ui.ctx(), CtxAction::TranslateChatLine { conversation, token, seq });
         }
         let status = match outcome {
             Some(Outcome::SameLanguage) => Some(tr!("ui-chat-translation-same")),
+            Some(Outcome::Credentials) if controls.use_deepl => Some(tr!("ui-chat-translation-deepl-credentials")),
             Some(Outcome::Credentials) => Some(tr!("ui-chat-translation-credentials")),
-            Some(Outcome::Quota) => Some(tr!("ui-chat-translation-quota")),
+            Some(Outcome::Quota) => Some(tr!("ui-chat-translation-deepl-quota")),
+            Some(Outcome::RateLimited) => Some(tr!("ui-chat-translation-rate-limit")),
             Some(Outcome::Unavailable) => Some(tr!("ui-chat-translation-unavailable")),
             _ if pending => Some(tr!("ui-chat-translation-pending")),
             _ => None,

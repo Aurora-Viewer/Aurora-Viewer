@@ -12,20 +12,22 @@
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
 
-//! Optional Azure Translator client and in-memory results. The Azure request
+//! Optional translation clients and in-memory results. The Azure request
 //! follows the Second Life viewer's Default release. Firestorm and Alchemy
 //! both default Nearby translation off. This experiment adds a manual action
 //! so readers can choose when to send a specific line.
 
 use super::Settings;
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
-use reqwest::header::{CONTENT_TYPE, HeaderValue};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 use tokio::{runtime::Handle, task::JoinHandle};
 
 const AZURE: &str = "https://api.cognitive.microsofttranslator.com/translate";
+const DEEPL: &str = "https://api.deepl.com/v2/translate";
+const DEEPL_FREE: &str = "https://api-free.deepl.com/v2/translate";
 const MAX_PENDING: usize = 4;
 const MAX_RESPONSE: usize = 32 * 1024;
 pub const DEMO_ORIGINAL: &str = "¡Hola! ¿Vienes al concierto esta noche?";
@@ -35,6 +37,7 @@ pub enum Outcome {
     Translated(String),
     SameLanguage,
     Credentials,
+    RateLimited,
     Quota,
     Unavailable,
 }
@@ -71,6 +74,9 @@ fn parse(body: &[u8], original: &str, target: &str) -> Result<Option<Outcome>, O
 }
 
 fn request(client: &reqwest::Client, settings: &Settings, text: &str) -> reqwest::RequestBuilder {
+    if settings.use_deepl {
+        return deepl_request(client, settings, text);
+    }
     let mut url = reqwest::Url::parse(AZURE).expect("fixed Azure endpoint");
     url.query_pairs_mut()
         .append_pair("api-version", "3.0")
@@ -89,13 +95,56 @@ fn request(client: &reqwest::Client, settings: &Settings, text: &str) -> reqwest
     req
 }
 
+fn deepl_request(client: &reqwest::Client, settings: &Settings, text: &str) -> reqwest::RequestBuilder {
+    let key = settings.active_key();
+    // DeepL marks legacy API Free keys with :fx. Developer and paid keys
+    // use the main endpoint documented in the Developer quickstart.
+    let endpoint = if key.ends_with(":fx") { DEEPL_FREE } else { DEEPL };
+    let mut authorization = HeaderValue::from_str(&format!("DeepL-Auth-Key {key}")).expect("validated API key header");
+    authorization.set_sensitive(true);
+    let code = settings.target.trim().to_ascii_uppercase();
+    let target = match code.as_str() {
+        "EN" => "EN-US",
+        "PT" => "PT-BR",
+        "ZH" => "ZH-HANS",
+        code => code,
+    };
+    client
+        .post(endpoint)
+        .header(AUTHORIZATION, authorization)
+        .header(CONTENT_TYPE, "application/json")
+        .body(serde_json::json!({ "text": [text], "target_lang": target }).to_string())
+}
+
+fn parse_deepl(body: &[u8], original: &str) -> Result<Option<Outcome>, Outcome> {
+    #[derive(Deserialize)]
+    struct Response {
+        translations: Vec<AzureText>,
+    }
+    let row = serde_json::from_slice::<Response>(body)
+        .map_err(|_| Outcome::Unavailable)?
+        .translations
+        .into_iter()
+        .next()
+        .ok_or(Outcome::Unavailable)?;
+    let text = row.text.trim();
+    Ok((!text.is_empty() && text != original.trim()).then(|| Outcome::Translated(text.to_owned())))
+}
+
+fn status_error(status: u16, deepl: bool) -> Option<Outcome> {
+    match status {
+        200 => None,
+        401 | 403 => Some(Outcome::Credentials),
+        429 => Some(Outcome::RateLimited),
+        456 if deepl => Some(Outcome::Quota),
+        _ => Some(Outcome::Unavailable),
+    }
+}
+
 async fn translate(client: &reqwest::Client, settings: &Settings, text: &str) -> Result<Option<Outcome>, Outcome> {
     let mut response = request(client, settings, text).send().await.map_err(|_| Outcome::Unavailable)?;
-    match response.status().as_u16() {
-        200 => (),
-        401 | 403 => return Err(Outcome::Credentials),
-        429 => return Err(Outcome::Quota),
-        _ => return Err(Outcome::Unavailable),
+    if let Some(error) = status_error(response.status().as_u16(), settings.use_deepl) {
+        return Err(error);
     }
     if response.content_length().is_some_and(|len| len > MAX_RESPONSE as u64) {
         return Err(Outcome::Unavailable);
@@ -107,7 +156,11 @@ async fn translate(client: &reqwest::Client, settings: &Settings, text: &str) ->
         }
         body.extend_from_slice(&chunk);
     }
-    parse(&body, text, settings.target.trim())
+    if settings.use_deepl {
+        parse_deepl(&body, text)
+    } else {
+        parse(&body, text, settings.target.trim())
+    }
 }
 
 pub fn eligible_body(text: &str) -> Option<&str> {
@@ -177,11 +230,17 @@ pub struct Nearby {
     outcomes: BTreeMap<(u64, u64), Outcome>,
     pause_until: Option<Instant>,
     characters: usize,
+    usage_deepl: bool,
 }
 
 impl Nearby {
     /// Called before the frame handles chat events. Demo mode passes no settings.
     pub fn configure(&mut self, settings: Option<&Settings>, handle: &Handle) {
+        let use_deepl = settings.is_some_and(|s| s.use_deepl);
+        if self.usage_deepl != use_deepl {
+            self.usage_deepl = use_deepl;
+            self.characters = 0;
+        }
         let settings = settings.filter(|s| s.enabled && s.ready());
         if self.settings.as_ref() != settings {
             self.jobs.clear();
@@ -198,7 +257,7 @@ impl Nearby {
     }
 
     pub fn automatic_nearby(&self) -> bool {
-        self.settings.as_ref().is_some_and(|s| s.automatic_nearby)
+        self.settings.as_ref().is_some_and(Settings::automatic_nearby)
     }
 
     pub fn characters(&self) -> usize {
@@ -309,6 +368,64 @@ impl Nearby {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn deepl_uses_only_its_own_key_and_routes_legacy_free_keys() {
+        let client = reqwest::Client::new();
+        let mut settings = Settings {
+            use_deepl: true,
+            automatic_nearby: true,
+            azure_key: "azure-fixture".into(),
+            ..Settings::default()
+        };
+        assert!(!settings.ready());
+        settings.deepl_key = "developer-fixture".into();
+        assert!(settings.ready());
+        assert!(!settings.automatic_nearby());
+        let call = request(&client, &settings, "Hallo").build().unwrap();
+        assert_eq!(call.url().as_str(), DEEPL);
+        assert_eq!(call.headers()[AUTHORIZATION], "DeepL-Auth-Key developer-fixture");
+        assert!(call.headers()[AUTHORIZATION].is_sensitive());
+        assert!(!call.headers().contains_key("Ocp-Apim-Subscription-Key"));
+        let body: serde_json::Value = serde_json::from_slice(call.body().unwrap().as_bytes().unwrap()).unwrap();
+        assert_eq!(body, serde_json::json!({"text": ["Hallo"], "target_lang": "EN-US"}));
+        settings.deepl_key = "legacy-fixture:fx".into();
+        assert_eq!(request(&client, &settings, "Hallo").build().unwrap().url().as_str(), DEEPL_FREE);
+    }
+
+    #[test]
+    fn deepl_response_and_limits_are_distinct() {
+        let body = br#"{"translations":[{"detected_source_language":"DE","text":"Hello!"}]}"#;
+        assert_eq!(parse_deepl(body, "Hallo!"), Ok(Some(Outcome::Translated("Hello!".into()))));
+        assert_eq!(parse_deepl(body, "Hello!"), Ok(None));
+        assert_eq!(parse_deepl(br#"{"translations":[]}"#, "Hallo!"), Err(Outcome::Unavailable));
+        assert_eq!(status_error(456, true), Some(Outcome::Quota));
+        assert_eq!(status_error(429, true), Some(Outcome::RateLimited));
+        assert_eq!(status_error(403, true), Some(Outcome::Credentials));
+    }
+
+    #[test]
+    fn switching_provider_clears_outcomes_and_the_session_count() {
+        let runtime = tokio::runtime::Builder::new_current_thread().build().unwrap();
+        let mut nearby = Nearby::default();
+        let settings = Settings {
+            enabled: true,
+            azure_key: "azure-fixture".into(),
+            ..Settings::default()
+        };
+        nearby.configure(Some(&settings), runtime.handle());
+        nearby.demo_line(1, 1);
+        assert!(nearby.characters() > 0);
+        let deepl = Settings {
+            enabled: false,
+            use_deepl: true,
+            ..settings
+        };
+        nearby.configure(Some(&deepl), runtime.handle());
+        assert_eq!(nearby.characters(), 0);
+        assert!(nearby.outcome(1, 1).is_none());
+        assert!(!nearby.automatic_nearby());
+    }
 
     #[test]
     fn config_does_not_start_a_client_and_disabling_releases_it() {

@@ -1117,7 +1117,7 @@ conversation layouts and both local chat bars. Its channel (`ChatUi::chat_channe
 stays outside the draft, like the Legacy spinner; `channel::resolve` applies it
 when the text, OOC-wrapped first, has no `/n`.
 
-The private-build `chat-translation` feature places the Azure client and
+The private-build `chat-translation` feature places the Azure and DeepL clients and
 in-memory job state in `chat_translation/azure.rs`. The conversation surfaces
 use `ui/chat/translation.rs` for the shared controls and rendering. Ordinary
 builds retain the settings schema and backup filtering so switching builds
