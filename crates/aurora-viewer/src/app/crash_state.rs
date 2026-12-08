@@ -957,6 +957,7 @@ mod tests {
             max_particles: 8192,
             attached_particles: true,
             occlusion_culling: true,
+            object_fade: true,
             texture_budget_auto: false,
             texture_budget_mb: 32_768,
             anisotropy: 16,
