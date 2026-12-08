@@ -255,7 +255,7 @@ impl World {
     /// An offer or a god's lure, checked against the agent's content
     /// rating: a region above the preference asks to change it ("Change and
     /// Continue"); a region the account may not enter cannot be accepted,
-    /// and the sender gets "The resident cannot visit this region." then
+    /// and the sender gets "The Resident cannot visit this region." then
     /// IM_LURE_DECLINED (send_simple_im, as Firestorm sends them).
     fn on_lure(&mut self, im: &InstantMessage, from: &str, godlike: bool) {
         if !godlike && !self.rlva_can_accept_teleport(im.from_agent_id, false) {

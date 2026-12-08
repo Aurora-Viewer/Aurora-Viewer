@@ -13,7 +13,7 @@ joystick-zoom = Zoom (analogue axis)
 
 joystick-zoom-hold-hint = Assign a button or trigger, then hold it while moving the zoom axis. Other camera actions on that axis pause; centre it after release to resume them. In relative mode, release keeps the zoom and a quick double-press resets it to the reference field of view.
 
-joystick-axis-hint = Click Assign, then move an axis. The dominant movement is selected; release and try again if the gesture stays diagonal. None disables it; Esc cancels. Invert reverses direction for both Avatar and Camera. Each keeps its own gain (0 disables it) and dead zone around the centre (0 to 1).
+joystick-axis-hint = Click to assign, then move an axis. The dominant movement is selected; release and try again if the gesture stays diagonal. None disables it; Esc cancels. Invert reverses direction for both Avatar and Camera. Each keeps its own gain (0 disables it) and dead zone around the centre (0 to 1).
 
 toolbar-seg-middle = Centre
 
@@ -310,7 +310,7 @@ ui-places-drag-a-landmark-here-to-add-it-to-your = Drag a landmark here to add i
 
 common-favorites = Favourites
 
-ui-options-always-show-teleport-cancel-help = Shows Cancel on the teleport screen even when the region says the teleport cannot be cancelled. The region still does not allow canceling those, and RLVa restrictions can still hide the button.
+ui-options-always-show-teleport-cancel-help = Shows Cancel on the teleport screen even when the region says the teleport cannot be cancelled. The region still will not cancel those, and RLVa restrictions can still hide the button.
 
 ui-options-pointer-look-help = Shape used when no special action cursor is active. The theme arrow uses the active theme’s colours.
 
@@ -606,9 +606,9 @@ ui-options-aurora-animation-clock-synchronized = Synchronised clock
 
 ui-options-plates-friend-tint-help = Use a light shade of the friends’ colour (Name colours) to spot them in a crowd. A contact set’s background takes precedence.
 
-ui-options-plate-shift-click-help = Independent action with Shift held on someone’s name tag. Alt and Ctrl+Shift keep their usual behaviour.
+ui-options-plate-shift-click-help = Independent action with Shift held on someone’s plate. Alt and Ctrl+Shift keep their usual behaviour.
 
-ui-options-plate-ctrl-click-help = Independent action with Ctrl held on someone’s name tag. Alt and Ctrl+Shift keep their usual behaviour.
+ui-options-plate-ctrl-click-help = Independent action with Ctrl held on someone’s plate. Alt and Ctrl+Shift keep their usual behaviour.
 
 ui-options-chat-logs-legacy-append-only = Both First Last.txt and first_last.txt are recognised. Aurora adds new lines to the existing files and never rewrites or renames them.
 
@@ -901,7 +901,7 @@ ui-options-flash-unread-hint = Flash a conversation’s entry softly in violet w
 graphics-saved-help = Select a preset to apply it. Save updates that preset; Save as… stores the current rendering quality under another name. Frame rate limits, vertical synchronisation, hardware and environment stay unchanged.
 ui-options-dlss-fg-help-windows = DLSS makes a frame between each two the viewer draws and shows it, for smoother motion at the same cost of drawing. NVIDIA’s library presents the frames itself, with Reflex to keep input latency down; vertical synchronisation is not applied while it runs. Turning it on takes effect after a restart; turning it off stops it at once, and NVIDIA’s library lets go of the window at the next restart. Needs Windows 10 (20H1) or later with hardware-accelerated GPU scheduling on. Experimental, off by default.
 ui-options-dlss-reflex-help = Enable NVIDIA Reflex to shorten the time between your input and the screen by keeping the graphics card from queueing up frames. On + Boost also keeps the card’s clocks up while the processor holds it back, using more power. Frame generation keeps Reflex at least On, as NVIDIA requires. On Windows, restart the viewer to apply the change when you enable Reflex from Off, unless frame generation was on at the start. On Linux, sl-ngx’s presenter runs it on a swapchain of its own, which presents under vertical synchronisation whatever that setting, with a copy of each frame. Experimental, off by default.
-ui-options-plates-friend-tint = Colour friends’ name tag backgrounds
+ui-options-plates-friend-tint = Colour friends’ plate backgrounds
 ui-options-spelling-extra-hint = Words in these dictionaries are also recognised as correctly spelled.
 director-shot-ccw = Anticlockwise
 keybinds-orbit-counterclockwise = Orbit anticlockwise
