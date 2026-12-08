@@ -277,8 +277,8 @@ fn name_color(env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) -> Color32
 }
 
 /// The text of a message and how it reads: an emote is the name and its
-/// action in italics, a whisper in grey italics; the user's chat colours
-/// for all of them.
+/// action in italics, a whisper in italics; the user's chat colours for all
+/// of them, whispers and shouts included (#6040).
 /// The lines drawn pass `shown_name` ("(You)" with the option); a quote
 /// passes the real name, since it is pasted for others to read.
 fn body(env: &LineEnv, line: &ChatLine, name: &str) -> (String, Color32, bool) {

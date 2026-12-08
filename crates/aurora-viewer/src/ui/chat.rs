@@ -1271,15 +1271,15 @@ fn message_emphasis(kind: ChatKind, italics: bool) -> super::fonts::TextEmphasis
 /// of its own for `/me`, only the italics (`message_emphasis`).
 /// A keyword wins over a contact set's colour (`keyword_or_contact_color`);
 /// a history line keeps its tone unless its contact set colours it.
+/// A whisper or a shout keeps its sender's colour too: getChatColor has none
+/// by volume, only the italics or the bold say it (`message_emphasis`). A
+/// whisper was grey and a shout ink whatever the sender, so an object's
+/// whisper ignored the Objects colour of Preferences › Chat (#6040).
 fn message_color(line: &crate::world::ChatLine, p: &Palette, world: &World) -> Color32 {
     let tone = history_tone(p, line.origin);
     super::colors::keyword_or_contact_color_toned(line, world, tone.is_some())
         .or(tone)
-        .unwrap_or_else(|| match line.kind.volume() {
-            Some(ChatType::Whisper) => p.muted,
-            Some(ChatType::Shout) => p.ink,
-            _ => super::colors::chat_color(line, world),
-        })
+        .unwrap_or_else(|| super::colors::chat_color(line, world))
 }
 
 /// Time of a chat line, in Second Life time as the Legacy Viewer shows it

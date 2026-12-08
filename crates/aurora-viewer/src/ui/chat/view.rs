@@ -584,11 +584,25 @@ impl View {
         if layout_changed {
             let same_lines = self.token == s.clock.token;
             let old = std::mem::take(&mut self.heights);
-            self.estimates = if same_lines {
-                old.into_iter().map(|(k, (h, _))| (k, h)).collect()
+            let mut estimates = std::mem::take(&mut self.estimates);
+            if same_lines {
+                // Every row keeps the height it stood with, measured or
+                // still an estimate, so the rows above the reader stay where
+                // they were until they are measured again, each correction
+                // then moving the offset with it (`shift_above`). Taken from
+                // the measured ones alone, the rows not measured since the
+                // last width fell back to `estimate`: a window dragged across
+                // fractional pixels (its width a pixel off every few frames)
+                // or resized replaced the whole history above the viewport by
+                // rough guesses at once, and the reader's place jumped
+                // (#6074, #5807).
+                estimates.extend(old.into_iter().map(|(k, (h, _))| (k, h)));
+                let old_first = self.next - self.len as u64;
+                estimates.extend(self.rows.iter().map(|r| (old_first + r.line as u64, r.h)));
             } else {
-                HashMap::new()
-            };
+                estimates.clear();
+            }
+            self.estimates = estimates;
         }
         self.token = s.clock.token;
         self.revision = s.clock.revision;
@@ -1456,6 +1470,62 @@ mod tests {
             assert!(tops[2..].iter().all(|t| *t == settled), "{scroll_to:?}: {tops:?}");
         }
         measure_rows_per_frame(None);
+    }
+
+    /// Away from the end, a width that changes every few frames (a window
+    /// dragged across fractional pixels, or resized) leaves the reader's
+    /// rows on their pixels while the rows are measured again a few per
+    /// frame. The rows not measured since the last width fell back to rough
+    /// guesses and the history scrolled up and down under the reader
+    /// (#6074, #5807).
+    #[test]
+    fn a_width_that_flickers_away_from_the_end_keeps_the_reader_in_place() {
+        measure_rows_per_frame(Some(2));
+        let lines: VecDeque<ChatLine> = (0..150).map(|i| line("Jane", &format!("line {i}"), i * 600)).collect();
+        let clock = LineClock::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut view = View::default();
+        view.scroll_to(80);
+        let mut tops = Vec::new();
+        for frame in 0..120 {
+            // settled at 400 first, then a point off every third frame
+            let width = if frame >= 60 && frame % 3 == 0 { 399.0 } else { 400.0 };
+            let mut watched = None;
+            frames.run(Vec::new(), |ui| {
+                ui.set_max_width(width);
+                crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "flicker")
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .auto_shrink([false, false])
+                    .max_height(300.0)
+                    .min_scrolled_height(300.0)
+                    .show_viewport(ui, |ui, viewport| {
+                        let source = Source {
+                            lines: &lines,
+                            clock,
+                            filter: "",
+                            find: "",
+                            layout: Layout::Classic,
+                            first_unread: None,
+                            blocked: Blocked::default(),
+                        };
+                        view.sync(&source, width);
+                        view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                            // far from the rough estimate, the same at both widths
+                            let h = 44.0 + (row.line % 5) as f32 * 3.0;
+                            let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), h), egui::Sense::hover());
+                            if painted && row.line == 80 {
+                                watched = Some(rect.top());
+                            }
+                        });
+                    });
+            });
+            tops.push(watched);
+        }
+        measure_rows_per_frame(None);
+        let settled = tops[59];
+        assert!(settled.is_some(), "{tops:?}");
+        assert!(tops[59..].iter().all(|t| *t == settled), "{tops:?}");
     }
 
     /// Away from the end, the view says how far it is and counts the lines

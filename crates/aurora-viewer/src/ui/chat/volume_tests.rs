@@ -150,11 +150,10 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                             };
                             assert_eq!(section.format.font_id.family, family, "{case}");
                             if text == "Volume text" && matches!(renderer, 0 | 5) {
-                                let color = match volume {
-                                    ChatType::Whisper => p.muted,
-                                    ChatType::Shout => p.ink,
-                                    _ => crate::ui::colors::chat_color(&line, &world),
-                                };
+                                // every volume in its sender's colour, as
+                                // LLViewerChat::getChatColor: an object's
+                                // whisper in the Objects colour (#6040)
+                                let color = crate::ui::colors::chat_color(&line, &world);
                                 assert_eq!(section.format.color, color, "{case}");
                             }
                         }
