@@ -3056,8 +3056,9 @@ pub struct RenderStats {
     /// GPU time of [`GpuElement::Weather`] in parts (ms): the shelter map,
     /// the wetness and footprints memories, the wet ground (with the snow
     /// lying), the drops and flakes with the distant layers and the debris
-    /// drawn, the fog's volume, the debris' canopy map and simulation.
-    pub gpu_weather: Option<[f32; 6]>,
+    /// drawn, the fog's volume, the debris' canopy map and simulation, deep
+    /// snow's surface (its depth in the prepass and its colour).
+    pub gpu_weather: Option<[f32; 7]>,
     /// CPU time of each step of the renderer's frame (ms), in
     /// [`RENDER_PHASES`] order; "acquire" is the wait for the swapchain.
     /// Spent on the render thread when there is one (then they are those
