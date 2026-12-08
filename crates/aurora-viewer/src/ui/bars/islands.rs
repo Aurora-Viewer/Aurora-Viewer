@@ -1461,6 +1461,7 @@ pub(crate) mod tests {
             slurl: String::new(),
             status: Default::default(),
             ban_lines: 0,
+            vehicle_hud: Default::default(),
             parcel_icons: Vec::new(),
             local_env: false,
             env_keys: Default::default(),
@@ -2316,10 +2317,12 @@ pub(crate) mod tests {
             max_texture_size: 0,
             adapters: Vec::new(),
             notice: None,
+            software: None,
             vulkan: None,
             ray_tracing: Default::default(),
             dlss: Default::default(),
             dlss_folder: None,
+            metalfx: Default::default(),
         };
         let input = egui::RawInput {
             screen_rect: Some(screen),

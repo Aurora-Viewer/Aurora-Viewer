@@ -49,6 +49,9 @@ pub struct TextureInfo {
     pub target: u64,
     pub pressure: u8,
     pub max_pressure: u8,
+    /// The highest step held because the window stepped back, not because
+    /// the memory is short (texture_budget::stepped_back).
+    pub stepped_back: Option<crate::scene::texture_budget::SteppedBack>,
     /// Textures lowered on the GPU this session.
     pub reduced: u64,
     /// The budget follows the video memory (the setting).
