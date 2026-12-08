@@ -121,6 +121,9 @@ fn lod_fade_opaque(rec: DrawRecord) -> bool {
 const EDGE_GONE: u32 = 0xffffu;
 const EDGE_BLEND: u32 = 0x10000u;
 
+// `tex_lod.y` stays a uniform in the folded pipelines (pipeline_fold.rs): the
+// objects' pass of AURORA_DEMO_EDGE_FADE took 0.101 ms with the fade off and
+// 0.106 ms with it on (RTX 3090, 2026-12-08).
 fn edge_gone(record: u32) -> f32 {
     if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 0.0; }
     return f32(edge_fades[record].y & EDGE_GONE) / f32(EDGE_GONE);

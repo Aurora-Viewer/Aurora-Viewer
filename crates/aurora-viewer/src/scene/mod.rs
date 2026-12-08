@@ -6141,9 +6141,19 @@ impl Scene {
         fresh.clear();
         self.fresh_usage = fresh;
         let full = !gpu_mode;
+        // While the objects fade at the draw distance (edge_fade.rs), the
+        // blended and glowing faces these lists hold go a little past it, as
+        // the GPU's bins do: one leaving faster than its fade keeps its glass
+        // and glow until the rest of it is gone (each face's fade, from the
+        // GPU's culling, thins them out: what is gone costs a draw, no pixel)
+        let listed_distance = if gpu_mode && self.edge_fade.on {
+            dd + 2.0 * aurora_render::gpu_cull::edge(dd, 0.0)[0]
+        } else {
+            dd
+        };
         let ctx = CullCtx {
             view,
-            draw_distance: dd,
+            draw_distance: listed_distance,
             shadow_distance: shadow_dist,
             reflection_distance: refl_dist,
             shadows,

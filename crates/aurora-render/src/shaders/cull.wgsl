@@ -385,6 +385,16 @@ fn index_range_fits(f: CullFace) -> bool {
 const EDGE_GONE: u32 = 0xffffu;
 const EDGE_BLEND: u32 = 0x10000u;
 const EDGE_IN: u32 = 0x20000u;
+// The high bits: the face's object, low bits of its index (`edge_kept`).
+const EDGE_TAG_SHIFT: u32 = 18u;
+const EDGE_TAG_MASK: u32 = 0x3fffu;
+
+// Last frame's fade of face `i`, if it was this object's: a record freed and
+// handed to another face before a cull ran in between (`RecordStore::alloc`
+// takes the last freed first) would else come in or go as the old one did.
+fn edge_kept(kept: u32, object: u32) -> u32 {
+    return select(0u, kept, (kept >> EDGE_TAG_SHIFT) == (object & EDGE_TAG_MASK));
+}
 
 fn edge_fade(was: u32, reach: f32) -> u32 {
     let out_at = frame.eye.w - frame.edge.x;
@@ -439,10 +449,11 @@ fn face_mask(i: u32) -> u32 {
     let world = (o.flags & (OBJ_AVATAR | OBJ_RIGGED)) == 0u && o.avatar >= n;
     let fp = f.bits & PASS_BITS;
     if (frame.edge.x > 0.0 && world) {
-        let edge = edge_fade(masks[i].y, d - r);
+        let edge = edge_fade(edge_kept(masks[i].y, f.object), d - r);
         // (one just arrived comes in as one at the edge does)
         let arriving = max(edge & EDGE_GONE, min(o.arrive, EDGE_GONE));
-        face_edge = arriving | (edge & EDGE_IN) | select(0u, EDGE_BLEND, fp == PASS_BLEND);
+        face_edge = arriving | (edge & EDGE_IN) | select(0u, EDGE_BLEND, fp == PASS_BLEND)
+            | ((f.object & EDGE_TAG_MASK) << EDGE_TAG_SHIFT);
     }
     let gone = face_edge & EDGE_GONE;
     // past the draw distance only what has not faded out yet, and only in
@@ -454,16 +465,19 @@ fn face_mask(i: u32) -> u32 {
     let fl = frame.sizes.w;
     // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
     let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
-    let shadow_reach = (fl & F_SHADOWS) != 0u && !past && d - r < frame.dist.x;
-    let reflect_reach = (fl & F_REFLECTIONS) != 0u && !past && d - r < frame.dist.y;
+    // what has faded out, or not come in yet, is in no other view either:
+    // no shadow nor reflection of an object one does not see
+    let hidden = past || gone == EDGE_GONE;
+    let shadow_reach = (fl & F_SHADOWS) != 0u && !hidden && d - r < frame.dist.x;
+    let reflect_reach = (fl & F_REFLECTIONS) != 0u && !hidden && d - r < frame.dist.y;
     // a capture measures from its probe, not from the camera
-    let captured = !past && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
+    let captured = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
         && length(c - frame.probe_eye.xyz) - r < frame.probe_eye.w && sphere_in(frame.probe, c, r);
     // the rain's shelter map takes all of its square, however far the
     // shadows reach (a roof beyond them would leave the floor under it
     // open to the rain, cut at the seams between a building's meshes)
     let shelter_map = min(frame.groups.w, 15u);
-    let shelters = !past && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
+    let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
     if (!viewed && !shadow_reach && !reflect_reach && !captured && !shelters) {
         return 0u;
     }

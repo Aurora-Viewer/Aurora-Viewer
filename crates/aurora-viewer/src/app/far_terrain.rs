@@ -51,9 +51,10 @@ impl App {
     /// much nearer their light copies show: an object starts to fade out one
     /// margin before the draw distance and back in two margins before it
     /// (gpu_cull.rs `edge_fade`), and its copy stays a margin past that,
-    /// for the moment the fade in takes.
-    fn far_objects_lead(&self) -> f32 {
-        if !self.scene.edge_fade.on {
+    /// for the moment the fade in takes. None while the CPU lists the faces
+    /// (`gpu_culling` false): nothing fades there.
+    fn far_objects_lead(&self, gpu_culling: bool) -> f32 {
+        if !self.scene.edge_fade.on || !gpu_culling {
             return 0.0;
         }
         3.0 * aurora_render::gpu_cull::edge(self.scene.draw_distance, 0.0)[0]
@@ -80,7 +81,7 @@ impl App {
         }
         // (as the map's own tiles: `map_tiles.configure`)
         let grid = self.far_grid();
-        let objects_lead = self.far_objects_lead();
+        let objects_lead = self.far_objects_lead(renderer.gpu_culling());
         let far = self.far_terrain.get_or_insert_with(|| {
             log::info!("far terrain on: {distance:.0} m");
             let mut far = far_terrain::FarTerrain::new((!self.demo).then(crate::settings::asset_cache_dir));

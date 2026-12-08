@@ -540,6 +540,26 @@ const MASK_BYTES: u64 = 8;
 pub const EDGE_GONE: u32 = 0xffff;
 pub const EDGE_BLEND: u32 = 0x1_0000;
 pub const EDGE_IN: u32 = 0x2_0000;
+/// The high bits of a face's fade: the low bits of its object's index, so
+/// that a record handed to another face before a cull ran starts afresh
+/// (`edge_kept`).
+pub const EDGE_TAG_SHIFT: u32 = 18;
+pub const EDGE_TAG_MASK: u32 = 0x3fff;
+
+/// Reference of `edge_kept` in cull.wgsl: last frame's fade of a face, if it
+/// was `object`'s.
+pub fn edge_kept(kept: u32, object: u32) -> u32 {
+    if kept >> EDGE_TAG_SHIFT == object & EDGE_TAG_MASK {
+        kept
+    } else {
+        0
+    }
+}
+
+/// The mark of `object`'s faces in their fade.
+pub fn edge_tag(object: u32) -> u32 {
+    (object & EDGE_TAG_MASK) << EDGE_TAG_SHIFT
+}
 
 /// How long an object takes to come or go (s).
 pub const EDGE_SECONDS: f32 = 0.4;
@@ -588,10 +608,10 @@ pub fn face_edge(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     }
     let (c, r) = spheres[f.object as usize];
     let d = (c - Vec3::new(frame.eye[0], frame.eye[1], frame.eye[2])).length();
-    let edge = edge_fade(frame, was, d - r);
+    let edge = edge_fade(frame, edge_kept(was, f.object), d - r);
     // (one just arrived comes in as one at the edge does)
     let gone = (edge & EDGE_GONE).max(o.arrive.min(EDGE_GONE));
-    gone | (edge & EDGE_IN) | if f.bits & pass::BITS == pass::BLEND { EDGE_BLEND } else { 0 }
+    gone | (edge & EDGE_IN) | if f.bits & pass::BITS == pass::BLEND { EDGE_BLEND } else { 0 } | edge_tag(f.object)
 }
 
 /// Reference of `face_mask` in cull.wgsl (kept line for line): the bins of
@@ -645,10 +665,12 @@ pub fn face_bins_from(
     let viewed = o.flags & object_flags::UNSEEN == 0
         && sphere_in(&frame.planes, c, r)
         && !(own_first_person && (o.flags & object_flags::FIRST_PERSON_HIDDEN != 0 || f.bits & FACE_FIRST_PERSON_HIDDEN != 0));
-    let shadow_reach = fl & frame_flags::SHADOWS != 0 && !past && d - r < frame.dist[0];
-    let reflect_reach = fl & frame_flags::REFLECTIONS != 0 && !past && d - r < frame.dist[1];
+    // what has faded out, or not come in yet, is in no other view either
+    let hidden = past || gone == EDGE_GONE;
+    let shadow_reach = fl & frame_flags::SHADOWS != 0 && !hidden && d - r < frame.dist[0];
+    let reflect_reach = fl & frame_flags::REFLECTIONS != 0 && !hidden && d - r < frame.dist[1];
     // a capture measures from its probe, not from the camera
-    let captured = !past
+    let captured = !hidden
         && fl & frame_flags::REFLECTIONS != 0
         && fl & frame_flags::PROBE != 0
         && o.flags & object_flags::NO_PROBE == 0
@@ -657,7 +679,7 @@ pub fn face_bins_from(
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
     let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
-    let shelters = !past
+    let shelters = !hidden
         && fl & frame_flags::SPOT_SHELTER != 0
         && fl & (frame_flags::SPOT << shelter_map) != 0
         && sphere_in(&frame.spots[shelter_map], c, r);
@@ -1379,16 +1401,16 @@ impl GpuCull {
         }
     }
 
-    /// Size the buffers for `faces` face slots and upload the frame
-    /// parameters (`frame.sizes` and `groups` are filled in here); `objects`:
-    /// entries of the scene's object table this frame. `index_count` is the
-    /// bound geometry index buffer's length in u16 indices.
     /// Each face's bins and `edge_fade`, for the fragment shaders, and how
     /// many times the buffer was made.
     pub fn masks(&self) -> (&wgpu::Buffer, u64) {
         (&self.masks, self.masks_made)
     }
 
+    /// Size the buffers for `faces` face slots and upload the frame
+    /// parameters (`frame.sizes` and `groups` are filled in here); `objects`:
+    /// entries of the scene's object table this frame. `index_count` is the
+    /// bound geometry index buffer's length in u16 indices.
     pub fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -2266,7 +2288,6 @@ mod tests {
         assert_eq!(edge(128.0, f32::NAN)[1], 1.0);
     }
 
-    /// The shader's copies of what this file and it share.
     #[test]
     fn an_object_just_arrived_comes_in_as_one_at_the_edge() {
         let mut frame = frame_for_tests();
@@ -2303,12 +2324,30 @@ mod tests {
         assert!(arrival(EDGE_SECONDS / 2.0).abs_diff(EDGE_GONE / 2) <= 1);
     }
 
+    /// The shader's copies of what this file and it share.
     #[test]
     fn the_edge_s_mark_is_the_shaders() {
         for shader in [include_str!("shaders/cull.wgsl"), include_str!("shaders/object.wgsl")] {
             assert!(shader.contains(&format!("const EDGE_BLEND: u32 = {EDGE_BLEND:#x}u;")));
             assert!(shader.contains(&format!("const EDGE_GONE: u32 = {EDGE_GONE:#x}u;")));
         }
+        let cull = include_str!("shaders/cull.wgsl");
+        assert!(cull.contains(&format!("const EDGE_IN: u32 = {EDGE_IN:#x}u;")));
+        assert!(cull.contains(&format!("const EDGE_TAG_SHIFT: u32 = {EDGE_TAG_SHIFT}u;")));
+        assert!(cull.contains(&format!("const EDGE_TAG_MASK: u32 = {EDGE_TAG_MASK:#x}u;")));
+    }
+
+    #[test]
+    fn a_record_handed_to_another_object_starts_afresh() {
+        // one fading in, half there, as object 3's: object 3 goes on, object
+        // 5 given that record knows nothing of it
+        let half = EDGE_IN | 0x8000 | edge_tag(3);
+        assert_eq!(edge_kept(half, 3), half);
+        assert_eq!(edge_kept(half, 5), 0);
+        assert_eq!(edge_kept(0, 0), 0);
+        // the tag wraps past its bits, the fade's own bits are left alone
+        assert_eq!(edge_tag(EDGE_TAG_MASK + 1), 0);
+        assert_eq!(edge_tag(u32::MAX) & (EDGE_GONE | EDGE_BLEND | EDGE_IN), 0);
     }
 
     #[test]
@@ -2869,8 +2908,12 @@ mod tests {
         frame.probe_eye = [0.0, 40.0, 0.0, 40.0];
         cull.prepare(&device, &queue, n_faces, tables.objects.len(), 200_000, frame);
         // the fades of the frame before
+        // (most of them this face's own, a few another's)
         let kept: Vec<[u32; 2]> = (0..n_faces)
-            .map(|_| [0, rand(EDGE_GONE + 1) | if rand(2) == 0 { EDGE_IN } else { 0 }])
+            .map(|i| {
+                let owner = if rand(8) == 0 { rand(n_obj) } else { faces[i].object };
+                [0, rand(EDGE_GONE + 1) | if rand(2) == 0 { EDGE_IN } else { 0 } | edge_tag(owner)]
+            })
             .collect();
         queue.write_buffer(cull.masks().0, 0, bytemuck::cast_slice(&kept));
         let mut f = frame;
