@@ -367,6 +367,14 @@ fn mix(n: u32) -> u32 {
     (h ^ (h >> 15)).wrapping_mul(0x2C1B_3C6D)
 }
 
+/// No collapse to do.
+const NO_CAND: Cand = Cand {
+    key: f32::INFINITY,
+    err: f32::INFINITY,
+    u: NONE,
+    n: NONE,
+};
+
 #[derive(Clone, Copy)]
 struct Cand {
     key: f32,
@@ -435,6 +443,10 @@ struct Work<'a> {
     cands: Vec<Cand>,
     sorted: Vec<Cand>,
     ring: Vec<(u32, u8)>,
+    /// The collapse each position would rather do as last measured (`n`
+    /// is `NONE` for none), and whether what it depends on changed since.
+    best: Vec<Cand>,
+    stale: Vec<bool>,
 }
 
 fn position_key(p: V3) -> [u32; 3] {
@@ -582,6 +594,8 @@ impl<'a> Work<'a> {
             cands: Vec::new(),
             sorted: Vec::new(),
             ring: Vec::new(),
+            best: Vec::new(),
+            stale: Vec::new(),
         };
         w.triangles_from_faces();
         if w.tri_v.is_empty() {
@@ -687,6 +701,8 @@ impl<'a> Work<'a> {
         self.pmap = (0..np as u32).collect();
         self.touched = vec![false; np];
         self.fails = vec![0; np];
+        self.best = vec![NO_CAND; np];
+        self.stale = vec![true; np];
         self.p_open = vec![0; np];
         self.adj_start = vec![0; np];
         self.adj_count = vec![0; np];
@@ -1357,19 +1373,59 @@ impl<'a> Work<'a> {
     }
 
     /// The collapse each position would rather do, with its cost.
+    ///
+    /// A position's collapse depends on its own fan, its islands and their
+    /// quadrics, the shading of its vertices and its failures: what changes
+    /// only at the positions a pass touched, their neighbours, and those a
+    /// collapse refused (`mark_stale`). The others keep the collapse
+    /// measured before, the same to the bit; later passes, which touch a
+    /// few positions, cost those few.
     fn evaluate(&mut self) {
         let mut cands = std::mem::take(&mut self.cands);
+        let mut best_of = std::mem::take(&mut self.best);
+        let mut stale = std::mem::take(&mut self.stale);
         let mut ring = std::mem::take(&mut self.ring);
         cands.clear();
+        for &u in &self.live {
+            let cached = best_of[u as usize];
+            if stale[u as usize] {
+                let fresh = self.measure(u, &mut ring);
+                best_of[u as usize] = fresh;
+                stale[u as usize] = false;
+                if fresh.n != NONE {
+                    cands.push(fresh);
+                }
+            } else {
+                #[cfg(test)]
+                {
+                    let fresh = self.measure(u, &mut ring);
+                    assert!(
+                        fresh.n == cached.n && fresh.key.to_bits() == cached.key.to_bits() && fresh.err.to_bits() == cached.err.to_bits(),
+                        "position {u}: kept collapse differs from a new measure"
+                    );
+                }
+                if cached.n != NONE {
+                    cands.push(cached);
+                }
+            }
+        }
+        self.cands = cands;
+        self.best = best_of;
+        self.stale = stale;
+        self.ring = ring;
+    }
+
+    /// The collapse position `u` would rather do (`NO_CAND` for none).
+    fn measure(&self, u: u32, ring: &mut Vec<(u32, u8)>) -> Cand {
         let skin = if self.rigged { self.options.skin_weight } else { 0.0 };
         let mut islands = [NONE; MAX_ISLANDS];
-        for &u in &self.live {
+        {
             let fails = self.fails[u as usize];
             if fails > MAX_FAILS || self.adj_count[u as usize] > MAX_FAN || self.heavy[u as usize] {
-                continue;
+                return NO_CAND;
             }
             let Some(count) = self.live_islands(u, &mut islands) else {
-                continue;
+                return NO_CAND;
             };
             let pu = self.pos[u as usize].p;
             let mut best = [(f32::INFINITY, 0f32, NONE); MAX_FAILS as usize + 1];
@@ -1400,8 +1456,8 @@ impl<'a> Work<'a> {
                 }
             } else {
                 // A position on an open edge only moves along it.
-                self.ring_of(u, &mut ring);
-                for &(n, bits) in &ring {
+                self.ring_of(u, ring);
+                for &(n, bits) in ring.iter() {
                     if bits != 3 {
                         consider(n);
                     }
@@ -1409,12 +1465,11 @@ impl<'a> Work<'a> {
             }
             // after a refusal, the next best target
             let (key, err, n) = best[keep - 1];
-            if n != NONE {
-                cands.push(Cand { key, err, u, n });
+            if n == NONE {
+                return NO_CAND;
             }
+            Cand { key, err, u, n }
         }
-        self.cands = cands;
-        self.ring = ring;
     }
 
     /// Candidates by rising cost: a counting sort on the exponent and the
@@ -1454,6 +1509,7 @@ impl<'a> Work<'a> {
         }
         if self.heavy[n as usize] || self.adj_count[n as usize] > MAX_HUB {
             self.fails[u as usize] += 1;
+            self.stale[u as usize] = true;
             return None;
         }
         let (pu, pn) = (self.pos[u as usize].p, self.pos[n as usize].p);
@@ -1497,6 +1553,7 @@ impl<'a> Work<'a> {
         }
         if flipped {
             self.fails[u as usize] += 1;
+            self.stale[u as usize] = true;
             return None;
         }
         // The two positions may share no neighbour besides the corners of
@@ -1518,6 +1575,7 @@ impl<'a> Work<'a> {
         let expected = if removed == 2 && thirds[0] != thirds[1] { 2 } else { 1 };
         if common.count_ones() != expected {
             self.fails[u as usize] += 1;
+            self.stale[u as usize] = true;
             return None;
         }
 
@@ -1545,6 +1603,17 @@ impl<'a> Work<'a> {
                 x = self.v_next[x as usize];
             }
         }
+        // what measured the collapses of `u`'s fan changes: its triangles,
+        // the vertices they draw, the quadrics and shading `n` takes
+        let start = self.adj_start[u as usize] as usize;
+        for i in start..start + self.adj_count[u as usize] as usize {
+            let t = (self.adj[i] >> 2) as usize;
+            for q in self.tri_p[t] {
+                self.stale[q as usize] = true;
+                self.stale[self.pmap[q as usize] as usize] = true;
+            }
+        }
+        self.stale[n as usize] = true;
         self.pmap[u as usize] = n;
         self.touched[u as usize] = true;
         self.touched[n as usize] = true;
@@ -1604,8 +1673,15 @@ impl<'a> Work<'a> {
         self.dups.truncate(kept);
         let mut kept = 0;
         for t in 0..self.passive.len() {
-            let v = self.passive[t].map(|x| self.vmap[x as usize]);
+            let was = self.passive[t];
+            let v = was.map(|x| self.vmap[x as usize]);
             let p = v.map(|x| self.vp[x as usize]);
+            if v != was {
+                // (its vertices drawn or not: the shading of their positions)
+                for x in was.into_iter().chain(v) {
+                    self.stale[self.vp[x as usize] as usize] = true;
+                }
+            }
             if p[0] == p[1] || p[1] == p[2] || p[0] == p[2] {
                 continue;
             }
