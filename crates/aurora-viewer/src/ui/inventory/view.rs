@@ -1247,35 +1247,45 @@ impl ViewCache {
         self.newest = newest;
         self.folder_dates = dates;
         let this = &*self;
-        let entries = inv
+        let list: Vec<Entry> = inv
             .folders
             .par_iter()
-            .map(|(id, f)| (*id, this.folder_entry(inv, *id, f)))
-            .chain(inv.items.par_iter().map(|(id, it)| (*id, this.item_entry(inv, *id, it))))
+            .map(|(id, f)| this.folder_entry(inv, *id, f))
+            .chain(inv.items.par_iter().map(|(id, it)| this.item_entry(inv, *id, it)))
             .collect();
-        self.entries = entries;
         self.shapes = inv.folders.iter().map(|(id, f)| (*id, FolderShape::of(f))).collect();
         self.folders = inv.folders.keys().copied().collect();
         self.items_revision = inv.items.revision();
-        self.sort_all(inv, sort);
+        self.entries = IdMap::default();
+        self.order_entries(inv, sort, list);
     }
 
     /// Sort every entry, and list each folder's children in that order.
     fn sort_all(&mut self, inv: &Inventory, sort: Sort) {
+        let list = std::mem::take(&mut self.entries).into_values().collect();
+        self.order_entries(inv, sort, list);
+    }
+
+    /// Sort `list` by `sort` and make it the entries: the order, each
+    /// folder's children and the index by id. The list is sorted where it
+    /// lies, then indexed: sorting through the index was twice as slow.
+    fn order_entries(&mut self, inv: &Inventory, sort: Sort, mut list: Vec<Entry>) {
         if let Some(column) = sort.column {
-            let mut entries = std::mem::take(&mut self.entries);
             let this = &*self;
-            entries.par_iter_mut().for_each(|(_, e)| this.sort_key(inv, column, e));
-            self.entries = entries;
+            list.par_iter_mut().for_each(|e| this.sort_key(inv, column, e));
         }
-        let mut sorted: Vec<&Entry> = self.entries.values().collect();
-        sorted.par_sort_unstable_by(|a, b| compare(a, b, sort));
-        self.order = sorted.iter().map(|e| e.id).collect();
+        list.par_sort_unstable_by(|a, b| compare(a, b, sort));
+        self.order = list.iter().map(|e| e.id).collect();
         // Keep the lists' memory: a folder gone keeps an empty list.
         self.children.values_mut().for_each(Vec::clear);
-        for e in sorted {
+        for e in &list {
             self.children.entry(e.parent).or_default().push(e.id);
         }
+        let mut entries = std::mem::take(&mut self.entries);
+        entries.clear();
+        entries.reserve(list.len());
+        entries.extend(list.into_iter().map(|e| (e.id, e)));
+        self.entries = entries;
         self.library_last(inv);
         self.query = None;
     }
@@ -1314,13 +1324,21 @@ impl ViewCache {
                 return false;
             }
         }
-        if inv.folders.len() != self.shapes.len() {
-            return false;
-        }
+        // Folders added (a load's replies, a delivery) or taken away are
+        // followed like items; a folder that moved, or changed its kind,
+        // changes what its whole subtree is (Trash, outfits, Library).
+        let mut added = Vec::new();
         let mut renamed = Vec::new();
         let mut starred = false;
         for (id, f) in &inv.folders {
-            let Some(shape) = self.shapes.get(id) else { return false };
+            let Some(shape) = self.shapes.get(id) else {
+                // a new Trash or outfit root moves whole subtrees
+                if matches!(f.info.type_default, 14 | 46 | 48) {
+                    return false;
+                }
+                added.push(*id);
+                continue;
+            };
             if shape.parent != f.info.parent || shape.kind != f.info.type_default || shape.library != f.library {
                 return false;
             }
@@ -1330,11 +1348,27 @@ impl ViewCache {
                 starred = true;
             }
         }
+        let removed: Vec<Uuid> = if inv.folders.len() == self.shapes.len() + added.len() {
+            Vec::new()
+        } else {
+            self.shapes.keys().filter(|id| !inv.folders.contains_key(id)).copied().collect()
+        };
+        if items.len() + added.len() + removed.len() > UPDATE_MAX {
+            return false;
+        }
         // an item id that is a folder's too would be two entries
         if items.iter().any(|id| inv.folders.contains_key(id) || self.entries.get(id).is_some_and(|e| e.folder)) {
             return false;
         }
         self.items_revision = inv.items.revision();
+        if !added.is_empty() || !removed.is_empty() {
+            self.follow_folders(inv, &added, &removed);
+        }
+        let mut touched = IdSet::default();
+        for id in &removed {
+            touched.extend(self.shapes.remove(id).map(|shape| shape.parent));
+        }
+        touched.extend(added.iter().copied());
         for id in &renamed {
             if let Some(f) = inv.folders.get(id) {
                 self.shapes.insert(*id, FolderShape::of(f));
@@ -1347,7 +1381,7 @@ impl ViewCache {
                 }
             }
         }
-        if items.is_empty() && renamed.is_empty() {
+        if items.is_empty() && renamed.is_empty() && added.is_empty() && removed.is_empty() {
             // nothing listed changed (fetch states, versions): the results
             // stay, unless a star changed which folders Favorites shows
             if starred {
@@ -1355,8 +1389,7 @@ impl ViewCache {
             }
             return true;
         }
-        let mut changes: Vec<(Uuid, Option<Entry>)> = Vec::with_capacity(items.len() + renamed.len());
-        let mut touched = IdSet::default();
+        let mut changes: Vec<(Uuid, Option<Entry>)> = Vec::with_capacity(items.len() + renamed.len() + added.len() + removed.len());
         for id in items {
             let new = inv.items.get(&id).map(|it| self.item_entry(inv, id, it));
             match (self.entries.get(&id), &new) {
@@ -1368,10 +1401,11 @@ impl ViewCache {
             }
             changes.push((id, new));
         }
-        for id in renamed {
+        for id in renamed.into_iter().chain(added) {
             let Some(f) = inv.folders.get(&id) else { continue };
             changes.push((id, Some(self.folder_entry(inv, id, f))));
         }
+        changes.extend(removed.into_iter().map(|id| (id, None)));
         let moving: Vec<Uuid> = changes.iter().map(|(id, _)| *id).collect();
         self.unlist(&moving, sort);
         for (id, entry) in changes {
@@ -1406,6 +1440,47 @@ impl ViewCache {
         self.library_last(inv);
         self.query = None;
         true
+    }
+
+    /// The folder sets of folders added and taken away, before their
+    /// entries are listed: a new folder is in the Trash or an outfit folder
+    /// when its parent is (parents added in the same batch included).
+    fn follow_folders(&mut self, inv: &Inventory, added: &[Uuid], removed: &[Uuid]) {
+        for id in removed {
+            self.children.remove(id);
+            self.folders.remove(id);
+            self.trash.remove(id);
+            self.outfits.remove(id);
+            self.newest.remove(id);
+            self.folder_dates.remove(id);
+        }
+        let new: IdSet = added.iter().copied().collect();
+        // Each new folder climbs its new ancestors to a known one; bounded
+        // by the batch, so a parent cycle among them ends there.
+        let within = |set: &IdSet, start: Uuid| {
+            let mut id = start;
+            for _ in 0..=new.len() {
+                let Some(parent) = inv.folders.get(&id).map(|f| f.info.parent) else { return false };
+                if set.contains(&parent) {
+                    return true;
+                }
+                if !new.contains(&parent) {
+                    return false;
+                }
+                id = parent;
+            }
+            false
+        };
+        let trash: Vec<Uuid> = added.iter().copied().filter(|id| within(&self.trash, *id)).collect();
+        let outfits: Vec<Uuid> = added.iter().copied().filter(|id| within(&self.outfits, *id)).collect();
+        self.trash.extend(trash);
+        self.outfits.extend(outfits);
+        for id in added {
+            if let Some(f) = inv.folders.get(id) {
+                self.shapes.insert(*id, FolderShape::of(f));
+            }
+            self.folders.insert(*id);
+        }
     }
 
     /// Where `id` sorts among `ids` (sorted), by its current entry.
@@ -4011,6 +4086,7 @@ mod tests {
                 seed % m
             };
             let mut fresh = 1_000_u128;
+            let mut created: Vec<Uuid> = Vec::new();
             for step in 0..240 {
                 let target = id(100 + u128::from(next(300)));
                 // the Trash and an outfit folder too: their entries change scope
@@ -4066,10 +4142,30 @@ mod tests {
                             .collect();
                         inv.add_items(items);
                     }
-                    7 if step % 30 == 7 => {
-                        // a new folder: built again
+                    7 => {
+                        // a delivery: a new folder, a subfolder in it and
+                        // their items, in one reply (in the Trash or an
+                        // outfit folder too)
                         fresh += 1;
-                        folder(&mut inv, fresh, folder_id, -1, "new folder");
+                        let top = fresh;
+                        folder(&mut inv, top, folder_id, -1, &format!("box {}", next(5)));
+                        fresh += 1;
+                        let sub = fresh;
+                        folder(&mut inv, sub, id(top), -1, "contents");
+                        created.push(id(top));
+                        let items = (0..3)
+                            .map(|k| {
+                                fresh += 1;
+                                let parent = if k == 0 { id(top) } else { id(sub) };
+                                item(fresh, parent, "b boxed", i64::try_from(next(3000)).unwrap_or(0))
+                            })
+                            .collect();
+                        inv.add_items(items);
+                    }
+                    8 if !created.is_empty() => {
+                        // a folder deleted with what it holds
+                        let gone = created.swap_remove(usize::try_from(next(created.len() as u64)).unwrap_or(0));
+                        inv.remove(&[gone]);
                     }
                     _ => {}
                 }
