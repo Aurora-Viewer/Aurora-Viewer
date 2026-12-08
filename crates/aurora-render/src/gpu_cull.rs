@@ -571,11 +571,17 @@ pub fn arrival(age: f32) -> u32 {
     (left * EDGE_GONE as f32).round() as u32
 }
 
+/// The fade's margin at `draw_distance` (m): an object starts to go one
+/// margin inside it and comes back two margins inside it (`edge_fade`).
+pub fn edge_margin(draw_distance: f32) -> f32 {
+    (draw_distance * 0.03).clamp(1.0, 8.0)
+}
+
 /// The fade of a frame of `dt` seconds at `draw_distance`
 /// (`GpuCullView::edge`).
 pub fn edge(draw_distance: f32, dt: f32) -> [f32; 2] {
     let step = (dt.clamp(0.0, 0.25) / EDGE_SECONDS * EDGE_GONE as f32).max(1.0);
-    [(draw_distance * 0.03).clamp(1.0, 8.0), if dt.is_finite() { step } else { 1.0 }]
+    [edge_margin(draw_distance), if dt.is_finite() { step } else { 1.0 }]
 }
 
 /// Reference of `edge_fade` in cull.wgsl (kept line for line).

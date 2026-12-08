@@ -6147,7 +6147,7 @@ impl Scene {
         // and glow until the rest of it is gone (each face's fade, from the
         // GPU's culling, thins them out: what is gone costs a draw, no pixel)
         let listed_distance = if gpu_mode && self.edge_fade.on {
-            dd + 2.0 * aurora_render::gpu_cull::edge(dd, 0.0)[0]
+            dd + 2.0 * aurora_render::gpu_cull::edge_margin(dd)
         } else {
             dd
         };

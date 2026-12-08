@@ -57,7 +57,7 @@ impl App {
         if !self.scene.edge_fade.on || !gpu_culling {
             return 0.0;
         }
-        3.0 * aurora_render::gpu_cull::edge(self.scene.draw_distance, 0.0)[0]
+        3.0 * aurora_render::gpu_cull::edge_margin(self.scene.draw_distance)
     }
 
     /// This frame's far terrain, None while it is off or hidden. `studio`:
