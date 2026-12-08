@@ -57,6 +57,7 @@ use aurora_render::StagingPool;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -125,6 +126,11 @@ struct MeshEntry {
     /// What is held of the asset.
     bytes: MeshBytes,
     header: Option<MeshHeader>,
+    /// Declared TE slots in the finest LOD held, shared by every instance.
+    face_count: Option<(usize, usize)>,
+    /// Actual LODs rejected by the full decoder. A local replacement owns a
+    /// new mask even when it reuses the asset ID of a still-running job.
+    invalid_lods: Arc<AtomicU8>,
     skin: Option<Arc<SkinInfo>>,
     /// Its skin block did not decode: built without it, as when the whole
     /// asset came.
@@ -235,6 +241,7 @@ impl MeshEntry {
 pub struct MeshArrival {
     bytes: MeshBytes,
     header: Option<MeshHeader>,
+    face_count: Option<(usize, usize)>,
     skin: Option<Result<SkinInfo, String>>,
     /// Not a mesh: why.
     invalid: Option<String>,
@@ -249,6 +256,7 @@ impl MeshArrival {
         MeshArrival {
             bytes: MeshBytes::default(),
             header: None,
+            face_count: None,
             skin: None,
             invalid: Some(why.to_owned()),
             truncated: false,
@@ -262,6 +270,7 @@ fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> Mes
     let mut a = MeshArrival {
         bytes,
         header: None,
+        face_count: None,
         skin: None,
         invalid: None,
         truncated: false,
@@ -284,6 +293,7 @@ fn arrival(bytes: MeshBytes, header: Option<MeshHeader>, want_skin: bool) -> Mes
             None => None,
         },
     };
+    a.face_count = header.as_ref().and_then(|h| finest_face_count(h, &a.bytes));
     if want_skin
         && let Some(range) = header.and_then(|h| h.skin)
         && let Some(section) = a.bytes.section(range)
@@ -317,6 +327,15 @@ impl MeshView {
         let held = |l: usize| self.header.lods[l].and_then(|r| self.bytes.section(r));
         (0..=lod.min(3)).rev().find_map(held).or_else(|| (lod.min(3) + 1..4).find_map(held))
     }
+}
+
+fn finest_face_count(header: &MeshHeader, bytes: &MeshBytes) -> Option<(usize, usize)> {
+    header.lods.iter().copied().enumerate().rev().find_map(|(lod, range)| {
+        let section = bytes.section(range?)?;
+        // Zero marks a held but unreadable LOD; a coarser one cannot stand
+        // for it in selection when picking consults the finest held.
+        Some((lod, aurora_assets::mesh::mesh_lod_face_count(section).unwrap_or(0)))
+    })
 }
 
 /// Disk cache file of a mesh asset; None without a disk cache (an empty
@@ -477,6 +496,13 @@ impl MeshStreamer {
         })
     }
 
+    /// TE slots of the finest LOD held, including empty material slots.
+    pub fn face_count(&self, id: &Uuid) -> Option<usize> {
+        let entry = self.entries.get(id)?;
+        let (lod, count) = entry.face_count?;
+        (count != 0 && entry.invalid_lods.load(Ordering::Relaxed) & (1 << lod) == 0).then_some(count)
+    }
+
     /// LLMeshRepository::getEstTrianglesMax / LLMeshCostData::init: the
     /// largest LOD estimate, also before skin data arrives. Unknown is zero.
     pub fn estimated_max_triangles(&self, id: &Uuid) -> f32 {
@@ -510,10 +536,12 @@ impl MeshStreamer {
 
     /// In-memory meshes for local previews and offline fixtures; no asset fetch.
     pub fn insert_local(&mut self, id: Uuid, data: Arc<Vec<u8>>, header: MeshHeader, skin: Option<Arc<SkinInfo>>) {
+        let bytes = MeshBytes::whole(data);
         self.entries.insert(
             id,
             MeshEntry {
-                bytes: MeshBytes::whole(data),
+                face_count: finest_face_count(&header, &bytes),
+                bytes,
                 header: Some(header),
                 skin,
                 stage: Stage::Known,
@@ -644,7 +672,7 @@ impl MeshStreamer {
         }
     }
 
-    pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>) {
+    pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, _rig: &Arc<super::anim::Rig>) {
         let now = Instant::now();
         for key in self.dropped.drain(..) {
             fetcher.cancel(key);
@@ -708,7 +736,7 @@ impl MeshStreamer {
                 let Some(base) = viewer_asset.filter(|_| !e.local) else {
                     // (without the capability yet: asked again at the next frame)
                     if e.stage == Stage::Known {
-                        Self::build(jobs, id, e, rig, self.staging.as_ref());
+                        Self::build(jobs, id, e, self.staging.as_ref());
                     }
                     break 'visit;
                 };
@@ -744,7 +772,7 @@ impl MeshStreamer {
                             fetcher.request(Self::request(key, base, &id, Some(range), lane, priority));
                         }
                     }
-                    Self::build(jobs, id, e, rig, self.staging.as_ref());
+                    Self::build(jobs, id, e, self.staging.as_ref());
                 }
             }
             if e.has_work() {
@@ -775,7 +803,7 @@ impl MeshStreamer {
     }
 
     /// Build the wanted levels whose block is held, once the skin is known.
-    fn build(jobs: &Jobs, id: Uuid, e: &mut MeshEntry, rig: &Arc<super::anim::Rig>, staging: Option<&Arc<StagingPool>>) {
+    fn build(jobs: &Jobs, id: Uuid, e: &mut MeshEntry, staging: Option<&Arc<StagingPool>>) {
         if !e.ready() {
             return;
         }
@@ -796,12 +824,12 @@ impl MeshStreamer {
             let skin = e.skin.clone();
             let header = header.clone();
             let bytes = e.bytes.clone();
-            let rig = rig.clone();
+            let invalid_lods = Arc::clone(&e.invalid_lods);
             let pool = staging.cloned();
             jobs.spawn_or(
                 move || {
                     let timer = crate::deep_profile::timer();
-                    let built = build_mesh_lod(id, lod, &bytes, &header, skin, &rig, pool.as_deref());
+                    let built = build_mesh_lod(id, lod, &bytes, &header, skin, &invalid_lods, pool.as_deref());
                     crate::deep_profile::mesh_built(timer);
                     built
                 },
@@ -872,7 +900,7 @@ impl MeshStreamer {
                 return;
             };
             let bytes = e.bytes.clone();
-            jobs.spawn(move || {
+            jobs.kept().spawn(move || {
                 let _ = bytes.save(&path);
                 JobResult::Done
             });
@@ -919,8 +947,14 @@ impl MeshStreamer {
             return false;
         }
         if a.bytes.is_whole() {
+            e.face_count = a.face_count;
             e.bytes = a.bytes;
         } else {
+            if let Some((lod, count)) = a.face_count
+                && e.face_count.is_none_or(|(previous, _)| lod >= previous)
+            {
+                e.face_count = Some((lod, count));
+            }
             for (start, part) in a.bytes.into_parts() {
                 e.bytes.add(start, part);
             }
@@ -1012,7 +1046,7 @@ fn build_mesh_lod(
     bytes: &MeshBytes,
     header: &MeshHeader,
     skin: Option<Arc<SkinInfo>>,
-    rig: &super::anim::Rig,
+    invalid_lods: &AtomicU8,
     pool: Option<&StagingPool>,
 ) -> JobResult {
     let key = GeomKey::Mesh { id, lod };
@@ -1032,7 +1066,6 @@ fn build_mesh_lod(
             let xform = skin.as_ref().map(|s| s.bind_shape);
             // joints stay mesh-local: the record's skin bindings map them to the
             // owner's skeleton with this mesh's inverse bind matrices
-            let _ = rig;
             let map: Option<Vec<u8>> = skin
                 .as_ref()
                 .filter(|s| !s.joint_names.is_empty())
@@ -1040,6 +1073,7 @@ fn build_mesh_lod(
             JobResult::geometry(key, mesh_to_faces(&faces, xform, map.as_deref()), (1.0, 0.0), pool)
         }
         Err(e) => {
+            invalid_lods.fetch_or(1 << actual, Ordering::Relaxed);
             log::debug!("mesh {id} lod {lod}: {e}");
             JobResult::GeometryFailed { key }
         }
@@ -1347,7 +1381,7 @@ impl MaterialStreamer {
             Ok(d) => {
                 let path = crate::cache::path(&self.cache_dir, "mat", &id, "mat");
                 // (a failed parse is a material that does not parse)
-                jobs.spawn_or(
+                jobs.kept().spawn_or(
                     move || {
                         let material = aurora_assets::parse_material_asset(&d).ok();
                         if material.is_some() {
@@ -1461,23 +1495,7 @@ mod tests {
     }
 
     fn mesh_streamer() -> MeshStreamer {
-        MeshStreamer {
-            entries: FastMap::default(),
-            todo: Vec::new(),
-            by_key: FastMap::default(),
-            next_key: 1,
-            moved: Vec::new(),
-            dropped: Vec::new(),
-            cache_dir: PathBuf::new(),
-            fetching: 0,
-            logged_failures: 0,
-            meta_generation: 0,
-            staging: None,
-            downloaded: 0,
-            requests: 0,
-            logged_at: None,
-            logged_requests: 0,
-        }
+        MeshStreamer::new(PathBuf::new())
     }
 
     /// A download of mesh `id`'s header in flight, as `update` leaves it.
@@ -1540,6 +1558,73 @@ mod tests {
             streamer.estimated_max_triangles(&id),
             100.0,
             "largest LOD, minus 384 metadata bytes, at 16 bytes per triangle"
+        );
+    }
+
+    #[test]
+    fn selection_sees_the_finest_face_count_with_the_bytes_including_empty_te_slots() {
+        use aurora_llsd::{Llsd, llsd_map};
+        use std::io::Write;
+        let zip = |raw: &[u8]| {
+            let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+            zlib.write_all(raw).unwrap();
+            zlib.finish().unwrap()
+        };
+        let section = |n| zip(&aurora_llsd::to_binary(&Llsd::Array(vec![llsd_map! { "NoGeometry" => true }; n])));
+        let (low, high) = (section(2), section(5));
+        let header_bytes = aurora_llsd::to_binary(&llsd_map! {
+            "lowest_lod" => llsd_map! { "offset" => 0, "size" => low.len() as i32 },
+            "high_lod" => llsd_map! { "offset" => low.len() as i32, "size" => high.len() as i32 },
+        });
+        let header = aurora_assets::parse_mesh_header(&header_bytes).unwrap();
+        let whole = Arc::new([header_bytes.as_slice(), &low, &high].concat());
+        let partial = |start, data| {
+            let mut bytes = MeshBytes::default();
+            bytes.add(start, Arc::new(data));
+            bytes
+        };
+        let id = Uuid::from_u128(52);
+        let mut meshes = mesh_streamer();
+        meshes.want(id, 3);
+        assert_eq!(meshes.face_count(&id), None);
+        let coarse = partial(0, [header_bytes.as_slice(), &low].concat());
+        assert!(meshes.keep(id, arrival(coarse.clone(), None, false), true));
+        assert_eq!(meshes.face_count(&id), Some(2));
+        let fine = partial(header_bytes.len() + low.len(), high);
+        assert!(meshes.keep(id, arrival(fine, Some(header.clone()), false), true));
+        assert!(meshes.keep(id, arrival(coarse, None, false), true));
+        assert_eq!(meshes.face_count(&id), Some(5));
+
+        // A complete disk-cache hit exposes the same count in the same frame.
+        let cached = Uuid::from_u128(53);
+        meshes.want(cached, 3);
+        assert!(meshes.keep(cached, arrival(MeshBytes::whole(whole.clone()), None, false), false));
+        assert_eq!(meshes.face_count(&cached), Some(5));
+
+        // An unreadable body can have a plausible prefix. Its geometry job
+        // revokes that count, including through LOD fallback (1 -> 0).
+        let mut bad = vec![b'[', 0, 0, 0, 3];
+        bad.extend([b'!'; 100]);
+        let bad = zip(&bad);
+        let mut bad_header = header.clone();
+        bad_header.lods = [Some((0, bad.len())), None, None, None];
+        meshes.insert_local(id, Arc::new(bad), bad_header, None);
+        assert_eq!(meshes.face_count(&id), Some(3));
+        let e = &meshes.entries[&id];
+        let bytes = e.bytes.clone();
+        let invalid = e.invalid_lods.clone();
+        let bad_header = e.header.clone().unwrap();
+        assert!(matches!(
+            build_mesh_lod(id, 1, &bytes, &bad_header, None, &invalid, None),
+            JobResult::GeometryFailed { .. }
+        ));
+        assert_eq!(meshes.face_count(&id), None);
+        meshes.insert_local(id, whole, header, None);
+        let _ = build_mesh_lod(id, 1, &bytes, &bad_header, None, &invalid, None);
+        assert_eq!(
+            meshes.face_count(&id),
+            Some(5),
+            "an earlier local revision cannot invalidate its replacement"
         );
     }
 

@@ -102,6 +102,56 @@ struct Entry {
     keep: KeepAlive,
 }
 
+/// Linux with DLSS: a window outside had a swapchain made in this process,
+/// even one closed since, or on a device a GPU recovery replaced
+/// ([`device_kept_at_exit`]).
+#[cfg(all(feature = "dlss", target_os = "linux"))]
+static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Why the viewer's device is left to the process at its exit, never
+/// destroyed, or None to destroy it: on Linux, once sl-ngx's presenter ran
+/// (frame generation, or Reflex alone) and a window outside had a swapchain
+/// on the same device, the teardown that follows (destroying the device, or
+/// unloading the driver with the instance) faults in a thread of the NVIDIA
+/// driver, after sl-ngx's shutdown or without it. A render thread left
+/// behind in the GPU keeps it whatever the flags say: its last frame may
+/// still start the presenter or make the swapchain after this is read, then
+/// drop the device's last reference as it ends. The flags are for the
+/// process, not the device: after a GPU recovery the device kept may be one
+/// the presenter never ran on, which costs nothing more. The process ends
+/// right after, and the system frees what it held.
+pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
+            crate::dlss::presenter_ever_started(),
+        )
+    }
+    #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+    {
+        None
+    }
+}
+
+/// [`device_kept_at_exit`]'s rule: a render thread left behind (which may
+/// still start the presenter and make a swapchain), or the presenter ran
+/// and a swapchain outside was made.
+#[cfg_attr(
+    not(all(feature = "dlss", target_os = "linux")),
+    allow(dead_code, reason = "Linux's DLSS presenter only, tested everywhere")
+)]
+fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_ran: bool) -> Option<&'static str> {
+    if thread_left_behind {
+        Some("a render thread left behind in the GPU may still use it")
+    } else if swapchain_made && presenter_ran {
+        Some("frame generation or Reflex ran and a window outside had a swapchain on it")
+    } else {
+        None
+    }
+}
+
 /// The render thread's side: the surfaces of the windows outside.
 #[derive(Default)]
 pub(crate) struct Surfaces {
@@ -170,8 +220,24 @@ fn rest_after(took: Duration, now: Instant) -> Option<Instant> {
 
 impl Surfaces {
     /// The openings and closings a packet carries, then its frames.
-    pub fn take(&mut self, device: &wgpu::Device, adapter: &wgpu::Adapter, format: wgpu::TextureFormat, packet: Packet) {
+    pub fn take(
+        &mut self,
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        lost: &crate::device_lost::DeviceLost,
+        packet: Packet,
+    ) {
         for change in packet.changes {
+            // a device lost by a change of this packet (a window whose
+            // swapchain lost it): the rest goes as a packet after a loss
+            // does (`draw_outside`), and the windows kept, the one that lost
+            // it too, wait for the recovery to leave their surfaces to the
+            // process (`leak`): a close here would destroy one under a
+            // swapchain the loss may have left
+            if lost.get() {
+                return;
+            }
             match change {
                 Change::Open {
                     key,
@@ -186,15 +252,26 @@ impl Surfaces {
                     } else {
                         Err("the viewer's graphics card does not draw to it".into())
                     };
+                    // (kept only once configured: a surface wgpu refused
+                    // panics at its first draw, `present::try_configure`)
+                    let made = made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|()| config));
                     match made {
                         Ok(config) => {
-                            crate::present::configure(&surface, device, &config);
-                            log::info!(
-                                "window outside {key:x}: {} x {}, presentation {:?}",
-                                config.width,
-                                config.height,
-                                config.present_mode
-                            );
+                            // (a lost device gives `Ok` with no
+                            // configuration: the window waits for the
+                            // recovery and is never drawn)
+                            if lost.get() {
+                                log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
+                            } else {
+                                #[cfg(all(feature = "dlss", target_os = "linux"))]
+                                SWAPCHAIN_MADE.store(true, std::sync::atomic::Ordering::Relaxed);
+                                log::info!(
+                                    "window outside {key:x}: {} x {}, presentation {:?}",
+                                    config.width,
+                                    config.height,
+                                    config.present_mode
+                                );
+                            }
                             self.entries.insert(
                                 key,
                                 Entry {
@@ -485,6 +562,23 @@ mod tests {
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_device_stays_at_exit_for_a_thread_left_behind_or_frame_generation_with_a_swapchain_outside() {
+        let left_behind = Some("a render thread left behind in the GPU may still use it");
+        let ran = Some("frame generation or Reflex ran and a window outside had a swapchain on it");
+        for swapchain_made in [false, true] {
+            for presenter_ran in [false, true] {
+                // a render thread left behind may still make the first
+                // swapchain, or start the presenter, after the exit looked
+                assert_eq!(kept_at_exit(swapchain_made, true, presenter_ran), left_behind);
+            }
+        }
+        assert_eq!(kept_at_exit(true, false, true), ran);
+        assert_eq!(kept_at_exit(true, false, false), None);
+        assert_eq!(kept_at_exit(false, false, true), None);
+        assert_eq!(kept_at_exit(false, false, false), None);
     }
 
     #[test]

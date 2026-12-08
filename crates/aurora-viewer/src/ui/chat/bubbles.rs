@@ -262,7 +262,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                     emphasis
                         .rich_text(
                             ui.ctx(),
-                            super::chat_header_name(world, line, &name),
+                            super::chat_header_name(world, line, &name, env.usernames),
                             chat_size(ui.ctx(), 11.5),
                             col,
                         )
@@ -301,11 +301,14 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
         // an object keeps the color of objects; a resident's text reads on
         // the bubble like any text of the interface
         (false, None) if object => super::super::colors::chat_color(line, world),
-        // a keyword's colour shows on any bubble (Preferences › Chat)
-        (false, None) => super::super::colors::keyword_color(line).unwrap_or(p.ink),
+        // a keyword's colour shows on any bubble (Preferences › Chat): the
+        // override below applies it
+        (false, None) => p.ink,
     };
 
-    let text_color = super::super::colors::contact_chat_color(line, world).unwrap_or(text_color);
+    // a contact set's colour, unless a keyword's wins (getChatColor applies
+    // it last); a history line keeps its tone over a keyword
+    let text_color = super::super::colors::keyword_or_contact_color_toned(line, world, tone.is_some()).unwrap_or(text_color);
 
     // top-aligned rows: a row aligned to its bottom would take the whole
     // height it is given; the picture is placed against the bubble after it
@@ -576,6 +579,7 @@ mod tests {
                     plain_history: false,
                     compact_automated: false,
                     compact_notices: false,
+                    usernames: true,
                     menu: None,
                     bubbles: Some(true),
                     previews: None,
