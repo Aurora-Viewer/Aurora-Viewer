@@ -476,7 +476,7 @@ mod tests {
     fn large_video_metadata_blocks_preview_without_fetching_the_body() {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         runtime.block_on(async {
-            use super::{ClipInfo, ClipSource, Content, MAX_VIDEO_PREVIEW_BYTES, check_video_preview_size};
+            use crate::link_preview::{ClipInfo, ClipSource, Content, MAX_VIDEO_PREVIEW_BYTES, check_video_preview_size};
             use tokio::io::AsyncWriteExt;
             for size in [MAX_VIDEO_PREVIEW_BYTES, MAX_VIDEO_PREVIEW_BYTES + 1] {
                 let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
