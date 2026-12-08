@@ -3783,7 +3783,7 @@ What sets the frame rate at KB once the ray tracing is kept to Deluxe (RT) ([PR 
   - ✅ The "blend once" pipeline was refused: wgpu's Metal backend says float32 blending everywhere, but `Rgba32Float` blends only on macOS; the wide range is now asked only where that format blends (`blend_exact::wide_range`).
   - ✅ The start: a few seconds; about 25 s the first time after an install, while Metal builds the shaders once and keeps them.
   - ⬜ Later: those 25 s are a black screen; the loading screen should show while the shaders are built.
-  - ✅ Apple MetalFX on iPadOS as on macOS (Preferences › Graphics › Anti-aliasing): on the M5 iPad Pro, 52 to 59 fps at FSR's quality mode against 46 at full size with FXAA and 34 to 38 with FSR.
+  - ✅ Apple MetalFX on iPadOS as on macOS (Preferences › Graphics › Anti-aliasing): on the M5 iPad Pro, 52 to 59 fps at FSR's quality mode against 46 at full size with FXAA and 34 to 38 with FSR. A new iPad profile starts on "Medium with MetalFX" (`graphics_presets::ipad`, human's choice 2026-12-07), where the GPU has MetalFX; Aurora's own, neither Firestorm nor Alchemy runs on an iPad.
   - ✅ The system's status bar is hidden (it lay over the top bar); the touch buttons show a jump arrow on the ground and chevrons in flight, and Reset view takes the camera icon of the menu's Reset camera.
   - ⬜ On an iPhone: not run yet.
   - ⬜ Human, on an iPad and on an iPhone: sign and install the package, then the demo and a login: gestures, stick and buttons, keyboard, copy and paste with another app, a file picker, voice, Split View, leaving and coming back to the app.

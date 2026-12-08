@@ -1385,10 +1385,12 @@ fn deluxe_rt_warning(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, id: egui:
 }
 
 /// The line under the level row when no level matches: the Mac's own
-/// default on macOS, "Custom" otherwise.
+/// default on macOS, the iPad's on iPadOS, "Custom" otherwise.
 fn preset_label(s: &Settings) -> &'static str {
     if cfg!(target_os = "macos") && crate::graphics_presets::mac_mid_high::matches(s) {
         aurora_i18n::tr!("ui-options-preset-mac-mid-high")
+    } else if cfg!(target_os = "ios") && crate::graphics_presets::ipad::matches(s) {
+        aurora_i18n::tr!("ui-options-preset-ipad")
     } else {
         aurora_i18n::tr!("ui-options-preset-custom")
     }

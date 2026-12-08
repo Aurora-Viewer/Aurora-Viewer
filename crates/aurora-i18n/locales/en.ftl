@@ -6896,6 +6896,7 @@ ui-options-preset-high = High
 ui-options-preset-deluxe = Deluxe (RT)
 ui-options-preset-custom = Custom
 ui-options-preset-mac-mid-high = Mid-High (recommended for this Mac)
+ui-options-preset-ipad = Medium with MetalFX (recommended for this iPad)
 graphics-saved-title = Saved graphics profiles
 graphics-saved-help = Select a profile to apply it. Save updates that profile; Save as… stores the current rendering quality under another name. FPS limits, vertical sync, hardware and environment stay unchanged.
 graphics-saved-save-as = Save as…

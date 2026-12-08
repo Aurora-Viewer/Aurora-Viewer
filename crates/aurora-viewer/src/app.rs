@@ -24273,6 +24273,15 @@ impl ApplicationHandler for App {
                 crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
                 log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
             }
+            if cfg!(target_os = "ios")
+                && level == crate::graphics_presets::Preset::Medium
+                && aurora_render::metalfx_support() == aurora_render::MetalFxSupport::Ready
+            {
+                // an iPad draws Medium through MetalFX: faster than its FXAA
+                // at full size, for the same picture (graphics_presets.rs)
+                crate::graphics_presets::ipad::apply(&mut self.settings);
+                log::info!("new profile: the iPad default, Medium drawn by MetalFX");
+            }
             apply_test_overrides(&mut self.settings);
             self.settings.save();
         }

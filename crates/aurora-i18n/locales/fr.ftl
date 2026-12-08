@@ -6905,6 +6905,7 @@ ui-options-preset-high = Élevé
 ui-options-preset-deluxe = Deluxe (RT)
 ui-options-preset-custom = Personnalisé
 ui-options-preset-mac-mid-high = Moyen-élevé (recommandé pour ce Mac)
+ui-options-preset-ipad = Moyen avec MetalFX (recommandé pour cet iPad)
 graphics-saved-title = Profils graphiques enregistrés
 graphics-saved-help = Sélectionnez un profil pour l’appliquer. Enregistrer met à jour ce profil ; Enregistrer sous… conserve la qualité de rendu actuelle sous un autre nom. Les limites FPS, la synchronisation verticale, le matériel et l’environnement restent inchangés.
 graphics-saved-save-as = Enregistrer sous…

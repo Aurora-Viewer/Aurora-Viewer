@@ -6804,6 +6804,7 @@ ui-options-preset-high = 高
 ui-options-preset-deluxe = デラックス (RT)
 ui-options-preset-custom = カスタム
 ui-options-preset-mac-mid-high = 中高（この Mac におすすめ）
+ui-options-preset-ipad = 中、MetalFX 使用（この iPad におすすめ）
 graphics-saved-title = 保存済みグラフィックプロファイル
 graphics-saved-help = プロファイルを選択して適用します。「保存」は選択中のプロファイルを更新し、「名前を付けて保存…」は現在の描画品質を別の名前で保存します。FPS 制限、垂直同期、ハードウェア、環境設定は変更されません。
 graphics-saved-save-as = 名前を付けて保存…

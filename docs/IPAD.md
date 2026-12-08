@@ -213,9 +213,11 @@ a computer from its first touch.
 
 ## Graphics
 
-Preferences › Graphics › Anti-aliasing offers **Apple MetalFX** on an iPad
-whose graphics have it (an M-series or a recent A-series chip): the world is
-drawn smaller and MetalFX brings it to the screen's size. On an iPad Pro
+A new profile on an iPad whose graphics have **Apple MetalFX** (an M-series
+or a recent A-series chip) starts on "Medium with MetalFX": the world is
+drawn at two thirds of the screen's size and MetalFX brings it to full size.
+Preferences › Graphics › Anti-aliasing changes it; choosing a level of the
+row takes that level's own anti-aliasing. On an iPad Pro
 13-inch (M5) in the offline demo, MetalFX at FSR's quality mode drew 52 to
 59 frames a second, against 46 at full size with FXAA and 34 to 38 with
 FSR, for the same picture. FSR's balanced and performance modes go further
