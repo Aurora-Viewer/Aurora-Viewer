@@ -69,12 +69,12 @@ pub fn metalfx_support() -> MetalFxSupport {
 }
 /// MetalFX draws in FSR's place: the setting (`RenderSettings::metalfx`),
 /// unless `AURORA_METALFX` overrides it for this launch (metalfx.rs), and
-/// only on macOS. Preferences asks it too, so that its page names what draws.
+/// only on macOS and iPadOS. Preferences asks it too, so that its page names what draws.
 pub fn metalfx_wanted(setting: bool) -> bool {
     metalfx::wanted(setting)
 }
-/// MetalFX can read FSR's reactive mask on this Mac (macOS 14.4 and
-/// later): Preferences greys its experimental switch otherwise.
+/// MetalFX can read FSR's reactive mask on this system (macOS 14.4 and
+/// iPadOS 17.4 and later): Preferences greys its experimental switch otherwise.
 pub fn metalfx_reactive_supported() -> bool {
     metalfx::reactive_supported()
 }

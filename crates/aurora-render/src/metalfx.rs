@@ -1,8 +1,8 @@
-//! Apple MetalFX's temporal upscaler in FSR's place, on macOS.
+//! Apple MetalFX's temporal upscaler in FSR's place, on macOS and iPadOS.
 //!
-//! MetalFX is a framework of macOS itself (`MTLFXTemporalScaler`, macOS 13
-//! and later on an Apple GPU): nothing of Apple's is shipped with the
-//! viewer. It draws while the anti-aliasing is FSR and Preferences ›
+//! MetalFX is a framework of the system itself (`MTLFXTemporalScaler`,
+//! macOS 13 and iPadOS 16 and later, on a GPU that has it): nothing of
+//! Apple's is shipped with the viewer. It draws while the anti-aliasing is FSR and Preferences ›
 //! Graphics › Anti-aliasing is MetalFX (`RenderSettings::metalfx`;
 //! `AURORA_METALFX=1` or `0` overrides it for a run), as DLSS does on Linux
 //! and Windows (dlss.rs): FSR's render size, jitter and texture bias stay as
@@ -24,8 +24,8 @@
 //! `AURORA_METALFX_REACTIVE=1` or `0` for a run). On, the scaler reads FSR's
 //! generated mask (`Fsr::encode_reactive`: the scene copy against the
 //! composited colour), so the blended faces, the particles and the water
-//! take this frame's pixels instead of the history; macOS 14.4 and later
-//! only (`reactive_supported`). Known on an Apple M2 Max, 2133x1200 to
+//! take this frame's pixels instead of the history; macOS 14.4 and iPadOS
+//! 17.4 and later only (`reactive_supported`). Known on an Apple M2 Max, 2133x1200 to
 //! 3200x1800: it is read (forced to 1, the still plaza's edges turn jagged),
 //! and costs about 0.3 ms a frame (the mask pass 0.05 to 0.09 ms, MetalFX's
 //! post-processing 0.85 to 1.10 ms; 3 to 4 % of the GPU frame), but no gain
@@ -40,7 +40,7 @@
 pub(crate) fn wanted(setting: bool) -> bool {
     static ON: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let forced = *ON.get_or_init(|| forced_by(std::env::var("AURORA_METALFX").ok().as_deref()));
-    cfg!(target_os = "macos") && forced.unwrap_or(setting)
+    cfg!(target_vendor = "apple") && forced.unwrap_or(setting)
 }
 
 /// MetalFX reads FSR's reactive mask: the setting
@@ -61,7 +61,7 @@ fn forced_by(value: Option<&str>) -> Option<bool> {
 
 /// The scaler converts each motion vector to pixels by these factors: the
 /// inputs' pass writes them in uv, one being the whole render size.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn motion_scale(render: (u32, u32)) -> [f32; 2] {
     [render.0 as f32, render.1 as f32]
 }
@@ -70,7 +70,7 @@ fn motion_scale(render: (u32, u32)) -> [f32; 2] {
 /// image (the renderer's `taa_jitter`, y down), as FSR and DLSS take it.
 /// `AURORA_METALFX_JITTER=x|y|xy` flips the axes named, to debug it (a
 /// still scene must resolve sharp).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn jitter(jitter: glam::Vec2, flip: &str) -> [f32; 2] {
     [
         if flip.contains('x') { -jitter.x } else { jitter.x },
@@ -82,7 +82,7 @@ fn jitter(jitter: glam::Vec2, flip: &str) -> [f32; 2] {
 /// axis (`supportedInputContentMaxScaleForDevice`: 3 on an Apple M2 Max),
 /// which FSR's quality modes stay within. Checked before the scaler is
 /// made: a size it refuses leaves FSR drawing.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn scale_supported(render: (u32, u32), display: (u32, u32), max: f32) -> bool {
     let ratio = |r: u32, d: u32| d as f32 / r.max(1) as f32;
     let (x, y) = (ratio(render.0, display.0), ratio(render.1, display.1));
@@ -92,7 +92,7 @@ fn scale_supported(render: (u32, u32), display: (u32, u32), max: f32) -> bool {
 /// `MTLTextureUsage`'s bits a wgpu texture's usages give it on Metal
 /// (wgpu-hal metal/conv.rs `map_texture_usage`): a sampled texture is
 /// read, a storage one read and written, an attachment a render target.
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 fn metal_usage(usage: wgpu::TextureUsages) -> usize {
     const SHADER_READ: usize = 1;
     const SHADER_WRITE: usize = 2;
@@ -113,7 +113,7 @@ fn metal_usage(usage: wgpu::TextureUsages) -> usize {
 /// What MetalFX reads, at the render size: the scene, its depth (the
 /// occlusion depth FSR and DLSS read, reverse-Z), the prepass motion and
 /// FSR's generated reactive mask (fsr.rs `Fsr::reactive`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 pub(crate) struct Inputs<'a> {
     pub color: &'a wgpu::TextureView,
     pub depth: (&'a wgpu::Texture, &'a wgpu::TextureView),
@@ -122,7 +122,7 @@ pub(crate) struct Inputs<'a> {
 }
 
 /// The frame's values (dlss.rs `Frame`).
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+#[cfg_attr(not(target_vendor = "apple"), allow(dead_code))]
 pub(crate) struct Frame {
     pub motion_reproj: [[f32; 4]; 4],
     /// where the jitter moved the image, in render pixels (y down)
@@ -142,7 +142,7 @@ pub(crate) fn support() -> crate::MetalFxSupport {
     imp::support()
 }
 
-/// MetalFX can read a reactive mask on this system (macOS 14.4 and later),
+/// MetalFX can read a reactive mask on this system (macOS 14.4, iPadOS 17.4 and later),
 /// as [`support_on`] found it.
 pub(crate) fn reactive_supported() -> bool {
     imp::reactive_supported()
@@ -150,7 +150,7 @@ pub(crate) fn reactive_supported() -> bool {
 
 pub(crate) use imp::{Maker, MetalFx};
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod imp {
     use super::{Frame, Inputs};
     use objc2::rc::Retained;
@@ -163,12 +163,12 @@ mod imp {
     const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 
     /// What the device that opened last allows ([`support_on`]): 0 unknown,
-    /// 1 ready, 2 not on this GPU or macOS.
+    /// 1 ready, 2 not on this GPU or system version.
     static DEVICE: AtomicU8 = AtomicU8::new(0);
     /// The last scaler asked for could not be made: FSR draws. Cleared by
     /// the next one made.
     static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-    /// The descriptor has the reactive mask's setters (macOS 14.4 and later).
+    /// The descriptor has the reactive mask's setters (macOS 14.4, iPadOS 17.4 and later).
     static REACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
     pub(crate) fn support_on(device: &wgpu::Device) -> crate::MetalFxSupport {
@@ -214,7 +214,7 @@ mod imp {
     /// The MetalFX object, reached only through `&mut`: its setters are
     /// not thread-safe. Made on the [`Maker`]'s worker thread, then used by
     /// the renderer's thread. `reactive`: made to read a reactive mask
-    /// (macOS 14.4 and later).
+    /// (macOS 14.4, iPadOS 17.4 and later).
     pub(crate) struct Scaler {
         raw: Retained<ProtocolObject<dyn MTLFXTemporalScaler>>,
         reactive: bool,
@@ -330,7 +330,7 @@ mod imp {
                 // device accepts (checked on an Apple M2 Max: Rgba16Float
                 // colour and output, Depth32Float depth, Rg16Float motion,
                 // R8Unorm reactive mask); the reactive mask's setters only
-                // where the descriptor answers them (macOS 14.4 and later)
+                // where the descriptor answers them (macOS 14.4, iPadOS 17.4 and later)
                 let (made, reactive) = unsafe {
                     let d = MTLFXTemporalScalerDescriptor::new();
                     // the glass, the particles and the water: their pixels
@@ -422,7 +422,7 @@ mod imp {
             let read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             let written = wgpu::TextureUsages::STORAGE_BINDING | read;
             // SAFETY: plain reads of the scaler's properties, the reactive
-            // one only of a scaler made with the mask (macOS 14.4 and later)
+            // one only of a scaler made with the mask (macOS 14.4, iPadOS 17.4 and later)
             let needs = unsafe {
                 [
                     (scaler.colorTextureUsage().0, read),
@@ -720,23 +720,23 @@ mod imp {
     }
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 mod imp {
     use super::{Frame, Inputs};
 
     pub(crate) fn support_on(_: &wgpu::Device) -> crate::MetalFxSupport {
-        crate::MetalFxSupport::NotMacOs
+        crate::MetalFxSupport::NotApple
     }
 
     pub(crate) fn support() -> crate::MetalFxSupport {
-        crate::MetalFxSupport::NotMacOs
+        crate::MetalFxSupport::NotApple
     }
 
     pub(crate) fn reactive_supported() -> bool {
         false
     }
 
-    /// No MetalFX outside macOS: never made.
+    /// No MetalFX outside Apple's systems: never made.
     pub(crate) enum Scaler {}
 
     #[derive(Default)]

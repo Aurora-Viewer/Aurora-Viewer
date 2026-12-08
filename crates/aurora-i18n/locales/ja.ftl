@@ -2430,6 +2430,7 @@ ui-options-dlss-off = この実行ではＤＬＳＳはオフです（AURORA_DLS
 ui-options-metalfx = Apple MetalFX
 ui-options-metalfx-fallback = MetalFXで描画できないため、代わりにＦＳＲが描画します：{ $why }
 ui-options-metalfx-no-device = このMacのグラフィックスまたはmacOSのバージョンは、MetalFXのアップスケーラーに対応していません。
+ui-options-metalfx-no-device-ipad = このiPadのグラフィックスは、MetalFXのアップスケーラーに対応していません。
 ui-options-metalfx-failed = このウィンドウサイズまたは品質モードでは、MetalFXでアップスケールできませんでした。理由はログにあります。
 ui-options-dlss-model = ＤＬＳＳモデル
 ui-options-dlss-model-help = ＤＬＳＳが描画に使うニューラルネットワークです。自動ではＮＶＩＤＩＡがモードごとに選び、ドライバーの更新で変わることがあります。Ｋが最も軽量です。ＬとＭはよりシャープで安定した画像になりますが負荷が高く、ＲＴＸ ４０以降のカードに最適です。

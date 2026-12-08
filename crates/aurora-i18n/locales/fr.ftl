@@ -2502,6 +2502,7 @@ ui-options-dlss-off = DLSS est désactivé pour cette session (AURORA_DLSS=0).
 ui-options-metalfx = Apple MetalFX
 ui-options-metalfx-fallback = MetalFX ne peut pas dessiner, FSR dessine à sa place : { $why }
 ui-options-metalfx-no-device = Le processeur graphique de ce Mac ou sa version de macOS ne propose pas la mise à l'échelle de MetalFX.
+ui-options-metalfx-no-device-ipad = Le processeur graphique de cet iPad ne propose pas la mise à l'échelle de MetalFX.
 ui-options-metalfx-failed = MetalFX n'a pas pu agrandir l'image à cette taille de fenêtre ou dans ce mode de qualité. Le journal dit pourquoi.
 ui-options-dlss-model = Modèle DLSS
 ui-options-dlss-model-help = Le réseau de neurones avec lequel DLSS dessine. Automatique laisse NVIDIA choisir celui de chaque mode, et une mise à jour du pilote peut le changer. K est le plus léger. L et M donnent une image plus nette et plus stable, pour un coût plus élevé, au mieux sur les cartes RTX 40 et suivantes.

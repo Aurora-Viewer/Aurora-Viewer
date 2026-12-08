@@ -1726,15 +1726,16 @@ impl DlssReflex {
 pub enum MetalFxSupport {
     /// The device has MetalFX's temporal upscaler: the setting applies at once.
     Ready,
-    /// This Mac's GPU or macOS version has no MetalFX temporal upscaler.
+    /// This Mac's or iPad's GPU or system version has no MetalFX temporal
+    /// upscaler.
     NoDevice,
     /// MetalFX would not make a scaler for the window's size, or the video
     /// memory refused its textures: FSR draws, and the log says why. Ready
     /// again once a scaler is made (a new size, a new quality mode).
     Failed,
-    /// Not macOS: MetalFX is Apple's.
+    /// Not macOS nor iPadOS: MetalFX is Apple's.
     #[default]
-    NotMacOs,
+    NotApple,
 }
 
 /// Whether DLSS can draw: what Preferences › Graphics › FSR shows of it.
