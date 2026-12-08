@@ -1554,9 +1554,32 @@ pub fn lod_for(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
 /// How far over the bound of the high level (`lod_for`'s 0.24) an object
 /// is still drawn from the lighter version of a dense high level
 /// (`repair::plan`): up to this many times larger on screen than where the
-/// medium level leaves. At a level of detail factor of 2 on a screen 1080
-/// high, that is an object under about 750 pixels.
-pub const HIGH_LIGHT_BAND: f32 = 4.0;
+/// medium level leaves, one version for each doubling (`object_band`). At a
+/// level of detail factor of 2 on a screen 1080 high, that is an object
+/// under about 1,500 pixels. Larger, a version within the error would keep
+/// nearly all the triangles of any mesh (`lod_bench --model`: 70 % of
+/// dense harpoons at half the error of 750 pixels, 88 % of rigged boots).
+pub const HIGH_LIGHT_BAND: f32 = (1u32 << HIGH_BANDS) as f32;
+
+/// How many of the lighter versions an object draws, the coarsest from the
+/// medium level's bound up (`AURORA_LOD_OBJECT_BANDS`, 1 to `HIGH_BANDS`):
+/// 2 is the layout of before the largest objects had one, to compare.
+/// Read once.
+fn object_bands() -> u8 {
+    static BANDS: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *BANDS.get_or_init(|| {
+        std::env::var("AURORA_LOD_OBJECT_BANDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .map_or(HIGH_BANDS, |n| n.clamp(1, HIGH_BANDS))
+    })
+}
+
+/// The largest tangent of `lod_for` an object draws a lighter version of
+/// its high level at, for `bands` versions.
+fn largest_light_tan(bands: u8) -> f32 {
+    0.24 * HIGH_LIGHT_BAND / f32::from(1u8 << (HIGH_BANDS - bands.clamp(1, HIGH_BANDS)))
+}
 
 /// The object is drawn at its high level, and small enough on screen for
 /// the lighter version of a dense high level: within `HIGH_LIGHT_BAND` of
@@ -1592,13 +1615,25 @@ pub fn high_bands_drawn() -> u8 {
 
 /// The lighter version of the high level an object of `radius` at
 /// `distance` draws: 0 none (as uploaded), 1 from the largest size
-/// `HIGH_LIGHT_BAND` allows down to half of it, 2 below that, until the medium
-/// level takes over.
+/// `HIGH_LIGHT_BAND` allows down to half of it, 2 down to half again, and so
+/// on until the medium level takes over (`object_bands` of them).
 fn object_band(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
-    let largest = 0.24 * HIGH_LIGHT_BAND;
-    match lod_tan(radius, distance, lod_factor, fov_y) {
-        Some(tan) if tan > 0.24 && tan <= largest * 0.5 => 2,
-        Some(tan) if tan > 0.24 && tan <= largest => 1,
+    band_of_tan(lod_tan(radius, distance, lod_factor, fov_y), object_bands())
+}
+
+/// `object_band` from the tangent of `lod_for`, for `bands` versions.
+fn band_of_tan(tan: Option<f32>, bands: u8) -> u8 {
+    let largest = largest_light_tan(bands);
+    match tan {
+        Some(tan) if tan > 0.24 && tan <= largest => {
+            // (the halvings from the largest size; the last band reaches
+            // down to the medium level's bound)
+            let mut band = 1;
+            while band < bands && tan <= largest / f32::from(1u8 << band) {
+                band += 1;
+            }
+            band
+        }
         _ => 0,
     }
 }
@@ -1653,19 +1688,31 @@ pub const BUDGETS: usize = 3 + HIGH_BANDS as usize;
 
 /// Pixels across of an object where `lod_for` starts to draw each of its
 /// levels (lowest, low, medium, then the largest size each lighter version
-/// of the high level is drawn at: `object_band`, the last one as the one
-/// before, which objects do not use), and the pixels a metre takes at a
-/// metre. At a field of view of 60°: a zoom moves the distance of a level
-/// and the size on screen together.
+/// of the high level is drawn at: `object_band`), and the pixels a metre
+/// takes at a metre. At a field of view of 60°: a zoom moves the distance
+/// of a level and the size on screen together.
 fn lod_start_pixels(lod_factor: f32, screen_height: f32) -> ([f32; BUDGETS], f32) {
     // `lod_for` backwards: the radius over the distance at each of its bounds
     let near = (1.0 - lod_factor * 0.1).max(0.01) * std::f32::consts::PI / 3.0;
     let focal = screen_height.max(1.0) / (2.0 * 30f32.to_radians().tan());
-    let largest = 0.24 * HIGH_LIGHT_BAND;
-    let pixels =
-        [0.03f32, 0.06, 0.24, largest, largest * 0.5, largest * 0.5].map(|tan| (2.0 * tan / lod_factor.max(0.01) * near * focal).max(1.0));
+    let largest = largest_light_tan(object_bands());
+    let tans: [f32; BUDGETS] = std::array::from_fn(|i| match i {
+        0 => 0.03,
+        1 => 0.06,
+        2 => 0.24,
+        // (a band objects do not draw keeps the error of the one before)
+        _ => (largest / f32::from(1u8 << (i - 3))).max(0.24 * 2.0),
+    });
+    let pixels = tans.map(|tan| (2.0 * tan / lod_factor.max(0.01) * near * focal).max(1.0));
     (pixels, focal)
 }
+
+/// The smallest error a generated level is given, as a fraction of the
+/// mesh's size: 0.4 pixel of an object some 4,000 pixels across, for the
+/// largest lighter version on a screen 2,160 high. Above that, a taller
+/// screen gave its versions more than `LOD_REPAIR_PIXELS` (0.8 pixel at
+/// 2,160 under the former floor of 0.0005).
+const MIN_LOD_ERROR: f32 = 0.0001;
 
 /// The error the generated levels of a mesh may carry (lowest, low,
 /// medium, and the lighter versions of a dense high level:
@@ -1675,7 +1722,7 @@ fn lod_start_pixels(lod_factor: f32, screen_height: f32) -> ([f32; BUDGETS], f32
 pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; BUDGETS] {
     lod_start_pixels(lod_factor, screen_height)
         .0
-        .map(|diameter| (LOD_REPAIR_PIXELS / diameter).clamp(0.0005, 0.05))
+        .map(|diameter| (LOD_REPAIR_PIXELS / diameter).clamp(MIN_LOD_ERROR, 0.05))
 }
 
 /// A rigged mesh worn by an avatar is drawn from the lighter version of
@@ -8133,24 +8180,34 @@ mod tests {
         assert!(!high_far(0.0, 5.0, 2.0, fov) && !high_far(f32::NAN, 5.0, 2.0, fov));
         assert!((budgets[3] * HIGH_LIGHT_BAND - budgets[2]).abs() < budgets[2] * 0.01);
         // the lighter versions: from the largest size down to half of it,
-        // then down to the medium level, with twice the error
+        // down to half again, then down to the medium level, each with
+        // twice the error of the one before
         let band = |d: f32| high_band(1.0, d, 2.0, fov, false, None);
-        let bands: Vec<u8> = [40.0, 12.0, 9.0, 6.0, 4.0, 1.0, 0.0].map(band).to_vec();
-        assert_eq!(bands, [0, 0, 2, 2, 1, 0, 0]);
-        assert!((budgets[4] - budgets[3] * 2.0).abs() < budgets[3] * 0.01);
-        assert!(budgets[4] < budgets[2] && budgets[5] == budgets[4]);
+        let bands: Vec<u8> = [40.0, 12.0, 9.0, 6.0, 4.0, 3.0, 1.0, 0.0].map(band).to_vec();
+        assert_eq!(bands, [0, 0, 3, 3, 2, 1, 0, 0]);
+        for slot in 4..BUDGETS {
+            assert!((budgets[slot] - budgets[slot - 1] * 2.0).abs() < budgets[slot - 1] * 0.01, "{slot}");
+        }
+        assert!(budgets[BUDGETS - 1] < budgets[2]);
         // where a version starts to be drawn (the nearest), its error is at
-        // most the pixel budget on screen (less for the first one: `lod_for`
+        // most the pixel budget on screen (less for the first ones: `lod_for`
         // pulls the near distances in)
         let focal = 1080.0 / (2.0 * 30f32.to_radians().tan());
-        for b in 1..=2u8 {
+        for b in 1..=HIGH_BANDS {
             let start = (1..4000).map(|i| i as f32 * 0.01).find(|d| band(*d) == b).expect("a distance");
             let pixels = budgets[2 + usize::from(b)] * 2.0 / start * focal;
+            let least = if b == 1 { 0.4 } else { 0.6 };
             assert!(
-                pixels <= LOD_REPAIR_PIXELS * 1.02 && pixels > LOD_REPAIR_PIXELS * 0.6,
+                pixels <= LOD_REPAIR_PIXELS * 1.02 && pixels > LOD_REPAIR_PIXELS * least,
                 "{b}: {pixels} px at {start} m"
             );
         }
+        // the layout of before, to compare: two versions under 750 pixels
+        assert_eq!([9.0f32, 4.0, 3.0].map(|d| band_of_tan(lod_tan(1.0, d, 2.0, fov), 2)), [2, 1, 0]);
+        assert_eq!(band_of_tan(Some(0.3), 1), 1);
+        // a screen 2,160 high keeps the pixel budget of the largest version
+        let tall = lod_error_budgets(2.0, 2160.0);
+        assert!((tall[3] * 2.0 - budgets[3]).abs() < budgets[3] * 0.01);
         // the medium level of an object 2 m across comes in where `lod_for` leaves the high one
         let first = (1..4000)
             .map(|i| i as f32 * 0.01)
@@ -8169,7 +8226,7 @@ mod tests {
         // within its bounds whatever the view
         for (factor, height) in [(0.0, 0.0), (f32::NAN, 1080.0), (100.0, 1e9), (4.0, 1.0), (2.0, f32::NAN)] {
             for budget in lod_error_budgets(factor, height) {
-                assert!((0.0005..=0.05).contains(&budget), "{factor} {height}: {budget}");
+                assert!((MIN_LOD_ERROR..=0.05).contains(&budget), "{factor} {height}: {budget}");
             }
             for metres in worn_error_budgets(factor, height) {
                 assert!((0.0001..=0.1).contains(&metres), "{factor} {height}: {metres}");
@@ -8202,12 +8259,12 @@ mod tests {
         assert!((pixels - LOD_REPAIR_PIXELS).abs() < 1e-3, "{pixels} px");
         assert!((0.0005..0.0008).contains(&metres[3]), "{}", metres[3]);
         // drawn from `WORN_NEAR` on, where `high_far` waits for the avatar
-        // to be four times smaller; as uploaded in a close-up
+        // to be smaller; as uploaded in a close-up
         let near = Some(WORN_NEAR);
         let far = |near| [1.0, 2.4, 2.6, 5.0, 9.0, 10.0, 20.0].map(|d| high_band(radius, d, 2.0, fov, true, near));
         assert_eq!(far(near), [0, 0, 1, 2, 2, 3, 3]);
-        assert!(!high_far(radius, 5.0, 2.0, fov) && high_far(radius, 6.0, 2.0, fov));
-        assert_eq!(high_band(1.0, 9.0, 2.0, fov, false, near), 2);
+        assert!(!high_far(radius, 3.5, 2.0, fov) && high_far(radius, 4.0, 2.0, fov));
+        assert_eq!(high_band(1.0, 9.0, 2.0, fov, false, near), 3);
         // the coarser versions: sized for the distances they start at
         for band in 2..=HIGH_BANDS {
             let start = WORN_NEAR * f32::from(1u8 << (band - 1));
@@ -8224,7 +8281,7 @@ mod tests {
         assert_eq!(far(None), [1, 1, 1, 2, 2, 3, 3]);
         assert_eq!(far(Some(15.0)), [0, 0, 0, 0, 0, 0, 3]);
         assert!(WORN_NEAR_BOUNDS.contains(&WORN_NEAR));
-        assert_eq!(high_band(1.0, 9.0, 2.0, fov, false, None), 2);
+        assert_eq!(high_band(1.0, 9.0, 2.0, fov, false, None), 3);
         assert_eq!(high_band(1.0, f32::NAN, 2.0, fov, false, None), 0);
         // a zoom brings the avatar closer
         assert!(!worn_far(5.0, 20f32.to_radians(), near) && worn_far(5.0, 40f32.to_radians(), near));

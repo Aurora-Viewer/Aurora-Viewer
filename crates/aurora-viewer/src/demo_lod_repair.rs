@@ -69,7 +69,7 @@ const FIELD: Uuid = Uuid::from_u128(0xD0D0_C0DE_10D0_0000_0000_0000_0000_0007);
 /// `field`: the distances of its rows, the objects of a row, their size.
 /// Most of them where the high level is drawn, from its lighter versions
 /// past the first rows (`scene::high_band`).
-const FIELD_ROWS: [f32; 12] = [3.0, 3.5, 4.0, 4.5, 5.0, 5.5, 6.0, 7.0, 8.0, 9.0, 11.0, 14.0];
+const FIELD_ROWS: [f32; 12] = [2.5, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0, 7.0, 8.0, 9.0, 11.0, 14.0];
 const FIELD_COLUMNS: usize = 6;
 const FIELD_SIZE: f32 = 1.5;
 const LOCAL_ID: u32 = 9_860;
@@ -587,7 +587,7 @@ mod tests {
                 )
             })
             .collect();
-        for wanted in [(3, 0), (3, 1), (3, 2), (2, 0)] {
+        for wanted in [(3, 0), (3, 1), (3, 2), (3, 3), (2, 0)] {
             assert!(shown.contains(&wanted), "{wanted:?} in {shown:?}");
         }
         assert!(aurora_assets::parse_mesh_header(&data).is_ok() && size.max_element() > 0.0);

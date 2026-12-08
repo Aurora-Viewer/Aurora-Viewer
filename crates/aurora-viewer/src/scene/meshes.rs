@@ -589,7 +589,7 @@ impl MeshStreamer {
             logged_requests: 0,
             repair: false,
             // (those of a level of detail factor of 2 on a screen 1080 high)
-            budgets: [0.017, 0.0085, 0.0021, 0.00053, 0.0011, 0.0011],
+            budgets: [0.017, 0.0085, 0.0021, 0.00027, 0.00053, 0.0011],
             worn_budgets: [0.075, 0.037, 0.0094, 0.00064, 0.0017, 0.0039],
         }
     }
@@ -1557,6 +1557,19 @@ fn build_mesh_lod(
                     let max_error = worn.unwrap_or(max_error);
                     let (faces, generated) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
                     made.store(if generated { MADE_GENERATED } else { MADE_SAME }, Ordering::Relaxed);
+                    if !generated && lod == 3 {
+                        // a finer version, within a smaller error, keeps
+                        // more triangles still: not worth its job either
+                        // (`variant_wanted` would ask for it next)
+                        for finer in 1..alt {
+                            let _ = level.made[made_slot(3, finer)].compare_exchange(
+                                MADE_NONE,
+                                MADE_SAME,
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                            );
+                        }
+                    }
                     faces
                 }
                 None => {
