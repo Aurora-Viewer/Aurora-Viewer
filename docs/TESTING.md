@@ -204,7 +204,7 @@ Check live silhouette changes, filtering, Ctrl/Shift selection, changing full
 detail, removing exceptions and adding residents from the shared picker.
 `empty` starts with no exceptions. Both scenarios use only demo settings.
 
-**Saved graphics profiles (#1218).** `AURORA_DEMO_BARS=profiles` installs three
+**Saved graphics presets (#1218).** `AURORA_DEMO_BARS=profiles` installs three
 demo profiles, including two with identical quality; add `AURORA_DEMO_OPTIONS=graphics` to inspect
 their editor. Use `graphics:profiles-list` to open its dropdown with one bin per
 profile, or `graphics:save-profile` to open the Save as name prompt. The name
@@ -531,10 +531,10 @@ avatar's position.
 `AURORA_DEMO_JOYSTICK`: at frame 600, injects a synthetic eight-axis
 controller through the production input path, without connecting a device
 or a grid. `preferences` opens Mouse and keyboard › Joystick and 3D mouse;
-`gamepad-preferences` opens Preferences › Controls › Gamepad › Map controls.
+`gamepad-preferences` opens Preferences › Controls › Controller › Map controls.
 A connected physical gamepad remains active; without one, a synthetic gamepad
 walks after frame 650 so mappings can be explored while moving;
-Gamepad › Settings shows the gamepad-only flycam travel speed and level-camera
+Controller › Settings shows the gamepad-only flycam travel speed and level-camera
 control. Horizontal and vertical sensitivity sliders edit the gamepad profile’s per-mode axis gains.
 Avatar Mode maps zoom to RT/LT, vertical pan to D-pad up/down, horizontal pan to
 D-pad left/right, and nearest/previous avatar cycling to RB/R1 and LB/L1 by default. Controller zoom stays in third
@@ -562,8 +562,8 @@ look sensitivity/inversion. Change view mode cycles First person → Avatar →
 Flycam → First person; disabled modes are skipped. First-person zoom uses a
 smooth transient lens zoom: it stays after release and looking around, then
 resets on player movement input or when entering flycam (passive avatar motion does not reset it); saved camera and mouse zoom settings are unchanged.
-In normal use, select **Input gamepad** in Gamepad Settings and turn on
-**Enable gamepad input**. The gamepad profile uses the mappings above by
+In normal use, select **Input controller** in Controller › Settings and turn on
+**Enable controller input**. The gamepad profile uses the mappings above by
 default. Joystick and 3D mouse has its own device, enable switch and tuning.
 Keep the flycam level gradually levels the camera when
 enabled and preserves free roll when disabled. The Flycam mapping list includes pressure-sensitive travel slowdown
@@ -766,7 +766,7 @@ on hover or hidden (the lens ring and the AF choices show otherwise), `tilt`
 the camera rolled 20° clockwise (the level turns the other way, along the
 horizon), `tilt90` a quarter turn (the AF frame over a head keeps its size,
 lying on its side), `qualitywarn` the warning a first "Photo quality"
-shows (Cancel leaves it off, "Turn on anyway" turns it on and is
+shows (Cancel leaves it off, "Enable anyway" turns it on and is
 remembered: the log gives `photo quality: warning accepted`), `poser` the poser opened over it (the dock's wand
 button: its window, the joints and the gizmo drawn over the viewfinder; a
 click on a joint selects it without moving the AF point), `focus`
@@ -848,10 +848,10 @@ answers like my.secondlife.com and its storage (session cookie, upload
 configuration, form, 303): the log gives `demo profile: photo posted (<KB>
 PNG, caption "…", location true)` and the window "Posted to your profile".
 `profile-fail` has the configuration refused: the window shows the failure.
-`postcard` opens the window on the E-mail destination, a recipient and a
+`postcard` opens the window on the Email destination, a recipient and a
 message filled in, and sends the photo at `AURORA_DEMO_SNAPSHOT_FRAME`: the
 JPEG is encoded (log `photo: postcard of <n> bytes`), nothing leaves the PC
-and the window says "E-mail sent!"; `postcard-fail` answers as a server
+and the window says "Email sent!"; `postcard-fail` answers as a server
 refusing a photo too big.
 `dof` opens the window with its depth of field on (f/1.4, focused by hand
 at 3.3 m, the own avatar), `full-dof` the full-frame view with the aperture
@@ -1228,7 +1228,7 @@ when unfocused") is ignored during a screenshot.
   no scenario of its own: `AURORA_DEMO_SNAPSHOT` sets the looks it shows). Use `AURORA_FPS_LIMIT=60`: uncapped, the demo runs a
   thousand frames a second and frame 700 is still under the loading fade.
   With `1` and a capture at frame 900: the window on the right (Camera,
-  Lock, Keyframe 3 and Path open, Playback, Picture, Isolate and Environment folded,
+  Lock, Keyframe 3 and Path open, Playback, Image, Isolate and Environment folded,
   the body scrolling when the viewer's window is short),
   the timeline strip above the bottom bar with four diamonds, the third
   violet, the playhead on it and the camera's speed written on each segment
@@ -1304,7 +1304,7 @@ when unfocused") is ignored during a screenshot.
   with an empty inventory, `director demo: no animation in the inventory`),
   and the second, selected, has a lens and a time of its own (f/2, focused
   at 3 m, 18:30, in its "Lens and time of day" rows; the other keyframes'
-  rows say "Track's value" and "Live"). Play it: our avatar plays the animation from
+  rows say "Track’s value" and "Live"). Play it: our avatar plays the animation from
   the first keyframe to the third and stops, the sun sinks toward the
   evening around the second keyframe and comes back, the depth of field
   narrows there, and the user's own sky and the track's lens are back once
@@ -1333,7 +1333,7 @@ when unfocused") is ignored during a screenshot.
   Preferences › Camera › Mouselook › Crosshair in that shape for the
   session, nothing saved (`cross` and `circle` with their centre dot; `off`:
   none, as with "Show the crosshair" off; `image:<file>`: that picture, as
-  if chosen with "Choose image", 16 px on its longer side, a dot while it
+  if chosen with "Choose image…", 16 px on its longer side, a dot while it
   loads or if it cannot be read, with a warning in the log). Combine it with
   `AURORA_DEMO_CAMERA=ml` and a capture at frame 650: the mark sits exactly
   in the middle of the window, white with a dark outline; `legacy` shows the
@@ -1500,7 +1500,7 @@ when unfocused") is ignored during a screenshot.
   become eligible at 1100 and acquire their correction after calibration.
   Automated cases measure continuity, segment lengths and rendered sole contact.
   Broader outfit/AO coverage remains tracked under #667.
-  `failure` simulates a rejected update and exposes Retry. Demo changes stay
+  `failure` simulates a rejected update and exposes Try again. Demo changes stay
   in memory and never contact a grid. Use the slider, its editable value,
   +/- (Alt: 10 cm, Ctrl/Shift: 1 mm, otherwise 1 cm), Reset and the camera
   switch for the manual check. On the grid, also verify other viewers see
@@ -1947,7 +1947,7 @@ when unfocused") is ignored during a screenshot.
   clicked at frames 540–541 and `query` is typed into its search field at
   560 (the field takes the keyboard when the menu opens). Capture frame
   620: the matching entries of every sub-menu under their path heading
-  (`home`: Go home under Me, Set Home to Here under World), or the "No
+  (`home`: Teleport home under Me, Set home to here under World), or the "No
   entry matches" line. A broad query (`e`) scrolls under the field, and a
   path met again (Me after Me › Avatar health) gets a divider, not its
   heading a second time.
@@ -2165,8 +2165,8 @@ when unfocused") is ignored during a screenshot.
   server on Linux), a simulated US QWERTY / French AZERTY / German QWERTZ,
   or a failed detection (US QWERTY places); combine with
   `AURORA_DEMO_OPTIONS=8` to examine the shortcuts. With `zqsd`, Mouselook
-  shows M, World map Ctrl+M and Snapshot to disk Ctrl+Ù (the AZERTY keys
-  they are bound to); with `qwertz`, Snapshot to disk shows Ctrl+Ö. Saved
+  shows M, World map Ctrl+M and Save photo to disk Ctrl+Ù (the AZERTY keys
+  they are bound to); with `qwertz`, Save photo to disk shows Ctrl+Ö. Saved
   bindings keep their keys, except the one-time move of the former US QWERTY
   defaults (settings version 12).
 - **`AURORA_DEMO_CHATCMD="calc 2+2;rolld 2 20"`**: lines typed in the chat
@@ -2186,7 +2186,7 @@ when unfocused") is ignored during a screenshot.
 | Variable | Effect |
 |---|---|
 | `AURORA_DEMO_ACTIONS=<mode>` | Cursors, object clicks, buying and paying |
-| `AURORA_DEMO_HOVER_TIPS=<form>[:all][:noland][:avatars]` | World tooltips over objects, avatars and land (`avatars`: avatars alone) |
+| `AURORA_DEMO_HOVER_TIPS=<form>[:all][:noland][:avatars]` | Hover tips over objects, avatars and land (`avatars`: avatars alone) |
 | `AURORA_DEMO_WORLD_CLICKS=<mode>` | Camera transparency, name-plate clicks, scripted attachments and the left button's script clicks |
 | `AURORA_DEMO_DIALOG=<mode>` | llDialog menu, every scripted object's window |
 | `AURORA_DEMO_BUILD="<script>"` | Script of the build tools |
@@ -2323,7 +2323,7 @@ button and P go with it) and turns "Place on surface" on with the blue cube
 selected and holds the cursor over the orange cube's top:
 a pad in the accent there and a hologram of the blue cube resting on it.
 `,click` clicks, and the blue cube sits on the orange one; `,rotate:<side>`
-chooses Auto rotate with that side
+chooses Automatic rotation with that side
 (`place,object:87704,87705,rotate:bottom`: the plank's bottom goes flat
 against the pillar's side, the face in front of the cursor).
 
@@ -2470,7 +2470,7 @@ Use the existing shared/shared-denied demos for granted/revoked rights in both
 styles, plus the native permission regressions for mixed/unknown selections.
 The name and description fields stay in General. Check text editing, read-only
 selection and multi-object editing retain their existing permission checks.
-The everyone-permissions heading reads "Anyone can:". Aurora's sale options
+The everyone-permissions heading reads "Anyone can". Aurora's sale options
 use the same horizontal divider below Click to as the one above it, without a
 surrounding frame. Legacy retains its existing sale frame.
 Share, Anyone can and Next owner start their controls at the same horizontal
@@ -3173,7 +3173,7 @@ hidden character reopen its block. The blocks of strings and comments have
 no arrow.
 `word-wrap` shows a long comment and string wrapping to the editor width;
 `no-word-wrap` shows the same source with horizontal scrolling. Resizing or
-switching "Wrap long lines" in File > Script editor preferences must leave
+switching "Wrap long lines" in File > Editor settings… must leave
 the source and line numbers unchanged. The preference is on by default,
 including for profiles saved before it existed. `word-wrap-preferences`
 also opens these preferences for an immediate toggle and localisation check.
@@ -3258,11 +3258,11 @@ the scripts and follows the first one ("Demo editor: following the
 script."); the demo saves the script with a syntax error, and the editor
 gets the compile result ("Demo editor: compile result received, 1 error,
 line 6."; the demo compiler says `(5, 9)`, counted from 0). The log says `demo editor sync:` for each step. Nothing leaves
-the computer. A port already in use shows "Failed to start external editor
+the computer. A port already in use shows "Could not start external editor
 server on port …" instead.
 
 **`AURORA_DEMO_HOVER_TIPS=bubble|card|readout|legacy[:all][:noland][:avatars]`** — the
-world tooltips on for the session in that form (the Legacy Viewer's text
+hover tips on for the session in that form (the Legacy Viewer's text
 with `legacy`), the saved settings untouched; on land unless `noland`, on
 every object with `all`; with `avatars`, the main switch off and "On avatars
 even when off" on: avatars only, nothing over objects or land. The simulator answers the parcel under the pointer
@@ -3581,7 +3581,7 @@ folding/reopening the panel must retain that manually chosen size.
 Use `AURORA_DEMO_BUILD=contents-properties,object:118` with the Contents
 section to open a task item in the same properties panel as agent inventory
 (name, picture, owner/creator/date, description, masks and sale). Task items
-have no thumbnail metadata, so their Picture action is disabled. There is no
+have no thumbnail metadata, so their Thumbnail… action is disabled. There is no
 Save button: permissions and sale choices save on each change; name and
 description save when their field loses focus (Enter also commits the name).
 Typed prices commit on Enter or focus loss, and numeric drags on release;
@@ -3594,7 +3594,7 @@ as Properties on a multi-selection does: one window each, cascaded, none
 hiding another; Properties again on an item already shown adds no window.
 With `AURORA_DEMO_BUILD=contents-ready,object:118` and
 `AURORA_DEMO_BUILD_TAB=contents`, New script, Reset scripts and Refresh share a
-row. Rights, the inventory's shared CMT menu and the search field share the
+row. Permissions, the inventory's shared CMT menu and the search field share the
 following row; search fills the remaining width. The CMT
 choice belongs to this construction window, independently of inventory: Mine
 by default, Next owner, Both or Hidden. Switching it changes only the displayed
@@ -3736,7 +3736,7 @@ The optional lock indicator is off by default. Enable it in the options,
 drag its body to another position, hide/show it and restart: the saved UI
 layout must retain its position. A click without dragging still opens the
 options; shrinking the viewer keeps the indicator inside the work area.
-The indicator says "Position lock active" ("Verrouillage actif" in French)
+The indicator says "Movelock active" ("Verrouillage actif" in French)
 for the classic method, native hold and bridge fallback; transient states
 retain their compact labels. Hover it for the full status.
 
@@ -3837,7 +3837,7 @@ in the second), a no-copy "Heirloom" and a no-modify "Sealed box". The demo simu
 object item holds, prim by prim: a rez from the chest's contents brings
 those contents along, a save back stores what the copy's prims hold then.
 Select the chest (`AURORA_DEMO_BUILD=contents-ready,object:99760`), open
-Contents › Rights (`AURORA_DEMO_BUILD_TAB=contents+permissions`), tick
+Contents › Permissions (`AURORA_DEMO_BUILD_TAB=contents+permissions`), tick
 "Include objects inside objects": the preview counts three objects to open
 and two skipped, with their reasons, and a warning says that the scripts'
 rez actions run before they can be stopped. Apply rezzes each box 2 m above the object
@@ -3982,11 +3982,11 @@ pathfinding lists in supported/unsupported regions, including a non-character
 absent from the character list. Navmesh editing and terrain rows are not covered
 by this read-only implementation.
 
-At frame 600, a violet bell of ours (scripted, touch text "Ring the
+At frame 600, a violet bell of ours (scripted, touch text "Ring
 bell", sit text "Lie down"), a teal crate of ours and a cloud of large
 amber particles another resident owns stand in a row 5 m ahead, where the
 camera looks. At frame 700 the right click opens the menu of the bell
-(`list`: "Ring the bell" and "Lie down" as labels, Return enabled, the
+(`list`: "Ring bell" and "Lie down" as labels, Return enabled, the
 script actions and Put on in their submenus), or lands on the particles
 (`particle`: the menu of what is behind, with contextual Particles controls).
 Particle clicks retain all intersected sources/owners sampled at the press while
@@ -4039,7 +4039,7 @@ letters sit on the ticks; test different UI text sizes and fonts.
 default demo start. Last-baseline placement is shared, and interline spacing
 follows the selected font's ascent plus descent minus one, without line gap.
 `background` shows the same cube and a dark text farther away, with
-Preferences › Layout › World tooltips › Floating text set to a background on all objects and a
+Preferences › Layout › Hover tips › Floating text set to a background on all objects and a
 fade distance of 16 m: a black card behind the white rows, a white one behind
 the dark text, both faded with their text. Hover the far cube with Highlight
 on hover on: its text turns opaque and comes in front of the scene.
@@ -4285,7 +4285,7 @@ To check with these scenarios:
   cancel. To choose Ctrl, ALT or Shift alone, press then release;
   combinations and assignable mouse buttons are also accepted.
   Both choices are saved and applied on hover as well as while moving;
-  "Restore default shortcuts" also resets this row.
+  "Reset default shortcuts" also resets this row.
 - The Move permission is enough, including without the Modify permission.
 - HUD key + wheel: local size from 10% to 800%, Shift for finer steps,
   with no camera zoom nor media scrolling. Right click: "Reset to
@@ -4527,7 +4527,7 @@ That ignored test creates and removes its own isolated profile.
   only the grid shows. Accept/withdraw modes select the peer and edit its
   head at 510. `close` asks to close the window at 700, the
   head edited: capture 760 for the confirmation (Minimize, Close anyway,
-  Don't ask again). `square-head` sets our Head Shape slider to 100 at frame
+  Do not ask again). `square-head` sets our Head Shape slider to 100 at frame
   300, which mirrors the forehead joints' scale on one axis (#1249): capture
   620 must show the pose on (status "Posing", Stop button) and the head
   turned, as in `self`. `shape-change` edits the head as in `self`, then
@@ -4628,7 +4628,7 @@ That ignored test creates and removes its own isolated profile.
   `animations-release` closes at 720; capture 800 for resumed playback. These
   samples neither upload animations nor send animation-stop messages.
   `clip` opens native animation creation with head/pelvis keys at 0/30/60,
-  displayed at frame 15, in the Animation editor's own window on its Bone
+  displayed at frame 15, in the Animation editor's own window on its Joint
   page, with the timeline window beside it. `clip-frame` shows 45,
   `clip-priority` shows per-bone priority/track switches on Tracks,
   `clip-settings` shows native timing on Clip, and `clip-crop`
@@ -4639,7 +4639,7 @@ That ignored test creates and removes its own isolated profile.
   joint then moves alone, out of its IK chain, and the IK choice is greyed
   out. `clip-import` stages native bytes in the ordinary inspector
   without uploading. `clip-release` closes at 720 (capture 800 for restoration).
-  On Bone, the skeleton picker shows Body, Hands and Face: hover a joint to
+  On Joint, the skeleton picker shows Body, Hands and Face: hover a joint to
   enlarge it and see its name, click it to select the bone (teal); bones keyed
   at the frame carry a violet ring, and the avatar's left side is on the
   right. Close the timeline and reopen it with **Timeline** in the editor.
@@ -4742,7 +4742,7 @@ shown, a click then closes it) and Settings, the set picker (the login set
 starred; picking a set keeps the panel open) beside the power button, what
 plays (live dot, state and place, the name, and on a timer "Switches every …"
 with the time left on a track), previous / cycle (its time in a word: Off,
-Auto or the seconds) / next, and the Override sits, Swimming and Walk on water
+Automatic or the seconds) / next, and the Override sits, Swimming and Walk on water
 tiles (Swimming dimmed with an amber triangle while required animations are
 missing; Swimming and Walk on water exclude each other). Inspect
 English/French/Japanese. Check Escape, click-away and repeated toolbar clicks.
@@ -4889,7 +4889,7 @@ Other existing AO modes: interface, interface-group, interface-track, interface-
   jump, only its pace changes, for the avatars and `AURORA_DEMO_ANIMESH=1`
   animesh alike. Slow Motion Animations slows only our avatar (0.2), the
   others keep the global speed. Nothing is saved: a restart is back at 1.0.
-- **`AURORA_DEMO_AO=interface|interface-group|interface-track|interface-combine|interface-sets|interface-essentials|interface-swim|interface-swim-missing`**: the AO window, one page per group. `interface` opens General with Standing open (six synthetic standing entries); `interface-group` unfolds a group that plays together, `interface-track` opens a layer tab, `interface-combine` the guided dialog, `interface-sets` the "Your sets" panel, `interface-essentials` the six Essentials slots, and `interface-swim` the Swimming page with all eight required slots resolved. `interface-swim-missing` removes Floating: its slot shows the amber warning triangle, assigned slots a green check, empty optional slots a dashed circle, and the page the missing-animation message. Check EN/FR/JA, the set card and its panel (a click on a set opens it to edit, "Use this set" puts it in use and "Active" marks the set in use; sets dragged into a new order keep it; rename in place, duplicate, load at login, delete with its confirmation, the open set's sit and mouselook options, the New set and Import tiles, migration and reload), groups and their counts, slots folded until opened and each group keeping its open slot, drops from the inventory onto any slot, the take-turns card (the track of stops from Auto to 2 min, seconds, the time left on the knob while the slot plays, order menu), row drag reordering (the dropped row stays in place while it is saved; a move during a save waits its turn), together stacks (made from an entry's menu, add, rename, split, remove), layers (the + Layer tab, rename, move, dissolve, remove), Up / Down between slots, and the preview column: our outfit on the Inspect window's 3D stage, posed by a hidden copy of our avatar playing the previewed entry with its layers over our own face, tail and deformer animations (the slot's stock animation while empty), framed upright and held still, turned by a drag; its left edge resizes it; "Updating inventory…" then "Set saved" show beside the entry's name; the world must show no second avatar, shadow, light or name tag. A window saved at the old one-column size opens once at the three-column size. Inventory operations use the normal mutation/acknowledgement path against the offline simulator. Examples never seed a user's inventory.
+- **`AURORA_DEMO_AO=interface|interface-group|interface-track|interface-combine|interface-sets|interface-essentials|interface-swim|interface-swim-missing`**: the AO window, one page per group. `interface` opens General with Standing open (six synthetic standing entries); `interface-group` unfolds a group that plays together, `interface-track` opens a layer tab, `interface-combine` the guided dialog, `interface-sets` the "Your sets" panel, `interface-essentials` the six Essentials slots, and `interface-swim` the Swimming page with all eight required slots resolved. `interface-swim-missing` removes Floating: its slot shows the amber warning triangle, assigned slots a green check, empty optional slots a dashed circle, and the page the missing-animation message. Check EN/FR/JA, the set card and its panel (a click on a set opens it to edit, "Use this set" puts it in use and "Active" marks the set in use; sets dragged into a new order keep it; rename in place, duplicate, load at login, delete with its confirmation, the open set's sit and mouselook options, the New set and Import tiles, migration and reload), groups and their counts, slots folded until opened and each group keeping its open slot, drops from the inventory onto any slot, the take-turns card (the track of stops from Automatic to 2 min, seconds, the time left on the knob while the slot plays, order menu), row drag reordering (the dropped row stays in place while it is saved; a move during a save waits its turn), together stacks (made from an entry's menu, add, rename, split, remove), layers (the + Layer tab, rename, move, dissolve, remove), Up / Down between slots, and the preview column: our outfit on the Inspect window's 3D stage, posed by a hidden copy of our avatar playing the previewed entry with its layers over our own face, tail and deformer animations (the slot's stock animation while empty), framed upright and held still, turned by a drag; its left edge resizes it; "Updating inventory…" then "Set saved" show beside the entry's name; the world must show no second avatar, shadow, light or name tag. A window saved at the old one-column size opens once at the three-column size. Inventory operations use the normal mutation/acknowledgement path against the offline simulator. Examples never seed a user's inventory.
 - **`AURORA_DEMO_AO=unavailable`**: seeds a native AO, then at frame 360 applies the same in-place rename OpenSim sends on a Hypergrid teleport (`#Aurora` becomes `#Aurora (Unavailable)`, version −1). The AO window must still list its set. Inventory opens beside it on that renamed folder. Offline only; a reload while the folder is renamed finds no sets. The Legacy Viewer would make a second `#Firestorm` and `#AO` there; Aurora deliberately makes no twin `#Aurora`.
 - **`AURORA_DEMO_AO=folder-names`**: seeds an existing native AO (including all eight swimming slots) and an empty bridge directory under their previous `AO` / `Bridge` names. The real acknowledged startup edits must rename both to `#Aurora/Aurora AO` and `#Aurora/Aurora Bridge`; the AO selection and links remain unchanged. Opens the real inventory beside the AO after frame 360 with both sibling folders visible; capture at 1050 after bridge provisioning. Regression tests additionally cover an already worn current bridge retaining its folder/item/object identity and valid handshake without another copy/upload/detach, new-name precedence, pending/failed acknowledgements, an authoritative empty old AO and old interrupted-import protection. Human grid validation: confirm the two existing folders are renamed on login, the selected set and animations still work, and a second login creates no duplicate folder or legacy AO import.
 - **`AURORA_DEMO_AO=folder-names-wait`**: uses the same cached old native folders but withholds both inventory services until frame 720. Capture at 450: `AO` and `Bridge` are unchanged, the selected set still works and no metadata edit is sent. Capture at 1200: both folders have their new names and the bridge reaches Ready after its five-second inventory save. The factory must wait beyond its normal timeout if services are delayed, rename an already worn controller without replacing its identities, and still time out a request that was actually sent. The readiness gate is shared with AO startup; running/ready bridge commands continue independently of inventory availability. Offline only.
@@ -5094,7 +5094,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PARCEL_ENV=<mode>` | Environment saved for a parcel, walking off it and back |
 | `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, a worn emitter, an aura against the avatar, or particle load |
 | `AURORA_DEMO_PLANAR=1` | Slabs with planar texture mapping |
-| `AURORA_DEMO_LOD_FADE=1` | Spheres and tori along the path, our avatar walking forward and back: their levels of detail change both ways (smooth changes, `AURORA_LOD_FADE`) |
+| `AURORA_DEMO_LOD_FADE=1` | Glowing spheres, tori and two Linden trees along the path, our avatar walking forward and back: their levels of detail change both ways (smooth changes, `AURORA_LOD_FADE`) |
 | `AURORA_DEMO_PBR_OVERRIDE=1` (or `alpha`) | GLTF material override (`alpha`: overrides with a zero base color alpha) |
 | `AURORA_DEMO_PBR_METAL=1` | White PBR metal, polished to rough, and a cube with an occlusion map |
 | `AURORA_DEMO_GLOSSY_BUMPS=1` | An upright polished PBR panel with a bump normal map, seen along its face (ray-traced reflections) |
@@ -5167,16 +5167,21 @@ both open states and the selection count. Capture at frame 620.
 
 ### Details
 
-- **`AURORA_DEMO_LOD_FADE=1`** (`demo_lod_fade.rs`): four spheres on the
-  left of the path and four tori on the right, from 8 to 24 m ahead of the
-  start (`AURORA_DEMO_POS` moves them with it), laid out for the default
-  LOD factor (2). From frame 300 our avatar walks forward for 4 s, then
-  back for 4 s, and again: each shape crosses a threshold of level of
-  detail both ways. Watch their outlines as they change: with
-  `AURORA_LOD_FADE=1` the facets dissolve into the next level in a quarter
-  of a second, under TAA, FSR or DLSS as a fade, otherwise as a fine
-  screen door, and no shape switches back as soon as the avatar turns
-  back; with `AURORA_LOD_FADE=0` they pop at once, as in Firestorm.
+- **`AURORA_DEMO_LOD_FADE=1`** (`demo_lod_fade.rs`): four glowing spheres
+  on the left of the path and four tori on the right, from 8 to 24 m ahead
+  of the start, and two Linden trees 14 m ahead and 7 m off the path, an
+  oak on the left and a pine on the right, with the stand-in textures of
+  `AURORA_DEMO_PLANTS` (`AURORA_DEMO_POS` moves them all with it), laid
+  out for the default LOD factor (2) and trees factor (0.5). From frame
+  300 our avatar walks forward for 4 s, then back for 4 s, and again: each
+  shape crosses a threshold of level of detail both ways, each tree two.
+  Watch their outlines as they change: with `AURORA_LOD_FADE=1` the facets
+  and the branches dissolve into the next level in a quarter of a second,
+  under TAA, FSR or DLSS as a fade, otherwise as a fine screen door, the
+  spheres' glow holds steady through it, and no shape switches back as
+  soon as the avatar turns back (the trees keep the Second Life viewer's
+  thresholds, without that margin); with `AURORA_LOD_FADE=0` they pop at
+  once, as in Firestorm.
 - **Fog (`AURORA_FOG`, `AURORA_FOG_TIER`, `AURORA_DEMO_FOG`)**: the Fog card
   of the Aurora Weather window, for this viewer only. `AURORA_FOG=<0..1>`
   turns it on at that thickness, `AURORA_FOG_TIER` chooses height fog, the
@@ -6074,6 +6079,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_CROWD=<n>[,busy]` or `<n>,<worn>[,<triangles>]` | Sync load test: n avatars; with `busy` what the sync still places itself, with `<worn>` avatars dressed in rigged meshes |
 | `AURORA_DEMO_MATERIAL_ARRIVALS=<seconds>` | The crowd's worn prims and meshes use a legacy material, and a material nobody uses arrives every `seconds` |
 | `AURORA_DEMO_IMPOSTOR_FLIP=<seconds>` | The avatar limit alternates between its setting and one every `seconds` |
+| `AURORA_DEMO_EDGE_FADE=<seconds>[,<near m>,<far m>]` | Rows of objects, and a draw distance that goes out and back every `seconds` |
 | `AURORA_DEMO_OVERDRAW=<n>` | Overdraw test: n rows of opaque walls |
 | `AURORA_DEMO_ALPHA_MASK_AB=<shape>:<layers>:<mode>[:touch]` | Static layered alpha faces for the offline Mask/Blend A/B (#1696); `marsh:<tufts>`: cut-out grass in and by the lagoon (#3442); `shells:<layers>[:white][:inside]`: faint spheres one inside the other, seen from outside or from within (#5563) |
 | `AURORA_DEMO_ALPHA_SORT=<mode>` | Original three-face DAE/PNG fixture in the world or worn as a HUD |
@@ -6232,6 +6238,14 @@ both open states and the selection count. Capture at frame 620.
   `AURORA_DEMO_CROWD=52,100`, `AURORA_DEMO_HAIR=3` and `AURORA_SYNC_CHECK=1`,
   the `impostor pictures` line must count no stale picture, centre or anchor
   (`AURORA_IMPOSTOR_POSES`).
+- **`AURORA_DEMO_EDGE_FADE=<seconds>[,<near m>,<far m>]`** (48 and 120 m
+  by default): boxes, cylinders, panes of glass and glowing lamps across the
+  region, and a draw distance that goes from near to far and back, `seconds`
+  each way, so that they keep coming and going where they stand. Without
+  `AURORA_OBJECT_FADE=1` they appear and vanish at once: the before. With it
+  each takes 0.4 s: look for a smooth fade under TAA and FSR and a still
+  stipple under the others, no hole in a solid object that stays, no glow left
+  behind by a lamp, and nothing from beyond the draw distance that flashes up.
 - **Crowded avatar impostor capacity (#1579)**: Use `AURORA_DEMO_CROWD=120`, `AURORA_DEMO_ANIMESH=1` and
   `AURORA_DEMO_IMPOSTOR_FLIP=3`. Keep Fully rendered avatars at 16. Turn the
   camera through the crowd and back: visible avatars must retain a picture, or a
@@ -6343,7 +6357,7 @@ both open states and the selection count. Capture at frame 620.
   fades smoothly all around, from nearly clear to nearly opaque. Cut at
   the mask's threshold instead, it would show as a hard-edged half band,
   or vanish (#1492). The default camera looks at our avatar's back.
-- **`AURORA_DEMO_MASK_ZERO=1`**: the "Auto: mask" panel of the plaza (round
+- **`AURORA_DEMO_MASK_ZERO=1`**: the "Automatic: mask" panel of the plaza (round
   holes of alpha 0) gets a Mask legacy material with a cutoff of 0 and the
   hover text "Mask (cutoff 0)". The Legacy Viewer keeps every texel at or
   above the cutoff (`alpha < minimum_alpha` in materialF.glsl and
@@ -6606,7 +6620,7 @@ both open states and the selection count. Capture at frame 620.
   renderer makes first, in scopes of its own, before egui's renderer and
   anything else (`gpu_alloc::mapped_buffer_refused`), counts as refused, as
   on a card already full when the viewer opens (another viewer holding it,
-  #3867). The start stops with the message box "Aurora Viewer cannot start"
+  #3867). The start stops with the message box "Could not start Aurora Viewer"
   that says the video memory is full and which programs to close (no driver
   advice), and the log says `egui buffers: refused by AURORA_GPU_OOM_UI`
   then `renderer initialisation failed: the graphics card's video memory is
@@ -7201,7 +7215,7 @@ Objects outside the viewer's received scene cannot be enumerated by this window.
 
 `AURORA_DEMO_TOOLBAR=contexts-bug|contexts-menu|contexts-navigation|contexts-status|contexts-balance|contexts-clock|contexts-fps|contexts-media|contexts-music|contexts-volume|contexts-notifications|contexts-inventory`
 right-clicks the actual control at frame 400. Every context has the same
-sections: the control's own actions, Button settings (Remove this button),
+sections: the control's own actions, Button settings (Remove button),
 Block settings with the block's type, Lock interface (a closed lock ticked,
 an open lock unticked), then Customize interface last; a bar's own control
 (address bar, clock, volume…) included. Split, merge, Edit block…, Remove
@@ -7257,7 +7271,7 @@ offline bar captures. Real preset clicks must update the complete look, preserve
 non-interface settings, honor layout locks and survive restart. Clicking a
 selected toolbar control must not add an action strip or move the search/catalogue.
 The redundant Add block spacing entry is absent; split before/after still works.
-`notecard-save|notecard-library|notecard-library-load|notecard-roundtrip|notecard-roundtrip-legacy|notecard-import-picker|notecard-import|notecard-invalid|notecard-export|notecard-readable|notecard-migration` use the editor's saved-interface controls with a list kept in memory (the scenarios write nothing to the demo profile's `interfaces.json`) and synthetic inventory only. `notecard-save` opens the Save dialog. `notecard-library` saves the bars as an interface of the PC's list: it appears below the built-in presets, and nothing is sent to the inventory. "Import from notecard" and "Export to notecard" end the editor's first row, right of Save and Delete: named in full where the row keeps the selected interface's name whole, else "Import" and "Export", else their two icons (narrow window, or Save and Delete both shown). `notecard-library-load` switches layouts after saving so a real click on that saved entry must restore the original arrangement, without a download. The roundtrips save, switch to the opposite Aurora/Legacy bar base and change the toolbar, then load the saved interface: `notecard-roundtrip` restores Aurora bars from Legacy; `notecard-roundtrip-legacy` restores Legacy bars from Aurora. Neither displays a message. `notecard-import-picker` opens the notecard picker of "Import from notecard", under that title and with an "Import" button. `notecard-import` imports the demo's interface notecard: its interface joins the list under the notecard's name, a message says so and the bars do not change. `notecard-invalid` imports the other notecard: it is refused and nothing is added. `notecard-export` saves then exports: the `#Aurora/Aurora Interfaces` folders are created, one notecard named after the interface is written and a message names the folder. `notecard-readable` opens that notecard in the native notecard editor: technical JSON must have indentation and line breaks, with no added prose or comments. `notecard-migration` gives the demo account a folder of two interface notecards and one other notecard, as an account had before the list was kept on the PC: the two interfaces appear in the list under their names, nothing is shown and the inventory is unchanged. The version-2 JSON requires `base: aurora` or `base: legacy`; old cards are unsupported. Invalid data must retain the current layout and list. Outside these scenarios the demo keeps its list in the demo profile's `interfaces.json`: an interface saved by hand is still there at the next launch. On the grid, with two accounts of the same PC, the human checks: at each account's first login after the update, the interfaces of its `#Aurora/Aurora Interfaces` notecards appear once in "Saved interfaces" (log line `saved interfaces: reading … notecard(s)`), with no duplicate for an interface both accounts hold, nothing changed in the inventory, and nothing read at the next login; each account sees, loads, saves over and deletes the other's interfaces; each account finds its own bars and selected interface back at login, an unsaved change included, whatever the other chose meanwhile; an interface the other account saved over comes at the next login unless this account has unsaved changes; one the other account deleted leaves the bars as a custom interface; "Export to notecard" creates or replaces the notecard of the interface's name in the folder and refuses a no-modify or twice-present one; "Import from notecard" of that notecard on the other account adds nothing when the interface is already there, adds "Name (2)" for a different interface of that name, and refuses a no-copy notecard; under RLVa's @viewnote the import is unavailable while saved interfaces still load; with two viewers open on the two accounts, a save in one shows in the other's list within seconds. Documents are versioned and limited to the native 65,536-byte text limit; loading never executes their commands.
+`notecard-save|notecard-library|notecard-library-load|notecard-roundtrip|notecard-roundtrip-legacy|notecard-import-picker|notecard-import|notecard-invalid|notecard-export|notecard-readable|notecard-migration` use the editor's saved-interface controls with a list kept in memory (the scenarios write nothing to the demo profile's `interfaces.json`) and synthetic inventory only. `notecard-save` opens the Save dialog. `notecard-library` saves the bars as an interface of the PC's list: it appears below the built-in presets, and nothing is sent to the inventory. "Import from notecard" and "Export to notecard" end the editor's first row, right of Save and Delete: named in full where the row keeps the selected interface's name whole, else "Import" and "Export", else their two icons (narrow window, or Save and Delete both shown). `notecard-library-load` switches layouts after saving so a real click on that saved entry must restore the original arrangement, without a download. The roundtrips save, switch to the opposite Aurora/Legacy bar base and change the toolbar, then load the saved interface: `notecard-roundtrip` restores Aurora bars from Legacy; `notecard-roundtrip-legacy` restores Legacy bars from Aurora. Neither displays a message. `notecard-import-picker` opens the notecard picker of "Import from notecard", under that title and with an "Import" button. `notecard-import` imports the demo's interface notecard: its interface joins the list under the notecard's name, a message says so and the bars do not change. `notecard-invalid` imports the other notecard: it is refused and nothing is added. `notecard-export` saves then exports: the `#Aurora/Aurora Interfaces` folders are created, one notecard named after the interface is written and a message names the folder. `notecard-readable` opens that notecard in the native notecard editor: technical JSON must have indentation and line breaks, with no added prose or comments. `notecard-migration` gives the demo account a folder of two interface notecards and one other notecard, as an account had before the list was kept on the PC: the two interfaces appear in the list under their names, nothing is shown and the inventory is unchanged. The version-2 JSON requires `base: aurora` or `base: legacy`; old cards are unsupported. Invalid data must retain the current layout and list. Outside these scenarios the demo keeps its list in the demo profile's `interfaces.json`: an interface saved by hand is still there at the next launch. On the grid, with two accounts of the same PC, the human checks: at each account's first login after the update, the interfaces of its `#Aurora/Aurora Interfaces` notecards appear once in "Interface layouts" (log line `saved interfaces: reading … notecard(s)`), with no duplicate for an interface both accounts hold, nothing changed in the inventory, and nothing read at the next login; each account sees, loads, saves over and deletes the other's interfaces; each account finds its own bars and selected interface back at login, an unsaved change included, whatever the other chose meanwhile; an interface the other account saved over comes at the next login unless this account has unsaved changes; one the other account deleted leaves the bars as a custom interface; "Export to notecard" creates or replaces the notecard of the interface's name in the folder and refuses a no-modify or twice-present one; "Import from notecard" of that notecard on the other account adds nothing when the interface is already there, adds "Name (2)" for a different interface of that name, and refuses a no-copy notecard; under RLVa's @viewnote the import is unavailable while saved interfaces still load; with two viewers open on the two accounts, a save in one shows in the other's list within seconds. Documents are versioned and limited to the native 65,536-byte text limit; loading never executes their commands.
 `notecard-preset-clean|notecard-preset-dirty|notecard-preset-personal|notecard-preset-selector|notecard-preset-delete`
 exercise preset identity, unsaved changes, a saved interface and its Save
 selector, on the same in-memory list. The editor shows the active name, highlights its
@@ -7325,7 +7339,7 @@ keeps working once its item is deleted, and on an account that never had it. Any
 other names the item's place, and works on an account that has an item of that
 name in folders of those names.
 
-`AURORA_DEMO_TOOLBAR`: `1` opens the "Buttons and menus" window at frame 300;
+`AURORA_DEMO_TOOLBAR`: `1` opens the "Customize interface" window at frame 300;
 `split-controls` shows the independent status, balance, clock, FPS and three
 audio controls in the composed top row. `split-controls-side` and
 `split-controls-bottom` move those controls to the sides and bottom;
@@ -7703,7 +7717,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RLVA=enabled` | Scripted restrictions and the global opt-in in Preferences > RLVa |
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
-| `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics profile dialog/list |
+| `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
 | `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else in the ring under the top bars |
 | `AURORA_DEMO_GRIDS=1\|pages` | Opens the grid manager with synthetic metadata |
 | `AURORA_DEMO_TOOLBOX=1`, `edit` or `<target>:<tool>` | Opens the Dev Toolbox (Customize, or a target and a tool pressed) |
@@ -7723,7 +7737,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_DEBUG_SETTINGS=1`, `warning` or `<search>` | Opens the Debug Settings window (toolbar `settings_debug`) |
 | `AURORA_DEMO_BUY_CURRENCY=<mode>` | Demo balance and "Buy L$" window |
 | `AURORA_DEMO_CURRENCY=<symbol>` | An OpenSim grid's own money symbol (KC, OS$…) shown in place of L$ |
-| `AURORA_DEMO_BUY_LAND=<mode>[:confirm]` | Plaza parcel for sale and "Buy Land" window |
+| `AURORA_DEMO_BUY_LAND=<mode>[:confirm]` | Plaza parcel for sale and "Buy land" window |
 | `AURORA_DEMO_BUY_PASS=sell\|none\|own` | The ground menu's "Buy access" on the plaza parcel |
 | `AURORA_DEMO_PAY=<mode>` | Demo balance and the Pay window of a resident or a group |
 | `AURORA_DEMO_MONEY_TRACKER=<mode>` | The money tracker on a session of payments, in either look |
@@ -7760,7 +7774,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_GPU_RECOVERY=1` / `=0` | Recover from a GPU device loss on a new window and device, or close, whatever Preferences › Graphics says (on by default) |
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
 | `AURORA_DEMO_SAFE_GRAPHICS=offer\|active` | The safe graphics card on the login screen |
-| `AURORA_DEMO_PHOTO_QUALITY_CRASH=1` | The "Photo quality turned off" card on the login screen |
+| `AURORA_DEMO_PHOTO_QUALITY_CRASH=1` | The "Photo quality is off" card on the login screen |
 | `AURORA_DEMO_CAMERA_LIMITS=1` | The "Camera limits are back on" card on the login screen |
 | `AURORA_DEMO_SOFTWARE_GPU=<case>` | As if a software renderer drew: its login card, Preferences › Graphics note and stall box (`failed`, `cannot-present`, `gone`, `none`, `chosen`) |
 | `AURORA_DEMO_UPDATE_MAINTENANCE=<mode>` | Announces a cache invalidation and/or a reset |
@@ -7812,7 +7826,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
 | `AURORA_DEMO_LURE=<case>` | Teleport offers and requests received |
-| `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Content rating changed, the server's answer |
+| `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Maturity rating changed, the server's answer |
 | `AURORA_DEMO_TELEPORT_ACCESS=entry\|region\|lure[:accept]` | A teleport refused for its content rating, and its prompt |
 | `AURORA_DEMO_HOME=<outcome>[:set]` | World › Set Home to Here and the region's answer |
 | `AURORA_DEMO_USERINFO=hidden\|liaison\|opensim\|fail\|savefail` | Preferences › Privacy › Visibility, the account settings the grid keeps |
@@ -8226,7 +8240,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   frame 400, with `--language fr` and `--language en`.
 - **`AURORA_DEMO_DEBUG_SETTINGS`**: opens Debug Settings at the first frame.
   `1`: past the warning, nothing typed. `warning`: on the warning, with its
-  "Do not show this warning again". Any other value is typed in the search and
+  "Do not show again". Any other value is typed in the search and
   its first match is chosen: `colors.chat_direct` shows the colour swatch,
   `camera.camera_offset` three numbers, `language` a text field, `show_huds` a
   switch. A value the setting's type refuses (`update_mode` = `x`) shows the
@@ -8263,7 +8277,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   point, over everything and never in a photo.
 - **`AURORA_DEMO_QUICKPREFS=1`**: opens Quick preferences at the first
   frame, as the toolbar's button does. Top to bottom: Draw distance, Particles,
-  Avatar physics detail, Level of detail, Fully rendered avatars, Avatar name
+  Avatar physics level of detail, Level of detail, Fully rendered avatars, Avatar name
   tags (Off / On / Briefly), Show look-at targets; a line; Hover Height
   (greyed in demo: the plaza region offers no height adjustment), Maximum
   bandwidth, Maximum avatar complexity ("Unlimited" at the right end); a
@@ -8299,10 +8313,10 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   L$, Pay, Buy Land, prices. Combine with `AURORA_DEMO_BUY_CURRENCY` or
   `AURORA_DEMO_PAY` to see the windows.
 - **`AURORA_DEMO_BUY_LAND=<mode>[:confirm]`**: the plaza parcel (16384 m²) is for sale
-  by a demo resident for L$ 4,500, with its objects, and "Buy Land" opens on it.
+  by a demo resident for L$ 4,500, with its objects, and "Buy land" opens on it.
   The land service is simulated: nothing is sent, the purchase only moves
   the demo balance and gives the parcel to the avatar (About Land then shows
-  it as yours). The demo estate has a covenant: Purchase stays greyed out
+  it as yours). The demo estate has a covenant: Buy stays greyed out
   until "I agree" is ticked. `rich`: L$ 12,000, enough to buy, a "click"
   confirmation. `short`: L$ 1,200; the third step proposes the L$ 3,300
   missing with their estimated cost, an amount typed again is estimated
@@ -8401,7 +8415,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 - **`AURORA_DEMO_IMPORTS=quick-texture|quick-texture-free|quick-texture-preview|quick-texture-preview-free`**
   runs the toolbar's "Import textures" on two copies of the demo image, at
   L$10 each or free (`-free`), with no import window. `quick-texture` asks
-  "Import 2 textures for L$20?" and `quick-texture-free` sends them at once,
+  "Upload 2 textures for L$20?" and `quick-texture-free` sends them at once,
   as with the image preview setting off (its default). The `-preview` modes
   turn that setting on for the launch, without saving it: the image preview
   (Firestorm's LLFloaterImagePreview) opens, even when free, with "Image 1 of
@@ -8584,9 +8598,9 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   cancelled drafts remain; no real transfer or payment.
   `bulk-failed` is `bulk` on a server that leaves the first upload without
   an answer once, as after an HTTP 500: untick `mesh-demo` (or calculate its
-  fee), press Import and confirm. The failed
+  fee), press Upload and confirm. The failed
   row shows its error and is no longer ticked, the rows behind it are
-  cancelled, and the price and Import follow the rows that are left: after
+  cancelled, and the price and Upload follow the rows that are left: after
   "Resume remaining files", and for a file added afterwards. "Resume this
   draft" on the failed row ticks it again.
   `mesh-physics` shows the physics shape and its edges; `mesh-degenerate`
@@ -8799,7 +8813,7 @@ including gesture help, LOD results/percentages, collision captions, Avatar
 counts and quote metrics. Check that LOD rows remain on one line in the wider
 mesh window and collision captions wrap without reducing their font size. Also
 open the mesh inspector in a short viewer window at 100% and fractional Windows
-DPI, then leave it untouched on each tab, including Collisions before/after a
+DPI, then leave it untouched on each tab, including Physics before/after a
 fee quote. The frame, preview and summary must settle without manually resizing;
 scrolling the tab content must leave the header and summary fixed, with no
 second outer details scroll bar.
@@ -8855,7 +8869,7 @@ failure. Grid validation and any paid upload are performed by the human.
 - **`AURORA_DEMO_INVENTORY=hover-photo|hover-photo-object|aurora-hover-photo|aurora-hover-photo-object`**:
   hover the synthetic texture or an object with a saved picture after frame 600.
   Capture after frame 700. Both layouts must show the image without selecting
-  or opening the item. Preferences > Inventory > Show pictures on hover is off
+  or opening the item. Preferences > Inventory > Show thumbnails on hover is off
   by default, like the text tooltips: turn it on (the text tooltips may stay
   off, the picture then shows alone); disabling it retains the text tooltip and
   stops picture requests.
@@ -8934,8 +8948,8 @@ failure. Grid validation and any paid upload are performed by the human.
   (Ctrl+Shift+N), each undone (the copy, link and folder go to the Trash,
   never purged) and redone; the Trash's entry menu offers "Restore to
   Right-click tests" for an entry deleted from there, and the plain Restore
-  for one whose folder is gone; the Purge and Empty Trash confirmations say
-  Undo cannot bring them back. Wearing an item then undoing the change that
+  for one whose folder is gone; the Delete permanently and Empty Trash confirmations say
+  "This cannot be undone." Wearing an item then undoing the change that
   made it is refused with the reason, the step kept.
 - **`AURORA_DEMO_INVENTORY=aurora-explorer-tabs|aurora-explorer-split`**:
   `-tabs` opens the explorer in the right-click tests folder with three
@@ -8949,7 +8963,7 @@ failure. Grid validation and any paid upload are performed by the human.
   opens as a window of its own there; that window's tab dragged onto the
   main window's strip goes back, and the window closes. `-split` opens the
   dual-panel layout with two explorers (the right one in the subfolder)
-  and an item's menu with Copy / Move to the other pane; check the Undo of
+  and an item's menu with Copy / Move to other pane; check the Undo of
   such a move, that the narrow panes keep their breadcrumb and columns, and
   that Tab in one pane's list gives the keyboard to the other's. In any
   explorer: Ctrl-drag of an item copies it (a log line `inventory drop:`
@@ -9124,14 +9138,14 @@ failure. Grid validation and any paid upload are performed by the human.
 - **`AURORA_DEMO_NOTIF=1`**: the "Aurora lantern" offer is from a
   resident: the object is already in the inventory (Objects folder) when
   the offer arrives. "Keep", or closing the offer in the list, leaves it
-  there; "Reject" sends it to the Trash. With `AURORA_DEMO_INVENTORY=offer`,
+  there; "Decline" sends it to the Trash. With `AURORA_DEMO_INVENTORY=offer`,
   the inventory opens on the received object and the offer is still to be
   answered; `offer-reject` rejects it at frame 700, then shows the object in
   the Trash. Take the screenshot after frame 900. With
   `AURORA_DEMO_INVENTORY=offer-card`, the offer's card shows in the giver's
   conversation, opened in sight (Orion Example in the demo's names, Violet
   Wolf in the offer's entry): "gives you « Aurora lantern »", "Object",
-  Keep / Reject, and no toast. `offer-card-keep` keeps it from the card at
+  Keep / Decline, and no toast. `offer-card-keep` keeps it from the card at
   frame 700: the card greys with "Kept" and the entry leaves the list.
   The kept card offers "Show in inventory"; clicking it opens Inventory on
   the received object, clearing filters and expanding its parent path.
@@ -9168,9 +9182,9 @@ failure. Grid validation and any paid upload are performed by the human.
   off, with both sub-options checked and disabled. Test all four combinations
   of `auto_accept_inventory_chat` / `auto_accept_inventory_notify` in the
   isolated profile; closing a receipt must never send another acceptance.
-- **`AURORA_DEMO_NOTIFS=object|object-own|object-group|object-history|legacy-object`**: one object inventory offer at frame 700, with the source name, owner and item. `object` shows Accept, Discard and Mute Owner; `object-own` omits owner blocking for our own object; `object-group` uses a group owner; `object-history` refuses the gift and opens History at frame 850, retaining the clickable owner; `legacy-object` exercises the same gift in Legacy toasts. Capture at frame 900 in English and French. Identity names are underlined links to their native profiles; clicking a name keeps the offer pending.
+- **`AURORA_DEMO_NOTIFS=object|object-own|object-group|object-history|legacy-object`**: one object inventory offer at frame 700, with the source name, owner and item. `object` shows Accept, Discard and Block owner; `object-own` omits owner blocking for our own object; `object-group` uses a group owner; `object-history` refuses the gift and opens History at frame 850, retaining the clickable owner; `legacy-object` exercises the same gift in Legacy toasts. Capture at frame 900 in English and French. Identity names are underlined links to their native profiles; clicking a name keeps the offer pending.
 - **`AURORA_DEMO_NOTIFS=group-notice|legacy-group-notice|group-notice-saved|group-notice-chat`**: two group notices at frame 700. Aurora Builders (no insignia: the group glyph) from Tess Touch without an attachment, then Northern Wolves (its insignia beside the title) from Orion with a "Texture kit" object attached. Each card is titled "group : subject", its text starts with "Sent by" and the sender, both names are links; the attachment row shows its icon, name and kind with "Save to inventory" beside it, or under it when a long translation leaves the name no room. `legacy-group-notice` shows them in the Legacy toasts; `group-notice-saved` saves the attachment at frame 850: the card stays out with a greyed "Saved". `group-notice-chat` closes both cards at frame 760 and shows the Aurora Builders chat (opened by Nova's invitation): its notice left a system line, "Group Notice Sent by: Tess Touch", the subject and the text, not counted as unread (Preferences › Chat › Groups and blocking, "Group notices in group chat" and "With their subjects and authors", both on); Northern Wolves has no chat open, so its line went to the group's transcript only. Capture at frame 760 (900 for `group-notice-saved` and `group-notice-chat`) in English and French.
-- **`AURORA_DEMO_NOTIFS=fees|fees-answered|fees-short`**: at frame 700, an invitation to Lagoon Sailing Club with a L$ 50 membership fee ("Membership fee" under its text, "Join · L$ 50" on its button) and a tip jar of Tess Touch asking to take L$ and animate the avatar: titled "Warning: access to your account", the warning then the other permission, Deny as the main button and Allow access beside it. `fees-answered` answers at frame 850: the invitation is replaced by "Join the group" naming the cost (Join / Cancel), the question is denied and the nearby chat tells it ("… has been denied permission to: Take L$ from your account."). `fees-short` asks L$ 5000: Accept at frame 850 leaves the invitation and adds "You do not have enough L$ to join this group". Capture at frame 760 (`fees`) or 900.
+- **`AURORA_DEMO_NOTIFS=fees|fees-answered|fees-short`**: at frame 700, an invitation to Lagoon Sailing Club with a L$ 50 membership fee ("Membership fee" under its text, "Join for L$50" on its button) and a tip jar of Tess Touch asking to take L$ and animate the avatar: titled "Warning: access to your account", the warning then the other permission, Deny as the main button and Allow access beside it. `fees-answered` answers at frame 850: the invitation is replaced by "Join the group" naming the cost (Join / Cancel), the question is denied and the nearby chat tells it ("… has been denied permission to: Take L$ from your account."). `fees-short` asks L$ 5000: Accept at frame 850 leaves the invitation and adds "You do not have enough L$ to join this group". Capture at frame 760 (`fees`) or 900.
 - **`AURORA_DEMO_NOTIFS=pie-toasts|legacy-pie-toasts`**: ToastGap and PieMenuOpacity (Preferences › Chat › Toasts › "Gap between toasts"; Preferences › Appearance › Opacity › "Override the pie menu’s opacity" and "Pie menu"). At frame 600 the gap goes to 20 px (7 by default), the pie's opacity override on at 50 %, and four toasts arrive: two notices, an inventory offer from Orion and Orion coming online. At frame 630 the pie menu opens in the middle of the window. `pie-toasts` shows them in Aurora's style: the cards under the bell and the friend's toast, each 20 px apart (and 20 px above the nearby chat lines); `legacy-pie-toasts` in the Legacy toasts, top right, 20 px apart. The pie shows the scene through it in both. Capture at frame 700. For the human test, move the gap slider from 0 to 30 and the pie slider with the toasts or the pie out: the stack and the pie follow at once.
 - **`AURORA_DEMO_NOTIFS=purchase|purchase-open`**: a Marketplace purchase delivered at frame 700, in the grid's words, from no sender (#1604), with the demo inventory loaded just before. The nearby chat shows it as a notice (the box of items in compact rows, no "System" sender with its letter); "Received Items" in its text is a link to that folder. `purchase-open` clicks the link at frame 760: the inventory opens on its Received tab. Capture at frame 740 (`purchase`) or 820 (`purchase-open`).
 - **`AURORA_DEMO_NOTIF_WIDTH=<px>`**: the width of Aurora's notification center for this run, as if dragged by its grip (the left edge of its list and cards): wider than the default, it grows to the left, within the window; 0 or a narrower value gives the default width. The setting (`notification_width`) is neither read nor saved in that run, so the grip does not move it. With `AURORA_DEMO_NOTIFS=list`, capture at frame 760 at 360 (the default) and 560: the list, its cards and their buttons fill the wider panel, its right edge still under the bell.
@@ -9268,15 +9282,15 @@ failure. Grid validation and any paid upload are performed by the human.
 - **`AURORA_DEMO_SIM_VERSION=1|on`**: the region tells its simulator
   version at frame 640 (the first one, never told), then another one at
   700, as after a teleport to a region on another release. `1` follows
-  Preferences › Confirmations › Simulator version change, off by default:
+  Preferences › Confirmations › Server version change, off by default:
   no notice comes. `on` turns it on for this run only (the setting is not
-  saved): the "Simulator version changed" card arrives at 700 with both
+  saved): the "Server version changed" card arrives at 700 with both
   versions. Capture with `AURORA_FPS_LIMIT=60` at 760.
 - **`AURORA_DEMO_ABOUT=info|licences|libraries[:end]`**: the About window
   (`ui/about.rs`) opens at frame 600 on the tab asked for (`info` when the
   value is anything else); `:end` scrolls the tab to its last card. Info shows the demo region and simulator, the
   computer once `system_info.rs` has read it in the background (a
-  "Reading…" line for a moment), and "Copy to clipboard"; Licences lists
+  "Reading…" line for a moment), and "Copy"; Licences lists
   NOTICE.md, a card per heading; Libraries shows THIRD-PARTY-LICENSES.md
   as text (the crates, then the licence texts). Capture at frame 700 with
   `AURORA_FPS_LIMIT=60`, in `--language en` and `fr`.
@@ -9380,7 +9394,7 @@ failure. Grid validation and any paid upload are performed by the human.
   (never saved): 700 stays at the tint, 900 flashes. `still` turns Reduce
   motion on for the run: the button holds the top of a rise for the four
   seconds instead of rising and falling. `menu` right-clicks the button at
-  700: "Open conversations", then "Don't flash for nearby chat" (unchecked).
+  700: "Open conversations", then "Do not flash for nearby chat" (unchecked).
   Capture with `AURORA_FPS_LIMIT=60` at `690,715,730,915,1200` (715 and 915:
   the top of a rise; 730: its bottom), `760` for `menu`.
 - **`AURORA_DEMO_CONV_OPTIONS=aurora|compact|bubbles|legacy[:on][:group|nova]`**: the
@@ -10124,7 +10138,7 @@ failure. Grid validation and any paid upload are performed by the human.
   at frame 650: the log shows the group's members, roles and pairs asked
   first, then `demo group: ban action` once they came, and the nearby chat
   "You ejected Tess…". `error` forbids her text at frame 650 and the demo
-  refuses it: the group chat shows "Error while moderating.".
+  refuses it: the group chat shows "Could not complete the moderation action.".
   In every mode we may also manage bans in the Northern Wolves, so the
   menu adds "Ban from all my groups" under Ban member. `ban-all` and
   `unban-all` show at frame 650 the question about a ban (or its lifting)
@@ -10224,7 +10238,7 @@ failure. Grid validation and any paid upload are performed by the human.
   Share and Pay; `group` (`aurora` or `bubbles:group`): Close, Voice call,
   the transcript, Group profile, Activate group (greyed for the active
   one), Stop receiving its chat, Leave group; `conference`
-  (`aurora:conference`): Close, Hang up during its call, the transcript;
+  (`aurora:conference`): Close, Leave call during its call, the transcript;
   `local`: the nearby transcript. All four menus and the Conversations
   toolbar button offer **Close all IM conversations** while an IM is open.
   Nearby chat stays open. With `AURORA_DEMO_CALL=p2p`, wait for the call
@@ -10390,7 +10404,7 @@ failure. Grid validation and any paid upload are performed by the human.
   its own list, empty here. Searching `none` shows the empty grid, the
   popup the same size. `menu`:
   the picker closed, the GIF button's right-click menu open ("Hide the GIF
-  button", "GIF settings…"). `nokey`: the real settings without a key: no
+  button", "GIF settings"). `nokey`: the real settings without a key: no
   GIF button, only the emoji one. `net`: the real services, with the keys
   entered in Preferences › Chat › GIFs (the button shows once one is
   entered); network needed, and a free test key allows about 100 requests
@@ -10576,7 +10590,7 @@ failure. Grid validation and any paid upload are performed by the human.
   by the human, outside the demo.
 - **`AURORA_SPLASH=0|1`**: the startup splash (`splash/`) is the small
   window a launch shows before the renderer: the logo, a progress bar and
-  the step (`Starting…`, `Reading the settings…`, `Preparing the graphics
+  the step (`Starting…`, `Loading the settings…`, `Preparing the graphics
   card…`, `Compiling shaders (n/total)…`, `Loading the interface…`). It
   is another process of the same executable (`--splash`), drawn on the
   CPU, and closes when the viewer's window shows its first frame. `0`:
@@ -10683,7 +10697,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   channel sees it, with its notes since a nightly has no news (the other
   modes take the newest built-in news as the release's own: its summary
   and date); `grace` is the offer below a new minimum version during
-  its grace period (12 h left): "Sign in anyway" and "Update", no "Skip".
+  its grace period (12 h left): "Log in anyway" and "Update", no "Skip".
   `protected` is the offer on an installation that cannot replace itself
   (a folder this account cannot write, a sandbox): the reason in red and
   "Open the release page" instead of "Update" (here it only closes the
@@ -10691,7 +10705,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (`AURORA_PACKAGED`): "update through your package manager", "Skip this
   version" and "Later" only.
   "Update" animates a simulated progress; "Cancel" goes back to the
-  offer. No download and no file replacement. Login
+  offer. No download and no file replacement. Log in
   is inert and the login preferences stay intact.
   After "Skip this version" or "Later", the "Check for
   updates" button of the login screen's footer, bottom right beside Quit,
@@ -10931,11 +10945,11 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `AURORA_DEMO_LOGIN=cards` or `empty`: the login screen's card after a
   session that crashed (or was stopped) with the photo window's "Photo
   quality" on. The switch is turned off at start, as after a real crash;
-  "Turn it back on" puts it back, "OK" hides the card. Without the variable
+  "Enable photo quality" puts it back, "OK" hides the card. Without the variable
   the real state is shown: the crash root's `photo-quality-crash` mark,
   left by a failed session whose folder held `photo-quality` (written while
   the boost is on) and consumed at start, when Preferences › Graphics ›
-  "Turn photo quality off after a crash" is on (default).
+  "Disable photo quality after a crash" is on (default).
 - **Isolated real installation**: `scripts/test-update.ps1` prepares packages
   0.2.100 and 0.2.101 in `.scratch`, serves the second on loopback and
   launches the first.
@@ -11200,7 +11214,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (Nova's group call ringing: Join / Ignore), `call-p2p` (our call to Tess),
   `conference` (a voice conference with Tess and Nova), `new` (the menu of
   the "new conversation" button beside the column's search field open:
-  Private message, Group chat, Conference), `volume` (with `local`: the
+  IM…, Group chat, Conference), `volume` (with `local`: the
   volume's menu open, above the field; with `narrow` the button keeps
   its icon), `channel` (the "/0" channel chip shown, as Preferences ›
   Chat › Show the channel selector does), `friend-away` / `friend-offline`
@@ -11210,7 +11224,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Loup, and Clubbing, with Loup and Tess, both shown apart, Family the
   higher: the column opens with a FAMILY section holding the friend and
   Loup after Family's heart symbol, then CLUBBING with Tess after its
-  colour's dot, above Private messages; #1104). The calls are those of
+  colour's dot, above IMs; #1104). The calls are those of
   `AURORA_DEMO_CALL` and start 3 s after the login: capture at frame 780
   with `AURORA_FPS_LIMIT=60`. What to look for: the layout of the
   validated mockups (variant A, and B with `compact`); the column's entries, a message's right-click menu (copy, quote, its author's menu; no buttons and the arrow under the pointer) and the head's buttons all act
@@ -11336,7 +11350,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   card shows the frosted scene under the theme's tint, border and shadow,
   including beside the off-screen arrow. Opaque skins keep an opaque card.
   Hover the pin or its label for
-  "Click to remove beacon"; click either to remove it from the scene
+  "Remove beacon"; click either to remove it from the scene
   and mini-map. `beacon-offscreen` puts the destination behind the camera:
   a clickable direction arrow and its label stay within the screen.
   `beacon-click` presses the pin at frame 700 through the normal mouse
@@ -11388,7 +11402,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   teleport offer, friendship and report actions, followed by other native
   targets, plus bare profile/IM/payment/group/unknown URLs inside sentences
   as when pasting into the chat input. Their text must share the surrounding
-  words' baseline; the unknown command shows a localized "Unsupported link"
+  words' baseline; the unknown command shows a localized "Link is not supported"
   fallback, keeping its original URI in the context menu. Compare their
   persistent action icons in the conversation
   and local chat overlays without hovering, in English/French and each chat
@@ -11418,7 +11432,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   "General". `agree`: the server accepts, the list shows "General".
   `disagree`: the server keeps "Adult"; the request is sent three more times
   (the log shows each retry), then the list goes back to "General, Moderate,
-  Adult" and the notification list shows "Content rating not changed".
+  Adult" and the notification list shows "Maturity rating not changed".
   `fail`: the request fails, the same notice at once. A teleport asked
   meanwhile waits for the answer and is dropped on a failure.
 - **`AURORA_DEMO_TELEPORT_ACCESS=entry|region|lure[:accept]`**: the demo account's
@@ -11427,7 +11441,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   refuses it (capture at about 780). `entry` (TeleportEntryAccessBlocked):
   the notification "Teleport blocked" offers "Change and continue"; accepting
   sets the preference to "Adult" and the teleport starts again by itself
-  (the log shows `teleport: restarting the refused teleport`), then "Content
+  (the log shows `teleport: restarting the refused teleport`), then "Maturity
   rating changed" once it arrives. `region` (RegionTPAccessBlocked): "The
   location you've chosen is rated Adult." with "Allow Adult content", the
   same restart without the last notice. `lure`: an accepted teleport offer
@@ -11450,7 +11464,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 - **`AURORA_DEMO_USERINFO=hidden|liaison|opensim|fail|savefail`**: what the
   demo grid keeps of the account, for Preferences › Privacy › Visibility
   (with `AURORA_DEMO_OPTIONS=12`). Without it: seen online by everyone.
-  `hidden`: "Only friends and groups know I'm online" ticked; `liaison`:
+  `hidden`: "Only friends and groups know I am online" ticked; `liaison`:
   ticked and locked (a value the checkbox cannot change); `opensim`: another
   grid, the e-mail checkbox with the demo address instead of the button to
   the account's page; `fail`: the settings never come, the switches stay
@@ -11504,7 +11518,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   group (enabled: you are the owner), marketplace, Enable experience and
   Hide in search. Save is greyed until a field changes; Save answers as
   UpdateExperience and the Edit tab shows what was saved; Back or the close
-  button with changes asks "There are unsaved changes" (Save / Don't save /
+  button with changes asks "Unsaved changes" (Save / Do not save /
   Cancel). The profile's view shows the logo, the group and the marketplace
   address, with an Edit button. Capture after frame 520.
 - **`AURORA_DEMO_LURE=offer|request|god|answers|reject|offer-card|request-card|card-answered|notification-answered|legacy|exceeded|exceeded-continue|blocked`**:
@@ -11538,7 +11552,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   teleport starts at once and fails offline (two lines in the nearby chat).
   `answers`: her conversation is open with "Tess … declined your teleport
   offer" as a system line, without a notification; Nova's acceptance goes to
-  her transcript only. `reject`: "Reject teleport offers and requests" is on
+  her transcript only. `reject`: "Decline teleport offers and requests" is on
   for the session: an offer and a request arrive, nothing is shown (each
   sender gets the automatic answer). The demo writes transcripts only with
   `AURORA_DEMO_CHATLOG`.
@@ -11561,7 +11575,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 - **`AURORA_DEMO_PEOPLE=recent-save|recent-restore`**: run with the same task title. `recent-save` seeds four recent residents and a private tab, enabling persistence only for the demo account's `social/demo-recent-people` profile. Wait at least two seconds after the list appears, then quit or terminate that viewer process. `recent-restore` does not seed those entries: they return with their original activity times. Both modes force tab reopening for the scenario only. Compare the ordinary `recent` scenario and `AURORA_DEMO_CHATLOG=restore` (private/group tabs), then `service` (the shared Chat Service client).
 - **Recent persistence regressions**: `cargo test --workspace social_history` covers scheduled saves, 600 updates from one resident over 9.6 simulated seconds producing one checkpoint, followed by a 30-second activity checkpoint and an exit flush, restart/killed process, open/closed tabs, disabled reopening, account/grid isolation, early activity, and unreadable files. `AURORA_SOCIAL_TEST_CHILD` is an internal child-test variable only. `cargo test --workspace recent_` covers retention, bounded metadata, and the shared list's gating/merging. Existing Chat Service tests retain its pacing, cooldown and epoch checks. On a real grid, a human must test restart and forced exit with nearby/IM contacts; reopen enabled and disabled; Aditi using the same account; disabled Chat Service or transcripts producing no list request; and one shared list request with the service enabled. The normal hourly and activity-triggered refreshes still belong to the manager.
 
-- **`AURORA_DEMO_PEOPLE=sets[:width]`** and its scenes: People › Contact sets with three demo sets, each with a badge and a look (Family tinted and bordered, Clubbing tinted, Shop bordered), so that their tiles show the cases; Nova sits in two sets (her chips). From 470 points wide the sets have a column (try `sets:560`), narrower (`sets:380`) or beside a sheet they are a picker above the members. `sets-select` chooses two members (the selection bar); `sets-editor` opens Family's editor on Look, `sets-editor-badges` with the badge grid unfolded, `sets-editor-marker` scrolled to the marker's choices, `sets-editor-thin` in a window 560 wide (narrower than 700 the preview is a strip on top), `sets-editor-behaviour`, `sets-editor-replies` and `sets-editor-members` on those tabs; `sets-sort` opens Quick sort on the friends in no set; `sets-options` the options shared by every set. What to look for: the tiles follow each set's Nameplate background (tint) and Nameplate border switches; dragging a set in the column carries its card under the pointer while the others slide out of the way, and releasing it reorders the priority; the preview follows every switch at once, and the marker's preview shows while the marker is on.
+- **`AURORA_DEMO_PEOPLE=sets[:width]`** and its scenes: People › Contact sets with three demo sets, each with a badge and a look (Family tinted and bordered, Clubbing tinted, Shop bordered), so that their tiles show the cases; Nova sits in two sets (her chips). From 470 points wide the sets have a column (try `sets:560`), narrower (`sets:380`) or beside a sheet they are a picker above the members. `sets-select` chooses two members (the selection bar); `sets-editor` opens Family's editor on Look, `sets-editor-badges` with the badge grid unfolded, `sets-editor-marker` scrolled to the marker's choices, `sets-editor-thin` in a window 560 wide (narrower than 700 the preview is a strip on top), `sets-editor-behaviour`, `sets-editor-replies` and `sets-editor-members` on those tabs; `sets-sort` opens Quick sort on the friends in no set; `sets-options` the options shared by every set. What to look for: the tiles follow each set's Name plate background (tint) and Name plate border switches; dragging a set in the column carries its card under the pointer while the others slide out of the way, and releasing it reorders the priority; the preview follows every switch at once, and the marker's preview shows while the marker is on.
 - **`AURORA_DEMO_RADAR_MARKS=1|legacy`**: radar marks, with
   `AURORA_DEMO_CROWD=<n>` (20 is enough). The first six residents of the
   crowd ("Foule0" to "Foule5 Resident") are marked: red, green, blue,
@@ -11712,7 +11726,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   clock does not change it in that run), `clockslt` (SLT the same way),
   `noseconds` (without its
   seconds), `clock12` / `clock24` (12 / 24 hours instead of the saved
-  format; Auto writes the `clock:` log line at startup with the system's
+  format; Automatic writes the `clock:` log line at startup with the system's
   12 or 24 hours). In demo the network's graphs show a synthetic minute of
   traffic (about 1.2 Mb/s in, waves), no packet lost. The hidden interface:
   `hidden` (hidden at frame 600 as Alt+Shift+U does: the bars and the
@@ -11759,7 +11773,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 - **`AURORA_DEMO_CONTACTS=friends|groups|sets|detached|add|hidden|empty|conference|map|invite|lost|sheet|collapsed|groups-sheet|groups-collapsed`**: Contacts
   tab of Conversations on Friends, Groups or Contact sets (demo contact
   sets and nicknames), the detached Contacts window, or the resident
-  picker of "Add...". `sheet` opens Friends in a Conversations window
+  picker of "Add…". `sheet` opens Friends in a Conversations window
   wide enough for the contact sheet (900 × 560), its collapse button at the
   right of the sheet's head; `collapsed` opens the same window with the
   sheet collapsed: the list takes the whole pane and the expand button ends
@@ -11877,7 +11891,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     stitched history, searchable. The Conversation log (toolbar) lists
     Orion, who has no open conversation, and Tess. Preferences › Chat ›
     History, "Chat Service history" off at the next login shows no service rows
-    (the transcript alone) while the requests still run. Erase (Delete
+    (the transcript alone) while the requests still run. Delete (Delete
     Transcripts) removes the transcripts and the service's archives; a
     failure shows the LL notice and keeps the history hidden.
   - `service:skew` (#4233): `service` on a demo grid whose clock is 133 s
@@ -11911,13 +11925,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     `conversation.log` of its own (entries for Nova and Tess); it is
     picked as the transcripts folder for this run only (never saved in
     the demo's settings). Preferences › Chat opens on History with the
-    question under Account folder: "Existing chat log found in
-    <first_last>.demo (2 files) — share it with the Legacy Viewer?", a
+    question under Account folder: "Found existing chat history in
+    <first_last>.demo (2 files). Share it with the Legacy Viewer?", a
     violet Share button and a plain Cancel one. Cancel: the notice goes,
     the folder stays Aurora's own and nothing is moved or shared. Share:
     the folder shown becomes `…\demo-legacy-viewer\<first_last>.demo`
     with "Sharing <first_last>.demo with the Legacy Viewer" and the
-    append-only rule under it, Erase, Import and "Clear conversation
+    append-only rule under it, Delete, Import and "Clear conversation
     log…" are greyed, and the next message from Nova is added to the end
     of the Legacy Viewer's `Nova Example.txt` (its four lines left as
     written, `conversation.log` untouched). "Default folder" stops
@@ -11964,12 +11978,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (`menu`), on Nova (`avatar`), on the nearest object (`object`, its name
   and owner come from the demo server), on a chat line of Nova (`chat`),
   or with the object picker armed (`pick`: the next click in the world
-  designates). `send` fills the form and presses "Report Abuse" at frame
+  designates). `send` fills the form and presses "Report abuse" at frame
   700: the thank-you notice, and a `demo abuse report:` line in the log
   with what would have left; `missing` presses it on a blank form (the
   category notice), `copyright` with "copyright" in the details (the
   intellectual property notice). `experience` opens instead the profile
-  of the demo group's experience "Sandbox doors": its "Report Abuse"
+  of the demo group's experience "Sandbox doors": its "Report abuse"
   button opens the window on its owner (Orion Example as the abuser) with
   "Experience id: …" in the details; `experience-report` opens that
   window directly at frame 640. Capture with `AURORA_FPS_LIMIT=60` and
@@ -11992,7 +12006,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     `AURORA_DEMO_CONTACTS` seeded one, the rights on the Permissions line of
     Info, three picks, two groups of which one in common, private
     notes);
-  - a stranger: `wolf` (blocked: red badge, "Unblock"; "Add as friend" on
+  - a stranger: `wolf` (blocked: red badge, "Unblock"; "Add friend" on
     the Friendship line of Info);
   - my profile: `self`, then `self:edit` (camera button, pencil, About
     editor, Visibility, the unsaved bar once About is changed);
@@ -12038,7 +12052,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   reclaim and the returns, and answers with the parcel changed;
   `show-objects` asks the simulator to highlight the owner's objects (the
   plaza's pillars and orbs outlined in yellow), `scripts` opens Script
-  info (four scripted objects, then two attachments in "My attachments").
+  information (four scripted objects, then two attachments in "My attachments").
   `scripts-descending` starts with largest memory first; `scripts-name`
   searches for the localized fountain name, `scripts-owner` searches for
   the seeded Aurora owners, `scripts-empty` shows no matches, and
@@ -12212,7 +12226,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Leave, "Me in this group"); `officer`: an officer, who sees Invite and
   the Roles and Donation columns; `owner`: an owner, every ability;
   `guest`: the profile of "Boreal Photographers", a group we are not in,
-  with an open enrollment and a L$ 250 fee: "Join · L$ 250" asks to
+  with an open enrollment and a L$ 250 fee: "Join for L$250" asks to
   confirm (or says the balance is short), then the group joins our list
   and the window becomes a member's. `:members` opens the Members tab with
   a builder selected; `:invite` opens "Invite to Aurora Builders" with
@@ -12393,7 +12407,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Painters" filled in and Create clicked: the L$ 100 confirmation; `limit`:
   the account at its limit (its three groups): "You have reached your
   maximum number of groups" instead of the window; `refused`: "Aurora
-  Builders" sent: the simulated server refuses the name ("Unable to create
+  Builders" sent: the simulated server refuses the name ("Could not create
   group." and its reason), the form stays; `created`: "Lagoon Painters"
   sent: the server takes L$ 100 from the balance (top bar), the group joins
   the list (People › Groups) and its profile opens, us its only member and
@@ -12409,7 +12423,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   asked, and the demo grants god level 200 at once (OpenSim's level for a
   region owner or a grid god): the crown leads the navigation bar's parcel
   icons, its tooltip names the level, and nearby chat says "Entering god
-  mode, level 200". Advanced then offers "Leave Admin Status", which takes
+  mode, level 200". Advanced then offers "Leave admin status", which takes
   the crown away with "Leaving god mode, level 200". Outside the demo the
   request goes to the region (RequestGodlikePowers), which answers with
   GrantGodlikePowers or not at all. On an OpenSim grid, test as the region
@@ -12446,7 +12460,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   kicked, banned and listed in Region / Estate › Access).
 - **`AURORA_DEMO_SOCIAL_MENU=menu|picker|invite|new-set|new-set-done|particles|card|card-offer`**:
   a resident's "Invite to group", "Add to contact set", "Block
-  particles" and "Give my calling card", on the wolf (unblocked for the scenario, owner of the
+  particles" and "Give calling card", on the wolf (unblocked for the scenario, owner of the
   plaza's fountain, and our abilities in "Aurora Builders" an officer's).
   Capture with `AURORA_FPS_LIMIT=60` (and `AURORA_DEMO_PIE=0` for the list
   menu). `menu`: the wolf's world menu at frame 600, from its name plate
@@ -12465,7 +12479,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   menu opened at frame 720 shows the entry checked (capture 780); the log
   says `demo social menu: particles of … blocked: true`. This uses the same
   independent local owner filter as the contextual Particles submenu, with
-  no mute entry or effect on the resident's avatar or communications. `card`: "Give my
+  no mute entry or effect on the resident's avatar or communications. `card`: "Give
   calling card" at frame 600: "You have offered a calling card to …", then
   the demo server accepts it, "Your calling card was accepted." (capture
   640). `card-offer`: the wolf offers us his calling card at frame 600,
@@ -12518,14 +12532,14 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   can be checked on a fast machine; open History and scroll with the FPS
   meter (`AURORA_PROFILE=1`).
 - **`AURORA_DEMO_LANDMARK=create|favorite|landmark`**: once the avatar
-  stands on its parcel, `create` opens World › Landmark this place: the
+  stands on its parcel, `create` opens World › Create landmark…: the
   landmark is created at once, named after the parcel; OK renames it,
   gives it its notes and moves it to the chosen folder, Cancel deletes it.
   `favorite` / `landmark` make a landmark of the plaza in Favorites /
   Landmarks, as the star's menu does: the star at the right end of the
   location field turns amber (its tooltip names the folder and the
-  landmark), and a click on it edits that landmark. World › Landmark this
-  place and the Places creation entries stay available: save several
+  landmark), and a click on it edits that landmark. World › Create landmark…
+  and the Places creation entries stay available: save several
   landmarks without moving, including from a Places folder, and check that
   each creates a separate inventory item. Without the variable the star is
   an outline and opens its menu. The demo parcel is the 128 m square around the plaza
@@ -12646,7 +12660,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   shows. Without the variable the demo is a grid without a guide: the
   button is dimmed with "This grid has no destination guide." in its
   tooltip and the menu entry is hidden.
-- **`AURORA_DEMO_MARKETPLACE=<page>`**: World › SL Marketplace stands for
+- **`AURORA_DEMO_MARKETPLACE=<page>`**: World › Second Life Marketplace stands for
   this page in demo (a local `file:///…` page is enough): the window opens
   at start on it, the menu entry shows, and a link to an address under it
   opens in the window instead of the system browser. Without it the demo
@@ -12682,7 +12696,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   teleport requested by a teleport link (`link`, the default)
   or by a landmark of "Places" (`landmark`), with its "Do not show
   again" checkbox. The question is asked even if the demo setting
-  (Preferences › Interface › Teleport "Confirm teleports")
+  (Preferences › Interface › Teleport "Ask before teleporting")
   is disabled; checking the box then "Teleport" disables it in the
   settings of the demo, separate from those of the connected viewer.
 - **`AURORA_DEMO_RESTRICTED=1`**: red parcel icons, damage
@@ -12712,7 +12726,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   eight times (about 4 s), then stays tinted until the window is opened,
   where the incident is first and marked "New". `none`: a grid without a
   feed ("This grid does not publish its status."); `error`: a feed that
-  cannot be read ("The grid status could not be loaded." and the reason).
+  cannot be read ("Could not load the grid status." and the reason).
 - **`AURORA_DEMO_CONVERSATION_LOG=open|name|filter|off|empty|live`** (`1`
   is `open`): the conversation log filled at frame 590 from memory (no file
   is read or written) with the demo's residents and groups, then its window
@@ -12737,7 +12751,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   T-pose (arms out); the others are grid assets the demo cannot fetch, so
   the avatar keeps its stand on them and the log says so. `open` chooses the
   T-pose at frame 680 and keeps the stand open (capture at frame 760: the
-  window shows "T-Pose", the avatar has its arms out). `cycle` chooses each
+  window shows "T-pose", the avatar has its arms out). `cycle` chooses each
   pose of the list in turn, every 40 frames from frame 640, then closes the
   stand at frame 1080; the log has each `pose stand: start` / `stop`, then
   `pose stand: closed`.
@@ -12748,7 +12762,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   With `self:edit:2:slow-pick` the synthetic simulator withholds the first
   reply after creating or moving a pick. Type more text while the parcel is
   pending: Save and Done wait and the closing prompt still offers Ignore or
-  Cancel. After three seconds click Retry. The text stays in the editor until
+  Cancel. After three seconds click Try again. The text stays in the editor until
   Save is clicked again; closing and reopening then shows the saved change.
 
 **`AURORA_DEMO_WEARABLE=<type>[:mode]`** opens the shared editor on a worn
@@ -12822,7 +12836,7 @@ the balls and the hops): `1` wears a physics layer with the lively values of
 `AURORA_DEMO_PHYSICS` and opens its editor, Breasts bounce open; moving a slider
 changes the balls' bounce at once, Cancel restores it. `new` runs the outfit
 gallery's "New physics": a "New Physics" layer is created, worn (it shows in
-Appearance › Worn) and its editor opens; every Max Effect is at 0, so the
+Appearance › Worn) and its editor opens; every Maximum effect is at 0, so the
 balls follow the body rigidly. `drag`: the same, then four seconds after the
 editor opens every slider moves in two seconds to the lively values, as a
 hand would (log: `demo physics edit: sliders at the lively layer`); the
@@ -12871,7 +12885,7 @@ Avatar and attachment animations must continue, and HUD textures must retain
 their normal colours throughout the reveal. No worn material is modified.
 The controls overlay uses the top bars' glass island surface and 36-point height,
 with smaller mouse diagrams, inline captions and subtle dividers. Pose and
-Lighting dropdowns precede Reset/Leave studio on the right. The
+Lighting dropdowns precede Reset/Exit studio on the right. The
 wheel diagram also has scroll arrows. Hover each hint for the full instruction.
 Inspect English, French and Japanese: captions should align, remain readable
 at ordinary UI scale, and avoid the avatar's head.
@@ -12896,11 +12910,11 @@ and Reset button; it must not grow to fill the available screen height.
 sampled from the current rig. The seeded preview is five seconds; a new editor
 project starts at 30 seconds and can be extended to the 60-second Second Life
 animation limit at every supported FPS; changing FPS preserves elapsed time.
-  `animation-jump` opens the Bone page at the mPelvis track's jump apex with the
+  `animation-jump` opens the Joint page at the mPelvis track's jump apex with the
   timeline window closed so the Root height slider is visible. Check the slider,
   then reopen **Timeline** from the Studio toolbar or the editor and play the
   takeoff/apex/landing keys to confirm the entire avatar rises and returns smoothly.
-Before opening it, set the Poser to Scale. In animation mode the Bone page
+Before opening it, set the Poser to Scale. In animation mode the Joint page
 should offer rotation and position only; return to posing and confirm Scale is
 selected again.
 Use the timeline zoom buttons to inspect adjacent keys, pan to later frames,
@@ -13003,7 +13017,7 @@ and move the pointer again: panning must stop. Starting over UI/HUDs must
 leave their controls usable; losing window focus must cancel the drag.
 Reset restores avatar-centred framing and clears pan. Wheel zoom must ease in/out about that
 focus even with the pointer over the sky or water, and must not change its height.
-Compare 30 and 120 FPS for the same smooth response. Reset restores full-body framing; Leave
+Compare 30 and 120 FPS for the same smooth response. Reset restores full-body framing; Exit
 studio, Escape and the toolbar toggle restore the ordinary world. Add Avatar
 Studio through Toolbar buttons and verify its active indication and removal
 from any of the three bars. Wolf menu > Build > Avatar Studio appears before
@@ -13079,7 +13093,7 @@ layer editors) opens the native file dialog.
 editor opens, to that file as the Export XML button does, without its save
 dialog: one `<param>` per shape parameter, no texture or other id; the footer
 says where it was saved. `readonly` (no modify rights) refuses it with the
-"needs modify rights" message, and the button is greyed out. The file reads
+"Exporting requires the Modify permission" message, and the button is greyed out. The file reads
 back with `AURORA_DEMO_SHAPE_XML`.
 Opening the editor stands our avatar up (a seated avatar leaves its seat, as
 in the Legacy Viewer), and while the editor is open our avatar plays the
@@ -13250,7 +13264,7 @@ gallery's double-click continues to open the outfit's contents.
 - `gallery`: the gallery (the right click includes rename, favourites, image
   choice, save to the chosen outfit and move to the Trash);
   in both `gallery` and `outfits`, right-click a single outfit and choose
-  **Copy outfit list to clipboard**, immediately before **Delete outfit**.
+  **Copy outfit list**, immediately before **Delete outfit**.
   Paste into a text field or notecard: first the item names alone, one per line;
   then, after one blank line, the same items as `item name - creator`, in the
   same order. The separator is a simple ASCII hyphen in every language, without
@@ -13287,32 +13301,32 @@ gallery's double-click continues to open the outfit's contents.
   Cancel / Take the photo, then Retake / Use this photo, and the link to the
   photo mode. Check that the whole body, the bust or the face fills the
   square with a small margin, from the front, three-quarter or profile; the
-  A pose lowers the arms to about 45°, Arms by the sides to the body; the
+  A-pose lowers the arms to about 45°, Arms by the sides to the body; the
   backdrops flatten the cut-out avatar over dark, grey or light, The scene
   keeps the region; Studio lights the avatar from behind the camera. Cancel
   (or the X) puts the camera, the pose and the light back. Not worn: Take
-  is off and "Wear it for the photo" wears it; once the photo is used or
-  cancelled, a small window offers "Put … back on" or "Keep this outfit".
+  is off and "Wear outfit for photo" wears it; once the photo is used or
+  cancelled, a small window offers "Wear … again" or "Keep this outfit".
   Photo mode: the viewfinder with a square frame whatever the photo window
-  chosen, the banner "Photo for the outfit …", the helpers Reframe on my
-  avatar / A pose / Studio backdrop, the shutter shows the photo with Use for
-  the outfit / Retake. The log says `outfit portrait: …` at each step.
+  chosen, the banner "Photo for the outfit …", the helpers Reframe on
+  avatar / A-pose / Studio backdrop, the shutter shows the photo with Use for
+  outfit / Retake. The log says `outfit portrait: …` at each step.
 - `portrait-hd`, `portrait-hd-poor`, `photo-mode-hd`: the same, with the
-  paid HD picture chosen at 1024 × 1024 and a fictional balance (L$ 500, or
-  L$ 5 for `-poor`; the demo's texture price is L$ 10). The HD picture
+  paid HD image chosen at 1024 × 1024 and a fictional balance (L$500, or
+  L$5 for `-poor`; the demo's texture price is L$10). The HD image
   block under the choices (and under the photo in the photo mode): "HD
-  picture (L$ 10)", 512 × 512 / 1024 × 1024, and a note; with L$ 5 the box
+  image (L$10)", 512 × 512 / 1024 × 1024, and a note; with L$5 the box
   is greyed and says the balance is too low. Take the photo, Use this photo:
-  "Sending the HD picture into the outfit costs L$ 10…", Back or "Pay L$ 10
+  "Uploading the HD image to the outfit costs L$10…", Back or "Pay L$10
   and use it". Paid: the card shows the free picture, the showcase's large
-  preview the HD one, the balance drops by L$ 10 and the outfit's folder
-  holds "Photo of "…" outfit"; a second HD picture sends the first to the
+  preview the HD one, the balance drops by L$10 and the outfit's folder
+  holds "Photo of "…" outfit"; a second HD image sends the first to the
   Trash. The log says `outfit HD picture: …` at each step.
 - `batch-settings`: the batch window with Portrait settings expanded. At
   `AURORA_TEXT_SIZE=1.5`, scroll to both final checkboxes and the outfits;
   Cancel / Start stay visible below the scrolling content (#3907).
 - `batch`, `batch-run`: the showcase, then at frame 600 the batch
-  portraits' window (Fider #447, the banner's Take the portraits) over the
+  portraits' window (Fider #447, the banner's Take portraits…) over the
   demo's outfits: those without a picture ticked, those with one to tick to
   redo, the portrait settings folded, the note on what happens, Cancel /
   Start (n), Start off while the current outfit has unsaved changes (as
@@ -13321,21 +13335,21 @@ gallery's double-click continues to open the outfit's contents.
   progress, the current row with its live preview and its state (Loading
   the outfit… worn / total items, Framing, Taking the portrait, Saving),
   the others Waiting or Done with their photo, Pause / Resume and Stop and
-  put my outfit back. Two outfit changes are at least 5 s apart; the worn
+  wear starting outfit. Two outfit changes are at least 5 s apart; the worn
   outfit is taken first, without a change. At the end the starting outfit
   is worn again and the window says how many portraits were taken and
   skipped. The log says `outfit batch: …` at each step.
-- `batch-hd`, `batch-hd-poor`: the batch window with the paid HD pictures
-  ticked at 1024 × 1024 and a fictional balance (L$ 500, or L$ 15 for
-  `-poor`; the demo's price is L$ 10 a picture); the current outfit's
+- `batch-hd`, `batch-hd-poor`: the batch window with the paid HD images
+  ticked at 1024 × 1024 and a fictional balance (L$500, or L$15 for
+  `-poor`; the demo's price is L$10 a picture); the current outfit's
   changes are saved at frame 640, Start is left to you. Under the portrait
-  settings, "HD pictures (L$ T: N × L$ 10)" follows the outfits ticked, with
-  "Your balance: L$ 500."; with L$ 15 the box is greyed and says the balance
-  is too low for the total. Start: "Sending N HD pictures costs L$ T in
-  all…", Back or "Pay L$ T and start". Paid: each outfit photographed gets
+  settings, "HD images (L$T: N × L$10)" follows the outfits ticked, with
+  "Your balance: L$500."; with L$15 the box is greyed and says the balance
+  is too low for the total. Start: "Uploading N HD images costs L$T in
+  all…", Back or "Pay L$T and start". Paid: each outfit photographed gets
   its free picture and an HD texture in its folder (the balance drops by
-  L$ 10 each, the outfit's previous HD picture goes to the Trash); the
-  window counts "HD pictures saved: n (L$ …)", those still being sent and
+  L$10 each, the outfit's previous HD image goes to the Trash); the
+  window counts "HD images saved: n (L$…)", those still being sent and
   those not sent. The log says `outfit HD picture: …` for each.
 - `batch-folder`: the batch window over the demo's "Beach" folder only (its
   "Night" subfolder's outfit included), as the banner opens it with the
@@ -13462,7 +13476,7 @@ new body parts is not available yet.
 For restricted text input (#2119), use `save` or rename an outfit in `gallery`.
 Select the current name and type or paste `Test 桜龙`: the entire attempted
 replacement is rejected, the old text and selection remain, and an immediate
-localized "Unsupported characters" tooltip explains the ASCII restriction.
+localized "Some characters are not supported" tooltip explains the ASCII restriction.
 Check typing, paste, IME commit, undo/redo and a valid ASCII replacement. Repeat
 with inventory names/descriptions, landmark notes (ASCII line breaks allowed),
 environment names and numeric fields (reject letters/full-width digits). Parcel
@@ -13893,8 +13907,8 @@ separate searches enabled and disabled; that preference controls only the text.
   A moment after login the viewer creates them, with Calling Cards, Current
   Outfit, Settings and Received Items, directly under My Inventory, under
   their English names; the log says `creating the missing system folders`.
-  Deleting an item then moves it to the new Trash, never "Trash folder not
-  found". Outside this mode the demo never creates them.
+  Deleting an item then moves it to the new Trash, never "Could not find the Trash
+  folder.". Outside this mode the demo never creates them.
 - `received-big`, `received-big-open`: a long-time buyer's Received
   purchases (150 purchases of 20 items). The purchases arrive closed, open
   and close one by one, and only the rows in sight are drawn; `-open`
@@ -13919,8 +13933,8 @@ separate searches enabled and disabled; that preference controls only the text.
   `AURORA_DEMO_INVENTORY_FAULT=transient[=<n>]` fails the first `n` tree
   reads (default 1, recovered by the 15 s background retry),
   `too-big` makes the unsorted 2,000-object folder over the limit (the
-  alert "Your inventory is experiencing issues (status 403). Please
-  contact support.", its direct items stay missing, its subfolders still
+  alert "Your inventory is experiencing issues (status 403).
+  Contact support.", its direct items stay missing, its subfolders still
   load) and `limit=<n>` changes the simulated reply budget. Example:
   `AURORA_DEMO_INVENTORY=big:480000,fetch` loads 480,015 objects in about
   100 s, the last `1 folders left` being the Marketplace listings the walk
@@ -14069,7 +14083,7 @@ separate searches enabled and disabled; that preference controls only the text.
   read-only retries, for both items and folders. UI tests keep loading visible
   until completion and expire the footer after five seconds on success or error.
   On the grid, the human checks that uploading stays on Loading until confirmed,
-  then shows Picture saved; an actual failure remains visible in the editor.
+  then shows Thumbnail saved; an actual failure remains visible in the editor.
 - `image-layout` / `image-layout-wide`: open the local-file thumbnail choices
   for an item with a synthetic portrait / landscape image. Add `-folder`
   before `-wide` (`image-layout-folder`, `image-layout-folder-wide`) to target
@@ -14580,7 +14594,7 @@ What the inventory must show with these scenarios:
   (its "Download" shows `downloading`, "Not now" `declined`; neither is
   saved nor reaches the network), `declined` the "Download" buttons left
   after "Not now", `downloading` is at 45 %, `installing` is the
-  extraction, `failed` shows the error and its "Retry" button. With
+  extraction, `failed` shows the error and its "Try again" button. With
   `declined`, `AURORA_DEMO_MEDIA_CLICK` also shows the button under the
   media controls of a media face, and `AURORA_DEMO_WEB_BROWSER` the one
   in place of the page. To look at with
@@ -14678,7 +14692,7 @@ What the inventory must show with these scenarios:
   Check the full UUID column at normal and narrow window sizes, searching by
   UUID (also uppercase), sorting and Copy UUID in the row menu. A sound asset
   shows its own UUID, while owner category rows show the owner's UUID; copying
-  several categories of one owner copies that UUID once. The Ignored objects
+  several categories of one owner copies that UUID once. The Blocked objects
   and residents button opens People › Blocked with its filter cleared, where
   a separate in-memory ignored object fixture is listed. `blacklist-ignored`
   opens that destination directly through the same app action. These fixtures
@@ -14712,7 +14726,7 @@ What the inventory must show with these scenarios:
   played during the loading, so the history is filled. At frame 600
   World › Stream title opens: the window (`window`, the default), the
   window and its history (`history`: newest first, Ctrl / Shift to choose,
-  Clear, Max. entries, Copy to clipboard), or the title alone over the
+  Clear, Maximum entries, Copy), or the title alone over the
   world (`text`: drag it anywhere, right click for the history, the copy
   and the window). `stop` ends the stream after the last title: "No
   stream playing", the history kept. No sound is played.
@@ -14871,6 +14885,7 @@ What the inventory must show with these scenarios:
 | `AURORA_PRESENT_MODE=<mode>` | Forces the present mode of the swapchain |
 | `AURORA_WINDOW_HOLD=0` | No frames while a mouse button is held on the window frame or the system menu is open, as before (Windows) |
 | `AURORA_CPU_CULL=1` | Draw lists built on the CPU |
+| `AURORA_OBJECT_FADE=1` or `0` | Objects fade at the draw distance and when they arrive, or do not, over Preferences' switch |
 | `AURORA_LIST_INDEX=0` or `check` | Draw lists that walk all the objects as before, or check of their index |
 | `AURORA_TEXTURE_TODO=0` or `check` | Texture streaming that walks every texture as before, or check of its to-do list |
 | `AURORA_CPU_ATTACH=1` | Worn objects and rigged meshes placed by the sync, without the GPU anchors |
@@ -16961,6 +16976,18 @@ What the inventory must show with these scenarios:
   fallback when the GPU does not have `MULTI_DRAW_INDIRECT_COUNT`) instead
   of sorting them on the GPU, to compare; `cull=cpu|gpu` in the
   `perf summary` line.
+- **`AURORA_OBJECT_FADE=1`** or **`=0`**: objects that come within the draw
+  distance or go past it fade over 0.4 s, or do not, whatever Preferences ›
+  Graphics "Fade objects in and out" says (off by default). An object that
+  arrives (streaming in while exploring, rezzed) fades in over 0.4 s from the
+  frame its first faces are there; one whose shape takes more than 30 s
+  appears at once. The GPU
+  culling keeps how much of each face is gone (gpu_cull.rs `edge_fade`): solid
+  faces are dithered with the masked ones, blended faces thin out. Avatars,
+  what they wear, rigged meshes and HUDs are left whole, and so is everything
+  with `AURORA_CPU_CULL=1`. An object going away is drawn a little past the
+  draw distance until it is gone, in the main view alone (its shadow and its
+  reflections go at once). See `AURORA_DEMO_EDGE_FADE`.
 - **`AURORA_WINDOW_HOLD=0`** (Windows): by default, the viewer keeps
   drawing while Windows holds its window: a mouse button pressed on the
   title bar, a border or the close / maximize / minimize button, a move or
