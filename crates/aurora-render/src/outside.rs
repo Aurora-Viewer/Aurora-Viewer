@@ -144,7 +144,7 @@ pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
 )]
 fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_started: bool) -> Option<&'static str> {
     if thread_left_behind {
-        Some("a render thread left behind in the GPU may still start sl-ngx's presenter on it")
+        Some("a render thread left behind in the GPU may still use it")
     } else if swapchain_made && presenter_started {
         Some("sl-ngx's presenter ran and a window outside had a swapchain on it")
     } else {
