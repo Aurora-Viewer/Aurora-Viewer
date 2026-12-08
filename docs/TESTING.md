@@ -194,6 +194,7 @@ Actual grid login and teleporting are performed by the human.
 | `AURORA_PROJECTOR_SHADOW_LIMIT=1..16` | Override the projector shadow budget (default 2) |
 | `AURORA_HDR=0\|1` | Overrides "HDR and Emissive" (Graphics › Image) |
 | `AURORA_SSR=0\|1` | Overrides the screen-space reflections |
+| `AURORA_CAMERA_LIMITS=0\|1` | The camera's limits lifted (`0`) or kept (`1`) for this launch, whatever "Unrestricted camera" says (Preferences › Camera › Behavior): without them the camera goes under the ground |
 | `AURORA_NORMAL_PRECISION=auto\|standard\|high` | Overrides "Reflection precision" (Graphics › Reflections) |
 | `AURORA_GRAPHICS_PRESET=potato\|low\|medium\|high\|deluxe` | Applies a graphics level before the overrides above |
 
@@ -1593,7 +1594,7 @@ when unfocused") is ignored during a screenshot.
   trigger plain G (snap / guide). Releasing a key first pressed without
   AltGr must always release it, even if AltGr was held in the meantime.
 
-- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
+- **`AURORA_DEMO_CAMERA=alt,x,y|altgr,x,y|pan,x,y|zoom,x,y|crouch-alt,x,y|crouch-pan,x,y|crouch-zoom,x,y|close,x,y[,n]|swing,x,y[,n[,dx,dy]]|drift,x,y[,n[,speed[,last]]]|zoom-resident|zoom-unloaded|tag|ml|ml-floor|ml-alt|ml-zoom|ml-zoom-alt|wheel|wheel-chat|fly|sit|sit-side|sit-ml|sit-ml-reclined|scripted|scripted-sit|head-follow|pelvis-follow|hand-follow`**:
   scenario logged under `demo camera` — Alt+click at (x, y) then drag and
   return while walking; `altgr`: the same orbit with AltGr alone held, as
   winit reports it (neither Ctrl nor Alt), so its `demo camera` lines match
@@ -1669,6 +1670,17 @@ when unfocused") is ignored during a screenshot.
   the camera; the system head, red skull/Jaw attachments and linked skull child
   are absent from the direct view. With the preference off, the whole own body
   and its 3D attachments disappear. Other avatars and HUDs remain visible.
+  `ml-floor` enters first person at 600, looks down at the floor at the
+  avatar's feet from 620 to 659 and stays there, the body not drawn (the
+  preference's default); the avatar walks on from 1500 to 1560. It is the
+  view of what the traced indirect light makes of a body the view does not
+  draw: with `AURORA_RT_GI=1`, `AURORA_DEMO_POS=80,100` and
+  `AURORA_DEMO_SUN=150,75` (and `AURORA_RT_GI_DIAG=light` for that light
+  alone), capture at 700, 1499, 1530 and 1700. The floor under the body is
+  darker than the open ground and about as dark as the shadow beside it
+  (in the light's view a mean level of 41, against 59 and 50; before
+  rt_gi.wgsl `other_side` it was the palest of the three, 84), darkest
+  under the feet, and nothing paler stays where the avatar stood.
   `sit-ml-body-on|sit-ml-body-off` and
   `sit-ml-reclined-body-on|sit-ml-reclined-body-off` exercise the same rules while
   seated (the same frame numbers as the seated camera scenarios). Returning to
@@ -6072,7 +6084,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MIRROR_METAL=1` | With `AURORA_DEMO_MIRROR`: the mirror's panel in polished PBR metal, 5 cm thin (its face 2.5 cm off the probe's plane); with SSR on, the mirror must still show our avatar's front, not SSR's copy of its back (#3375) |
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
-| `AURORA_DEMO_SHEER=1` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300) |
+| `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |
 | `AURORA_DEMO_LEGACY_BUMP=1` or `matrix` | Legacy bump presets and normal-map precedence; `matrix` covers all four Shininess levels |
@@ -6092,13 +6104,14 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
-| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease` or `crease-low` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease |
+| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low` or `slats` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit\|shade\|bars[,turn]` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin; `shade` and `bars`: a roof of slats, for the shade little of the sun reaches |
+| `AURORA_DEMO_SKIRT=1[,plain\|solid\|worn\|pale\|onesided\|sway\|clearance=<m>\|strand=<m>]` | Two long skirts with fringed hems on a pale floor, for the traced indirect light on the ground under a hem |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
 | `AURORA_DEMO_PROBE_ROOM=<ambiance>[,box\|inner][,shiny]` | A closed room with a lamp at `AURORA_DEMO_POS="100,100"`, and a manual probe of that ambiance: a sphere crossing the floor, a box filling the room, or a box on its inner faces; `shiny` makes the room shiny |
 | `AURORA_DEMO_NEON_ROOM=1`, `closed` or `dark` | A room with a doorway, a red wall and two emissive neons, a covered porch outside, our avatar inside: the traced global illumination against `AURORA_GI=0` and `AURORA_RT_GI=0` |
-| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
+| `AURORA_DEMO_PARKED=1`, `solid`, `open`, `balls` or `slit`, then `,polished[=<roughness>]`, `,clearance=<m>`, `,frame`, `,round`, `,sheet`, `,lamps` or `,gap=<mm>` | A body the size of a parked van low over a slab, spheres hovering over it or two sheets a gap apart: the traced light, the shadows and the reflections under them |
 | `AURORA_DEMO_GEOMETRY=<mb>[,<mb per second>]` | Geometry load: meshes filling the geometry arena |
 | `AURORA_GPU_OOM=<mb>[,<seconds>[,<after>]]` | Video memory full: every growth of a GPU buffer or texture page of at least that size fails, for the whole run or that long, from the start or `after` seconds |
 | `AURORA_GPU_OOM_TARGETS=<seconds>` | Video memory full for the render targets, that long after the start |
@@ -6288,6 +6301,27 @@ both open states and the selection count. Capture at frame 620.
   lies under it; with `AURORA_RIGGED_BLEND=split` the red layer shows
   through the dress in speckles, wherever its alpha is under one half. The
   default camera looks at our avatar's back.
+  `skin`, `skin254` and `skinsolid` (for the shadows on an avatar's
+  skin): the inner shell alone, skin-toned and opaque to the eye. `skin`
+  (alpha 255) and `skin254` fade out over the first rows
+  of their texture, which makes it a blended one under 0.95 opaque on
+  average: the shell is drawn with the blended faces and takes the sun
+  from the layers' own rays (`rt_lights.wgsl` `cs_layer_direct`).
+  `skinsolid` has no fade: the shell is drawn opaque and takes the traced
+  mask. With `AURORA_RT_SHADOWS=1`, compare the two at one view.
+  The edge of shade on a rounded mesh: with `skinsolid`,
+  `AURORA_DEMO_TOD=2`, `AURORA_DEMO_SUN=300,30`,
+  `AURORA_DEMO_CAMERA=drift,810,720,45,10,1200`, `AURORA_FPS_LIMIT=60` and
+  a capture at frame 1400 (1600 x 1000), ray tracing on or off: the edge
+  of shade on the shell is smooth, with no dark triangles in steps along
+  it (contact_shadows.wgsl `turned_from_light`: a surface turned from the
+  sun takes no contact shadow). The same view without `AURORA_DEMO_SHEER`,
+  the bare avatar under `AURORA_RT_SHADOWS=1`: no pale triangle with a
+  saw-toothed outline in the body's own shade. At x 902, y 273 the level
+  is that of the shade around it, 140; it was 158 while a ray from a face
+  turned from the sun went through the faces of its own mesh up to 4 m
+  away (rt_common.wgsl `own_rounding`: now only within 2 of their longest
+  sides).
 - **`AURORA_DEMO_SOFT_MASK=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears a rigged, skin-toned band around the hips. Its texture
   is an atlas, opaque above and clear below a strip of five rows whose
@@ -6788,6 +6822,9 @@ both open states and the selection count. Capture at frame 620.
   nearly touch, from either side (rt_view.wgsl `LIFT_LEAST`: a ray starts
   a fraction of a millimetre off its surface seen that close, not a
   centimetre off it, inside the other side of the crease).
+  `slats`: the lamps' scene with bars
+  3 cm thick, 15 cm apart, 3 m over the walk: a soft striped shade the
+  avatar walks through, for the trails a moving limb leaves in the shade.
 - **`AURORA_DEMO_REFLECT_EDGE=1|edge|turn|up`** (`demo_reflect_edge.rs`):
   11 m along the start view from 80,100 (`AURORA_DEMO_POS="x,y"` moves
   it), a pale matte plate level whatever the terrain, on it a slab of
@@ -6869,6 +6906,30 @@ both open states and the selection count. Capture at frame 620.
   Legacy `min(N.L, shadow)`): the faint ones are then in the shadows' view
   only. With `AURORA_PROFILE=1` and `AURORA_FPS_LIMIT=0`, the `rt lights:`
   line's `reuse` is the pass that sends the further rays.
+- **`AURORA_DEMO_SKIRT=1`** (`demo_skirt.rs`): two long skirts on a pale
+  floor either side of our avatar, for the traced indirect light on the
+  ground under a hem (`AURORA_RT_GI=1`). Each is a black tube that stops
+  short of the floor, closed at its top, with a fringe of alpha-masked
+  strands hanging from its lower edge to a few centimetres over the floor;
+  the left fringe is black, the right one pale. Options, after a comma:
+  `plain` leaves the fringes out (the tubes reach as low as the strands'
+  tips did); `solid` makes the fringes whole cards with no holes;
+  `clearance=<m>` sets the strands' tips over the floor (0.01 to 0.5,
+  0.03 by default); `strand=<m>` their length (0.05 to 0.8, 0.22 by
+  default: long ones with a low sun behind let the sun reach the floor
+  under the skirt between them); `worn` makes it one skirt our avatar
+  wears (black, or pale with `pale`); `onesided` draws the skirt and its
+  fringe from outside only, as a mesh skirt is; `sway` attaches the worn
+  skirt to the pelvis, which moves each frame as a rigged skirt does. Use
+  level land for the worn skirt's floor (`AURORA_DEMO_POS="179.5,81"`).
+  What to look for: no pale glow on the floor under a hem the sun does
+  not light, nor a patch left behind where a hem was. A pale hem in full
+  sun does light the floor before it (`worn,pale,solid,clearance=0.12`,
+  `AURORA_DEMO_SUN=180,12`, `AURORA_FPS_LIMIT=60`, frame 1200: 131 against
+  117 for the open floor, 110 with `AURORA_RT_GI=0`), and right under it
+  the floor is 4 to 11 levels paler with `AURORA_RT_AB=glow,off`: before
+  a hit took the screen's colour only from the face the view shows
+  (rt_gi.wgsl `seen_before`, `other_side`).
 - **`AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]`**: a closed
   room of 16 × 16 × 5 m (walls, floor and roof 0.2 m thick) with a warm
   lamp, at `AURORA_DEMO_POS="100,100"`, and a manual probe of that
@@ -14926,6 +14987,8 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_GI_VIS=all`, `p1` or `p6` | Diagnosis only: which reads of a global illumination probe trace its visibility ray, to compare with the viewer's (`p6`) |
 | `AURORA_RT_REFLECT_OWN=1` | Diagnosis only: the traced reflections shade every hit themselves, those the view shows too, to compare with the viewer's image |
 | `AURORA_RT_NOISE=1` | Measure only: the log says every 30 frames how much the traced sun shadow, the lamps' share, the bounced light and the sky's share speckle |
+| `AURORA_RT_LIGHTS_DIAG=sun\|lamps[,<seconds>]` | Diagnosis: colours over the image say what the traced shadows' history did with each pixel this frame (see Details) |
+| `AURORA_RT_AB=<name>[+<name>…][,<seconds>\|on\|off]` | Diagnosis: alternates changes to the traced shadows, the contact shadows or the traced indirect light on and off in one launch, to see one place with and without each (names in Details) |
 | `AURORA_RT_EMITTER=sphere` | A lamp's traced rays stop at the sphere around its prim instead of passing that prim alone |
 | `AURORA_RT_LAMPS=low`, `medium` or `high` | The traced lamps' quality for this launch, whatever the settings say (to measure each) |
 | `AURORA_RT_POSED_BUILD=trace` or `build` | The avatars' traced levels built for a fast trace instead of a fast build (the default), to measure both; the picture is the same |
@@ -14996,6 +15059,85 @@ What the inventory must show with these scenarios:
   difference is what a reflection changes by when its object leaves the
   screen (`AURORA_DEMO_REFLECT_EDGE`). The image costs more rays and has
   none of the screen's detail in the reflections.
+- **`AURORA_RT_LIGHTS_DIAG=sun|lamps[,<seconds>]`** (`rt_lights_debug.rs`,
+  `rt_lights_debug.wgsl`; `1` is `sun`): the image is covered with colours
+  that say what `cs_lights_reuse` (`rt_lights.wgsl`) did with each pixel's
+  history this frame. With `,<seconds>` the colours stay that long, then
+  leave the picture bare as long, so that a speckle and its colour are seen
+  at the same place. `sun`, the sun's shadow: **red** a pixel with no
+  history (its surface was not on last frame's screen: one ray, no more);
+  **cyan** a history brought to this frame's rays, its frames cut;
+  **magenta** the shadow of something that moves, now or just before;
+  **blue** a surface that moved on its own (a history of `HISTORY_MOVING`
+  frames at most); **yellow to green** a kept history, from 2 frames to
+  `HISTORY_SUN`; any of them **paler** where further rays were traced this
+  frame. `lamps`, the local lights' share: red at one frame, yellow to green
+  up to `HISTORY`. Nothing is drawn on the sky. Under DLSS or FSR the
+  colours are those of the traced pixels, stretched over the upscaled
+  image. With `AURORA_DEMO_RT_WALK=1`, a still camera and a capture at
+  frame 1100: green everywhere, a pale line along each shadow's edge, red
+  only on the walking avatar's outline, magenta where its shadow falls.
+- **`AURORA_RT_AB=<name>[+<name>…][,<seconds>|on|off]`** (`rt_shadows.rs`
+  `ab`): a diagnosis for the grid, where a fault cannot be captured twice
+  the same way. The launch alternates between two states every `<seconds>`
+  (5 by default), the first one first, so that one place is seen with and
+  without a change in one session: a fault that follows the alternation
+  comes from the change named, one that stays through both does not.
+  Several names joined by `+` switch together; `on` in the place of
+  `<seconds>` holds the first state for the whole launch and `off` the
+  second. It changes no setting, so it may be used in a viewer that logs
+  in. Under the traced lights a bar at the right edge of the image is
+  green in the first state and red in the second; the `rt noise` line of
+  `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2` (`ab 0` without the
+  alternation), and the log says `rt ab: <names>, <seconds> s each half`
+  at the start. A name that is none of those below stops the whole
+  alternation, and the log names it. For each name but `lift`, the first state is what a launch
+  without the variable does and the second the picture as it was before
+  that change. The traced shadows' names:
+  - `height`: the history of the traced lights, bounced light and
+    reflections read at the place found through last frame's clip space
+    (`rt_history.wgsl` `prev_pixel_through`), then at the place found
+    through the world position, as before (specks on an avatar seen close
+    high above the ground).
+  - `new`: a pixel whose surface was not on last frame's screen given
+    further sun rays (`UNCOVERED_RAYS`), then one ray. `both`: `height`
+    and `new` together.
+  - `turned` (ray tracing or not): a surface turned from the sun takes no
+    contact shadow (contact_shadows.wgsl `turned_from_light`), then the
+    contact shadow of its own mesh as before: dark triangles in steps
+    along the edge of shade of a rounded mesh, an avatar's chest or a
+    dress (the demo under `AURORA_DEMO_SHEER`).
+  - `own`: a ray from a face turned from the light goes through the faces
+    of its own mesh that it meets from behind only within 2 of their
+    longest sides (rt_common.wgsl `own_rounding`), then within 4 m as
+    before: pale triangles with saw-toothed outlines in a body's own
+    shade, where the wall of a crease was lit through the body (the same
+    demo, the bare avatar).
+  - `lift`, the one name whose first state is not a launch's: a traced ray
+    started at the skin whatever waits, then where the pose's wait puts it
+    (`AURORA_RT_LIFT`).
+
+  The traced indirect light's names:
+  - `facing` and `twin`: a hit takes the screen's colour only from the
+    face the view shows, met from its front (rt_gi.wgsl `seen_before`),
+    and a hit from behind on a one-sided face brings no light
+    (`other_side`); then as before.
+  - `still`: a pick kept on something that moves goes with it along its
+    direction, kept as long as any other, and is let go once nothing that
+    moves stands that way within half a metre of where it was (`follows`);
+    the pixel's history stays either way. (#5720's test, a face within
+    5 cm of the hit, let go of picks on avatars that stood in place on the
+    grid and began their pixels' history again, #5972.) `glow`: `facing`,
+    `twin` and `still` together.
+  - `crease`: the bounced light brought up to full resolution from the
+    traced pixels of the same face, same depth and facing, then by depth
+    alone (`cs_gi_filter`); without it the light of two faces runs into
+    each other along the crease between them (the demo under
+    `AURORA_DEMO_NEON_ROOM`).
+
+  `AURORA_RT_AB=both+turned+own+glow+crease,8` alternates all of them. A
+  later change to these passes that needs the same comparison takes a
+  name in `ab` and keeps its old path behind it.
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
   the viewer's own; a pass after the traced ones measures, on a pixel of
   four a frame, how far each light's value stands from the middle of its
@@ -15013,6 +15155,14 @@ What the inventory must show with these scenarios:
   times the shade: this is the number that tells a clean shade from a
   speckled one. Read it with the view still, then while it moves; two
   runs of a scene agree to about a tenth of a number.
+  After it, `why(% of pixels)` counts what the sun's history did with the
+  pixels measured (rt_lights.wgsl `diag_note`): `short` those under 12
+  frames, then the same split by cause (`short+new` no history,
+  `short+surface-moved`, `short+shadow-moves`, `short+brought` to this
+  frame's rays, `short+sharp` a sharp shadow while the view moves,
+  `short+held` kept against rays that disagreed, `short+none` no cause
+  noted), and `surface-moved`,
+  `shadow-moves` and `extra-rays` whatever the history's length.
 - **`AURORA_RT_RAW`, `AURORA_RT_GI_RAW`** (`rt_shadows.rs` `set_raw`, any
   build): `AURORA_RT_RAW=1` skips both of the traced shadows' denoisers,
   the temporal history and the à-trous filter, `spatial` the à-trous filter only, `0`
@@ -15894,6 +16044,12 @@ What the inventory must show with these scenarios:
   and the neons plain, no light at all: the room must be black with the
   probes; with `AURORA_GI=0` it stays grey, the traced light's hits beyond
   the screen taking the open sky's hemisphere (what the probes are for).
+  The bounced light along a crease: with
+  `AURORA_DEMO_CAMERA=close,1010,600,40` and a capture at frame 4000, the
+  edge of the pale box seen close, its top lit and its side not: the light
+  of the two faces does not run into each other in blocks along the edge
+  (rt_gi.wgsl `cs_gi_filter`, which brings the light up to full resolution
+  from the traced pixels of the same facing as well as the same depth).
   The demo's sun is under the horizon, so the moon lights it: before
   2026-11-21 the traced shadows were off at night and the moon came
   through every roof, a lit floor the traced indirect light then bounced
@@ -15926,7 +16082,19 @@ What the inventory must show with these scenarios:
   and one 3 m up on either side. Several reach each point of the slab and
   the body hides some of them from it: the floor's light must be still
   (`solid,frame,lamps,clearance=0.5`, `AURORA_RT_LIGHTS=1`; with
-  `AURORA_RT_NOISE=1` the lamps' settled dots stay under 0.1 %). With
+  `AURORA_RT_NOISE=1` the lamps' settled dots stay under 0.1 %). `,sheet`
+  leaves the slab without its underside, as a floor
+  modelled to be seen from above: from under the ground
+  (`AURORA_CAMERA_LIMITS=0`) the view passes through it. With
+  `AURORA_DEMO_PARKED=balls,sheet,clearance=0.05`,
+  `AURORA_DEMO_POS=80,100`, `AURORA_DEMO_SUN=150,75`, `AURORA_RT_GI=1` and
+  `AURORA_DEMO_CAMERA=swing,690,470,40,0,-9` (the camera goes under the
+  slab from frame 3001), capture at frames 3045, 3400 and 3700: the box's
+  underside, 5 cm from a floor the screen does not show, stays as dark at
+  the last as at the first (a mean level of 11 to 12). Before the fix it
+  lit up by itself, from 19 to 185 over those frames: its rays took, for the
+  floor they hit, the colour the screen showed there, the underside's
+  own (rt_gi.wgsl `seen_before`). With
   `AURORA_RT_SHADOWS=1 AURORA_RT_GI=1`,
   `AURORA_DEMO_SUN=207,25` and `AURORA_DEMO_CAMERA=close,800,425,50` (the
   camera low, looking under the body), capture at frame 4000: the slab
