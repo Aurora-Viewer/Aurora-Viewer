@@ -235,7 +235,7 @@ app-login-canceled = Login cancelled.
 
 ui-options-blocked-chat-greyed = Greyed
 
-ui-options-unread-mark-hint = How the Conversations list marks a conversation with unread messages: a tick at its left edge, a grey pulse behind the entry, or a grey glow around its picture. The pulse and the glow move when a message arrives, then stay faint until the conversation is read.
+ui-options-unread-mark-hint = How the Conversations list marks a conversation with unread messages: a tick at its left edge, a grey pulse behind the entry, or a grey glow around its image. The pulse and the glow move when a message arrives, then stay faint until the conversation is read.
 
 ui-options-flash-conversations-button-hint = Flash the Conversations button softly in violet when a message arrives with the window closed, then keep it coloured until the window is opened. Minimised, the window’s bar flashes instead, then stays coloured while messages wait unread.
 
@@ -624,8 +624,6 @@ region-int-delay-cap = Other: from 15 seconds to 1 hour. The restart can be canc
 
 
 region-terrain-heights-desc = Low: highest point of texture 1. High: lowest point of texture 4. In metres.
-
-region-ask-bake = Do you really want to bake the current terrain, make it the centre of the raise and lower limits, and what the “Revert” tool brings back?
 
 ui-land-manage-see-avatars = See and talk from the neighbouring parcels
 

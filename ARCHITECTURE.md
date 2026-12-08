@@ -3132,7 +3132,7 @@ hidden sources, filtered lists, window ownership and cancellation.
 and drag/drop commits; a command has at most one placement across all containers.
 `toolbar/catalogue.rs` lists the Legacy Viewer's toybox commands and Aurora's
 own, with whether Aurora runs them; `toolbar/editor.rs` is the resizable
-"Buttons and menus" catalogue and interface editing window. `Settings::toolbar`
+"Customize interface" catalogue and interface editing window. `Settings::toolbar`
 stores the root button lists, drawer contents, styles and lock, shared by all accounts at the
 human's request; a style left unset follows the default of the look in use.
 The first account entering the world after the update supplies its former
@@ -4136,7 +4136,7 @@ resolves the standardized right-stick X/Y axes from gilrs-core's native axis
 codes, so driver-specific trigger ordering cannot swap orbit and elevation.
 It also identifies standardized buttons and triggers, detects Xbox and
 PlayStation styles from device metadata when possible, and retains a Generic
-fallback. Preferences › Controls › Gamepad (a dedicated page immediately below
+fallback. Preferences › Controls › Controller (a dedicated page immediately below
 Mouse and keyboard in the Controls sidebar section) configures gamepad mappings, camera sensitivity and independent horizontal and vertical inversion.
 Its Settings and Map controls tabs keep configuration together. Map controls has
 separate Avatar Mode, First person and Flycam sections: each mode can choose its movement and
