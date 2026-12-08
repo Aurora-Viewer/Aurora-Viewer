@@ -4128,7 +4128,7 @@ What sets the frame rate at KB once the ray tracing is kept to Deluxe (RT) ([PR 
 
 ## Interface
 
-- 🔧 Independent Now playing chat color ([#6083](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/6083); task `now-playing-chat-colour`, 2026-12-09): Preferences › Appearance › Colors › Messages gains a stream title color, defaulting to the Aurora muted palette color. Firestorm uses system chat (`FSCommon::report_to_nearby_chat`); Alchemy routes `StreamInfo` through notifications. Aurora keeps the existing media notice topic and adds separate color control without changing other notice colors. Saved transcripts retain their existing history styling.
+- 🔧 Independent Now playing chat color ([#6083](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/6083); PR [#6084](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/6084); task `now-playing-chat-colour`, 2026-12-08 UTC): Preferences › Appearance › Colors › Messages gains a stream title color, defaulting to the Aurora muted palette color. Firestorm uses system chat (`FSCommon::report_to_nearby_chat`); Alchemy routes `StreamInfo` through notifications. Aurora keeps the existing media notice topic and adds separate color control without changing other notice colors. Saved transcripts retain their existing history styling.
   - ✅ macOS validation: both regression tests passed, formatting and workspace Clippy passed, and the human confirmed independent coloring in nearby chat and persistence across viewer restarts.
   - ⬜ Remaining validation: other nearby chat styles, on-screen console, color reset, Linux and Windows. The workspace test run stopped at the previously encountered legacy-look GPU rendering test failure.
 
