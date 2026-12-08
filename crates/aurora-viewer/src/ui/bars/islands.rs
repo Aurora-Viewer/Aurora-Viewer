@@ -49,6 +49,10 @@ const SLOT_PAD: f32 = 6.0;
 /// Icons of the slots (15 in the system island, like the mockup).
 pub const ICON: f32 = 16.0;
 const SYSTEM_ICON: f32 = 15.0;
+/// The room the place island keeps before the row turns compact: below it,
+/// one system readout and the picture alone keep the islands apart in a
+/// narrow window (#2737).
+const COMPACT_PLACE_MIN: f32 = 160.0;
 
 /// What the islands leave to the windows: below the islands (8 px under
 /// them) and 8 px from the left and right edges, so that a window snapped
@@ -285,6 +289,21 @@ pub(super) fn demo_open(ctx: &egui::Context, resp: &egui::Response, which: super
     }
 }
 
+/// Whether the whole row leaves the place its least room. The conversations'
+/// thumbnails stand left of the account and take up to a third of the rest:
+/// without them in the decision, a narrow row could squeeze the place under
+/// its least room while still calling itself full (#4001).
+fn row_is_compact(width: f32, has_bug: bool, system: f32, account: f32, thumbs_scroll: bool, thumbs: usize) -> bool {
+    let left = PAD * 2.0 + SLOT + if has_bug { MARGIN + PAD * 2.0 + SLOT } else { 0.0 };
+    // the screen's right margin, the bell, the system and the account, each
+    // 8 apart, as `top` lays them out
+    let right = MARGIN + (PAD * 2.0 + SLOT) + MARGIN + system + MARGIN + account + MARGIN;
+    let thumbs_room = (width - right).max(0.0) / 3.0;
+    let shown = crate::ui::chat::thumbnails::top_room(thumbs_scroll, thumbs, SLOT, PAD, thumbs_room);
+    let right = right + if shown > 0.0 { shown + MARGIN } else { 0.0 };
+    width < left + right + COMPACT_PLACE_MIN + MARGIN * 2.0
+}
+
 /// The top islands. Returns the bar's action and the audio controls' one.
 #[allow(clippy::too_many_arguments)]
 pub fn top(
@@ -305,14 +324,26 @@ pub fn top(
     let ctx = ui.ctx().clone();
     let screen = ui.max_rect();
 
+    // Whether the whole row leaves the place its least room; below that,
+    // one system item and the account's picture alone keep it readable,
+    // and the balance and the bug report give way (#2737).
+    let compact = row_is_compact(
+        screen.width(),
+        st.show_bug_report,
+        system_width(ui, st),
+        account_width(ui, st),
+        st.conversation_thumbnails_scroll,
+        st.conversation_thumbnails,
+    );
+
     // the rectangles first, from the right end: the bell, the system, the
     // account; the menu at the left; the place in what is left between
     let mut right = screen.right() - MARGIN;
     let bell_rect = row(screen, right - PAD * 2.0 - SLOT, right);
     right = bell_rect.left() - MARGIN;
-    let sys_rect = row(screen, right - system_width(ui, st), right);
+    let sys_rect = row(screen, right - system_width_for(ui, st, compact), right);
     right = sys_rect.left() - MARGIN;
-    let acc_rect = row(screen, right - account_width(ui, st), right);
+    let acc_rect = row(screen, right - account_width_for(ui, st, compact), right);
     right = acc_rect.left() - MARGIN;
     // the conversations' thumbnails in an island of their own, left of the
     // account, where the Legacy Viewer's chiclets stand (#1134); the place
@@ -341,14 +372,14 @@ pub fn top(
         super::top::width(ui, settings, &main_button),
         super::top::width(ui, settings, &bug_button),
     ];
-    let count = if st.show_bug_report { 2 } else { 1 };
+    let count = if st.show_bug_report && !compact { 2 } else { 1 };
     let native_room = right - left - minimum_place - 36.0 - MARGIN * (count + 1) as f32 - PAD * 2.0 * count as f32;
     let widths = super::sizing::fit(&native[..count], crate::ui::toolbar::Sizing::Auto, true, native_room, MARGIN, SLOT);
     let menu_rect = row(screen, left, left + PAD * 2.0 + widths[0]);
     // the bug report in an island of its own after the wolf's (the human's
     // request: in one island the two read as one button); hidden, the place
     // follows the wolf 8 px away
-    let bug_rect = st.show_bug_report.then(|| {
+    let bug_rect = (st.show_bug_report && !compact).then(|| {
         row(
             screen,
             menu_rect.right() + MARGIN,
@@ -357,7 +388,7 @@ pub fn top(
     });
     let span = row(screen, bug_rect.unwrap_or(menu_rect).right() + MARGIN, right);
     let span = super::top::reserve(ui, settings, span, minimum_place);
-    let (place_rect, detail) = super::place::layout(ui, st, span);
+    let (place_rect, detail, place_compact) = super::place::layout(ui, st, span);
 
     // each island is an area of its own: the pointer over it is over the
     // interface (`Context::is_pointer_over_egui`), between them over the world
@@ -391,7 +422,7 @@ pub fn top(
         }
     });
     let (audio_action, readouts_hovered) = area(&ctx, p, "system", sys_rect, |ui| {
-        system(ui, p, icons, panels, st, audio, audio_ui, media, sys_rect, &mut action)
+        system(ui, p, icons, panels, st, audio, audio_ui, media, sys_rect, compact, &mut action)
     });
     system_tip(
         &ctx,
@@ -403,7 +434,9 @@ pub fn top(
         readouts_hovered && !audio_ui.panel_open,
         &mut action,
     );
-    area(&ctx, p, "account", acc_rect, |ui| account(ui, p, st, acc_rect, &mut action));
+    area(&ctx, p, "account", acc_rect, |ui| {
+        account_in_row(ui, p, st, acc_rect, compact, &mut action)
+    });
     area(&ctx, p, "menu", menu_rect, |ui| {
         // a right click on the island or its buttons: show the bug button
         let back = ui.interact(menu_rect, Id::unique("bars_island_menu_back"), Sense::click());
@@ -437,7 +470,7 @@ pub fn top(
     }
     if settings.address_visible.unwrap_or(true) {
         area(&ctx, p, "place", place_rect, |ui| {
-            if let Some(a) = super::place::island(ui, p, icons, panels, st, place_rect, detail) {
+            if let Some(a) = super::place::island(ui, p, icons, panels, st, place_rect, detail, place_compact) {
                 action = a;
             }
         });
@@ -526,9 +559,10 @@ fn balance_font(ui: &egui::Ui) -> FontId {
     FontId::new(12.5, crate::ui::fonts::semibold(ui.ctx()))
 }
 
-/// The balance as it reads, and how wide it stands.
-fn balance_text(ui: &egui::Ui, st: &StatusInfo) -> Option<(String, f32)> {
-    st.balance.filter(|_| st.show_balance).map(|b| {
+/// The balance as it reads, and how wide it stands. A compact row leaves it
+/// out so that the picture alone keeps the row readable (#2737).
+fn balance_text(ui: &egui::Ui, st: &StatusInfo, compact: bool) -> Option<(String, f32)> {
+    st.balance.filter(|_| st.show_balance && !compact).map(|b| {
         let text = format!("{} {}", aurora_i18n::integer(i64::from(b)), aurora_i18n::currency());
         let width = crate::ui::balance_gains::number_width(ui.painter(), &text, &balance_font(ui));
         (text, width)
@@ -541,7 +575,11 @@ fn account_slot_width(balance: Option<f32>) -> f32 {
 }
 
 pub(super) fn account_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
-    PAD * 2.0 + account_slot_width(balance_text(ui, st).map(|(_, width)| width))
+    account_width_for(ui, st, false)
+}
+
+fn account_width_for(ui: &egui::Ui, st: &StatusInfo, compact: bool) -> f32 {
+    PAD * 2.0 + account_slot_width(balance_text(ui, st, compact).map(|(_, width)| width))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -555,19 +593,29 @@ pub(super) fn account_part_width(ui: &egui::Ui, _p: &Palette, st: &StatusInfo, p
     match part {
         AccountPart::Both => account_width(ui, st),
         AccountPart::Status => PAD * 2.0 + account_slot_width(None),
-        AccountPart::Balance => balance_text(ui, st).map_or(0.0, |(_, width)| PAD * 2.0 + SLOT_PAD * 2.0 + width.ceil()),
+        AccountPart::Balance => balance_text(ui, st, false).map_or(0.0, |(_, width)| PAD * 2.0 + SLOT_PAD * 2.0 + width.ceil()),
     }
 }
 
 /// The account island: our picture with the online status on it (a click
 /// opens the status menu), the balance (a click buys L$). A right click on
 /// either shows or hides the balance (#1340): hidden, the picture stays.
-pub(super) fn account(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, island: Rect, action: &mut BarAction) {
-    account_part(ui, p, st, island, action, AccountPart::Both);
+/// The account island in the top row, whose compact state leaves the
+/// balance out (#2737).
+fn account_in_row(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, island: Rect, compact: bool, action: &mut BarAction) {
+    account_part(ui, p, st, island, action, AccountPart::Both, compact);
 }
 
-pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, island: Rect, action: &mut BarAction, part: AccountPart) {
-    let balance = (part != AccountPart::Status).then(|| balance_text(ui, st)).flatten();
+pub(super) fn account_part(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    st: &StatusInfo,
+    island: Rect,
+    action: &mut BarAction,
+    part: AccountPart,
+    compact: bool,
+) {
+    let balance = (part != AccountPart::Status).then(|| balance_text(ui, st, compact)).flatten();
     let w = account_part_width(ui, p, st, part) - PAD * 2.0;
     let rect = Rect::from_min_size(Pos2::new(island.left() + PAD, island.center().y - SLOT / 2.0), Vec2::new(w, SLOT));
     let disc = Rect::from_center_size(Pos2::new(rect.left() + 4.0 + DISC / 2.0, rect.center().y), Vec2::splat(DISC));
@@ -623,7 +671,7 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         if money.hovered() {
             ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
         }
-        menu::context_menu(&money, p, |ui| super::balance_menu(ui, p, st, action));
+        menu::context_menu(&money, p, |ui| super::balance_menu(ui, p, st, action, compact));
         if money.on_hover_text(aurora_i18n::tr!("ui-bars-balance-click-to-buy-l")).clicked() {
             *action = BarAction::BuyCurrency;
         }
@@ -634,12 +682,15 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
                 super::status_menu(ui, p, st.status, action);
                 // the balance block beside it is not drawn while the balance
                 // is hidden: its switch stays reachable here, not only in
-                // Preferences
-                menu::separator(ui, p);
-                super::balance_switch(ui, p, st, action);
+                // Preferences. A compact row draws no balance either, so the
+                // switch would toggle nothing.
+                if !compact {
+                    menu::separator(ui, p);
+                    super::balance_switch(ui, p, st, action);
+                }
                 crate::ui::toolbar::native_context::fallback(ui, p);
             } else {
-                super::balance_menu(ui, p, st, action);
+                super::balance_menu(ui, p, st, action, compact);
             }
         });
     }
@@ -652,7 +703,7 @@ pub(super) fn account_part(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, isla
         let id = Id::unique("bars_account_demo_menu");
         let mut open = ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(true);
         let at = Pos2::new(rect.left(), island.bottom() + MARGIN);
-        menu::popup_at(&ctx, id, at, &mut open, p, |ui| super::balance_menu(ui, p, st, action));
+        menu::popup_at(&ctx, id, at, &mut open, p, |ui| super::balance_menu(ui, p, st, action, compact));
         ctx.data_mut(|d| d.insert_temp(id, open));
     }
     let Some(status) = status else { return };
@@ -739,6 +790,16 @@ fn items(st: &StatusInfo) -> Vec<Item> {
     shown
 }
 
+/// A compact row keeps the first item only, so the rest of the row stays
+/// readable in a narrow window (#2737); the menu still holds every choice.
+fn shown_items(st: &StatusInfo, compact: bool) -> Vec<Item> {
+    let mut shown = items(st);
+    if compact {
+        shown.truncate(1);
+    }
+    shown
+}
+
 fn item_width(ui: &egui::Ui, texts: &Readouts, item: Item) -> f32 {
     match item {
         Item::Clock => readout_width(held_width(ui, Id::unique(("bars_readout", item)), &texts.clock, READOUT)),
@@ -758,11 +819,15 @@ fn item_width(ui: &egui::Ui, texts: &Readouts, item: Item) -> f32 {
 }
 
 /// The island's width: its items 2 px apart, no hole where one is hidden.
-pub(super) fn system_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
+pub(super) fn system_width_for(ui: &egui::Ui, st: &StatusInfo, compact: bool) -> f32 {
     let texts = readouts(st);
-    let items = items(st);
+    let items = shown_items(st, compact);
     let slots: f32 = items.iter().map(|item| item_width(ui, &texts, *item)).sum();
     PAD + slots + GAP * items.len().saturating_sub(1) as f32 + PAD
+}
+
+pub(super) fn system_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
+    system_width_for(ui, st, false)
 }
 
 pub(super) fn system_part_width(ui: &egui::Ui, st: &StatusInfo, item: Item) -> f32 {
@@ -822,9 +887,10 @@ pub(super) fn system(
     audio_ui: &mut crate::ui::audio::AudioUi,
     media: crate::ui::audio::MediaState,
     island: Rect,
+    compact: bool,
     action: &mut BarAction,
 ) -> (crate::ui::audio::AudioAction, bool) {
-    system_parts(ui, p, icons, panels, st, audio, audio_ui, media, island, action, None)
+    system_parts(ui, p, icons, panels, st, audio, audio_ui, media, island, compact, action, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -838,6 +904,7 @@ pub(super) fn system_parts(
     audio_ui: &mut crate::ui::audio::AudioUi,
     media: crate::ui::audio::MediaState,
     island: Rect,
+    compact: bool,
     action: &mut BarAction,
     only: Option<Item>,
 ) -> (crate::ui::audio::AudioAction, bool) {
@@ -851,7 +918,7 @@ pub(super) fn system_parts(
     let mut readouts_zone = Rect::NOTHING;
     let mut fps_hovered = false;
     let mut x = island.left() + PAD;
-    for item in only.map_or_else(|| items(st), |item| vec![item]) {
+    for item in only.map_or_else(|| shown_items(st, compact), |item| vec![item]) {
         let w = item_width(ui, &texts, item);
         let rect = Rect::from_min_size(Pos2::new(x, top), Vec2::new(w, SLOT));
         x = rect.right() + GAP;
@@ -1627,6 +1694,63 @@ pub(crate) mod tests {
             work_area(Rect::from_min_size(Pos2::ZERO, Vec2::new(1536.0, 864.0)), 834.0).top(),
             52.0
         );
+    }
+
+    /// A narrow row keeps the islands apart without the bug report, the
+    /// balance or all but the first system readout (#2737).
+    #[test]
+    fn a_narrow_row_hides_the_bug_the_balance_and_the_other_readouts() {
+        let (ctx, rect, _) = frames(480.0, true, true, Pos2::new(700.0, 400.0));
+        assert!(
+            ctx.memory(|m| m.area_rect(Id::unique(("bars_island", "bug")))).is_none(),
+            "the bug report is hidden"
+        );
+        let (place, account, system, bell) = (rect("place"), rect("account"), rect("system"), rect("bell"));
+        let picture_only = PAD * 2.0 + account_slot_width(None);
+        assert_eq!(account.width(), picture_only, "the balance is hidden");
+        let top = ctx
+            .data(|data| data.get_temp::<Rect>(Id::unique("custom_top_toolbar_rect")))
+            .expect("top toolbar reserved");
+        assert_eq!(place.left() - top.right(), MARGIN, "the place follows the top toolbar");
+        assert_eq!(account.left() - place.right(), MARGIN);
+        assert_eq!(system.left() - account.right(), MARGIN);
+        assert_eq!(bell.left() - system.right(), MARGIN);
+        assert_eq!(bell.right(), 480.0 - MARGIN);
+        assert!(place.width() >= COMPACT_PLACE_MIN, "{place:?}");
+        // the same row at the old least width still shows them all
+        let (ctx, rect, _) = frames(800.0, true, true, Pos2::new(700.0, 400.0));
+        assert!(ctx.memory(|m| m.area_rect(Id::unique(("bars_island", "bug")))).is_some());
+        assert!(rect("account").width() > picture_only);
+        assert!(system.width() < rect("system").width(), "one readout instead of the four");
+    }
+
+    /// The compact decision counts the conversation thumbnails: they stand
+    /// left of the account, and without them the place could be squeezed
+    /// below its least room while the row still called itself full (#4001).
+    #[test]
+    fn conversation_thumbnails_count_in_the_compact_row() {
+        let (system, account) = (300.0, 120.0);
+        let width = 760.0;
+        assert!(!row_is_compact(width, true, system, account, false, 0));
+        assert!(row_is_compact(width, true, system, account, false, 8));
+    }
+
+    /// Every margin the row draws counts in the compact decision: six
+    /// without the bug report, seven with it (#4001).
+    #[test]
+    fn the_compact_row_accounts_for_every_margin() {
+        let island = PAD * 2.0 + SLOT;
+        let threshold = |bug: bool| {
+            let left = island + if bug { MARGIN + island } else { 0.0 };
+            let right = MARGIN + island + MARGIN * 3.0;
+            left + right + COMPACT_PLACE_MIN + MARGIN * 2.0
+        };
+        let six = threshold(false);
+        assert!(!row_is_compact(six, false, 0.0, 0.0, false, 0));
+        assert!(row_is_compact(six - 1.0, false, 0.0, 0.0, false, 0));
+        let seven = threshold(true);
+        assert!(!row_is_compact(seven, true, 0.0, 0.0, false, 0));
+        assert!(row_is_compact(seven - 1.0, true, 0.0, 0.0, false, 0));
     }
 
     /// The pointer over an island is over the interface; between the

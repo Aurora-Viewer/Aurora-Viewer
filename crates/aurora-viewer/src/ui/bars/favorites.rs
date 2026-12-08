@@ -501,6 +501,10 @@ pub fn menu_body(ui: &mut egui::Ui, p: &Palette, icons: &Icons, view: &View, out
         ui.add_space(6.0);
         let rows = filtered(view, &filter);
         let height = (rows.len().clamp(1, MENU_ROWS)) as f32 * (ROW_H + ROW_GAP);
+        // a narrow or short window leaves the footer (Add, Places, access)
+        // its room and scrolls the list instead of cutting it (#4001)
+        let room = (ui.ctx().content_rect().bottom() - ui.cursor().top() - 110.0).max(ROW_H + ROW_GAP);
+        let height = height.min(room);
         let dragging = egui::DragAndDrop::has_payload_of_type::<Dragged>(ui.ctx());
         let mut rects = Vec::with_capacity(rows.len());
         let shown = egui::ScrollArea::vertical()

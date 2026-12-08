@@ -41,6 +41,56 @@ pub fn width(ui: &egui::Ui, settings: &ToolbarSettings, button: &crate::ui::skin
     )
 }
 
+/// Whether the top row of a narrow window turns compact (#2737): the bug
+/// report, the balance and all but the first system readout give way.
+fn compact_row(ctx: &egui::Context) -> bool {
+    crate::ui::bar_scale::screen(ctx).width() < 800.0
+}
+
+/// The top row without the buttons a compact row hides. The chrome blocks
+/// whose compact width is zero go too (`chrome::set_top_compact`), and the
+/// separators left at an end or beside another one with them.
+fn compact_buttons(ctx: &egui::Context, buttons: &[crate::ui::skin::ToolButton]) -> Vec<crate::ui::skin::ToolButton> {
+    let is_gap = |command: &str| crate::ui::toolbar::structure::is_separator(command);
+    let mut out: Vec<_> = buttons.iter().filter(|button| button.command != "report_bug").cloned().collect();
+    out.retain(|button| super::chrome::width(ctx, &button.command).is_none_or(|width| width > 0.0));
+    while out.first().is_some_and(|button| is_gap(&button.command)) {
+        out.remove(0);
+    }
+    while out.last().is_some_and(|button| is_gap(&button.command)) {
+        out.pop();
+    }
+    let mut gap = false;
+    out.retain(|button| {
+        if is_gap(&button.command) {
+            if gap {
+                return false;
+            }
+            gap = true;
+        } else {
+            gap = false;
+        }
+        true
+    });
+    out
+}
+
+/// The saved rects of `shown` (the row as drawn), `NOTHING` for a button the
+/// compact row left out, for the bar's drop targets.
+fn drop_rects(
+    display: &crate::ui::toolbar::structure::Display,
+    shown: &[crate::ui::skin::ToolButton],
+    rects: &[egui::Rect],
+) -> Vec<egui::Rect> {
+    let mut full = vec![egui::Rect::NOTHING; display.original().len()];
+    for (button, rect) in shown.iter().zip(rects) {
+        if let Some(index) = display.original().iter().position(|saved| saved.command == button.command) {
+            full[index] = *rect;
+        }
+    }
+    full
+}
+
 /// Native top-row controls keep their anchors while sharing button appearance.
 pub fn native(
     ui: &mut egui::Ui,
@@ -190,6 +240,15 @@ pub fn show(
         crate::ui::toolbar::edit_mode::region(ui, p, Bar::Top, zone, buttons.is_empty());
         let target = ui.interact(zone, Id::unique("top_toolbar_background"), egui::Sense::click());
         toolbar.context(&target, p, Bar::Top, style, None, settings.locked);
+        // a narrow row keeps the wolf, the place and the first readout, and
+        // hides the bug report and the balance (#2737)
+        let compact = !classic && !base.editing && !dragging && compact_row(ui.ctx());
+        super::chrome::set_top_compact(ui.ctx(), compact);
+        let shown = if compact {
+            compact_buttons(ui.ctx(), buttons)
+        } else {
+            buttons.to_vec()
+        };
         let rects = egui::ScrollArea::horizontal()
             .id_salt("top_toolbar_scroll")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -197,13 +256,13 @@ pub fn show(
             .show(ui, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = islands::GAP;
-                    let natural: Vec<_> = buttons
+                    let natural: Vec<_> = shown
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
-                        buttons,
+                        &shown,
                         &natural,
                         style.sizing,
                         style.mode != crate::ui::toolbar::ButtonMode::IconsOnly,
@@ -211,8 +270,8 @@ pub fn show(
                         islands::GAP,
                         islands::SLOT,
                     );
-                    let aligned = sizing::alignment(ui.ctx(), buttons, &mut widths, zone.width(), islands::GAP, style);
-                    let total = widths.iter().sum::<f32>() + islands::GAP * buttons.len().saturating_sub(1) as f32;
+                    let aligned = sizing::alignment(ui.ctx(), &shown, &mut widths, zone.width(), islands::GAP, style);
+                    let total = widths.iter().sum::<f32>() + islands::GAP * shown.len().saturating_sub(1) as f32;
                     // Expanding the destination must not move existing compact
                     // buttons away from the pointer that began the drag.
                     let aligned_width = if !classic && dragging && style.sizing != crate::ui::toolbar::Sizing::Fill {
@@ -222,10 +281,7 @@ pub fn show(
                     };
                     ui.add_space(aligned.unwrap_or_else(|| sizing::place(style.align, 0.0, aligned_width, total)));
                     let look = |button: &crate::ui::skin::ToolButton| {
-                        let index = buttons
-                            .iter()
-                            .position(|candidate| candidate.command == button.command)
-                            .unwrap_or(0);
+                        let index = shown.iter().position(|candidate| candidate.command == button.command).unwrap_or(0);
                         ButtonLook {
                             size: Vec2::new(widths.get(index).copied().unwrap_or(islands::SLOT), islands::SLOT),
                             icon: islands::ICON,
@@ -236,7 +292,7 @@ pub fn show(
                             editing: row.editing,
                         }
                     };
-                    let rects = toolbar_row(ui, p, icons, buttons, look, toolbar, panels, mic, &row, &mut action);
+                    let rects = toolbar_row(ui, p, icons, &shown, look, toolbar, panels, mic, &row, &mut action);
                     if dragging {
                         let left = rects.last().map_or(zone.left(), |rect| rect.right() + islands::MARGIN);
                         crate::ui::widgets::paint_elided(
@@ -253,11 +309,13 @@ pub fn show(
                 .inner
             })
             .inner;
+        super::chrome::set_top_compact(ui.ctx(), false);
         // Handle the destination outside the scroller: its content clip must
         // not exclude blank space or the island's padding from a menu drop.
         let drop_zone = if classic { zone } else { zone.expand(islands::PAD) };
         let drop = ui.interact(drop_zone, Id::unique("top_toolbar_drop"), egui::Sense::hover());
-        toolbar.drop_bar(&drop, Bar::Top, display.original(), &display.full_rects(&rects), settings.locked);
+        let full = drop_rects(&display, &shown, &rects);
+        toolbar.drop_bar(&drop, Bar::Top, display.original(), &full, settings.locked);
     };
     if classic {
         let shown = egui::Panel::top("custom_top_toolbar")
@@ -340,6 +398,15 @@ fn composed(
         toolbar.context(&target, p, Bar::Top, style, None, settings.locked);
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(Vec2::new(islands::PAD, 0.0))));
         child.set_clip_rect(rect);
+        // a narrow row keeps the wolf, the place and the first readout, and
+        // hides the bug report and the balance (#2737)
+        let compact = !classic && !row.editing && !ToolbarUi::dragging(ui.ctx()) && !ToolbarUi::editing(ui.ctx()) && compact_row(ui.ctx());
+        super::chrome::set_top_compact(ui.ctx(), compact);
+        let shown = if compact {
+            compact_buttons(ui.ctx(), buttons)
+        } else {
+            buttons.to_vec()
+        };
         let rects = egui::ScrollArea::horizontal()
             .id_salt("composed_top_toolbar_scroll")
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -347,13 +414,13 @@ fn composed(
             .show(&mut child, |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = islands::GAP;
-                    let natural: Vec<_> = buttons
+                    let natural: Vec<_> = shown
                         .iter()
                         .map(|button| natural_width(ui.ctx(), button, style.mode, islands::SLOT, islands::ICON, 38.0))
                         .collect();
                     let mut widths = sizing::toolbar(
                         ui.ctx(),
-                        buttons,
+                        &shown,
                         &natural,
                         style.sizing,
                         style.mode != crate::ui::toolbar::ButtonMode::IconsOnly,
@@ -361,28 +428,25 @@ fn composed(
                         islands::GAP,
                         islands::SLOT,
                     );
-                    let total = widths.iter().sum::<f32>() + islands::GAP * buttons.len().saturating_sub(1) as f32;
+                    let total = widths.iter().sum::<f32>() + islands::GAP * shown.len().saturating_sub(1) as f32;
                     let aligned = sizing::alignment(
                         ui.ctx(),
-                        buttons,
+                        &shown,
                         &mut widths,
                         rect.width() - islands::PAD * 2.0,
                         islands::GAP,
                         style,
                     );
                     if aligned.is_none()
-                        && let Some(index) = buttons.iter().position(|button| button.command == "bar_navigation")
+                        && let Some(index) = shown.iter().position(|button| button.command == "bar_navigation")
                         && widths[index] > 0.0
                     {
                         widths[index] += (rect.width() - islands::PAD * 2.0 - total).max(0.0);
                     }
-                    let total = widths.iter().sum::<f32>() + islands::GAP * buttons.len().saturating_sub(1) as f32;
+                    let total = widths.iter().sum::<f32>() + islands::GAP * shown.len().saturating_sub(1) as f32;
                     ui.add_space(aligned.unwrap_or_else(|| sizing::place(style.align, 0.0, rect.width() - islands::PAD * 2.0, total)));
                     let look = |button: &crate::ui::skin::ToolButton| {
-                        let index = buttons
-                            .iter()
-                            .position(|candidate| candidate.command == button.command)
-                            .unwrap_or(0);
+                        let index = shown.iter().position(|candidate| candidate.command == button.command).unwrap_or(0);
                         ButtonLook {
                             size: Vec2::new(widths.get(index).copied().unwrap_or(islands::SLOT), islands::SLOT),
                             icon: islands::ICON,
@@ -393,13 +457,15 @@ fn composed(
                             editing: row.editing,
                         }
                     };
-                    toolbar_row(ui, p, icons, buttons, look, toolbar, panels, mic, &row, &mut action)
+                    toolbar_row(ui, p, icons, &shown, look, toolbar, panels, mic, &row, &mut action)
                 })
                 .inner
             })
             .inner;
+        super::chrome::set_top_compact(ui.ctx(), false);
+        let full = drop_rects(&display, &shown, &rects);
         let drop = ui.interact(rect, Id::unique("top_toolbar_drop"), egui::Sense::hover());
-        toolbar.drop_bar(&drop, Bar::Top, display.original(), &display.full_rects(&rects), settings.locked);
+        toolbar.drop_bar(&drop, Bar::Top, display.original(), &full, settings.locked);
     };
     if classic {
         egui::Panel::top("composed_top_toolbar")

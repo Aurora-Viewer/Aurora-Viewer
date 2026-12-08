@@ -5,6 +5,26 @@
 
 use super::*;
 
+/// The main window's least size, in egui points (#2737): narrow enough for
+/// a third of a 1440–1512 point screen in macOS Split View, where the system
+/// will not drag a pane below the window's content minimum
+/// (`NSWindow.setContentMinSize`, set from `with_min_inner_size`), and low
+/// enough for Windows and Linux too. The Legacy Viewer sets no minimum by
+/// default (`MinWindowWidth` / `MinWindowHeight`, 0).
+pub(super) const MIN_WINDOW_SIZE: (u32, u32) = (480, 320);
+
+/// The least window size in logical points for the windows' and the bars'
+/// scales: the bars lay out in their own points, so the window keeps 480 x
+/// 320 of the larger scale (`ui_scale`, `bar_scale`), the login screen
+/// keeping it at the windows' one (#4001).
+pub(super) fn min_window_size(ui_scale: f32, bar_scale: f32) -> (u32, u32) {
+    let scale = ui_scale.max(bar_scale).clamp(0.75, 2.0);
+    (
+        (MIN_WINDOW_SIZE.0 as f32 * scale).round() as u32,
+        (MIN_WINDOW_SIZE.1 as f32 * scale).round() as u32,
+    )
+}
+
 /// How the main window opens.
 pub(super) struct WindowPlan {
     pub size: winit::dpi::Size,
@@ -16,6 +36,7 @@ pub(super) struct WindowPlan {
 
 impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
+        let (min_w, min_h) = min_window_size(super::ui_scale(&self.settings), super::bar_scale(&self.settings));
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
             .with_title(crate::cli::window_title())
             // Metal needs a visible layer to present its first drawable.
@@ -23,7 +44,7 @@ impl App {
             .with_visible(cfg!(target_os = "macos"))
             .with_active(plan.active)
             .with_inner_size(plan.size)
-            .with_min_inner_size(winit::dpi::LogicalSize::new(800, 560))
+            .with_min_inner_size(winit::dpi::LogicalSize::new(min_w, min_h))
             .with_fullscreen(plan.fullscreen.clone())
             // none yet at start (it is decoded in the background)
             .with_window_icon(self.window_icon.clone());
@@ -445,6 +466,17 @@ mod tests {
         assert_eq!(loss_step(&mut history, t), LossStep::Recover);
         assert_eq!(loss_step(&mut history, t + m(4)), LossStep::RecoverSafe);
         assert_eq!(loss_step(&mut history, t + m(6)), LossStep::RecoverSafe);
+    }
+
+    #[test]
+    fn the_least_window_scales_with_the_larger_interface_scale() {
+        assert_eq!(min_window_size(1.0, 1.0), (480, 320));
+        assert_eq!(min_window_size(2.0, 1.0), (960, 640));
+        assert_eq!(min_window_size(1.0, 2.0), (960, 640));
+        assert_eq!(min_window_size(2.0, 2.0), (960, 640));
+        // the scales' own floor (both clamp to 0.75..2.0)
+        assert_eq!(min_window_size(0.5, 0.5), (360, 240));
+        assert_eq!(min_window_size(3.0, 3.0), (960, 640));
     }
 
     #[test]

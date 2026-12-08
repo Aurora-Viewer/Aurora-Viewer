@@ -26,6 +26,9 @@ use egui::{Id, Rect, Vec2};
 #[derive(Clone, Default)]
 struct Metrics {
     widths: [f32; structure::BLOCKS.len()],
+    /// The same blocks in a narrow top row: the account's picture alone,
+    /// the first system readout, no balance (#2737).
+    compact_widths: [f32; structure::BLOCKS.len()],
     active: bool,
     editing: bool,
     conversations_vertical: bool,
@@ -57,6 +60,9 @@ struct Slot {
     locked: bool,
     placeholder: bool,
     floating: bool,
+    /// The top row is compact: the account shows its picture alone and the
+    /// system island its first readout (#2737).
+    compact: bool,
 }
 
 /// Where the chat block was drawn in this frame, for what stands by it
@@ -97,6 +103,17 @@ pub fn chat_place(ctx: &egui::Context) -> Option<ChatPlace> {
 
 fn metrics_id() -> Id {
     Id::unique("toolbar_chrome_metrics")
+}
+
+/// Whether the top row is being laid out compact this frame (#2737).
+fn compact_id() -> Id {
+    Id::unique("toolbar_top_compact")
+}
+
+/// Say whether the top row is compact while it is laid out: the blocks
+/// take the compact widths and the slots remember it for their drawing.
+pub(super) fn set_top_compact(ctx: &egui::Context, compact: bool) {
+    ctx.data_mut(|data| data.insert_temp(compact_id(), compact));
 }
 fn slots_id() -> Id {
     Id::unique("toolbar_chrome_slots")
@@ -180,11 +197,40 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
     } else {
         conversation_extent
     };
+    // A narrow top row keeps the place, the wolf, the first system readout
+    // and the account's picture; the bug report and the balance give way
+    // (#2737). The individual readouts stay out when the system island is
+    // in the same interface; else the first one shown is kept.
+    let mut compact_widths = widths;
+    // the place block takes what the compact island draws, not the full
+    // island's fixed part (#4001)
+    compact_widths[0] = if widths[0] > 0.0 { super::place::COMPACT_WIDTH } else { 0.0 };
+    compact_widths[1] = widths[5];
+    compact_widths[2] = islands::system_width_for(ui, st, true);
+    compact_widths[6] = 0.0;
+    compact_widths[7..=13].fill(0.0);
+    if !settings.top.iter().any(|button| button.command == "bar_system") {
+        let first = if st.system_island.clock {
+            7
+        } else if st.system_island.ping {
+            8
+        } else if st.system_island.fps {
+            9
+        } else if st.net_stats {
+            10
+        } else if st.system_island.media {
+            11
+        } else {
+            7
+        };
+        compact_widths[first] = widths[first];
+    }
     ui.ctx().data_mut(|data| {
         data.insert_temp(
             metrics_id(),
             Metrics {
                 widths,
+                compact_widths,
                 active: settings.composed,
                 editing,
                 conversations_vertical,
@@ -202,6 +248,7 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
 
 pub fn width(ctx: &egui::Context, command: &str) -> Option<f32> {
     let i = index(command)?;
+    let compact = ctx.data(|data| data.get_temp::<bool>(compact_id()).unwrap_or(false));
     Some(ctx.data(|data| data.get_temp::<Metrics>(metrics_id())).map_or(
         [
             220.0, 112.0, 360.0, 28.0, 0.0, 42.0, 80.0, 110.0, 70.0, 50.0, 80.0, 36.0, 36.0, 36.0, 380.0,
@@ -213,6 +260,8 @@ pub fn width(ctx: &egui::Context, command: &str) -> Option<f32> {
                 } else {
                     100.0
                 }
+            } else if compact {
+                metrics.compact_widths[i]
             } else {
                 metrics.widths[i]
             }
@@ -286,6 +335,7 @@ pub(super) fn register_at(ui: &egui::Ui, button: &ToolButton, row: &super::Row, 
         locked: row.locked,
         placeholder,
         floating: row.floating,
+        compact: ui.ctx().data(|data| data.get_temp::<bool>(compact_id()).unwrap_or(false)),
     };
     ui.ctx()
         .data_mut(|data| data.get_temp_mut_or_default::<Vec<Slot>>(slots_id()).push(slot));
@@ -634,8 +684,8 @@ pub fn show(
             .then(|| crate::ui::toolbar::native_context::Scope::new(child.ctx(), &slot.button.command));
         match slot.button.command.as_str() {
             "bar_navigation" => {
-                let (rect, detail) = super::place::layout(&child, st, slot.rect);
-                if let Some(next) = super::place::island(&mut child, p, icons, panels, st, rect, detail) {
+                let (rect, detail, compact) = super::place::layout(&child, st, slot.rect);
+                if let Some(next) = super::place::island(&mut child, p, icons, panels, st, rect, detail, compact) {
                     action = next;
                 }
                 if st.favorites.access == crate::settings::FavoritesAccess::Row {
@@ -648,7 +698,7 @@ pub fn show(
                     }
                 }
             }
-            "bar_account" => islands::account(&mut child, p, st, slot.rect, &mut action),
+            "bar_account" => islands::account_part(&mut child, p, st, slot.rect, &mut action, islands::AccountPart::Both, slot.compact),
             "bar_status" | "bar_balance" => islands::account_part(
                 &mut child,
                 p,
@@ -660,6 +710,7 @@ pub fn show(
                 } else {
                     islands::AccountPart::Balance
                 },
+                slot.compact,
             ),
             "bar_system" | "bar_clock" | "bar_ping" | "bar_fps" | "bar_network" | "bar_media" | "bar_music" | "bar_volume" => {
                 let item = system_item(&slot.button.command);
@@ -674,6 +725,7 @@ pub fn show(
                     audio_ui,
                     media,
                     slot.rect,
+                    slot.compact,
                     &mut action,
                     item,
                 );
