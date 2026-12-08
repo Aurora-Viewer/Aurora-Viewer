@@ -98,7 +98,7 @@ impl Installer {
         let modal = widgets::Modal::new(egui::Id::unique("motion_capture_setup")).show(ctx, |ui| {
             let available = ctx.content_rect().width() - 64.0;
             ui.set_width(available.clamp(180.0, 560.0));
-            widgets::section_header(ui, palette, "video-filled", &tr!("webcam-setup-title"));
+            widgets::section_header(ui, palette, "video-filled", tr!("webcam-setup-title"));
             ui.add_space(6.0);
             match self {
                 Self::Consent => {

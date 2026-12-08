@@ -454,7 +454,7 @@ pub fn show(
         let mut canceled = false;
         let modal = widgets::Modal::new(egui::Id::unique("webcam_gesture_upload")).show(ctx, |ui| {
             ui.set_width(380.0_f32.min(ctx.content_rect().width() - 60.0).max(180.0));
-            widgets::section_header(ui, p, "file-upload-filled", &aurora_i18n::tr!("webcam-gesture-confirm-title"));
+            widgets::section_header(ui, p, "file-upload-filled", aurora_i18n::tr!("webcam-gesture-confirm-title"));
             ui.label(aurora_i18n::tr!("webcam-gesture-confirm-skip", count = ids.len()));
             if let Some(cost) = cost {
                 ui.label(if cost == 0 {

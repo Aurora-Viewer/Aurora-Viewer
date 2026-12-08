@@ -349,11 +349,13 @@ pub(super) fn beat_grid(bpm: u32, anchor: f32, duration: f32) -> Vec<f32> {
 fn accents(pcm: &[u8]) -> Vec<f32> {
     let mut previous = 0.0_f32;
     let energy: Vec<_> = pcm
-        .chunks_exact(320)
+        .as_chunks::<320>()
+        .0
+        .iter()
         .map(|block| {
             let mut sum = 0.0;
-            for sample in block.chunks_exact(4) {
-                let x = f32::from_le_bytes(sample.try_into().expect("fixed-size PCM"));
+            for sample in block.as_chunks::<4>().0 {
+                let x = f32::from_le_bytes(*sample);
                 let low = previous + (x - previous) * 0.12;
                 sum += 0.72 * low * low + 0.28 * x * x;
                 previous = low;
@@ -394,10 +396,10 @@ pub(super) fn waveform(passes: &[AudioPass], duration: f32) -> Vec<f32> {
         if let Ok(output) = audio_command(pass, pass.offset, length, HZ, "f32le").output()
             && output.status.success()
         {
-            for (i, pcm) in output.stdout.chunks_exact(4).enumerate() {
+            for (i, pcm) in output.stdout.as_chunks::<4>().0.iter().enumerate() {
                 let time = pass.from + i as f32 / HZ as f32;
                 let bin = ((time / duration) * BINS as f32) as usize;
-                let amplitude = f32::from_le_bytes(pcm.try_into().expect("four bytes"));
+                let amplitude = f32::from_le_bytes(*pcm);
                 if let Some(peak) = peaks.get_mut(bin) {
                     *peak = peak.max(amplitude.abs().clamp(0.0, 1.0));
                     any_audio = true;

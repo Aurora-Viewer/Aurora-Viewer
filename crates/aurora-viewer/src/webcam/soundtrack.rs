@@ -31,12 +31,12 @@ pub(super) fn render(passes: &[AudioPass], [start, end]: [f32; 2]) -> Option<Vec
         let fade_out = dest.end < frames;
         let count = dest.len().min(result.stdout.len() / 2);
         let ramp = (RATE / 300).min(count / 2).max(1);
-        for (i, (sample, bytes)) in pcm[dest].iter_mut().zip(result.stdout.chunks_exact(2)).enumerate() {
+        for (i, (sample, bytes)) in pcm[dest].iter_mut().zip(result.stdout.as_chunks::<2>().0).enumerate() {
             // A short gain ramp avoids an audible click at a source edit.
             // It keeps both the exact cut time and the number of samples.
             let head = if fade_in { i.min(ramp) } else { ramp };
             let tail = if fade_out { (count - 1 - i).min(ramp) } else { ramp };
-            *sample = (i32::from(i16::from_le_bytes([bytes[0], bytes[1]])) * head.min(tail) as i32 / ramp as i32) as i16;
+            *sample = (i32::from(i16::from_le_bytes(*bytes)) * head.min(tail) as i32 / ramp as i32) as i16;
         }
     }
     decoded.then_some(pcm)

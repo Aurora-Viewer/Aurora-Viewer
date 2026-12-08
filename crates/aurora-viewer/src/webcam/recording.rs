@@ -61,9 +61,7 @@ pub(super) fn link_label(raw: &str) -> String {
         "x.com" | "twitter.com" | "mobile.twitter.com" => "X",
         _ => return host.trim_start_matches("www.").to_owned(),
     };
-    let path_id = url
-        .path_segments()
-        .and_then(|parts| parts.filter(|part| !part.is_empty()).next_back());
+    let path_id = url.path_segments().and_then(|mut parts| parts.rfind(|part| !part.is_empty()));
     let video_id = if matches!(platform, "YouTube" | "Facebook") {
         url.query_pairs().find(|(key, _)| key == "v").map(|(_, value)| value.into_owned())
     } else {
@@ -945,7 +943,7 @@ impl Recorder {
         self.poll();
         let now = Instant::now();
         let was_visible = self.visible;
-        widgets::section_header(ui, palette, "video-filled", &tr!("webcam-record-title"));
+        widgets::section_header(ui, palette, "video-filled", tr!("webcam-record-title"));
         ui.horizontal_wrapped(|ui| {
             if let Some(active) = &mut self.active {
                 let mark = active.paused.unwrap_or(now);
@@ -1275,7 +1273,11 @@ fn simplify(keys: &[RotKey], degrees: f32) -> Vec<RotKey> {
             segments.extend([(a, i), (i, b)]);
         }
     }
-    keys.iter().zip(keep).filter_map(|(key, keep)| keep.then(|| key.clone())).collect()
+    keys.iter()
+        .zip(keep)
+        .filter(|(_, keep)| *keep)
+        .map(|(key, _)| key.clone())
+        .collect()
 }
 
 fn still_pose(source: &Animation, time: f32) -> Animation {

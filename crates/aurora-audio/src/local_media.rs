@@ -215,8 +215,8 @@ fn play_ffmpeg(path: &Path, started: Instant, offset: f64, rate: f64, output: &m
         let skip_frames = (*remaining).min(count / 8);
         *remaining -= skip_frames;
         decoded.clear();
-        decoded.extend(bytes[skip_frames * 8..count - count % 8].chunks_exact(4).map(|sample| {
-            let value = f32::from_le_bytes(sample.try_into().expect("PCM sample"));
+        decoded.extend(bytes[skip_frames * 8..count - count % 8].as_chunks::<4>().0.iter().map(|sample| {
+            let value = f32::from_le_bytes(*sample);
             if value.is_finite() { value.clamp(-1.0, 1.0) } else { 0.0 }
         }));
         if !output.write(&decoded) {

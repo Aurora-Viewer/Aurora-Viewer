@@ -218,8 +218,8 @@ impl Panel {
                 let painter = painter.with_clip_rect(image);
                 let project = |[x, y]: [f32; 2]| image.lerp_inside(egui::vec2(if mirror { 1.0 - x } else { x }, y));
                 if let Some(bones) = self.groups.get(4) {
-                    for segment in bones.chunks_exact(2) {
-                        painter.line_segment([project(segment[0]), project(segment[1])], egui::Stroke::new(1.25, palette.amber));
+                    for &[from, to] in bones.as_chunks::<2>().0 {
+                        painter.line_segment([project(from), project(to)], egui::Stroke::new(1.25, palette.amber));
                     }
                 }
                 for (points, color) in self
@@ -330,7 +330,7 @@ impl Webcam {
     }
 
     fn source_controls(&mut self, ui: &mut egui::Ui, palette: &Palette) -> bool {
-        widgets::section_header(ui, palette, "video-filled", &tr!("webcam-input"));
+        widgets::section_header(ui, palette, "video-filled", tr!("webcam-input"));
         let mut play_video = self.panel.chooser(ui);
         ui.horizontal_wrapped(|ui| {
             if ui
@@ -644,7 +644,7 @@ impl Webcam {
         }
 
         widgets::divider(ui, palette);
-        widgets::section_header(ui, palette, "bone-filled", &tr!("webcam-channels"));
+        widgets::section_header(ui, palette, "bone-filled", tr!("webcam-channels"));
         let ch = &mut self.panel.channels;
         ui.horizontal_wrapped(|ui| {
             widgets::checkbox(ui, palette, &mut ch.head, tr!("webcam-head"));
