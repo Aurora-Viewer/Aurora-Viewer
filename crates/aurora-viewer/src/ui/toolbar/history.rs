@@ -18,10 +18,10 @@
 //! floating blocks stand (a window's place in `ui_layout.ron`, not a
 //! setting). It is taken by comparing the layout at the end of each edited
 //! frame with the one before, so every way of changing it counts: the
-//! edits, Restore defaults, Clear all and the interfaces loaded alike. A
+//! edits, Reset to defaults, Clear all and the interfaces loaded alike. A
 //! drag, a slider or a typed name is one step, kept once no pointer is down,
 //! no field has the keyboard and a frame went by without a change: what the
-//! frame's start completes after an edit (the bars Restore defaults leaves
+//! frame's start completes after an edit (the bars Reset to defaults leaves
 //! to compose, the gaps made one) belongs to that edit's step. A new press
 //! of a pointer also ends it, a field keeping the keyboard through a drag.
 //!

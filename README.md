@@ -1005,8 +1005,8 @@ a trash badge before release; dropping outside the viewer cancels. Empty bars sh
 throughout interface editing. Drag inside the Aurora menu to reorder entries or move them into
 another submenu; a group cannot be moved inside itself.
 
-Choose **Customize interface** from the Aurora menu, add its toolbar button, or open
-**Buttons and menus** to enter the visual editing mode. The four bars remain
+Choose **Customize interface** from the Aurora menu, or add its toolbar button,
+to enter the visual editing mode. The four bars remain
 translucent and outlined, including empty destinations. Glass groups are called
 blocks; drag their compact dotted handle to move every control together. The
 adjacent settings gear changes only that block. Both controls face inward and
@@ -1073,14 +1073,14 @@ The catalogue groups commands by category, with a category filter and a search
 across labels. Known menu/toolbar aliases appear once. Drag the window's edges to
 resize it; the grid reflows. Block settings are available from each block's gear.
 
-Restore defaults keeps the integrated navigation/address field, groups the right-hand
+Reset to defaults keeps the integrated navigation/address field, groups the right-hand
 information together, places media, music and volume in their own block, and
 keeps notifications alone in the rightmost block.
 The nearby-chat input is a movable entry: edit the interface to drag its field
 or whole block to any edge or into a drawer. It participates in the bottom toolbar's
 ordinary layout even when it is the first block;
 input, drafts, keyboard focus and the width handle follow it.
-Restore defaults places its block at the left; explicit saved alignments stay in effect.
+Reset to defaults places its block at the left; explicit saved alignments stay in effect.
 
 The **Presets** section above the catalogue offers four complete arrangements, saved layouts bundled with the viewer (`crates/aurora-viewer/assets/toolbar/`):
 
@@ -1089,7 +1089,7 @@ The **Presets** section above the catalogue offers four complete arrangements, s
 - **Aurora Photographer**: Aurora's bars with the capture tools on the left (snapshot, photo roll, 360° capture, immersive mode, Director, second camera) and Phototools, quick preferences, environments and personal lighting at the top.
 - **Legacy**: the traditional arrangement and the existing global Legacy look, with the Interfaces block right of Bug report.
 
-**Save to a notecard…** asks for a name and creates a native inventory notecard in `#Aurora/Aurora Interfaces`, creating missing folders before uploading. The Saved interfaces list reads this inventory folder automatically alongside the built-in presets; selecting a card restores it through the same guarded loader. It uses indented technical JSON containing the four bars, blocks, drawers, menu placements, separators and button appearances. **Load from a notecard…** browses your inventory and restores a validated configuration after you select a copyable notecard. The required `base` field restores Aurora or Legacy bars along with their layout; loading succeeds without a confirmation message. Other window styles, graphics preferences and window positions stay in effect. Cards use schema version 2; older cards are not supported. A download never replaces a layout or base you changed or locked while it was loading.
+**Save to a notecard…** asks for a name and creates a native inventory notecard in `#Aurora/Aurora Interfaces`, creating missing folders before uploading. The Interface layouts list reads this inventory folder automatically alongside the built-in presets; selecting a card restores it through the same guarded loader. It uses indented technical JSON containing the four bars, blocks, drawers, menu placements, separators and button appearances. **Load from a notecard…** browses your inventory and restores a validated configuration after you select a copyable notecard. The required `base` field restores Aurora or Legacy bars along with their layout; loading succeeds without a confirmation message. Other window styles, graphics preferences and window positions stay in effect. Cards use schema version 2; older cards are not supported. A download never replaces a layout or base you changed or locked while it was loading.
 
 Choosing a preset replaces the current toolbar arrangement, even locked: the new
 one stays locked. Selecting a button no longer inserts actions into this window;
