@@ -16353,6 +16353,8 @@ impl App {
                 // the loss it is, as after a recovery from a loss; another
                 // failure (no window, no adapter) is not a loss
                 if aurora_render::loss_details().is_some() {
+                    // this loss never reaches gpu_stall_frame: its state is noted here
+                    self.note_state_at_loss(Instant::now());
                     crate::crash::gpu_lost();
                 }
                 self.close_while_gpu_stalled(event_loop);

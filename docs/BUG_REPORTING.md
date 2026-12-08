@@ -222,6 +222,14 @@ What each part tells the one who fixes it:
   how long the GPU held the render thread past 2 seconds (no row otherwise:
   a reset that comes sooner shows in **GPU work at the loss**), the other Aurora viewers on the card (from the viewer registry, not in demo),
   and the card's memory in use by all programs and by the others (Windows). Fixed words and numbers only.
+- **State at the GPU loss**: when the session ended on a GPU loss, the
+  rows of the Last state that differed at the loss that began the last run
+  of losses (none in the 5 minutes before it, as the recovery counts them).
+  A recovery notes its new renderer, and after a second loss its safe
+  graphics, so the Last state then reads the recovery's preset and
+  effects, not the user's; without a recovery the section holds what the
+  Last state, noted every 5 seconds, had not caught up with (the loss
+  fields). The Risk factors come from this state.
 - **Recent warnings and errors**: the last 20, as
   `-<seconds before the end> s | level | Rust module | kind`, repeats folded
   (`(x3)`); the messages themselves stay in the local log.
