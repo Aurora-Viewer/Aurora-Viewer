@@ -413,7 +413,7 @@ fn tokens(source: &str) -> Vec<Token> {
 fn data_folders_written(source: &str) -> std::collections::BTreeSet<String> {
     let tokens = tokens(source);
     let mut names = std::collections::BTreeSet::new();
-    for call in tokens.windows(8) {
+    for (at, call) in tokens.windows(7).enumerate() {
         let [
             Token::Ident(base),
             Token::Punct('('),
@@ -422,11 +422,16 @@ fn data_folders_written(source: &str) -> std::collections::BTreeSet<String> {
             Token::Ident(method),
             Token::Punct('('),
             Token::Str(name),
-            Token::Punct(')'),
         ] = call
         else {
             continue;
         };
+        // the call closes after the name, a trailing comma allowed
+        let closes = matches!(tokens.get(at + 7), Some(Token::Punct(')')))
+            || matches!(tokens.get(at + 7..at + 9), Some([Token::Punct(','), Token::Punct(')')]));
+        if !closes {
+            continue;
+        }
         let wanted = match base.as_str() {
             "data_local_dir" => "join",
             "logs_dir" | "media_plugins_dir" => "with_file_name",
@@ -468,6 +473,9 @@ fn the_source_scan_reads_split_calls_and_skips_comments_and_literals() {
         fn six(d: &Dirs) -> PathBuf {
             d.data_local_dir().join(r#"hashed-raw-argument"#)
         }
+        fn seven(d: &Dirs) -> (PathBuf, PathBuf) {
+            (d.data_local_dir().join("trailing-comma",), d.data_local_dir().join(r#"raw-trailing-comma"#,))
+        }
     "####;
     let names: Vec<String> = data_folders_written(source).into_iter().collect();
     assert_eq!(
@@ -479,6 +487,8 @@ fn the_source_scan_reads_split_calls_and_skips_comments_and_literals() {
             "hashed-raw-argument",
             "new-pack",
             "raw-argument",
+            "raw-trailing-comma",
+            "trailing-comma",
         ]
     );
 }
