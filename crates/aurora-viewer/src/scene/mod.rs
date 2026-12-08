@@ -527,10 +527,12 @@ pub struct ObjGpu {
     /// get no record, so `faces` can be shorter).
     pub built_faces: usize,
     /// Whether the object was taken as opaque when its geometry was last
-    /// chosen (`shut_opaque`): a lighter version without its enclosed
-    /// triangles (`meshes::SHUT`) is chosen again when its faces say
-    /// otherwise.
+    /// chosen (`shut_opaque`): a version without its enclosed triangles
+    /// (`meshes::SHUT`) is chosen again when its faces say otherwise.
     pub shut_opaque: Option<bool>,
+    /// The base texture of every face has shown its first pixels
+    /// (`textures_known`): its alpha class is no longer a guess.
+    pub tex_known: bool,
     pub is_avatar: bool,
     pub parcel_hidden: bool,
     /// Left out by a hidden rendering type (`render_types`), the avatar
@@ -2862,6 +2864,22 @@ impl Scene {
                         self.geom_pending = self.geom_pending.saturating_sub(1);
                     }
                 }
+                JobResult::GeometrySame { key } => {
+                    if let GeomKey::Mesh { id, lod, alt } = key {
+                        self.meshes.on_geometry_done(&id, lod, alt);
+                    }
+                    // (as `geom_gc` drops an entry: what waited for it asks
+                    // again, for another variant)
+                    if self
+                        .geoms
+                        .get(&key)
+                        .is_some_and(|e| e.refs == 0 && matches!(e.state, GeomState::Pending))
+                    {
+                        self.geoms.remove(&key);
+                        self.geom_pending = self.geom_pending.saturating_sub(1);
+                    }
+                    self.sets.geometry_changed(sync_plan::wait_token(&key));
+                }
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
                 JobResult::Material { id, material } => self.materials.on_material(id, material),
@@ -4181,6 +4199,22 @@ impl Scene {
         // the objects using them (rez.rs) instead of walking them all.
         self.textures.take_first_texels(&mut changed);
         self.rez_first_texels(renderer, &changed);
+        // (a mesh whose last texture has come may be opaque for good:
+        // `shut_opaque`)
+        for &slot in &changed {
+            for &(_, idx) in self.slot_users.range((slot, 0)..=(slot, u32::MAX)) {
+                let idx = idx as usize;
+                if let Some(g) = self.gpu.get_mut(idx)
+                    && !g.tex_known
+                    && g.high_variant().is_some()
+                {
+                    g.tex_known = textures_known(&self.textures, g);
+                    if shut_changed(g) {
+                        self.shut_recheck.push(idx);
+                    }
+                }
+            }
+        }
         changed.clear();
         self.textures.take_alpha_changes(&mut changed);
         if !changed.is_empty() {
@@ -4308,6 +4342,7 @@ impl Scene {
                     self.list_index.set(idx, g);
                     // (a face that became see-through, or stopped being)
                     self.pick.changed(idx);
+                    g.tex_known = textures_known(&self.textures, g);
                     if shut_changed(g) {
                         self.shut_recheck.push(idx);
                     }
@@ -4372,6 +4407,7 @@ impl Scene {
             }
         }
         g.special = is_special(&g.faces);
+        g.tex_known = textures_known(&self.textures, g);
         if shut_changed(g) {
             self.shut_recheck.push(idx);
         }
@@ -4469,12 +4505,13 @@ impl Scene {
                 .and_then(|o| plants::plant_slack(o, distance, self.tree_lod_factor, self.lod_factor));
             let mut slack =
                 plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
-            // (an opaque object drawn from a lighter version: the camera
-            // may cross its bounding sphere, where `SHUT` versions stop)
+            // (an opaque object drawing the high level of a mesh: the
+            // camera may cross its bounding sphere, where `SHUT` versions
+            // stop)
             if self
                 .gpu
                 .get(idx)
-                .is_some_and(|g| g.shut_opaque == Some(true) && g.high_variant().is_some_and(|band| band > 0))
+                .is_some_and(|g| g.shut_opaque == Some(true) && g.high_variant().is_some())
             {
                 slack = slack.min((distance - shut_distance(radius)).abs());
             }
@@ -4718,7 +4755,7 @@ impl Scene {
             // (before its levels are built: their error is the avatar's)
             self.meshes.mark_worn(&id);
         }
-        let opaque = shut_opaque(self.gpu.get(idx), o);
+        let opaque = self.gpu.get(idx).is_some_and(shut_opaque);
         let lightened = self
             .sync_ctx(world, &renderer.records, view.eye, now)
             .shut(idx, o, key, lightened, (lod_radius, lod_dist), hud);
@@ -8008,29 +8045,31 @@ fn shut_versions() -> bool {
     *ON.get_or_init(|| !std::env::var("AURORA_LOD_SHUT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")))
 }
 
-/// Faces a mesh has at most (LLModel::MAX_MODEL_FACES).
-const MESH_FACES: usize = 8;
-
 /// Whether every face of the object hides what lies behind it: the faces
 /// built last, all of them opaque (none fully transparent and left out,
-/// none blended nor masked); before the first build, its texture entries
-/// (opaque colour, no material: a texture's alpha is not known yet, and
-/// counts as opaque until it is, as for `face_mode`).
-fn shut_opaque(g: Option<&ObjGpu>, o: &Object) -> bool {
-    match g.filter(|g| !g.faces.is_empty()) {
-        Some(g) => faces_opaque(g),
-        None => (0..MESH_FACES).all(|face| o.visual_texture_face(face).color[3] >= 0.999 && o.visual_material(face).is_none()),
-    }
+/// none blended nor masked), once their textures have come (until then a
+/// texture counts as opaque, `face_mode`, and may turn out not to be).
+/// Not before its first build: the mesh is drawn as uploaded first.
+fn shut_opaque(g: &ObjGpu) -> bool {
+    !g.faces.is_empty()
+        && g.tex_known
+        && g.faces.len() == g.built_faces
+        && g.faces.iter().all(|f| matches!(f.pass, Pass::Opaque | Pass::OpaqueTwoSided))
 }
 
-fn faces_opaque(g: &ObjGpu) -> bool {
-    g.faces.len() == g.built_faces && g.faces.iter().all(|f| matches!(f.pass, Pass::Opaque | Pass::OpaqueTwoSided))
+/// `ObjGpu::tex_known`: every face draws a built-in texture, one of the
+/// demo's, or one whose first pixels are on the GPU.
+fn textures_known(textures: &textures::TextureStreamer, g: &ObjGpu) -> bool {
+    use aurora_render::textures::{PLACEHOLDER, TERRAIN_RAMP};
+    g.faces.iter().all(|f| {
+        (f.base_slot <= TERRAIN_RAMP && f.base_slot != PLACEHOLDER) || textures.is_loaded(&f.tex_id) || textures.is_local(&f.tex_id)
+    })
 }
 
-/// The object draws a lighter version of its high level, and its faces no
-/// longer say what they said when it was chosen (`ObjGpu::shut_opaque`).
+/// The object draws the high level of a mesh, and its faces no longer say
+/// what they said when its geometry was chosen (`ObjGpu::shut_opaque`).
 fn shut_changed(g: &ObjGpu) -> bool {
-    g.high_variant().is_some_and(|band| band > 0) && g.shut_opaque.is_some_and(|opaque| opaque != faces_opaque(g))
+    g.high_variant().is_some() && g.shut_opaque.is_some_and(|opaque| opaque != shut_opaque(g))
 }
 
 fn te_invisible(o: &Object, face: usize) -> bool {

@@ -14,8 +14,9 @@
 //! The source is decoded again from the asset, which is held.
 //!
 //! One file a level, in the meshes' folder of the store beside the asset
-//! (`<name>.lv<level><version>`, `cache::path`), under the store's size
-//! limit like the rest. It holds `AULV`, the version of this format, that of
+//! (`<name>.lv<level><version>`, `cache::path`; `s` before the version of
+//! one made without the enclosed triangles, `meshes::SHUT`), under the
+//! store's size limit like the rest. It holds `AULV`, the version of this format, that of
 //! the simplifier (`aurora_assets::mesh_lod::VERSION`), the error the
 //! level was made within, a byte: 0 for a level drawn as uploaded (nothing
 //! was worth generating), 1 for one made from the uploaded level itself, 2
@@ -69,7 +70,10 @@ pub struct Made(Vec<u8>);
 pub fn path(dir: &Path, id: &uuid::Uuid, lod: u8, alt: u8) -> Option<std::path::PathBuf> {
     static OFF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let off = *OFF.get_or_init(|| std::env::var("AURORA_LOD_CACHE").is_ok_and(|v| v.eq_ignore_ascii_case("off")));
-    (!off).then(|| crate::cache::path(dir, "mesh", id, &format!("lv{lod}{alt}")))
+    // (`s`: a version made without the enclosed triangles, `meshes::SHUT`)
+    let shut = if alt & super::meshes::SHUT != 0 { "s" } else { "" };
+    let band = super::meshes::band_of(alt);
+    (!off).then(|| crate::cache::path(dir, "mesh", id, &format!("lv{lod}{shut}{band}")))
 }
 
 /// The level kept at `path` for the error `max_error`; `None` when there is

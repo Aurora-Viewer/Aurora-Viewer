@@ -473,7 +473,8 @@ pub struct MeshStreamer {
 
 /// The bit of `GeomKey::Mesh::alt` that marks a lighter version of the
 /// high level made without the triangles shut inside the mesh's closed
-/// shells (`mesh_lod::enclosed`): `SHUT | band` is version `band` of it.
+/// shells (`mesh_lod::enclosed`): `SHUT | band` is version `band` of it,
+/// and `SHUT` alone the high level as uploaded less those triangles.
 /// Drawn only by an opaque object seen from outside its bounding sphere
 /// (`SyncCtx::shut`), the one case they cannot be seen in; in a rigged
 /// mesh they are those bound to its joints as their shell is.
@@ -485,9 +486,9 @@ pub fn band_of(alt: u8) -> u8 {
 }
 
 /// Every variant a level may be built in (`GeomKey::Mesh::alt`): as
-/// uploaded, the lighter versions, and those of them made with `SHUT`.
+/// uploaded, the lighter versions, and each of them made with `SHUT`.
 pub fn variants() -> impl Iterator<Item = u8> {
-    (0..=HIGH_BANDS).chain((1..=HIGH_BANDS).map(|band| band | SHUT))
+    (0..=HIGH_BANDS).chain((0..=HIGH_BANDS).map(|band| band | SHUT))
 }
 
 /// In `MeshEntry::wanted_lods` and `building`: level `lod` of variant
@@ -498,28 +499,33 @@ fn wanted_code(lod: u8, alt: u8) -> u8 {
 
 /// `MeshEntry::made`: the four levels, their other variants, the coarser
 /// lighter versions of the high level, then its `SHUT` versions.
-const MADE_SLOTS: usize = 8 + HIGH_BANDS as usize - 1 + HIGH_BANDS as usize;
+const MADE_SLOTS: usize = 8 + HIGH_BANDS as usize - 1 + HIGH_BANDS as usize + 1;
 /// `MeshEntry::made`: not built yet.
 const MADE_NONE: u8 = 0;
 /// The uploaded faces of a level the repair looks at: its other variant
 /// tries generated ones.
 const MADE_UPLOADED: u8 = 1;
 /// The uploaded faces, and nothing else to draw: a level the repair leaves
-/// alone, or one it tried and kept.
+/// alone, or one it tried and kept. For a lighter `SHUT` version, the faces
+/// of the `SHUT` variant itself (the high level less its enclosed
+/// triangles), which the objects draw instead.
 const MADE_SAME: u8 = 2;
 /// Generated faces: the other variant is the level as uploaded.
 const MADE_GENERATED: u8 = 3;
-/// A `SHUT` version with the faces of the next coarser one (the high level
-/// less its enclosed triangles, which the simplifier could not lighten
-/// within the coarser error either): drawn from that one.
-const MADE_COARSER: u8 = 4;
+/// In the slot of the high level's `SHUT` variant: the mesh has no enclosed
+/// triangle, so that its `SHUT` versions would hold what the others hold.
+/// None is built, the objects draw the others.
+const MADE_PLAIN: u8 = 4;
 
 fn made_slot(lod: u8, alt: u8) -> usize {
-    match (alt & SHUT != 0, band_of(alt)) {
-        (_, 0) => usize::from(lod & 3),
+    match (alt & SHUT != 0 && lod & 3 == 3, band_of(alt)) {
+        (false, 0) => usize::from(lod & 3),
         (false, 1) => usize::from(lod & 3) + 4,
         // (only the high level has these)
         (false, band) => 8 + usize::from(band) - 2,
+        // (the high level's alone: as uploaded less its enclosed triangles,
+        // then its lighter versions)
+        (true, 0) => 8 + 2 * usize::from(HIGH_BANDS) - 1,
         (true, band) => 8 + usize::from(HIGH_BANDS) - 1 + usize::from(band) - 1,
     }
 }
@@ -843,22 +849,23 @@ impl MeshStreamer {
         let Some(e) = self.entries.get(id).filter(|e| !e.plain) else {
             return 0;
         };
-        // (a `SHUT` version first, when the object may draw one: it has
-        // something to lose even where the simplifier has nothing more)
-        let shut = generated & SHUT;
         match e.made(lod, 0) {
             MADE_GENERATED => u8::from(generated == 0),
-            MADE_UPLOADED if lod & 3 == 3 => [shut, 0][usize::from(shut == 0)..]
-                .iter()
-                .flat_map(|&with| (1..=band_of(generated)).rev().map(move |band| band | with))
-                .find(|&alt| e.made(lod, alt) != MADE_SAME)
-                .map_or(0, |alt| {
-                    let mut alt = alt;
-                    while e.made(lod, alt) == MADE_COARSER && band_of(alt) < HIGH_BANDS {
-                        alt += 1;
-                    }
-                    alt
-                }),
+            MADE_UPLOADED if lod & 3 == 3 => {
+                let band = band_of(generated);
+                // a `SHUT` version, when the object may draw one and the
+                // mesh has enclosed triangles (or is not searched yet): it
+                // always has something to lose, at full detail too
+                let series = if generated & SHUT != 0 && e.made(lod, SHUT) != MADE_PLAIN {
+                    SHUT
+                } else {
+                    0
+                };
+                // (a lighter version that had too little to lose gives way
+                // to a finer one of its series)
+                let finer = (1..=band).rev().find(|&alt| e.made(lod, alt | series) != MADE_SAME);
+                finer.unwrap_or(0) | series
+            }
             MADE_UPLOADED => u8::from(generated > 0 && e.made(lod, 1) != MADE_SAME),
             _ => 0,
         }
@@ -1214,6 +1221,9 @@ impl MeshStreamer {
                 stored: (!cache_dir.as_os_str().is_empty() && max_error.is_some())
                     .then(|| level_cache::path(cache_dir, &id, lod, alt))
                     .flatten(),
+                plain_mark: (!cache_dir.as_os_str().is_empty() && max_error.is_some() && lod == 3 && alt & SHUT != 0)
+                    .then(|| level_cache::path(cache_dir, &id, 3, SHUT))
+                    .flatten(),
             };
             let skin = e.skin.clone();
             let header = header.clone();
@@ -1453,6 +1463,9 @@ struct Level {
     enclosed: Arc<OnceLock<Vec<Vec<u32>>>>,
     /// Its file in the disk cache (`level_cache`), when there is a cache.
     stored: Option<PathBuf>,
+    /// A `SHUT` version: the file of the high level's `SHUT` variant, which
+    /// says when the mesh has no enclosed triangle (`MADE_PLAIN`).
+    plain_mark: Option<PathBuf>,
 }
 
 /// What the sizes in the header say of level `lod`, drawn from block
@@ -1646,7 +1659,21 @@ fn build_mesh_lod(
                         .worn_error
                         .zip(skin.as_deref())
                         .and_then(|(metres, skin)| worn_fraction(&faces, skin, rig, metres));
-                    let max_error = worn.unwrap_or(max_error);
+                    // (the high level less its enclosed triangles: nothing
+                    // else goes, whatever the error of the first lighter
+                    // version, whose budget it is asked with)
+                    let shut = alt & SHUT != 0 && lod == 3;
+                    let exact = shut && band_of(alt) == 0;
+                    let max_error = if exact { 0.0 } else { worn.unwrap_or(max_error) };
+                    // a mesh known to have no enclosed triangle has no
+                    // `SHUT` version (asked for before it was known)
+                    let plain = || {
+                        level.made[made_slot(3, SHUT)].store(MADE_PLAIN, Ordering::Relaxed);
+                        JobResult::GeometrySame { key }
+                    };
+                    if shut && level.made[made_slot(3, SHUT)].load(Ordering::Relaxed) == MADE_PLAIN {
+                        return plain();
+                    }
                     // (a level the header lets pass costs nothing to decide again)
                     let (plan, high_block) = planned(lod, actual, header);
                     let stored = level.stored.as_deref().filter(|_| plan != Plan::Keep);
@@ -1676,6 +1703,9 @@ fn build_mesh_lod(
                             }
                             match kept {
                                 Some(made) => (made, true),
+                                // (the `SHUT` variant kept as uploaded: it
+                                // had no enclosed triangle to leave out)
+                                None if exact => return plain(),
                                 None => (faces, false),
                             }
                         }
@@ -1683,12 +1713,25 @@ fn build_mesh_lod(
                             // a `SHUT` version is made from the high level
                             // less its enclosed triangles (the same vertices:
                             // the disk cache keeps the numbers of the
-                            // uploaded ones)
-                            let (faces, enclosed) = if alt & SHUT != 0 && lod == 3 {
+                            // uploaded ones), looked for once a mesh, or
+                            // known from the disk cache to be none
+                            let (faces, enclosed) = if shut {
                                 let lists = level.enclosed.get_or_init(|| {
+                                    let none = level
+                                        .plain_mark
+                                        .as_deref()
+                                        .is_some_and(|path| matches!(level_cache::load(path, 0.0), Some(Kept::Uploaded)));
+                                    if none {
+                                        return vec![Vec::new(); faces.len()];
+                                    }
                                     let start = Instant::now();
                                     let lists = aurora_assets::mesh_lod::enclosed::enclosed_triangles(&faces);
                                     SHUT_MICROS.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+                                    if lists.iter().all(Vec::is_empty)
+                                        && let Some(path) = level.plain_mark.as_deref()
+                                    {
+                                        level_cache::save(path, 0.0, None);
+                                    }
                                     lists
                                 });
                                 match aurora_assets::mesh_lod::enclosed::leave_out(&faces, lists) {
@@ -1696,37 +1739,23 @@ fn build_mesh_lod(
                                         let enclosed = triangles(&faces) - triangles(&open);
                                         (open, enclosed)
                                     }
-                                    None => (faces, 0),
+                                    None => return plain(),
                                 }
                             } else {
                                 (faces, 0)
                             };
-                            let open_triangles = triangles(&faces);
                             let uploaded = (stored.is_some() && source == Source::Level).then(|| faces.clone());
-                            let (made, generated) =
-                                match repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some())) {
-                                    // (nothing to simplify, but enclosed triangles to leave out)
-                                    (open, false) if enclosed > 0 => (open, true),
-                                    done => done,
-                                };
-                            if enclosed > 0 {
-                                if first {
-                                    SHUT_LEVELS.fetch_add(1, Ordering::Relaxed);
-                                    SHUT_TRIANGLES.fetch_add(enclosed as u64, Ordering::Relaxed);
-                                }
-                                if triangles(&made) == open_triangles {
-                                    // nothing simplified within this error:
-                                    // the finer `SHUT` versions would hold the
-                                    // same faces
-                                    for finer in 1..band_of(alt) {
-                                        let _ = level.made[made_slot(3, finer | SHUT)].compare_exchange(
-                                            MADE_NONE,
-                                            MADE_COARSER,
-                                            Ordering::Relaxed,
-                                            Ordering::Relaxed,
-                                        );
-                                    }
-                                }
+                            let (made, generated) = if exact {
+                                (faces, true)
+                            } else {
+                                // (a `SHUT` version with nothing to
+                                // simplify holds the faces of the `SHUT`
+                                // variant: `MADE_SAME`)
+                                repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()))
+                            };
+                            if shut && generated && first {
+                                SHUT_LEVELS.fetch_add(1, Ordering::Relaxed);
+                                SHUT_TRIANGLES.fetch_add(enclosed as u64, Ordering::Relaxed);
                             }
                             match stored {
                                 Some(path) if generated => {
@@ -1757,6 +1786,14 @@ fn build_mesh_lod(
                                 Ordering::Relaxed,
                             );
                         }
+                    }
+                    if !generated && alt != 0 {
+                        // the level as uploaded, which its first variant
+                        // holds (or less its enclosed triangles, which its
+                        // `SHUT` variant holds): nothing to draw from this
+                        // one, and nothing to send to the GPU
+                        // (`variant_wanted` no longer names it)
+                        return JobResult::GeometrySame { key };
                     }
                     faces
                 }
@@ -2512,6 +2549,7 @@ mod tests {
                 made: Arc::default(),
                 enclosed: Arc::default(),
                 stored: None,
+                plain_mark: None,
             };
             match build_mesh_lod(
                 Uuid::from_u128(7),
@@ -2577,6 +2615,7 @@ mod tests {
                 made: e.made.clone(),
                 enclosed: e.enclosed.clone(),
                 stored: None,
+                plain_mark: None,
             };
             count(build_mesh_lod(id, &level, &bytes, &header, None, &rig, &AtomicU8::new(0), None))
         };
@@ -2644,9 +2683,15 @@ mod tests {
             let smallest = build_level(&mut s, id, 3, HIGH_BANDS);
             assert!(smallest > 50 && smallest < smaller, "{smallest} of {smaller}");
             // an opaque object asks for the version without enclosed
-            // triangles: this mesh has none, it holds what its band holds
+            // triangles, at full detail too: this mesh has none, nothing is
+            // built and it draws what the others draw
             assert_eq!(s.variant_wanted(&id, 3, HIGH_BANDS | SHUT), HIGH_BANDS | SHUT);
-            assert_eq!(build_level(&mut s, id, 3, HIGH_BANDS | SHUT), smallest);
+            assert_eq!(s.variant_wanted(&id, 3, SHUT), SHUT);
+            assert_eq!(build_level(&mut s, id, 3, HIGH_BANDS | SHUT), 0);
+            assert_eq!(s.variant_wanted(&id, 3, HIGH_BANDS | SHUT), HIGH_BANDS);
+            assert_eq!(s.variant_wanted(&id, 3, SHUT), 0);
+            // (asked for before that was known: nothing either)
+            assert_eq!(build_level(&mut s, id, 3, SHUT), 0);
             // asked for again, each holds what it held
             assert_eq!(build_level(&mut s, id, 3, 0), uploaded);
             assert_eq!(build_level(&mut s, id, 3, 1), lighter);
@@ -2660,23 +2705,24 @@ mod tests {
             s.entries[&on].made[made_slot(3, band)].store(MADE_SAME, Ordering::Relaxed);
         }
         assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS), 0);
-        // (and its version without enclosed triangles holds); a finer one
-        // with the same faces is drawn from it
+        // a mesh with enclosed triangles always has its versions without
+        // them, the high level as uploaded less those included; a lighter
+        // one that had nothing more to lose gives way to a finer one of
+        // them, down to that one
+        s.entries[&on].made[made_slot(3, SHUT)].store(MADE_NONE, Ordering::Relaxed);
         assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS | SHUT), HIGH_BANDS | SHUT);
-        s.entries[&on].made[made_slot(3, HIGH_BANDS | SHUT)].store(MADE_GENERATED, Ordering::Relaxed);
-        for band in 1..HIGH_BANDS {
-            s.entries[&on].made[made_slot(3, band | SHUT)].store(MADE_COARSER, Ordering::Relaxed);
-        }
-        assert_eq!(s.variant_wanted(&on, 3, 1 | SHUT), HIGH_BANDS | SHUT);
-        for band in 1..HIGH_BANDS {
-            s.entries[&on].made[made_slot(3, band | SHUT)].store(MADE_NONE, Ordering::Relaxed);
-        }
+        assert_eq!(s.variant_wanted(&on, 3, SHUT), SHUT);
+        s.entries[&on].made[made_slot(3, SHUT)].store(MADE_GENERATED, Ordering::Relaxed);
         s.entries[&on].made[made_slot(3, HIGH_BANDS | SHUT)].store(MADE_SAME, Ordering::Relaxed);
         assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS | SHUT), (HIGH_BANDS - 1) | SHUT);
-        for band in 1..HIGH_BANDS {
+        for band in 1..=HIGH_BANDS {
             s.entries[&on].made[made_slot(3, band | SHUT)].store(MADE_SAME, Ordering::Relaxed);
         }
-        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS | SHUT), 0);
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS | SHUT), SHUT);
+        assert_eq!(s.variant_wanted(&on, 3, 1 | SHUT), SHUT);
+        assert_eq!(s.variant_wanted(&on, 3, SHUT), SHUT);
+        // (the others are for the objects that may not draw these)
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS), 0);
         s.fail(on, Duration::ZERO, false);
         assert!(s.variant_wanted(&on, 2, 0) == 0 && !s.level_replaced(&on, 2));
     }
@@ -2840,6 +2886,7 @@ mod tests {
             made: Arc::default(),
             enclosed: Arc::default(),
             stored: None,
+            plain_mark: None,
         };
         let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
         assert!(matches!(

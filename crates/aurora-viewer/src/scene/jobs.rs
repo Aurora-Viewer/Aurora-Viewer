@@ -160,6 +160,13 @@ pub enum JobResult {
     GeometryFailed {
         key: GeomKey,
     },
+    /// The variant asked for holds what another one of its level holds (a
+    /// lighter version of a mesh level that had nothing to lose): no
+    /// geometry, the objects that wait for it choose again
+    /// (`MeshStreamer::variant_wanted`).
+    GeometrySame {
+        key: GeomKey,
+    },
     Texture {
         id: Uuid,
         discard: u8,

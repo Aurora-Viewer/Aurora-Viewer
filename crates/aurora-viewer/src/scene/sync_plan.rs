@@ -553,19 +553,20 @@ impl SyncCtx<'_> {
         Scene::mesh_variant(self.meshes, self.lod_repair, lightened, key)
     }
 
-    /// `lightened` (a lighter version of the high level, `high_lightened`)
-    /// with `meshes::SHUT` when the object may draw it without the
-    /// triangles enclosed in its shells: an opaque object
-    /// (`scene::shut_opaque`, as its geometry was last chosen) that is not
-    /// a HUD attachment, with the camera outside its bounding sphere
-    /// (`scene::shut_distance`). Anywhere else an enclosed triangle could
-    /// be seen: through a face that lets the eye through, from inside a
-    /// shell. A rigged mesh has such triangles only where they are bound to
-    /// its joints as their shell is (`mesh_lod::enclosed`), so it may be
-    /// worn and bend; its sphere is its skeleton's (`lod_frame`: the
-    /// avatar's, an animated object's box), and the one its last sync
-    /// placed it in as posed (`ObjGpu::center`), with room for the pose to
-    /// move until the next.
+    /// `lightened` (a lighter version of the high level, `high_lightened`;
+    /// 0: as uploaded) with `meshes::SHUT` when the object may draw it
+    /// without the triangles enclosed in its shells, which no eye outside
+    /// them can see, at full detail too: the lighter versions are on and
+    /// the mesh inspector forces no level (`high_lightened`), the object is
+    /// opaque (`scene::shut_opaque`) and no HUD attachment, and the camera
+    /// stands outside its bounding sphere (`scene::shut_distance`).
+    /// Anywhere else an enclosed triangle could be seen: through a face
+    /// that lets the eye through, from inside a shell. A rigged mesh has
+    /// such triangles only where they are bound to its joints as their
+    /// shell is (`mesh_lod::enclosed`), so it may be worn and bend; its
+    /// sphere is its skeleton's (`lod_frame`: the avatar's, an animated
+    /// object's box), and the one its last sync placed it in as posed
+    /// (`ObjGpu::center`), with room for the pose to move until the next.
     pub(super) fn shut(
         &self,
         idx: usize,
@@ -578,14 +579,18 @@ impl SyncCtx<'_> {
         let Some(GeomKey::Mesh { lod: 3, .. }) = key else {
             return lightened;
         };
-        let wanted = lightened > 0
+        let wanted = self.lod_lighten
+            && super::high_bands_drawn() > 0
+            && !self.mesh_lod_overrides.contains_key(&o.key)
             && !hud
             && super::shut_versions()
             && distance > super::shut_distance(radius)
-            && self.gpu.get(idx).is_none_or(|g| {
-                !g.rigged || g.radius <= 0.0 || self.eye.distance(g.center) > super::shut_distance(g.radius) + super::SHUT_POSE_SLACK
-            })
-            && super::shut_opaque(self.gpu.get(idx), o);
+            && self.gpu.get(idx).is_some_and(|g| {
+                super::shut_opaque(g)
+                    && (!g.rigged
+                        || g.radius <= 0.0
+                        || self.eye.distance(g.center) > super::shut_distance(g.radius) + super::SHUT_POSE_SLACK)
+            });
         if wanted { lightened | super::meshes::SHUT } else { lightened }
     }
 
