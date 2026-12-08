@@ -5083,7 +5083,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_PARCEL_ENV=<mode>` | Environment saved for a parcel, walking off it and back |
 | `AURORA_DEMO_PARTICLES=<mode>` | Wind and smoke particles, region wind comparison, a leash chain, a ribbon track on the ground, a worn emitter, an aura against the avatar, or particle load |
 | `AURORA_DEMO_PLANAR=1` | Slabs with planar texture mapping |
-| `AURORA_DEMO_LOD_FADE=1` | Spheres and tori along the path, our avatar walking forward and back: their levels of detail change both ways (smooth changes, `AURORA_LOD_FADE`) |
+| `AURORA_DEMO_LOD_FADE=1` | Glowing spheres, tori and two Linden trees along the path, our avatar walking forward and back: their levels of detail change both ways (smooth changes, `AURORA_LOD_FADE`) |
 | `AURORA_DEMO_PBR_OVERRIDE=1` (or `alpha`) | GLTF material override (`alpha`: overrides with a zero base color alpha) |
 | `AURORA_DEMO_PBR_METAL=1` | White PBR metal, polished to rough, and a cube with an occlusion map |
 | `AURORA_DEMO_GLOSSY_BUMPS=1` | An upright polished PBR panel with a bump normal map, seen along its face (ray-traced reflections) |
@@ -5156,16 +5156,21 @@ both open states and the selection count. Capture at frame 620.
 
 ### Details
 
-- **`AURORA_DEMO_LOD_FADE=1`** (`demo_lod_fade.rs`): four spheres on the
-  left of the path and four tori on the right, from 8 to 24 m ahead of the
-  start (`AURORA_DEMO_POS` moves them with it), laid out for the default
-  LOD factor (2). From frame 300 our avatar walks forward for 4 s, then
-  back for 4 s, and again: each shape crosses a threshold of level of
-  detail both ways. Watch their outlines as they change: with
-  `AURORA_LOD_FADE=1` the facets dissolve into the next level in a quarter
-  of a second, under TAA, FSR or DLSS as a fade, otherwise as a fine
-  screen door, and no shape switches back as soon as the avatar turns
-  back; with `AURORA_LOD_FADE=0` they pop at once, as in Firestorm.
+- **`AURORA_DEMO_LOD_FADE=1`** (`demo_lod_fade.rs`): four glowing spheres
+  on the left of the path and four tori on the right, from 8 to 24 m ahead
+  of the start, and two Linden trees 14 m ahead and 7 m off the path, an
+  oak on the left and a pine on the right, with the stand-in textures of
+  `AURORA_DEMO_PLANTS` (`AURORA_DEMO_POS` moves them all with it), laid
+  out for the default LOD factor (2) and trees factor (0.5). From frame
+  300 our avatar walks forward for 4 s, then back for 4 s, and again: each
+  shape crosses a threshold of level of detail both ways, each tree two.
+  Watch their outlines as they change: with `AURORA_LOD_FADE=1` the facets
+  and the branches dissolve into the next level in a quarter of a second,
+  under TAA, FSR or DLSS as a fade, otherwise as a fine screen door, the
+  spheres' glow holds steady through it, and no shape switches back as
+  soon as the avatar turns back (the trees keep the Second Life viewer's
+  thresholds, without that margin); with `AURORA_LOD_FADE=0` they pop at
+  once, as in Firestorm.
 - **Fog (`AURORA_FOG`, `AURORA_FOG_TIER`, `AURORA_DEMO_FOG`)**: the Fog card
   of the Aurora Weather window, for this viewer only. `AURORA_FOG=<0..1>`
   turns it on at that thickness, `AURORA_FOG_TIER` chooses height fog, the

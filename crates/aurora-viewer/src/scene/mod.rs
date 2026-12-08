@@ -6410,6 +6410,20 @@ impl Scene {
             }
             let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
             let wire = selection_wire.get(&idx);
+            // the old level of a change of level of detail glows too, as
+            // its faces below: each level over the pixels its fade keeps
+            // (object.wgsl `glow_amount`). Without it a lamp's glow dims
+            // where the old level still covers the new one (lod_fade.rs)
+            for f in self.lod_fade.old_faces(idx) {
+                if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
+                    let cmd = f.cmd.with_bounds(sc, sr);
+                    if f.glow_pool {
+                        l.glow_alpha.push(cmd);
+                    } else {
+                        l.glow.push(cmd);
+                    }
+                }
+            }
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
                 let in_view = face_in_view(f);
