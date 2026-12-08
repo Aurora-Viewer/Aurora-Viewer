@@ -1080,7 +1080,7 @@ fn fsr_ratio(aa: AntiAliasing) -> Option<f32> {
 /// reads the same (`dlss_inputs`) (read once).
 fn fsr_blend_motion() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AURORA_FSR_BLEND_MOTION").map_or(true, |v| v.trim() != "0"))
+    *ON.get_or_init(|| std::env::var("AURORA_FSR_BLEND_MOTION").map_or(!cfg!(target_os = "macos"), |v| v.trim() != "0"))
 }
 
 /// What an impostor card writes of the mesh normals' target where TAA reads
@@ -8301,6 +8301,12 @@ impl Backend {
         let opaque = fold_pipe(
             pipeline_fold::Slot::Opaque,
             PipeDesc {
+                depth_write: samples > 1,
+                depth_compare: if samples == 1 {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::GreaterEqual
+                },
                 gbuf,
                 albedo,
                 ..base("opaque", "vs_main", g("fs_opaque", "fs_opaque_g"))
@@ -8314,6 +8320,12 @@ impl Backend {
             pipeline_fold::Slot::Opaque2s,
             PipeDesc {
                 cull: None,
+                depth_write: samples > 1,
+                depth_compare: if samples == 1 {
+                    wgpu::CompareFunction::Equal
+                } else {
+                    wgpu::CompareFunction::GreaterEqual
+                },
                 gbuf,
                 albedo,
                 ..base("opaque 2s", "vs_main", g("fs_opaque", "fs_opaque_g"))
@@ -12035,7 +12047,7 @@ impl Backend {
         } else {
             s.shadow_resolution
         };
-        let res = asked.clamp(512, 8192).min(self.device.limits().max_texture_dimension_2d / 2);
+        let res = asked.clamp(512, if cfg!(target_os = "macos") { 2048 } else { 8192 }).min(self.device.limits().max_texture_dimension_2d / 2);
         let max_dimension = self.device.limits().max_texture_dimension_2d;
         let count = crate::projector_shadows::effective_limit(res, s.projector_shadow_limit, max_dimension);
         let shadows_dirty = (asked > 0 && res != self.shadow_size) || count != self.shadow_count;
@@ -16778,7 +16790,8 @@ impl Backend {
         let main_count = cpu.len();
         // GPU occlusion of the main draws (AURORA_NO_OCCLUSION turns it off)
         static NO_OCCLUSION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let occl = self.settings.occlusion
+        let occl = !cfg!(target_os = "macos")
+            && self.settings.occlusion
             && (main_count > 0 || gpu.is_some())
             && !*NO_OCCLUSION.get_or_init(|| std::env::var_os("AURORA_NO_OCCLUSION").is_some());
         if occl {
