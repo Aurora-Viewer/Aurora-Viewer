@@ -246,7 +246,7 @@ impl Playing {
                 self.window = true;
                 self.inline_target = None;
                 let work = crate::ui::layout::work_area(ui.ctx());
-                crate::ui::widgets::size_floater(ui.ctx(), PLAYER_WINDOW, tiktok_post_window_size(work.size(), self.chrome));
+                crate::ui::widgets::size_floater(ui.ctx(), PLAYER_WINDOW, tiktok_post_window_size(work.size()));
             }
             if ui
                 .button(aurora_i18n::tr!("ui-chat-preview-open"))
@@ -854,7 +854,7 @@ impl Previews {
         let dock_height = if can_dock { 27.0 } else { 0.0 };
         let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect) + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
         let default = if v.tiktok_original {
-            tiktok_post_window_size(work.size(), v.chrome)
+            tiktok_post_window_size(work.size())
         } else {
             window_size(WINDOW_WIDTH, v.chrome, v.aspect, work.height() * 0.8)
         }
@@ -875,7 +875,11 @@ impl Previews {
             .action("external-link-filled", &browser_tip, &mut browser)
             .action("link-filled", &copy_tip, &mut copy_link)
             .flush_body();
-        if !v.tiktok_original {
+        if v.tiktok_original {
+            // The browser surface follows the floater's size, including when
+            // a drag makes it smaller than the previous frame's surface.
+            floater = floater.steady_size();
+        } else {
             floater = floater.keep_aspect(v.aspect, v.chrome);
         }
         floater.min_size = floater.min_size.max(minimum);
@@ -972,17 +976,18 @@ fn window_size(width: f32, chrome: Vec2, aspect: f32, max_height: f32) -> Vec2 {
     Vec2::new((picture + chrome.x).round(), (chrome.y + picture / aspect).round())
 }
 
-fn tiktok_post_window_size(work: Vec2, chrome: Vec2) -> Vec2 {
-    window_size(WINDOW_WIDTH.min(work.x * 0.8), chrome, 9.0 / 16.0, work.y * 0.8).min(work)
+fn tiktok_post_window_size(work: Vec2) -> Vec2 {
+    // The original is TikTok's desktop page, including its navigation and
+    // post details. Leave the portrait ratio to the embedded player.
+    (work * 0.9).min(Vec2::new(920.0, 720.0)).round()
 }
 
 #[test]
-fn tiktok_post_starts_in_a_portrait_window_that_fits_the_screen() {
-    let chrome = Vec2::new(0.0, TITLE_BAR);
+fn tiktok_post_has_room_for_the_desktop_page_and_fits_the_screen() {
+    assert_eq!(tiktok_post_window_size(Vec2::new(1440.0, 900.0)), Vec2::new(920.0, 720.0));
     for screen in [Vec2::new(1440.0, 900.0), Vec2::new(800.0, 640.0), Vec2::new(360.0, 400.0)] {
-        let size = tiktok_post_window_size(screen, chrome);
-        assert!(size.x < size.y);
-        assert!(size.x <= screen.x && size.y <= screen.y * 0.8 + 1.0);
+        let size = tiktok_post_window_size(screen);
+        assert!(size.x <= screen.x && size.y <= screen.y);
     }
 }
 
