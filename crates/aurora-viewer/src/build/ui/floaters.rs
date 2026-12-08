@@ -632,7 +632,7 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
 
 /// OK and Apply of the media settings (LLFloaterMediaSettings::apply,
 /// Second Life viewer, indra/newview/llfloatermediasettings.cpp; Firestorm's
-/// is the same). The window always sends its home page, empty or not, so
+/// and Alchemy's are the same). The window always sends its home page, empty or not, so
 /// LLSelectMgr::selectionSetMedia adds or updates the media of every
 /// selected face: an empty home page is no reason to drop the other
 /// settings (issue #4030, a scripted player that sets only its current
