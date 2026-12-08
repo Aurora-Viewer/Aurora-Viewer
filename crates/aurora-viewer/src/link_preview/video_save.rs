@@ -313,252 +313,256 @@ fn free_bytes(directory: &Path) -> Option<u64> {
     }
 }
 
-#[test]
-fn saving_video_publishes_only_complete_files_and_never_overwrites() {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(check_video_download_publication());
-}
-
 #[cfg(test)]
-async fn check_video_download_publication() {
-    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+mod tests {
+    use super::*;
 
-    for (body, expected, compete) in [
-        ("video", Some("video"), false),
-        ("vid", None, false),
-        ("video", Some("other"), true),
-    ] {
-        let directory = std::env::temp_dir().join(format!("aurora-video-save-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&directory).unwrap();
-        let path = directory.join("video.mp4");
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let (finish, held) = tokio::sync::oneshot::channel();
-        let server = tokio::spawn(async move {
-            let (mut stream, _) = listener.accept().await.unwrap();
-            let mut reader = tokio::io::BufReader::new(&mut stream);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
-                    break;
-                }
-            }
-            stream
-                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
-                .await
-                .unwrap();
-            held.await.unwrap();
-            stream.write_all(body.as_bytes()).await.unwrap();
-        });
-        let destination = path.clone();
-        let (_control, command) = watch::channel(Command::Run);
-        let save = tokio::spawn(async move { transfer(&Client::new(), &format!("http://{address}"), &destination, command, |_| {}).await });
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while directory.read_dir().unwrap().next().is_none() {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await
-        .expect("the download should start before the body is complete");
-        assert!(!path.exists(), "a partial download must not occupy the final filename");
-        if compete {
-            std::fs::write(&path, "other").unwrap();
-        }
-        finish.send(()).unwrap();
-        server.await.unwrap();
-        let result = save.await.unwrap();
-        if compete {
-            assert_eq!(result, Err(Outcome::Exists));
-        } else if expected.is_some() {
-            assert_eq!(result, Ok(Outcome::Saved));
-        } else {
-            assert!(result.is_err());
-        }
-        assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), expected);
-        assert_eq!(directory.read_dir().unwrap().count(), usize::from(expected.is_some()));
-        if expected.is_some() {
-            std::fs::remove_file(&path).unwrap();
-        }
-        std::fs::remove_dir(&directory).unwrap();
+    #[test]
+    fn saving_video_publishes_only_complete_files_and_never_overwrites() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(check_video_download_publication());
     }
-}
 
-#[test]
-fn partial_downloads_resume_only_at_a_verified_offset() {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(async {
-        for action in ["pause", "disconnect", "changed", "cancel"] {
-            let directory = std::env::temp_dir().join(format!("aurora-resume-test-{}", uuid::Uuid::new_v4()));
+    async fn check_video_download_publication() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        for (body, expected, compete) in [
+            ("video", Some("video"), false),
+            ("vid", None, false),
+            ("video", Some("other"), true),
+        ] {
+            let directory = std::env::temp_dir().join(format!("aurora-video-save-test-{}", uuid::Uuid::new_v4()));
             std::fs::create_dir(&directory).unwrap();
             let path = directory.join("video.mp4");
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            let (sender, command) = watch::channel(Command::Run);
-            let (state, mut progress) = watch::channel(None);
+            let address = listener.local_addr().unwrap();
+            let (finish, held) = tokio::sync::oneshot::channel();
             let server = tokio::spawn(async move {
-                use tokio::io::AsyncWriteExt;
-                let (mut first, request) = accept_request(&listener).await;
-                assert!(!request.contains("range: bytes="));
-                first
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 6\r\nAccept-Ranges: bytes\r\nETag: \"fixture\"\r\nConnection: close\r\n\r\n")
-                    .await
-                    .unwrap();
-                tokio::time::sleep(Duration::from_millis(250)).await;
-                first.write_all(b"abc").await.unwrap();
-                if matches!(action, "disconnect" | "changed") {
-                    first.shutdown().await.unwrap();
-                }
-                if action != "cancel" {
-                    let (mut second, request) = accept_request(&listener).await;
-                    assert!(request.contains("range: bytes=3-"), "{request}");
-                    assert!(request.contains("if-range: \"fixture\""), "{request}");
-                    let tag = if action == "changed" { "different" } else { "fixture" };
-                    second
-                        .write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nETag: \"{tag}\"\r\nConnection: close\r\n\r\ndef").as_bytes())
-                        .await
-                        .unwrap();
-                }
-            });
-            let client = Client::builder().read_timeout(Duration::from_secs(5)).build().unwrap();
-            let destination = path.clone();
-            let download = tokio::spawn(async move {
-                transfer(&client, &url, &destination, command, |value| { state.send_replace(Some(value)); }).await
-            });
-            tokio::time::timeout(Duration::from_secs(8), async {
-                if matches!(action, "pause" | "cancel") {
-                    progress.wait_for(|value| value.is_some_and(|progress| progress.written == 3)).await.unwrap();
-                    assert!(!path.exists());
-                    if action == "pause" {
-                        sender.send(Command::Pause).unwrap();
-                        progress.wait_for(|value| value.is_some_and(|progress| matches!(progress.phase, Phase::Paused))).await.unwrap();
-                        sender.send(Command::Run).unwrap();
-                    } else {
-                        sender.send(Command::Cancel).unwrap();
-                    }
-                }
-                let result = download.await.unwrap();
-                match action {
-                    "changed" => assert_eq!(result, Err(Outcome::Changed)),
-                    "cancel" => assert_eq!(result, Err(Outcome::Cancelled)),
-                    _ => assert_eq!(result, Ok(Outcome::Saved)),
-                }
-                if result.is_ok() {
-                    assert_eq!(std::fs::read(&path).unwrap(), b"abcdef");
-                    std::fs::remove_file(&path).unwrap();
-                }
-                server.await.unwrap();
-            }).await.expect("download completes without leaving a partial file");
-            std::fs::remove_dir(directory).unwrap();
-        }
-    });
-}
-
-#[cfg(test)]
-async fn accept_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, String) {
-    use tokio::io::AsyncBufReadExt;
-    let (stream, _) = listener.accept().await.unwrap();
-    let mut reader = tokio::io::BufReader::new(stream);
-    let mut request = String::new();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
-            return (reader.into_inner(), request.to_ascii_lowercase());
-        }
-        request.push_str(&line);
-    }
-}
-
-#[test]
-fn large_video_metadata_blocks_preview_without_fetching_the_body() {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(async {
-        use super::{ClipInfo, ClipSource, Content, MAX_VIDEO_PREVIEW_BYTES, check_video_preview_size};
-        use tokio::io::AsyncWriteExt;
-        for size in [MAX_VIDEO_PREVIEW_BYTES, MAX_VIDEO_PREVIEW_BYTES + 1] {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}/fixture.mp4", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move {
-                let (mut socket, request) = accept_request(&listener).await;
-                assert!(request.starts_with("head "), "{request}");
-                socket
-                    .write_all(
-                        format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n")
-                            .as_bytes(),
-                    )
-                    .await
-                    .unwrap();
-            });
-            let clip = Clip(ClipSource::File(url));
-            let content = Content::Clip(ClipInfo {
-                clip,
-                title: String::new(),
-                channel: String::new(),
-                thumbnail: None,
-                aspect: None,
-            });
-            let checked = check_video_preview_size(&Client::new(), content).await;
-            if size > MAX_VIDEO_PREVIEW_BYTES {
-                assert!(matches!(checked, Content::OversizedVideo { clip, size: actual }
-                    if actual == size && clip.download_url().is_some()));
-            } else {
-                assert!(matches!(checked, Content::Clip(_)));
-            }
-            server.await.unwrap();
-        }
-    });
-}
-
-#[test]
-fn disk_full_and_file_size_errors_are_distinct() {
-    assert_eq!(Outcome::from(io::Error::from(ErrorKind::StorageFull)), Outcome::DiskFull);
-    assert_eq!(Outcome::from(io::Error::from(ErrorKind::QuotaExceeded)), Outcome::DiskFull);
-    assert_eq!(Outcome::from(io::Error::from(ErrorKind::FileTooLarge)), Outcome::FileTooLarge);
-}
-
-#[test]
-fn read_deadline_resets_on_each_chunk() {
-    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
-    runtime.block_on(async {
-        use tokio::io::AsyncWriteExt;
-        let directory = std::env::temp_dir().join(format!("aurora-idle-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir(&directory).unwrap();
-        let client = Client::builder().read_timeout(Duration::from_millis(700)).build().unwrap();
-        for stall in [false, true] {
-            let path = directory.join("video.mp4");
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let url = format!("http://{}", listener.local_addr().unwrap());
-            let server = tokio::spawn(async move {
-                let (mut socket, _) = accept_request(&listener).await;
-                socket
-                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\na")
-                    .await
-                    .unwrap();
-                for byte in b"bcd" {
-                    tokio::time::sleep(if stall {
-                        Duration::from_secs(2)
-                    } else {
-                        Duration::from_millis(300)
-                    })
-                    .await;
-                    if socket.write_all(&[*byte]).await.is_err() {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut reader = tokio::io::BufReader::new(&mut stream);
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
                         break;
                     }
                 }
+                stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 5\r\nConnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                held.await.unwrap();
+                stream.write_all(body.as_bytes()).await.unwrap();
             });
-            let (_sender, command) = watch::channel(Command::Run);
-            let result = transfer(&client, &url, &path, command, |_| {}).await;
-            if stall {
-                assert_eq!(result, Err(Outcome::Idle));
-                assert!(!path.exists());
-                server.abort();
-            } else {
+            let destination = path.clone();
+            let (_control, command) = watch::channel(Command::Run);
+            let save =
+                tokio::spawn(async move { transfer(&Client::new(), &format!("http://{address}"), &destination, command, |_| {}).await });
+            tokio::time::timeout(Duration::from_secs(5), async {
+                while directory.read_dir().unwrap().next().is_none() {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the download should start before the body is complete");
+            assert!(!path.exists(), "a partial download must not occupy the final filename");
+            if compete {
+                std::fs::write(&path, "other").unwrap();
+            }
+            finish.send(()).unwrap();
+            server.await.unwrap();
+            let result = save.await.unwrap();
+            if compete {
+                assert_eq!(result, Err(Outcome::Exists));
+            } else if expected.is_some() {
                 assert_eq!(result, Ok(Outcome::Saved));
-                assert_eq!(std::fs::read(&path).unwrap(), b"abcd");
-                std::fs::remove_file(path).unwrap();
+            } else {
+                assert!(result.is_err());
+            }
+            assert_eq!(std::fs::read_to_string(&path).ok().as_deref(), expected);
+            assert_eq!(directory.read_dir().unwrap().count(), usize::from(expected.is_some()));
+            if expected.is_some() {
+                std::fs::remove_file(&path).unwrap();
+            }
+            std::fs::remove_dir(&directory).unwrap();
+        }
+    }
+
+    #[test]
+    fn partial_downloads_resume_only_at_a_verified_offset() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            for action in ["pause", "disconnect", "changed", "cancel"] {
+                let directory = std::env::temp_dir().join(format!("aurora-resume-test-{}", uuid::Uuid::new_v4()));
+                std::fs::create_dir(&directory).unwrap();
+                let path = directory.join("video.mp4");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}", listener.local_addr().unwrap());
+                let (sender, command) = watch::channel(Command::Run);
+                let (state, mut progress) = watch::channel(None);
+                let server = tokio::spawn(async move {
+                    use tokio::io::AsyncWriteExt;
+                    let (mut first, request) = accept_request(&listener).await;
+                    assert!(!request.contains("range: bytes="));
+                    first
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 6\r\nAccept-Ranges: bytes\r\nETag: \"fixture\"\r\nConnection: close\r\n\r\n")
+                        .await
+                        .unwrap();
+                    tokio::time::sleep(Duration::from_millis(250)).await;
+                    first.write_all(b"abc").await.unwrap();
+                    if matches!(action, "disconnect" | "changed") {
+                        first.shutdown().await.unwrap();
+                    }
+                    if action != "cancel" {
+                        let (mut second, request) = accept_request(&listener).await;
+                        assert!(request.contains("range: bytes=3-"), "{request}");
+                        assert!(request.contains("if-range: \"fixture\""), "{request}");
+                        let tag = if action == "changed" { "different" } else { "fixture" };
+                        second
+                            .write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Type: video/mp4\r\nContent-Length: 3\r\nContent-Range: bytes 3-5/6\r\nETag: \"{tag}\"\r\nConnection: close\r\n\r\ndef").as_bytes())
+                            .await
+                            .unwrap();
+                    }
+                });
+                let client = Client::builder().read_timeout(Duration::from_secs(5)).build().unwrap();
+                let destination = path.clone();
+                let download = tokio::spawn(async move {
+                    transfer(&client, &url, &destination, command, |value| { state.send_replace(Some(value)); }).await
+                });
+                tokio::time::timeout(Duration::from_secs(8), async {
+                    if matches!(action, "pause" | "cancel") {
+                        progress.wait_for(|value| value.is_some_and(|progress| progress.written == 3)).await.unwrap();
+                        assert!(!path.exists());
+                        if action == "pause" {
+                            sender.send(Command::Pause).unwrap();
+                            progress.wait_for(|value| value.is_some_and(|progress| matches!(progress.phase, Phase::Paused))).await.unwrap();
+                            sender.send(Command::Run).unwrap();
+                        } else {
+                            sender.send(Command::Cancel).unwrap();
+                        }
+                    }
+                    let result = download.await.unwrap();
+                    match action {
+                        "changed" => assert_eq!(result, Err(Outcome::Changed)),
+                        "cancel" => assert_eq!(result, Err(Outcome::Cancelled)),
+                        _ => assert_eq!(result, Ok(Outcome::Saved)),
+                    }
+                    if result.is_ok() {
+                        assert_eq!(std::fs::read(&path).unwrap(), b"abcdef");
+                        std::fs::remove_file(&path).unwrap();
+                    }
+                    server.await.unwrap();
+                }).await.expect("download completes without leaving a partial file");
+                std::fs::remove_dir(directory).unwrap();
+            }
+        });
+    }
+
+    async fn accept_request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, String) {
+        use tokio::io::AsyncBufReadExt;
+        let (stream, _) = listener.accept().await.unwrap();
+        let mut reader = tokio::io::BufReader::new(stream);
+        let mut request = String::new();
+        loop {
+            let mut line = String::new();
+            if reader.read_line(&mut line).await.unwrap() == 0 || line == "\r\n" {
+                return (reader.into_inner(), request.to_ascii_lowercase());
+            }
+            request.push_str(&line);
+        }
+    }
+
+    #[test]
+    fn large_video_metadata_blocks_preview_without_fetching_the_body() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            use super::{ClipInfo, ClipSource, Content, MAX_VIDEO_PREVIEW_BYTES, check_video_preview_size};
+            use tokio::io::AsyncWriteExt;
+            for size in [MAX_VIDEO_PREVIEW_BYTES, MAX_VIDEO_PREVIEW_BYTES + 1] {
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}/fixture.mp4", listener.local_addr().unwrap());
+                let server = tokio::spawn(async move {
+                    let (mut socket, request) = accept_request(&listener).await;
+                    assert!(request.starts_with("head "), "{request}");
+                    socket
+                        .write_all(
+                            format!("HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: {size}\r\nConnection: close\r\n\r\n")
+                                .as_bytes(),
+                        )
+                        .await
+                        .unwrap();
+                });
+                let clip = Clip(ClipSource::File(url));
+                let content = Content::Clip(ClipInfo {
+                    clip,
+                    title: String::new(),
+                    channel: String::new(),
+                    thumbnail: None,
+                    aspect: None,
+                });
+                let checked = check_video_preview_size(&Client::new(), content).await;
+                if size > MAX_VIDEO_PREVIEW_BYTES {
+                    assert!(matches!(checked, Content::OversizedVideo { clip, size: actual }
+                        if actual == size && clip.download_url().is_some()));
+                } else {
+                    assert!(matches!(checked, Content::Clip(_)));
+                }
                 server.await.unwrap();
             }
-        }
-        std::fs::remove_dir(directory).unwrap();
-    });
+        });
+    }
+
+    #[test]
+    fn disk_full_and_file_size_errors_are_distinct() {
+        assert_eq!(Outcome::from(io::Error::from(ErrorKind::StorageFull)), Outcome::DiskFull);
+        assert_eq!(Outcome::from(io::Error::from(ErrorKind::QuotaExceeded)), Outcome::DiskFull);
+        assert_eq!(Outcome::from(io::Error::from(ErrorKind::FileTooLarge)), Outcome::FileTooLarge);
+    }
+
+    #[test]
+    fn read_deadline_resets_on_each_chunk() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        runtime.block_on(async {
+            use tokio::io::AsyncWriteExt;
+            let directory = std::env::temp_dir().join(format!("aurora-idle-test-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir(&directory).unwrap();
+            let client = Client::builder().read_timeout(Duration::from_millis(700)).build().unwrap();
+            for stall in [false, true] {
+                let path = directory.join("video.mp4");
+                let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+                let url = format!("http://{}", listener.local_addr().unwrap());
+                let server = tokio::spawn(async move {
+                    let (mut socket, _) = accept_request(&listener).await;
+                    socket
+                        .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: video/mp4\r\nContent-Length: 4\r\nConnection: close\r\n\r\na")
+                        .await
+                        .unwrap();
+                    for byte in b"bcd" {
+                        tokio::time::sleep(if stall {
+                            Duration::from_secs(2)
+                        } else {
+                            Duration::from_millis(300)
+                        })
+                        .await;
+                        if socket.write_all(&[*byte]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                let (_sender, command) = watch::channel(Command::Run);
+                let result = transfer(&client, &url, &path, command, |_| {}).await;
+                if stall {
+                    assert_eq!(result, Err(Outcome::Idle));
+                    assert!(!path.exists());
+                    server.abort();
+                } else {
+                    assert_eq!(result, Ok(Outcome::Saved));
+                    assert_eq!(std::fs::read(&path).unwrap(), b"abcd");
+                    std::fs::remove_file(path).unwrap();
+                    server.await.unwrap();
+                }
+            }
+            std::fs::remove_dir(directory).unwrap();
+        });
+    }
 }

@@ -207,6 +207,7 @@ struct Playing {
     automatic: bool,
     native_video: bool,
     tiktok: bool,
+    tiktok_original: bool,
     /// The pass its card last drew it in.
     drawn: u64,
     /// Width over height of the video: the card and the window keep it.
@@ -222,22 +223,23 @@ struct Playing {
 }
 
 impl Playing {
-    fn tiktok_failure(&self) -> Option<lp::TikTokFailure> {
-        self.tiktok.then(|| lp::tiktok_failure(&self.web.location)).flatten()
-    }
-
-    fn tiktok_fallback(&mut self, ui: &mut egui::Ui, failure: lp::TikTokFailure) {
+    fn tiktok_actions(&mut self, ui: &mut egui::Ui) {
+        if !self.tiktok || self.tiktok_original {
+            return;
+        }
         let Some(post) = lp::Clip::of(&self.link).and_then(|clip| clip.tiktok_post()) else {
             return;
         };
-        let message = match failure {
-            lp::TikTokFailure::Playback => aurora_i18n::tr!("ui-chat-preview-tiktok-unavailable"),
-            lp::TikTokFailure::RateLimited => aurora_i18n::tr!("ui-chat-preview-tiktok-rate-limited"),
-        };
-        ui.label(message);
+        if let Some(failure) = lp::tiktok_failure(&self.web.location) {
+            ui.label(match failure {
+                lp::TikTokFailure::Playback => aurora_i18n::tr!("ui-chat-preview-tiktok-unavailable"),
+                lp::TikTokFailure::RateLimited => aurora_i18n::tr!("ui-chat-preview-tiktok-rate-limited"),
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             if ui.button(aurora_i18n::tr!("ui-chat-preview-tiktok-open-here")).clicked() {
                 self.web.navigate(&post);
+                self.tiktok_original = true;
                 // The full publisher page needs more room than the portrait embed.
                 self.window = true;
                 self.minimum_width = 500.0_f32.min(crate::ui::layout::work_area(ui.ctx()).width());
@@ -790,6 +792,7 @@ impl Previews {
             automatic: false,
             native_video: false,
             tiktok: false,
+            tiktok_original: false,
             drawn: 0,
             aspect: DEFAULT_ASPECT,
             minimum_width: 0.0,
@@ -846,7 +849,6 @@ impl Previews {
         let mut open = true;
         let (mut browser, mut copy_link, mut settings, mut toggle_sound, mut dock) = (false, false, false, false, false);
         let work = crate::ui::layout::work_area(ctx);
-        let fallback = v.tiktok_failure();
         let can_dock = v.inline_target.is_some_and(|(seen, fits)| fits && pass.saturating_sub(seen) <= 2);
         let dock_height = if can_dock { 27.0 } else { 0.0 };
         let minimum = Vec2::new(v.minimum_width, v.minimum_width / v.aspect) + v.chrome.max(Vec2::new(0.0, TITLE_BAR + dock_height));
@@ -877,9 +879,7 @@ impl Previews {
                     dock = ui.small_button(aurora_i18n::tr!("ui-chat-preview-dock")).clicked();
                 });
             }
-            if let Some(failure) = fallback {
-                v.tiktok_fallback(ui, failure);
-            }
+            v.tiktok_actions(ui);
             let mut size = ui.available_size();
             if v.native_video {
                 size.y -= ui.spacing().interact_size.y;
@@ -1222,7 +1222,7 @@ fn card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &str, ta
                     video_save_button(ui, p, id, source);
                 }
             });
-            show_video_save(ui, id);
+            show_video_save(ui, p, id);
             return;
         }
         (Entry::Failed(Failure::TooLarge(size)), _) => {
@@ -1770,9 +1770,8 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                 .show(ui, |ui| {
                     if here == Some(false)
                         && let Some(player) = pv.playing.as_mut().filter(|v| v.key == k)
-                        && let Some(failure) = player.tiktok_failure()
                     {
-                        player.tiktok_fallback(ui, failure);
+                        player.tiktok_actions(ui);
                     }
                     ui.horizontal(|ui| {
                         // room kept for the buttons while it plays here, so
@@ -1855,7 +1854,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                     });
                 });
             if download.is_some() {
-                show_video_save(ui, save_id);
+                show_video_save(ui, p, save_id);
             }
         })
         .response;
@@ -1938,6 +1937,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
             automatic,
             native_video,
             tiktok,
+            tiktok_original: false,
             drawn: pass,
             aspect,
             minimum_width,
@@ -2028,7 +2028,7 @@ fn video_save_button(ui: &mut egui::Ui, p: &Palette, id: egui::Id, url: &str) {
     }
 }
 
-fn show_video_save(ui: &mut egui::Ui, id: egui::Id) {
+fn show_video_save(ui: &mut egui::Ui, p: &Palette, id: egui::Id) {
     let Some(status) = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(id)) else {
         return;
     };
@@ -2050,7 +2050,10 @@ fn show_video_save(ui: &mut egui::Ui, id: egui::Id) {
     if let Some(total) = progress.total.filter(|total| *total > 0) {
         let length = megabytes(total);
         let text = aurora_i18n::tr!("ui-chat-preview-save-progress", written = written.as_str(), total = length.as_str());
-        ui.add(egui::ProgressBar::new(progress.written as f32 / total as f32).text(text));
+        let width = ui.available_width();
+        ui.push_id(id, |ui| {
+            crate::ui::widgets::progress(ui, p, "video_save", progress.written as f32 / total as f32, width, &text, None);
+        });
     } else if progress.written > 0 {
         ui.label(written);
     }
@@ -2179,10 +2182,10 @@ fn card_menu(resp: &egui::Response, p: &Palette, pv: &mut Previews, k: u64, url:
         }
         if let Some(url) = &direct {
             let status = ui.ctx().data(|data| data.get_temp::<VideoSaveStatus>(status_id));
-            if !matches!(status, Some(VideoSaveStatus::ChoosingFile | VideoSaveStatus::Active(..))) {
-                if crate::ui::menu::item(ui, p, "download-filled", aurora_i18n::tr!("ui-chat-preview-save-video")) {
-                    save_video(ui.ctx().clone(), status_id, url.clone());
-                }
+            if !matches!(status, Some(VideoSaveStatus::ChoosingFile | VideoSaveStatus::Active(..)))
+                && crate::ui::menu::item(ui, p, "download-filled", aurora_i18n::tr!("ui-chat-preview-save-video"))
+            {
+                save_video(ui.ctx().clone(), status_id, url.clone());
             }
         }
         if video {
