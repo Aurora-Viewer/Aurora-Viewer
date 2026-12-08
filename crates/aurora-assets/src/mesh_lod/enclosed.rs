@@ -48,6 +48,14 @@ const GRAZE: f64 = 1e-7;
 const WELD_STEPS: f32 = 1.5;
 /// Triangles past which the search is not made (a hostile mesh).
 const MAX_TRIANGLES: usize = 2_000_000;
+/// Triangles tested (crossed by a ray, or checked for a touch) per
+/// triangle of the mesh, and in all, past which the search gives up and
+/// finds none: a mesh whose triangles all overlap one another would
+/// otherwise cost the square of their number. A cabinet takes 256 a
+/// triangle, a dining table 59 (`lod_bench --model`); the whole budget is
+/// about 1.5 s on one thread.
+const WORK_PER_TRIANGLE: u64 = 1_000;
+const MAX_WORK: u64 = 30_000_000;
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
@@ -224,10 +232,11 @@ impl Mesh {
     /// The winding number of `p` about the triangles of `shell`, counted
     /// along `dir`: `None` when the ray grazes an edge or runs along a
     /// triangle.
-    fn winding(&self, shell: &Tree, p: V3, dir: V3) -> Option<i32> {
+    fn winding(&self, shell: &Tree, p: V3, dir: V3, work: &mut u64) -> Option<i32> {
         let mut sum = 0i32;
         let mut sure = true;
         shell.along(p, dir, |t| {
+            *work += 1;
             if !sure {
                 return;
             }
@@ -269,8 +278,8 @@ impl Mesh {
 
     /// Whether `p` lies inside `shell`: winding at least one along every
     /// direction.
-    fn inside(&self, shell: &Tree, p: V3) -> bool {
-        RAYS.iter().all(|&d| self.winding(shell, p, d).is_some_and(|w| w >= 1))
+    fn inside(&self, shell: &Tree, p: V3, work: &mut u64) -> bool {
+        RAYS.iter().all(|&d| self.winding(shell, p, d, work).is_some_and(|w| w >= 1))
     }
 
     /// Whether segment `p`–`q` meets the triangle, within `eps`.
@@ -336,32 +345,48 @@ pub fn enclosed(faces: &[MeshFace]) -> Vec<Vec<bool>> {
     out
 }
 
-/// The faces without their enclosed triangles; `None` when none is.
+/// For each face, the numbers of its enclosed triangles, in order: the
+/// compact form of [`enclosed`], kept by the viewer for the versions that
+/// leave them out.
+pub fn enclosed_triangles(faces: &[MeshFace]) -> Vec<Vec<u32>> {
+    enclosed(faces)
+        .iter()
+        .map(|marks| (0..marks.len() as u32).filter(|&t| marks[t as usize]).collect())
+        .collect()
+}
+
+/// The faces without the triangles `lists` names (as
+/// [`enclosed_triangles`] gives them); `None` when it names none.
 /// Vertices stay as they are: the simplifier drops those no triangle uses.
-pub fn without_enclosed(faces: &[MeshFace]) -> Option<Vec<MeshFace>> {
-    let marks = enclosed(faces);
-    if !marks.iter().flatten().any(|&m| m) {
+pub fn leave_out(faces: &[MeshFace], lists: &[Vec<u32>]) -> Option<Vec<MeshFace>> {
+    if lists.iter().all(Vec::is_empty) {
         return None;
     }
     Some(
         faces
             .iter()
-            .zip(&marks)
-            .map(|(f, m)| {
+            .enumerate()
+            .map(|(i, f)| {
+                let list = lists.get(i).map_or(&[][..], Vec::as_slice);
                 let mut face = f.clone();
                 face.indices = f
                     .indices
                     .as_chunks::<3>()
                     .0
                     .iter()
-                    .zip(m)
-                    .filter(|(_, hidden)| !**hidden)
-                    .flat_map(|(t, _)| *t)
+                    .enumerate()
+                    .filter(|(t, _)| list.binary_search(&(*t as u32)).is_err())
+                    .flat_map(|(_, t)| *t)
                     .collect();
                 face
             })
             .collect(),
     )
+}
+
+/// The faces without their enclosed triangles; `None` when none is.
+pub fn without_enclosed(faces: &[MeshFace]) -> Option<Vec<MeshFace>> {
+    leave_out(faces, &enclosed_triangles(faces))
 }
 
 /// The triangles of all faces, on points welded within the faces' grids.
@@ -505,46 +530,64 @@ fn hidden_triangles(mesh: &Mesh) -> Vec<bool> {
     // Then no surface parts their middle from the rest, and the middle is
     // inside.
     let step = mesh.eps * 4.0;
-    use rayon::prelude::*;
-    (0..n as u32)
-        .into_par_iter()
-        .map(|t| {
-            let corners = mesh.tris[t as usize];
-            if !usable(&corners) || !bounds.contains(&mesh.boxes[t as usize]) {
-                return false;
+    // (one thread: the viewer runs it as a job of its pool, beside the
+    // others, and a parallel loop there would run other jobs while it
+    // waits, see `Jobs::spawn_many`)
+    let budget = (WORK_PER_TRIANGLE * n as u64).min(MAX_WORK);
+    let mut work = 0u64;
+    let mut hidden = vec![false; n];
+    for t in 0..n as u32 {
+        if work > budget {
+            return vec![false; n];
+        }
+        let corners = mesh.tris[t as usize];
+        if !usable(&corners) || !bounds.contains(&mesh.boxes[t as usize]) {
+            continue;
+        }
+        let c = mesh.corners(t);
+        let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
+        let len = dot(normal, normal).sqrt();
+        if len == 0.0 {
+            continue;
+        }
+        let normal = normal.map(|v| v / len);
+        // the incentre, and how far the edges stand from it
+        let sides: [f64; 3] = std::array::from_fn(|k| {
+            let e = sub(c[(k + 2) % 3], c[(k + 1) % 3]);
+            dot(e, e).sqrt()
+        });
+        let perimeter = sides.iter().sum::<f64>();
+        let incentre: V3 = std::array::from_fn(|k| (0..3).map(|i| c[i][k] * sides[i]).sum::<f64>() / perimeter);
+        let inradius = len / perimeter;
+        let inset = ((inradius - step * 2.0) / inradius).max(0.0);
+        let lift = |side: f64| normal.map(|v| v * step * side);
+        // the middles first: most triangles are seen, and a ray tells it
+        // sooner than the touches
+        if ![1.0, -1.0].into_iter().all(|side| {
+            let l = lift(side);
+            mesh.inside(&solids, std::array::from_fn(|k| incentre[k] + l[k]), &mut work)
+        }) {
+            continue;
+        }
+        let neighbour = |s: u32| mesh.tris[s as usize].iter().any(|p| corners.contains(p));
+        hidden[t as usize] = [1.0, -1.0].into_iter().all(|side| {
+            let l = lift(side);
+            let whole: [V3; 3] = c.map(|p| std::array::from_fn(|k| p[k] + l[k]));
+            let inner: [V3; 3] = c.map(|p| std::array::from_fn(|k| incentre[k] + (p[k] - incentre[k]) * inset + l[k]));
+            let mut b = Bounds::EMPTY;
+            for p in whole {
+                b.add(p);
             }
-            let c = mesh.corners(t);
-            let normal = cross(sub(c[1], c[0]), sub(c[2], c[0]));
-            let len = dot(normal, normal).sqrt();
-            if len == 0.0 {
-                return false;
-            }
-            let normal = normal.map(|v| v / len);
-            // the incentre, and how far the edges stand from it
-            let sides: [f64; 3] = std::array::from_fn(|k| {
-                let e = sub(c[(k + 2) % 3], c[(k + 1) % 3]);
-                dot(e, e).sqrt()
-            });
-            let perimeter = sides.iter().sum::<f64>();
-            let incentre: V3 = std::array::from_fn(|k| (0..3).map(|i| c[i][k] * sides[i]).sum::<f64>() / perimeter);
-            let inradius = len / perimeter;
-            let inset = ((inradius - step * 2.0) / inradius).max(0.0);
-            let neighbour = |s: u32| mesh.tris[s as usize].iter().any(|p| corners.contains(p));
-            [1.0, -1.0].into_iter().all(|side| {
-                let lift = normal.map(|v| v * step * side);
-                let whole: [V3; 3] = c.map(|p| std::array::from_fn(|k| p[k] + lift[k]));
-                let inner: [V3; 3] = c.map(|p| std::array::from_fn(|k| incentre[k] + (p[k] - incentre[k]) * inset + lift[k]));
-                let middle: V3 = std::array::from_fn(|k| incentre[k] + lift[k]);
-                let mut b = Bounds::EMPTY;
-                for p in whole {
-                    b.add(p);
-                }
-                !solids.any_near(&b, mesh.eps, |s| {
-                    s != t && (mesh.touch(s, inner) || (!neighbour(s) && mesh.touch(s, whole)))
-                }) && mesh.inside(&solids, middle)
+            !solids.any_near(&b, mesh.eps, |s| {
+                work += 1;
+                s != t && (mesh.touch(s, inner) || (!neighbour(s) && mesh.touch(s, whole)))
             })
-        })
-        .collect()
+        });
+    }
+    if work > budget {
+        return vec![false; n];
+    }
+    hidden
 }
 
 #[cfg(test)]
@@ -655,6 +698,15 @@ mod tests {
     fn a_box_beside_a_box_is_not_inside_it() {
         let faces = [cube([0.0; 3], 1.0, true), cube([2.0, 0.0, 0.0], 0.3, true)];
         assert_eq!(hidden_count(&faces), [0, 0]);
+        assert!(without_enclosed(&faces).is_none());
+    }
+
+    #[test]
+    fn a_heap_of_boxes_on_top_of_one_another_gives_up() {
+        // every triangle overlaps hundreds of others: past its budget the
+        // search finds nothing rather than taking the square of the count
+        let mut faces = vec![cube([0.0; 3], 1.0, true)];
+        faces.extend((0..400).map(|i| cube([0.0, 0.0, i as f32 * 1e-4], 0.5, true)));
         assert!(without_enclosed(&faces).is_none());
     }
 

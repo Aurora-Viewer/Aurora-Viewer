@@ -88,8 +88,8 @@ use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::StagingPool;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -176,6 +176,10 @@ struct MeshEntry {
     /// What the geometries of its levels hold (`MADE_*`), written by the
     /// jobs that build them: the four levels, then their other variants.
     made: Arc<[AtomicU8; MADE_SLOTS]>,
+    /// The enclosed triangles of its high level, per face
+    /// (`mesh_lod::enclosed`): looked for once, by the first of its `SHUT`
+    /// versions to be made, while the others wait for them.
+    enclosed: Arc<OnceLock<Vec<Vec<u32>>>>,
     /// Never repaired: a mesh held in memory, drawn as its file has it (an
     /// import shows the levels about to be uploaded), or one a download of
     /// which failed, which no longer waits for its high level.
@@ -563,8 +567,8 @@ pub struct Repairs {
     /// them.
     pub from_cache: u64,
     /// `SHUT` versions with triangles enclosed in a closed shell, those
-    /// triangles, and the time spent looking for them (in every `SHUT`
-    /// version, with or without).
+    /// triangles, and the time spent looking for them (once a mesh, with
+    /// or without).
     pub shut_levels: u64,
     pub shut_triangles: u64,
     pub shut_ms: f64,
@@ -1205,6 +1209,7 @@ impl MeshStreamer {
                 worn_error: worn_budgets.get(budget_slot(lod, alt)).copied().filter(|_| e.worn),
                 plain: e.plain,
                 made: e.made.clone(),
+                enclosed: e.enclosed.clone(),
                 stored: (!cache_dir.as_os_str().is_empty() && max_error.is_some())
                     .then(|| level_cache::path(cache_dir, &id, lod, alt))
                     .flatten(),
@@ -1443,6 +1448,8 @@ struct Level {
     /// A mesh that is never repaired (`MeshEntry::plain`).
     plain: bool,
     made: Arc<[AtomicU8; MADE_SLOTS]>,
+    /// `MeshEntry::enclosed`.
+    enclosed: Arc<OnceLock<Vec<Vec<u32>>>>,
     /// Its file in the disk cache (`level_cache`), when there is a cache.
     stored: Option<PathBuf>,
 }
@@ -1677,12 +1684,13 @@ fn build_mesh_lod(
                             // the disk cache keeps the numbers of the
                             // uploaded ones)
                             let (faces, enclosed) = if alt & SHUT != 0 && lod == 3 {
-                                let start = Instant::now();
-                                let open = aurora_assets::mesh_lod::enclosed::without_enclosed(&faces);
-                                if first {
+                                let lists = level.enclosed.get_or_init(|| {
+                                    let start = Instant::now();
+                                    let lists = aurora_assets::mesh_lod::enclosed::enclosed_triangles(&faces);
                                     SHUT_MICROS.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
-                                }
-                                match open {
+                                    lists
+                                });
+                                match aurora_assets::mesh_lod::enclosed::leave_out(&faces, lists) {
                                     Some(open) => {
                                         let enclosed = triangles(&faces) - triangles(&open);
                                         (open, enclosed)
@@ -2501,6 +2509,7 @@ mod tests {
                 worn_error,
                 plain: false,
                 made: Arc::default(),
+                enclosed: Arc::default(),
                 stored: None,
             };
             match build_mesh_lod(
@@ -2565,6 +2574,7 @@ mod tests {
                 worn_error: None,
                 plain: e.plain,
                 made: e.made.clone(),
+                enclosed: e.enclosed.clone(),
                 stored: None,
             };
             count(build_mesh_lod(id, &level, &bytes, &header, None, &rig, &AtomicU8::new(0), None))
@@ -2827,6 +2837,7 @@ mod tests {
             worn_error: None,
             plain: true,
             made: Arc::default(),
+            enclosed: Arc::default(),
             stored: None,
         };
         let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
