@@ -981,8 +981,10 @@ pub struct Settings {
     /// 0 (Potato), 0.5 or 1 (Deluxe), as its featuretable.
     pub tree_lod_factor: f32,
     /// Objects fade at the edge of the draw distance instead of popping
-    /// (scene/edge_fade.rs, Aurora's own): on by default since version 50
-    /// (a founder's decision, 2026-12-08), off in Firestorm's way.
+    /// (scene/edge_fade.rs, Aurora's own: the Second Life viewer, Firestorm
+    /// and Alchemy have no such fade). On by default since version 50 (a
+    /// founder's decision, 2026-12-08); no graphics level sets it, as
+    /// `smooth_lod`.
     pub object_fade: bool,
     /// Texture memory sized from the detected video memory (else `texture_budget_mb`).
     pub texture_budget_auto: bool,
