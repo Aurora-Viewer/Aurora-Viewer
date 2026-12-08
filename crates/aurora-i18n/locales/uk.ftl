@@ -7819,7 +7819,6 @@ common-empty-trash = Очистити Кошик
 ui-options-clear-cache = Очистити кеш
 ui-options-cache-folder = Розташування
 ui-options-cache-folder-help = Папка кешу. Нова папка застосовується під час наступного запуску; кеш у старій папці тоді видаляється й завантажується знову за потреби.
-ui-options-cache-folder-next-start = Під час наступного запуску: { $path } (поточний кеш буде видалено)
 ui-options-change-folder = Змінити папку
 ui-options-default-folder = Папка за замовчуванням
 ui-profile-real-life = Реальне життя

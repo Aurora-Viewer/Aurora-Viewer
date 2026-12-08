@@ -1245,6 +1245,8 @@ pub struct App {
     /// The Saved regions window (ui/far_regions.rs).
     far_regions_ui: ui::far_regions::FarRegionsUi,
     options_ui: ui::options::OptionsUi,
+    /// Preferences saved once whenever they close, by any path (#3239, #5166).
+    options_close_save: ui::options::SaveOnClose,
     grids_ui: ui::grids::Manager,
     audio_ui: ui::audio::AudioUi,
     /// The nearby media panel under the media button (app/nearby_media.rs).
@@ -2665,6 +2667,7 @@ impl App {
             far_limits: None,
             far_regions_ui: Default::default(),
             options_ui: Default::default(),
+            options_close_save: Default::default(),
             grids_ui: Default::default(),
             audio_ui: Default::default(),
             nearby_media: Default::default(),
@@ -14804,6 +14807,23 @@ impl App {
             ui::inventory::aurora_demo(&ctx, self.frame_count);
             ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
+            // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
+            // cache's at frame 600, as the folder dialog would (#3239): the
+            // notice, and the row showing the move waiting for the restart.
+            // The file keeps the folder it had (`cache_location_held`).
+            if self.frame_count == 600
+                && let Some(folder) = std::env::var_os("AURORA_DEMO_CACHE_MOVE").filter(|f| !f.is_empty())
+            {
+                if self.settings.cache_location_held.is_none() {
+                    self.settings.cache_location_held = Some(self.settings.cache_location.clone());
+                }
+                ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                self.set_folder(ui::options::Folder::Cache, folder.to_string_lossy().into_owned());
+            }
+            // its OK pressed at frame 1200, for the capture of the row
+            if self.frame_count == 1200 && std::env::var_os("AURORA_DEMO_CACHE_MOVE").is_some_and(|f| !f.is_empty()) {
+                self.options_ui.cache_move_notice = None;
+            }
             if std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| matches!(mode.as_str(), "show-original" | "aurora-show-original")) {
                 match self.frame_count {
                     650 => ui::widgets::minimize_floater(&ctx, "inventory"),
@@ -20066,7 +20086,10 @@ impl App {
             self.uninstall_asked();
         }
         self.uninstall_window(ctx, p);
-        if self.panels.settings && !open {
+        // once per closing, whatever closed them: their cross or Close
+        // (`open`), or the toolbar button, the menu entry and Ctrl+P, which
+        // turned `panels.settings` off before this frame (toggle_floater)
+        if self.options_close_save.closed(open) {
             self.settings.save();
         }
         self.panels.settings = open;

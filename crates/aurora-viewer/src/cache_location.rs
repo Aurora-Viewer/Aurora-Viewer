@@ -1,10 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llappviewer.cpp, newview/llappviewer.h
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llappviewer.cpp, newview/llappviewer.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llappviewer.cpp
 //     Copyright (C) 2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -42,6 +46,18 @@ pub fn root_for(chosen: &str) -> Option<PathBuf> {
 /// The chosen root of this run, once `init` ran.
 pub fn chosen() -> Option<&'static Path> {
     CHOSEN.get().and_then(|c| c.as_deref())
+}
+
+/// The cache root a move waits for: the one `location` names (the default
+/// root for ""), when it is not the root in use. Firestorm's and Alchemy's
+/// NewCacheLocation that differs from CacheLocation, which initCache
+/// (llappviewer.cpp) applies at the next start.
+pub fn pending(location: &str) -> Option<PathBuf> {
+    pending_from(root_for(location), chosen())
+}
+
+fn pending_from(wanted: Option<PathBuf>, in_use: Option<&Path>) -> Option<PathBuf> {
+    (wanted.as_deref() != in_use).then(|| wanted.unwrap_or_else(crate::settings::default_cache_root))
 }
 
 /// Reads the choice from the settings file, checks the folder can be
@@ -107,6 +123,21 @@ mod tests {
         assert_eq!(root_for(""), None);
         assert_eq!(root_for("   "), None);
         assert_eq!(root_for("D:\\Games"), Some(Path::new("D:\\Games").join(ROOT_NAME)));
+    }
+
+    #[test]
+    fn a_move_waits_only_for_another_folder_than_the_one_in_use() {
+        let mine = Path::new("D:\\Games").join(ROOT_NAME);
+        let other = Path::new("E:\\Cache").join(ROOT_NAME);
+        assert_eq!(pending_from(None, None), None, "the default folder, in use");
+        assert_eq!(pending_from(Some(mine.clone()), Some(&mine)), None, "the chosen folder, in use");
+        assert_eq!(pending_from(Some(other.clone()), Some(&mine)), Some(other.clone()));
+        assert_eq!(pending_from(Some(other.clone()), None), Some(other));
+        assert_eq!(
+            pending_from(None, Some(&mine)),
+            Some(crate::settings::default_cache_root()),
+            "back to the default folder"
+        );
     }
 
     #[test]

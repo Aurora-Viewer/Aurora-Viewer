@@ -7670,7 +7670,6 @@ common-empty-trash = 清空垃圾桶
 ui-options-clear-cache = 清除缓存
 ui-options-cache-folder = 位置
 ui-options-cache-folder-help = 缓存所在的文件夹。新文件夹在下次启动时生效；旧文件夹中的缓存随后被删除，并按需重新下载。
-ui-options-cache-folder-next-start = 下次启动时：{ $path }（当前缓存将被删除）
 ui-options-change-folder = 更改文件夹
 ui-options-default-folder = 默认文件夹
 ui-profile-real-life = 现实生活

@@ -7713,7 +7713,6 @@ common-empty-trash = Esvaziar o Lixo
 ui-options-clear-cache = Limpar a cache
 ui-options-cache-folder = Localização
 ui-options-cache-folder-help = A pasta da cache. Uma nova pasta aplica-se no próximo arranque; a cache da antiga é então removida e transferida novamente conforme necessário.
-ui-options-cache-folder-next-start = No próximo arranque: { $path } (a cache atual será removida)
 ui-options-change-folder = Mudar de pasta
 ui-options-default-folder = Pasta predefinida
 ui-profile-real-life = Vida real

@@ -7699,7 +7699,6 @@ common-empty-trash = Çöpü Boşalt
 ui-options-clear-cache = Önbelleği temizle
 ui-options-cache-folder = Konum
 ui-options-cache-folder-help = Önbelleğin klasörü. Yeni bir klasör bir sonraki başlatmada uygulanır; eski klasördeki önbellek o zaman kaldırılır ve gerektikçe yeniden indirilir.
-ui-options-cache-folder-next-start = Bir sonraki başlatmada: { $path } (geçerli önbellek kaldırılacak)
 ui-options-change-folder = Klasörü Değiştir
 ui-options-default-folder = Varsayılan klasör
 ui-profile-real-life = Gerçek Hayat

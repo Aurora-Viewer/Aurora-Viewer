@@ -1,10 +1,17 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/skins/default/xui/en/panel_preferences_setup.xml
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/skins/default/xui/en/panel_preferences_setup.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   [Firestorm] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -107,11 +114,26 @@ pub fn page(cx: &mut Cx) {
             tr!("ui-options-cache-folder"),
             tr!("ui-options-cache-folder-help"),
             &fields!(cache_location),
-            |ui, s, _, r| {
+            |ui, s, st, r| {
                 let mut changed = false;
                 ui.vertical(|ui| {
-                    let next = crate::cache_location::root_for(&s.cache_location);
-                    path_label(ui, &p, &crate::settings::cache_dir(), ui.available_width());
+                    // The folder chosen is shown at once, marked as waiting
+                    // for the restart with the one still in use, so that the
+                    // row never reads as gone back. Firestorm and Alchemy
+                    // keep the folder in use in their field and say the move
+                    // in an alert (LLFloaterPreference::changeCachePath).
+                    let in_use = crate::settings::cache_dir();
+                    match crate::cache_location::pending(&s.cache_location) {
+                        Some(next) => {
+                            path_label(ui, &p, &next, ui.available_width());
+                            ui.label(
+                                RichText::new(tr!("ui-options-cache-folder-pending", path = in_use.display().to_string()))
+                                    .size(11.5)
+                                    .color(p.warn),
+                            );
+                        }
+                        None => path_label(ui, &p, &in_use, ui.available_width()),
+                    }
                     ui.horizontal(|ui| {
                         let size = Vec2::new(0.0, 24.0);
                         if action_button(ui, &p, "folder-filled", tr!("ui-options-change-folder"), ActionKind::Flat, size).clicked() {
@@ -121,17 +143,12 @@ pub fn page(cx: &mut Cx) {
                             && action_button(ui, &p, "restore", tr!("ui-options-default-folder"), ActionKind::Flat, size).clicked()
                         {
                             s.cache_location.clear();
+                            // onClickResetCache: the alert, unless the
+                            // default folder is the one in use
+                            st.cache_move_notice = crate::cache_location::pending("");
                             changed = true;
                         }
                     });
-                    if next.as_deref() != crate::cache_location::chosen() {
-                        let shown = next.unwrap_or_else(crate::settings::default_cache_root);
-                        ui.label(
-                            RichText::new(tr!("ui-options-cache-folder-next-start", path = shown.display().to_string()))
-                                .size(11.5)
-                                .color(p.muted),
-                        );
-                    }
                 });
                 changed
             },

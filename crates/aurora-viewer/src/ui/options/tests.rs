@@ -2944,3 +2944,41 @@ fn the_chat_page_leads_to_the_conversations_style() {
     assert_eq!(s.chat_style, style);
     assert!(!r.changed);
 }
+
+/// #3239, #5166: Preferences are saved once each time they close, closed by
+/// their cross (within the frame) or by the toolbar button, the menu entry
+/// and Ctrl+P (`toggle_floater`, between two frames), and never while they
+/// stay open or closed.
+#[test]
+fn preferences_save_once_whatever_closes_them() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    let frame = |panel: bool, watch: &mut SaveOnClose| usize::from(watch.closed(panel));
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "never opened: nothing to save");
+    // the toolbar button, the menu entry or Ctrl+P
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel);
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "open: no save every frame");
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel, "closed between two frames");
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 1, "the toggle's closing saves once");
+    // opened again, then closed by the cross or Close within a frame
+    panel = true;
+    saves += frame(panel, &mut watch);
+    panel = false;
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 2, "the cross's closing saves once too");
+}
