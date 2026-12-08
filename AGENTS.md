@@ -843,17 +843,25 @@ in English and must be **readable by a human in two minutes**:
   differ, which one and why (section 2).
 - **What changes**: by area (interface, rendering, network…), in short
   bullets; options added with their default value.
+- **How to test**: for the testers, who test it in a build: numbered
+  steps in the viewer, each followed by an `Expect:` line saying what they
+  should see. Required when the PR closes or refers to an issue (`Not
+  applicable.` for a change a tester can't see: docs, CI, scripts, a
+  refactor). Aurora Hub shows these steps to the QA on its Test bench.
 - **Screenshots**: demo mode images (section 12).
 - **Tests**: `check.ps1`, demo scenarios, human validation (date and what
   was tested).
 - **Limits and follow-up**: what is not done, ⬜ lines added to TASKS.md.
 
 **Keep the template's headings** (`## What it is for`, `## Legacy Viewer
-origin`, `## What changes`, `## Screenshots`, `## Tests`, `## Limits and
-follow-up`), the issue line first: the **PR description** workflow reads
-them on every pull request, the team's included. When the issue line is
-missing, or one of `What it is for`, `Legacy Viewer origin`, `What changes`
-and `Tests` is missing or left as the template has it, it posts a comment
+origin`, `## What changes`, `## How to test`, `## Screenshots`, `## Tests`,
+`## Limits and follow-up`), the issue line first: the **PR description**
+workflow reads them on every pull request, the team's included. When the
+issue line is missing, or one of `What it is for`, `Legacy Viewer origin`,
+`What changes` and `Tests` is missing or left as the template has it, or
+`How to test` on a PR that closes or refers to an issue (or a step of it
+without its `Expect:` line; a PR opened before 2026-12-08 is not asked for
+it), it posts a comment
 opening with `## Changes requested` and the `needs-description` label; both
 go away once the description is edited. Check your draft before
 `gh pr create`:

@@ -85,7 +85,12 @@ function Update-Pr([int]$Number, [bool]$MayClose) {
     if ($data.state -ne 'open') { Write-Host "#${Number}: $($data.state), nothing to do."; return }
     if ($data.user.type -eq 'Bot') { Write-Host "#${Number}: opened by $($data.user.login), not checked."; return }
     if ($data.draft) { Write-Host "#${Number}: draft, checked once it is ready for review."; return }
-    $problems = @(Get-PrDescriptionProblems ([string]$data.body))
+    # PowerShell 7's ConvertFrom-Json already turns the ISO date into a DateTime
+    $created = $data.created_at
+    if ($created -isnot [datetime]) {
+        $created = [datetime]::Parse([string]$created, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+    }
+    $problems = @(Get-PrDescriptionProblems ([string]$data.body) (Test-PrTestStepsDue $created))
     $comment = Get-CheckComment $Number
     if (-not $problems.Count) {
         if ($comment) { Invoke-Gh api -X DELETE "repos/$repo/issues/comments/$($comment.id)" | Out-Null }

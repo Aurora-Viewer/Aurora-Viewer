@@ -69,6 +69,54 @@ function Find-PrSection($Sections, [string]$Name) {
     $null
 }
 
+# The testers' section: required on a PR that closes or refers to an issue,
+# the ones the QA tests (Aurora Hub shows its steps on the Test bench). Each
+# step is numbered and followed by an `Expect:` line; "Not applicable." is
+# enough for a change a tester can't see.
+$PrTestSection = 'How to test'
+# Asked of the PRs opened from this day on: those opened before it are never
+# flagged for it (the human's choice), so nobody's open work is closed for a
+# section the template didn't have when it was written.
+$PrTestStepsSince = [datetime]::Parse('2026-12-08T00:00:00Z', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+
+# Whether a PR opened at $CreatedAt (UTC) is asked for its test steps.
+function Test-PrTestStepsDue([datetime]$CreatedAt) {
+    $CreatedAt.ToUniversalTime() -ge $PrTestStepsSince
+}
+$PrTestPurpose = 'numbered steps in the viewer, each followed by an `Expect:` line saying what the tester should see (for example `1. Open the world map.` then `   Expect: the region shows within a second.`); `Not applicable.` is fine for a change a tester can''t see (docs, CI, scripts, a refactor)'
+
+# The steps of a How to test section, in order: their number, the step and
+# what to expect (empty when it has no `Expect:` line). Lines before the
+# first numbered step are left out; a line after a step continues it, or
+# its expectation once that has started.
+function Get-PrTestSteps([string]$Text) {
+    $steps = New-Object System.Collections.Generic.List[object]
+    $current = $null
+    foreach ($line in ((Remove-PrComments $Text) -split "\r?\n")) {
+        $l = $line.Trim()
+        if (-not $l) { continue }
+        if ($l -match '^(\d+)[.)]\s+(.+)$') {
+            $current = [pscustomobject]@{ Number = [int]$Matches[1]; Step = $Matches[2].Trim(); Expect = '' }
+            # On one line: `1. Open the map. Expect: the region shows.`
+            if ($current.Step -match '^(.*?)\s*\bexpect(?:ed)?(?: result)?\s*:\s*(.*)$') {
+                $current.Step = $Matches[1].Trim()
+                $current.Expect = $Matches[2].Trim()
+            }
+            $steps.Add($current)
+            continue
+        }
+        if ($null -eq $current) { continue }
+        if ($l -match '^(?:[-*+]\s*)?expect(?:ed)?(?: result)?\s*:\s*(.*)$') {
+            $current.Expect = ($current.Expect + ' ' + $Matches[1]).Trim()
+        } elseif ($current.Expect) {
+            $current.Expect += " $l"
+        } else {
+            $current.Step += " $l"
+        }
+    }
+    $steps.ToArray()
+}
+
 # What each required section is for, told to the author when it is missing
 # or empty.
 $PrSectionPurpose = @{
@@ -80,7 +128,9 @@ $PrSectionPurpose = @{
 
 # What a body misses, one Markdown sentence each, saying what the check
 # found and what to write instead (empty when the body is complete).
-function Get-PrDescriptionProblems([string]$Body) {
+# $TestSteps: whether the PR is asked for How to test (Test-PrTestStepsDue);
+# a local check of a draft is, as a PR opened now.
+function Get-PrDescriptionProblems([string]$Body, [bool]$TestSteps = $true) {
     $problems = New-Object System.Collections.Generic.List[string]
     $clean = Remove-PrComments $Body
     $issue = '(?im)^\s*(close[sd]?|fix(e[sd])?|resolve[sd]?|refs?)\s*:?\s+(#\d+|https://github\.com/[^\s/]+/[^\s/]+/(issues|pull)/\d+|[\w.-]+/[\w.-]+#\d+)'
@@ -120,6 +170,36 @@ function Get-PrDescriptionProblems([string]$Body) {
             $problems.Add("**``## $key``**: it only holds the template's empty bullets ($bullets). Complete them, or replace them with $($PrSectionPurpose[$name]).")
         } else {
             $problems.Add("**``## $key``**: the heading is there, but nothing is written under it (the template's guidance is a hidden comment and does not count). Please add $($PrSectionPurpose[$name]).")
+        }
+    }
+    # The testers' steps: on a PR that closes or refers to an issue, the section
+    # must be there; wherever it is, its steps must say what to expect.
+    if ($TestSteps -and $found.Count) {
+        $needed = $clean -match $issue
+        $testKey = Find-PrSection $sections $PrTestSection
+        if ($null -eq $testKey) {
+            if ($needed) {
+                $problems.Add("**``## $PrTestSection``**: this pull request closes or refers to an issue, so the testers need its steps, but this heading is missing. Add it with this exact wording, followed by $PrTestPurpose.")
+            }
+        } else {
+            $own = @(Get-PrOwnLines $sections[$testKey])
+            if (-not $own.Count) {
+                if ($needed) {
+                    $problems.Add("**``## $testKey``**: the heading is there, but nothing is written under it (the template's guidance is a hidden comment and does not count). Please add $PrTestPurpose.")
+                }
+            } elseif ($own[0].Trim() -notmatch '^(not applicable|n/?a|none)\b') {
+                $steps = @(Get-PrTestSteps $sections[$testKey])
+                if (-not $steps.Count) {
+                    $problems.Add("**``## $testKey``**: no numbered step was found (a line starting with ``1.``), so the testers can't follow it step by step. Write $PrTestPurpose.")
+                } else {
+                    $missing = @($steps | Where-Object { -not $_.Expect } | ForEach-Object { $_.Number })
+                    if ($missing.Count -eq 1) {
+                        $problems.Add("**``## $testKey``**: step $($missing[0]) has no ``Expect:`` line, so the tester can't tell whether it passed. Add one under it saying what they should see.")
+                    } elseif ($missing.Count) {
+                        $problems.Add("**``## $testKey``**: steps $($missing -join ', ') have no ``Expect:`` line, so the tester can't tell whether they passed. Add one under each saying what they should see.")
+                    }
+                }
+            }
         }
     }
     # one string per problem; call it as @(Get-PrDescriptionProblems ...)

@@ -33,6 +33,12 @@ Yes: `LLAgentCamera::calcFocusPositionTargetGlobal` (indra/newview/llagentcamera
 - **Camera:** the mouselook heading stays a world direction.
 - **Rendering:**
 
+## How to test
+
+1. Sit on a vehicle and enter mouselook.
+   Expect: steering toward the camera turns the vehicle without spinning.
+2. Leave mouselook. Expect: the camera returns behind the vehicle.
+
 ## Screenshots
 
 ## Tests
@@ -50,7 +56,7 @@ Assert-Misses $template 'the empty template' @('still the template''s `Closes #`
 
 # every required heading is in the template, so the two cannot drift apart
 $sections = Get-PrSections $template
-foreach ($name in $PrRequiredSections) {
+foreach ($name in @($PrRequiredSections) + $PrTestSection) {
     Assert-Pr ($null -ne (Find-PrSection $sections $name)) "The template has no '## $name' heading."
 }
 
@@ -130,4 +136,40 @@ try {
     Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
 }
 
+
+# How to test: the testers' steps (Aurora Hub's Test bench reads them)
+$noTest = $good -replace '(?s)## How to test.*?(?=## Screenshots)', ''
+Assert-Misses $noTest 'a PR on an issue with no How to test' @('`## How to test`**: this pull request closes or refers to an issue')
+Assert-Complete ($noTest -replace 'Refs #2089', 'No issue') 'no How to test, with no issue'
+$emptyTest = $good -replace '(?s)(## How to test\s*).*?(?=## Screenshots)', "`$1<!-- the template's guidance -->`n`n"
+Assert-Misses $emptyTest 'an empty How to test' @('`## How to test`**: the heading is there')
+Assert-Complete ($emptyTest -replace 'Refs #2089', 'No issue') 'an empty How to test, with no issue'
+foreach ($na in @('Not applicable: a CI change.', 'N/A', 'None, docs only.')) {
+    Assert-Complete ($good -replace '(?s)(## How to test\s*).*?(?=## Screenshots)', "`$1$na`n`n") "How to test: $na"
+}
+$prose = $good -replace '(?s)(## How to test\s*).*?(?=## Screenshots)', "`$1Open the map and look at it.`n`n"
+Assert-Misses $prose 'How to test without numbered steps' @('no numbered step was found')
+$noExpect = $good -replace '   Expect: steering toward the camera turns the vehicle without spinning.\r?\n', ''
+Assert-Misses $noExpect 'a step with no Expect' @('step 1 has no `Expect:` line')
+$noneExpect = $noExpect -replace ' Expect: the camera returns behind the vehicle.', ''
+Assert-Misses $noneExpect 'two steps with no Expect' @('steps 1, 2 have no `Expect:` line')
+# a No issue PR's steps are still checked when it has them
+Assert-Misses ($noExpect -replace 'Refs #2089', 'No issue') 'a step with no Expect, with no issue' @('step 1 has no `Expect:` line')
+
+# a PR opened before the rule started is never asked for it
+Assert-Pr (@(Get-PrDescriptionProblems $noTest $false).Count -eq 0) 'an older PR is not asked for How to test'
+Assert-Pr (@(Get-PrDescriptionProblems $noExpect $false).Count -eq 0) 'an older PR''s steps are not checked'
+Assert-Pr (-not (Test-PrTestStepsDue ([datetime]'2026-12-07T23:59:59Z'))) 'the day before the rule'
+Assert-Pr (Test-PrTestStepsDue ([datetime]'2026-12-08T00:00:00Z')) 'the day the rule starts'
+
+# the steps as the Hub reads them
+$steps = @(Get-PrTestSteps (Get-PrSections $good)['How to test'])
+Assert-Pr ($steps.Count -eq 2) "two steps expected, got $($steps.Count)"
+Assert-Pr ($steps[0].Step -eq 'Sit on a vehicle and enter mouselook.') "step 1: $($steps[0].Step)"
+Assert-Pr ($steps[0].Expect -eq 'steering toward the camera turns the vehicle without spinning.') "expect 1: $($steps[0].Expect)"
+Assert-Pr ($steps[1].Step -eq 'Leave mouselook.' -and $steps[1].Expect -eq 'the camera returns behind the vehicle.') "step 2: $($steps[1].Step) / $($steps[1].Expect)"
+$wrapped = @(Get-PrTestSteps "Before.`n1) Open the map`n   on a busy region.`n   Expected: it shows`n   within a second.")
+Assert-Pr ($wrapped.Count -eq 1 -and $wrapped[0].Step -eq 'Open the map on a busy region.' -and $wrapped[0].Expect -eq 'it shows within a second.') "wrapped: $($wrapped[0].Step) / $($wrapped[0].Expect)"
+
 Write-Host 'PR description fixtures: all passed.'
+
