@@ -146,7 +146,7 @@ fn in_use_path(root: &Path, version: &str) -> PathBuf {
 static HELD: std::sync::Mutex<Vec<(PathBuf, Locked)>> = std::sync::Mutex::new(Vec::new());
 
 /// A file this process has locked, unlocked when dropped. Closing the file
-/// is not enough on Linux and macOS: the lock belongs to the open file, and a
+/// is not enough: the lock belongs to the open file (`flock`), and on Linux a
 /// program another thread is starting holds a copy of it until it runs, so
 /// the lock would stay for that moment and another claim would be refused.
 struct Locked(File);
