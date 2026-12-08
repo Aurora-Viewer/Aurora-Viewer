@@ -501,6 +501,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(s.attached_particles, "attached-particles", None);
     word(s.occlusion_culling, "occlusion", None);
     word(s.smooth_lod, "smooth-lod", None);
+    word(s.object_fade, "object-fade", None);
     word(s.texture_budget_auto, "tex-auto", None);
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));
@@ -712,6 +713,7 @@ impl KeptState {
             self.lost = true;
             let mut kept = self.last.take().unwrap_or_else(fresh);
             live.apply(&mut kept);
+            self.last = Some(kept.clone());
             return Some(kept);
         }
         let state = fresh();
@@ -722,6 +724,12 @@ impl KeptState {
     /// The loss is noted and the state no longer changes.
     fn done(&self) -> bool {
         self.lost
+    }
+
+    /// The state as noted at the loss, or the last one before it when no
+    /// frame noted the loss yet.
+    pub(super) fn state(&self) -> Option<&crate::crash::State> {
+        self.last.as_ref()
     }
 }
 
@@ -895,9 +903,12 @@ mod tests {
             Some(state(85.0, 5))
         );
         assert!(kept.done());
+        // the state at the loss stays readable for the crash report
+        assert_eq!(kept.state(), Some(&state(85.0, 5)));
         // the seconds the viewer takes to close change nothing
         assert_eq!(kept.next(true, live(5), || state(15.0, 5)), None);
         assert_eq!(kept.next(false, live(9), || state(15.0, 9)), None);
+        assert_eq!(kept.state(), Some(&state(85.0, 5)));
     }
 
     /// Every switch on and every level at its top, DLSS chosen: one of the
@@ -946,6 +957,7 @@ mod tests {
             max_particles: 8192,
             attached_particles: true,
             occlusion_culling: true,
+            object_fade: true,
             texture_budget_auto: false,
             texture_budget_mb: 32_768,
             anisotropy: 16,

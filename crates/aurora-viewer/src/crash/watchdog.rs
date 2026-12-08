@@ -226,6 +226,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "attached-particles",
     "occlusion",
     "smooth-lod",
+    "object-fade",
     "tex-auto",
     "tex-mb",
     "aniso",
@@ -325,7 +326,7 @@ pub const OPTION_WORDS: &[&str] = &[
 pub const WINDOW_STATES: &[&str] = &["focused", "background", "minimized", "occluded"];
 
 impl State {
-    fn lines(&self, out: &mut String) {
+    pub(super) fn lines(&self, out: &mut String) {
         use std::fmt::Write;
         let _ = writeln!(out, "screen={}", self.screen);
         let _ = writeln!(out, "fps={:.1}", self.fps);
@@ -693,7 +694,16 @@ fn write_stacks(dir: &Path, name: &str, out: Vec<u8>) {
 
 /// The values of `alive.txt`, by key.
 pub fn read_alive(dir: &Path) -> Vec<(String, String)> {
-    super::read_limited(&dir.join("alive.txt"), 4096)
+    read_values(&dir.join("alive.txt"))
+}
+
+/// The values of `state-at-loss.txt` (`super::note_state_at_loss`), by key.
+pub fn read_state_at_loss(dir: &Path) -> Vec<(String, String)> {
+    read_values(&dir.join(super::STATE_AT_LOSS))
+}
+
+fn read_values(path: &Path) -> Vec<(String, String)> {
+    super::read_limited(path, 4096)
         .map(|text| {
             text.lines()
                 .filter_map(|line| line.split_once('='))
