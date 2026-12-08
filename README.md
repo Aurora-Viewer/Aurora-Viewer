@@ -341,7 +341,7 @@ are planned or in progress: they are not in the viewer yet.
 - **Camera presets**: save a whole shot by name and bring it back in one
   click: where the camera stands (held by your avatar, at a place, or
   following an object), the lens, the filters and the light.
-- **Quiet photos**: like the Legacy Viewer, the shutter is heard around you
+- **Quiet photos**: like the Second Life viewer, the shutter is heard around you
   and your avatar plays the snapshot animation; one switch keeps both quiet.
 - **Isolate your subject**: your avatar alone, or the avatars and objects you
   click, on a transparent background: a PNG ready for a poster or a profile,
