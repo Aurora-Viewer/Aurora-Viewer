@@ -4871,7 +4871,6 @@ media-plugins-page-waiting = A transferir os plugins multimédia: { $percent } %
 media-plugins-page-failed = Ainda não foi possível transferir os plugins multimédia (Preferências › Som e voz › Multimédia)
 media-plugins-page-offer = As páginas web e a multimédia precisam do suporte web e multimédia do Aurora (cerca de { $size } MB).
 media-plugins-consent-title = Transferir o suporte web e multimédia?
-media-plugins-consent = As páginas web (perfis, pesquisa, navegador web) e a multimédia nos objetos precisam do suporte web e multimédia do Aurora: cerca de { $size } MB, transferidos uma vez a partir do GitHub e guardados neste computador.
 media-plugins-consent-later = Agora não
 media-plugins-consent-later-hint = Pode transferi-lo mais tarde em Preferências › Som e voz › Multimédia, ou onde uma página web ou multimédia seria mostrada.
 common-inventory = Inventário

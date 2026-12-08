@@ -4845,7 +4845,6 @@ media-plugins-page-waiting = Laster ned medietilleggene: { $percent } %
 media-plugins-page-failed = Medietilleggene kunne ikke lastes ned ennå (Innstillinger › Lyd og tale › Medier)
 media-plugins-page-offer = Nettsider og medier krever nett- og mediestøtten til Aurora (omtrent { $size } MB).
 media-plugins-consent-title = Vil du laste ned nett- og mediestøtte?
-media-plugins-consent = Nettsider (profiler, søk, nettleseren) og medier på objekter krever nett- og mediestøtten til Aurora: omtrent { $size } MB, lastet ned én gang fra GitHub og lagret på denne datamaskinen.
 media-plugins-consent-later = Ikke nå
 media-plugins-consent-later-hint = Du kan laste den ned senere under Innstillinger › Lyd og tale › Medier, eller der en nettside eller et medium skal vises.
 common-inventory = Beholdning

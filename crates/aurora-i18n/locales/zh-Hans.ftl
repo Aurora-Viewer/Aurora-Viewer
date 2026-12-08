@@ -4831,7 +4831,6 @@ media-plugins-page-waiting = 正在下载媒体插件：{ $percent } %
 media-plugins-page-failed = 媒体插件尚未下载完成（偏好设置 › 声音与语音 › 媒体）
 media-plugins-page-offer = 网页与媒体需要 Aurora 的网页与媒体支持（约 { $size } MB）。
 media-plugins-consent-title = 下载网页与媒体支持？
-media-plugins-consent = 网页（个人档案、搜索、网页浏览器）与物件上的媒体需要 Aurora 的网页与媒体支持：约 { $size } MB，从 GitHub 下载一次并保存在本机。
 media-plugins-consent-later = 以后再说
 media-plugins-consent-later-hint = 您可以稍后在“偏好设置 › 声音与语音 › 媒体”中下载，或在网页/媒体要显示的位置下载。
 common-inventory = 库存

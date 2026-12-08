@@ -4889,7 +4889,6 @@ media-plugins-page-waiting = Baixando os plugins de mídia: { $percent } %
 media-plugins-page-failed = Os plug-ins de mídia ainda não puderam ser baixados (Preferências › Som e voz › Mídia)
 media-plugins-page-offer = Páginas da web e mídia precisam dos componentes de web e mídia do Aurora (cerca de { $size } MB).
 media-plugins-consent-title = Baixar os componentes de web e mídia?
-media-plugins-consent = Páginas da web (perfis, busca e navegador) e mídia em objetos precisam dos componentes de web e mídia do Aurora. São cerca de { $size } MB, baixados uma vez do GitHub e guardados neste computador.
 media-plugins-consent-later = Agora não
 media-plugins-consent-later-hint = Você pode baixar mais tarde em Preferências › Som e voz › Mídia ou no local onde a página ou mídia apareceria.
 common-inventory = Inventário

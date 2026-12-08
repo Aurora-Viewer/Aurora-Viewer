@@ -4869,7 +4869,6 @@ media-plugins-page-waiting = Descargando los complementos multimedia: { $percent
 media-plugins-page-failed = Todavía no se pudieron descargar los complementos multimedia (Preferencias › Sonido y voz › Multimedia)
 media-plugins-page-offer = Las páginas web y el multimedia necesitan el soporte web y multimedia de Aurora (unos { $size } MB).
 media-plugins-consent-title = ¿Descargar el soporte web y multimedia?
-media-plugins-consent = Las páginas web (perfiles, búsqueda, el navegador web) y el multimedia de los objetos necesitan el soporte web y multimedia de Aurora: unos { $size } MB, descargados una vez desde GitHub y guardados en este equipo.
 media-plugins-consent-later = Ahora no
 media-plugins-consent-later-hint = Puede descargarlo más tarde en Preferencias › Sonido y voz › Multimedia, o donde se mostraría una página web o un contenido multimedia.
 common-inventory = Inventario

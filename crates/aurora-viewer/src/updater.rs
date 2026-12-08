@@ -1,8 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/app_settings/settings.xml
+//   [Firestorm] newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
+//   [Second Life viewer] newview/llviewerstats.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -186,6 +189,24 @@ pub fn checks_enabled() -> bool {
     std::env::var_os("AURORA_DEMO").is_none()
         && (aurora_updater::test_environment().is_some()
             || (env!("AURORA_BUILD_PROFILE") == "release" && published_version(aurora_version::version())))
+}
+
+/// Whether this viewer installs its own updates, for Linden Lab's viewer
+/// statistics (`missing_updater` is its opposite). The Second Life viewer
+/// reports whether it was built with its updater (LL_VELOPACK in
+/// send_viewer_stats, indra/newview/llviewerstats.cpp), whatever the user
+/// chose: so the update mode does not count here, only what the viewer can
+/// do. Read once: neither changes while it runs.
+pub fn installs_updates() -> bool {
+    static INSTALLS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *INSTALLS.get_or_init(|| has_updater(checks_enabled(), aurora_updater::installs_here(), packaged()))
+}
+
+/// A build that checks for releases (`checks_enabled`: a published one),
+/// on a system whose package it installs in place (`installs_here`: not
+/// macOS), and not left to a package manager (`packaged`).
+fn has_updater(checks: bool, installs_here: bool, packaged: bool) -> bool {
+    checks && installs_here && !packaged
 }
 
 /// A version the Release workflow published: a stable one, or a beta. A
@@ -802,6 +823,18 @@ mod tests {
         assert!(should_offer(false, false, Mode::Ask, "v0.3.0", "v0.3.1"));
         assert!(!should_offer(false, false, Mode::Disabled, "", "v0.3.1"));
     }
+    #[test]
+    fn only_a_published_build_that_installs_in_place_reports_an_updater() {
+        // (checks for releases, installs here, packaged) → has an updater
+        assert!(has_updater(true, true, false));
+        // a development build, the demo
+        assert!(!has_updater(false, true, false));
+        // macOS: its bundle is replaced by hand
+        assert!(!has_updater(true, false, false));
+        // a package manager's viewer
+        assert!(!has_updater(true, true, true));
+    }
+
     #[test]
     fn a_beta_keeps_checking_for_updates_a_development_build_does_not() {
         for (version, checks) in [
