@@ -2849,13 +2849,14 @@ pub(crate) fn ab_turned_off() -> bool {
 // and `twin` are two of #5720's three, which #5972 took out. `still` is the
 // third done again (rt_gi.wgsl `follows`): #5720's let go of picks on
 // avatars standing in place there and began their pixels' history again.
-// `crease` is the upsample's facing weight, not measured yet: a launch runs
-// without it.
+// `crease` is the upsample's facing weight (`cs_gi_filter`). A launch runs
+// with all four, measured in the demo (TASKS.md): the names are there to
+// take each out again in one session on the grid.
 const PART_STILL: u32 = 1;
 const PART_FACING: u32 = 2;
 const PART_TWIN: u32 = 4;
 const PART_CREASE: u32 = 8;
-const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN;
+const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
 
 // SCRATCH-AB: the parts `name` stands for in `AURORA_RT_AB`, 0 for none.
 fn ab_part(name: &str) -> u32 {
@@ -8471,18 +8472,21 @@ mod tests {
         ] {
             assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
         }
-        let launch = PART_STILL | PART_FACING | PART_TWIN;
+        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
         assert_eq!(gi_parts_of(None, true), launch);
         assert_eq!(gi_parts_of(None, false), launch);
-        // a part a launch leaves out: on, then out again
-        assert_eq!(gi_parts_of(Some("crease"), true), launch | PART_CREASE);
-        assert_eq!(gi_parts_of(Some("crease"), false), launch);
-        // a part a launch has: kept, then out
-        assert_eq!(gi_parts_of(Some("twin"), true), launch);
-        assert_eq!(gi_parts_of(Some("twin"), false), PART_STILL | PART_FACING);
-        assert_eq!(gi_parts_of(Some("still"), false), PART_FACING | PART_TWIN);
-        assert_eq!(gi_parts_of(Some("glow"), false), 0);
-        assert_eq!(gi_parts_of(Some("twin + crease"), true), launch | PART_CREASE);
+        // a launch has every part: a name keeps its part, then takes it out
+        for (name, part) in [
+            ("still", PART_STILL),
+            ("facing", PART_FACING),
+            ("twin", PART_TWIN),
+            ("crease", PART_CREASE),
+        ] {
+            assert_eq!(gi_parts_of(Some(name), true), launch, "{name}");
+            assert_eq!(gi_parts_of(Some(name), false), launch & !part, "{name}");
+        }
+        assert_eq!(gi_parts_of(Some("glow"), false), PART_CREASE);
+        assert_eq!(gi_parts_of(Some("twin + crease"), true), launch);
         assert_eq!(gi_parts_of(Some("twin + crease"), false), PART_STILL | PART_FACING);
         // (the shadows' own names switch none of them)
         assert_eq!(gi_parts_of(Some("both"), false), launch);

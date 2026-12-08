@@ -15044,15 +15044,18 @@ What the inventory must show with these scenarios:
   screen's colour only from the face the view shows, met from its front
   (rt_gi.wgsl `seen_before`), and a hit from behind on a one-sided face
   brings no light (`other_side`). `still` (a launch has it): a pick kept
-  on something that moves goes with it along its direction, and is let go
-  once nothing that moves stands that way within half a metre of where it
-  was (`follows`), then kept as long as any other; the pixel's history
+  on something that moves goes with it along its direction, kept as long
+  as any other, and is let go once nothing that moves stands that way
+  within half a metre of where it was (`follows`); the pixel's history
   stays either way. (#5720's test, a face within 5 cm of the hit, let go
   of picks on avatars that stood in place on the grid and began their
   pixels' history again, #5972.) `glow`: those three together. `crease`
-  (a launch does not have it): the bounced light brought up to full
-  resolution from the traced pixels of the same face, same depth and
-  facing, then by depth alone (`cs_gi_filter`). Under the traced lights,
+  (a launch has it): the bounced light brought up to full resolution from
+  the traced pixels of the same face, same depth and facing, then by
+  depth alone (`cs_gi_filter`); without it the light of two faces runs
+  into each other along the crease between them (the edge of a box seen
+  close in `AURORA_DEMO_NEON_ROOM`,
+  `AURORA_DEMO_CAMERA=close,1010,600,40`, frame 4000). Under the traced lights,
   a bar at the right edge of the image is green in the first state and
   red in the second; the `rt noise` line of
   `AURORA_RT_NOISE=1` ends with `ab 1` or `ab 2` (`ab 0` without the
