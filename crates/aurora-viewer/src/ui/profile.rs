@@ -1811,6 +1811,13 @@ fn overflow_menu(
         if id != world.agent_id && menu::item(ui, p, "users-plus", aurora_i18n::tr!("ui-context-invite-to-group")) {
             actions.push(ProfileAction::InviteToGroup(id));
         }
+        // Aurora's poke (`ui/poke.rs`): in this menu, the Legacy Viewer's
+        // button stack keeping its six buttons
+        if let Some(b) = crate::ui::poke::button(ui.ctx(), world, &id)
+            && menu::item_if(ui, p, crate::ui::poke::ICON, aurora_i18n::tr!("ui-poke"), b.enabled)
+        {
+            crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::Poke(id));
+        }
         let block = if blocked {
             aurora_i18n::tr!("common-unblock")
         } else {
