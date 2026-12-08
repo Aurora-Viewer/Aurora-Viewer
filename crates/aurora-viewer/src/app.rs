@@ -17947,12 +17947,14 @@ impl App {
     fn send_local_chat(&mut self, mut c: ui::chat::OutgoingChat) {
         if c.channel == 0 {
             // the OOC close and the MU* pose first, then the gesture
-            // (FSNearbyChat::sendChat), and the channel read again from what
-            // the gesture says (#1916)
+            // (FSNearbyChat::sendChat), the "/whisper" or "/shout" trigger,
+            // and the channel read again from what the gesture says (#1916)
             let rewrite = self.line_rewrite();
-            let (channel, message, gesture) = ui::chat::prepare_local_line(&mut self.gesture_state.manager, &c.message, rewrite);
+            let (channel, message, chat_type, gesture) =
+                ui::chat::prepare_local_line(&mut self.gesture_state.manager, &c.message, rewrite, c.chat_type);
             c.channel = channel;
             c.message = message;
+            c.chat_type = chat_type;
             if let Some(id) = gesture {
                 self.gesture_play(id, None);
             }
