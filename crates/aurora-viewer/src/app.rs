@@ -22642,8 +22642,14 @@ impl App {
                 self.wearable_window(&ctx, &p);
                 self.ao_window(&ctx, &p);
                 t = self.ui_parts.lap(Part::UiInventory, t);
-                let mut facts = self.context_facts();
                 let had_menu = self.context_menu.is_some();
+                // nothing left to act on once its object left the world
+                // (`ContextMenu::object_gone`: deleted, taken, returned…)
+                if self.context_menu.as_ref().is_some_and(|m| m.object_gone(&self.world)) {
+                    self.context_menu = None;
+                    ui::menu::hide_menus(&ctx);
+                }
+                let mut facts = self.context_facts();
                 // Capture-only style override; leave the saved preference intact.
                 let use_pie = if self.demo {
                     match std::env::var("AURORA_DEMO_PIE").as_deref() {
