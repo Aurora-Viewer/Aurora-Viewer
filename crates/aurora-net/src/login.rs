@@ -1,16 +1,16 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsgridhandler.cpp
+//   [Firestorm] newview/fsgridhandler.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook, Richard Nelson
 //     originally LGPL 2.1 only
-//   newview/fsgridhandler.h
+//   [Firestorm] newview/fsgridhandler.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook
 //     originally LGPL 2.1 only
-//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   [Firestorm] newview/llappviewer.cpp, newview/llappviewer.h,
 //   viewer_components/login/lllogin.cpp, viewer_components/login/lllogin.h,
 //   newview/lllogininstance.cpp, newview/lllogininstance.h,
 //   newview/llmachineid.cpp, newview/llmachineid.h, llcommon/llsys.cpp,
@@ -18,10 +18,10 @@
 //   newview/llxmlrpctransaction.cpp, newview/llxmlrpctransaction.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   llcorehttp/_httpoprequest.cpp
+//   [Second Life viewer] llcorehttp/_httpoprequest.cpp
 //     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   llxml/llxmlnode.cpp
+//   [Second Life viewer] llxml/llxmlnode.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Author: Tom Yedwab
 //     originally LGPL 2.1 only
@@ -691,12 +691,13 @@ async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyL
             uri = next.into();
             continue;
         }
-        // Firestorm keeps the whole body, without a limit
+        // The Second Life viewer keeps the whole body, without a limit
         // (LLCore::HttpOpRequest::writeCallback, indra/llcorehttp/_httpoprequest.cpp,
         // then LLXMLRPCTransaction::Handler::onCompleted), and hands it to
-        // expat in one call (LLXMLNode::parseBuffer, indra/llxml/llxmlnode.cpp).
-        // Aurora stops at a limit far above real accounts instead, against
-        // an endless reply, and says why in the log (#5999).
+        // expat in one call (LLXMLNode::parseBuffer, indra/llxml/llxmlnode.cpp);
+        // Firestorm does the same. Aurora stops at a limit far above real
+        // accounts instead, against an endless reply, and says why in the
+        // log (#5999).
         let bytes = http_body::read(resp, limits.read).await.map_err(|e| {
             log::warn!("{}", read_failure(&e, limits.read));
             LoginError::Http(e.to_string())

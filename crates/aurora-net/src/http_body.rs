@@ -31,8 +31,9 @@ pub const CAPABILITY_REPLY: usize = 32 * 1024 * 1024;
 /// the buddy list. The skeleton is about 480 bytes of XML-RPC per folder: a
 /// real reply measured 38,770,590 bytes for 80,633 folders (#5999), over the
 /// 32 MiB this limit was at first, so that account could not log in. 256 MiB
-/// is about 550,000 folders, seven times that account; Firestorm reads the
-/// login reply without any limit (see `login::login`). The read still stops
+/// is about 550,000 folders, seven times that account; the Second Life
+/// viewer (and Firestorm) reads the login reply without any limit (see
+/// `login::login_within`). The read still stops
 /// at this limit, against an endless reply.
 pub const LOGIN_REPLY: usize = 256 * 1024 * 1024;
 
