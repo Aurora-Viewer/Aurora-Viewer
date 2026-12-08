@@ -523,13 +523,16 @@ pub fn shortcuts(ctx: &egui::Context, tool: &mut BuildTool, world: &mut World, s
                 continue;
             }
             if !repeat || matches!(command, Shortcut::History(_)) {
+                // The world menu leaves Delete to the build tools while it
+                // shows its pie over them (app.rs, `delete_key`). The Second
+                // Life viewer's, Firestorm's and Alchemy's handle_object_delete
+                // (indra/newview/llviewermenu.cpp) close the pie and context
+                // menus once the delete is sent; their Delete is greyed out
+                // when nothing can go (LLSelectMgr::canDoDelete), and then
+                // closes nothing.
+                let deletes = command == Shortcut::Delete && tool.can_delete(world);
                 command.run(tool, world, s);
-                // handle_object_delete (indra/newview/llviewermenu.cpp)
-                // closes the pie and context menus once the delete is sent:
-                // the world menu leaves Delete to the build tools while it
-                // shows its pie over them (app.rs, `delete_key`), and must
-                // not stay open on the object it deleted.
-                if command == Shortcut::Delete {
+                if deletes {
                     crate::ui::menu::hide_menus(ctx);
                 }
             }

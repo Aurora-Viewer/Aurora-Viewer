@@ -5067,39 +5067,46 @@ fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
     assert_eq!(inspector.settings.create_shape, 0);
 }
 
-/// The build tools' Delete key closes the menus once the delete is sent, the
-/// world's pie menu included, which leaves the key to them while it shows
-/// over the build window (handle_object_delete, llviewermenu.cpp).
+/// The build tools' Delete key closes the menus in the frame it sends the
+/// delete, the world's pie menu included, which leaves the key to them while
+/// it shows over the build window (the Second Life viewer's, Firestorm's and
+/// Alchemy's handle_object_delete, llviewermenu.cpp). A Delete that sends
+/// nothing (a worn object, an empty selection) closes nothing.
 #[test]
 fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+    let delete = |inspector: &mut Inspector| -> bool {
+        inspector.tool.out.clear();
+        let frame = inspector.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        inspector.show(
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: Some(egui::Key::Delete),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+        );
+        let sent = inspector
+            .tool
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })));
+        let hidden = crate::ui::menu::hidden_through(&inspector.ctx) == Some(frame);
+        assert_eq!(sent, hidden, "the menus close exactly when a delete is sent");
+        sent
+    };
     let mut inspector = Inspector::new();
     for _ in 0..4 {
         inspector.show(vec![]);
     }
-    inspector.tool.out.clear();
-    assert!(!crate::ui::menu::dismiss_on_window_change(&inspector.ctx));
-    inspector.show(
-        [true, false]
-            .into_iter()
-            .map(|pressed| egui::Event::Key {
-                key: egui::Key::Delete,
-                physical_key: Some(egui::Key::Delete),
-                pressed,
-                repeat: false,
-                modifiers: egui::Modifiers::NONE,
-            })
-            .collect(),
-    );
-    assert!(
-        inspector
-            .tool
-            .out
-            .iter()
-            .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. }))),
-        "Delete sends the selection to the trash"
-    );
-    assert!(
-        crate::ui::menu::dismiss_on_window_change(&inspector.ctx),
-        "the menus close with the delete"
-    );
+    assert!(crate::ui::menu::hidden_through(&inspector.ctx).is_none());
+    assert!(delete(&mut inspector), "Delete sends the selection to the trash");
+    // nothing left selected: Delete sends nothing and the menus stay
+    inspector.tool.deselect_all(&inspector.world);
+    let before = crate::ui::menu::hidden_through(&inspector.ctx);
+    assert!(!delete(&mut inspector));
+    assert_eq!(crate::ui::menu::hidden_through(&inspector.ctx), before);
 }
