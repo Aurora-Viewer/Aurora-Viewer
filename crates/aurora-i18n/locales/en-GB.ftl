@@ -153,7 +153,7 @@ ui-options-synchronizes-frames-with-the-monitor-refresh-rate-no-tearing = Synchr
 
 ui-options-blend-order-help = Choose how to sort transparent surfaces. Standard sorts them object by object, as the Legacy Viewer does: surfaces that cross or sit inside one another can show in the wrong order. Exact composes them in their true order at each pixel, whatever the object, for more time on the GPU and more video memory. Its levels set how faint a layer must be to be mixed with its neighbours instead of placed one by one: Full places every layer, Fast costs the least. Stochastic estimates that order from 8 random samples per pixel averaged over the frames: close to Exact when still, with a faint grain and a softer image in motion; the only one of the two that also works with MSAA. Standard is used in place of Exact with MSAA.
 
-ui-options-dlss-update-licence = Could not update sl-ngx: NVIDIA’s DLSS licence changed since it was installed. Run { $script } to read it and update.
+ui-options-dlss-update-licence = sl-ngx was not updated: NVIDIA’s DLSS licence changed since it was installed. Run { $script } to read it and update.
 
 ui-options-dlss-not-installed = NVIDIA’s DLSS files are not installed yet. Install NVIDIA DLSS below downloads them from NVIDIA once you accept NVIDIA’s licence. Restart the viewer to start DLSS. The files go in { $folder }.
 
