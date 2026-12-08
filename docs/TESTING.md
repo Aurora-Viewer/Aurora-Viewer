@@ -1935,7 +1935,7 @@ when unfocused") is ignored during a screenshot.
   clicked at frames 540–541 and `query` is typed into its search field at
   560 (the field takes the keyboard when the menu opens). Capture frame
   620: the matching entries of every sub-menu under their path heading
-  (`home`: Go home under Me, Set Home to Here under World), or the "No
+  (`home`: Teleport home under Me, Set home to here under World), or the "No
   entry matches" line. A broad query (`e`) scrolls under the field, and a
   path met again (Me after Me › Avatar health) gets a divider, not its
   heading a second time.
@@ -3239,7 +3239,7 @@ the computer. A port already in use shows "Failed to start external editor
 server on port …" instead.
 
 **`AURORA_DEMO_HOVER_TIPS=bubble|card|readout|legacy[:all][:noland][:avatars]`** — the
-world tooltips on for the session in that form (the Legacy Viewer's text
+hover tips on for the session in that form (the Legacy Viewer's text
 with `legacy`), the saved settings untouched; on land unless `noland`, on
 every object with `all`; with `avatars`, the main switch off and "On avatars
 even when off" on: avatars only, nothing over objects or land. The simulator answers the parcel under the pointer
@@ -3963,7 +3963,7 @@ At frame 600, a violet bell of ours (scripted, touch text "Ring the
 bell", sit text "Lie down"), a teal crate of ours and a cloud of large
 amber particles another resident owns stand in a row 5 m ahead, where the
 camera looks. At frame 700 the right click opens the menu of the bell
-(`list`: "Ring the bell" and "Lie down" as labels, Return enabled, the
+(`list`: "Ring bell" and "Lie down" as labels, Return enabled, the
 script actions and Put on in their submenus), or lands on the particles
 (`particle`: the menu of what is behind, with contextual Particles controls).
 Particle clicks retain all intersected sources/owners sampled at the press while
@@ -9308,7 +9308,7 @@ failure. Grid validation and any paid upload are performed by the human.
   (never saved): 700 stays at the tint, 900 flashes. `still` turns Reduce
   motion on for the run: the button holds the top of a rise for the four
   seconds instead of rising and falling. `menu` right-clicks the button at
-  700: "Open conversations", then "Don't flash for nearby chat" (unchecked).
+  700: "Open conversations", then "Do not flash for nearby chat" (unchecked).
   Capture with `AURORA_FPS_LIMIT=60` at `690,715,730,915,1200` (715 and 915:
   the top of a rise; 730: its bottom), `760` for `menu`.
 - **`AURORA_DEMO_CONV_OPTIONS=aurora|compact|bubbles|legacy[:on][:group|nova]`**: the
@@ -11432,7 +11432,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   group (enabled: you are the owner), marketplace, Enable experience and
   Hide in search. Save is greyed until a field changes; Save answers as
   UpdateExperience and the Edit tab shows what was saved; Back or the close
-  button with changes asks "There are unsaved changes" (Save / Don't save /
+  button with changes asks "Unsaved changes" (Save / Don't save /
   Cancel). The profile's view shows the logo, the group and the marketplace
   address, with an Edit button. Capture after frame 520.
 - **`AURORA_DEMO_LURE=offer|request|god|answers|reject|offer-card|request-card|card-answered|notification-answered|legacy|exceeded|exceeded-continue|blocked`**:
@@ -12799,7 +12799,7 @@ Avatar and attachment animations must continue, and HUD textures must retain
 their normal colours throughout the reveal. No worn material is modified.
 The controls overlay uses the top bars' glass island surface and 36-point height,
 with smaller mouse diagrams, inline captions and subtle dividers. Pose and
-Lighting dropdowns precede Reset/Leave studio on the right. The
+Lighting dropdowns precede Reset/Exit studio on the right. The
 wheel diagram also has scroll arrows. Hover each hint for the full instruction.
 Inspect English, French and Japanese: captions should align, remain readable
 at ordinary UI scale, and avoid the avatar's head.
@@ -13220,21 +13220,21 @@ gallery's double-click continues to open the outfit's contents.
   keeps the region; Studio lights the avatar from behind the camera. Cancel
   (or the X) puts the camera, the pose and the light back. Not worn: Take
   is off and "Wear outfit for photo" wears it; once the photo is used or
-  cancelled, a small window offers "Put … back on" or "Keep this outfit".
+  cancelled, a small window offers "Wear … again" or "Keep this outfit".
   Photo mode: the viewfinder with a square frame whatever the photo window
-  chosen, the banner "Photo for the outfit …", the helpers Reframe on my
+  chosen, the banner "Photo for the outfit …", the helpers Reframe on
   avatar / A pose / Studio backdrop, the shutter shows the photo with Use for
-  the outfit / Retake. The log says `outfit portrait: …` at each step.
+  outfit / Retake. The log says `outfit portrait: …` at each step.
 - `portrait-hd`, `portrait-hd-poor`, `photo-mode-hd`: the same, with the
-  paid HD picture chosen at 1024 × 1024 and a fictional balance (L$ 500, or
-  L$ 5 for `-poor`; the demo's texture price is L$ 10). The HD picture
+  paid HD image chosen at 1024 × 1024 and a fictional balance (L$500, or
+  L$5 for `-poor`; the demo's texture price is L$10). The HD image
   block under the choices (and under the photo in the photo mode): "HD
-  picture (L$ 10)", 512 × 512 / 1024 × 1024, and a note; with L$ 5 the box
+  image (L$10)", 512 × 512 / 1024 × 1024, and a note; with L$5 the box
   is greyed and says the balance is too low. Take the photo, Use this photo:
-  "Sending the HD picture into the outfit costs L$ 10…", Back or "Pay L$ 10
+  "Uploading the HD image to the outfit costs L$10…", Back or "Pay L$10
   and use it". Paid: the card shows the free picture, the showcase's large
-  preview the HD one, the balance drops by L$ 10 and the outfit's folder
-  holds "Photo of "…" outfit"; a second HD picture sends the first to the
+  preview the HD one, the balance drops by L$10 and the outfit's folder
+  holds "Photo of "…" outfit"; a second HD image sends the first to the
   Trash. The log says `outfit HD picture: …` at each step.
 - `batch-settings`: the batch window with Portrait settings expanded. At
   `AURORA_TEXT_SIZE=1.5`, scroll to both final checkboxes and the outfits;
@@ -13253,17 +13253,17 @@ gallery's double-click continues to open the outfit's contents.
   outfit is taken first, without a change. At the end the starting outfit
   is worn again and the window says how many portraits were taken and
   skipped. The log says `outfit batch: …` at each step.
-- `batch-hd`, `batch-hd-poor`: the batch window with the paid HD pictures
-  ticked at 1024 × 1024 and a fictional balance (L$ 500, or L$ 15 for
-  `-poor`; the demo's price is L$ 10 a picture); the current outfit's
+- `batch-hd`, `batch-hd-poor`: the batch window with the paid HD images
+  ticked at 1024 × 1024 and a fictional balance (L$500, or L$15 for
+  `-poor`; the demo's price is L$10 a picture); the current outfit's
   changes are saved at frame 640, Start is left to you. Under the portrait
-  settings, "HD pictures (L$ T: N × L$ 10)" follows the outfits ticked, with
-  "Your balance: L$ 500."; with L$ 15 the box is greyed and says the balance
-  is too low for the total. Start: "Sending N HD pictures costs L$ T in
-  all…", Back or "Pay L$ T and start". Paid: each outfit photographed gets
+  settings, "HD images (L$T: N × L$10)" follows the outfits ticked, with
+  "Your balance: L$500."; with L$15 the box is greyed and says the balance
+  is too low for the total. Start: "Uploading N HD images costs L$T in
+  all…", Back or "Pay L$T and start". Paid: each outfit photographed gets
   its free picture and an HD texture in its folder (the balance drops by
-  L$ 10 each, the outfit's previous HD picture goes to the Trash); the
-  window counts "HD pictures saved: n (L$ …)", those still being sent and
+  L$10 each, the outfit's previous HD image goes to the Trash); the
+  window counts "HD images saved: n (L$…)", those still being sent and
   those not sent. The log says `outfit HD picture: …` for each.
 - `batch-folder`: the batch window over the demo's "Beach" folder only (its
   "Night" subfolder's outfit included), as the banner opens it with the

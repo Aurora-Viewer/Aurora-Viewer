@@ -4926,8 +4926,8 @@ ui-appearance-showcase-all = All outfits
 ui-appearance-showcase-no-picture = No picture
 ui-appearance-showcase-folders = Folders
 ui-appearance-showcase-missing = { $count ->
-    [one] { $count } outfit has no thumbnail yet.
-   *[other] { $count } outfits have no thumbnail yet.
+    [one] { $count } outfit has no picture yet.
+   *[other] { $count } outfits have no picture yet.
     }
 ui-appearance-batch-open = Take portraits…
 ui-appearance-showcase-dismiss = Hide this message
@@ -5227,7 +5227,7 @@ build-ui-floaters-land-impact = Land impact
 ui-options-object-ims = Object IMs
 common-ignore = Ignore
 ui-notifications-ignore-this-menu = Ignore this menu
-build-ui-general-ignore-object = Block object
+build-ui-general-ignore-object = Ignore object
 ui-context-ignore-particle-owner = Block particle owner
 ui-options-camera-ignore-the-simulator-pushing-the-camera-in-front-of = Ignore the region’s server pushing the camera in front of walls and objects
 ui-bars-ignore-ad-hoc-conferences = Ignore ad hoc conferences
