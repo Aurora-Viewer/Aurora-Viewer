@@ -6869,8 +6869,12 @@ both open states and the selection count. Capture at frame 620.
   fringe from outside only, as a mesh skirt is; `sway` attaches the worn
   skirt to the pelvis, which moves each frame as a rigged skirt does. Use
   level land for the worn skirt's floor (`AURORA_DEMO_POS="179.5,81"`).
-  What to look for: no pale glow on the floor under a hem, nor a patch
-  left behind where a hem was.
+  What to look for: no pale glow on the floor under a hem the sun does
+  not light, nor a patch left behind where a hem was. A pale hem in full
+  sun does light the floor before it (`worn,pale,solid,clearance=0.12`,
+  `AURORA_DEMO_SUN=180,12`, `AURORA_FPS_LIMIT=60`, frame 1200: 131 against
+  117 for the open floor, 110 with `AURORA_RT_GI=0`), and right under it
+  the floor is 4 to 11 levels paler with `AURORA_RT_AB=glow,off`.
 - **`AURORA_DEMO_PROBE_ROOM=<ambiance>[,box|inner][,shiny]`**: a closed
   room of 16 × 16 × 5 m (walls, floor and roof 0.2 m thick) with a warm
   lamp, at `AURORA_DEMO_POS="100,100"`, and a manual probe of that
