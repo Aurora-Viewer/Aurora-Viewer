@@ -76,6 +76,7 @@
 
 use super::fetch_priority::{self, urgent};
 use super::jobs::{JobResult, Jobs, mesh_to_faces};
+use super::level_cache::{self, Kept, Source};
 use super::mesh_bytes::{MeshBytes, ranges_to_fetch};
 use super::{BUDGETS, GeomKey, HIGH_BANDS};
 use crate::fast_hash::FastMap;
@@ -534,6 +535,10 @@ pub struct Repairs {
     pub worn_levels: u64,
     pub worn_uploaded_triangles: u64,
     pub worn_drawn_triangles: u64,
+    /// Levels taken back from the disk cache (`level_cache`), made in an
+    /// earlier session or before the mesh left: none of the above counts
+    /// them.
+    pub from_cache: u64,
 }
 
 static REBUILT: AtomicU64 = AtomicU64::new(0);
@@ -552,6 +557,7 @@ static HIGH_MICROS: AtomicU64 = AtomicU64::new(0);
 static WORN_LEVELS: AtomicU64 = AtomicU64::new(0);
 static WORN_UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
 static WORN_DRAWN_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static FROM_CACHE: AtomicU64 = AtomicU64::new(0);
 
 impl MeshStreamer {
     /// At exit: lets go of the loaded meshes without freeing them, as the
@@ -613,6 +619,7 @@ impl MeshStreamer {
             worn_levels: WORN_LEVELS.load(Ordering::Relaxed),
             worn_uploaded_triangles: WORN_UPLOADED_TRIANGLES.load(Ordering::Relaxed),
             worn_drawn_triangles: WORN_DRAWN_TRIANGLES.load(Ordering::Relaxed),
+            from_cache: FROM_CACHE.load(Ordering::Relaxed),
         }
     }
 
@@ -1012,7 +1019,15 @@ impl MeshStreamer {
                 let Some(base) = viewer_asset.filter(|_| !e.local) else {
                     // (without the capability yet: asked again at the next frame)
                     if e.stage == Stage::Known {
-                        Self::build(jobs, id, e, rig, self.staging.as_ref(), (self.budgets, self.worn_budgets));
+                        Self::build(
+                            jobs,
+                            id,
+                            e,
+                            rig,
+                            self.staging.as_ref(),
+                            (self.budgets, self.worn_budgets),
+                            &self.cache_dir,
+                        );
                     }
                     break 'visit;
                 };
@@ -1048,7 +1063,15 @@ impl MeshStreamer {
                             fetcher.request(Self::request(key, base, &id, Some(range), lane, priority));
                         }
                     }
-                    Self::build(jobs, id, e, rig, self.staging.as_ref(), (self.budgets, self.worn_budgets));
+                    Self::build(
+                        jobs,
+                        id,
+                        e,
+                        rig,
+                        self.staging.as_ref(),
+                        (self.budgets, self.worn_budgets),
+                        &self.cache_dir,
+                    );
                 }
             }
             if e.has_work() {
@@ -1074,7 +1097,7 @@ impl MeshStreamer {
                  {} kept as uploaded \
                  ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
                  high levels: {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
-                 of all these, worn by avatars: {} levels ({} triangles uploaded, {} drawn)",
+                 of all these, worn by avatars: {} levels ({} triangles uploaded, {} drawn);                  {} levels taken back from the disk cache",
                 self.requests,
                 self.downloaded as f64 / 1e6,
                 ready,
@@ -1095,7 +1118,8 @@ impl MeshStreamer {
                 r.high_ms,
                 r.worn_levels,
                 r.worn_uploaded_triangles,
-                r.worn_drawn_triangles
+                r.worn_drawn_triangles,
+                r.from_cache
             );
         }
     }
@@ -1108,6 +1132,7 @@ impl MeshStreamer {
         rig: &Arc<super::anim::Rig>,
         staging: Option<&Arc<StagingPool>>,
         (budgets, worn_budgets): ([f32; BUDGETS], [f32; BUDGETS]),
+        cache_dir: &std::path::Path,
     ) {
         if !e.ready() {
             return;
@@ -1130,6 +1155,9 @@ impl MeshStreamer {
                 worn_error: worn_budgets.get(budget_slot(lod, alt)).copied().filter(|_| e.worn),
                 plain: e.plain,
                 made: e.made.clone(),
+                stored: (!cache_dir.as_os_str().is_empty() && max_error.is_some())
+                    .then(|| level_cache::path(cache_dir, &id, lod, alt))
+                    .flatten(),
             };
             let skin = e.skin.clone();
             let header = header.clone();
@@ -1365,6 +1393,8 @@ struct Level {
     /// A mesh that is never repaired (`MeshEntry::plain`).
     plain: bool,
     made: Arc<[AtomicU8; MADE_SLOTS]>,
+    /// Its file in the disk cache (`level_cache`), when there is a cache.
+    stored: Option<PathBuf>,
 }
 
 /// What the sizes in the header say of level `lod`, drawn from block
@@ -1555,7 +1585,57 @@ fn build_mesh_lod(
                         .zip(skin.as_deref())
                         .and_then(|(metres, skin)| worn_fraction(&faces, skin, rig, metres));
                     let max_error = worn.unwrap_or(max_error);
-                    let (faces, generated) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
+                    // (a level the header lets pass costs nothing to decide again)
+                    let (plan, high_block) = planned(lod, actual, header);
+                    let stored = level.stored.as_deref().filter(|_| plan != Plan::Keep);
+                    // where `repaired` makes it from
+                    let source = if matches!(plan, Plan::Rebuild | Plan::Check) {
+                        Source::High
+                    } else {
+                        Source::Level
+                    };
+                    let high = || {
+                        high_block
+                            .and_then(|block| bytes.section(block))
+                            .and_then(|section| aurora_assets::decode_mesh_lod(section).ok())
+                    };
+                    let kept = stored.and_then(|path| match level_cache::load(path, max_error)? {
+                        Kept::Uploaded => Some(None),
+                        Kept::Made(from, made) if from == source => match from {
+                            Source::High => made.faces(&high()?).map(Some),
+                            Source::Level => made.faces(&faces).map(Some),
+                        },
+                        Kept::Made(..) => None,
+                    });
+                    let (faces, generated) = match kept {
+                        Some(kept) => {
+                            if first {
+                                FROM_CACHE.fetch_add(1, Ordering::Relaxed);
+                            }
+                            match kept {
+                                Some(made) => (made, true),
+                                None => (faces, false),
+                            }
+                        }
+                        None => {
+                            let uploaded = (stored.is_some() && source == Source::Level).then(|| faces.clone());
+                            let (made, generated) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
+                            match stored {
+                                Some(path) if generated => {
+                                    let from = match source {
+                                        Source::High => high(),
+                                        Source::Level => uploaded,
+                                    };
+                                    if let Some(from) = from {
+                                        level_cache::save(path, max_error, Some((source, &made, &from)));
+                                    }
+                                }
+                                Some(path) => level_cache::save(path, max_error, None),
+                                None => {}
+                            }
+                            (made, generated)
+                        }
+                    };
                     made.store(if generated { MADE_GENERATED } else { MADE_SAME }, Ordering::Relaxed);
                     if !generated && lod == 3 {
                         // a finer version, within a smaller error, keeps
@@ -2322,6 +2402,7 @@ mod tests {
                 worn_error,
                 plain: false,
                 made: Arc::default(),
+                stored: None,
             };
             match build_mesh_lod(
                 Uuid::from_u128(7),
@@ -2385,6 +2466,7 @@ mod tests {
                 worn_error: None,
                 plain: e.plain,
                 made: e.made.clone(),
+                stored: None,
             };
             count(build_mesh_lod(id, &level, &bytes, &header, None, &rig, &AtomicU8::new(0), None))
         };
@@ -2623,6 +2705,7 @@ mod tests {
             worn_error: None,
             plain: true,
             made: Arc::default(),
+            stored: None,
         };
         let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
         assert!(matches!(

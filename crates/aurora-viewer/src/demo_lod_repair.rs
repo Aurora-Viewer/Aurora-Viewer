@@ -577,7 +577,7 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
              {} kept as uploaded; \
              {} triangles uploaded, {} drawn; {:.1} ms of jobs; \
              lighter high levels {}, {} objects drawn from one; {} made, {} kept as uploaded; \
-             {} triangles uploaded, {} drawn; {:.1} ms of jobs",
+             {} triangles uploaded, {} drawn; {:.1} ms of jobs; {} levels taken back from the disk cache",
             if scene.lod_repair { "on" } else { "off" },
             scene.lod_repair_objects().len(),
             r.rebuilt,
@@ -594,7 +594,8 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
             r.high_kept,
             r.high_uploaded_triangles,
             r.high_drawn_triangles,
-            r.high_ms
+            r.high_ms,
+            r.from_cache
         );
         log::info!(
             "demo lod repair: frame {frame}, objects drawn at the high level as uploaded and from each lighter version: {:?}",

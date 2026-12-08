@@ -114,6 +114,11 @@ pub struct LodLevel {
     pub error: f32,
 }
 
+/// The version of the levels this simplifier and `repair` make: raise it
+/// with any change that makes other levels, so that the levels the viewer
+/// kept in its cache are made again.
+pub const VERSION: u32 = 1;
+
 /// Simplify `faces` down to each target in turn; targets go from the finest
 /// to the coarsest. Never fails: a mesh it cannot reduce comes back as it is.
 pub fn simplify(faces: &[MeshFace], targets: &[LodTarget], options: &LodOptions) -> Vec<LodLevel> {

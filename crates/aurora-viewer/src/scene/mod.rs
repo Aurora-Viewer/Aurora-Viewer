@@ -79,6 +79,7 @@ pub mod jobs;
 pub(crate) mod joint_overrides;
 pub mod legacy_bump;
 pub mod legacy_mat;
+mod level_cache;
 pub mod lights;
 mod list_index;
 pub(crate) mod live_morphs;
