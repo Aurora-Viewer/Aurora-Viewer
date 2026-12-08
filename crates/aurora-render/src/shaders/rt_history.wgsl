@@ -22,10 +22,9 @@ struct Back {
     moving: bool,
 };
 
-// Where `p` was on last frame's screen (full resolution pixels), or
-// negative off it.
-fn prev_pixel(p: vec3<f32>) -> vec2<f32> {
-    let clip = params.prev_clip_from_world * vec4<f32>(p, 1.0);
+// A clip-space place of last frame as its screen's pixel (full resolution),
+// or negative off it.
+fn screen_place(clip: vec4<f32>) -> vec2<f32> {
     if (clip.w <= 0.0) {
         return vec2<f32>(-1.0);
     }
@@ -36,8 +35,41 @@ fn prev_pixel(p: vec3<f32>) -> vec2<f32> {
     return (ndc * vec2<f32>(0.5, -0.5) + vec2<f32>(0.5)) * params.screen.xy;
 }
 
-fn back_of(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> Back {
-    let still = prev_pixel(world);
+// Where `p` was on last frame's screen (full resolution pixels), or
+// negative off it.
+fn prev_pixel(p: vec3<f32>) -> vec2<f32> {
+    return screen_place(params.prev_clip_from_world * vec4<f32>(p, 1.0));
+}
+
+// Where the surface `pixel` shows at `depth` was on last frame's screen by
+// the camera's move alone, through `reproj`: this frame's clip space to
+// last frame's (rt_shadows.rs `prev_clip_from_clip`), which never names a
+// place of the region. One told in the region's coordinates is rounded to a
+// float's steps there, 0.12 mm at 2,000 m up, which is a pixel's width on a
+// surface 30 cm from the eye: a still view then read its history up to
+// pixels from its own pixel, another way at each, and a skin that barely
+// moves counted as one that crossed the screen. Its shadow kept
+// `HISTORY_MOVING` frames, in rings that followed the float's steps over the
+// body (2026-12-06, grid report: specks on an avatar seen close on a
+// platform at 2,019 m, none of them at 22 m).
+fn prev_pixel_through(reproj: mat4x4<f32>, pixel: vec2<i32>, depth: f32) -> vec2<f32> {
+    let ndc = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw * vec2<f32>(2.0, -2.0)
+        + vec2<f32>(-1.0, 1.0);
+    return screen_place(reproj * vec4<f32>(ndc, depth, 1.0));
+}
+
+// A float's step at the eye's place in the region, in pixels on a surface
+// `dist` from the eye: how coarse the prepass's motion is there. It is drawn
+// through each frame's eye, both rounded to that step.
+fn motion_coarse(dist: f32) -> f32 {
+    let eye = abs(params.camera.xyz);
+    return 1.2e-7 * max(eye.x, max(eye.y, eye.z)) * params.screen.y / max(dist, 1e-3);
+}
+
+// Where the surface at `pixel` (`world`, `dist` from the eye) was last
+// frame, `still` being where the camera's move alone puts it on last
+// frame's screen (`prev_pixel_through`).
+fn back_from(pixel: vec2<i32>, still: vec2<f32>, world: vec3<f32>, dist: f32) -> Back {
     let expected = distance(world, params.prev_camera.xyz);
     var b = Back(still, expected, 0.02 + 0.03 * expected, false);
     let m = textureLoad(motion_tex, pixel, 0).zw;
@@ -46,12 +78,34 @@ fn back_of(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> Back {
         let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw - m;
         let at = uv * params.screen.xy;
         // the motion has no jitter and this pixel does: half a pixel each
-        // way still counts as the camera's own move
-        if (still.x < 0.0 || distance(at, still) > 1.5) {
+        // way still counts as the camera's own move, and so does what the
+        // motion cannot tell from none (`motion_coarse`)
+        if (still.x < 0.0 || distance(at, still) > 1.5 + motion_coarse(dist)) {
             b.moving = true;
             b.at = select(vec2<f32>(-1.0), at, all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)));
             // where it stood then is unknown: about as far as now, give or
             // take the eye's own move
+            b.expected = dist;
+            b.tolerance = 0.05 + 0.03 * dist + distance(params.camera.xyz, params.prev_camera.xyz);
+        }
+    }
+    return b;
+}
+
+// The same as it was read until 2026-12-06, through the place's coordinates
+// in the region (`prev_pixel`): what the diagnosis `AURORA_RT_AB` compares
+// `back_from` with (its `height`, rt_shadows.rs `ab_off`).
+fn back_of(pixel: vec2<i32>, world: vec3<f32>, dist: f32) -> Back {
+    let still = prev_pixel(world);
+    let expected = distance(world, params.prev_camera.xyz);
+    var b = Back(still, expected, 0.02 + 0.03 * expected, false);
+    let m = textureLoad(motion_tex, pixel, 0).zw;
+    if (params.camera.w < 1.5 && any(m != vec2<f32>(0.0))) {
+        let uv = (vec2<f32>(pixel) + vec2<f32>(0.5)) * params.screen.zw - m;
+        let at = uv * params.screen.xy;
+        if (still.x < 0.0 || distance(at, still) > 1.5) {
+            b.moving = true;
+            b.at = select(vec2<f32>(-1.0), at, all(uv >= vec2<f32>(0.0)) && all(uv < vec2<f32>(1.0)));
             b.expected = dist;
             b.tolerance = 0.05 + 0.03 * dist + distance(params.camera.xyz, params.prev_camera.xyz);
         }

@@ -2332,7 +2332,7 @@ fn menu_toolbar_build_buttons_have_short_labels() {
 /// command's of the catalogue.
 #[test]
 fn menu_toolbar_commands_have_icons_of_their_own() {
-    for id in ["movement_enhancer", "movelock_options"] {
+    for id in ["movement_enhancer", "movelock_options", "avatar_studio"] {
         let icon = catalogue::find(id).expect("menu command").icon;
         let others: Vec<_> = COMMANDS.iter().filter(|c| c.id != id && c.icon == icon).map(|c| c.id).collect();
         assert!(others.is_empty(), "{id}'s {icon} is also {others:?}'s");
