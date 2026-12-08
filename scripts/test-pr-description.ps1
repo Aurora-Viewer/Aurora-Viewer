@@ -148,6 +148,8 @@ foreach ($na in @('Not applicable: a CI change.', 'N/A', 'None, docs only.')) {
 }
 $prose = $good -replace '(?s)(## How to test\s*).*?(?=## Screenshots)', "`$1Open the map and look at it.`n`n"
 Assert-Misses $prose 'How to test without numbered steps' @('no numbered step was found')
+# with no issue the section is optional: text without steps is left as written
+Assert-Complete ($prose -replace 'Refs #2089', 'No issue') 'How to test without numbered steps, with no issue'
 $noExpect = $good -replace '   Expect: steering toward the camera turns the vehicle without spinning.\r?\n', ''
 Assert-Misses $noExpect 'a step with no Expect' @('step 1 has no `Expect:` line')
 $noneExpect = $noExpect -replace ' Expect: the camera returns behind the vehicle.', ''
@@ -158,8 +160,8 @@ Assert-Misses ($noExpect -replace 'Refs #2089', 'No issue') 'a step with no Expe
 # a PR opened before the rule started is never asked for it
 Assert-Pr (@(Get-PrDescriptionProblems $noTest $false).Count -eq 0) 'an older PR is not asked for How to test'
 Assert-Pr (@(Get-PrDescriptionProblems $noExpect $false).Count -eq 0) 'an older PR''s steps are not checked'
-Assert-Pr (-not (Test-PrTestStepsDue ([datetime]'2026-12-07T23:59:59Z'))) 'the day before the rule'
-Assert-Pr (Test-PrTestStepsDue ([datetime]'2026-12-08T00:00:00Z')) 'the day the rule starts'
+Assert-Pr (-not (Test-PrTestStepsDue ([datetime]'2026-12-08T23:59:59Z'))) 'the day before the rule'
+Assert-Pr (Test-PrTestStepsDue ([datetime]'2026-12-09T00:00:00Z')) 'the day the rule starts'
 
 # the steps as the Hub reads them
 $steps = @(Get-PrTestSteps (Get-PrSections $good)['How to test'])
@@ -202,8 +204,8 @@ Assert-Misses $noneThen 'steps after a None line' @('step 1 has no `Expect:` lin
 # a heading ending with a question mark is the section
 Assert-Complete ($good -replace '## How to test', '## How to test?') 'How to test?'
 # created_at, as Windows PowerShell 5.1 (a string) and PowerShell 7 (a DateTime) give it
-Assert-Pr (-not (Test-PrTestStepsDue '2026-12-07T23:59:59Z')) 'the day before, as a string'
-Assert-Pr (Test-PrTestStepsDue '2026-12-08T00:00:01Z') 'the day the rule starts, as a string'
-Assert-Pr (Test-PrTestStepsDue ([datetime]::SpecifyKind([datetime]'2026-12-08T00:00:01', 'Utc'))) 'as a DateTime'
+Assert-Pr (-not (Test-PrTestStepsDue '2026-12-08T23:59:59Z')) 'the day before, as a string'
+Assert-Pr (Test-PrTestStepsDue '2026-12-09T00:00:01Z') 'the day the rule starts, as a string'
+Assert-Pr (Test-PrTestStepsDue ([datetime]::SpecifyKind([datetime]'2026-12-09T00:00:01', 'Utc'))) 'as a DateTime'
 
 Write-Host 'PR description fixtures: all passed.'

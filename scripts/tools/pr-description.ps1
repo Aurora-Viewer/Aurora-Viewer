@@ -76,8 +76,10 @@ function Find-PrSection($Sections, [string]$Name) {
 $PrTestSection = 'How to test'
 # Asked of the PRs opened from this day on: those opened before it are never
 # flagged for it (the human's choice), so nobody's open work is closed for a
-# section the template didn't have when it was written.
-$PrTestStepsSince = [datetime]::Parse('2026-12-08T00:00:00Z', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
+# section the template didn't have when it was written. The day after the
+# rule came in: a PR opened from the old template earlier that day is not
+# asked either.
+$PrTestStepsSince = [datetime]::Parse('2026-12-09T00:00:00Z', [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]'AssumeUniversal, AdjustToUniversal')
 
 # A PR's created_at as GitHub's API gives it, in UTC: a string under
 # Windows PowerShell 5.1, already a DateTime under PowerShell 7.
@@ -226,7 +228,9 @@ function Get-PrDescriptionProblems([string]$Body, [bool]$TestSteps = $true) {
                 $steps = @(Get-PrTestSteps $sections[$testKey])
                 if (-not $steps.Count) {
                     # "Not applicable." and the like, for a change a tester can't see.
-                    if (((ConvertTo-PrPlain $own[0]) -replace '[*_]', '') -notmatch '^(not applicable|n/?a|none|no|nothing to test)\b') {
+                    # With no issue the section is optional: only its steps are
+                    # checked, and text without steps is left as written.
+                    if ($needed -and (((ConvertTo-PrPlain $own[0]) -replace '[*_]', '') -notmatch '^(not applicable|n/?a|none|no|nothing to test)\b')) {
                         $problems.Add("**``## $testKey``**: no numbered step was found (a line starting with ``1.``), so the testers can't follow it step by step. Write $PrTestPurpose.")
                     }
                 } else {
