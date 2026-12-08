@@ -569,7 +569,7 @@ director-play = Play the track. The interface is hidden; Esc stops.
 director-play-needs-keys = Add at least two keyframes to play the track.
 director-restricted = RLVa restricts the camera: the track cannot play and the view cannot be locked.
 director-add-keyframe = Keyframe
-director-add-keyframe-tip = Add a keyframe with the current view: where the camera is, where it looks and its field of view.
+director-add-keyframe-tip = Add a keyframe with the current view: where the camera is, where it looks and its viewing angle.
 director-track-full = The track is full.
 director-starts-in = { $seconds ->
     [one] Starts in { $seconds } second
@@ -2811,7 +2811,7 @@ ui-options-video-memory-the-textures-may-use = Adjust the texture memory budget;
 ui-options-above-this-limit-the-avatar-appears-as-a-gray = Above this limit, the avatar appears as a gray silhouette without attachments (as in the Legacy Viewer; far right: unlimited).
 common-none = None
 ui-land-access-no-valid-uuid-found-in-the-file = No valid UUID found in the file.
-ui-contacts-no-friends = No friends yet
+ui-contacts-no-friends = No friends
 ui-contacts-no-other-contact-sets = No other contact sets yet
 app-chat-commands-no-nearby-avatar-matches = No results for “{ $name }” among nearby residents.
 ui-contacts-no-contact-sets = No contact sets yet
@@ -3459,7 +3459,7 @@ ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag = Place a d
 ui-chat-click-profile = View profile.
 ui-bars-right-click-drag-orbit-wheel-zoom = Right-click and drag to orbit   ·   Scroll the wheel to zoom
 ui-inventory-right-click-item-actions-ctrl-shift-multi-select = Right-click: item actions. Ctrl / Shift: multi-select. Ctrl+C: copy, Ctrl+X: cut, Ctrl+V: paste into the selected folder or the item’s folder.
-inventory-copy-unconfirmed = The server did not fully confirm the contents copy. Reload the destination folder before trying again.
+inventory-copy-unconfirmed = The contents copy has not been fully confirmed. Reload the destination folder before trying again.
 inventory-progress-updating = Updating: { $completed } / { $total }…
 inventory-progress-copying = { $total ->
     [one] Copying: { $completed } / { $total } item confirmed…
@@ -6805,8 +6805,8 @@ ui-people-near-you = Near you
 build-ui-floaters-decimal-precision = Decimal precision
 common-previous = Previous
 common-preferences = Preferences
-ui-inventory-controls-preferences-kept-between-sessions = Settings kept between sessions.
-ui-inventory-controls-inventory-preferences = Inventory settings
+ui-inventory-controls-preferences-kept-between-sessions = Preferences kept between sessions.
+ui-inventory-controls-inventory-preferences = Inventory preferences
 ui-bars-graphics-preferences = Graphics preferences
 ui-bars-preferences = Preferences…
 ui-perf-preparing-rendering-commands-with-the-render-thread-only-the = Preparing rendering commands; with the render thread, only the frame packet handed to it
@@ -11838,7 +11838,7 @@ ui-options-chat-logs-erased = { $count ->
    *[other] { $count } files deleted.
     }
 ui-options-chat-logs-erase-failed = Could not delete some files.
-ui-options-chat-logs-busy = The history is busy with an import, a move or an erasing: try again in a moment.
+ui-options-chat-logs-busy = The history is busy with an import, a move or a deletion: try again in a moment.
 ui-options-chat-logs-import-login = Import at login
 ui-options-chat-logs-import-login-help = At each login, adds what the Legacy Viewer wrote for this account since the last import, for the conversations saved above. Its files are only read. On by default.
 ui-options-chat-logs-import-login-off = Import at login is now off, so that this history does not come back.
