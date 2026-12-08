@@ -125,7 +125,13 @@ const WHITE_LOC: u32 = 0;
 /// ends in large pages (few array elements), and the free layers of the
 /// newest page stay under a third of the memory of that size. Past 32 MB,
 /// fewer elements gain little while each size could leave that much unused.
+#[cfg(target_os = "macos")]
+const PAGE_FIRST_BYTES: u64 = 16 << 20;
+#[cfg(not(target_os = "macos"))]
 const PAGE_FIRST_BYTES: u64 = 2 << 20;
+#[cfg(target_os = "macos")]
+const PAGE_MAX_BYTES: u64 = 256 << 20;
+#[cfg(not(target_os = "macos"))]
 const PAGE_MAX_BYTES: u64 = 32 << 20;
 /// A location packs the page above `LAYER_BITS` and the layer below
 /// (`sample_tex` in common.wgsl).
