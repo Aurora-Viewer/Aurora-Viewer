@@ -438,9 +438,10 @@ impl Host {
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
 
 /// Windows: a render thread of this process was left behind in the GPU
-/// (`Host`'s drop), even one that returned since: its last frame may have
-/// made a window outside's first swapchain after the exit looked
-/// (`outside::device_kept_at_exit`).
+/// (`Host`'s drop), even one that returned since: it drops its own reference
+/// to the device when its frame ends, and that frame might still start frame
+/// generation or make a window outside's swapchain after the exit looked, so
+/// the device stays to the process (`outside::device_kept_at_exit`).
 #[cfg(windows)]
 static LEFT_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 

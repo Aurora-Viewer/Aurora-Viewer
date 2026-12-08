@@ -1950,8 +1950,8 @@ mod imp {
 
     /// Windows: whether Streamline was ever asked to load frame generation in
     /// this process: the device then stays to the process at the viewer's
-    /// exit once a window outside had a swapchain
-    /// (`outside::device_kept_at_exit`).
+    /// exit once a window outside had a swapchain, as it does by itself after
+    /// a render thread was left behind (`outside::device_kept_at_exit`).
     #[cfg(windows)]
     pub(crate) fn fg_ever_loaded() -> bool {
         FG_EVER_LOADED.load(Ordering::Relaxed)
@@ -3037,8 +3037,9 @@ mod imp {
     /// switch to or from VR): Streamline is let go there now, as when the next
     /// device opens, and the device is no longer held here, so the Vulkan
     /// device is destroyed with its renderer and Streamline shut down before
-    /// it; at the exit, after frame generation and a window outside, the
-    /// device is left to the process instead (`outside::device_kept_at_exit`).
+    /// it; at the exit, after frame generation and a window outside, or a
+    /// render thread left behind, the device is left to the process instead
+    /// (`outside::device_kept_at_exit`).
     /// Bounded as [`let_go`] is: an exit never waits on Streamline for longer.
     ///
     /// Only `device`'s own: this may come late, from a render thread left

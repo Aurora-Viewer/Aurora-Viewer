@@ -176,7 +176,7 @@ impl Drop for HeldTextures {
 /// after the host (the renderer's field before it). The render thread has
 /// then finished its last frame and been joined, so a window outside whose
 /// first swapchain that frame made counts too; a thread left behind in the
-/// GPU instead counts as one, its frame unfinished.
+/// GPU keeps the device by itself, as its frame may still use it.
 struct ExitDevice {
     device: wgpu::Device,
     at_exit: bool,
@@ -184,8 +184,11 @@ struct ExitDevice {
 
 impl Drop for ExitDevice {
     fn drop(&mut self) {
-        if self.at_exit && crate::outside::device_kept_at_exit() {
-            log::info!("DLSS frame generation: the device is left to the process at exit, a window outside had a swapchain on it");
+        if !self.at_exit {
+            return;
+        }
+        if let Some(why) = crate::outside::device_kept_at_exit() {
+            log::info!("the device is left to the process at exit: {why}");
             std::mem::forget(self.device.clone());
         }
     }
