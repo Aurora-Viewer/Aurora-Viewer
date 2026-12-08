@@ -16919,6 +16919,13 @@ ui-options-lod-worn-distance = Close-up distance for avatars
 ui-options-lod-worn-distance-hint = The distance under which what an avatar wears is drawn as uploaded (2.5 m by default). A zoom counts as coming closer.
 lod-repair-bar-worn-original = Avatars as uploaded closer than
 lod-repair-bar-worn-original-hint = Off, what avatars wear is drawn from its lighter version at any distance.
+lod-repair-bar-shut = Leave out hidden triangles
+lod-repair-bar-shut-hint = Far enough from an object, its lighter version is drawn without the triangles closed inside its opaque parts, which no eye can see. Off, they are drawn. For this run only.
+lod-repair-bar-shut-count = { $count ->
+    [0] No object without them in view
+    [one] 1 object drawn without them
+   *[other] { $count } objects drawn without them
+    }
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Reset the view

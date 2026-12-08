@@ -14,6 +14,9 @@
 //! - a switch for the close-up of avatars (what they wear as uploaded up
 //!   close, or from its lighter version at any distance) and the distance
 //!   of that close-up in a field (`Scene::worn_near`);
+//! - a switch for the triangles no eye can see, left out of the lighter
+//!   versions or not (`Scene::lod_shut`, for this run only: it is not a
+//!   setting), with the objects drawn without them now;
 //! - the frame rate, the time of the graphics card and the triangles drawn,
 //!   measured for each combination of the two switches while it is the one
 //!   shown;
@@ -307,6 +310,8 @@ enum Action {
     WornOriginal,
     /// The distance of that close-up, and whether the edit is over.
     WornDistance(f32, bool),
+    /// The lighter versions without their enclosed triangles, or with.
+    Shut,
 }
 
 /// What the scene draws now: the two settings, the level of detail
@@ -320,6 +325,10 @@ struct Shown {
     /// `Settings::lod_worn_original` and `lod_worn_distance`.
     worn_original: bool,
     worn_distance: f32,
+    /// `Scene::lod_shut`, and the objects drawn without their enclosed
+    /// triangles.
+    shut: bool,
+    shut_objects: usize,
 }
 
 fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<Action> {
@@ -433,6 +442,17 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                             }
                         });
                         ui.end_row();
+                        ui.add_enabled_ui(now.lighten, |ui| {
+                            let mut on = now.shut;
+                            let switch = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("lod-repair-bar-shut"))
+                                .on_hover_text(aurora_i18n::tr!("lod-repair-bar-shut-hint"));
+                            if switch.changed() {
+                                action = Some(Action::Shut);
+                            }
+                        });
+                        let text = aurora_i18n::tr!("lod-repair-bar-shut-count", count = now.shut_objects);
+                        ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
+                        ui.end_row();
                     });
             });
         });
@@ -485,6 +505,8 @@ impl App {
             lightened: self.scene.lod_lightened_objects().len(),
             worn_original: self.settings.lod_worn_original,
             worn_distance: self.settings.lod_worn_distance,
+            shut: self.scene.lod_shut,
+            shut_objects: self.scene.lod_shut_objects(),
         };
         let (factor_on, factor_off) = *self
             .lod_repair_bar
@@ -533,6 +555,11 @@ impl App {
                 self.lod_repair_bar.remeasure();
                 save = done;
             }
+            Some(Action::Shut) => {
+                self.scene.set_lod_shut(&mut self.world, !now.shut);
+                self.lod_repair_bar.remeasure();
+                save = false;
+            }
             None => save = false,
         }
         if save {
@@ -568,7 +595,8 @@ impl App {
             .collect();
         let r = state.recently().unwrap_or_default();
         log::info!(
-            "lod repair bar: shown {} (repair {}, lighten {}, factor {}, avatars as uploaded closer than {}); \
+            "lod repair bar: shown {} (repair {}, lighten {}, factor {}, avatars as uploaded closer than {}, \
+             hidden triangles left out {}: {} objects); \
              means: {}; last {:.0} s: {:.0} ms of mesh jobs, {} levels, {} frames over {SLOW_MS} ms, longest {:.0} ms",
             mode(now.repair, now.lighten),
             now.repair,
@@ -579,6 +607,8 @@ impl App {
             } else {
                 "off".to_owned()
             },
+            now.shut,
+            now.shut_objects,
             if modes.is_empty() {
                 "none yet".to_owned()
             } else {

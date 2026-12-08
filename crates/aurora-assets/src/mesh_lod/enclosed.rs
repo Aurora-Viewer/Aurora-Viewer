@@ -22,11 +22,15 @@
 //! It holds only for shells nothing shows through, and for an eye outside
 //! them. The caller says which faces of the mesh are **opaque** as the
 //! object draws them ([`ALL`], or a bit a face): only their triangles make
-//! shells. A blended or masked face, or one left out, lets the eye through
-//! and encloses nothing, though a shell of the others hides its triangles
-//! like any other (a pane of glass sunk in a frame). The viewer draws such
-//! a version only when the camera stands outside the object's bounding
-//! sphere.
+//! shells, and only their triangles are ever found enclosed. A blended or
+//! masked face, or one left out, lets the eye through: it encloses nothing,
+//! and it keeps all its triangles, even behind a shell of the others. The
+//! viewer picks in the geometry it draws, and reaches on purpose the faces
+//! an object does not show (the invisible buttons of what an avatar wears,
+//! scene/picking.rs): those must stay whole, where a triangle of an opaque
+//! face behind opaque faces is never the nearest thing under the pointer.
+//! The viewer draws such a version only when the camera stands outside the
+//! object's bounding sphere.
 //!
 //! A rigged mesh bends, and what a shell encloses in the bind pose can come
 //! out of it in another. Not where the shell and what it encloses are bound
@@ -658,7 +662,8 @@ fn hidden_in_set(mesh: &Mesh, list: &[u32], parent: &mut [u32], hidden: &mut [bo
             return;
         }
         let corners = mesh.tris[t as usize];
-        if !bounds.contains(&mesh.boxes[t as usize]) {
+        // (a face the eye goes through keeps its triangles: module doc)
+        if !mesh.shell[t as usize] || !bounds.contains(&mesh.boxes[t as usize]) {
             continue;
         }
         let c = mesh.corners(t);
@@ -803,14 +808,15 @@ mod tests {
     }
 
     #[test]
-    fn a_face_the_eye_goes_through_encloses_nothing_but_can_be_enclosed() {
+    fn a_face_the_eye_goes_through_encloses_nothing_and_stays_whole() {
         // a box in a box in a box, one face each
         let faces = [cube([0.0; 3], 1.0, true), cube([0.0; 3], 0.6, true), cube([0.0; 3], 0.3, true)];
         assert_eq!(hidden_count(&faces), [0, 12, 12]);
         // the outer one of glass: the middle one shows, and hides the inner
         assert_eq!(hidden_behind(&faces, 0b110), [0, 0, 12]);
-        // the middle one of glass: hidden in the outer one all the same
-        assert_eq!(hidden_behind(&faces, 0b101), [0, 12, 12]);
+        // the middle one of glass: kept in the outer one, which hides
+        // the inner one
+        assert_eq!(hidden_behind(&faces, 0b101), [0, 0, 12]);
         // the two outer ones of glass: the inner one shows through both
         assert_eq!(hidden_behind(&faces, 0b100), [0, 0, 0]);
         assert_eq!(hidden_behind(&faces, 0), [0, 0, 0]);

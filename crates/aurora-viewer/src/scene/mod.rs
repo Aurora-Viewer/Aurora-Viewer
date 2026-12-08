@@ -1384,6 +1384,10 @@ pub struct Scene {
     /// distance). None: from its lighter version at any distance. Changed
     /// with `set_lod_options`.
     pub worn_near: Option<f32>,
+    /// The lighter versions made without their enclosed triangles are
+    /// drawn (`AURORA_LOD_SHUT=off`: not, to compare; the switch of
+    /// AURORA_LOD_REPAIR_BAR). Changed with `set_lod_shut`.
+    pub lod_shut: bool,
     pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
@@ -2419,6 +2423,7 @@ impl Scene {
             lod_repair: true,
             lod_lighten: true,
             worn_near: Some(WORN_NEAR),
+            lod_shut: shut_versions(),
             screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
@@ -4671,6 +4676,34 @@ impl Scene {
     }
 
     fn sync_object(&mut self, renderer: &mut Renderer, world: &mut World, idx: usize, now: Instant, view: &CullView, xf: Option<Xf>) {
+        self.sync_object_once(renderer, world, idx, now, view, xf);
+        // Its geometry is chosen before its faces are built. When the
+        // faces just built no longer hide what the version bound leaves
+        // out (a face of its shells turned to glass or was hidden in this
+        // very update), it is chosen again now, with the faces as they
+        // are: a frame later the inside would be missing meanwhile, and
+        // the full syncs of a frame are counted.
+        if self.gpu.get(idx).is_some_and(|g| self.shut_exposed(g)) {
+            self.sync_object_once(renderer, world, idx, now, view, xf);
+        }
+    }
+
+    /// The object draws a version of its mesh without enclosed triangles
+    /// (`meshes::SHUT`) whose shells its faces, as built last, no longer
+    /// close (`shut_opaque`).
+    fn shut_exposed(&self, g: &ObjGpu) -> bool {
+        let Some(GeomKey::Mesh { id, lod: 3, alt }) = g.geom else {
+            return false;
+        };
+        alt & meshes::SHUT != 0
+            && match (self.meshes.shell_faces(&id, alt), shut_opaque(g)) {
+                (_, u8::MAX) => false,
+                (aurora_assets::mesh_lod::enclosed::ALL, _) => true,
+                (shell, opaque) => shell & !u32::from(opaque) != 0,
+            }
+    }
+
+    fn sync_object_once(&mut self, renderer: &mut Renderer, world: &mut World, idx: usize, now: Instant, view: &CullView, xf: Option<Xf>) {
         let parcel_visibility = world.parcel_object_visibility(idx);
         if parcel_visibility != Some(true) {
             if let Some(mut g) = self.gpu.get_mut(idx).map(std::mem::take) {
@@ -4874,9 +4907,17 @@ impl Scene {
         self.gpu[idx].sculpt_wait = sculpt_wait.filter(|_| self.gpu[idx].geom != wanted);
         if let Some(k) = bind_new {
             // (another level of the same shape may fade: lod_fade.rs keeps
-            // the old geometry referenced until the fade is over)
+            // the old geometry referenced until the fade is over. Not a
+            // version without the enclosed triangles that a face of the
+            // object now shows through: it would stay drawn, incomplete,
+            // for the time of the fade, so it goes at once, with the level
+            // that was still fading out before it)
+            let exposed = self.shut_exposed(&self.gpu[idx]);
+            if exposed && let Some(fade) = self.lod_fade.take(idx) {
+                self.end_lod_fade(renderer, idx, fade, true);
+            }
             if let Some(old) = self.gpu[idx].geom
-                && !self.start_lod_fade(renderer, idx, (old, k), hud, now)
+                && (exposed || !self.start_lod_fade(renderer, idx, (old, k), hud, now))
             {
                 self.geom_unref(old);
             }
@@ -8054,7 +8095,8 @@ fn shut_distance(radius: f32) -> f32 {
 }
 
 /// Whether the lighter versions made without their enclosed triangles are
-/// drawn (`AURORA_LOD_SHUT=off`: never, to compare). Read once.
+/// drawn when the viewer starts (`AURORA_LOD_SHUT=off`: not, to compare;
+/// `Scene::lod_shut` from then on). Read once.
 fn shut_versions() -> bool {
     static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ON.get_or_init(|| !std::env::var("AURORA_LOD_SHUT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")))

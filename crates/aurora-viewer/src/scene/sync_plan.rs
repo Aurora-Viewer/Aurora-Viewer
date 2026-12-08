@@ -264,6 +264,8 @@ pub(super) struct SyncCtx<'a> {
     /// level is drawn.
     lod_repair: bool,
     lod_lighten: bool,
+    /// `Scene::lod_shut`.
+    lod_shut: bool,
     /// `Scene::worn_near`.
     worn_near: Option<f32>,
     /// A level is kept within the margin of lod_fade.rs (its setting).
@@ -585,7 +587,7 @@ impl SyncCtx<'_> {
             && super::high_bands_drawn() > 0
             && !self.mesh_lod_overrides.contains_key(&o.key)
             && !hud
-            && super::shut_versions()
+            && self.lod_shut
             && distance > super::shut_distance(radius);
         let set = self
             .gpu
@@ -762,6 +764,7 @@ impl Scene {
             fov_y: self.fov_y,
             lod_repair: self.lod_repair,
             lod_lighten: self.lod_lighten,
+            lod_shut: self.lod_shut,
             worn_near: self.worn_near,
             lod_margin: self.lod_fade.enabled,
             mesh_lod_overrides: &self.mesh_lod_overrides,

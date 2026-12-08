@@ -6085,7 +6085,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
 | `AURORA_DEMO_LOD_FILE=<path>` | With `AURORA_DEMO_LOD_REPAIR=field`: the mesh of the rows is this glTF or COLLADA file of the tester's, in place of the knot; with `worn`: the avatars wear it rigged to their chest, at the knot's size |
-| `AURORA_DEMO_LOD_GLASS=<faces>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: these faces of the objects (their numbers, with commas) are of glass, blended at half their colour, each face of the models of `AURORA_DEMO_LOD_FILE` kept apart |
+| `AURORA_DEMO_LOD_GLASS=<faces>` or `<faces>@<frame>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: these faces of the objects (their numbers, with commas) are of glass, blended at half their colour, each face of the models of `AURORA_DEMO_LOD_FILE` kept apart |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
@@ -6464,7 +6464,13 @@ both open states and the selection count. Capture at frame 620.
   value that names none, `none`, keeps them all opaque): the triangles enclosed in the closed shells of the other faces
   alone are still left out (the count of objects "without their enclosed
   triangles" in the log), and nothing behind the glass may be missing:
-  compare a capture with `AURORA_LOD_SHUT=off`.
+  compare a capture with `AURORA_LOD_SHUT=off`. `<faces>@<frame>` turns
+  them to glass at that frame, as a script hides a shell of an object
+  already drawn without what it encloses: a capture one to three frames
+  later must show the inside as with `AURORA_LOD_SHUT=off` (the objects
+  draw the high level as uploaded until the version for the faces left
+  opaque is made; the counts are written 1, 2, 3, 5, 10, 30 and 120
+  frames after).
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -15033,8 +15039,9 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
-| `AURORA_LOD_SHUT=off` | Objects draw a dense high level and its lighter versions with the triangles enclosed in the closed shells of their opaque faces (`mesh_lod::enclosed`, `meshes::SHUT`): to compare |
-| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, and the close-up of avatars (as uploaded or not, and its distance) |
+| `AURORA_DEMO_LOD_SHUT=<frame>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: the triangles no eye can see are drawn again at that frame and left out again 120 frames later, as the switch of the bar does |
+| `AURORA_LOD_SHUT=off` | Objects draw a dense high level and its lighter versions with the triangles enclosed in the closed shells of their opaque faces (`mesh_lod::enclosed`, `meshes::SHUT`): to compare. The bar of `AURORA_LOD_REPAIR_BAR=1` has a switch that starts from it |
+| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, the close-up of avatars (as uploaded or not, and its distance), and a switch for the triangles no eye can see (left out or drawn) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
@@ -16512,7 +16519,18 @@ What the inventory must show with these scenarios:
   the two versions in a close-up. A change starts the means of the
   combinations with the lighter high levels again. The switches, the
   factor and the distance are saved like the settings they are: put the
-  factor back before leaving if the test changed it. The lines at
+  factor back before leaving if the test changed it. A fourth row has the
+  switch "Leave out hidden triangles" and the number of objects drawn now
+  without the triangles enclosed in their opaque parts: off, every object
+  draws them again at once (as with `AURORA_LOD_SHUT=off`, which sets
+  where the switch starts), to compare an object with glass, an avatar
+  and what it wears with and without. It is not a setting and lasts for
+  the run; it starts the means again too, and the log line names it.
+  `AURORA_DEMO_LOD_SHUT=<frame>` flips it in the demo (off at that frame,
+  on again 120 frames later): the log counts the objects drawn without
+  their enclosed triangles 1, 2, 3, 5, 10 and 30 frames after each (none
+  two frames after it goes off, all of them again once it is back). The
+  lines at
   the top of the bar give the level of detail factor, the frame rate and
   the triangles drawn for each combination of the two switches shown so
   far, a mean of the last 240 frames shown that way (the 45 frames after a

@@ -16714,6 +16714,12 @@ ui-options-lod-worn-distance = アバターを近くとみなす距離
 ui-options-lod-worn-distance-hint = アバターが身に着けているメッシュを元のまま描画する距離の上限です（初期値は２．５ｍ）。ズームは近づいたものとして扱います。
 lod-repair-bar-worn-original = アバターを元のまま描画する距離
 lod-repair-bar-worn-original-hint = オフにすると、アバターが身に着けているメッシュは距離にかかわらず軽量なモデルで描画します。
+lod-repair-bar-shut = 見えない三角形を省く
+lod-repair-bar-shut-hint = オブジェクトから十分に離れると、不透明な部分の内側に閉じ込められて外からは見えない三角形を除いた軽量なモデルで描画します。オフにすると、それらも描画します。今回の起動中のみ有効です。
+lod-repair-bar-shut-count = { $count ->
+    [0] 該当するオブジェクトはありません
+   *[other] 見えない三角形を省いたオブジェクト{ $count }個
+    }
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット

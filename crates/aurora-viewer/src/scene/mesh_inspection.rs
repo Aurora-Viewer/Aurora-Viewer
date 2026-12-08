@@ -238,6 +238,29 @@ impl Scene {
         }
     }
 
+    /// Draw the lighter versions made without their enclosed triangles, or
+    /// not (`Scene::lod_shut`). The objects that draw the high level of a
+    /// mesh are looked at again, as in `set_lod_options`.
+    pub fn set_lod_shut(&mut self, world: &mut World, on: bool) {
+        if self.lod_shut == on {
+            return;
+        }
+        self.lod_shut = on;
+        for idx in 0..self.gpu.len() {
+            let high = [self.gpu[idx].geom, self.gpu[idx].wanted_geom]
+                .into_iter()
+                .flatten()
+                .any(|key| matches!(key, GeomKey::Mesh { lod: 3, .. }));
+            if !high {
+                continue;
+            }
+            if let Some(object) = world.objects.get_mut_untracked(idx) {
+                object.render.needs_records = true;
+            }
+            self.sets.dirty.insert(idx);
+        }
+    }
+
     /// The objects drawn now with a level of detail under the high one that
     /// the repair replaces (generated when the setting is on, as uploaded
     /// when off).

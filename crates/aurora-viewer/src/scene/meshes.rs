@@ -947,6 +947,14 @@ impl MeshStreamer {
             .map(|(set, _)| set)
     }
 
+    /// The opaque faces the shells of variant `alt` of mesh `id` are made
+    /// of (`mesh_lod::enclosed`: a bit a face, or `ALL`).
+    pub fn shell_faces(&self, id: &Uuid, alt: u8) -> u32 {
+        self.entries
+            .get(id)
+            .map_or(aurora_assets::mesh_lod::enclosed::ALL, |e| e.shell(alt))
+    }
+
     /// Level `lod` of mesh `id` may be drawn another way when the setting
     /// changes: what is drawn with it is looked at again.
     pub fn level_varies(&self, id: &Uuid, lod: u8) -> bool {

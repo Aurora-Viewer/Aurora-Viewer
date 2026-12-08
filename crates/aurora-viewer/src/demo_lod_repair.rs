@@ -69,7 +69,16 @@
 //! their colour: the triangles enclosed in the shells of the other faces
 //! alone are left out (`meshes::SHUT`, the mesh's set for those faces).
 //! Each face of the file's models is then a face of its own (a list that
-//! names none: the same faces, all opaque).
+//! names none: the same faces, all opaque). `<faces>@<frame>` turns them to
+//! glass at that frame only, as a script hides a shell: the objects must
+//! show what it held from the next frames on, and the counts are written
+//! again 1, 2, 3, 5, 10, 30 and 120 frames later.
+//!
+//! `AURORA_DEMO_LOD_SHUT=<frame>` flips the switch of the enclosed
+//! triangles (`Scene::set_lod_shut`, the fourth row of the bar of
+//! AURORA_LOD_REPAIR_BAR) at that frame, and back 120 frames later: every
+//! object must draw them again, then leave them out again, the counts
+//! written 1, 2, 3, 5, 10 and 30 frames after each.
 
 use super::*;
 use aurora_assets::import_mesh::{self, Face, Model, Vertex, encode};
@@ -460,12 +469,42 @@ fn install_worn(scene: &mut crate::scene::Scene) -> Result<(), aurora_assets::As
     Ok(())
 }
 
+/// `AURORA_DEMO_LOD_GLASS`: the faces of glass, and the frame they turn
+/// to glass at (none: from the start).
+fn glass() -> (Vec<usize>, Option<u64>) {
+    let value = std::env::var("AURORA_DEMO_LOD_GLASS").unwrap_or_default();
+    let (faces, frame) = match value.split_once('@') {
+        Some((faces, frame)) => (faces, frame.trim().parse().ok()),
+        None => (value.as_str(), None),
+    };
+    (faces.split(',').filter_map(|face| face.trim().parse().ok()).collect(), frame)
+}
+
+/// `AURORA_DEMO_LOD_SHUT`: the frame the enclosed triangles are drawn
+/// again at, as the bar's switch does; they are left out again
+/// [`SHUT_BACK`] frames later.
+fn shut_switch() -> Option<u64> {
+    std::env::var("AURORA_DEMO_LOD_SHUT").ok()?.trim().parse().ok()
+}
+
+const SHUT_BACK: u64 = 120;
+
+/// The objects at the high level, by version, in the log.
+fn log_high_counts(scene: &crate::scene::Scene, frame: u64) {
+    log::info!(
+        "demo lod repair: frame {frame}, objects drawn at the high level as uploaded and from each lighter version: {:?}, \
+         {} of them without enclosed triangles",
+        scene.lod_high_variants(),
+        scene.lod_shut_objects()
+    );
+}
+
 /// What the objects of `field` and `worn` are dressed in: one colour, and
-/// the faces `AURORA_DEMO_LOD_GLASS` names blended at half of it.
-fn dress() -> Arc<TextureEntry> {
+/// once `glazed` the faces `AURORA_DEMO_LOD_GLASS` names blended at half of
+/// it.
+fn dress(glazed: bool) -> Arc<TextureEntry> {
     let mut entry = (*te([0.8, 0.78, 0.74, 1.0], 0, false, 0.0)).clone();
-    let glass = std::env::var("AURORA_DEMO_LOD_GLASS").unwrap_or_default();
-    for face in glass.split(',').filter_map(|face| face.trim().parse::<usize>().ok()) {
+    for face in glass().0.into_iter().filter(|_| glazed) {
         if let Some(face) = entry.faces.get_mut(face) {
             face.color[3] = 0.5;
         }
@@ -473,9 +512,13 @@ fn dress() -> Arc<TextureEntry> {
     Arc::new(entry)
 }
 
+/// Where the objects of `field` were put (`field_objects`), for the frame
+/// their faces turn to glass at.
+static FIELD_PLACE: std::sync::Mutex<Option<(Vec3, Vec3, Vec3)>> = std::sync::Mutex::new(None);
+
 /// `worn`: the rigged knot on the chest of each of the `n` avatars of
 /// `AURORA_DEMO_CROWD` (`demo::crowd_events`).
-fn worn_objects(n: u32) -> Vec<ObjectUpdate> {
+fn worn_objects(n: u32, glazed: bool) -> Vec<ObjectUpdate> {
     let sculpt = SculptParams {
         texture: WORN,
         sculpt_type: LL_SCULPT_TYPE_MESH,
@@ -492,7 +535,7 @@ fn worn_objects(n: u32) -> Vec<ObjectUpdate> {
                     sculpt: Some(sculpt),
                     ..Default::default()
                 },
-                dress(),
+                dress(glazed),
                 ExtraParams {
                     sculpt: Some(sculpt),
                     ..Default::default()
@@ -508,7 +551,7 @@ fn worn_objects(n: u32) -> Vec<ObjectUpdate> {
 
 /// `field`: `FIELD_COLUMNS` objects in each row, `FIELD_ROWS` metres along
 /// the horizontal look from `pos`, spread across it.
-fn field_objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
+fn field_objects(size: Vec3, pos: Vec3, look: Vec3, glazed: bool) -> Vec<ObjectUpdate> {
     let across = Vec3::new(look.y, -look.x, 0.0);
     let mut out = Vec::new();
     for (row, distance) in FIELD_ROWS.into_iter().enumerate() {
@@ -529,7 +572,7 @@ fn field_objects(size: Vec3, pos: Vec3, look: Vec3) -> Vec<ObjectUpdate> {
                     sculpt: Some(sculpt),
                     ..Default::default()
                 },
-                dress(),
+                dress(glazed),
                 ExtraParams {
                     sculpt: Some(sculpt),
                     ..Default::default()
@@ -643,13 +686,40 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
             r.shut_triangles,
             r.shut_ms
         );
-        log::info!(
-            "demo lod repair: frame {frame}, objects drawn at the high level as uploaded and from each lighter version: {:?}, \
-             {} of them without enclosed triangles",
-            scene.lod_high_variants(),
-            scene.lod_shut_objects()
-        );
+        log_high_counts(scene, frame);
     }
+    let (_, glass_frame) = glass();
+    if let Some(at) = glass_frame.filter(|at| *at > ARRIVE_FRAME) {
+        if frame == at {
+            // the faces turn to glass on the objects already there
+            let objects = if wearing() {
+                crate::demo::crowd_count().map(|n| worn_objects(n, true))
+            } else {
+                let place = *FIELD_PLACE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                place.map(|(size, pos, look)| field_objects(size, pos, look, true))
+            };
+            if let Some(objects) = objects {
+                log::info!("demo lod repair: frame {frame}, the faces of glass turn to glass");
+                world.apply(NetEvent::ObjectUpdates { handle: HANDLE, objects });
+            }
+        }
+        if [1, 2, 3, 5, 10, 30, 120].contains(&frame.wrapping_sub(at)) {
+            log_high_counts(scene, frame);
+        }
+    }
+    if let Some(at) = shut_switch().filter(|at| *at > ARRIVE_FRAME) {
+        // what the bar's switch does (`App::show_lod_repair_bar`)
+        let since = frame.wrapping_sub(at);
+        if since == 0 || since == SHUT_BACK {
+            scene.set_lod_shut(world, since != 0);
+            let now = if since == 0 { "drawn again" } else { "left out again" };
+            log::info!("demo lod repair: frame {frame}, the enclosed triangles are {now}");
+        }
+        if [1, 2, 3, 5, 10, 30].iter().any(|n| since == *n || since == SHUT_BACK + n) {
+            log_high_counts(scene, frame);
+        }
+    }
+    let glazed = glass_frame.is_none_or(|at| at <= ARRIVE_FRAME);
     if frame != ARRIVE_FRAME {
         return;
     }
@@ -668,7 +738,7 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
                 );
                 world.apply(NetEvent::ObjectUpdates {
                     handle: HANDLE,
-                    objects: worn_objects(n),
+                    objects: worn_objects(n, glazed),
                 });
             }
             Err(e) => log::warn!("demo lod repair: worn: {e}"),
@@ -684,9 +754,10 @@ pub fn tick(world: &mut crate::world::World, scene: &mut crate::scene::Scene, fr
                     FIELD_ROWS.len() * FIELD_COLUMNS,
                     start.elapsed().as_secs_f64() * 1e3
                 );
+                *FIELD_PLACE.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some((size, eye, look));
                 world.apply(NetEvent::ObjectUpdates {
                     handle: HANDLE,
-                    objects: field_objects(size, eye, look),
+                    objects: field_objects(size, eye, look, glazed),
                 });
             }
             Err(e) => log::warn!("demo lod repair: field: {e}"),
@@ -762,7 +833,10 @@ mod tests {
             assert!(shown.contains(&wanted), "{wanted:?} in {shown:?}");
         }
         assert!(aurora_assets::parse_mesh_header(&data).is_ok() && size.max_element() > 0.0);
-        assert_eq!(field_objects(size, Vec3::ZERO, Vec3::X).len(), FIELD_ROWS.len() * FIELD_COLUMNS);
+        assert_eq!(
+            field_objects(size, Vec3::ZERO, Vec3::X, true).len(),
+            FIELD_ROWS.len() * FIELD_COLUMNS
+        );
     }
 
     /// The worn knot is a rigged mesh dense enough for lighter versions, one
@@ -775,7 +849,7 @@ mod tests {
         let high = header.lods[header.actual_lod(3).unwrap()].unwrap().1;
         assert_eq!(plan(3, high, high), Plan::Lighten);
         assert!(!data.is_empty());
-        let objects = worn_objects(40);
+        let objects = worn_objects(40, true);
         assert_eq!(objects.len(), 40);
         for (k, o) in (0u32..).zip(&objects) {
             assert_eq!((o.parent_id, o.local_id), (100_000 + k * 64, 100_000 + k * 64 + WORN_SLOT));
