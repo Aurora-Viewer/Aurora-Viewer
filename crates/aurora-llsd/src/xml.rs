@@ -22,8 +22,13 @@ const TREE_BYTES_FLOOR: usize = 64 * 1024;
 /// stops a document that is small enough to download but expands into a huge
 /// tree. A large inventory reply (tens of MiB of XML) builds a tree of about
 /// ten times its size, and a COLLADA import, mostly text, about its own size:
-/// both stay under it.
-const MAX_TREE_BYTES: usize = 512 * 1024 * 1024;
+/// both stay under it. The login reply alone may be larger than that and
+/// gives its own cap ([`parse_with_max_tree`]).
+pub const MAX_TREE_BYTES: usize = 512 * 1024 * 1024;
+
+/// The message of the error that refuses a tree over its budget, so that a
+/// caller can tell it from a malformed document.
+pub const TOO_LARGE: &str = "document too large";
 
 /// Longest entity name or character reference between `&` and `;` that
 /// [`unescape`] decodes: `#x10FFFF` is 8 bytes, the rest is room for the
@@ -105,7 +110,7 @@ impl<'a> Parser<'a> {
                 self.left = left;
                 Ok(())
             }
-            None => Err(self.err("document too large")),
+            None => Err(self.err(TOO_LARGE)),
         }
     }
 
@@ -359,21 +364,30 @@ pub fn escape(s: &str, out: &mut String) {
     }
 }
 
-/// Estimated heap a tree may take for an input of `len` bytes.
-fn tree_budget(len: usize) -> usize {
+/// Estimated heap a tree may take for an input of `len` bytes, at most
+/// `max_tree_bytes`.
+fn tree_budget(len: usize, max_tree_bytes: usize) -> usize {
     len.saturating_mul(TREE_BYTES_PER_INPUT_BYTE)
         .saturating_add(TREE_BYTES_FLOOR)
-        .min(MAX_TREE_BYTES)
+        .min(max_tree_bytes)
 }
 
 /// Parse a complete XML document and return its root element. A document
 /// nested deeper than [`MAX_DEPTH`] or whose tree would take more than its
-/// budget (per input byte, and a hard cap) is refused.
+/// budget (per input byte, and the hard cap [`MAX_TREE_BYTES`]) is refused
+/// with [`TOO_LARGE`].
 pub fn parse(src: &[u8]) -> Result<Element, XmlError> {
+    parse_with_max_tree(src, MAX_TREE_BYTES)
+}
+
+/// [`parse`] with another hard cap on the tree, for a reply that is allowed
+/// to be larger than every other one (the login reply, which carries the
+/// whole inventory skeleton). The per-byte budget still applies.
+pub fn parse_with_max_tree(src: &[u8], max_tree_bytes: usize) -> Result<Element, XmlError> {
     let mut p = Parser {
         src,
         pos: 0,
-        left: tree_budget(src.len()),
+        left: tree_budget(src.len(), max_tree_bytes),
     };
     // Skip UTF-8 BOM
     if p.starts_with(&[0xEF, 0xBB, 0xBF]) {
@@ -508,10 +522,27 @@ mod tests {
 
     #[test]
     fn the_budget_grows_with_the_input_up_to_the_cap() {
-        assert_eq!(tree_budget(0), TREE_BYTES_FLOOR);
-        assert_eq!(tree_budget(1000), TREE_BYTES_FLOOR + 32_000);
-        assert_eq!(tree_budget(MAX_TREE_BYTES), MAX_TREE_BYTES);
-        assert_eq!(tree_budget(usize::MAX), MAX_TREE_BYTES);
+        assert_eq!(tree_budget(0, MAX_TREE_BYTES), TREE_BYTES_FLOOR);
+        assert_eq!(tree_budget(1000, MAX_TREE_BYTES), TREE_BYTES_FLOOR + 32_000);
+        assert_eq!(tree_budget(MAX_TREE_BYTES, MAX_TREE_BYTES), MAX_TREE_BYTES);
+        assert_eq!(tree_budget(usize::MAX, MAX_TREE_BYTES), MAX_TREE_BYTES);
+        // a larger cap of the caller's lifts the cap only, not the per-byte rule
+        assert_eq!(tree_budget(1000, 4 * MAX_TREE_BYTES), TREE_BYTES_FLOOR + 32_000);
+        assert_eq!(tree_budget(MAX_TREE_BYTES, 4 * MAX_TREE_BYTES), 4 * MAX_TREE_BYTES);
+    }
+
+    #[test]
+    fn the_caller_s_cap_refuses_what_is_over_it_and_takes_what_is_under() {
+        let mut doc = b"<r>".to_vec();
+        for _ in 0..10_000 {
+            doc.extend_from_slice(b"<a/>");
+        }
+        doc.extend_from_slice(b"</r>");
+        // the root and 10 000 children of one-byte names
+        let cost = 10_001 * (NODE_COST + 1);
+        assert_eq!(parse_with_max_tree(&doc, cost).expect("at its cap").elements().count(), 10_000);
+        assert_eq!(parse_with_max_tree(&doc, cost - 1).unwrap_err().msg, TOO_LARGE);
+        assert!(parse(&doc).is_ok());
     }
 
     #[test]
@@ -528,7 +559,7 @@ mod tests {
                 pos: 0,
                 left: cost - short,
             };
-            assert_eq!(p.element(0).unwrap_err().msg, "document too large");
+            assert_eq!(p.element(0).unwrap_err().msg, TOO_LARGE);
         }
     }
 
@@ -537,11 +568,11 @@ mod tests {
         let mut p = Parser {
             src: b"",
             pos: 0,
-            left: tree_budget(0),
+            left: tree_budget(0, MAX_TREE_BYTES),
         };
         let one = NODE_COST + 1;
         assert!(p.charge((TREE_BYTES_FLOOR / one) * one).is_ok());
-        assert_eq!(p.charge(one).unwrap_err().msg, "document too large");
+        assert_eq!(p.charge(one).unwrap_err().msg, TOO_LARGE);
         // the densest element a document can ask for (`<a/>`, 4 bytes) costs
         // less than the 32 bytes per input byte it brings with it
         const { assert!(NODE_COST + 1 < 4 * TREE_BYTES_PER_INPUT_BYTE) };

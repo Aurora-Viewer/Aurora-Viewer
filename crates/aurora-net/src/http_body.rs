@@ -27,10 +27,23 @@ pub const EVENT_QUEUE_REPLY: usize = 16 * 1024 * 1024;
 /// answers. The largest are lists of a few thousand entries (about 1 MiB).
 pub const CAPABILITY_REPLY: usize = 32 * 1024 * 1024;
 
-/// The login reply. It holds the whole inventory skeleton (about 300 bytes
-/// of XML-RPC per folder), the gestures and the buddy list: a few MiB for a
-/// large inventory.
-pub const LOGIN_REPLY: usize = 32 * 1024 * 1024;
+/// The login reply. It holds the whole inventory skeleton, the gestures and
+/// the buddy list. The skeleton is about 480 bytes of XML-RPC per folder: a
+/// real reply measured 38,770,590 bytes for 80,633 folders (#5999), over the
+/// 32 MiB this limit was at first, so that account could not log in. 256 MiB
+/// is about 550,000 folders, seven times that account; Firestorm reads the
+/// login reply without any limit (see `login::login`). The read still stops
+/// at this limit, against an endless reply.
+pub const LOGIN_REPLY: usize = 256 * 1024 * 1024;
+
+/// The largest tree the login reply may parse into. Every other document is
+/// held to `aurora_llsd::xml::MAX_TREE_BYTES` (512 MiB), which a login reply
+/// passes at about 130,000 folders: the parsed tree of a skeleton is about
+/// 8.6 times the size of its XML (test
+/// `login::tests::a_login_reply_at_its_limit_fits_its_tree_budget`), and 12
+/// times [`LOGIN_REPLY`] leaves room for shorter folder names. The per-byte
+/// budget of the parser still applies under it.
+pub const LOGIN_TREE_BYTES: usize = 12 * LOGIN_REPLY;
 
 /// Inventory replies (AIS, inventory fetch capabilities, outfit and
 /// category reads): the contents of a folder or of a whole subtree, about
