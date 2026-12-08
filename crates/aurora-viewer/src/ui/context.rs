@@ -166,6 +166,22 @@ pub struct ContextMenu {
     pub pie_input_frame: Option<u64>,
 }
 
+impl ContextMenu {
+    /// The object or attachment the menu was opened on has left the world
+    /// (deleted, taken, returned, died, detached): the menu has nothing left
+    /// to act on. An Aurora difference: the Second Life viewer, Firestorm and
+    /// Alchemy keep the pie up, its entries greyed out by their enable
+    /// callbacks (indra/newview/llviewermenu.cpp); closing it is clearer. The ground and avatar menus
+    /// are never closed by this.
+    pub fn object_gone(&self, world: &World) -> bool {
+        match &self.target {
+            Target::Object { full_id, .. } => world.objects.index_of_uuid(full_id).is_none(),
+            Target::Attachment { key } => world.objects.index_of(key).is_none(),
+            Target::Ground | Target::Avatar { .. } => false,
+        }
+    }
+}
+
 /// What the object menu entries depend on (the on_enable functions of
 /// llviewermenu.cpp), worked out every frame while the menu is open.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -213,7 +229,7 @@ pub struct ObjectFacts {
     /// enable_save_into_task_inventory: Build › Save back to object
     /// contents applies to the menu's selection.
     pub save_to_contents: bool,
-    /// Blocked (LLMuteList), for "Ignore" / "Stop ignoring".
+    /// Blocked (LLMuteList), for "Block" / "Unblock".
     pub blocked: bool,
     /// Name from ObjectProperties (block list entry).
     pub name: String,
@@ -557,7 +573,7 @@ pub enum CtxAction {
     /// "Invite to group" (LLAvatarActions::inviteToGroup): the groups where
     /// we may invite, then the chosen group's invitation window.
     InviteToGroup(Uuid),
-    /// "Give my calling card" (LLAvatarGiveCard: OfferCallingCard).
+    /// "Give calling card" (LLAvatarGiveCard: OfferCallingCard).
     GiveCallingCard(Uuid),
     /// "Create landmark" where the agent is (About Land's Landmark).
     CreateLandmark,
@@ -1024,7 +1040,7 @@ fn name_menu_restricted(kind: AvatarList, own_menu: bool, shownames: bool) -> bo
     kind == AvatarList::Name && !own_menu && shownames
 }
 
-/// "Become friends" is offered to `named`, a resident `@shownames` does not
+/// "Add friend" is offered to `named`, a resident `@shownames` does not
 /// hide (RlvActions::canShowName): the people lists test it
 /// (PeopleContextMenu "can_add", indra/newview/llpanelpeoplemenus.cpp,
 /// LLPanelPeople::updateButtons); the menu of a name does not
@@ -1221,7 +1237,7 @@ fn avatar_menu_reporting(
         }
     };
     let block = |ui: &mut egui::Ui| {
-        if menu::check(ui, p, "ban", aurora_i18n::tr!("common-ignore"), blocked, true) {
+        if menu::check(ui, p, "ban", aurora_i18n::tr!("common-block"), blocked, true) {
             act(CtxAction::ToggleBlock(id));
         }
     };
@@ -2082,7 +2098,7 @@ pub enum GridLinkAnswer {
 
 /// A link opened from outside the viewer names another grid than the login
 /// screen's: switch to `address` (`name`: the grid manager's name for it)?
-/// `Switch` on "Switch grid", `Add` on "Add in the grid manager…" (an
+/// `Switch` on "Switch grid", `Add` on "Add in grid manager…" (an
 /// unknown grid only), `Cancel` on "Cancel" or a click outside.
 pub fn grid_link_confirm(ctx: &egui::Context, p: &Palette, address: &str, name: Option<&str>) -> Option<GridLinkAnswer> {
     use egui::RichText;
@@ -3077,5 +3093,87 @@ mod tests {
         let f = ObjectFacts::from_flags(0, flags::HANDLE_TOUCH | flags::TAKES_MONEY, MINE, &[MINE], true, false);
         assert!(f.touch && f.pay);
         assert!(f.stand && !f.sit && !f.take);
+    }
+
+    /// A world menu opened on an object or one of our attachments is over
+    /// once that object leaves the world; ground and avatar menus never are.
+    #[test]
+    fn a_menu_is_over_once_its_object_leaves_the_world() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(118)).expect("demo object 118");
+        let (key, full_id) = world.objects.get(idx).map(|o| (o.key, o.full_id)).expect("demo object 118");
+        let menu = |target| ContextMenu {
+            pos: egui::Pos2::ZERO,
+            point: Vec3::ZERO,
+            target,
+            pie_path: Vec::new(),
+            pie_input_frame: None,
+        };
+        let object = menu(Target::Object {
+            key,
+            full_id,
+            offset: Vec3::ZERO,
+        });
+        let attachment = menu(Target::Attachment { key });
+        let ground = menu(Target::Ground);
+        let avatar = menu(Target::Avatar {
+            id: Uuid::from_u128(5),
+            own: false,
+            attachment: Some(full_id),
+        });
+        assert!(!object.object_gone(&world) && !attachment.object_gone(&world));
+        world.objects.remove(&key);
+        assert!(object.object_gone(&world), "the object's menu closes");
+        assert!(attachment.object_gone(&world), "the attachment's menu closes");
+        assert!(!ground.object_gone(&world) && !avatar.object_gone(&world));
+    }
+
+    /// `menu::hide_menus` run earlier in the frame (the build tools' Delete
+    /// key) closes the world menu, pie or list, in that frame only: a menu
+    /// opened in a later frame stays.
+    #[test]
+    fn hidden_menus_close_the_world_menu_in_that_frame_only() {
+        use crate::ui::widgets::elide_tests::Frames;
+        for use_pie in [true, false] {
+            let mut frames = Frames::new();
+            let theme = crate::theme::Theme::default();
+            theme.apply(&frames.ctx, 1.0);
+            let p = theme.palette();
+            let opened = || {
+                Some(ContextMenu {
+                    target: Target::Ground,
+                    pos: egui::pos2(300.0, 300.0),
+                    point: Vec3::ZERO,
+                    pie_path: Vec::new(),
+                    pie_input_frame: None,
+                })
+            };
+            let facts = Facts::default();
+            let mut prefs = Preferences::default();
+            let mut editor = Customization::default();
+            let mut menu = opened();
+            let mut frame = |menu: &mut Option<ContextMenu>, hide: bool| {
+                frames.run(Vec::new(), |ui| {
+                    if hide {
+                        menu::hide_menus(ui.ctx());
+                    }
+                    show(ui.ctx(), &p, menu, &facts, use_pie, &mut prefs, &mut editor);
+                });
+            };
+            for _ in 0..3 {
+                frame(&mut menu, false);
+            }
+            assert!(menu.is_some(), "pie={use_pie}: the menu is up");
+            frame(&mut menu, true);
+            assert!(menu.is_none(), "pie={use_pie}: hidden in the frame it is drawn");
+            menu = opened();
+            for _ in 0..3 {
+                frame(&mut menu, false);
+            }
+            assert!(menu.is_some(), "pie={use_pie}: a menu opened later stays");
+        }
     }
 }

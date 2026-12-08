@@ -897,6 +897,21 @@ impl<'a> Cx<'a> {
         });
     }
 
+    /// A row that opens the row of another page holding the setting `path`
+    /// (`OptionsUi::open_setting`: its page and tab, the row lit), for a
+    /// setting that lives elsewhere but is looked for here (#4942).
+    pub fn link_setting(&mut self, label: &str, hint: &str, button: &str, path: &'static str) {
+        let p = self.p;
+        self.row_with(label, hint, &Nothing, |ui, _, st, _| {
+            if crate::ui::widgets::action_button(ui, &p, "arrow-right", button, crate::ui::widgets::ActionKind::Flat, vec2(0.0, 26.0))
+                .clicked()
+            {
+                st.open_setting(path.to_owned());
+            }
+            false
+        });
+    }
+
     fn row_id(&self, label: &str) -> egui::Id {
         let parent = self.parent.as_ref().map_or("", |p| p.label.as_str());
         egui::Id::unique(("preferences-row", self.page, self.group.as_str(), parent, label))

@@ -142,6 +142,10 @@ impl FarModelDraw {
     }
 }
 
+/// How much farther a light object is drawn where the scene's own may be
+/// too: 1 m at 250 m, enough that the real one wins the depth test.
+const PUSH: f32 = 0.004;
+
 /// What the shader reads of a region drawn.
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -149,7 +153,9 @@ struct Place {
     origin: [f32; 2],
     /// Objects nearer than that are the scene's (m; negative: none are).
     hidden: f32,
-    _pad: f32,
+    /// How much farther its objects are drawn than they are (part of the
+    /// distance): behind the scene's own where both are.
+    push: f32,
 }
 
 struct Kept {
@@ -266,6 +272,7 @@ impl FarObjects {
         params: &wgpu::Buffer,
         models: &[FarModelDraw],
         objects_end: f32,
+        behind: bool,
         camera: &Camera,
         wait: bool,
     ) {
@@ -293,7 +300,7 @@ impl FarObjects {
             places.push(Place {
                 origin: draw.origin,
                 hidden: if draw.loaded { objects_end } else { -1.0 },
-                _pad: 0.0,
+                push: if draw.loaded && behind { PUSH } else { 0.0 },
             });
             self.draws.push((id, count));
         }

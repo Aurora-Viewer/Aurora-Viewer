@@ -397,6 +397,47 @@ pub fn gpu_lost() {
     mark_gpu_lost(b"");
 }
 
+/// The app's state at the GPU loss that began a run of losses (losses
+/// less than [`LOSS_CHAIN_S`] apart, app/gpu_recovery.rs). A recovery
+/// notes the new renderer's state from then on, the safe graphics level
+/// included, so `alive.txt` ends as the last loss of the run saw it, not
+/// the first; the report says what was on at the first (#2968).
+pub const STATE_AT_LOSS: &str = "state-at-loss.txt";
+
+/// Losses this close to the next one belong to the same end of the
+/// session: the recovery counts them together over the same span
+/// (`LOSS_SPAN`, app/gpu_recovery.rs), and the report names the first.
+pub(crate) const LOSS_CHAIN_S: i64 = 5 * 60;
+
+/// Keeps `state` as the state at the loss that begins a run of losses
+/// ([`STATE_AT_LOSS`]), in place of an earlier run's.
+pub fn note_state_at_loss(state: &State) {
+    if let Some(session) = SESSION.get() {
+        write_state_at_loss(&session.dir, state);
+    }
+}
+
+/// A loss began a run with no state noted yet: an earlier run's is not
+/// this one's.
+pub fn forget_state_at_loss() {
+    if let Some(session) = SESSION.get() {
+        let _ = std::fs::remove_file(session.dir.join(STATE_AT_LOSS));
+    }
+}
+
+fn write_state_at_loss(dir: &Path, state: &State) {
+    let mut text = String::new();
+    state.lines(&mut text);
+    // an earlier run's goes first: a write that fails (out of open files,
+    // #2970) must not leave it to be reported as this run's
+    let _ = std::fs::remove_file(dir.join(STATE_AT_LOSS));
+    // written apart then renamed, as `alive.txt`
+    let pending = dir.join("state-at-loss.pending");
+    if std::fs::write(&pending, text).is_ok() {
+        let _ = std::fs::rename(pending, dir.join(STATE_AT_LOSS));
+    }
+}
+
 /// The viewer noticed a device loss (app/gpu_stall.rs), once per loss: an
 /// open-file limit reached looks like video memory out (#2970), so the
 /// log says what held the descriptors, for the crash report.
@@ -780,6 +821,9 @@ pub fn demo() -> bool {
     }
     match std::env::var("AURORA_DEMO_CRASH").as_deref() {
         Ok("panic") => panic!("Offline crash recovery demonstration"),
+        // A panic whose message prints an I/O error, as tokio's does when
+        // the system fails its network poll: the report gives the number.
+        Ok("panic-os") => panic!("Offline crash recovery demonstration: {:?}", std::io::Error::from_raw_os_error(2)),
         Ok("native") => native::demo_exception(),
         // An allocation no machine can give: the allocator's failure path,
         // then the standard library's abort (fast fail).
@@ -967,6 +1011,28 @@ mod tests {
             assert_eq!(out.contains("the exit handler ran"), handler_ran, "{mode}: {out}");
             assert_eq!(err.contains("Error: the event loop failed"), mode == "error", "{mode}: {err}");
         }
+    }
+
+    #[test]
+    fn the_state_at_a_loss_is_written_whole_and_the_next_run_replaces_it() {
+        let dir = scratch_root();
+        let state = |preset| State {
+            screen: "world",
+            preset,
+            ..Default::default()
+        };
+        write_state_at_loss(&dir, &state("high"));
+        let first = watchdog::read_state_at_loss(&dir);
+        assert!(first.contains(&("preset".into(), "high".into())), "{first:?}");
+        write_state_at_loss(&dir, &state("ultra"));
+        let next = watchdog::read_state_at_loss(&dir);
+        assert!(next.contains(&("preset".into(), "ultra".into())), "{next:?}");
+        assert!(!dir.join("state-at-loss.pending").exists());
+        // a run whose write fails leaves no earlier run's state behind
+        std::fs::create_dir(dir.join("state-at-loss.pending")).unwrap();
+        write_state_at_loss(&dir, &state("low"));
+        assert!(watchdog::read_state_at_loss(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

@@ -59,6 +59,8 @@ pub(super) struct GamingMode {
     pub(super) on: bool,
     /// AURORA_DEMO_GAMING_MODE: the scenario turned it on once.
     demo_done: bool,
+    /// AURORA_DEMO_GAMING_MODE's end frame: the scenario turned it off.
+    demo_ended: bool,
     /// When the focus coming back ended it (`gaming_mode_leave_on_focus`).
     left_on_focus: Option<Instant>,
     /// When its memory goes back (`RELEASE_AFTER` after it starts), until
@@ -129,11 +131,22 @@ fn trim_working_set() {
     }
 }
 
-/// `AURORA_DEMO_GAMING_MODE=<frame>`: gaming mode turns on at that frame,
-/// as from its button, to see the pause, its notice and its title.
-fn demo_from() -> Option<u64> {
-    static FROM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
-    *FROM.get_or_init(|| std::env::var("AURORA_DEMO_GAMING_MODE").ok()?.trim().parse().ok())
+/// `AURORA_DEMO_GAMING_MODE=<frame>[,<end>]`: gaming mode turns on at that
+/// frame, as from its button, to see the pause, its notice and its title;
+/// with `<end>`, it ends at that frame, to see the world come back.
+fn demo_frames() -> Option<(u64, Option<u64>)> {
+    static FRAMES: std::sync::OnceLock<Option<(u64, Option<u64>)>> = std::sync::OnceLock::new();
+    *FRAMES.get_or_init(|| parse_demo_frames(&std::env::var("AURORA_DEMO_GAMING_MODE").ok()?))
+}
+
+fn parse_demo_frames(value: &str) -> Option<(u64, Option<u64>)> {
+    let (from, end) = value.split_once(',').map_or((value, None), |(from, end)| (from, Some(end)));
+    let from = from.trim().parse().ok()?;
+    let end = match end {
+        Some(end) => Some(end.trim().parse().ok().filter(|&end| end > from)?),
+        None => None,
+    };
+    Some((from, end))
 }
 
 impl App {
@@ -200,9 +213,16 @@ impl App {
             self.gaming_mode.release_at = None;
             self.release_memory();
         }
-        if self.demo && !self.gaming_mode.demo_done && demo_from().is_some_and(|from| self.frame_count >= from) {
+        let Some((from, end)) = self.demo.then(demo_frames).flatten() else {
+            return;
+        };
+        if !self.gaming_mode.demo_done && self.frame_count >= from {
             self.gaming_mode.demo_done = true;
             self.set_gaming_mode(true);
+        }
+        if self.gaming_mode.demo_done && !self.gaming_mode.demo_ended && end.is_some_and(|end| self.frame_count >= end) {
+            self.gaming_mode.demo_ended = true;
+            self.set_gaming_mode(false);
         }
     }
 
@@ -219,6 +239,15 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_demo_turns_it_on_then_off_at_its_frames() {
+        assert_eq!(parse_demo_frames("1800"), Some((1800, None)));
+        assert_eq!(parse_demo_frames(" 900 , 1400 "), Some((900, Some(1400))));
+        assert_eq!(parse_demo_frames("900,900"), None, "an end before it starts is a typo");
+        assert_eq!(parse_demo_frames("900,soon"), None);
+        assert_eq!(parse_demo_frames("on"), None);
+    }
 
     #[test]
     fn the_memory_goes_back_once_due() {
