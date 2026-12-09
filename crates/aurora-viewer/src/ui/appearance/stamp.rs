@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] newview/lloutfitslist.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/lloutfitgallery.cpp
+//     Copyright (C) 2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llinventoryobserver.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! When what Appearance shows has changed.
 //!
 //! The window's lists (the outfit tree, the gallery's pictures and counts,
@@ -6,11 +22,12 @@
 //! inventory server, every folder read and every item fetched, wherever in
 //! the inventory. On an account of 17,000 folders and 300,000 items, with
 //! Appearance open, that cost 30 to 100 ms a frame on the grid while
-//! nothing in the outfits had changed. The Second Life viewer's outfit
-//! lists follow the same idea: LLOutfitsList and LLOutfitGallery are
-//! refreshed by an LLInventoryCategoriesObserver on My Outfits and on each
-//! outfit folder (LLOutfitListBase::refreshList, onOutfitsRemoval), not by
-//! every change of the inventory.
+//! nothing in the outfits had changed. This follows the refresh scope of
+//! the Second Life viewer's outfit lists: LLOutfitsList and LLOutfitGallery
+//! (indra/newview/lloutfitslist.cpp, lloutfitgallery.cpp) are refreshed by
+//! an LLInventoryCategoriesObserver (indra/newview/llinventoryobserver.cpp)
+//! on My Outfits and on each outfit folder (LLOutfitListBase::refreshList,
+//! onOutfitsRemoval), not by every change of the inventory.
 //!
 //! Two stamps move only when what they cover changes:
 //! - `outfits`: My Outfits, its groups, its outfits and their subfolders,
