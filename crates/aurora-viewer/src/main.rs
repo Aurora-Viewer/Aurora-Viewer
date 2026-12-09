@@ -86,6 +86,7 @@ mod instances;
 mod interaction;
 mod interface_colors;
 mod joystick;
+mod keep_awake;
 mod keybinds;
 mod keywords;
 mod language_file;
