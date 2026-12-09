@@ -1822,7 +1822,7 @@ impl HairPhysics {
             if sg.contact_span > 0.0 {
                 for (side, state) in self.contact_lanes[s].iter_mut().enumerate() {
                     let chain = contact_lane(sg, side);
-                    let mut cp = chain_pose.clone();
+                    let mut cp = chain_pose;
                     cp.local_pos[1..].copy_from_slice(&chain.link_vecs[..HAIR_LINKS - 1]);
                     step(state, &chain, &cp, hair_extras.surface_friction);
                 }
