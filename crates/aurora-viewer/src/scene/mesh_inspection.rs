@@ -238,29 +238,6 @@ impl Scene {
         }
     }
 
-    /// Draw the lighter versions made without their enclosed triangles, or
-    /// not (`Scene::lod_shut`). The objects that draw the high level of a
-    /// mesh are looked at again, as in `set_lod_options`.
-    pub fn set_lod_shut(&mut self, world: &mut World, on: bool) {
-        if self.lod_shut == on {
-            return;
-        }
-        self.lod_shut = on;
-        for idx in 0..self.gpu.len() {
-            let high = [self.gpu[idx].geom, self.gpu[idx].wanted_geom]
-                .into_iter()
-                .flatten()
-                .any(|key| matches!(key, GeomKey::Mesh { lod: 3, .. }));
-            if !high {
-                continue;
-            }
-            if let Some(object) = world.objects.get_mut_untracked(idx) {
-                object.render.needs_records = true;
-            }
-            self.sets.dirty.insert(idx);
-        }
-    }
-
     /// The objects drawn now with a level of detail under the high one that
     /// the repair replaces (generated when the setting is on, as uploaded
     /// when off).
@@ -286,19 +263,10 @@ impl Scene {
         let mut counts = [0; super::HIGH_BANDS as usize + 1];
         for g in &self.gpu {
             if let Some(GeomKey::Mesh { lod: 3, alt, .. }) = g.geom {
-                counts[usize::from(super::meshes::band_of(alt))] += 1;
+                counts[usize::from(alt.min(super::HIGH_BANDS))] += 1;
             }
         }
         counts
-    }
-
-    /// The objects drawn now from a lighter version made without the
-    /// triangles enclosed in its shells (`meshes::SHUT`).
-    pub fn lod_shut_objects(&self) -> usize {
-        self.gpu
-            .iter()
-            .filter(|g| matches!(g.geom, Some(GeomKey::Mesh { lod: 3, alt, .. }) if alt & super::meshes::SHUT != 0))
-            .count()
     }
 
     pub fn mesh_info(&self, world: &World, idx: usize) -> Option<MeshInfo> {

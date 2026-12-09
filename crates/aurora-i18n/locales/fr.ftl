@@ -6391,6 +6391,9 @@ ui-options-ray-traced-reflections-help = Les reflets de ce que l’écran ne mon
 ui-options-ray-tracing-unsupported = Cette carte graphique ou son pilote n’a pas de lancer de rayons
 ui-options-ray-tracing-vr = Indisponible dans une session démarrée pour la VR
 ui-options-tab-ray-tracing = Ray tracing
+ui-options-mesh-optimization = Optimisation des maillages
+ui-options-lod-test-bar = Afficher la barre d'essai des optimisations
+ui-options-lod-test-bar-hint = Une barre en bas de l'écran pour activer ou désactiver chaque optimisation d'un clic, faire clignoter les objets qu'elle change et lire ce que coûte chaque combinaison (images par seconde, temps de la carte graphique, triangles).
 ui-options-deluxe-rt-warning-title = Activer Deluxe (RT) ?
 ui-options-deluxe-rt-warning-text = Deluxe (RT), c’est High avec les ombres et la lumière indirecte calculées en lancer de rayons par la carte graphique. Il faut une carte avec le ray tracing matériel (NVIDIA RTX, AMD Radeon RX 6000 ou plus récente, Intel Arc) et un pilote à jour, et ça coûte bien plus cher que High : sur une carte milieu de gamme, les images par seconde peuvent beaucoup baisser dans les endroits chargés. Le ray tracing est encore en test : si l’image semble fausse ou si le viewer ralentit, revenez à High. Ses réglages sont dans l’onglet Ray tracing.
 ui-options-deluxe-rt-warning-turn-on = Activer
@@ -16897,7 +16900,7 @@ ui-options-attached-particles-hint = Affiche les particules de ce que portent le
 ui-options-draw-distance-stepping = Distance d'affichage progressive
 ui-options-draw-distance-stepping-hint = Après la connexion et après une téléportation vers une autre région, la distance d'affichage part de 32 m et double jusqu'à la vôtre, pour que ce qui est proche se charge d'abord.
 ui-options-lod-repair = Réparer les niveaux de détail mal faits
-ui-options-lod-repair-hint = Un mesh dont les versions éloignées sont presque vides (il s'effondre ou disparaît à quelques mètres), n'ont pas la forme de la version proche ou sont aussi lourdes qu'elle reçoit à la place des versions générées par Aurora, à un pixel près de l'original.
+ui-options-lod-repair-hint = Un mesh dont les versions éloignées sont presque vides (il s'effondre ou disparaît à quelques mètres), n'ont pas la forme de la version proche ou sont aussi lourdes qu'elle reçoit à la place des versions générées par Aurora, à un pixel près de l'original. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
 lod-repair-bar-show = { $count ->
     [0] Aucun objet réparé en vue
     [one] Montrer l'objet réparé
@@ -16907,7 +16910,7 @@ lod-repair-bar-show-hint = Fait clignoter un instant les objets dessinés avec u
 lod-repair-bar-repaired = Réparé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
 lod-repair-bar-uploaded = Tel qu'envoyé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
 ui-options-lod-lighten = Alléger les meshes denses vus de loin
-ui-options-lod-lighten-hint = Un mesh qui a beaucoup de triangles et ne remplit pas l'écran, et ce que porte un avatar à partir de quelques mètres, est dessiné à partir d'une version plus légère générée par Aurora, à un pixel près de l'original. De près, il est dessiné tel qu'envoyé.
+ui-options-lod-lighten-hint = Un mesh qui a beaucoup de triangles et ne remplit pas l'écran, et ce que porte un avatar à partir de quelques mètres, est dessiné à partir d'une version plus légère générée par Aurora, à un pixel près de l'original. De près, il est dessiné tel qu'envoyé. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
 lod-repair-bar-show-light = { $count ->
     [0] Aucun objet allégé en vue
     [one] Montrer l'objet allégé
@@ -16921,59 +16924,12 @@ lod-repair-bar-jobs = { $seconds } dernières s : calculs des meshes { $ms } ms 
     [one] { $levels } niveau
    *[other] { $levels } niveaux
     }) · images de plus de { $slow } ms : { $count }, la plus lente { $worst } ms
-lod-repair-bar-global = Optimisation des niveaux de détail
-lod-repair-bar-global-hint = Active ou désactive ensemble les deux réglages ci-dessous, et met le facteur LOD à la valeur donnée pour cet état.
-lod-repair-bar-factor-on = Facteur LOD activé
-lod-repair-bar-factor-off = désactivé
 ui-options-lod-worn-original = Garder tel qu'envoyé ce que portent les avatars vus de près
 ui-options-lod-worn-original-hint = Avec « Alléger les meshes denses vus de loin », un avatar plus proche que la distance ci-dessous est dessiné avec ses meshes tels qu'envoyés. Désactivé, leur version allégée est dessinée à toute distance.
 ui-options-lod-worn-distance = Distance de vue de près pour les avatars
 ui-options-lod-worn-distance-hint = Distance en dessous de laquelle ce que porte un avatar est dessiné tel qu'envoyé (2,5 m par défaut). Un zoom compte comme un rapprochement.
 lod-repair-bar-worn-original = Avatars tels qu'envoyés à moins de
 lod-repair-bar-worn-original-hint = Désactivé, ce que portent les avatars est dessiné à partir de sa version allégée à toute distance.
-lod-repair-bar-shut = Retirer les triangles cachés
-lod-repair-bar-shut-hint = Vu de l'extérieur, ce que portent les avatars est dessiné sans les triangles enfermés dans ses parties opaques, qu'aucun œil ne peut voir. Désactivé, ils sont dessinés. Pour ce lancement seulement.
-lod-repair-bar-shut-count = { $count ->
-    [0] Aucun objet sans eux en vue
-    [one] 1 objet dessiné sans eux
-   *[other] { $count } objets dessinés sans eux
-    }
-lod-repair-bar-cover = Mesurer ce que cachent les tenues
-lod-repair-bar-cover-hint = Compte, sur les { $avatars } avatars les plus proches à moins de { $metres } m, les triangles de ce qu'ils portent qu'aucun œil extérieur ne peut atteindre : un corps sous des vêtements opaques. Rien n'est dessiné autrement, et le détail va dans le journal.
-lod-repair-bar-cover-running = { $avatars ->
-    [one] Mesure de 1 avatar…
-   *[other] Mesure de { $avatars } avatars…
-    }
-lod-repair-bar-cover-none = Aucun avatar portant des meshes riggés à moins de { $metres } m
-lod-repair-bar-cover-failed = La mesure des tenues a échoué
-lod-repair-bar-cover-result = { $avatars ->
-    [one] Tenue de 1 avatar : { $hidden } triangles sur { $triangles } hors de portée de tout œil ({ $percent } %), et { $deep } % à plus de 5 mm sous ce qui les couvre
-   *[other] Tenues de { $avatars } avatars : { $hidden } triangles sur { $triangles } hors de portée de tout œil ({ $percent } %), et { $deep } % à plus de 5 mm sous ce qui les couvre
-    }
-lod-repair-bar-layers = Compter les couches des corps
-lod-repair-bar-layers-hint = Compte, sur tous les avatars présents, les faces de ce qu'ils portent qui sont posées sur une autre face, comme les couches de tatouage d'un corps mesh sur sa peau : les vides, celles qui pourraient être fondues dans la face du dessous, et les autres. Rien n'est dessiné autrement, et le détail va dans le journal.
-lod-repair-bar-layers-running = { $avatars ->
-    [one] Comptage des couches de 1 avatar…
-   *[other] Comptage des couches de { $avatars } avatars…
-    }
-lod-repair-bar-layers-none = Aucun avatar portant des meshes riggés
-lod-repair-bar-layers-failed = Le comptage des couches a échoué
-lod-repair-bar-layers-result = { $avatars ->
-    [one] Couches de 1 avatar : { $layers } faces, { $triangles } triangles ({ $percent } % de ce qu'il porte) : { $empty } vides, { $merging } à fondre, { $others } autres
-   *[other] Couches de { $avatars } avatars : { $layers } faces, { $triangles } triangles ({ $percent } % de ce qu'ils portent) : { $empty } vides, { $merging } à fondre, { $others } autres
-    }
-lod-repair-bar-trial = Essayer sans les couches à fondre
-lod-repair-bar-trial-stop = Arrêter l'essai
-lod-repair-bar-trial-hint = Masque et affiche tour à tour les couches que le comptage a trouvées vides ou à fondre, { $turns } tours de { $seconds } s, et mesure chaque tour : ce que les masquer fait gagner est le plus que les fondre pourrait rapporter. L'image est fausse tant qu'elles sont masquées, et le détail va dans le journal.
-lod-repair-bar-trial-faces = { $count ->
-    [one] 1 face à masquer
-   *[other] { $count } faces à masquer
-    }
-lod-repair-bar-trial-hidden = Tour { $turn } sur { $turns } : couches masquées
-lod-repair-bar-trial-shown = Tour { $turn } sur { $turns } : couches affichées
-lod-repair-bar-trial-result = Sans les couches : carte graphique { $hidden } ms contre { $shown } ms ({ $percent } %), { $fps_hidden } contre { $fps_shown } images par seconde
-lod-repair-bar-trial-result-frames = Sans les couches : { $fps_hidden } contre { $fps_shown } images par seconde ({ $percent } % du temps d'image ; pas de temps de la carte graphique)
-lod-repair-bar-trial-none = L'essai n'a rien mesuré
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Réinitialiser la vue

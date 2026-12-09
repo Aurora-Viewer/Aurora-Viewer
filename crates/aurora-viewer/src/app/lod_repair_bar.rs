@@ -1,10 +1,8 @@
-//! AURORA_LOD_REPAIR_BAR=1: a bar at the bottom of the screen to judge the
-//! generated levels of detail of meshes (Preferences › Graphics,
+//! Preferences › Graphics, "Mesh optimization": "Show the optimizations
+//! test bar" (`lod_test_bar`, off by default), or AURORA_LOD_REPAIR_BAR=1
+//! for a launch. A bar at the bottom of the screen to judge the generated
+//! levels of detail of meshes (the settings of that section,
 //! scene/meshes.rs) where it matters, on the grid:
-//! - a switch for the whole of it: the two settings together, and a level
-//!   of detail factor of its own on each side (2 with the generated
-//!   levels, 4 without, by default), to compare what Aurora draws at a low
-//!   factor with what the uploaded levels need a high one for;
 //! - a switch for each of the two settings, the repair of poor levels and
 //!   the lighter version of dense high levels, which what is drawn follows
 //!   at once (`Scene::set_lod_options`): the versions of a level are
@@ -14,21 +12,6 @@
 //! - a switch for the close-up of avatars (what they wear as uploaded up
 //!   close, or from its lighter version at any distance) and the distance
 //!   of that close-up in a field (`Scene::worn_near`);
-//! - a switch for the triangles no eye can see, left out of the lighter
-//!   versions or not (`Scene::lod_shut`, for this run only: it is not a
-//!   setting), with the objects drawn without them now;
-//! - a button that measures what the outfits of the nearest avatars hide
-//!   of what they wear (scene/worn_cover.rs): the triangles no eye outside
-//!   reaches, a body under opaque clothes. It draws nothing differently,
-//!   and its details go to the log;
-//! - a button that counts the layers of what every avatar present wears
-//!   (scene/worn_layers.rs): the faces that lie on another one, as the
-//!   tattoo layers of a mesh body on its skin, the empty ones and those
-//!   that could be merged into the face under them. It draws nothing
-//!   differently either, and its details go to the log;
-//! - a button that tries the scene without the layers that count found
-//!   empty or able to merge (lod_layers_trial.rs): hidden and shown by
-//!   turns, each turn measured, to know what drawing them costs;
 //! - the frame rate, the time of the graphics card and the triangles drawn,
 //!   measured for each combination of the two switches while it is the one
 //!   shown;
@@ -42,12 +25,8 @@
 //! fixed, so that a control stays under the pointer.
 
 use super::App;
-use super::lod_layers_trial::{self, HALVES, Step, Trial, Tried};
-use crate::scene::worn_cover;
-use crate::scene::worn_layers;
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind};
-use aurora_assets::mesh_lod::cover::Hidden;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -57,8 +36,6 @@ const REVEAL: Duration = Duration::from_millis(2400);
 const SETTLE: u32 = 45;
 /// Frames a mean looks back on.
 const WINDOW: f32 = 240.0;
-/// The bounds of the level of detail factor (`Settings::lod_factor`).
-const FACTORS: std::ops::RangeInclusive<f32> = 0.5..=4.0;
 /// From the middle of the screen to the left edge of the bar.
 const HALF_WIDTH: f32 = 300.0;
 /// How far back the line of the mesh jobs looks, and how often it is
@@ -132,32 +109,6 @@ pub struct Recently {
     pub worst: f32,
 }
 
-/// The last answer of the measure of what outfits hide.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Covered {
-    /// No avatar in reach wears a rigged mesh.
-    Nobody,
-    /// Its thread ended without a report.
-    Failed,
-    Found {
-        avatars: usize,
-        cover: Hidden,
-    },
-}
-
-/// The last answer of the count of the layers avatars wear.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Layered {
-    /// No avatar present wears a rigged mesh.
-    Nobody,
-    /// Its thread ended without a report.
-    Failed,
-    Found {
-        avatars: usize,
-        layers: worn_layers::Layers,
-    },
-}
-
 /// A combination of the two settings, as an index of `State::costs`: the
 /// repair is 1, the lighter high levels 2.
 pub fn mode(repair: bool, lighten: bool) -> usize {
@@ -165,7 +116,13 @@ pub fn mode(repair: bool, lighten: bool) -> usize {
 }
 
 pub struct State {
+    /// AURORA_LOD_REPAIR_BAR: shown for this launch, whatever the setting.
     pub shown: bool,
+    /// AURORA_DEMO_LOD_REPAIR: the repair and the lighter high levels for
+    /// this launch, on at first whatever the saved settings say (they are
+    /// off by default). The scenario and the bar's switches change this
+    /// pair, never the settings, which stay as they were found.
+    pub launch: Option<(bool, bool)>,
     /// When a button was pressed, and which: the lightened objects (true)
     /// or the repaired ones.
     reveal: Option<(Instant, bool)>,
@@ -175,65 +132,25 @@ pub struct State {
     settle: u32,
     /// By `mode`.
     pub costs: [Cost; 4],
-    /// The level of detail factors of the global switch: with the two
-    /// settings on, and with both off. None until the bar is first shown,
-    /// when the side the settings are on takes the factor in use.
-    factors: Option<(f32, f32)>,
     /// The frames of the last `RECENT`, oldest first.
     recent: VecDeque<Sample>,
     /// When the bar last wrote its measures to the log.
     logged_at: Option<Instant>,
-    /// The measure of what outfits hide, while it runs, and its last
-    /// answer.
-    cover: Option<worn_cover::Measure>,
-    covered: Option<Covered>,
-    /// The count of the layers avatars wear, while it runs, and its last
-    /// answer.
-    layers: Option<worn_layers::Count>,
-    layered: Option<Layered>,
-    /// The trial without the layers that count found, while it runs, and
-    /// its last answer.
-    trial: Option<Trial>,
-    tried: Option<Tried>,
 }
 
 impl Default for State {
     fn default() -> Self {
         State {
             shown: std::env::var("AURORA_LOD_REPAIR_BAR").is_ok_and(|v| !matches!(v.trim(), "" | "0")),
+            launch: crate::demo::lod_repair::forces_settings().then_some((true, true)),
             reveal: None,
             last: None,
             settle: 0,
             costs: [Cost::default(); 4],
-            factors: None,
             recent: VecDeque::new(),
             logged_at: None,
-            cover: None,
-            covered: None,
-            layers: None,
-            layered: None,
-            trial: None,
-            tried: None,
         }
     }
-}
-
-/// The factors the global switch starts with: 2 with the generated levels
-/// and 4 without, but the side the settings are on now keeps the factor in
-/// use, so that the bar changes nothing before it is touched.
-fn first_factors(repair: bool, lighten: bool, factor: f32) -> (f32, f32) {
-    match (repair, lighten) {
-        (true, true) => (factor, 4.0),
-        (false, false) => (2.0, factor),
-        _ => (2.0, 4.0),
-    }
-}
-
-/// The global switch: where the two settings go together (on unless both
-/// are), and the level of detail factor of that side.
-fn switched(repair: bool, lighten: bool, (factor_on, factor_off): (f32, f32)) -> (bool, f32) {
-    let on = !(repair && lighten);
-    (on, if on { factor_on } else { factor_off })
 }
 
 impl State {
@@ -346,74 +263,6 @@ fn factor_text(factor: f32) -> String {
     aurora_i18n::number(f64::from(factor), decimals as usize)
 }
 
-/// The line of the count of the layers avatars wear: its last answer.
-fn layered_text(layered: &Layered) -> String {
-    match *layered {
-        Layered::Nobody => aurora_i18n::tr!("lod-repair-bar-layers-none").to_owned(),
-        Layered::Failed => aurora_i18n::tr!("lod-repair-bar-layers-failed").to_owned(),
-        Layered::Found { avatars, layers } => {
-            let all = layers.layers();
-            let (empty, merging) = (layers.of(worn_layers::Kind::Empty), layers.merging());
-            let others = all.triangles.saturating_sub(empty.triangles + merging.triangles);
-            aurora_i18n::tr!(
-                "lod-repair-bar-layers-result",
-                avatars = avatars,
-                layers = aurora_i18n::integer(i64::from(all.faces)),
-                triangles = short_count(all.triangles as f32),
-                percent = aurora_i18n::number(100.0 * f64::from(all.triangles) / f64::from(layers.drawn.triangles.max(1)), 1),
-                empty = short_count(empty.triangles as f32),
-                merging = short_count(merging.triangles as f32),
-                others = short_count(others as f32)
-            )
-        }
-    }
-}
-
-/// The line of the trial without the layers: its last answer.
-fn tried_text(tried: &Tried) -> String {
-    let fps = |sum: &lod_layers_trial::Sum| match sum.ms() {
-        Some(ms) => aurora_i18n::number(1000.0 / ms.max(0.01), 1),
-        None => "–".to_owned(),
-    };
-    let signed = |percent: f64| format!("{}{}", if percent > 0.0 { "+" } else { "" }, aurora_i18n::number(percent, 1));
-    match (tried.change(), tried.hidden.gpu_ms(), tried.shown.gpu_ms()) {
-        (Some((percent, true)), Some(hidden), Some(shown)) => aurora_i18n::tr!(
-            "lod-repair-bar-trial-result",
-            hidden = aurora_i18n::number(hidden, 2),
-            shown = aurora_i18n::number(shown, 2),
-            percent = signed(percent),
-            fps_hidden = fps(&tried.hidden),
-            fps_shown = fps(&tried.shown)
-        ),
-        (Some((percent, _)), ..) => aurora_i18n::tr!(
-            "lod-repair-bar-trial-result-frames",
-            percent = signed(percent),
-            fps_hidden = fps(&tried.hidden),
-            fps_shown = fps(&tried.shown)
-        ),
-        (None, ..) => aurora_i18n::tr!("lod-repair-bar-trial-none").to_owned(),
-    }
-}
-
-/// The line of the measure of what outfits hide: its last answer.
-fn covered_text(covered: &Covered) -> String {
-    match *covered {
-        Covered::Nobody => aurora_i18n::tr!("lod-repair-bar-cover-none", metres = worn_cover::REACH as i64),
-        Covered::Failed => aurora_i18n::tr!("lod-repair-bar-cover-failed").to_owned(),
-        Covered::Found { avatars, cover } => {
-            let share = |n: u32| aurora_i18n::number(100.0 * f64::from(n) / f64::from(cover.triangles.max(1)), 1);
-            aurora_i18n::tr!(
-                "lod-repair-bar-cover-result",
-                avatars = avatars,
-                hidden = short_count(cover.hidden[0] as f32),
-                triangles = short_count(cover.triangles as f32),
-                percent = share(cover.hidden[0]),
-                deep = share(cover.hidden[1])
-            )
-        }
-    }
-}
-
 fn cost_text(cost: &Cost) -> (String, String) {
     if !cost.measured() {
         return ("–".to_owned(), "–".to_owned());
@@ -425,27 +274,14 @@ fn cost_text(cost: &Cost) -> (String, String) {
 }
 
 enum Action {
-    /// The two settings together, and the factor of the side they go to.
-    Global,
     Repair,
     Lighten,
     /// The lightened objects (true) or the repaired ones.
     Reveal(bool),
-    /// The factor with the generated levels (true) or without, and whether
-    /// the edit is over (a drag still goes on otherwise).
-    Factor(bool, f32, bool),
     /// What avatars wear as uploaded up close, or not.
     WornOriginal,
     /// The distance of that close-up, and whether the edit is over.
     WornDistance(f32, bool),
-    /// The lighter versions without their enclosed triangles, or with.
-    Shut,
-    /// Measure what the outfits of the nearest avatars hide.
-    Cover,
-    /// Count the layers of what every avatar present wears.
-    Layers,
-    /// Start the trial without the layers that count found, or stop it.
-    Trial,
 }
 
 /// What the scene draws now: the two settings, the level of detail
@@ -459,12 +295,6 @@ struct Shown {
     /// `Settings::lod_worn_original` and `lod_worn_distance`.
     worn_original: bool,
     worn_distance: f32,
-    /// `Scene::lod_shut`, and the objects drawn without their enclosed
-    /// triangles.
-    shut: bool,
-    shut_objects: usize,
-    /// The faces a trial hides (`Scene::layers_off`).
-    off: usize,
 }
 
 fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<Action> {
@@ -517,36 +347,8 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                     let color = if r.slow > 0 { p.ink } else { p.muted };
                     ui.label(egui::RichText::new(text).size(12.0).color(color));
                 }
-                if let Some(covered) = &state.covered {
-                    ui.label(egui::RichText::new(covered_text(covered)).size(12.0).color(p.ink));
-                }
-                if let Some(layered) = &state.layered {
-                    ui.label(egui::RichText::new(layered_text(layered)).size(12.0).color(p.ink));
-                }
-                if let Some(tried) = &state.tried {
-                    ui.label(egui::RichText::new(tried_text(tried)).size(12.0).color(p.ink));
-                }
                 ui.add_space(4.0);
                 // the controls last: the lines above come and go over them
-                let (factor_on, factor_off) = state.factors.unwrap_or((2.0, 4.0));
-                ui.horizontal(|ui| {
-                    let mut on = now.repair && now.lighten;
-                    let switch = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("lod-repair-bar-global"))
-                        .on_hover_text(aurora_i18n::tr!("lod-repair-bar-global-hint"));
-                    if switch.changed() {
-                        action = Some(Action::Global);
-                    }
-                    ui.add_space(8.0);
-                    for (with, value, label) in [
-                        (true, factor_on, aurora_i18n::tr!("lod-repair-bar-factor-on")),
-                        (false, factor_off, aurora_i18n::tr!("lod-repair-bar-factor-off")),
-                    ] {
-                        ui.label(egui::RichText::new(label).size(12.0).color(p.muted));
-                        if let Some((value, done)) = number_field(ui, value, FACTORS, 0.0125, "") {
-                            action = Some(Action::Factor(with, value, done));
-                        }
-                    }
-                });
                 egui::Grid::new("lod_repair_bar_rows")
                     .num_columns(2)
                     .spacing([12.0, 6.0])
@@ -587,77 +389,13 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                             }
                         });
                         ui.end_row();
-                        ui.add_enabled_ui(now.lighten, |ui| {
-                            let mut on = now.shut;
-                            let switch = widgets::switch_labeled(ui, p, &mut on, aurora_i18n::tr!("lod-repair-bar-shut"))
-                                .on_hover_text(aurora_i18n::tr!("lod-repair-bar-shut-hint"));
-                            if switch.changed() {
-                                action = Some(Action::Shut);
-                            }
-                        });
-                        let text = aurora_i18n::tr!("lod-repair-bar-shut-count", count = now.shut_objects);
-                        ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
-                        ui.end_row();
-                        let label = aurora_i18n::tr!("lod-repair-bar-cover");
-                        let hint = aurora_i18n::tr!(
-                            "lod-repair-bar-cover-hint",
-                            avatars = worn_cover::AVATARS,
-                            metres = worn_cover::REACH as i64
-                        );
-                        let idle = state.cover.is_none();
-                        let button = widgets::action_button_if(ui, p, "ruler", label, ActionKind::Flat, egui::vec2(0.0, 28.0), idle);
-                        if button.on_hover_text(hint).clicked() {
-                            action = Some(Action::Cover);
-                        }
-                        if let Some(measure) = &state.cover {
-                            let text = aurora_i18n::tr!("lod-repair-bar-cover-running", avatars = measure.avatars);
-                            ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
-                        }
-                        ui.end_row();
-                        let label = aurora_i18n::tr!("lod-repair-bar-layers");
-                        let hint = aurora_i18n::tr!("lod-repair-bar-layers-hint");
-                        let idle = state.layers.is_none() && state.trial.is_none();
-                        let button =
-                            widgets::action_button_if(ui, p, "stack-2-filled", label, ActionKind::Flat, egui::vec2(0.0, 28.0), idle);
-                        if button.on_hover_text(hint).clicked() {
-                            action = Some(Action::Layers);
-                        }
-                        if let Some(count) = &state.layers {
-                            let text = aurora_i18n::tr!("lod-repair-bar-layers-running", avatars = count.avatars);
-                            ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
-                        }
-                        ui.end_row();
-                        let (icon, label) = if state.trial.is_some() {
-                            ("player-stop-filled", aurora_i18n::tr!("lod-repair-bar-trial-stop"))
-                        } else {
-                            ("player-play-filled", aurora_i18n::tr!("lod-repair-bar-trial"))
-                        };
-                        let hint = aurora_i18n::tr!(
-                            "lod-repair-bar-trial-hint",
-                            turns = HALVES,
-                            seconds = lod_layers_trial::half().as_secs_f32().round() as i64
-                        );
-                        let ready = state.trial.is_some() || (now.off > 0 && state.layers.is_none());
-                        let button = widgets::action_button_if(ui, p, icon, label, ActionKind::Flat, egui::vec2(0.0, 28.0), ready);
-                        if button.on_hover_text(hint).clicked() {
-                            action = Some(Action::Trial);
-                        }
-                        let text = match &state.trial {
-                            Some(trial) if Trial::hides(trial.turn()) => {
-                                aurora_i18n::tr!("lod-repair-bar-trial-hidden", turn = trial.turn() + 1, turns = HALVES)
-                            }
-                            Some(trial) => aurora_i18n::tr!("lod-repair-bar-trial-shown", turn = trial.turn() + 1, turns = HALVES),
-                            None => aurora_i18n::tr!("lod-repair-bar-trial-faces", count = now.off),
-                        };
-                        ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
-                        ui.end_row();
                     });
             });
         });
     action
 }
 
-/// A field for a level of detail factor or a distance, within `bounds`:
+/// A field for a distance, within `bounds`:
 /// its new value, and whether the edit is over (the end of a drag is told
 /// even when its last frame moved nothing, for the settings to be saved
 /// once).
@@ -690,61 +428,46 @@ fn reveal_button(ui: &mut egui::Ui, p: &Palette, label: &str, hint: &str, enable
 }
 
 impl App {
+    /// Whether the bar shows: the setting, or the variable of this launch.
+    fn lod_repair_bar_shown(&self) -> bool {
+        self.settings.lod_test_bar || self.lod_repair_bar.shown
+    }
+
+    /// The repair and the lighter high levels as drawn: the settings, or the
+    /// pair of this launch (`State::launch`).
+    pub(super) fn lod_options(&self) -> (bool, bool) {
+        self.lod_repair_bar
+            .launch
+            .unwrap_or((self.settings.lod_repair, self.settings.lod_lighten))
+    }
+
+    /// Changes the two: the pair of this launch when there is one, the
+    /// settings otherwise. Whether the settings changed, and are to be saved.
+    pub(super) fn choose_lod_options(&mut self, repair: bool, lighten: bool) -> bool {
+        if let Some(launch) = &mut self.lod_repair_bar.launch {
+            *launch = (repair, lighten);
+            return false;
+        }
+        self.settings.lod_repair = repair;
+        self.settings.lod_lighten = lighten;
+        true
+    }
+
     /// The bar, and what its controls do.
     pub(super) fn show_lod_repair_bar(&mut self, ctx: &egui::Context, palette: &Palette) {
-        if !self.lod_repair_bar.shown {
+        if !self.lod_repair_bar_shown() {
             return;
         }
-        if let Some(answer) = self.lod_repair_bar.cover.as_ref().and_then(worn_cover::Measure::poll) {
-            self.lod_repair_bar.cover = None;
-            self.lod_repair_bar.covered = Some(match answer {
-                Some(report) => {
-                    report.log();
-                    Covered::Found {
-                        avatars: report.avatars.len(),
-                        cover: report.total(),
-                    }
-                }
-                None => {
-                    log::warn!("worn cover: the measure ended without a report");
-                    Covered::Failed
-                }
-            });
-        }
-        if let Some(answer) = self.lod_repair_bar.layers.as_ref().and_then(worn_layers::Count::poll) {
-            self.lod_repair_bar.layers = None;
-            self.lod_repair_bar.layered = Some(match answer {
-                Some(report) => {
-                    report.log();
-                    // (what a trial may hide from now on)
-                    self.scene.set_layers_off(&report.off);
-                    Layered::Found {
-                        avatars: report.avatars.len(),
-                        layers: report.total(),
-                    }
-                }
-                None => {
-                    log::warn!("worn layers: the count ended without a report");
-                    Layered::Failed
-                }
-            });
-        }
+        let (repair, lighten) = self.lod_options();
         let now = Shown {
-            repair: self.settings.lod_repair,
-            lighten: self.settings.lod_lighten,
+            repair,
+            lighten,
             factor: self.settings.lod_factor,
             repaired: self.scene.lod_repair_objects().len(),
             lightened: self.scene.lod_lightened_objects().len(),
             worn_original: self.settings.lod_worn_original,
             worn_distance: self.settings.lod_worn_distance,
-            shut: self.scene.lod_shut,
-            shut_objects: self.scene.lod_shut_objects(),
-            off: self.scene.layers_off.len(),
         };
-        let (factor_on, factor_off) = *self
-            .lod_repair_bar
-            .factors
-            .get_or_insert_with(|| first_factors(now.repair, now.lighten, now.factor));
         if let Some(&ms) = self.perf.frame_ms.back() {
             let gpu = self.last_render.gpu_ms;
             self.lod_repair_bar
@@ -753,57 +476,17 @@ impl App {
             let levels = r.rebuilt + r.reshaped + r.retextured + r.lightened + r.kept + r.high_lightened + r.high_kept;
             let at = Instant::now();
             self.lod_repair_bar.note(at, ms, r.ms + r.high_ms, levels);
-            if let Some(trial) = &mut self.lod_repair_bar.trial {
-                let frame = lod_layers_trial::Frame {
-                    ms,
-                    gpu_ms: gpu,
-                    elements: self.last_render.gpu_elements,
-                    triangles: self.last_render.triangles,
-                    blended: self.last_render.blend_triangles,
-                };
-                let step = trial.frame(at, &frame);
-                if step != Step::Same {
-                    // (the turn that just ended: all of them in a hidden one)
-                    let (hidden, found) = self.scene.layers_hidden_now();
-                    log::info!("worn layers trial: {hidden} of the {found} faces still worn were not drawn at the end of that turn");
-                }
-                match step {
-                    Step::Same => {}
-                    Step::Turn(hidden) => self.scene.hide_layers(hidden),
-                    Step::Done => {
-                        let tried = trial.result();
-                        tried.log(now.off);
-                        self.scene.hide_layers(false);
-                        self.lod_repair_bar.tried = Some(tried);
-                        self.lod_repair_bar.trial = None;
-                    }
-                }
-            }
             if self.lod_repair_bar.log_due(at) {
                 self.log_lod_repair_bar(&now);
             }
         }
         let mut save = true;
         match show(ctx, palette, &self.lod_repair_bar, &now) {
-            Some(Action::Global) => {
-                let (on, factor) = switched(now.repair, now.lighten, (factor_on, factor_off));
-                self.settings.lod_repair = on;
-                self.settings.lod_lighten = on;
-                self.settings.lod_factor = factor;
-            }
-            Some(Action::Repair) => self.settings.lod_repair = !now.repair,
-            Some(Action::Lighten) => self.settings.lod_lighten = !now.lighten,
+            Some(Action::Repair) => save = self.choose_lod_options(!now.repair, now.lighten),
+            Some(Action::Lighten) => save = self.choose_lod_options(now.repair, !now.lighten),
             Some(Action::Reveal(lightened)) => {
                 self.lod_repair_bar.reveal(Instant::now(), lightened);
                 save = false;
-            }
-            Some(Action::Factor(with, value, done)) => {
-                self.lod_repair_bar.factors = Some(if with { (value, factor_off) } else { (factor_on, value) });
-                // the factor of the side the settings are on is the one in use
-                if now.repair == with && now.lighten == with {
-                    self.settings.lod_factor = value;
-                }
-                save = done;
             }
             Some(Action::WornOriginal) => {
                 self.settings.lod_worn_original = !now.worn_original;
@@ -814,23 +497,6 @@ impl App {
                 self.lod_repair_bar.remeasure();
                 save = done;
             }
-            Some(Action::Shut) => {
-                self.scene.set_lod_shut(&mut self.world, !now.shut);
-                self.lod_repair_bar.remeasure();
-                save = false;
-            }
-            Some(Action::Cover) => {
-                self.measure_worn_cover();
-                save = false;
-            }
-            Some(Action::Layers) => {
-                self.count_worn_layers();
-                save = false;
-            }
-            Some(Action::Trial) => {
-                self.try_worn_layers();
-                save = false;
-            }
             None => save = false,
         }
         if save {
@@ -839,69 +505,6 @@ impl App {
         if self.lod_repair_bar.revealing(Instant::now()).is_some() {
             ctx.request_repaint();
         }
-    }
-
-    /// The bar's button: starts measuring what the outfits of the avatars
-    /// nearest to the camera hide (`Scene::measure_worn_cover`), unless a
-    /// measure is under way. Its answer is shown and logged when it comes
-    /// (`show_lod_repair_bar`).
-    pub(super) fn measure_worn_cover(&mut self) {
-        if self.lod_repair_bar.cover.is_some() {
-            return;
-        }
-        match self.scene.measure_worn_cover(&self.world, self.camera.position) {
-            Some(measure) => {
-                log::info!("worn cover: measuring the outfits of {} avatars", measure.avatars);
-                self.lod_repair_bar.cover = Some(measure);
-            }
-            None => {
-                log::info!("worn cover: no avatar within {} m wears a rigged mesh", worn_cover::REACH);
-                self.lod_repair_bar.covered = Some(Covered::Nobody);
-            }
-        }
-    }
-
-    /// The bar's button: starts counting the layers of what every avatar
-    /// present wears (`Scene::count_worn_layers`), unless a count is under
-    /// way or a trial hides some of them. Its answer is shown and logged
-    /// when it comes (`show_lod_repair_bar`).
-    pub(super) fn count_worn_layers(&mut self) {
-        if self.lod_repair_bar.layers.is_some() || self.lod_repair_bar.trial.is_some() {
-            return;
-        }
-        match self.scene.count_worn_layers(&self.world, self.camera.position) {
-            Some(count) => {
-                log::info!("worn layers: counting the layers of {} avatars", count.avatars);
-                self.lod_repair_bar.layers = Some(count);
-            }
-            None => {
-                log::info!("worn layers: no avatar present wears a rigged mesh");
-                self.lod_repair_bar.layered = Some(Layered::Nobody);
-            }
-        }
-    }
-
-    /// The bar's button: starts the trial without the layers the last
-    /// count found empty or able to merge (lod_layers_trial.rs), or stops
-    /// the one under way, the layers shown again. Its turns and its
-    /// answer are logged, and the answer shown (`show_lod_repair_bar`).
-    pub(super) fn try_worn_layers(&mut self) {
-        if self.lod_repair_bar.trial.take().is_some() {
-            self.scene.hide_layers(false);
-            log::info!("worn layers trial: stopped, the layers are shown again");
-            return;
-        }
-        if self.scene.layers_off.is_empty() || self.lod_repair_bar.layers.is_some() {
-            return;
-        }
-        let half = lod_layers_trial::half();
-        log::info!(
-            "worn layers trial: {} faces hidden and shown by turns, {HALVES} turns of {:.0} s, the first third of each left out",
-            self.scene.layers_off.len(),
-            half.as_secs_f32()
-        );
-        self.lod_repair_bar.tried = None;
-        self.lod_repair_bar.trial = Some(Trial::new(Instant::now(), half));
     }
 
     /// The bar's measures in the log, every `RECENT`: the mode shown, the
@@ -929,8 +532,7 @@ impl App {
             .collect();
         let r = state.recently().unwrap_or_default();
         log::info!(
-            "lod repair bar: shown {} (repair {}, lighten {}, factor {}, avatars as uploaded closer than {}, \
-             hidden triangles left out {}: {} objects); \
+            "lod repair bar: shown {} (repair {}, lighten {}, factor {}, avatars as uploaded closer than {}); \
              means: {}; last {:.0} s: {:.0} ms of mesh jobs, {} levels, {} frames over {SLOW_MS} ms, longest {:.0} ms",
             mode(now.repair, now.lighten),
             now.repair,
@@ -941,8 +543,6 @@ impl App {
             } else {
                 "off".to_owned()
             },
-            now.shut,
-            now.shut_objects,
             if modes.is_empty() {
                 "none yet".to_owned()
             } else {
@@ -960,7 +560,7 @@ impl App {
     /// (every face of each): those drawn with a repaired level, or from a
     /// lighter high level.
     pub(super) fn lod_repair_revealed(&self) -> Vec<usize> {
-        if !self.lod_repair_bar.shown {
+        if !self.lod_repair_bar_shown() {
             return Vec::new();
         }
         match self.lod_repair_bar.revealing(Instant::now()) {
@@ -1034,20 +634,6 @@ mod tests {
         state.frame(0, 2.0, 10.0, 1_000_000, None);
         assert_eq!(state.costs[0].factor, 2.0);
         assert!((state.costs[0].ms - 10.0).abs() < 1e-3 && (state.costs[0].triangles - 1e6).abs() < 1.0);
-    }
-
-    /// The global switch starts at 2 with the generated levels and 4
-    /// without; the side the settings are on keeps the factor in use.
-    #[test]
-    fn the_global_switch_starts_from_the_factor_in_use() {
-        assert_eq!(first_factors(true, true, 2.0), (2.0, 4.0));
-        assert_eq!(first_factors(true, true, 3.0), (3.0, 4.0));
-        assert_eq!(first_factors(false, false, 1.5), (2.0, 1.5));
-        assert_eq!(first_factors(true, false, 3.0), (2.0, 4.0));
-        // off from both on, with the factor of that side; on from anything else
-        assert_eq!(switched(true, true, (2.0, 4.0)), (false, 4.0));
-        assert_eq!(switched(false, false, (2.0, 4.0)), (true, 2.0));
-        assert_eq!(switched(true, false, (1.5, 3.0)), (true, 1.5));
     }
 
     /// The graphics card's time is a mean of the frames that have one; a

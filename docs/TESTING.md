@@ -6084,8 +6084,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
 | `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
-| `AURORA_DEMO_LOD_FILE=<path>` | With `AURORA_DEMO_LOD_REPAIR=field`: the mesh of the rows is this glTF or COLLADA file of the tester's, in place of the knot; with `worn`: the avatars wear it rigged to their chest, at the knot's size |
-| `AURORA_DEMO_LOD_GLASS=<faces>` or `<faces>@<frame>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: these faces of the objects (their numbers, with commas) are of glass, blended at half their colour, each face of the models of `AURORA_DEMO_LOD_FILE` kept apart |
+| `AURORA_DEMO_LOD_FILE=<path>` | With `AURORA_DEMO_LOD_REPAIR=field`: the mesh of the rows is this glTF or COLLADA file of the tester's, in place of the knot |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
@@ -6402,7 +6401,8 @@ both open states and the selection count. Capture at frame 620.
   bake ranks under the face it lies on again.
 - **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
   a round base (`demo_lod_repair.rs`), as three mesh assets with the faults
-  that "Repair poor levels of detail" (Preferences › Graphics) looks for:
+  that "Repair poor levels of detail" (Preferences › Graphics,
+  "Mesh optimization") looks for:
   **collapsed** (orange), whose medium, low and lowest levels are two
   triangles a face, **heavy** (blue), whose four levels are the high one,
   and **wrong shape** (green), whose medium, low and lowest levels are a
@@ -6417,9 +6417,12 @@ both open states and the selection count. Capture at frame 620.
   the green one of the left is a ball and the one next to it a knot. In
   the near row the six knots must look the same: the second, the fourth
   and the sixth are drawn from the lighter version of their high level
-  ("Lighten dense meshes seen from a distance"). The copies "as uploaded"
+  ("Lighten dense meshes seen from a distance"). The two settings are off
+  by default: the scenario draws with both on for its launch, whatever
+  Preferences say, and saves nothing; the switches of the test bar change
+  them for that launch, those of Preferences do nothing in it. The copies "as uploaded"
   are meshes held in memory, which are never repaired nor lightened; with
-  the settings off (or the switches of `AURORA_LOD_REPAIR_BAR=1`) the
+  the switches of `AURORA_LOD_REPAIR_BAR=1` off the
   three repaired columns are drawn as uploaded too. `switch` does it by itself: off at frame 600, on again at
   frame 780 (capture frames 700 and 900), and the bar's buttons pressed at
   frame 620 (the repaired objects: the flash is strongest around frame
@@ -6457,23 +6460,6 @@ both open states and the selection count. Capture at frame 620.
   stands 3 to 18 m away: the knots must look the same with
   `AURORA_LOD_HIGH_BANDS=0` and without, the counts of the log moving to
   the lighter versions.
-  The objects of `field` are rezzed in the world: they leave their
-  enclosed triangles out only with `AURORA_LOD_SHUT=all` (by default only
-  what an avatar wears and rigged meshes do, as in `worn`).
-  `AURORA_DEMO_LOD_GLASS=<faces>` (with `field` or `worn`) blends the
-  faces of these numbers at half their colour, as a cabinet has glass
-  doors (each face of the models of `AURORA_DEMO_LOD_FILE` is then kept
-  apart, up to eight, where they are otherwise joined by material; a
-  value that names none, `none`, keeps them all opaque): the triangles enclosed in the closed shells of the other faces
-  alone are still left out (the count of objects "without their enclosed
-  triangles" in the log), and nothing behind the glass may be missing:
-  compare a capture with `AURORA_LOD_SHUT=off`. `<faces>@<frame>` turns
-  them to glass at that frame, as a script hides a shell of an object
-  already drawn without what it encloses: a capture one to three frames
-  later must show the inside as with `AURORA_LOD_SHUT=off` (the objects
-  draw the high level as uploaded until the version for the faces left
-  opaque is made; the counts are written 1, 2, 3, 5, 10, 30 and 120
-  frames after).
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -15042,13 +15028,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
-| `AURORA_DEMO_LOD_SHUT=<frame>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: the triangles no eye can see are drawn again at that frame and left out again 120 frames later, as the switch of the bar does |
-| `AURORA_DEMO_LOD_COVER=<frame>` | With `AURORA_DEMO_LOD_REPAIR=worn` and `AURORA_LOD_REPAIR_BAR=1`: the bar's measure of what the outfits of the nearest avatars hide starts at that frame, as its button does |
-| `AURORA_DEMO_LOD_LAYERS=<frame>` | With `AURORA_DEMO_LOD_REPAIR=worn` and `AURORA_LOD_REPAIR_BAR=1`: the bar's count of the layers of what every avatar present wears starts at that frame, as its button does, and the knot they wear has a second face a millimetre over the first |
-| `AURORA_DEMO_LOD_LAYERS_TRIAL=<frame>` | After that count: the bar's trial without the layers it found starts at that frame, as its button does |
-| `AURORA_LOD_LAYERS_HALF=<seconds>` | How long each turn of that trial lasts (30 s; 0.5 to 600) |
-| `AURORA_LOD_SHUT=off` or `all` | `off`: what avatars wear and rigged meshes draw a dense high level and its lighter versions with the triangles enclosed in the closed shells of their opaque faces (`mesh_lod::enclosed`, `meshes::SHUT`), to compare; the bar of `AURORA_LOD_REPAIR_BAR=1` has a switch that starts from it. `all`: the objects rezzed in the world leave them out too (they draw every triangle by default), to measure |
-| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, the close-up of avatars (as uploaded or not, and its distance), a switch for the triangles no eye can see (left out or drawn), and a button that measures what the outfits of the nearest avatars hide |
+| `AURORA_LOD_REPAIR_BAR=1` | For a launch, the bar of Preferences › Graphics, "Mesh optimization": "Show the optimizations test bar" (off by default): at the bottom of the screen, for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
@@ -16495,7 +16475,9 @@ What the inventory must show with these scenarios:
   1600 × 900 and the frame is drawn again in the sorted order (the image
   stays the same as with `AURORA_OIT=0`). In `perf summary`, compare
   `g_transparent` with `AURORA_OIT=0` and `1`, `AURORA_AA=3` and `6`.
-- **`AURORA_LOD_REPAIR_BAR=1`** (`app/lod_repair_bar.rs`): on the grid or
+- **`AURORA_LOD_REPAIR_BAR=1`** (`app/lod_repair_bar.rs`; the same bar as
+  Preferences › Graphics, "Mesh optimization": "Show the optimizations test
+  bar", for one launch and without touching the settings): on the grid or
   in demo mode (with `AURORA_DEMO_LOD_REPAIR=1`), a bar above the bottom
   bar. Its two switches are the settings "Repair poor levels of detail"
   and "Lighten dense meshes seen from a distance" of Preferences ›
@@ -16506,15 +16488,9 @@ What the inventory must show with these scenarios:
   changes and makes them flash for 2.4 s with the overlay of a selected
   face: the objects drawn with a level the repair replaces, in either
   mode, and the objects drawn now from the lighter version of their high
-  level (none while that setting is off, nor up close). Over them, the
-  switch "Level of detail optimisation" turns the two settings on or off
-  together and sets the level of detail factor of Preferences › Graphics
-  to the value of the field of that side: 2 with the settings on and 4
-  with them off by default (the side the settings are on when the bar is
-  first shown starts from the factor in use). One click then compares the
-  generated levels at a low factor with the uploaded levels at a high one.
-  A field changed while its side is the one shown changes the factor at
-  once. Under the two settings, a third row is for what avatars wear: the
+  level (none while that setting is off, nor up close). Nothing in the bar
+  changes the level of detail factor of Preferences › Graphics: it stays
+  as the user set it. Under the two settings, a third row is for what avatars wear: the
   switch "Avatars as uploaded closer than" and the distance in a field
   (the settings "Keep what avatars wear as uploaded up close" and
   "Close-up distance for avatars" of Preferences › Graphics; 2.5 m by
@@ -16526,64 +16502,7 @@ What the inventory must show with these scenarios:
   the two versions in a close-up. A change starts the means of the
   combinations with the lighter high levels again. The switches, the
   factor and the distance are saved like the settings they are: put the
-  factor back before leaving if the test changed it. A fourth row has the
-  switch "Leave out hidden triangles" and the number of objects drawn now
-  without the triangles enclosed in their opaque parts (what avatars
-  wear and rigged meshes; rezzed objects only with `AURORA_LOD_SHUT=all`):
-  off, every object draws them again at once (as with `AURORA_LOD_SHUT=off`, which sets
-  where the switch starts), to compare an object with glass, an avatar
-  and what it wears with and without. It is not a setting and lasts for
-  the run; it starts the means again too, and the log line names it.
-  `AURORA_DEMO_LOD_SHUT=<frame>` flips it in the demo (off at that frame,
-  on again 120 frames later): the log counts the objects drawn without
-  their enclosed triangles 1, 2, 3, 5, 10 and 30 frames after each (none
-  two frames after it goes off, all of them again once it is back). A
-  fifth row has the button "Measure what outfits hide": for the 6 avatars
-  nearest to the camera within 30 m, the rigged meshes they wear are posed
-  on the processor as their skeletons pose them now (their high levels as
-  uploaded, their faces as drawn now), looked at from 256 directions, and
-  their triangles no eye outside reaches are counted
-  (`scene/worn_cover.rs`, `mesh_lod::cover`): a body under opaque clothes.
-  Nothing is drawn differently: it tells what leaving them out would save.
-  A line then comes above the controls with the triangles more than 1 mm
-  under an opaque cover and the share more than 5 mm under it; the log
-  (the `worn cover:` lines) has each avatar, its attachments by what they
-  hide (ours by their inventory names, the others' by their attachment
-  point) and the counts at 1, 5 and 20 mm. It runs on a thread of its own
-  and takes the processor for a few seconds. What is not rigged and the
-  system body neither cover nor count. `AURORA_DEMO_LOD_COVER=<frame>`
-  presses it in the demo. A sixth row has the button "Count the layers of
-  bodies", on every avatar present (`scene/worn_layers.rs`): a layer is a
-  blended or cut-out face of a rigged mesh that lies within 5 mm of faces
-  at least as opaque, as the tattoo layers of a mesh body lie on its
-  skin. The line above the controls gives their faces and triangles, the
-  empty ones (a texture with no visible texel that is not the transparent
-  texture), those that could be merged into the face under them and the
-  others; the log (the `worn layers:` lines, each count as
-  faces/triangles/square metres) has each avatar and its attachments, the
-  layers by what merging them would take (colour alone, with their maps,
-  a glow, other texture coordinates, another material system, an animated
-  texture), what the merging ones lie on and their gaps. Nothing is drawn
-  differently. `AURORA_DEMO_LOD_LAYERS=<frame>` presses it in the demo,
-  where the knot of `worn`, coarser then, has a second face a millimetre over the
-  first, with its texture coordinates: a layer that merges by colour once
-  it is of glass (`AURORA_DEMO_LOD_GLASS=1`), none while it is opaque.
-  A seventh row has the button "Try without the layers that merge",
-  once a count found some: the layers found empty or able to merge are
-  hidden and shown by turns, eight turns of 30 s
-  (`AURORA_LOD_LAYERS_HALF=<seconds>`), shown first, and the frames of
-  each turn are kept past its first third. The picture is wrong while
-  they are hidden (a skin without its layers): it is a measure of what
-  drawing them costs, the most that merging them could save. Keep the
-  camera still meanwhile. The line above the controls gives the time of
-  the graphics card and the frame rate without and with them; the log
-  (the `worn layers trial:` lines) has each turn and both sides, with
-  the graphics card's time by kind of element and the triangles, all
-  and blended. The button stops a trial under way, and a count cannot
-  start during one. `AURORA_DEMO_LOD_LAYERS_TRIAL=<frame>` presses it in
-  the demo.
-  The
-  lines at
+  factor back before leaving if the test changed it. The lines at
   the top of the bar give the level of detail factor, the frame rate and
   the triangles drawn for each combination of the two switches shown so
   far, a mean of the last 240 frames shown that way (the 45 frames after a

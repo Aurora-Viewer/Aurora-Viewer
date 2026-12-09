@@ -264,9 +264,6 @@ pub(super) struct SyncCtx<'a> {
     /// level is drawn.
     lod_repair: bool,
     lod_lighten: bool,
-    /// `Scene::lod_shut` and `lod_shut_rezzed`.
-    lod_shut: bool,
-    lod_shut_rezzed: bool,
     /// `Scene::worn_near`.
     worn_near: Option<f32>,
     /// A level is kept within the margin of lod_fade.rs (its setting).
@@ -537,13 +534,12 @@ impl SyncCtx<'_> {
             hud,
             self.level_for(idx, o, radius, distance),
         );
-        Some(self.variant(idx, o, lod, (radius, distance, worn), hud))
+        Some(self.variant(idx, o, lod, (radius, distance, worn)))
     }
 
     /// The geometry of the object at level `lod`, of the variant the
     /// settings ask for at this size on screen (`Scene::mesh_variant`).
-    fn variant(&self, idx: usize, o: &Object, lod: u8, metrics: (f32, f32, bool), hud: bool) -> Option<GeomKey> {
-        let (radius, distance, worn) = metrics;
+    fn variant(&self, idx: usize, o: &Object, lod: u8, (radius, distance, worn): (f32, f32, bool)) -> Option<GeomKey> {
         let lightened = super::mesh_inspection::high_lightened(
             self.mesh_lod_overrides,
             o,
@@ -551,61 +547,7 @@ impl SyncCtx<'_> {
             lod,
             self.band_for(idx, radius, distance, worn),
         );
-        let key = Scene::object_geom_key(o, lod);
-        let lightened = self.shut(idx, o, key, lightened, metrics, hud);
-        Scene::mesh_variant(self.meshes, self.lod_repair, lightened, key)
-    }
-
-    /// `lightened` (a lighter version of the high level, `high_lightened`;
-    /// 0: as uploaded) with `meshes::SHUT` when the object may draw it
-    /// without the triangles enclosed in its shells, which no eye outside
-    /// them can see, at full detail too: the lighter versions are on and
-    /// the mesh inspector forces no level (`high_lightened`), the object
-    /// is worn by an avatar or rigged (`scene::shut_allowed`; one rezzed in
-    /// the world draws every triangle), it has opaque faces (`scene::shut_opaque`, which make the shells: the
-    /// mesh keeps a set of versions for them, `MeshStreamer::shell_set`)
-    /// and is no HUD attachment, and the camera stands outside its
-    /// bounding sphere (`scene::shut_distance`). Anywhere else an enclosed
-    /// triangle could be seen: through a face that lets the eye through,
-    /// from inside a shell. A rigged mesh has such triangles only where
-    /// they are bound to its joints as their shell is
-    /// (`mesh_lod::enclosed`), so it may be worn and bend; its sphere is
-    /// its skeleton's (`lod_frame`: the avatar's, an animated object's
-    /// box), and the one its last sync placed it in as posed
-    /// (`ObjGpu::center`), with room for the pose to move until the next.
-    pub(super) fn shut(
-        &self,
-        idx: usize,
-        o: &Object,
-        key: Option<GeomKey>,
-        lightened: u8,
-        (radius, distance, worn): (f32, f32, bool),
-        hud: bool,
-    ) -> u8 {
-        let Some(GeomKey::Mesh { id, lod: 3, .. }) = key else {
-            return lightened;
-        };
-        let wanted = self.lod_lighten
-            && super::high_bands_drawn() > 0
-            && !self.mesh_lod_overrides.contains_key(&o.key)
-            && !hud
-            && self.lod_shut
-            && distance > super::shut_distance(radius);
-        let set = self
-            .gpu
-            .get(idx)
-            .filter(|g| {
-                wanted
-                    && super::shut_allowed(worn, g.rigged, self.lod_shut_rezzed)
-                    && (!g.rigged
-                        || g.radius <= 0.0
-                        || self.eye.distance(g.center) > super::shut_distance(g.radius) + super::SHUT_POSE_SLACK)
-            })
-            .and_then(|g| self.meshes.shell_set(&id, super::shut_opaque(g)));
-        match set {
-            Some(set) => lightened | super::meshes::shut_series(set),
-            None => lightened,
-        }
+        Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
     }
 
     /// What this frame's sync does with an object. A transform-only update
@@ -656,7 +598,7 @@ impl SyncCtx<'_> {
             hud,
             self.level_for(idx, o, metrics.0, metrics.1),
         );
-        let Some(key) = self.variant(idx, o, lod, metrics, hud) else {
+        let Some(key) = self.variant(idx, o, lod, metrics) else {
             return full();
         };
         if g.wanted_geom != Some(key) || g.geom != Some(key) {
@@ -767,8 +709,6 @@ impl Scene {
             fov_y: self.fov_y,
             lod_repair: self.lod_repair,
             lod_lighten: self.lod_lighten,
-            lod_shut: self.lod_shut,
-            lod_shut_rezzed: self.lod_shut_rezzed,
             worn_near: self.worn_near,
             lod_margin: self.lod_fade.enabled,
             mesh_lod_overrides: &self.mesh_lod_overrides,

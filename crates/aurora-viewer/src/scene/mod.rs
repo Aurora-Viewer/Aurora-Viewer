@@ -139,8 +139,6 @@ pub mod water;
 mod water_contacts;
 mod water_effects;
 pub mod wind_sound;
-pub mod worn_cover;
-pub mod worn_layers;
 
 use crate::far_terrain::objects as far_objects;
 use crate::fast_hash::{FastMap, FastSet};
@@ -194,9 +192,7 @@ pub enum GeomKey {
         /// when the level was first built generated, generated when it was
         /// first built as uploaded), for the high level its lighter version
         /// drawn the largest; 2 up to `HIGH_BANDS` the coarser lighter
-        /// versions of the high level, drawn smaller (`high_band`); with
-        /// `meshes::SHUT`, the same versions made without the triangles
-        /// enclosed in the mesh's shells, for opaque objects.
+        /// versions of the high level, drawn smaller (`high_band`).
         alt: u8,
     },
     /// A Linden tree of a species (`aurora_prim::tree`), shared by every
@@ -528,13 +524,6 @@ pub struct ObjGpu {
     /// Geometry faces the records were built for (fully transparent faces
     /// get no record, so `faces` can be shorter).
     pub built_faces: usize,
-    /// The faces of the object taken as opaque when its geometry was last
-    /// chosen (`shut_opaque`): a version without its enclosed triangles
-    /// (`meshes::SHUT`) is chosen again when its faces say otherwise.
-    pub shut_opaque: Option<u8>,
-    /// The base texture of every face has shown its first pixels
-    /// (`textures_known`): its alpha class is no longer a guess.
-    pub tex_known: bool,
     pub is_avatar: bool,
     pub parcel_hidden: bool,
     /// Left out by a hidden rendering type (`render_types`), the avatar
@@ -607,7 +596,7 @@ impl ObjGpu {
     /// another level.
     pub fn high_variant(&self) -> Option<u8> {
         match self.wanted_geom.or(self.geom) {
-            Some(GeomKey::Mesh { lod: 3, alt, .. }) => Some(meshes::band_of(alt)),
+            Some(GeomKey::Mesh { lod: 3, alt, .. }) => Some(alt),
             _ => None,
         }
     }
@@ -1169,9 +1158,6 @@ pub struct Scene {
     /// class only the faces using it are classified again.
     slot_users: std::collections::BTreeSet<(u32, u32)>,
     alpha_changes_tmp: Vec<u32>,
-    /// Objects whose faces turned opaque or stopped being since their
-    /// geometry was chosen (`ObjGpu::shut_opaque`): synced again.
-    shut_recheck: Vec<usize>,
     /// `rebuild_reslotted`'s list, kept for its room.
     reslotted_tmp: Vec<Uuid>,
     /// Main-thread time a frame gives to the full syncs that can wait
@@ -1386,18 +1372,6 @@ pub struct Scene {
     /// distance). None: from its lighter version at any distance. Changed
     /// with `set_lod_options`.
     pub worn_near: Option<f32>,
-    /// The lighter versions made without their enclosed triangles are
-    /// drawn (`AURORA_LOD_SHUT=off`: not, to compare; the switch of
-    /// AURORA_LOD_REPAIR_BAR). Changed with `set_lod_shut`.
-    pub lod_shut: bool,
-    /// Objects rezzed in the world draw these versions too
-    /// (`AURORA_LOD_SHUT=all`, to measure). By default only what an avatar
-    /// wears and rigged meshes do (`shut_allowed`).
-    pub lod_shut_rezzed: bool,
-    /// The faces a trial of the layers avatars wear hides
-    /// (worn_layers.rs, the bar of AURORA_LOD_REPAIR_BAR): none hidden
-    /// unless a trial runs.
-    pub layers_off: worn_layers::Off,
     pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
@@ -2337,7 +2311,6 @@ impl Scene {
             preview_images: HashMap::new(),
             slot_users: Default::default(),
             alpha_changes_tmp: Vec::new(),
-            shut_recheck: Vec::new(),
             reslotted_tmp: Vec::new(),
             sync_budget: std::time::Duration::from_millis(1),
             geom_trash: Default::default(),
@@ -2433,9 +2406,6 @@ impl Scene {
             lod_repair: true,
             lod_lighten: true,
             worn_near: Some(WORN_NEAR),
-            lod_shut: shut_versions(),
-            lod_shut_rezzed: shut_rezzed(),
-            layers_off: worn_layers::Off::default(),
             screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
@@ -2564,7 +2534,13 @@ impl Scene {
             // the skin bindings go with the last detail level of the mesh:
             // an object drawn with them holds one of its geometries
             if let GeomKey::Mesh { id, .. } = key
-                && !(0..4u8).any(|lod| meshes::variants().any(|alt| self.geoms.contains_key(&GeomKey::Mesh { id, lod, alt })))
+                && !(0..4 * (HIGH_BANDS + 1)).any(|i| {
+                    self.geoms.contains_key(&GeomKey::Mesh {
+                        id,
+                        lod: i & 3,
+                        alt: i >> 2,
+                    })
+                })
             {
                 self.skin_binds.release(&id);
                 // no object wants it any more: a download still waiting goes
@@ -2880,22 +2856,6 @@ impl Scene {
                     {
                         self.geom_pending = self.geom_pending.saturating_sub(1);
                     }
-                }
-                JobResult::GeometrySame { key } => {
-                    if let GeomKey::Mesh { id, lod, alt } = key {
-                        self.meshes.on_geometry_done(&id, lod, alt);
-                    }
-                    // (as `geom_gc` drops an entry: what waited for it asks
-                    // again, for another variant)
-                    if self
-                        .geoms
-                        .get(&key)
-                        .is_some_and(|e| e.refs == 0 && matches!(e.state, GeomState::Pending))
-                    {
-                        self.geoms.remove(&key);
-                        self.geom_pending = self.geom_pending.saturating_sub(1);
-                    }
-                    self.sets.geometry_changed(sync_plan::wait_token(&key));
                 }
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
@@ -3816,12 +3776,6 @@ impl Scene {
     /// the anchors written here (anchors.rs) and is not visited.
     pub fn sync(&mut self, renderer: &mut Renderer, world: &mut World, view: &CullView) {
         self.finish_mesh_lod_resets(world, Instant::now());
-        for idx in std::mem::take(&mut self.shut_recheck) {
-            if let Some(object) = world.objects.get_mut_untracked(idx) {
-                object.render.needs_records = true;
-                self.sets.dirty.insert(idx);
-            }
-        }
         self.update_surface_protection(world);
         if self.parcel_visibility_version != world.parcel_visibility.version {
             self.parcel_visibility_version = world.parcel_visibility.version;
@@ -4216,27 +4170,8 @@ impl Scene {
         // the objects using them (rez.rs) instead of walking them all.
         self.textures.take_first_texels(&mut changed);
         self.rez_first_texels(renderer, &changed);
-        // (a mesh whose last texture has come may be opaque for good:
-        // `shut_opaque`)
-        for &slot in &changed {
-            for &(_, idx) in self.slot_users.range((slot, 0)..=(slot, u32::MAX)) {
-                let idx = idx as usize;
-                if let Some(g) = self.gpu.get_mut(idx)
-                    && !g.tex_known
-                    && g.high_variant().is_some()
-                {
-                    g.tex_known = textures_known(&self.textures, g);
-                    if shut_changed(g) {
-                        self.shut_recheck.push(idx);
-                    }
-                }
-            }
-        }
         changed.clear();
         self.textures.take_alpha_changes(&mut changed);
-        // (a trial of the layers avatars wear hid them or shows them
-        // again: worn_layers.rs)
-        changed.append(&mut self.layers_off.slots);
         if !changed.is_empty() {
             self.reclassify_slots(renderer, &changed);
             changed.clear();
@@ -4327,12 +4262,6 @@ impl Scene {
                         continue;
                     }
                     let (pass, pool) = face_mode(f, alpha, channel, neither_rigged_nor_hud);
-                    // (a layer a trial hides: worn_layers.rs)
-                    let pass = if self.layers_off.hides(idx, f.te_index) {
-                        Pass::Hidden
-                    } else {
-                        pass
-                    };
                     // Aurora Weather's foliage, set or cleared with the slot's
                     // verdict (a reused slot's new texture may not be leaves)
                     let leafy = leafy_slot(foliage, alpha, slot);
@@ -4368,10 +4297,6 @@ impl Scene {
                     self.list_index.set(idx, g);
                     // (a face that became see-through, or stopped being)
                     self.pick.changed(idx);
-                    g.tex_known = textures_known(&self.textures, g);
-                    if shut_changed(g) {
-                        self.shut_recheck.push(idx);
-                    }
                 }
             }
         }
@@ -4406,12 +4331,7 @@ impl Scene {
                 self.slot_users.insert((f.base_slot, idx as u32));
             }
             let (pass, pool) = face_mode(f, alpha, channel, neither_rigged_nor_hud);
-            // (a layer a trial hides: worn_layers.rs)
-            f.pass = if self.layers_off.hides(idx, f.te_index) {
-                Pass::Hidden
-            } else {
-                pass
-            };
+            f.pass = pass;
             f.glow_pool = pool;
             let mode = f.record_flags();
             // (a new record has rank 0: only another one is written)
@@ -4438,10 +4358,6 @@ impl Scene {
             }
         }
         g.special = is_special(&g.faces);
-        g.tex_known = textures_known(&self.textures, g);
-        if shut_changed(g) {
-            self.shut_recheck.push(idx);
-        }
     }
 
     /// Keep `light_objects` in step with an object's light parameters.
@@ -4534,18 +4450,7 @@ impl Scene {
                 .objects
                 .get(idx)
                 .and_then(|o| plants::plant_slack(o, distance, self.tree_lod_factor, self.lod_factor));
-            let mut slack =
-                plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
-            // (an object with opaque faces drawing the high level of a
-            // mesh: the camera may cross its bounding sphere, where `SHUT`
-            // versions stop)
-            if self
-                .gpu
-                .get(idx)
-                .is_some_and(|g| g.shut_opaque.is_some_and(|faces| faces != 0) && g.high_variant().is_some())
-            {
-                slack = slack.min((distance - shut_distance(radius)).abs());
-            }
+            let slack = plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
             self.sets.lod.watch(idx, slack);
         }
     }
@@ -4702,34 +4607,6 @@ impl Scene {
     }
 
     fn sync_object(&mut self, renderer: &mut Renderer, world: &mut World, idx: usize, now: Instant, view: &CullView, xf: Option<Xf>) {
-        self.sync_object_once(renderer, world, idx, now, view, xf);
-        // Its geometry is chosen before its faces are built. When the
-        // faces just built no longer hide what the version bound leaves
-        // out (a face of its shells turned to glass or was hidden in this
-        // very update), it is chosen again now, with the faces as they
-        // are: a frame later the inside would be missing meanwhile, and
-        // the full syncs of a frame are counted.
-        if self.gpu.get(idx).is_some_and(|g| self.shut_exposed(g)) {
-            self.sync_object_once(renderer, world, idx, now, view, xf);
-        }
-    }
-
-    /// The object draws a version of its mesh without enclosed triangles
-    /// (`meshes::SHUT`) whose shells its faces, as built last, no longer
-    /// close (`shut_opaque`).
-    fn shut_exposed(&self, g: &ObjGpu) -> bool {
-        let Some(GeomKey::Mesh { id, lod: 3, alt }) = g.geom else {
-            return false;
-        };
-        alt & meshes::SHUT != 0
-            && match (self.meshes.shell_faces(&id, alt), shut_opaque(g)) {
-                (_, u8::MAX) => false,
-                (aurora_assets::mesh_lod::enclosed::ALL, _) => true,
-                (shell, opaque) => shell & !u32::from(opaque) != 0,
-            }
-    }
-
-    fn sync_object_once(&mut self, renderer: &mut Renderer, world: &mut World, idx: usize, now: Instant, view: &CullView, xf: Option<Xf>) {
         let parcel_visibility = world.parcel_object_visibility(idx);
         if parcel_visibility != Some(true) {
             if let Some(mut g) = self.gpu.get_mut(idx).map(std::mem::take) {
@@ -4814,17 +4691,6 @@ impl Scene {
             // (before its levels are built: their error is the avatar's)
             self.meshes.mark_worn(&id);
         }
-        // (an object that never draws these versions is not looked at again
-        // when its faces or the camera's side of its sphere change)
-        let opaque = self
-            .gpu
-            .get(idx)
-            .filter(|g| shut_allowed(worn, g.rigged, self.lod_shut_rezzed))
-            .map(shut_opaque);
-        let lightened =
-            self.sync_ctx(world, &renderer.records, view.eye, now)
-                .shut(idx, o, key, lightened, (lod_radius, lod_dist, worn), hud);
-        self.gpu[idx].shut_opaque = opaque;
         let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, key);
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
@@ -4892,21 +4758,6 @@ impl Scene {
                 if self.gpu[idx].geom != Some(k) {
                     bind_new = Some(k);
                 }
-            } else if let (Some(GeomKey::Mesh { id, lod: 3, alt: held }), GeomKey::Mesh { id: asked, lod: 3, alt }) =
-                (self.gpu[idx].geom, k)
-                && id == asked
-                && held & meshes::SHUT != 0
-                && meshes::series_of(held) != meshes::series_of(alt)
-            {
-                // The version bound leaves out triangles the object may
-                // show now (a face of its shells turned to glass or was
-                // hidden, the camera came inside its sphere) and the one
-                // it asks for is not made yet: the high level as uploaded
-                // meanwhile, which every mesh is built as first.
-                let whole = GeomKey::Mesh { id, lod: 3, alt: 0 };
-                if obj.is_some_and(|obj| self.request_geom(whole, obj, need)) {
-                    bind_new = Some(whole);
-                }
             } else if self.geom_failed(&k) {
                 // fall back to any other LOD already loaded
             }
@@ -4939,17 +4790,9 @@ impl Scene {
         self.gpu[idx].sculpt_wait = sculpt_wait.filter(|_| self.gpu[idx].geom != wanted);
         if let Some(k) = bind_new {
             // (another level of the same shape may fade: lod_fade.rs keeps
-            // the old geometry referenced until the fade is over. Not a
-            // version without the enclosed triangles that a face of the
-            // object now shows through: it would stay drawn, incomplete,
-            // for the time of the fade, so it goes at once, with the level
-            // that was still fading out before it)
-            let exposed = self.shut_exposed(&self.gpu[idx]);
-            if exposed && let Some(fade) = self.lod_fade.take(idx) {
-                self.end_lod_fade(renderer, idx, fade, true);
-            }
+            // the old geometry referenced until the fade is over)
             if let Some(old) = self.gpu[idx].geom
-                && (exposed || !self.start_lod_fade(renderer, idx, (old, k), hud, now))
+                && !self.start_lod_fade(renderer, idx, (old, k), hud, now)
             {
                 self.geom_unref(old);
             }
@@ -8109,86 +7952,6 @@ struct AvatarSkeleton {
 /// texture-entry alpha. A glTF material ignores the texture entry's color
 /// (LLVolumeGeometryManager::genDrawInfo): its faces are always built and
 /// `FaceDraw::fully_transparent` decides.
-/// How far the camera stands at least outside the bounding sphere of an
-/// object that draws a `SHUT` version (meshes::SHUT): its near plane
-/// (`camera::second::NEAR`, 0.05 m) cuts nothing of the object off, with
-/// room to spare.
-const SHUT_CLEARANCE: f32 = 0.25;
-
-/// How far a rigged mesh may move with its pose between two syncs, on top
-/// of `SHUT_CLEARANCE`: its posed sphere is the one of its last sync.
-const SHUT_POSE_SLACK: f32 = 0.5;
-
-/// The distance from its centre past which an object of bounding radius
-/// `radius` may draw a `SHUT` version: from inside its sphere the camera
-/// could stand inside one of its shells.
-fn shut_distance(radius: f32) -> f32 {
-    radius + SHUT_CLEARANCE
-}
-
-/// Whether the lighter versions made without their enclosed triangles are
-/// drawn when the viewer starts (`AURORA_LOD_SHUT=off`: not, to compare;
-/// `Scene::lod_shut` from then on). Read once.
-fn shut_versions() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| !std::env::var("AURORA_LOD_SHUT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("off")))
-}
-
-/// Whether `AURORA_LOD_SHUT=all` asks for these versions on the objects
-/// rezzed in the world too (`Scene::lod_shut_rezzed`). Read once.
-fn shut_rezzed() -> bool {
-    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ON.get_or_init(|| std::env::var("AURORA_LOD_SHUT").is_ok_and(|v| v.trim().eq_ignore_ascii_case("all")))
-}
-
-/// Whether an object may draw a version without its enclosed triangles:
-/// what an avatar wears (`worn`) and rigged meshes, where a body, a head
-/// or a pair of boots holds much that is never seen. An object rezzed in
-/// the world does not (the human's decision of 2026-12-08, after a grid
-/// test): the search costs a job a mesh for little there, and one enters
-/// large objects, whose inside must show. `rezzed`:
-/// `Scene::lod_shut_rezzed`.
-fn shut_allowed(worn: bool, rigged: bool, rezzed: bool) -> bool {
-    worn || rigged || rezzed
-}
-
-/// The faces of the object that hide what lies behind them, a bit a face
-/// (its texture-entry index; `u8::MAX`: every face of its geometry): those
-/// built last that are opaque (neither blended nor masked; a fully
-/// transparent face is left out and has no bit), once their textures have
-/// come (until then a texture counts as opaque, `face_mode`, and may turn
-/// out not to be). 0 before its first build (the mesh is drawn as uploaded
-/// first) and when none is opaque.
-fn shut_opaque(g: &ObjGpu) -> u8 {
-    if g.faces.is_empty() || !g.tex_known {
-        return 0;
-    }
-    let opaque = |f: &&FaceDraw| matches!(f.pass, Pass::Opaque | Pass::OpaqueTwoSided);
-    if g.faces.len() == g.built_faces && g.faces.iter().all(|f| opaque(&f)) {
-        return u8::MAX;
-    }
-    g.faces
-        .iter()
-        .filter(opaque)
-        .filter(|f| f.te_index < 8)
-        .fold(0, |faces, f| faces | (1 << f.te_index))
-}
-
-/// `ObjGpu::tex_known`: every face draws a built-in texture, one of the
-/// demo's, or one whose first pixels are on the GPU.
-fn textures_known(textures: &textures::TextureStreamer, g: &ObjGpu) -> bool {
-    use aurora_render::textures::{PLACEHOLDER, TERRAIN_RAMP};
-    g.faces.iter().all(|f| {
-        (f.base_slot <= TERRAIN_RAMP && f.base_slot != PLACEHOLDER) || textures.is_loaded(&f.tex_id) || textures.is_local(&f.tex_id)
-    })
-}
-
-/// The object draws the high level of a mesh, and its faces no longer say
-/// what they said when its geometry was chosen (`ObjGpu::shut_opaque`).
-fn shut_changed(g: &ObjGpu) -> bool {
-    g.high_variant().is_some() && g.shut_opaque.is_some_and(|opaque| opaque != shut_opaque(g))
-}
-
 fn te_invisible(o: &Object, face: usize) -> bool {
     o.visual_texture_face(face).color[3] < 0.004 && o.visual_material(face).is_none()
 }

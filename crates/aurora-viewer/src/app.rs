@@ -269,7 +269,6 @@ mod gestures;
 mod give_demo;
 mod gpu_recovery;
 mod gpu_stall;
-mod lod_layers_trial;
 mod lod_repair_bar;
 mod parcel_music;
 mod photo_gaze;
@@ -12171,21 +12170,12 @@ impl App {
             crate::demo::coplanar_decal::tick(&mut self.world, &mut self.scene, self.frame_count, view);
             crate::demo::lod_repair::tick(&mut self.world, &mut self.scene, self.frame_count, view);
             if crate::demo::lod_repair::switches(self.frame_count) {
-                // (not saved: the scenario leaves the settings as it found them)
-                self.settings.lod_repair = !self.settings.lod_repair;
-                self.settings.lod_lighten = !self.settings.lod_lighten;
+                // (the pair of this launch: the settings stay as they were found)
+                let (repair, lighten) = self.lod_options();
+                self.choose_lod_options(!repair, !lighten);
             }
             if let Some(lightened) = crate::demo::lod_repair::reveals(self.frame_count) {
                 self.lod_repair_bar.reveal(Instant::now(), lightened);
-            }
-            if crate::demo::lod_repair::covers(self.frame_count) {
-                self.measure_worn_cover();
-            }
-            if crate::demo::lod_repair::counts_layers(self.frame_count) {
-                self.count_worn_layers();
-            }
-            if crate::demo::lod_repair::tries_layers(self.frame_count) {
-                self.try_worn_layers();
             }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
@@ -12975,12 +12965,9 @@ impl App {
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
             };
             self.scene.lod_factor = self.settings.lod_factor;
-            self.scene.set_lod_options(
-                &mut self.world,
-                self.settings.lod_repair,
-                self.settings.lod_lighten,
-                self.settings.lod_worn_near(),
-            );
+            let (repair, lighten) = self.lod_options();
+            self.scene
+                .set_lod_options(&mut self.world, repair, lighten, self.settings.lod_worn_near());
             self.scene.screen_height = lod_height as f32;
             self.scene.tree_lod_factor = self.settings.tree_lod_factor;
             self.scene.surface_protection = self.settings.surface_protection();
