@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/fsareasearch.cpp, newview/fsareasearch.h
 //     Copyright (c) 2012 Techwolf Lupindo
 //     originally LGPL 2.1 only
