@@ -4193,6 +4193,10 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
     var wet_h = 1e9;
     var amount = 0.0;
     var snow_depth = 0.0;
+    // the topmost surface the shelter map last showed here (-1e9: never),
+    // for the traced rays, which meet places off the shelter map's square
+    // (rt_snow.wgsl)
+    var topmost = -1e9;
     var known = false;
     if (step.z >= 0.0) {
         let uv = (xy - step.xy) / extent;
@@ -4201,6 +4205,7 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
             wet_h = s.x;
             amount = s.y;
             snow_depth = s.z;
+            topmost = s.w;
             known = true;
         }
     }
@@ -4268,7 +4273,8 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
     } else {
         snow_depth *= exp(-dt / select(900.0, 120.0, snow_melting()));
     }
-    return vec4<f32>(wet_h, amount, snow_depth, 1.0);
+    if (surface > -1e8) { topmost = surface; }
+    return vec4<f32>(wet_h, amount, snow_depth, topmost);
 }
 
 // How wet the surface at `world` is from the memory (0..1, blended between
@@ -4946,28 +4952,25 @@ fn sand_snakes(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     return vec4<f32>(apply_fog(SAND_COLOUR * lit, world) * alpha, alpha);
 }
 
-// `snow_cover` judging where snow lies at `lies_at` by the facing `n` (what
-// it lies on) and lighting it at `world` by `lit` (deep snow: its top stands
-// some centimetres over the surface the snow lies on, and a footprint's
-// walls are steep, but the snow there lies on level ground)
-fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3<f32>, lit: vec3<f32>) -> vec4<f32> {
-    // the screen-space terms (ambient occlusion, contact shadows) were
-    // made from the depth under the snow: what it buries would darken it
-    screen_share = 0.0;
-    contact_share = 0.0;
+// How snow lies on the surface at `lies_at`, whose facing is `n` (lit by
+// the facing `lit`): how deep by its slope (`lying`, 0: none), and the two
+// facings, the terrain's where they are its own.
+struct SnowLies {
+    lying: f32,
+    slope: f32,
+    up_n: vec3<f32>,
+    lit_n: vec3<f32>,
+};
+
+fn snow_lies(lies_at: vec3<f32>, n: vec3<f32>, lit: vec3<f32>) -> SnowLies {
+    var out = SnowLies(0.0, 0.0, n, lit);
     // "Snow settles" off: none drawn, whatever falls (it was read from the
     // puddles' switch, rain_look.x, which is the snow's only while it
     // snows: in rain or clear weather the snow melting away showed)
-    if (snow_hidden()) { return vec4<f32>(0.0); }
+    if (snow_hidden()) { return out; }
     var depth = snow_known;
     if (depth < 0.0) { depth = snow_lying(lies_at + n * 0.05); }
-    if (depth <= 0.002) { return vec4<f32>(0.0); }
-    let cam = frame.camera_pos.xyz;
-    let dist = distance(world, cam);
-    // the snow's own distance, while it snows and while it melts after (it
-    // was twice the puddles' then: past the memory, the snow stopped in a
-    // line; and it jumped when the snow turned to rain)
-    let far = frame.snow_far.x;
+    if (depth <= 0.002) { return out; }
     // On the terrain, its smooth facing (from its heights half a metre
     // around): it is drawn in flat triangles, and on a hill near the limit
     // each one's own facing fell either side of it, the snow lying triangle
@@ -4976,8 +4979,6 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // (and lit by it where the facing given turns away from it: seen from
     // below at a grazing angle, a hillside's facing was turned to face the
     // camera, downward, and the snow on it was lit from under, black)
-    var up_n = n;
-    var lit_n = lit;
     // (only where the facing given is the terrain's, either way round: the
     // foot of a wall, a trunk, a rock or a shoe, within 10 cm of the
     // terrain, took its facing too, and a white band of snow stood up the
@@ -4987,13 +4988,56 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         let tn = rain_terrain_normal(lies_at.xy);
         if (tn.z > 0.0 && abs(dot(n, tn)) > 0.8) {
             facing = tn.z;
-            if (dot(n, tn) < 0.5) { up_n = tn; }
-            if (dot(lit, tn) < 0.5) { lit_n = tn; }
+            if (dot(n, tn) < 0.5) { out.up_n = tn; }
+            if (dot(lit, tn) < 0.5) { out.lit_n = tn; }
         }
     }
-    let slope = smoothstep(0.55, 0.85, facing);
-    let lying = depth * slope;
+    out.slope = smoothstep(0.55, 0.85, facing);
+    out.lying = depth * out.slope;
+    return out;
+}
+
+// How whole the snow lying `lying` deep covers what it lies on at `xy`,
+// `dist` m from the camera (0..1), `pressed` how far a footprint presses it.
+fn snow_covers(lying: f32, pressed: f32, xy: vec2<f32>, dist: f32) -> f32 {
+    // the snow's own distance, while it snows and while it melts after (it
+    // was twice the puddles' then: past the memory, the snow stopped in a
+    // line; and it jumped when the snow turned to rain)
+    let far = frame.snow_far.x;
+    // a dusting fills the hollows first, then covers the bumps
+    let patches = snow_noise(xy * 2.3) * 0.65 + snow_noise(xy * 9.1) * 0.35;
+    // (the lumps that decide where a dusting lies at a fixed mip: at the
+    // view's, the edge would move as the camera turns)
+    var lumps_fixed = 0.5;
+    let slot = u32(frame.snow_cover.w + 0.5) % 4096u;
+    if (slot > 0u) { lumps_fixed = sample_tex_level(slot, xy / 1.6, 4.0).w; }
+    let gathered = (lying * 1.3 + (0.5 - lumps_fixed) * 0.45 * (1.0 - lying)) * (1.0 - pressed * (1.0 - lying) * 0.85);
+    // a dusting (frost, the first snow) is patchy and lets what is under
+    // it show; settled snow, from about half its depth, covers it whole
+    let cover = max(smoothstep(patches * 0.9, patches * 0.9 + 0.25, gathered), smoothstep(0.4, 0.65, lying));
+    return cover * (1.0 - smoothstep(far * 0.8, far, dist));
+}
+
+// `snow_cover` judging where snow lies at `lies_at` by the facing `n` (what
+// it lies on) and lighting it at `world` by `lit` (deep snow: its top stands
+// some centimetres over the surface the snow lies on, and a footprint's
+// walls are steep, but the snow there lies on level ground)
+fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3<f32>, lit: vec3<f32>) -> vec4<f32> {
+    // without the screen-space terms (ambient occlusion, contact shadows):
+    // the snow shades its own hollows and prints (`cavity` below). Those
+    // terms are the ground's under the flat snow, and deep snow's own
+    // where its surface is in the depth they were made from
+    // (`snow_mesh_depth`)
+    screen_share = 0.0;
+    contact_share = 0.0;
+    let lies = snow_lies(lies_at, n, lit);
+    let slope = lies.slope;
+    let lying = lies.lying;
     if (lying <= 0.002) { return vec4<f32>(0.0); }
+    let up_n = lies.up_n;
+    let lit_n = lies.lit_n;
+    let cam = frame.camera_pos.xyz;
+    let dist = distance(world, cam);
     // the snow's own surface (Snow 004: its normal and height, a tile of
     // 1.6 m), read at the mip the pixel covers: soft lumps and grain
     // the textures' slots: normal and height, colour and roughness
@@ -5074,7 +5118,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     if (rough_slot > 0u && frame.snow_trail.z > 0.0 && dist < 45.0) {
         let tuv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;
         if (all(tuv >= vec2<f32>(0.0)) && all(tuv <= vec2<f32>(1.0))) {
-            let pushed = textureSampleLevel(snow_trail, lin_clamp, tuv, 0.0).g;
+            let pushed = textureSampleLevel(snow_trail, lin_clamp, tuv, 0.0).g * frame.snow_trail_base.y;
             let much = clamp(max(pushed * 2.2, pressed * 1.8), 0.0, 1.0) * min(lying, 1.0) * (1.0 - smoothstep(25.0, 45.0, dist));
             if (much > 0.01) {
                 let rough_lod = max(log2(footprint / (SNOW_ROUGH_TILE / 512.0)), 0.0);
@@ -5108,17 +5152,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     // print's walls less, they are what shows it)
     let low_sun = 1.0 - smoothstep(0.1, 0.5, frame.sun_dir.z);
     sn = normalize(mix(sn, up_n, mix(0.55, 0.25, smoothstep(0.05, 0.4, pressed)) * low_sun));
-    // a dusting fills the hollows first, then covers the bumps
-    let patches = snow_noise(xy * 2.3) * 0.65 + snow_noise(xy * 9.1) * 0.35;
-    // (the lumps that decide where a dusting lies at a fixed mip: at the
-    // view's, the edge would move as the camera turns)
-    var lumps_fixed = 0.5;
-    if (slot > 0u) { lumps_fixed = sample_tex_level(slot, xy / 1.6, 4.0).w; }
-    let gathered = (lying * 1.3 + (0.5 - lumps_fixed) * 0.45 * (1.0 - lying)) * (1.0 - pressed * (1.0 - lying) * 0.85);
-    // a dusting (frost, the first snow) is patchy and lets what is under
-    // it show; settled snow, from about half its depth, covers it whole
-    var cover = max(smoothstep(patches * 0.9, patches * 0.9 + 0.25, gathered), smoothstep(0.4, 0.65, lying));
-    cover *= 1.0 - smoothstep(far * 0.8, far, dist);
+    let cover = snow_covers(lying, pressed, xy, dist);
     if (cover <= 0.002) { return vec4<f32>(0.0); }
     let view = normalize(cam - world);
     let shade = shadow_factor(world, up_n, dist);
@@ -5303,6 +5337,10 @@ fn snow_print_push(xy: vec2<f32>, stamp: vec4<f32>, oval: f32) -> f32 {
             wide = SNOW_PUSH_WIDE * (0.75 + 0.25 * ahead);
         }
     }
+    // none under the print nor past the farthest crumbs (`reach` below is
+    // at most 1.1 times SNOW_PUSH_WIDE): the noise left out there, most of
+    // a print's quad
+    if (r <= -0.03 || r >= SNOW_PUSH_WIDE * 1.1) { return 0.0; }
     // (its border ragged: crumbs thrown farther here and there)
     let reach = wide * (0.65 + 0.35 * snow_noise(xy * 7.0) + 0.2 * (snow_noise(xy * 19.0) - 0.5));
     return much * smoothstep(-0.03, 0.03, r) * (1.0 - smoothstep(0.05, max(reach, 0.1), r));
@@ -5334,7 +5372,11 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     out.stamp = a;
     out.oval = b.w;
     out.sole = b.x;
-    out.depth = exp(-max(frame.snow_trail.w - b.y, 0.0) / 240.0) * clamp(b.z, 0.0, 1.0);
+    // kept as deep as at the map's base (frame.snow_trail_base.x): the snow
+    // fallen since fills every print in alike, its readers scale them all
+    // (times frame.snow_trail_base.y), and a print is drawn once
+    let kept = exp((min(b.y, frame.snow_trail.w) - frame.snow_trail_base.x) / 240.0);
+    out.depth = kept * clamp(b.z, 0.0, 1.0);
     let surface = rain_surface_height(a.xy, b.x + 1.0);
     // how far above the surface the sole or the underside may be: a foot
     // (its sole's height from its collision volume) or a body part (its
@@ -5351,7 +5393,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
         let stands = snow_memory_depth(a.xy) * SNOW_DEEP_TOP * 0.8;
         if (stands > 0.01) {
             let down = clamp((surface + stands - b.x) / stands, 0.0, 1.0);
-            out.depth = max(out.depth, down * exp(-max(frame.snow_trail.w - b.y, 0.0) / 240.0));
+            out.depth = max(out.depth, down * kept);
         }
     }
     let corners = array<vec2<f32>, 6>(
@@ -5373,7 +5415,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     let xy = a.xy + along * c.x * reach + side * c.y * half_wide;
     out.world = xy;
     let uv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;
-    out.clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, select(1.0, 0.0, out.depth < 0.02));
+    out.clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, select(1.0, 0.0, out.depth * frame.snow_trail_base.y < 0.02));
     return out;
 }
 
@@ -5381,6 +5423,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
 fn fs_snow_print(in: PrintOut) -> @location(0) vec4<f32> {
     var d = snow_trail_stamp(in.world, in.stamp, in.oval) * in.depth;
     var pushed = snow_print_push(in.world, in.stamp, in.oval) * in.depth;
+    if (d == 0.0 && pushed == 0.0) { return vec4<f32>(d, pushed, 0.0, 1.0); }
     // The map has no height: every surface over a print read it, and a
     // trail along the ground under a roof's eave showed on the roof above
     // it. Pressed only where nothing stands half a metre over the foot (the
@@ -5391,6 +5434,25 @@ fn fs_snow_print(in: PrintOut) -> @location(0) vec4<f32> {
         if (top > -1e8 && top - in.sole > 0.5) { d = 0.0; pushed = 0.0; }
     }
     return vec4<f32>(d, pushed, 0.0, 1.0);
+}
+
+// The footprints' map carried over as it moves on, or as its depths are
+// kept at a later base (renderer.rs `SnowTrail::plan`): each texel what the
+// map held at the same ground (frame.snow_trail_carry.xy texels on), its
+// depths scaled by frame.snow_trail_carry.z; none where it held nothing.
+@fragment
+fn fs_snow_trail_carry(in: RainWetOut) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(in.clip.xy)) + vec2<i32>(frame.snow_trail_carry.xy);
+    let size = vec2<i32>(textureDimensions(snow_trail));
+    if (any(p < vec2<i32>(0)) || any(p >= size)) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    return vec4<f32>(textureLoad(snow_trail, p, 0).rg * frame.snow_trail_carry.z, 0.0, 1.0);
+}
+
+// A part of the footprints' map cleared before its prints are drawn there
+// again (a band of rows, renderer.rs `SnowTrail::plan`).
+@fragment
+fn fs_snow_trail_clear(in: RainWetOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }
 
 // How deep the snow is pressed at `xy` (0..1), and its slope there (the
@@ -5413,7 +5475,7 @@ fn snow_pressed(xy: vec2<f32>) -> vec3<f32> {
     // (the taps 1.5 texels apart; the slope the rise over 3.1 cm, whatever
     // the map's texel: by the texel, the walls' facing changed with its reach)
     let per = 0.03125 * f32(textureDimensions(snow_trail).x) / extent / 3.0;
-    return vec3<f32>((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) * per, (lh + rh - ll - rl) * per);
+    return vec3<f32>((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) * per, (lh + rh - ll - rl) * per) * frame.snow_trail_base.y;
 }
 
 // Snow over what the wet pass drew there (premultiplied, over).
@@ -6333,7 +6395,7 @@ fn snow_pressed_smooth(xy: vec2<f32>) -> f32 {
     let b = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h1.x, h0.y), 0.0).r;
     let c = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h0.x, h1.y), 0.0).r;
     let d = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h1.x, h1.y), 0.0).r;
-    return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
+    return (g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d)) * frame.snow_trail_base.y;
 }
 
 // The snow a trail pushed aside, at `xy`: x how much of it lies there
@@ -6354,7 +6416,7 @@ fn snow_bank(xy: vec2<f32>, gap: f32) -> vec3<f32> {
             let o = vec2<f32>(f32(i - 2), f32(j - 2)) * gap;
             let uv = (xy + o - frame.snow_trail.xy) / extent;
             if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { continue; }
-            let t = weight[i] * weight[j] * textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).rg;
+            let t = weight[i] * weight[j] * textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).rg * frame.snow_trail_base.y;
             let p = t.x;
             push += t.y;
             push_slope += t.y * o;
@@ -7385,17 +7447,16 @@ fn deep_snow_over(world: vec3<f32>) -> f32 {
     return select(1.0, 0.4, up < 0.07 && pressed < 0.2);
 }
 
-// (the depth it writes, the footprints carved, is never nearer than its
-// face: the test rules out before the shader what is hidden behind a wall
-// or an avatar. Without it every pixel of the grid, seen or not, marched
-// the footprints' map and was lit. Taken off where the device does not
-// know it, `crate::env_shader_source`)
-@fragment
-@early_depth_test(less_equal)
-fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
-    // (its own facing, from its face: the top side, whatever way it winds)
-    let across = cross(dpdx(in.world), dpdy(in.world));
-    let face = across * select(1.0, -1.0, across.z < 0.0);
+// The mark deep snow leaves, pixel by pixel, where its surface is the one
+// seen, when it is drawn into the depth prepass (`fs_snow_depth`,
+// renderer.rs "deep snow depth"): 1 there, 0 elsewhere. Its colour is then
+// drawn on those pixels alone (`fs_snow_fill`).
+@group(0) @binding(46) var snow_mask: texture_2d<f32>;
+
+// Where the view meets deep snow's surface at this pixel of its grid, the
+// footprints carved; what does not stand there is left out (`discard`).
+// Shared by the depth prepass and the colour drawn without it: one outline.
+fn snow_mesh_point(in: SnowMeshOut, front: bool) -> vec3<f32> {
     if (in.valid < 0.999) { discard; }
     // the snow's outline, pixel by pixel: where it lies whole (else the
     // flat snow shows), and on the surface under this very pixel. Across a
@@ -7436,43 +7497,183 @@ fn fs_snow_mesh(in: SnowMeshOut) -> WaterDepthOut {
     }
     // seen from under it (the camera low, inside the snow's height): its
     // underside was drawn as its top, a band of black over the ground (by
-    // its face, not its smooth facing, whose mounds turn from a low view)
-    let n = normalize(in.n);
-    if (dot(frame.camera_pos.xyz - in.world, face) < 0.0) { discard; }
+    // its face, not its smooth facing, whose mounds turn from a low view).
+    // The grid's triangles all wind one way seen from above, so the face
+    // seen is the rasteriser's own word. (Worked out from the position's
+    // screen derivatives, it was lost on the slivers the grid's odd lines
+    // leave as they slide onto the even ones, `snow_mesh_morph`: thinner
+    // than a pixel, their derivatives are the difference of numbers far
+    // larger than it. Half their pixels were dropped, a dotted line a
+    // little inside each square's rim, the ground's flat snow through it)
+    if (!front) { discard; }
     // the footprints carved into the snow drawn whole (`snow_mesh_carve`):
     // the view's own point on their floor or walls, at its own depth, so
     // the feet standing in them show
     let at = snow_mesh_carve(in.world, in.base, normalize(in.ground), in.clip.xy, in.dip);
     if (snow_missed) { discard; }
+    return at;
+}
+
+// Where the snow lies at the point `at` the view met: on the ground under
+// it, carried along the ground's slope from the pixel's (the view runs up
+// to `SNOW_CARVE_REACH` into a trench, and judged at the pixel's own
+// height, on a slope or past a ledge, no snow lay there: the pixel was
+// dropped, and the trench showed a hole down to the ground's flat snow, in
+// and out as the view turned)
+fn snow_mesh_lies_at(in: SnowMeshOut, at: vec3<f32>) -> vec3<f32> {
+    let ground = normalize(in.ground);
+    return vec3<f32>(at.xy, in.base + dot(at.xy - in.world.xy, -ground.xy / max(ground.z, 0.3)));
+}
+
+// How whole the snow lies at the point `at` the view met (0..1):
+// `snow_cover_lit`'s own cover, nothing lit, for the depth prepass. Deep
+// snow is opaque or not drawn at all (what it writes in the depth hides the
+// ground): where it is not whole (far, at the distance's fade), the
+// ground's own snow shows instead.
+fn snow_mesh_cover(in: SnowMeshOut, at: vec3<f32>) -> f32 {
+    snow_known = in.lies;
+    let lies = snow_lies(snow_mesh_lies_at(in, at), normalize(in.ground), normalize(in.n));
+    if (lies.lying <= 0.002) { return 0.0; }
+    let pressed = snow_pressed(at.xy).x * lies.slope;
+    return snow_covers(lies.lying, pressed, at.xy, distance(at, frame.camera_pos.xyz)) * min(snow_tint().a, 1.0);
+}
+
+// Deep snow lit at the point `at` the view met, premultiplied by how whole
+// it lies (`snow_cover_lit`): where it lies by the level ground under it,
+// lit by its own surface (`snow_cover_lit` tilts it by the footprints'
+// walls).
+fn snow_mesh_lit(in: SnowMeshOut, at: vec3<f32>) -> vec4<f32> {
     // (how deep into a trench: its blue floor and walls)
     snow_sunk = clamp((in.world.z + in.dip - at.z) / 0.3, 0.0, 1.0);
-    // where it lies by the level ground under it, lit by its own surface
-    // (`snow_cover_lit` tilts it by the footprints' walls)
-    // (judged on the ground under the point met, carried along the
-    // ground's slope from the pixel's: the view runs up to
-    // `SNOW_CARVE_REACH` into a trench, and judged at the pixel's own
-    // height, on a slope or past a ledge, no snow lay there: the pixel was
-    // dropped, and the trench
-    // showed a hole down to the ground's flat snow, in and out as the view
-    // turned)
     snow_shaped = 1.0;
-    let ground = normalize(in.ground);
-    let under = in.base + dot(at.xy - in.world.xy, -ground.xy / max(ground.z, 0.3));
-    let lies_at = vec3<f32>(at.xy, under);
     snow_known = in.lies;
-    let c = snow_cover_lit(in.clip.xy, at, lies_at, ground, n);
-    // opaque or not drawn at all (what it writes in the depth hides the
-    // ground): where it is not whole (far, at the distance's fade), the
-    // ground's own snow shows instead
-    if (c.a < 0.5) { discard; }
+    return snow_cover_lit(in.clip.xy, at, snow_mesh_lies_at(in, at), normalize(in.ground), normalize(in.n));
+}
+
+// AURORA_RAIN_DEBUG=deep: deep snow green; at an edge, its lower surface's
+// red, its upper's yellow
+fn snow_mesh_tint(in: SnowMeshOut) -> vec3<f32> {
+    if (rain_debug <= 2.5) { return vec3<f32>(1.0); }
+    return select(select(vec3<f32>(0.55, 1.0, 0.55), vec3<f32>(1.0, 0.45, 0.45), in.valid > 2.5), vec3<f32>(1.0, 1.0, 0.4), in.valid > 3.5);
+}
+
+// The depth of the point `at` the view met (never nearer than the face, as
+// the early test was promised: the carve's point is along the view past
+// it, its depth worked out again)
+fn snow_mesh_depth(in: SnowMeshOut, at: vec3<f32>) -> f32 {
     let clip = world_clip(at);
-    // AURORA_RAIN_DEBUG=deep: deep snow green; at an edge, its lower
-    // surface's red, its upper's yellow
-    var tint = vec3<f32>(1.0);
-    if (rain_debug > 2.5) { tint = select(select(vec3<f32>(0.55, 1.0, 0.55), vec3<f32>(1.0, 0.45, 0.45), in.valid > 2.5), vec3<f32>(1.0, 1.0, 0.4), in.valid > 3.5); }
-    // (never nearer than the face, as the test was promised: the carve's
-    // point is along the view past it, its depth worked out again)
-    return WaterDepthOut(vec4<f32>(c.rgb / c.a * tint, 1.0), min(clamp(clip.z / max(clip.w, 1e-6), 0.0, 1.0), in.clip.z));
+    return min(clamp(clip.z / max(clip.w, 1e-6), 0.0, 1.0), in.clip.z);
+}
+
+// Deep snow drawn whole in one pass, its outline, depth and colour: with
+// MSAA, whose samples the single-sample prepass cannot give, and where the
+// prepass leaves it out (AURORA_SNOW_DEPTH=0).
+// (the depth it writes, the footprints carved, is never nearer than its
+// face: the test rules out before the shader what is hidden behind a wall
+// or an avatar. Without it every pixel of the grid, seen or not, marched
+// the footprints' map and was lit. Taken off where the device does not
+// know it, `crate::env_shader_source`)
+@fragment
+@early_depth_test(less_equal)
+fn fs_snow_mesh(in: SnowMeshOut, @builtin(front_facing) front: bool) -> WaterDepthOut {
+    let at = snow_mesh_point(in, front);
+    let c = snow_mesh_lit(in, at);
+    // opaque or not drawn at all (`snow_mesh_cover`)
+    if (c.a < 0.5) { discard; }
+    return WaterDepthOut(vec4<f32>(c.rgb / c.a * snow_mesh_tint(in), 1.0), snow_mesh_depth(in, at));
+}
+
+// ---- deep snow in the depth prepass
+// Deep snow is an opaque surface: drawn into the prepass's depth after the
+// opaque faces, it is what the occlusion, the contact shadows, the traced
+// sun, lamps and indirect light, the motion and every later pass read
+// there. Drawn only after scene pass A, as it was, each of them read the
+// surface the snow buries: under ray-traced lamps or indirect light the
+// feet and the slabs under the snow showed through it, lit as they are;
+// with MSAA the wet pass, which reads the single-sample depth, laid the
+// buried ground's flat snow over it.
+struct SnowDepthOut {
+    @location(0) mark: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+struct SnowDepthNormalOut {
+    @location(0) normal: vec4<f32>,
+    @location(1) mark: vec4<f32>,
+    @builtin(frag_depth) depth: f32,
+};
+
+@fragment
+@early_depth_test(less_equal)
+fn fs_snow_depth(in: SnowMeshOut, @builtin(front_facing) front: bool) -> SnowDepthOut {
+    let at = snow_mesh_point(in, front);
+    if (snow_mesh_cover(in, at) < 0.5) { discard; }
+    return SnowDepthOut(vec4<f32>(1.0), snow_mesh_depth(in, at));
+}
+
+// With the facing and the motion, beside the depth (`fs_depth_normal`).
+@fragment
+@early_depth_test(less_equal)
+fn fs_snow_depth_normal(in: SnowMeshOut, @builtin(front_facing) front: bool) -> SnowDepthNormalOut {
+    let at = snow_mesh_point(in, front);
+    if (snow_mesh_cover(in, at) < 0.5) { discard; }
+    // its smooth facing, tilted by a footprint's walls as its light is
+    // (`snow_cover_lit`)
+    var n = normalize(in.n);
+    if (snow_print_at(at.xy) > 0.002 && distance(at, frame.camera_pos.xyz) < 12.0) {
+        let o = 0.02;
+        let wall = vec2<f32>(
+            snow_pressed_smooth(at.xy + vec2<f32>(o, 0.0)) - snow_pressed_smooth(at.xy - vec2<f32>(o, 0.0)),
+            snow_pressed_smooth(at.xy + vec2<f32>(0.0, o)) - snow_pressed_smooth(at.xy - vec2<f32>(0.0, o))) / (2.0 * o) * 0.03125;
+        n = normalize(n + vec3<f32>(wall * 10.0 * min(in.lies, 1.0), 0.0));
+    }
+    // the snow stays put: the camera's motion alone
+    let ep = curve_eye(vec4<f32>(at - frame.eye.xyz, 1.0));
+    return SnowDepthNormalOut(depth_normal(n, true, frame.motion_vp * ep, frame.motion_prev_vp * ep, 0.0), vec4<f32>(1.0), snow_mesh_depth(in, at));
+}
+
+// The point of deep snow's surface the prepass drew at this pixel, from its
+// depth, where it is this fragment's own; else nothing is drawn. The mark
+// is the prepass's word that the surface seen here is deep snow: the
+// outline is decided once, there, and the colour never leaves a hole in it
+// (scene pass A drew nothing behind that depth). Among the fragments of the
+// grid over the pixel (a mound before a field), the one the point lies on:
+// at its face, or as far past it as the footprints are carved.
+fn snow_mesh_marked(in: SnowMeshOut) -> vec3<f32> {
+    let pixel = vec2<i32>(in.clip.xy);
+    if (textureLoad(snow_mask, pixel, 0).r < 0.5) { discard; }
+    let at = world_from_depth(screen_uv(in.clip.xy), textureLoad(depth_tex, pixel, 0));
+    let off = distance(in.world, frame.camera_pos.xyz);
+    let along = dot(at - in.world, (in.world - frame.camera_pos.xyz) / max(off, 1e-4));
+    // (the depth's own precision, and a fragment a threshold apart from
+    // the prepass's)
+    let slack = 0.005 + 0.003 * off;
+    // (wider than `snow_mesh_carve`'s own test, 0.002: never short of it)
+    let carved = frame.snow_trail.z > 0.0 && snow_print_at(in.world.xy) >= 0.001;
+    if (along < -slack || along > select(0.0, SNOW_CARVE_REACH, carved) + slack) { discard; }
+    // (the face's own point where nothing is carved, as it was drawn)
+    if (!carved) { return in.world; }
+    return at;
+}
+
+// Deep snow's colour over the pixels its prepass marked (single sample).
+@fragment
+fn fs_snow_fill(in: SnowMeshOut) -> @location(0) vec4<f32> {
+    let c = snow_mesh_lit(in, snow_mesh_marked(in));
+    return vec4<f32>(c.rgb / max(c.a, 0.001) * snow_mesh_tint(in), 1.0);
+}
+
+// The same with the G-buffer: rough, as the terrain is (no reflection is
+// drawn on it), and its base colour for Ray Reconstruction's guides. What
+// the snow buries no longer leaves its own there.
+@fragment
+fn fs_snow_fill_g(in: SnowMeshOut) -> GOut {
+    let c = snow_mesh_lit(in, snow_mesh_marked(in));
+    var o: GOut;
+    o.color = vec4<f32>(c.rgb / max(c.a, 0.001) * snow_mesh_tint(in), 1.0);
+    o.gbuf = vec4<f32>(oct_encode(normalize(in.n)), 1.0, 0.0);
+    o.albedo = vec4<f32>(vec3<f32>(0.92) * snow_tint().rgb, 1.0);
+    return o;
 }
 
 // The backwash on the sand (water_backwash): how much of a draining sheet

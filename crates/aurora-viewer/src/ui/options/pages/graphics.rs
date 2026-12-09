@@ -827,10 +827,10 @@ fn quality(cx: &mut Cx) {
         // and Alchemy swap an object's level of detail at once
         cx.keywords("LOD fade transition pop")
             .toggle(tr!("ui-options-smooth-lod"), tr!("ui-options-smooth-lod-hint"), &field!(smooth_lod));
-        // Aurora's own, apart from the smooth detail changes (the human's
-        // decision, 2026-12-08): the Second Life viewer, Firestorm and
-        // Alchemy draw an object whole or not at all (scene/edge_fade.rs)
-        cx.experimental().keywords("draw distance fade in out dither pop").toggle(
+        // Aurora's own, apart from the smooth detail changes, on by default
+        // (2026-12-08): the Second Life viewer, Firestorm and Alchemy draw
+        // an object whole or not at all (scene/edge_fade.rs)
+        cx.keywords("draw distance fade in out dither pop").toggle(
             tr!("ui-options-object-fade"),
             tr!("ui-options-object-fade-help"),
             &field!(object_fade),

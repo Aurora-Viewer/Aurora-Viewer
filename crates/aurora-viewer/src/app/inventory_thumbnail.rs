@@ -5,6 +5,9 @@
 //   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h
 //     Copyright (C) 2010-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/llfloaterchangeitemthumbnail.cpp
+//     Copyright (C) 2023, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -39,9 +42,7 @@ pub(super) struct ImageJobs {
     rx: crossbeam_channel::Receiver<Reply>,
     requests: HashMap<Uuid, Uuid>,
     paste: VecDeque<Uuid>,
-    /// An item image copied inside the viewer only, with the system
-    /// clipboard's text at that moment (`pasted_image`).
-    copied: Option<(Uuid, String)>,
+    clipboard: ThumbnailClipboard,
     pub capture: Option<Uuid>,
     pub capturing: Option<Uuid>,
     pub auto_capture_pending: bool,
@@ -62,7 +63,7 @@ impl Default for ImageJobs {
             rx,
             requests: HashMap::new(),
             paste: VecDeque::new(),
-            copied: None,
+            clipboard: ThumbnailClipboard::default(),
             capture: None,
             capturing: None,
             auto_capture_pending: false,
@@ -213,6 +214,12 @@ impl App {
             self.finish_inventory_image(request, Some(notice.into()));
             return;
         }
+        self.fetch_thumbnail_asset(request, asset, resize);
+    }
+
+    /// An authorized texture choice or a thumbnail copied from inventory
+    /// metadata. Both go through the same asset and dimension validation.
+    fn fetch_thumbnail_asset(&mut self, request: Uuid, asset: Uuid, resize: bool) {
         if self.demo {
             let pixels = vec![128; 256 * 256 * 4];
             match aurora_assets::j2k::encode_thumbnail_j2k(256, 256, 4, &pixels) {
@@ -324,19 +331,24 @@ impl App {
     /// The item image window's Copy: an id the asset id rule allows went on
     /// the system clipboard too; any other stays in the viewer, like the
     /// Legacy Viewer's LLClipboard entry (AT_NONE), for Paste.
-    pub(super) fn thumbnail_copied(&mut self, asset: Uuid, clipboard: bool) {
-        self.inventory_images.copied = if clipboard {
-            None
-        } else {
-            let text = self.gfx.as_mut().and_then(|g| g.egui_state.clipboard_text()).unwrap_or_default();
-            Some((asset, text))
-        };
+    pub(super) fn thumbnail_copied(&mut self, item: Uuid, asset: Uuid, clipboard: bool) {
+        let private = !clipboard && crate::ui::inventory::thumbnail::private_copy_allowed(&self.world.inventory, item, asset);
+        self.inventory_images.clipboard.copy(private.then_some(asset));
+    }
+
+    pub(super) fn thumbnail_clipboard_output(&mut self, commands: &[egui::OutputCommand], read: impl FnOnce() -> Option<String>) {
+        self.inventory_images.clipboard.output(commands, read);
+    }
+
+    pub(super) fn clear_thumbnail_clipboard(&mut self) {
+        self.inventory_images.clipboard = ThumbnailClipboard::default();
     }
     pub(super) fn poll_inventory_images(&mut self) {
         while let Some(request) = self.inventory_images.paste.pop_front() {
             let text = self.gfx.as_mut().and_then(|g| g.egui_state.clipboard_text()).unwrap_or_default();
-            match pasted_image(self.inventory_images.copied.as_ref(), &text) {
-                Ok(asset) => self.fetch_inventory_image(request, asset, false),
+            match self.inventory_images.clipboard.paste(&text) {
+                Ok(PastedImage::Thumbnail(asset)) => self.fetch_thumbnail_asset(request, asset, false),
+                Ok(PastedImage::Text(asset)) => self.fetch_inventory_image(request, asset, false),
                 Err(_) => self.finish_inventory_image(
                     request,
                     Some(aurora_i18n::tr!("app-inventory-thumbnail-the-clipboard-must-contain-an-image-uuid").into()),
@@ -585,13 +597,51 @@ fn file_choices(image: &image::RgbaImage) -> Result<FileChoices, String> {
     })
 }
 
-/// What the item image window's Paste takes: the copy kept in the viewer
-/// while the system clipboard still holds what it held at that copy, else
-/// an image id written on the system clipboard.
-fn pasted_image(copied: Option<&(Uuid, String)>, text: &str) -> Result<Uuid, uuid::Error> {
-    match copied {
-        Some((asset, at_copy)) if at_copy == text => Ok(*asset),
-        _ => Uuid::parse_str(text.trim()),
+/// Firestorm's LLFloaterChangeItemThumbnail::onCopyToClipboard and
+/// onPasteFromClipboard distinguish a thumbnail (AT_NONE) from an inventory
+/// item. A private copy is authorized by the source metadata, not by text
+/// supplied to the system clipboard. Only the latter needs a texture item.
+#[derive(Debug, PartialEq, Eq)]
+enum PastedImage {
+    Thumbnail(Uuid),
+    Text(Uuid),
+}
+
+#[derive(Default)]
+struct ThumbnailClipboard {
+    pending: Option<Uuid>,
+    copied: Option<(Uuid, String)>,
+}
+
+impl ThumbnailClipboard {
+    fn copy(&mut self, private: Option<Uuid>) {
+        self.copied = None;
+        self.pending = private;
+    }
+
+    /// During draw_ui the frame owns Gfx, so App::gfx is None. Read the
+    /// real native clipboard here, through the frame's egui state, once a
+    /// private copy has been requested. An unrelated native copy replaces it.
+    fn output(&mut self, commands: &[egui::OutputCommand], read: impl FnOnce() -> Option<String>) {
+        if commands
+            .iter()
+            .any(|command| matches!(command, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_)))
+        {
+            self.copy(None);
+        }
+        if let Some(asset) = self.pending.take() {
+            self.copied = Some((asset, read().unwrap_or_default()));
+        }
+    }
+
+    fn paste(&mut self, text: &str) -> Result<PastedImage, uuid::Error> {
+        if let Some((asset, at_copy)) = &self.copied
+            && at_copy == text
+        {
+            return Ok(PastedImage::Thumbnail(*asset));
+        }
+        self.copied = None;
+        Uuid::parse_str(text.trim()).map(PastedImage::Text)
     }
 }
 
@@ -627,12 +677,36 @@ mod tests {
     fn a_copy_kept_in_the_viewer_pastes_until_the_clipboard_changes() {
         let kept = Uuid::from_u128(0xa1);
         let other = Uuid::from_u128(0xa2);
-        let copied = (kept, "some text".to_string());
-        assert_eq!(pasted_image(Some(&copied), "some text").ok(), Some(kept));
-        assert_eq!(pasted_image(Some(&copied), &other.to_string()).ok(), Some(other), "copied after");
-        assert!(pasted_image(Some(&copied), "other text").is_err());
-        assert_eq!(pasted_image(None, &format!(" {other} ")).ok(), Some(other));
-        assert!(pasted_image(None, "").is_err());
+        let mut clipboard = ThumbnailClipboard::default();
+        clipboard.copy(Some(kept));
+        clipboard.output(&[], || Some("some text".into()));
+        for _ in 0..3 {
+            assert_eq!(clipboard.paste("some text").ok(), Some(PastedImage::Thumbnail(kept)));
+        }
+        assert_eq!(
+            clipboard.paste(&other.to_string()).ok(),
+            Some(PastedImage::Text(other)),
+            "copied after"
+        );
+        assert!(clipboard.paste("some text").is_err(), "old private copy is not resurrected");
+        assert_eq!(clipboard.paste(&format!(" {other} ")).ok(), Some(PastedImage::Text(other)));
+        assert!(clipboard.paste("").is_err());
+    }
+
+    #[test]
+    fn thumbnail_private_clipboard_does_not_confuse_native_uuid_text_with_a_trusted_copy() {
+        let asset = Uuid::from_u128(0x5719);
+        let mut clipboard = ThumbnailClipboard::default();
+        clipboard.copy(Some(asset));
+        clipboard.output(&[], || None);
+        assert_eq!(clipboard.paste("").ok(), Some(PastedImage::Thumbnail(asset)));
+        clipboard.output(&[egui::OutputCommand::CopyText(asset.to_string())], || {
+            panic!("no clipboard read without a pending copy")
+        });
+        assert_eq!(clipboard.paste(&asset.to_string()).ok(), Some(PastedImage::Text(asset)));
+        clipboard.copy(Some(asset));
+        clipboard.output(&[egui::OutputCommand::CopyText("other".into())], || panic!("superseded copy"));
+        assert!(clipboard.paste("other").is_err());
     }
     #[test]
     fn uploaded_pngs_become_valid_square_jpeg2000_with_alpha() {
