@@ -193,6 +193,11 @@ pub mod frame_flags {
     pub const SHADOW_ALPHA_ALL: u32 = 128;
     /// The shadow map of the probe being captured is drawn this frame.
     pub const PROBE_SHADOW: u32 = 256;
+    /// One-sided faces cast from their side turned to the light only
+    /// (`shadow_cull::path::SIDES`): the depth-only casters are drawn with
+    /// their back faces culled, so a double-sided opaque face goes with the
+    /// alpha-tested ones, whose `fs_shadow` keeps both its sides.
+    pub const SHADOW_SIDES: u32 = 512;
     /// Projector shadow map 0 is drawn (map 1: the next bit).
     pub const SPOT: u32 = 1 << 16;
     /// Exterior refraction shares the water bin, with a union of frustums.
@@ -711,7 +716,8 @@ pub fn face_bins_from(
     let rigged = o.flags & (object_flags::RIGGED | object_flags::AVATAR) != 0;
     let caster = casts && (p != pass::BLEND || rigged || fl & frame_flags::BLEND_CASTS != 0);
     if caster {
-        let depth_only = (p == pass::OPAQUE || p == pass::OPAQUE_2S) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
+        let depth_only =
+            (p == pass::OPAQUE || (p == pass::OPAQUE_2S && fl & frame_flags::SHADOW_SIDES == 0)) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
         let bin = if depth_only { BIN_SHADOW } else { BIN_SHADOW_ALPHA };
         let cascades = frame.cascades.map(|m| Mat4::from_cols_array_2d(&m));
         for (k, cm) in cascades.iter().enumerate() {
@@ -1900,8 +1906,9 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 52] = [
+        let pairs: [(&str, u32); 53] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
+            ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
             ("F_SHOW_SELF", frame_flags::SHOW_SELF),
             ("OBJ_FIRST_PERSON_HIDDEN", object_flags::FIRST_PERSON_HIDDEN),
@@ -2452,6 +2459,20 @@ mod tests {
             face_bins(&legacy, &faces, &objects, &spheres, 0).0,
             1 | 0b111 << BIN_SHADOW_ALPHA | 1 << BIN_REFL_WATER
         );
+        // a double-sided opaque face is drawn depth only like the others
+        // while every face casts from both its sides; once the depth-only
+        // casters cull their back faces, it goes with the alpha-tested
+        // ones, whose shader keeps both its sides
+        let casters = shadows | 0b111 << BIN_SHADOW_ALPHA;
+        let two_sided = [face(0, pass::OPAQUE_2S)];
+        assert_eq!(face_bins(&frame, &two_sided, &objects, &spheres, 0).0 & casters, shadows);
+        let mut sides = frame;
+        sides.sizes[3] |= frame_flags::SHADOW_SIDES;
+        assert_eq!(
+            face_bins(&sides, &two_sided, &objects, &spheres, 0).0 & casters,
+            0b111 << BIN_SHADOW_ALPHA
+        );
+        assert_eq!(face_bins(&sides, &faces, &objects, &spheres, 0).0 & casters, shadows);
         // a cascade whose receivers the caster cannot shadow leaves it out
         let mut tight = frame;
         tight.shadow_planes[1][0] = [-1.0, 0.0, 0.0, 5.0];
