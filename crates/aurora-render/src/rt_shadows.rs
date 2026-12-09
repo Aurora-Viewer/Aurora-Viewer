@@ -2781,10 +2781,259 @@ pub(crate) struct LightTargets {
     /// [`Targets::glass`].
     sun_glass: wgpu::TextureView,
     glass: [wgpu::TextureView; 2],
+    /// `AURORA_RT_LIGHTS_DIAG`: what the reuse did with each pixel's
+    /// history (rt_lights.wgsl `diag_note`), for rt_lights_debug.rs.
+    note: Option<wgpu::TextureView>,
 }
 
 const MID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
 const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
+
+// The changes to the traced indirect light that `AURORA_RT_AB` takes out
+// again, each a bit rt_gi.wgsl reads (`PART_*`, `part`). `facing` and `twin`
+// are two of #5720's three, which #5972 took out. `still` is the third done
+// again (rt_gi.wgsl `follows`): #5720's let go of picks on avatars standing
+// in place on the grid and began their pixels' history again. `crease` is
+// the upsample's facing weight (`cs_gi_filter`). A launch runs with all
+// four, measured in the demo (TASKS.md): the names are there to take each
+// out again in one session on the grid.
+const PART_STILL: u32 = 1;
+const PART_FACING: u32 = 2;
+const PART_TWIN: u32 = 4;
+const PART_CREASE: u32 = 8;
+const PARTS_DEFAULT: u32 = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
+
+/// What `AURORA_RT_AB` names (`ab_of`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Ab {
+    /// `height` or `both`: where the history is read.
+    height: bool,
+    /// `new` or `both`: the uncovered pixels' rays.
+    new: bool,
+    /// `lift`: where a traced ray starts.
+    lift: bool,
+    /// `turned`: the contact shadow of a surface turned from the light.
+    turned: bool,
+    /// `own`: how far a turned face's ray passes the faces of its own mesh.
+    own: bool,
+    /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
+    /// light's parts (`PART_*`).
+    parts: u32,
+    /// The seconds of each half: infinite for `on` (the first state for the
+    /// whole launch), negative infinite for `off` (the second).
+    seconds: f32,
+}
+
+/// `AURORA_RT_AB`'s value read: the names joined by `+`, then the seconds of
+/// each half (5 without them, or when they are no positive number), `on` or
+/// `off`. With a name that is none of them, that name: nothing alternates.
+fn ab_of(asked: &str) -> Result<Ab, &str> {
+    let mut fields = asked.split(',');
+    let mut ab = Ab {
+        height: false,
+        new: false,
+        lift: false,
+        turned: false,
+        own: false,
+        parts: 0,
+        seconds: 5.0,
+    };
+    for name in fields.next().unwrap_or_default().split('+').map(str::trim) {
+        match name {
+            "height" => ab.height = true,
+            "new" => ab.new = true,
+            "both" => (ab.height, ab.new) = (true, true),
+            "lift" => ab.lift = true,
+            "turned" => ab.turned = true,
+            "own" => ab.own = true,
+            "still" => ab.parts |= PART_STILL,
+            "facing" => ab.parts |= PART_FACING,
+            "twin" => ab.parts |= PART_TWIN,
+            "glow" => ab.parts |= PART_STILL | PART_FACING | PART_TWIN,
+            "crease" => ab.parts |= PART_CREASE,
+            _ => return Err(name),
+        }
+    }
+    // (`on` and `off` hold the first state and the second: no turn of the
+    // clock ends the one, every moment is in the other)
+    ab.seconds = match fields.next().map(str::trim) {
+        Some("on") => f32::INFINITY,
+        Some("off") => f32::NEG_INFINITY,
+        given => given
+            .and_then(|s| s.parse::<f32>().ok())
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(5.0),
+    };
+    Ok(ab)
+}
+
+/// `AURORA_RT_AB=<name>[+<name>...][,<seconds>|on|off]` (docs/TESTING.md), a
+/// diagnosis: the launch alternates the changes it names between two states,
+/// the first one first, so that one place is seen with and without a change
+/// in one session, and a fault seen on the grid is told from a change by
+/// whether it follows the alternation. What it names and when it began; None
+/// without it, or with a name it does not know. A change to these passes
+/// that is to be compared on the grid takes a name in `ab_of`, and its old
+/// path a branch on it.
+fn ab() -> Option<(Ab, std::time::Instant)> {
+    static AB: std::sync::OnceLock<Option<(Ab, std::time::Instant)>> = std::sync::OnceLock::new();
+    *AB.get_or_init(|| {
+        let asked = std::env::var("AURORA_RT_AB").ok()?;
+        match ab_of(&asked) {
+            Ok(ab) => {
+                let names: Vec<&str> = asked.split(',').next().unwrap_or_default().split('+').map(str::trim).collect();
+                log::info!("rt ab: {}, {} s each half", names.join(" + "), ab.seconds);
+                Some((ab, std::time::Instant::now()))
+            }
+            Err(name) => {
+                log::warn!("rt ab: AURORA_RT_AB names \"{name}\", which is none of its changes (docs/TESTING.md): nothing alternates");
+                None
+            }
+        }
+    })
+}
+
+/// Whether `elapsed` seconds into an alternation of `seconds` each half are
+/// in a second half.
+fn ab_second_half(seconds: f32, elapsed: f32) -> bool {
+    seconds == f32::NEG_INFINITY || (elapsed / seconds) as u64 % 2 == 1
+}
+
+/// Whether [`ab`]'s alternation is in its second half, None without it.
+fn ab_is_off() -> Option<bool> {
+    ab().map(|(ab, since)| ab_second_half(ab.seconds, since.elapsed().as_secs_f32()))
+}
+
+/// What [`ab`]'s alternation takes out this frame: what it names, in its
+/// second half; None in its first, and without it.
+fn ab_out() -> Option<Ab> {
+    ab().map(|(ab, _)| ab).filter(|_| ab_is_off() == Some(true))
+}
+
+/// With `lift`, whether [`ab`]'s alternation is in its second half (the
+/// ray's start as a launch has it), None for other names or none.
+fn ab_lift() -> Option<bool> {
+    if ab().is_some_and(|(ab, _)| ab.lift) { ab_is_off() } else { None }
+}
+
+/// Whether `turned` is taken out this frame: the contact shadows then
+/// darken the surfaces turned from the light as they did
+/// (contact_shadows.wgsl `turned_from_light`).
+pub(crate) fn ab_turned_off() -> bool {
+    ab_out().is_some_and(|ab| ab.turned)
+}
+
+/// Whether `own` is taken out this frame: a ray from a face turned from the
+/// light then goes through every face of its own mesh within 4 m, as it did
+/// (rt_common.wgsl `own_rounding`).
+fn ab_own_off() -> bool {
+    ab_out().is_some_and(|ab| ab.own)
+}
+
+/// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
+/// in the alternation's first half and off in its second, the others as a
+/// launch without it has them.
+fn gi_parts_of(named: u32, first_half: bool) -> u32 {
+    if first_half {
+        PARTS_DEFAULT | named
+    } else {
+        PARTS_DEFAULT & !named
+    }
+}
+
+/// The parts this frame runs with ([`gi_parts_of`]).
+fn gi_parts() -> u32 {
+    gi_parts_of(ab().map_or(0, |(ab, _)| ab.parts), ab_is_off() != Some(true))
+}
+
+/// (The history read at its old place, no uncovered pixels' rays) for this
+/// frame: `height` and `new` taken out.
+fn ab_off() -> (bool, bool) {
+    ab_out().map_or((false, false), |ab| (ab.height, ab.new))
+}
+
+/// The marker the debug pass draws for [`ab`]'s alternation
+/// (rt_lights_debug.wgsl): 0 none, 1 its first half, 2 its second.
+pub(crate) fn ab_marker() -> f32 {
+    match ab_is_off() {
+        None => 0.0,
+        Some(false) => 1.0,
+        Some(true) => 2.0,
+    }
+}
+
+/// `AURORA_RT_LIGHTS_DIAG` (docs/TESTING.md), a diagnosis of the traced
+/// shadows' history: the view drawn over the image (rt_lights_debug.rs
+/// `SUN`, `LAMPS`) and the seconds it stays on then off (0: always on),
+/// None without it.
+pub(crate) fn lights_diag() -> Option<(u32, f32)> {
+    static ASKED: std::sync::OnceLock<Option<(u32, f32)>> = std::sync::OnceLock::new();
+    *ASKED.get_or_init(|| {
+        let asked = lights_diag_of(std::env::var("AURORA_RT_LIGHTS_DIAG").ok().as_deref());
+        if let Some((view, blink)) = asked {
+            log::info!(
+                "rt lights diag: {}, {} (AURORA_RT_LIGHTS_DIAG, a diagnosis: colours are drawn over the image)",
+                if view == crate::rt_lights_debug::SUN { "sun" } else { "lamps" },
+                if blink > 0.0 {
+                    format!("{blink} s on, {blink} s off")
+                } else {
+                    "always on".to_owned()
+                }
+            );
+        }
+        // (no view, and the notes kept all the same: for the pass that
+        // draws `AURORA_RT_AB`'s marker, and for the noise meter's counts)
+        asked
+            .or_else(|| ab().map(|_| (0, 0.0)))
+            .or_else(|| crate::rt_noise::asked().then_some((0, 0.0)))
+    })
+}
+
+/// `AURORA_RT_LIGHTS_DIAG`'s value: `1`, `sun` or `lamps`, then an optional
+/// `,<seconds>`.
+fn lights_diag_of(asked: Option<&str>) -> Option<(u32, f32)> {
+    let mut parts = asked?.split(',').map(str::trim);
+    let view = match parts.next()? {
+        "1" | "sun" => crate::rt_lights_debug::SUN,
+        "lamps" => crate::rt_lights_debug::LAMPS,
+        _ => return None,
+    };
+    let blink = parts
+        .next()
+        .and_then(|s| s.parse::<f32>().ok())
+        .filter(|s| s.is_finite() && *s > 0.0);
+    Some((view, blink.unwrap_or(0.0)))
+}
+
+/// rt_lights.wgsl `diag_note`: nothing, or with `AURORA_RT_LIGHTS_DIAG` the
+/// note written for the view.
+const LIGHTS_NOTE_NONE: &str = "fn diag_note(pixel: vec2<i32>, note: vec4<u32>) {}";
+const LIGHTS_NOTE_KEPT: &str = "@group(0) @binding(29) var out_note: texture_storage_2d<rgba8uint, write>;
+fn diag_note(pixel: vec2<i32>, note: vec4<u32>) {
+    textureStore(out_note, pixel, note);
+}";
+
+/// The traced lights' shader: the shared parts, `diag_note` (`noted`: with
+/// `AURORA_RT_LIGHTS_DIAG`'s notes), then rt_lights.wgsl.
+fn lights_source(noted: bool) -> String {
+    source(&[
+        RT_VIEW,
+        RT_LIGHT,
+        RT_HISTORY,
+        RT_SUN,
+        include_str!("shaders/ssao_kernel.wgsl"),
+        if noted { LIGHTS_NOTE_KEPT } else { LIGHTS_NOTE_NONE },
+        include_str!("shaders/rt_lights.wgsl"),
+    ])
+}
+
+impl Targets {
+    /// `AURORA_RT_LIGHTS_DIAG`'s notes of the last traced frame.
+    pub(crate) fn lights_note(&self) -> Option<&wgpu::TextureView> {
+        self.lights.as_ref()?.note.as_ref()
+    }
+}
 
 /// The lights pass's constants (must match `Params` in rt_lights.wgsl).
 #[repr(C)]
@@ -2792,6 +3041,9 @@ const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 struct LightsU {
     world_from_clip: [[f32; 4]; 4],
     prev_clip_from_world: [[f32; 4]; 4],
+    /// `prev_clip_from_clip`, from this frame's jittered clip positions to
+    /// last frame's without its jitter, under this frame's.
+    prev_clip_from_clip: [[f32; 4]; 4],
     camera: [f32; 4],
     prev_camera: [f32; 4],
     screen: [f32; 4],
@@ -2802,7 +3054,8 @@ struct LightsU {
     columns: [[u32; 4]; crate::light_tiles::TILES / 2],
     rows: [[u32; 4]; crate::light_tiles::TILES / 2],
     slices: [[u32; 4]; crate::light_tiles::SLICES / 2],
-    /// x: the lamps' softness (rt_lights.wgsl `light_size`).
+    /// x: the lamps' softness (rt_lights.wgsl `light_size`); y:
+    /// `uncovered_rays`.
     tuning: [f32; 4],
     /// x: the most frames the history averages, 0 for the shader's own
     /// (`history_cap`)
@@ -2835,6 +3088,8 @@ const LIGHTS_HISTORY: f32 = 12.0;
 struct Lights {
     /// The point lights' shadows are traced (`AURORA_RT_LIGHTS`).
     points: bool,
+    /// `AURORA_RT_LIGHTS_DIAG`: the reuse writes its notes.
+    noted: bool,
     layer_layout: wgpu::BindGroupLayout,
     layer: wgpu::ComputePipeline,
     trace_layout: wgpu::BindGroupLayout,
@@ -3078,7 +3333,17 @@ struct GiU {
 /// Each is taken without its frame's jitter too (`jitter`, `prev_jitter`:
 /// `TraceLight::jitter`), which moves every frame: the place is the one
 /// the eye's move alone gives a pixel, itself in a view that did not move,
-/// where its own history is (rt_gi.wgsl `sky_kept`).
+/// where its own history is (rt_gi.wgsl `sky_kept`). A zero leaves a
+/// matrix its jitter, and the opposite of a jitter puts one on: the
+/// reflections read last frame as it was drawn, and the lights without its
+/// jitter and under this frame's (`history_projection`).
+///
+/// Every traced history is read through it (rt_history.wgsl
+/// `prev_pixel_through`). The lights' and the reflections' went through
+/// `prev_pixel` until 2026-12-06: on a platform at 2,019 m the sun's shadow
+/// on a skin seen from 30 cm kept four frames in rings that followed the
+/// float's steps over the body, and showed as specks (grid report); at 22 m
+/// it kept them all.
 fn prev_clip_from_clip(
     clip_from_world: glam::Mat4,
     camera: glam::Vec3,
@@ -3324,6 +3589,10 @@ struct ReflectU {
     screen: [f32; 4],
     mode: [f32; 4],
     prev_clip_from_world: [[f32; 4]; 4],
+    /// `prev_clip_from_clip`, each frame with its jitter.
+    prev_clip_from_clip: [[f32; 4]; 4],
+    /// x: 1 for the history read at its old place (`ab_off`).
+    ab: [f32; 4],
     prev_camera: [f32; 4],
     half: [f32; 4],
     gloss: [f32; 4],
@@ -3344,6 +3613,37 @@ struct ReflectU {
 /// renderer.rs `camera_reproj`'s, and adds no error of its own.
 pub(crate) fn history_projection(jittered: glam::Mat4, unjittered: glam::Mat4, prev_unjittered: glam::Mat4) -> glam::Mat4 {
     (jittered.as_dmat4() * unjittered.as_dmat4().inverse() * prev_unjittered.as_dmat4()).as_mat4()
+}
+
+/// The further rays the sun takes per 1,000 pixels of the view, over a
+/// frame, from the pixels the view uncovered (`uncovered_rays`).
+const UNCOVERED_BUDGET: f32 = 350.0;
+/// The most a pixel sends (rt_lights.wgsl `UNCOVERED_RAYS`).
+const UNCOVERED_RAYS: u32 = 7;
+
+/// The further rays a pixel with no history in a frame that has one asks
+/// the sun for (rt_lights.wgsl `cs_lights_reuse`; what it sends is what
+/// the frame's rays leave it, `sun_uncovered_count`): `UNCOVERED_RAYS`, and fewer
+/// once the view's own turn uncovers more of the screen than
+/// `UNCOVERED_BUDGET` pays for at that count, down to none in a fast turn
+/// (which shows no speck: nothing stays a frame). `reproj` is the lights'
+/// `prev_clip_from_clip`; the part of the screen last frame did not show is
+/// counted far away, where the eye's own move changes nothing.
+pub(crate) fn uncovered_rays(reproj: glam::Mat4) -> u32 {
+    const SIDE: u32 = 16;
+    let mut off = 0;
+    for i in 0..SIDE * SIDE {
+        let ndc = (glam::UVec2::new(i % SIDE, i / SIDE).as_vec2() + 0.5) / SIDE as f32 * 2.0 - 1.0;
+        let clip = reproj * glam::Vec4::new(ndc.x, ndc.y, 1.0e-6, 1.0);
+        if clip.w <= 0.0 || clip.x.abs() >= clip.w || clip.y.abs() >= clip.w {
+            off += 1;
+        }
+    }
+    if off == 0 {
+        return UNCOVERED_RAYS;
+    }
+    let part = off as f32 / (SIDE * SIDE) as f32;
+    ((UNCOVERED_BUDGET / 1000.0 / part) as u32).min(UNCOVERED_RAYS)
 }
 
 /// The frame's view and light, as the reflections and the GI shade what
@@ -4519,6 +4819,7 @@ impl Targets {
                     view("rt sun glass history", SHARE_FORMAT),
                     view("rt sun glass history", SHARE_FORMAT),
                 ],
+                note: lights_diag().map(|_| view("rt light notes", NOTE_FORMAT)),
             }
         });
         static MADE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -4728,8 +5029,16 @@ impl RtShadows {
         self.left_waiting = (self.left_waiting.0.max(faces.waiting), self.left_waiting.1.max(faces.behind));
         self.waited = self.waited.max(faces.waited);
         self.late = ray_late(self.late, faces.late);
-        let late = forced_late().unwrap_or(self.late);
-        queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&late));
+        let mut late = forced_late().unwrap_or(self.late);
+        // (`AURORA_RT_AB`'s `lift` starts the rays at the skin in its first
+        // half)
+        if ab_lift() == Some(false) {
+            late = [0.0, 0.0];
+        }
+        // `AURORA_RT_AB`'s `own` taken out, in the low bit of the last word
+        // (a distance in metres, which its last bit does not move)
+        let words = [late[0].to_bits(), (late[1].to_bits() & !1) | u32::from(ab_own_off())];
+        queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
             let last = std::mem::replace(&mut self.paced.0, started);
@@ -6004,6 +6313,8 @@ impl Gi {
                 texture_entry(9, unfiltered),
                 texture_entry(10, unfiltered),
                 storage_texture_entry(11, GI_FORMAT),
+                // (the smooth normal: the upsample's facing weight)
+                texture_entry(12, unfiltered),
                 texture_entry(22, unfiltered),
                 storage_texture_entry(24, GI_OPEN_FORMAT),
             ],
@@ -6151,19 +6462,10 @@ impl Lights {
         textures: &wgpu::BindGroupLayout,
         points: bool,
     ) -> Self {
+        let noted = lights_diag().is_some();
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt lights"),
-            source: wgpu::ShaderSource::Wgsl(
-                source(&[
-                    RT_VIEW,
-                    RT_LIGHT,
-                    RT_HISTORY,
-                    RT_SUN,
-                    include_str!("shaders/ssao_kernel.wgsl"),
-                    include_str!("shaders/rt_lights.wgsl"),
-                ])
-                .into(),
-            ),
+            source: wgpu::ShaderSource::Wgsl(lights_source(noted).into()),
         });
         let unfiltered = wgpu::TextureSampleType::Float { filterable: false };
         let lights_entry = storage_entry(2, true);
@@ -6191,28 +6493,32 @@ impl Lights {
                 storage_texture_entry(28, MID_FORMAT),
             ],
         });
+        let mut reuse_entries = vec![
+            uniform_entry::<LightsU>(),
+            texture_entry(1, wgpu::TextureSampleType::Depth),
+            lights_entry,
+            texture_entry(7, unfiltered),
+            tlas_entry(5),
+            tlas_entry(6),
+            storage_texture_entry(8, SHARE_FORMAT),
+            texture_entry(10, unfiltered),
+            texture_entry(12, unfiltered),
+            texture_entry(13, unfiltered),
+            storage_texture_entry(14, GUIDE_FORMAT),
+            texture_entry(16, wgpu::TextureSampleType::Uint),
+            texture_entry(17, unfiltered),
+            storage_texture_entry(18, SHARE_FORMAT),
+            texture_entry(20, unfiltered),
+            texture_entry(21, unfiltered),
+            storage_texture_entry(22, SHARE_FORMAT),
+            storage_entry(25, false),
+        ];
+        if noted {
+            reuse_entries.push(storage_texture_entry(29, NOTE_FORMAT));
+        }
         let reuse_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt lights reuse"),
-            entries: &[
-                uniform_entry::<LightsU>(),
-                texture_entry(1, wgpu::TextureSampleType::Depth),
-                lights_entry,
-                texture_entry(7, unfiltered),
-                tlas_entry(5),
-                tlas_entry(6),
-                storage_texture_entry(8, SHARE_FORMAT),
-                texture_entry(10, unfiltered),
-                texture_entry(12, unfiltered),
-                texture_entry(13, unfiltered),
-                storage_texture_entry(14, GUIDE_FORMAT),
-                texture_entry(16, wgpu::TextureSampleType::Uint),
-                texture_entry(17, unfiltered),
-                storage_texture_entry(18, SHARE_FORMAT),
-                texture_entry(20, unfiltered),
-                texture_entry(21, unfiltered),
-                storage_texture_entry(22, SHARE_FORMAT),
-                storage_entry(25, false),
-            ],
+            entries: &reuse_entries,
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rt lights filter"),
@@ -6277,6 +6583,7 @@ impl Lights {
         });
         Lights {
             points,
+            noted,
             layer,
             layer_layout,
             trace_layout,
@@ -6625,9 +6932,22 @@ impl RtShadows {
             .changes
             .update(traced, light.sky(), clip_from_world, camera, 1.0 / LIGHTS_HISTORY, valid);
         let (w, h) = (t.size.0 as f32, t.size.1 as f32);
+        // (last frame's without its jitter, under this frame's: a still
+        // view reads its own pixel, `history_projection`)
+        let reproj = prev_clip_from_clip(
+            clip_from_world,
+            camera,
+            glam::Vec2::ZERO,
+            l.prev_unjittered,
+            l.prev_camera,
+            -light.jitter,
+        );
+        // (`AURORA_RT_AB`'s `height` and `new` taken out)
+        let (old_place, no_rays) = ab_off();
         let u = LightsU {
             world_from_clip: clip_from_world.inverse().to_cols_array_2d(),
             prev_clip_from_world: history_projection(clip_from_world, light.unjittered, l.prev_unjittered).to_cols_array_2d(),
+            prev_clip_from_clip: reproj.to_cols_array_2d(),
             camera: camera.extend(normals).to_array(),
             prev_camera: l.prev_camera.extend(if tinted { 1.0 } else { 0.0 }).to_array(),
             screen: [w, h, 1.0 / w, 1.0 / h],
@@ -6648,12 +6968,16 @@ impl RtShadows {
             columns: light.light_sets.columns,
             rows: light.light_sets.rows,
             slices: light.light_sets.slices,
-            tuning: [
-                tuning.lamp_softness.max(0.0),
-                sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
-                LampQuality::of(tuning).reuse as f32,
-                0.0,
-            ],
+            tuning: {
+                let uncovered = if valid && !no_rays { uncovered_rays(reproj) } else { 0 };
+                [
+                    tuning.lamp_softness.max(0.0),
+                    sun_more_budget(t.size, LampQuality::of(tuning).sun_more),
+                    LampQuality::of(tuning).reuse as f32,
+                    // (16 more for the history's old place, `ab_off`)
+                    uncovered as f32 + if old_place { 16.0 } else { 0.0 },
+                ]
+            },
             sun: self.sun.light,
             history: [history_cap(), self.sun.soft[0], self.sun.mode[2], f32::from(legacy_ao.min(2)) * 8.0],
         };
@@ -6724,41 +7048,45 @@ impl RtShadows {
                 view(15, &lt.mid),
             ],
         });
+        let mut reuse_entries = vec![
+            uniform.clone(),
+            view(1, depth),
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: self.lamps.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 5,
+                resource: wgpu::BindingResource::AccelerationStructure(tlas),
+            },
+            wgpu::BindGroupEntry {
+                binding: 6,
+                resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+            },
+            view(7, &lt.share[read]),
+            view(8, &lt.share[write]),
+            view(10, &lt.sun),
+            view(12, motion),
+            view(13, &lt.guide[read]),
+            view(14, &lt.guide[write]),
+            view(16, &lt.mid),
+            view(17, &lt.tint[read]),
+            view(18, &lt.tint[write]),
+            view(20, &lt.sun_glass),
+            view(21, &lt.glass[read]),
+            view(22, &lt.glass[write]),
+            wgpu::BindGroupEntry {
+                binding: 25,
+                resource: l.sun_asks.as_entire_binding(),
+            },
+        ];
+        if let Some(note) = lt.note.as_ref().filter(|_| l.noted) {
+            reuse_entries.push(view(29, note));
+        }
         let reuse_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt lights reuse"),
             layout: &l.reuse_layout,
-            entries: &[
-                uniform.clone(),
-                view(1, depth),
-                wgpu::BindGroupEntry {
-                    binding: 2,
-                    resource: self.lamps.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 5,
-                    resource: wgpu::BindingResource::AccelerationStructure(tlas),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 6,
-                    resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
-                },
-                view(7, &lt.share[read]),
-                view(8, &lt.share[write]),
-                view(10, &lt.sun),
-                view(12, motion),
-                view(13, &lt.guide[read]),
-                view(14, &lt.guide[write]),
-                view(16, &lt.mid),
-                view(17, &lt.tint[read]),
-                view(18, &lt.tint[write]),
-                view(20, &lt.sun_glass),
-                view(21, &lt.glass[read]),
-                view(22, &lt.glass[write]),
-                wgpu::BindGroupEntry {
-                    binding: 25,
-                    resource: l.sun_asks.as_entire_binding(),
-                },
-            ],
+            entries: &reuse_entries,
         });
         let groups = (t.size.0.div_ceil(8), t.size.1.div_ceil(8));
         {
@@ -7064,9 +7392,11 @@ impl RtShadows {
                 g.prev_jitter,
             )
             .to_cols_array_2d(),
+            // z: the parts this frame runs with (`gi_parts`), w: 1 for the
+            // history's old place (`ab_off`)
             jitter_back: jitter_pixels(g.prev_jitter - light.jitter, (w, h))
-                .extend(0.0)
-                .extend(0.0)
+                .extend(gi_parts() as f32)
+                .extend(if ab_off().0 { 1.0 } else { 0.0 })
                 .to_array(),
             fibers,
         };
@@ -7281,6 +7611,7 @@ impl RtShadows {
                 view(9, denoised),
                 view(10, &gt.guide[write]),
                 view(11, &gt.result),
+                view(12, motion),
                 view(22, shares),
                 view(24, &gt.open),
             ],
@@ -7330,6 +7661,10 @@ impl RtShadows {
         let (Some(meter), Some(l), Some(lt)) = (self.noise.as_mut(), self.lights.as_ref(), t.lights.as_ref()) else {
             return;
         };
+        // (the reuse's notes, for the counts of why a history is short)
+        let Some(note) = t.lights_note() else {
+            return;
+        };
         let gi = match (self.gi.as_ref(), t.gi.as_ref()) {
             (Some(g), Some(gt)) => Some((&gt.result, &gt.color[g.last], &gt.sky_kept[g.last], gt.step)),
             _ => None,
@@ -7345,6 +7680,7 @@ impl RtShadows {
                 guide: &lt.guide[l.last],
                 gi,
                 black,
+                note,
             },
         );
     }
@@ -7433,6 +7769,17 @@ impl RtShadows {
                 if lamps_shadowed { 1.0 } else { 0.0 },
             ],
             prev_clip_from_world: r.prev_clip_from_world.to_cols_array_2d(),
+            prev_clip_from_clip: prev_clip_from_clip(
+                light.clip_from_world,
+                light.camera,
+                glam::Vec2::ZERO,
+                r.prev_clip_from_world,
+                r.prev_camera,
+                glam::Vec2::ZERO,
+            )
+            .to_cols_array_2d(),
+            // (`AURORA_RT_AB`'s `height` taken out)
+            ab: [if ab_off().0 { 1.0 } else { 0.0 }, 0.0, 0.0, 0.0],
             prev_camera: r.prev_camera.extend(if reflect_own() { 0.0 } else { 1.0 }).to_array(),
             half: [
                 rt.half.0 as f32,
@@ -7766,6 +8113,105 @@ mod tests {
         }
     }
 
+    /// Where rt_history.wgsl `prev_pixel_through` puts a pixel's surface on
+    /// last frame's screen, in pixels, in the shader's single precision.
+    fn history_place_through(reproj: glam::Mat4, pixel: glam::Vec2, depth: f32, size: glam::Vec2) -> glam::Vec2 {
+        let ndc = glam::Vec2::new(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0);
+        let c = reproj * glam::Vec4::new(ndc.x, ndc.y, depth, 1.0);
+        glam::Vec2::new(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * size
+    }
+
+    /// A view from `eye` towards `at`, without jitter.
+    fn view_from(eye: glam::Vec3, at: glam::Vec3) -> glam::Mat4 {
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
+        proj * glam::camera::rh::view::look_at_mat4(eye, at, glam::Vec3::Z)
+    }
+
+    /// The lights' `prev_clip_from_clip`: from this frame's jittered clip
+    /// positions to last frame's without its jitter, under this frame's.
+    fn lights_reprojection(now: glam::Mat4, eye: glam::Vec3, jitter: glam::Vec2, before: glam::Mat4, eye_before: glam::Vec3) -> glam::Mat4 {
+        let jittered = glam::Mat4::from_translation(jitter.extend(0.0)) * now;
+        prev_clip_from_clip(jittered, eye, glam::Vec2::ZERO, before, eye_before, -jitter)
+    }
+
+    #[test]
+    fn a_still_view_high_up_reads_its_own_pixel_of_the_history_from_very_close() {
+        let size = glam::Vec2::new(1600.0, 1000.0);
+        // a platform at 2,019 m, the eye 30 cm from a skin
+        let eye = glam::Vec3::new(186.0, 111.0, 2019.3);
+        let unjittered = view_from(eye, eye + glam::Vec3::new(0.25, 0.15, -0.08));
+        // (infinite reverse depth: the near plane over the distance)
+        let depth = 0.1 / 0.3;
+        let (mut worst, mut worst_old) = (0.0f32, 0.0f32);
+        for jitter in [(0.0, 0.0), (0.25, -0.17), (-0.5, 0.33)].map(|(x, y)| glam::Vec2::new(x, y)) {
+            let clip_jitter = glam::Vec2::new(2.0 * jitter.x / size.x, -2.0 * jitter.y / size.y);
+            let reproj = lights_reprojection(unjittered, eye, clip_jitter, unjittered, eye);
+            let jittered = jittered_by(unjittered, jitter, size);
+            let (world_from_clip, old) = (jittered.inverse(), history_projection(jittered, unjittered, unjittered));
+            for i in 0..400 {
+                let pixel = glam::Vec2::new(4.5 + (i % 20) as f32 * 83.0, 3.5 + (i / 20) as f32 * 52.0);
+                let at = history_place_through(reproj, pixel, depth, size);
+                worst = worst.max((at - pixel).length());
+                // as it was read: through the pixel's place in the region
+                // (rt_view.wgsl `unproject`, rt_history.wgsl `prev_pixel`)
+                let ndc = glam::Vec2::new(pixel.x / size.x * 2.0 - 1.0, 1.0 - pixel.y / size.y * 2.0);
+                let w = world_from_clip * glam::Vec4::new(ndc.x, ndc.y, depth, 1.0);
+                worst_old = worst_old.max((history_place(old, w.truncate() / w.w, size) - pixel).length());
+            }
+        }
+        assert!(worst < 0.01, "a still view's history is {worst} pixels from its own pixel");
+        assert!(
+            worst_old > 0.5,
+            "the fault this guards is gone from the old way: {worst_old} pixels"
+        );
+    }
+
+    #[test]
+    fn a_moving_view_high_up_reads_the_history_where_the_surface_was_drawn() {
+        let size = glam::Vec2::new(1600.0, 1000.0);
+        let (before, now) = (glam::Vec3::new(186.0, 111.0, 2019.3), glam::Vec3::new(186.004, 110.997, 2019.302));
+        let (aim_before, aim_now) = (glam::Vec3::new(186.25, 111.15, 2019.22), glam::Vec3::new(186.25, 111.154, 2019.22));
+        let jitter = glam::Vec2::new(0.25, -0.17);
+        let clip_jitter = glam::Vec2::new(2.0 * jitter.x / size.x, -2.0 * jitter.y / size.y);
+        let reproj = lights_reprojection(view_from(now, aim_now), now, clip_jitter, view_from(before, aim_before), before);
+        // the same views from their own eyes, in doubles: as the frames are
+        // drawn (renderer.rs `eye_view_proj`)
+        let drawn_from = |eye: glam::Vec3, aim: glam::Vec3| {
+            let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
+            crate::renderer::eye_view_proj(proj, glam::camera::rh::view::look_at_mat4(eye, aim, glam::Vec3::Z), eye, true).as_dmat4()
+        };
+        let jittering = glam::DMat4::from_translation(clip_jitter.extend(0.0).as_dvec3());
+        let place = |c: glam::DVec4| glam::DVec2::new(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * size.as_dvec2();
+        for from_now in [(0.26, 0.14, -0.07), (0.2, 0.2, -0.02), (0.31, 0.1, -0.15)].map(|(x, y, z)| glam::DVec3::new(x, y, z)) {
+            // where the surface is drawn this frame, its depth, and where it
+            // was drawn last frame (under this frame's jitter)
+            let clip = jittering * drawn_from(now, aim_now) * from_now.extend(1.0);
+            let from_before = from_now + now.as_dvec3() - before.as_dvec3();
+            let was = place(jittering * drawn_from(before, aim_before) * from_before.extend(1.0));
+            let at = history_place_through(reproj, place(clip).as_vec2(), (clip.z / clip.w) as f32, size);
+            assert!((place(clip) - was).length() > 2.0, "the move takes the surface pixels away");
+            assert!((at.as_dvec2() - was).length() < 0.05, "{at} for {was}");
+        }
+    }
+
+    #[test]
+    fn a_view_that_turns_fast_sends_no_rays_from_what_it_uncovers() {
+        let eye = glam::Vec3::new(80.0, 100.0, 24.0);
+        let turned = |by: f32| {
+            let before = view_from(eye, eye + glam::Vec3::new(1.0, 0.0, 0.0));
+            let now = view_from(eye, eye + glam::Vec3::new(by.cos(), by.sin(), 0.0));
+            uncovered_rays(lights_reprojection(now, eye, glam::Vec2::ZERO, before, eye))
+        };
+        // a still view and a slow orbit: every ray; half the screen new: none
+        assert_eq!(turned(0.0), UNCOVERED_RAYS);
+        assert_eq!(turned(0.02), UNCOVERED_RAYS);
+        assert_eq!(turned(0.8), 0);
+        // and fewer in between, never more for a faster turn
+        let between = [0.05, 0.1, 0.2, 0.4].map(turned);
+        assert!(between.windows(2).all(|w| w[0] >= w[1]), "{between:?}");
+        assert!(between[0] > between[3], "{between:?}");
+    }
+
     /// Ray Reconstruction, unforced, takes no traced pass without its own
     /// à-trous filter: the lights' (the sun's soft shadow's) unfiltered
     /// crawled as grain on shadowed skin (`set_raw`). The variables still
@@ -8056,6 +8502,157 @@ mod tests {
         assert_eq!(vec4("RECORD_FLAGS") * 16, std::mem::offset_of!(crate::types::DrawRecord, flags));
     }
 
+    /// The traced light tells a face drawn on both sides as the culling's
+    /// passes and the records' flags do (`sides_of`): rt_common.wgsl
+    /// `two_sided` reads them with its own copies of their constants.
+    #[test]
+    fn rt_two_sided_faces_are_the_cullings() {
+        let rt = include_str!("shaders/rt_common.wgsl");
+        for (name, value) in [
+            ("PASS_BITS", pass::BITS),
+            ("PASS_OPAQUE_2S", pass::OPAQUE_2S),
+            ("PASS_MASK_2S", pass::MASK_2S),
+            ("FLAG_DOUBLE_SIDED", flags::DOUBLE_SIDED),
+        ] {
+            assert!(rt.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+    }
+
+    // The parts' bits are rt_gi.wgsl's, a launch runs with all four, and a
+    // name of `AURORA_RT_AB` keeps its parts then takes them out.
+    #[test]
+    fn rt_gi_parts_follow_the_alternation() {
+        let gi = include_str!("shaders/rt_gi.wgsl");
+        for (name, value) in [
+            ("PART_STILL", PART_STILL),
+            ("PART_FACING", PART_FACING),
+            ("PART_TWIN", PART_TWIN),
+            ("PART_CREASE", PART_CREASE),
+        ] {
+            assert!(gi.contains(&format!("const {name}: u32 = {value}u;")), "{name}");
+        }
+        let launch = PART_STILL | PART_FACING | PART_TWIN | PART_CREASE;
+        assert_eq!(gi_parts_of(0, true), launch);
+        assert_eq!(gi_parts_of(0, false), launch);
+        fn parts(names: &str) -> Result<u32, &str> {
+            ab_of(names).map(|ab| ab.parts)
+        }
+        // a launch has every part: a name keeps its part, then takes it out
+        for (name, part) in [
+            ("still", PART_STILL),
+            ("facing", PART_FACING),
+            ("twin", PART_TWIN),
+            ("crease", PART_CREASE),
+        ] {
+            assert_eq!(parts(name), Ok(part), "{name}");
+            assert_eq!(gi_parts_of(part, true), launch, "{name}");
+            assert_eq!(gi_parts_of(part, false), launch & !part, "{name}");
+        }
+        assert_eq!(parts("glow").map(|named| gi_parts_of(named, false)), Ok(PART_CREASE));
+        assert_eq!(parts("twin + crease").map(|named| gi_parts_of(named, true)), Ok(launch));
+        assert_eq!(
+            parts("twin + crease").map(|named| gi_parts_of(named, false)),
+            Ok(PART_STILL | PART_FACING)
+        );
+        // (the shadows' own names switch none of them)
+        assert_eq!(parts("both+turned+own+lift"), Ok(0));
+    }
+
+    // `AURORA_RT_AB`'s value: every name, the seconds of each half, and a
+    // name that is none of them, which stops the whole alternation.
+    #[test]
+    fn rt_ab_reads_its_names_and_its_seconds() {
+        let none = Ab {
+            height: false,
+            new: false,
+            lift: false,
+            turned: false,
+            own: false,
+            parts: 0,
+            seconds: 5.0,
+        };
+        assert_eq!(ab_of("height"), Ok(Ab { height: true, ..none }));
+        assert_eq!(ab_of("new"), Ok(Ab { new: true, ..none }));
+        assert_eq!(
+            ab_of("both"),
+            Ok(Ab {
+                height: true,
+                new: true,
+                ..none
+            })
+        );
+        assert_eq!(ab_of("lift"), Ok(Ab { lift: true, ..none }));
+        assert_eq!(ab_of("turned"), Ok(Ab { turned: true, ..none }));
+        assert_eq!(ab_of("own"), Ok(Ab { own: true, ..none }));
+        assert_eq!(
+            ab_of("both+turned+own+glow+crease,8"),
+            Ok(Ab {
+                height: true,
+                new: true,
+                lift: false,
+                turned: true,
+                own: true,
+                parts: PARTS_DEFAULT,
+                seconds: 8.0,
+            })
+        );
+        assert_eq!(
+            ab_of(" own + turned , 2.5 ").map(|ab| (ab.own, ab.turned, ab.seconds)),
+            Ok((true, true, 2.5))
+        );
+        assert_eq!(ab_of("own,on").map(|ab| ab.seconds), Ok(f32::INFINITY));
+        assert_eq!(ab_of("own,off").map(|ab| ab.seconds), Ok(f32::NEG_INFINITY));
+        for seconds in ["own", "own,", "own,0", "own,-3", "own,soon", "own,inf", "own,NaN"] {
+            assert_eq!(ab_of(seconds).map(|ab| ab.seconds), Ok(5.0), "{seconds}");
+        }
+        assert_eq!(ab_of(""), Err(""));
+        assert_eq!(ab_of("glows"), Err("glows"));
+        assert_eq!(ab_of("own+shade,8"), Err("shade"));
+        assert_eq!(ab_of("own+,8"), Err(""));
+    }
+
+    // The halves of the alternation: the first state first, each for its
+    // seconds, `on` the first for good and `off` the second.
+    #[test]
+    fn rt_ab_alternates_by_its_seconds() {
+        for (elapsed, second) in [
+            (0.0, false),
+            (4.9, false),
+            (5.0, true),
+            (9.9, true),
+            (10.0, false),
+            (3600.0, false),
+            (3605.0, true),
+        ] {
+            assert_eq!(ab_second_half(5.0, elapsed), second, "{elapsed}");
+        }
+        for elapsed in [0.0, 1.0, 86_400.0] {
+            assert!(!ab_second_half(f32::INFINITY, elapsed), "{elapsed}");
+            assert!(ab_second_half(f32::NEG_INFINITY, elapsed), "{elapsed}");
+        }
+    }
+
+    /// A kept pick that is let go (rt_gi.wgsl `follows`) takes nothing with
+    /// it: the reuse is told nothing of it, so the pixel's history is not
+    /// begun again, and a pick on what moves is held for as many rays as any
+    /// other. #5720 did both, and the bounced light around whatever moved
+    /// was twice as noisy (#5972; measured again on 2026-12-07, each alone
+    /// doubled a part of it). The kept pick is looked for over a stretch of
+    /// its direction, not at its hit alone.
+    #[test]
+    fn rt_gi_a_pick_let_go_leaves_the_history_alone() {
+        let gi = include_str!("shaders/rt_gi.wgsl").replace("\r\n", "\n");
+        assert!(gi.contains("textureStore(out_pick, hp, vec4<f32>(pick.light, pick.weight));"));
+        assert!(gi.contains("let longest = select(PICK_RAYS, PICK_RAYS_MOVING, back.moving);"));
+        assert!(gi.contains("RayDesc(0u, SOLID, max(far - FOLLOW, 0.0), far + FOLLOW, origin, to / max(far, 1e-6))"));
+        let reuse = gi.split("fn cs_gi_reuse(").nth(1).expect("cs_gi_reuse");
+        let reuse = reuse.split("\n}\n").next().expect("its body");
+        // (the history's length: the frame's, a moving surface's, a lamp's
+        // that moves, a light's that changed, and no other)
+        assert_eq!(reuse.matches("most = ").count(), 3, "the history's length follows something more");
+        assert!(!reuse.contains("pick_moves"), "the history's length follows what the pick met");
+    }
+
     /// No traced pass's SPIR-V gives a ray query a null value. naga 30
     /// writes a store of its zero value for a variable declared in a loop's
     /// body, an `OpConstantNull` of `OpTypeRayQueryKHR` for a ray query:
@@ -8090,17 +8687,8 @@ mod tests {
         for (name, src) in [
             ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
             ("rt_pose", source(&[include_str!("shaders/rt_pose.wgsl")])),
-            (
-                "rt_lights",
-                source(&[
-                    RT_VIEW,
-                    RT_LIGHT,
-                    RT_HISTORY,
-                    RT_SUN,
-                    include_str!("shaders/ssao_kernel.wgsl"),
-                    include_str!("shaders/rt_lights.wgsl"),
-                ]),
-            ),
+            ("rt_lights", lights_source(false)),
+            ("rt_lights noted", lights_source(true)),
             ("rt_reflect", reflect_source()),
             ("rt_gi", gi_source(false)),
             ("rt_gi counted", gi_source(true)),
@@ -8156,6 +8744,18 @@ mod tests {
 
     /// Each ray-traced shader as the device compiles it: its name and its
     /// whole source.
+    #[test]
+    fn the_lights_diagnosis_reads_its_view_and_its_blink() {
+        use crate::rt_lights_debug::{LAMPS, SUN};
+        assert_eq!(lights_diag_of(None), None);
+        assert_eq!(lights_diag_of(Some("0")), None);
+        assert_eq!(lights_diag_of(Some("1")), Some((SUN, 0.0)));
+        assert_eq!(lights_diag_of(Some("sun")), Some((SUN, 0.0)));
+        assert_eq!(lights_diag_of(Some("lamps, 2")), Some((LAMPS, 2.0)));
+        assert_eq!(lights_diag_of(Some("sun,-1")), Some((SUN, 0.0)));
+        assert_eq!(lights_diag_of(Some("sun,x")), Some((SUN, 0.0)));
+    }
+
     fn rt_sources() -> Vec<(&'static str, String)> {
         vec![
             ("rt_shadows", source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")])),
@@ -8167,17 +8767,8 @@ mod tests {
             ("gi_trace counted", crate::rt_gi_probes::trace_source(true)),
             // standalone: no scene, no ray queries
             ("rt_denoise", include_str!("shaders/rt_denoise.wgsl").to_owned()),
-            (
-                "rt_lights",
-                source(&[
-                    RT_VIEW,
-                    RT_LIGHT,
-                    RT_HISTORY,
-                    RT_SUN,
-                    include_str!("shaders/ssao_kernel.wgsl"),
-                    include_str!("shaders/rt_lights.wgsl"),
-                ]),
-            ),
+            ("rt_lights", lights_source(false)),
+            ("rt_lights noted", lights_source(true)),
         ]
     }
 
@@ -10615,6 +11206,13 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(lights.contains("if (nth >= 2.0 * max(asked, rays / f32(SHARP_RAYS))) {"));
         assert!(lights.contains("let each = min(rays / max(asked, 1.0), f32(SHARP_RAYS));"));
         assert!(lights.contains("return u32(each + turn);"));
+        // a pixel the view uncovered takes its rays out of the same count,
+        // as the pixels its rays would be the three of (`sun_uncovered_count`)
+        assert!(lights.contains("let asks = (most + SHARP_RAYS - 1u) / SHARP_RAYS;"));
+        assert!(lights.contains("let nth = f32(atomicAdd(&sun_asks[half + slot], asks));"));
+        assert!(lights.contains("let share = min(rays / max(asked, 1.0), f32(SHARP_RAYS)) * f32(asks);"));
+        assert!(lights.contains("return min(u32(share + turn), most);"));
+        assert!(lights.contains("let count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));"));
         // what a share's pixels send over many frames, `asked` of them
         // having asked last frame and `now` asking this one
         let sent = |rays: f32, asked: u32, now: u32| {
@@ -10640,6 +11238,22 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         for asked in [0, 1, 7, 300, 521, 1562, 6250, 25_000] {
             for now in [0, 1, 300, 1562, 6250, 25_000] {
                 assert!(sent(rays, asked, now) <= 2.0 * rays + slack, "{asked} {now}");
+            }
+        }
+        // uncovered pixels: `now` of them each asking for `UNCOVERED_RAYS`,
+        // counted as three pixels each, among `asked` asks of last frame
+        let uncovered = |rays: f32, asked: u32, now: u32| {
+            let most = SHARP_RAYS as f32;
+            let asks = UNCOVERED_RAYS.div_ceil(SHARP_RAYS) as f32;
+            let served = (now as f32).min((2.0 * (asked as f32).max(rays / most) / asks).ceil());
+            served * ((rays / (asked as f32).max(1.0)).min(most) * asks).min(UNCOVERED_RAYS as f32)
+        };
+        // few uncovered: their seven each; many: the frame's rays, shared
+        assert_eq!(uncovered(rays, 30, 10), 70.0);
+        assert!((uncovered(rays, 6249, 2083) - rays).abs() < 1.0);
+        for asked in [0, 1, 7, 300, 521, 1562, 6250, 25_000] {
+            for now in [0, 1, 300, 1562, 6250, 25_000] {
+                assert!(uncovered(rays, asked, now) <= 2.0 * rays + UNCOVERED_RAYS as f32, "{asked} {now}");
             }
         }
         // the frame's rays follow the view's pixels and the quality's count

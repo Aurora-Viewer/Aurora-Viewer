@@ -1490,7 +1490,7 @@ impl App {
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and
     /// the shutter (UISndSnapshot) as a SoundTrigger, both seen and heard by
-    /// everyone around; "Quiet snapshots" (PlayModeUISndSnapshot, the
+    /// everyone around; "Quiet photos" (PlayModeUISndSnapshot, the
     /// setting off) skips the two.
     pub(super) fn photo_shutter(&mut self) {
         if !self.settings.snapshot.sound {

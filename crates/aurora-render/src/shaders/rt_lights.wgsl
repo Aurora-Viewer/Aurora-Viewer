@@ -101,6 +101,10 @@ struct Params {
     // last frame's projection.
     world_from_clip: mat4x4<f32>,
     prev_clip_from_world: mat4x4<f32>,
+    // This frame's clip space to last frame's without its jitter, under
+    // this frame's (rt_shadows.rs `prev_clip_from_clip`): where the history
+    // is read (rt_history.wgsl `prev_pixel_through`).
+    prev_clip_from_clip: mat4x4<f32>,
     // xyz the eye, this frame's and last frame's; the first's w: 1 when
     // `motion_tex` is the prepass's, the second's: 1 when the tint is kept
     // (`prev_tint`, `out_tint`, `tint_tex`: one pixel each otherwise).
@@ -129,7 +133,10 @@ struct Params {
     // x: the lamps' softness, Preferences' (`light_size`: 0 sharp); z: the
     // ray tracing quality's neighbours (`neighbours`); y: the further rays
     // to the sun that the pixels of one of the view's `SUN_ASK_SLOTS` shares
-    // may send a frame (`sun_more_count`), 0 for none.
+    // may send a frame (`sun_more_count`), 0 for none; w: the further rays
+    // to the sun from a pixel the view just uncovered (rt_shadows.rs
+    // `uncovered_rays`), and 16 more for the history read at its old place
+    // (rt_shadows.rs `ab_off`: the diagnosis `AURORA_RT_AB`).
     tuning: vec4<f32>,
     // x: the most frames the history averages, 0 for HISTORY's (1 under
     // DLSS Ray Reconstruction's raw passes, which average them itself)
@@ -148,6 +155,18 @@ const HISTORY_FACING: f32 = 0.7;
 const MAX_LIGHTS: u32 = 64u;
 // Rays a pixel traces on a frame with no history (cs_lights).
 const RESET_RAYS: u32 = 8u;
+// The further rays to the sun from a pixel the view just uncovered, at
+// most (`cs_lights_reuse`; rt_shadows.rs `uncovered_rays` asks for fewer
+// while the view turns fast, and the frame's rays may leave it fewer:
+// `sun_uncovered_count`), and the frames its history then counts at most:
+// rt_denoise.wgsl's `SHORT_HISTORY`, from which a history's own value tells
+// its noise.
+const UNCOVERED_RAYS: u32 = 7u;
+const UNCOVERED_FRAMES: f32 = 4.0;
+// (`params.tuning.w`, without the 16 of the history's old place)
+fn uncovered_asked() -> u32 {
+    return u32(params.tuning.w) & 15u;
+}
 // The neighbours whose samples a pixel reuses, at most, and how far they
 // are at most (pixels); those the ray tracing quality asks for
 // (`neighbours`), spread over the same radius.
@@ -321,6 +340,24 @@ const LAMP_MOVING_KEPT: f32 = 6.0;
 // cs_lights_filter: this frame's guide as cs_lights_reuse wrote it
 // (`out_guide`): the surfaces (`glass_of`).
 @group(0) @binding(26) var guide_now: texture_2d<f32>;
+
+// `AURORA_RT_LIGHTS_DIAG` (rt_lights_debug.rs): what `cs_lights_reuse`
+// did with each pixel's history, for the view drawn over the image. The
+// note goes through `diag_note`, which rt_shadows.rs `lights_source` gives:
+// it writes to binding 29 with the diagnosis, and nothing without it. `x`
+// the sun's frames, `y` the bits below, `z` the sun's rays of this frame,
+// `w` the share's frames.
+// no history: the pixel's surface was not on last frame's screen
+const NOTE_NEW: u32 = 1u;
+// the surface moved on its own (`Taps::moving`): `HISTORY_MOVING` at most
+const NOTE_SURFACE: u32 = 2u;
+// the shadow of something that moves, now or just before (`MOVING_KEPT`)
+const NOTE_SHADOW: u32 = 4u;
+const NOTE_SHARP: u32 = 8u;
+// the history kept against rays that all disagreed with it
+const NOTE_HELD: u32 = 16u;
+// the history brought to this frame's rays, its frames down by as much
+const NOTE_BROUGHT: u32 = 32u;
 
 // common.wgsl `ll_light_atten`.
 fn light_atten(d: f32, falloff: f32) -> f32 {
@@ -781,9 +818,14 @@ struct Taps {
 // little softening while the view moves. While it is still the place is the
 // pixel's own centre (rt_shadows.rs `history_projection`), and the history
 // is its own, to the bit.
-fn history_taps(pixel: vec2<i32>, world: vec3<f32>, dist: f32, n: vec3<f32>) -> Taps {
+fn history_taps(pixel: vec2<i32>, depth: f32, world: vec3<f32>, dist: f32, n: vec3<f32>) -> Taps {
     var t = Taps(vec2<i32>(0), vec4<f32>(0.0), false, 0.0);
-    let came = back_of(pixel, world, dist);
+    let still = prev_pixel_through(params.prev_clip_from_clip, pixel, depth);
+    var came = back_from(pixel, still, world, dist);
+    // (`AURORA_RT_AB`'s `height` taken out)
+    if (params.tuning.w > 15.5) {
+        came = back_of(pixel, world, dist);
+    }
     if (params.mode.w < 0.5 || came.at.x < 0.0) {
         return t;
     }
@@ -982,6 +1024,32 @@ fn sun_more_count(id: vec2<u32>) -> u32 {
     // a part of a ray is one on that part of the frames, evenly apart
     let turn = fract(ign(vec2<f32>(id) + vec2<f32>(71.0, 3.0)) + f32(frame % 4096u) * 0.6180339887);
     return u32(each + turn);
+}
+
+// How many of the `most` further rays it asks for a pixel the view just
+// uncovered sends to the sun: they come out of the frame's rays as the
+// sharp edges' do (`sun_more_count`), where the pixel counts as the pixels
+// its rays would be the `SHARP_RAYS` of. An arm that moves on, a crowd
+// that dances: what the view uncovers follows the place as thin shadows do,
+// and its rays keep to the same count.
+fn sun_uncovered_count(id: vec2<u32>, most: u32) -> u32 {
+    let rays = params.tuning.y;
+    if (rays <= 0.0 || most == 0u) {
+        return 0u;
+    }
+    let tile = id / 8u;
+    let slot = (tile.x * 7u + tile.y * 13u) % SUN_ASK_SLOTS;
+    let frame = u32(params.mode.z);
+    let half = (frame & 1u) * SUN_ASK_SLOTS;
+    let asks = (most + SHARP_RAYS - 1u) / SHARP_RAYS;
+    let asked = f32(atomicLoad(&sun_asks[SUN_ASK_SLOTS - half + slot]));
+    let nth = f32(atomicAdd(&sun_asks[half + slot], asks));
+    if (nth >= 2.0 * max(asked, rays / f32(SHARP_RAYS))) {
+        return 0u;
+    }
+    let share = min(rays / max(asked, 1.0), f32(SHARP_RAYS)) * f32(asks);
+    let turn = fract(ign(vec2<f32>(id) + vec2<f32>(71.0, 3.0)) + f32(frame % 4096u) * 0.6180339887);
+    return min(u32(share + turn), most);
 }
 
 // `count` more rays to the sun from the pixel (`SHARP_RAYS` at most), each
@@ -1264,6 +1332,7 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         if (tinted) {
             textureStore(out_tint, pixel, vec4<f32>(1.0, 1.0, 1.0, 0.0));
         }
+        diag_note(pixel, vec4<u32>(0u));
         return;
     }
     let world = unproject(pixel, depth);
@@ -1426,8 +1495,12 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     var kept_moving = select(0.0, MOVING_KEPT, moving);
     // and the colour the glass gives it, the same way (`glass_history`)
     var glass = vec4<f32>(textureLoad(sun_glass_now, pixel, 0).rgb, sun_now);
-    let back = history_taps(pixel, world, dist, n);
+    // (`diag_note`'s bits and the sun's rays of this frame)
+    var note = NOTE_NEW;
+    var note_rays = 1.0;
+    let back = history_taps(pixel, depth, world, dist, n);
     if (has_history(back)) {
+        note = select(0u, NOTE_SURFACE, back.moving);
         let past = share_history(back);
         let h = past.kept;
         let longest = select(HISTORY, HISTORY_MOVING, back.moving);
@@ -1612,8 +1685,13 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
                 held = keep > 0.0;
             }
             sun_frames = max(sun_frames * (1.0 - abs(within - was)), 1.0);
+            if (abs(within - was) > 0.05) {
+                note |= NOTE_BROUGHT;
+            }
             was = within;
         }
+        note_rays = 1.0 + sent;
+        note |= select(0u, NOTE_HELD, held);
         kept_moving = select(max(past.moving - 1.0, 0.0), MOVING_KEPT, moving);
         // (between pixels: the view moved)
         let most = max(max(back.weight.x, back.weight.y), max(back.weight.z, back.weight.w));
@@ -1638,9 +1716,35 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         sun = mix(was, sun_now, 1.0 / sun_frames);
         sun = select(sun, round(sun), abs(sun - round(sun)) < SUN_SNAP);
         glass = glass_history(pixel, size, history_at(prev_glass, back), glass, sun_frames);
+    } else if (params.mode.w > 0.5 && params.sun.w > 0.5 && uncovered_asked() > 0u) {
+        // A place with no history in a frame that has one: what the view
+        // just uncovered, behind an arm that moved on or a body the camera
+        // went round. Its one ray says lit or dark and nothing between, and
+        // the frames that follow average it in for a while: the place showed
+        // as specks that the arm left behind it on the skin and that took
+        // half a second to go (2026-12-06, grid report). It sends the rays
+        // those frames would have, and counts them as frames, up to
+        // `UNCOVERED_FRAMES`: its next ray then weighs as one of several.
+        // (as many as the frame's rays leave it, `sun_uncovered_count`:
+        // none, and the place is as any with no history)
+        let count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));
+        if (count > 0u) {
+            var near = PENUMBRA_UNKNOWN;
+            let more = sun_more(id.xy, pixel, depth, dist, count, &near, &haste);
+            moving = haste > HASTE_MOVING;
+            kept_moving = select(0.0, MOVING_KEPT, moving);
+            sun_now = (sun_now + more.w) / (1.0 + f32(count));
+            sun = sun_now;
+            sun_frames = min(1.0 + f32(count), UNCOVERED_FRAMES);
+            glass = vec4<f32>((glass.rgb + more.rgb) / (1.0 + f32(count)), sun_now);
+            sharp = sharp && !moving;
+            note_rays = 1.0 + f32(count);
+        }
     }
     lamp_kept = select(lamp_kept, LAMP_MOVING_KEPT, lamp_most < LAMP_FAST);
     textureStore(out_share, pixel, vec4<f32>(share, sun, sun_frames_kept(sun_frames, sharp, run, kept_moving), share_frames_kept(frames, lamp_kept)));
+    note |= select(0u, NOTE_SHADOW, kept_moving > 0.5) | select(0u, NOTE_SHARP, sharp);
+    diag_note(pixel, vec4<u32>(u32(clamp(sun_frames, 0.0, 255.0)), note, u32(note_rays), u32(clamp(frames, 0.0, 255.0))));
     textureStore(out_glass_history, pixel, glass);
     textureStore(out_guide, pixel, vec4<f32>(pack_normal(n), dist, moment));
     if (tinted) {
