@@ -433,11 +433,24 @@ pub(crate) fn hide_empty_groups(resolved: &mut Resolved) {
     }
 }
 
+/// An entry the saved order does not rank (a command added by a later
+/// version, one available only for this selection) goes after the ranked
+/// ones, but above the bottom icon bar while that bar still closes the menu:
+/// an order saved before such a command existed ends with the bar, and the
+/// command must not appear under it. A bottom bar the user moved up keeps the
+/// new commands after it, at the end.
 fn order_key(ranks: &BTreeMap<&str, usize>, id: &str) -> usize {
+    if let Some(&rank) = ranks.get(id) {
+        return rank.saturating_add(1).saturating_mul(2);
+    }
     // Pre-toolbar arrangements only ordered text commands.
-    ranks
-        .get(id)
-        .map_or_else(|| if id == "bar:top" { 0 } else { usize::MAX }, |rank| rank.saturating_add(1))
+    if id == "bar:top" {
+        return 0;
+    }
+    match ranks.get("bar:bottom") {
+        Some(&bottom) if ranks.values().all(|&rank| rank <= bottom) => bottom.saturating_add(1).saturating_mul(2) - 1,
+        _ => usize::MAX,
+    }
 }
 pub(crate) fn hidden_zone(resolved: &Resolved, zone: &str) -> bool {
     let mut zone = zone;
@@ -1355,6 +1368,20 @@ mod tests {
             assert!(!resolved[HIDDEN].iter().any(|e| e.id == LOCK));
             assert!(can_hide(&resolved, "bar:bottom"));
         }
+    }
+
+    #[test]
+    fn commands_missing_from_a_saved_order_stay_above_the_bottom_bar_that_closes_it() {
+        fn text(resolved: &Resolved) -> Vec<&str> {
+            resolved[TEXT].iter().map(|e| e.id.as_str()).collect()
+        }
+        let entries = [lock(), action("a", TEXT), action("new", TEXT), action("b", TEXT)];
+        // Saved before "new" existed: the bottom bar closes the menu.
+        let layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","b","a","bar:bottom"]}}"#).unwrap();
+        assert_eq!(text(&layout.resolve(&entries)), ["bar:top", "b", "a", "new", "bar:bottom"]);
+        // A bottom bar moved up by the user stays where it was put.
+        let layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","bar:bottom","b","a"]}}"#).unwrap();
+        assert_eq!(text(&layout.resolve(&entries)), ["bar:top", "bar:bottom", "b", "a", "new"]);
     }
 
     #[test]
