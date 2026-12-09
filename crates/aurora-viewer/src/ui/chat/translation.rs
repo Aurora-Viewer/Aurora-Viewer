@@ -92,6 +92,8 @@ fn usage_number(value: u64) -> String {
 
 fn usage_row(ui: &mut egui::Ui, p: &Palette, label: &str, reading: Reading) {
     let used = usage_number(reading.used);
+    ui.add_space(4.0);
+    ui.label(RichText::new(label).strong());
     if let (Some(limit), Some(percent)) = (reading.limit, reading.percent()) {
         let limit = usage_number(limit);
         let text = tr!(
@@ -100,19 +102,18 @@ fn usage_row(ui: &mut egui::Ui, p: &Palette, label: &str, reading: Reading) {
             limit = limit.as_str(),
             percent = percent
         );
-        ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(label).strong());
-            ui.label(RichText::new(text).color(p.muted));
-        });
+        ui.label(RichText::new(text).small().color(p.muted));
         ui.add(
             egui::ProgressBar::new(percent as f32 / 100.0)
                 .desired_width(ui.available_width())
+                .desired_height(6.0)
                 .fill(quota_colour(p, reading.status())),
         );
     } else {
         let text = tr!("ui-chat-quota-unlimited", used = used.as_str());
-        ui.label(RichText::new(format!("{label} · {text}")).color(p.muted));
+        ui.label(RichText::new(text).small().color(p.muted));
     }
+    ui.add_space(4.0);
 }
 
 pub(super) fn toolbar_menu(button: &egui::Response, p: &Palette, controls: &Controls, usage: &Nearby) {
@@ -180,8 +181,8 @@ pub(super) fn toolbar_menu(button: &egui::Response, p: &Palette, controls: &Cont
             } else {
                 tr!("ui-chat-translation-needs-setup")
             };
-            ui.label(RichText::new(hint).color(p.muted));
-            ui.label(RichText::new(tr!("ui-chat-translation-deepl-allowance")).color(p.muted));
+            ui.label(RichText::new(hint).small().color(p.muted));
+            ui.label(RichText::new(tr!("ui-chat-translation-deepl-allowance")).small().color(p.muted));
             if menu::item(ui, p, "external-link", tr!("ui-chat-translation-deepl-usage")) {
                 ui.ctx()
                     .open_url(egui::OpenUrl::new_tab("https://www.deepl.com/en/your-account/keys"));
