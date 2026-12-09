@@ -1,19 +1,25 @@
 //! The notice of a new Aurora version found by a periodic check
-//! (`updater.rs`): a card of the notifications in the world, the update
-//! window on the other screens.
+//! (`updater.rs`), or by the check at launch once the login went on: a card
+//! of the notifications in the world, the update window on the login screen;
+//! while the world loads it waits.
 
 use super::*;
 use crate::world::notifications::{Data, Kind, Response};
 
 impl App {
     /// The new version a periodic check found: its notice in the world, the
-    /// update window elsewhere (the login screen has no notifications).
+    /// update window on the login screen (it has no notifications).
     pub(super) fn update_notice(&mut self) {
         // a probe that timed out when the card was raised, then a later
         // check that found the folder protected: the card's button says
         // so too, not only its action
         if self.updater.blocked.is_some() {
             mark_cards_blocked(&mut self.world.notifications.list);
+        }
+        // while the world loads, the notice waits for it: a window opened
+        // now would stay over the world once it shows (#4168)
+        if matches!(self.screen, Screen::Loading { .. }) {
+            return;
         }
         let Some(notice) = self.updater.take_notice().or_else(|| self.demo_update_notice()) else {
             return;

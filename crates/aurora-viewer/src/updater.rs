@@ -606,7 +606,10 @@ impl Updater {
             version: r.version.clone(),
             url: String::new(),
         };
-        let announce = announces(&r, &self.announced, &settings.ignored_update);
+        // "Required updates only" announces nothing else: a periodic check
+        // never runs in that mode, a late check at launch does (#4168)
+        let announce = announces(&r, &self.announced, &settings.ignored_update)
+            && should_offer(r.required, false, self.mode(settings), &settings.ignored_update, &r.tag);
         let (tag, version, required) = (r.tag.clone(), r.version.clone(), r.required);
         self.release = Some(r);
         self.follow_grace(settings);
@@ -1012,6 +1015,28 @@ mod tests {
         checked(&updater, Err(Failure::Network));
         updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
         assert!(!updater.open && !updater.policy_pending);
+    }
+
+    /// #4168: "Required updates only" still holds for a late check at launch.
+    #[test]
+    fn a_late_launch_check_keeps_required_updates_only() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let late = |required: bool| {
+            let mut updater = Updater::new(rt.handle(), Channel::Stable);
+            updater.policy_pending = true;
+            updater.state = State::Checking;
+            updater.on_login_screen = false;
+            checked(&updater, Ok(Some(release("v0.3.0", required))));
+            let mut settings = Settings {
+                update_mode: Mode::Disabled,
+                ..Default::default()
+            };
+            updater.poll(&mut settings, &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+            assert!(!updater.open);
+            updater.take_notice().is_some()
+        };
+        assert!(!late(false), "an optional release is not announced");
+        assert!(late(true), "a required one is");
     }
 
     #[test]
