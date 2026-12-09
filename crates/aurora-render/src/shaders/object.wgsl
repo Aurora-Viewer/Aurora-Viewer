@@ -42,6 +42,12 @@
 //   newview/app_settings/shaders/class1/deferred/textureUtilV.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+// From PyKat Resident's Radiance Viewer, ported with the author's permission
+// (indra/):
+//   newview/rdwetlook.cpp
+//   newview/app_settings/shaders/class1/deferred/rdWetLookF.glsl
+//     Copyright (C) 2026, Radiance Viewer contributors
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -57,6 +63,93 @@ override WORLD_LEFT_PICK: bool = false;
 // AURORA_REFLECT_LATE_MASK=1: fs_reflect lights a fragment before its
 // clip plane and alpha mask, as before (A/B only).
 override REFLECT_LATE_MASK: bool = false;
+
+// An object changing its level of detail (the viewer's scene/lod_fade.rs):
+// for LOD_FADE_MS its new faces (`DrawRecord::LOD_FADE_IN`, 1) and its old
+// ones (`LOD_FADE_OUT`, 2) are both drawn, through the masked passes, and
+// each pixel keeps one of them: the new where the dither is below the
+// fade's progress, the old elsewhere. Both read the same dither, so where
+// they overlap a pixel shows exactly one: depth, shadows and the G-buffer
+// stay those of an opaque surface, with no sorting and no blending.
+const LOD_FADE_MS: f32 = 250.0;
+
+// Interleaved gradient noise (Jimenez 2014), in [0, 1). Under a temporal
+// anti-aliasing the pattern moves each frame (the effects clock stands for
+// the frame number) and the history blends it into a fade; otherwise it
+// stays still, a fine screen door for a quarter of a second.
+fn lod_fade_dither(pixel: vec2<f32>, clock_ms: u32, temporal: bool) -> f32 {
+    let shift = select(0.0, f32(clock_ms % 64u) * 5.588238, temporal);
+    let p = floor(pixel) + vec2<f32>(shift);
+    return fract(52.9829189 * fract(dot(p, vec2<f32>(0.06711056, 0.00583715))));
+}
+
+// Whether the fragment at `pixel` of a record taking part in a change of
+// level is left out at `clock_ms` (`identity.w`: the start in ms, its two
+// low bits the mode, 0 none).
+fn lod_fade_hides(rec: DrawRecord, pixel: vec2<f32>, clock_ms: u32, temporal: bool) -> bool {
+    let fade = rec.identity.w;
+    let mode = fade & 3u;
+    if (mode == 0u) { return false; }
+    let elapsed = f32(bitcast<i32>(clock_ms - (fade & ~3u)));
+    let t = clamp(elapsed / LOD_FADE_MS, 0.0, 1.0);
+    let d = lod_fade_dither(pixel, clock_ms, temporal);
+    // the new faces show where d < t, the old ones where d >= t (each in
+    // its parentheses: bare, `d < t, d >` would read as a template list)
+    return select((d < t), (d >= t), mode == 1u);
+}
+
+// The cross-fade in the passes the frame's uniform drives (main view,
+// prepass, reflections).
+fn lod_fade_clip(rec: DrawRecord, pixel: vec2<f32>) {
+    if (lod_fade_hides(rec, pixel, frame.anim_clock.x, (frame_features_x() & FEATURE_TEMPORAL_AA) != 0u)) {
+        discard;
+    }
+}
+
+// An opaque face drawn through the masked passes for its fade: its texture
+// alpha is no coverage there, as in its own pass.
+fn lod_fade_opaque(rec: DrawRecord) -> bool {
+    return (rec.identity.w & 3u) != 0u && (rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) == 0u;
+}
+
+// The fade at the draw distance (Preferences › Graphics, Aurora's own): an
+// object comes and goes over a moment instead of at once. The culling keeps
+// how much of each face is gone (cull.wgsl edge_fade) and draws an opaque one
+// that fades with the masked ones, whose shaders, unlike the opaque ones',
+// may leave pixels out; nothing else pays for it. Solid faces are dithered,
+// blended ones thin out.
+const EDGE_GONE: u32 = 0xffffu;
+const EDGE_BLEND: u32 = 0x10000u;
+
+// `tex_lod.y` stays a uniform in the folded pipelines (pipeline_fold.rs): the
+// objects' pass of AURORA_DEMO_EDGE_FADE took 0.101 ms with the fade off and
+// 0.106 ms with it on (RTX 3090, 2026-12-08).
+fn edge_gone(record: u32) -> f32 {
+    if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 0.0; }
+    return f32(edge_fades[record].y & EDGE_GONE) / f32(EDGE_GONE);
+}
+
+// The noise of the dither: the level-of-detail fade's (lod_fade_dither,
+// moving each frame under a temporal anti-aliasing), shifted by the object's
+// own share, so that two that fade over each other, or one that also
+// changes its level, do not leave out the very same pixels.
+fn edge_noise(record: u32, pixel: vec2<f32>) -> f32 {
+    let own = f32(record % 64u) * vec2<f32>(7.0, 3.0);
+    return lod_fade_dither(pixel + own, frame.anim_clock.x, (frame_features_x() & FEATURE_TEMPORAL_AA) != 0u);
+}
+
+// Whether a solid face leaves this pixel out.
+fn edge_out(record: u32, pixel: vec2<f32>) -> bool {
+    let gone = edge_gone(record);
+    return gone > 0.0 && edge_noise(record, pixel) < gone;
+}
+
+// What is left of a blended face's alpha.
+fn edge_alpha(record: u32) -> f32 {
+    if (frame.tex_lod.y < 0.5 || record >= arrayLength(&edge_fades)) { return 1.0; }
+    let edge = edge_fades[record].y;
+    return select(1.0, 1.0 - f32(edge & EDGE_GONE) / f32(EDGE_GONE), (edge & EDGE_BLEND) != 0u);
+}
 
 // Evaluated after skinning/attachment placement, in every surface/depth pass.
 // Outside the actual ellipse, even geometry beyond the plane stays visible.
@@ -380,6 +473,18 @@ struct VsOut {
     // (avatar_snow_at)
     @location(11) snow: f32,
     @location(12) snow_at: vec3<f32>,
+    // enhanced water's wet look (avatar_wet_on): where the point sits on
+    // the avatar at rest (xyz, m: a rigged mesh's bind pose, a worn prim's
+    // place on its attachment point; the wet look's patches and beads stay
+    // put on the body as it moves) and how wet the memory keeps it (w)
+    @location(13) rest_wet: vec4<f32>,
+    // the water line around the avatar (types.rs AVATAR_WATER: z = x + y·px
+    // + z·py, w the band above it; none: 0)
+    @location(14) @interpolate(flat) waterline: vec4<f32>,
+    // which way is down in the world, as a direction at rest (unit): the
+    // way running drops go, whatever axes the mesh was made with and
+    // however the avatar stands
+    @location(15) rest_down: vec3<f32>,
 };
 
 fn cofactor(m: mat4x4<f32>) -> mat3x3<f32> {
@@ -612,6 +717,9 @@ fn vs_land_overlay(in: VsIn) -> VsOut {
     let rec = records[in.instance];
     var out: VsOut;
     out.snow = 0.0;
+    out.rest_wet = vec4<f32>(0.0);
+    out.waterline = vec4<f32>(0.0);
+    out.rest_down = vec3<f32>(0.0, 0.0, -1.0);
     out.world_pos = (rec.model * vec4<f32>(in.pos, 1.0)).xyz;
     out.record = in.instance;
     if (rec.params.x > 0.5) {
@@ -639,6 +747,33 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip = eye_clip(rec, ep);
     out.world_pos = wp.xyz;
     out.normal = cofactor(model) * vertex_normal(rec, in);
+    // enhanced water on avatars: the water line around it and its wet
+    // memory (avatar_water: the entry after the snow's block)
+    let water = avatar_water(rec);
+    out.waterline = water[1];
+    out.rest_wet = vec4<f32>(0.0);
+    out.rest_down = vec3<f32>(0.0, 0.0, -1.0);
+    let wet_block = u32(max(water[2].x, 0.0) + 0.5);
+    if (wet_block > 0u) {
+        out.rest_wet.w = avatar_wet_memory(rec, in, wet_block - 1u);
+    }
+    if (out.waterline.w > 0.0 || wet_block > 0u) {
+        let rest = vec4<f32>(vertex_position(rec, in), 1.0);
+        let skinned = (rec.flags.x & FLAG_SKINNED) != 0u;
+        out.rest_wet = vec4<f32>(select((rec.model * rest).xyz, rest.xyz, skinned), out.rest_wet.w);
+        // the world's down taken back through what places the rest pose (a
+        // rigged mesh's skinning and anchor, a worn prim's attachment point)
+        var to_world = model;
+        if (!skinned && (rec.flags.x & FLAG_ANCHORED) != 0u) {
+            to_world = palettes[rec.flags.y];
+        }
+        let cof = cofactor(to_world);
+        let det = dot(to_world[0].xyz, cof[0]);
+        let down = transpose(cof) * vec3<f32>(0.0, 0.0, -1.0) * sign(det);
+        if (dot(down, down) > 1e-12) {
+            out.rest_down = normalize(down);
+        }
+    }
     // snow on avatars, read by the facing just found (before it, the
     // normal was zero: its up a NaN, and no snow ever showed)
     out.snow = 0.0;
@@ -764,12 +899,20 @@ fn fs_depth_portal(in: DepthOut) {
     portal_clip(records[in.record], in.world_pos);
 }
 
+// The cutoff of a face the masked pipelines draw. An opaque one is there only
+// while it fades (edge_gone), and its record still holds a cutoff it never
+// uses: its texture's alpha must not cut it.
+fn mask_cutoff(rec: DrawRecord) -> f32 {
+    return select(0.0, rec.params.w, (rec.flags.x & FLAG_ALPHA_MASK) != 0u);
+}
+
 // The alpha the prepass tests a masked face with: the one eval_material
 // gives fs_mask (texture alpha times face alpha; an emissive mask's texture
 // alpha is not coverage, so the face alpha alone). Without MSAA, scene pass
 // A draws its masked faces against this depth without writing any, so the
 // two tests must keep the same texels.
 fn prepass_mask_alpha(rec: DrawRecord, uv: vec2<f32>) -> f32 {
+    if (lod_fade_opaque(rec)) { return 1.0; }
     let t = sample_tex(rec.tex.x, uv).a;
     return select(t, 1.0, (rec.flags.x & FLAG_EMISSIVE_MASK) != 0u) * rec.base_color.a;
 }
@@ -779,8 +922,9 @@ fn prepass_mask_alpha(rec: DrawRecord, uv: vec2<f32>) -> f32 {
 fn fs_depth_mask(in: VsOut) {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
+    lod_fade_clip(rec, in.clip.xy);
     let a = prepass_mask_alpha(rec, in.uv);
-    if (a < rec.params.w) {
+    if (a < mask_cutoff(rec) || edge_out(in.record, in.clip.xy)) {
         discard;
     }
 }
@@ -882,8 +1026,9 @@ fn fs_depth_portal_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) 
 fn fs_depth_mask_normal(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
+    lod_fade_clip(rec, in.clip.xy);
     let a = prepass_mask_alpha(rec, in.uv);
-    if (a < rec.params.w) {
+    if (a < mask_cutoff(rec) || edge_out(in.record, in.clip.xy)) {
         discard;
     }
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(rec));
@@ -955,15 +1100,52 @@ fn receiver_coverage(rec: DrawRecord, uv: vec2<f32>, alpha: f32) -> f32 {
 // the lists are split at, as LLDrawPoolAlpha uses getWaterHeight for both;
 // not enhanced water's displaced level at the camera (`cam_up.w`), or a
 // face within the waves would lose a slice, or be drawn twice unclipped.
+// With enhanced water's waves the cut is at the waves' surface where the
+// fragment is (water_surface_z), within the band they move the water in
+// (`sea.wind.w`, the highest crest, as the lists widen their split by it:
+// scene/mod.rs): cut at the flat level, a swimsuit's see-through part
+// under a passing crest was drawn after the water, over it.
 override WATER_CLIP: u32 = 0u;
 
-fn water_clip(world_pos: vec3<f32>) {
+fn water_clip_level(world_pos: vec3<f32>) -> f32 {
     let h = frame.params.y;
-    if (WATER_CLIP == 0u || frame.camera_pos.z < h) {
+    if (!water_fx_on(1u) || abs(world_pos.z - h) > water_fx.sea.wind.w + 0.3) {
+        return h;
+    }
+    return water_surface_z(world_pos.xy, h);
+}
+
+// Whether the camera is under the water for the blended faces' split: by
+// the waves at the camera (`cam_up.w`, the renderer's camera_water_level,
+// as the lists are split: scene/mod.rs build_lists), the still water in a
+// reflection.
+fn water_clip_camera_under() -> bool {
+    return frame.camera_pos.z < select(frame.cam_up.w, frame.params.y, in_reflection_pass());
+}
+
+// Whether `world_pos` is on the camera's side (above) of the water for the
+// split.
+fn water_clip_above(world_pos: vec3<f32>) -> bool {
+    var above = world_pos.z >= water_clip_level(world_pos);
+    // and where the water is drawn at its pixel, by that surface itself
+    // (water_drawn_over): the waves worked out again here leave out the
+    // chop's sway, and far off the water's mesh is straight across cells
+    // metres wide, so a face just under the waves by them could stand in
+    // front of the water as drawn, drawn before it with no fog and kept by
+    // its depth: underwater plants with see-through leaves showed dark over
+    // the waves at a grazing view (the human, 2026-12-01)
+    let drawn = water_drawn_over(world_pos);
+    if (drawn >= 0) {
+        above = drawn == 0;
+    }
+    return above;
+}
+
+fn water_clip(world_pos: vec3<f32>) {
+    if (WATER_CLIP == 0u || water_clip_camera_under()) {
         return;
     }
-    let above = world_pos.z >= h;
-    if ((WATER_CLIP == 1u) != above) {
+    if ((WATER_CLIP == 1u) != water_clip_above(world_pos)) {
         discard;
     }
 }
@@ -1162,6 +1344,513 @@ fn shadow_normal(m: Material) -> vec3<f32> {
         return m.n;
     }
     return m.geo_n;
+}
+
+// Enhanced water on the avatar a record belongs to (types.rs AVATAR_WATER,
+// the entry after its skeleton's snow block: its water line in the second
+// column, its block of wet memory plus one in x of the third), a rigged
+// mesh's from its base, a worn prim's from its anchor's skeleton (palettes
+// are PALETTE_STRIDE apart); all zero for the rest. Only what the viewer
+// marked (AVATAR_SNOW_MARK): the identity a palette starts with is no
+// water. What hangs from a mover is anchored to a slot that is no
+// skeleton's: the entry is cleared when the slot is taken for movers (the
+// viewer's anchors.rs).
+fn avatar_water(rec: DrawRecord) -> mat4x4<f32> {
+    if ((rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == 0u) {
+        return mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    // (the skeleton's first entry, as the snow finds it)
+    let m = palettes[avatar_snow_base(rec) + AVATAR_WATER];
+    if (m[3][3] != AVATAR_SNOW_MARK) {
+        return mat4x4<f32>(vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0), vec4<f32>(0.0));
+    }
+    return m;
+}
+
+// Enhanced water's wet look (scene/avatar_wet.rs; after PyKat Resident's
+// Radiance Viewer, rdWetLookF.glsl and rdwetlook.cpp, originally LGPL 2.1): how wet joint
+// `joint` of wet block `block` keeps a point `offset` from it (in the
+// skeleton's frame, `linear` the joint's). Its eight cells lie along the
+// up the water had in the joint's frame when it got wet, either way from
+// the joint, and turn with it: an arm dipped stays wet where it was in
+// the water, wherever it goes.
+fn avatar_wet_joint(block: u32, joint: u32, offset: vec3<f32>, linear: mat3x3<f32>) -> f32 {
+    let d = avatar_wet[block * AVATAR_WET_JOINTS + min(joint, AVATAR_WET_JOINTS - 1u)];
+    if ((d.x | d.y) == 0u) { return 0.0; }
+    let a = unpack2x16snorm(d.z);
+    let b = unpack2x16snorm(d.w);
+    let along = linear * vec3<f32>(a, b.x);
+    let reach = max(b.y * 2.0, 0.05);
+    let t = clamp(dot(offset, along) / max(length(along), 1e-6) / (2.0 * reach) + 0.5, 0.0, 1.0) * 8.0 - 0.5;
+    let i = u32(clamp(floor(t), 0.0, 7.0));
+    let f = clamp(t - f32(i), 0.0, 1.0);
+    let cells = array<vec4<f32>, 2>(unpack4x8unorm(d.x), unpack4x8unorm(d.y));
+    let lo = cells[i / 4u][i % 4u];
+    let j = min(i + 1u, 7u);
+    let hi = cells[j / 4u][j % 4u];
+    return mix(lo, hi, f);
+}
+
+// How wet the memory keeps a vertex: a rigged mesh's, its joints' by their
+// weights (the vertex where each holds it); a worn prim's, its attachment
+// point's. `block`: the wearer's block (types.rs AVATAR_WET_BLOCKS).
+fn avatar_wet_memory(rec: DrawRecord, in: VsIn, block: u32) -> f32 {
+    let pos = vec4<f32>(vertex_position(rec, in), 1.0);
+    if ((rec.flags.x & FLAG_SKINNED) != 0u) {
+        var wet = 0.0;
+        var sum = 0.0;
+        for (var k = 0u; k < 4u; k++) {
+            let w = in.weights[k];
+            if (w <= 0.0) { continue; }
+            let b = skin_binds[rec.flags.z + in.joints[k]];
+            let p = palettes[rec.flags.y + b.joint.x];
+            let linear = mat3x3<f32>(p[0].xyz, p[1].xyz, p[2].xyz);
+            let local = (b.inverse_bind * pos).xyz;
+            wet += avatar_wet_joint(block, b.joint.x, linear * local, linear) * w;
+            sum += w;
+        }
+        return wet / max(sum, 1e-4);
+    }
+    if ((rec.flags.x & FLAG_ANCHORED) != 0u) {
+        let p = palettes[rec.flags.y];
+        let linear = mat3x3<f32>(p[0].xyz, p[1].xyz, p[2].xyz);
+        return avatar_wet_joint(block, rec.flags.y % PALETTE_STRIDE, linear * (rec.model * pos).xyz, linear);
+    }
+    return 0.0;
+}
+
+// The wet look's grain (rdWetLookF.glsl rad_wet_hash, rad_wet_value_noise,
+// rad_wet_shimmer_layers): smooth value noise, -1 to 1, of a few
+// thousand cells across the face's texture, on a grid tilted against time
+// so the change never pauses, two layers half a step apart.
+fn avatar_wet_hash(cell: vec3<f32>) -> f32 {
+    let q = bitcast<vec3<u32>>(vec3<i32>(cell));
+    var h = (q.x * 1597334677u) ^ (q.y * 3812015801u) ^ (q.z * 2741598923u);
+    h = (h ^ (h >> 16u)) * 2246822519u;
+    h ^= h >> 13u;
+    return f32(h) * (1.0 / 4294967295.0);
+}
+
+fn avatar_wet_value_noise(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = p - i;
+    let u = f * f * (3.0 - 2.0 * f);
+    let a = mix(avatar_wet_hash(i), avatar_wet_hash(i + vec3<f32>(1.0, 0.0, 0.0)), u.x);
+    let b = mix(avatar_wet_hash(i + vec3<f32>(0.0, 1.0, 0.0)), avatar_wet_hash(i + vec3<f32>(1.0, 1.0, 0.0)), u.x);
+    let c = mix(avatar_wet_hash(i + vec3<f32>(0.0, 0.0, 1.0)), avatar_wet_hash(i + vec3<f32>(1.0, 0.0, 1.0)), u.x);
+    let d = mix(avatar_wet_hash(i + vec3<f32>(0.0, 1.0, 1.0)), avatar_wet_hash(i + vec3<f32>(1.0, 1.0, 1.0)), u.x);
+    return mix(mix(a, b, u.y), mix(c, d, u.y), u.z);
+}
+
+fn avatar_wet_layers(cells: vec2<f32>, t: f32) -> f32 {
+    let tilt = mat3x3<f32>(vec3<f32>(0.0, 0.8, 0.6), vec3<f32>(-0.8, 0.36, -0.48), vec3<f32>(-0.6, -0.48, 0.64));
+    let p = tilt * vec3<f32>(cells, t);
+    let a = avatar_wet_value_noise(p) * 2.0 - 1.0;
+    let b = avatar_wet_value_noise(p + vec3<f32>(17.5, 41.5, 0.5)) * 2.0 - 1.0;
+    return (a + b) * 0.7071;
+}
+
+// The grain at texture point `uv` of a point `w` wet: moving while its
+// film is fresh, still from half wet down (rad_wet_shimmer). Where its
+// cells (1500 across the texture) get smaller than a pixel it is read on
+// coarser ones, two octaves blended, never under a pixel and a third:
+// faded out there instead (they would flicker), it was gone from a few
+// metres off, and the wet look lost its grain (Radiance's author's review,
+// 2026-12-01).
+fn avatar_wet_shimmer_at(cells: vec2<f32>, motion: f32) -> f32 {
+    let still = avatar_wet_layers(cells, 0.0);
+    if (motion <= 0.0) { return still; }
+    let moving = avatar_wet_layers(cells, (frame.camera_pos.w % 1000.0));
+    // toward the still pattern as it slows, never running backwards
+    return mix(still, moving, motion) / sqrt((1.0 - motion) * (1.0 - motion) + motion * motion);
+}
+fn avatar_wet_shimmer(uv: vec2<f32>, w: f32) -> f32 {
+    // (a little coarser than Radiance's 2000, its author's pick on seeing
+    // ours, 2026-12-01)
+    let cells = uv * 1500.0;
+    let fine = max(length(dpdx(cells)), length(dpdy(cells)));
+    let lod = log2(max(fine / 0.75, 1.0));
+    let k = floor(lod);
+    let t = lod - k;
+    let motion = smoothstep(0.5, 1.0, w);
+    let a = avatar_wet_shimmer_at(cells * exp2(-k), motion);
+    let b = avatar_wet_shimmer_at(cells * exp2(-k - 1.0) + vec2<f32>(31.7, 12.9), motion);
+    // (two independent noises blended lose contrast half way: restored)
+    let n = mix(a, b, t) / sqrt((1.0 - t) * (1.0 - t) + t * t);
+    return clamp(n, -1.0, 1.0);
+}
+
+// How much it shines by its wetness (rad_wet_shine): 0 dry, 1 soaked, 2
+// under a fresh film; and a value blended dry, soaked, fresh by it.
+fn avatar_wet_shine(w: f32) -> f32 {
+    if (w < 0.33) { return 0.35 * w / 0.33; }
+    if (w < 0.75) { return mix(0.35, 1.0, (w - 0.33) / 0.42); }
+    if (w < 0.95) { return mix(1.0, 1.3, (w - 0.75) / 0.2); }
+    return mix(1.3, 2.0, clamp((w - 0.95) / 0.05, 0.0, 1.0));
+}
+
+fn avatar_wet_blend(dry: f32, soaked: f32, fresh: f32, shine: f32) -> f32 {
+    return select(mix(soaked, fresh, shine - 1.0), mix(dry, soaked, shine), shine < 1.0);
+}
+
+// Where the wet look's patches are wetter or drier (0..1): smooth noise of
+// some 20 cm over the body at rest, so a damp shirt or skin dries unevenly
+// instead of fading as a whole.
+fn avatar_wet_patches(rest: vec3<f32>) -> f32 {
+    return avatar_wet_value_noise(rest * 5.0) * 0.65 + avatar_wet_value_noise(rest * 12.0 + vec3<f32>(7.1, 3.3, 5.9)) * 0.35;
+}
+
+// A bead of water at a point of a sealed surface: x how far in it is (0
+// outside, 1 at its centre), yzw which way the point lies from its centre
+// over the body at rest (1 at its rim). One in some cells of about 2.5 cm
+// over the body at rest, as many as `density` (0..1) lets; they stay put
+// (a change of wetness never moves them: that snapped them about).
+fn avatar_wet_bead(rest: vec3<f32>, density: f32) -> vec4<f32> {
+    let q = rest * 40.0;
+    let cell = floor(q);
+    if (avatar_wet_hash(cell) > density) { return vec4<f32>(0.0); }
+    let f = q - cell;
+    let centre = vec3<f32>(0.5) + (vec3<f32>(avatar_wet_hash(cell + vec3<f32>(11.0, 0.0, 0.0)),
+        avatar_wet_hash(cell + vec3<f32>(0.0, 23.0, 0.0)), avatar_wet_hash(cell + vec3<f32>(0.0, 0.0, 37.0))) - 0.5) * 0.5;
+    // (within its cell, wherever the jitter puts it: no bead cut by a cell's edge)
+    let radius = 0.08 + 0.12 * avatar_wet_hash(cell + vec3<f32>(51.0, 7.0, 3.0));
+    let off = (f - centre) / radius;
+    let d = length(off);
+    if (d >= 1.0) { return vec4<f32>(0.0); }
+    return vec4<f32>(sqrt(1.0 - d * d), off);
+}
+
+// A drop running down a sealed surface while it is soaked (`running`,
+// 0..1), the same shape as a bead's (`avatar_wet_bead`): in cells of 5 cm
+// over the body at rest, a few hold one, which slides through it along
+// `down` (the world's down at rest: downhill whatever the mesh's axes) at
+// some 2.5 cm a second (`time`, s), drawn out into a tail behind it, and
+// fades in and out at the cell's edges.
+fn avatar_wet_runner(rest: vec3<f32>, down: vec3<f32>, running: f32, time: f32) -> vec4<f32> {
+    if (running <= 0.0) { return vec4<f32>(0.0); }
+    let q = rest * 20.0;
+    let cell = floor(q);
+    if (avatar_wet_hash(cell + vec3<f32>(91.0, 13.0, 7.0)) > 0.15 * running) { return vec4<f32>(0.0); }
+    let f = q - cell;
+    let phase = fract(avatar_wet_hash(cell + vec3<f32>(73.0, 5.0, 29.0)) + time * 0.5);
+    let radius = 0.08 + 0.05 * avatar_wet_hash(cell + vec3<f32>(51.0, 7.0, 3.0));
+    let jitter = (vec3<f32>(avatar_wet_hash(cell + vec3<f32>(11.0, 0.0, 0.0)),
+        avatar_wet_hash(cell + vec3<f32>(0.0, 23.0, 0.0)), avatar_wet_hash(cell + vec3<f32>(0.0, 0.0, 37.0))) - 0.5) * 0.3;
+    let centre = vec3<f32>(0.5) + jitter + down * (0.7 * phase - 0.35);
+    let off = (f - centre) / radius;
+    // round ahead, a tail four times as long behind (against `down`)
+    let ahead = dot(off, down);
+    let side = off - down * ahead;
+    let along = select(ahead / 4.0, ahead, ahead > 0.0);
+    let shaped = side + down * along;
+    let d = length(shaped);
+    if (d >= 1.0) { return vec4<f32>(0.0); }
+    let fade = smoothstep(0.0, 0.12, phase) * (1.0 - smoothstep(0.82, 1.0, phase)) * running;
+    return vec4<f32>(sqrt(1.0 - d * d) * fade, shaped);
+}
+
+// A direction `v` over the body at rest, as it lies on the surface in the
+// world: through the screen derivatives of both positions (`dr*` at rest,
+// `dw*` in the world), whatever the skinning between them.
+fn avatar_wet_rest_to_world(v: vec3<f32>, drx: vec3<f32>, dry: vec3<f32>, dwx: vec3<f32>, dwy: vec3<f32>) -> vec3<f32> {
+    let a = dot(drx, drx);
+    let b = dot(drx, dry);
+    let c = dot(dry, dry);
+    let det = a * c - b * b;
+    if (abs(det) < 1e-30) { return vec3<f32>(0.0); }
+    let p = dot(drx, v);
+    let q = dot(dry, v);
+    return ((c * p - b * q) * dwx + (a * q - b * p) * dwy) / det;
+}
+
+// How much a face's average colour (sRGB, its texture's smallest mip times
+// its colour) looks like skin, 0..1: warm, red above green above blue, of a
+// hue from some 8 to 45 degrees and a saturation from pale to deep brown.
+// For a face whose material says nothing of its surface (avatar_wet_on):
+// a skin layer worn over the body (a spanker's, with no specular nor
+// glossiness) was taken for cloth and darkened as a soaked shirt beside its
+// sealed body (the human, 2026-11-29). Cloth of a skin's tone is taken for
+// skin: it darkens less, which shows far less than a skin taken for cloth.
+fn avatar_wet_skin_tone(c: vec3<f32>) -> f32 {
+    let hi = max(c.r, max(c.g, c.b));
+    let lo = min(c.r, min(c.g, c.b));
+    if (hi < 0.12 || hi - lo < 1e-3 || c.r < c.g || c.g < c.b) { return 0.0; }
+    let sat = (hi - lo) / hi;
+    let hue = 60.0 * (c.g - c.b) / (hi - lo);
+    return smoothstep(0.06, 0.14, sat) * (1.0 - smoothstep(0.7, 0.85, sat)) * smoothstep(4.0, 10.0, hue) * (1.0 - smoothstep(45.0, 55.0, hue));
+}
+
+// Wet on an avatar's material: whatever is under the water line now (with
+// the band above it the waves wash), and what the memory keeps wet
+// (`in.rest_wet.w`), after Radiance's (rdWetLookF.glsl: rad_wet_darken,
+// rad_wet_shine, rad_wet_pbr, rad_wet_legacy, rad_wet_normal). How it shows
+// depends on what the material says the surface is, as water does:
+// - what soaks it up (matte: cloth, felt) darkens most and only takes a
+//   faint sheen; a face with no material is taken as in between;
+// - what it cannot soak into (smooth, glossy: skin with a material, latex,
+//   leather, vinyl) darkens less, its film shines, and beads of water sit
+//   on it, drawn out into trickles while fresh;
+// - what lets light through (hair, fur, lace) darkens and takes a soft
+//   sheen, with no beads.
+// It dries in patches. Under the water it only darkens (skin against water
+// hardly reflects). What lets light through stays as see-through as it was.
+fn avatar_wet_on(m_in: Material, in: VsOut) -> Material {
+    var m = m_in;
+    // (the screen derivatives the beads' domes need, taken before any
+    // branch)
+    let drx = dpdx(in.rest_wet.xyz);
+    let dry = dpdy(in.rest_wet.xyz);
+    let dwx = dpdx(in.world_pos);
+    let dwy = dpdy(in.world_pos);
+    let dz = fwidth(in.world_pos.z);
+    let rec = records[in.record];
+    var live = 0.0;
+    // in the air (1) or under the water (0)
+    var air = 1.0;
+    // the line where the water meets the body now (the Sea page's "Water
+    // line"): a thin meniscus a few millimetres wide, never under a pixel
+    // and a half, along the water line that the waves beside the avatar
+    // tilt and lift each frame (avatar_wet.rs)
+    var meniscus = 0.0;
+    if (in.waterline.w > 0.0) {
+        let line = in.waterline.x + dot(in.waterline.yz, in.world_pos.xy);
+        live = 1.0 - smoothstep(line, line + in.waterline.w, in.world_pos.z);
+        air = smoothstep(line - 0.02, line + 0.02, in.world_pos.z);
+        if (water_fx.wet.w > 0.0) {
+            let half = max(0.003, dz * 0.75);
+            meniscus = 1.0 - smoothstep(half, half * 2.0, abs(in.world_pos.z - line - 0.002));
+        }
+    }
+    if (max(in.rest_wet.w, live) <= 0.002 || hud_pass || (rec.flags.x & FLAG_FULLBRIGHT) != 0u) { return m; }
+    // drying in patches: some places hold the water longer than others
+    let w = clamp(max(live, in.rest_wet.w * (0.85 + 0.3 * avatar_wet_patches(in.rest_wet.xyz))), 0.0, 1.0);
+    let pbr = (rec.flags.x & FLAG_PBR) != 0u;
+    // what the surface does with water, from its material: 1 soaks it up,
+    // 0 sealed; and whether it lets light through here (hair, fur)
+    let strand = (rec.flags.x & FLAG_ALPHA_BLEND) != 0u || ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < 0.99);
+    // a face with no material says nothing: skin (a baked body) as often as
+    // cloth, so in between: darker, a light sheen, a few beads
+    // judged once for the whole face, from its maps' averages (their
+    // smallest mip): judged pixel by pixel, a skin's specular or roughness
+    // map drew its own pattern into the wetness, as dark patches, under
+    // the water too
+    var absorb = 0.5;
+    var face_metal = 0.0;
+    // (a face with no material, or a Legacy one that gives it no specular,
+    // glossiness nor environment: nothing said of its surface)
+    var says_nothing = !pbr && (rec.flags.x & FLAG_LEGACY_MAT) == 0u;
+    let avg = sample_tex_level(rec.tex.z, vec2<f32>(0.5), 16.0);
+    if (pbr) {
+        // (skin, plating, leather: a roughness of 0.4 to 0.65; cloth 0.8 and up)
+        face_metal = clamp(rec.params.y * avg.b, 0.0, 1.0);
+        absorb = smoothstep(0.65, 0.95, clamp(rec.params.z * avg.g, 0.03, 1.0)) * (1.0 - face_metal);
+    } else if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
+        // any real specular, at the glossiness most materials keep (their
+        // exponent's default, 51: 0.2), or any environment shine: sealed
+        // (the specular is linear: a map's mid grey, or "Low" shininess,
+        // is some 0.05; a skin's specular map is dark, a few hundredths)
+        let spec = srgb_to_linear(avg.rgb) * rec.spec_color.rgb;
+        let gloss = rec.legacy.z * select(sample_tex_level(rec.tex.y, vec2<f32>(0.5), 16.0).a, 1.0, rec.tex.y == 1u);
+        // and a glossiness set above the default (51: 0.2) is a surface made
+        // smooth on purpose, sealed whatever its specular: a head's skin kept
+        // its specular map dark (some 0.003, hardly a highlight dry) and its
+        // glossiness high, and was taken for cloth, its face far darker wet
+        // than its body (the human, 2026-11-29); a body's or legs' skin map
+        // of a hundredth or two counts in full
+        let made_smooth = smoothstep(0.24, 0.32, gloss);
+        let sealed_spec = max(smoothstep(0.04, 0.15, gloss) * smoothstep(0.002, 0.012, max(spec.r, max(spec.g, spec.b))), made_smooth);
+        absorb = 1.0 - max(sealed_spec, smoothstep(0.02, 0.15, rec.legacy.w * avg.a));
+        says_nothing = max(max(spec.r, max(spec.g, spec.b)) * 10.0, max(gloss, rec.legacy.w * avg.a)) < 0.02;
+    }
+    if (says_nothing) {
+        // then its colour: a skin's tone is skin (sealed), anything else in
+        // between as before
+        let tint = sample_tex_level(rec.tex.x, vec2<f32>(0.5), 16.0).rgb * rec.base_color.rgb;
+        absorb = mix(0.5, 0.05, avatar_wet_skin_tone(tint));
+    }
+    if (strand) { absorb = max(absorb, 0.6); }
+    // darker and deeper (rad_wet_darken: nearly all of it by a third wet),
+    // the more the more it soaks; a metal's or an emissive mask's share
+    // left alone; the dimming takes the pale tones the power leaves (a
+    // white shirt soaked goes grey)
+    // what soaks water up stays dark until nearly dry (it wicks), then
+    // dries softly; no hard edge nor tide mark: when the material is
+    // misread (a face's skin taken for cloth), they drew bruises
+    // (only what clearly soaks it up: a partly matte skin darkens a little,
+    // with no edge)
+    let cloth = smoothstep(0.55, 0.9, absorb);
+    let wd = mix(w, smoothstep(0.03, 0.35, w), cloth);
+    let dark = select(0.9 * wd / 0.33, mix(0.9, 1.0, clamp((wd - 0.33) / 0.62, 0.0, 1.0)), wd >= 0.33)
+        * (1.0 - select(m.unlit, face_metal, pbr)) * (0.45 + 0.25 * absorb + 0.3 * cloth + select(0.0, 0.3, strand));
+    // darker, keeping the colour's hue (the power alone deepened skin into
+    // red), a little richer on cloth
+    let c = max(m.color.rgb, vec3<f32>(0.0));
+    // (in linear light: a third darker on screen is about half as bright
+    // here, the sRGB curve hides the rest)
+    let deep = pow(c, vec3<f32>(1.0 + (1.0 + 0.5 * cloth) * dark)) * (1.0 - (0.2 + 0.25 * cloth) * dark);
+    let luma = vec3<f32>(0.2126, 0.7152, 0.0722);
+    let same_hue = c * (dot(deep, luma) / max(dot(c, luma), 1e-4));
+    // never darker than wet cloth gets (about 40 % on screen) or the rest
+    // (some 30 %),
+    // however the face was judged: a soaked sweater went nearly black
+    // (most surfaces but metal and glass darken noticeably wet, richer a
+    // little; cloth the most)
+    let wetted = mix(same_hue, deep, 0.15 + 0.25 * cloth);
+    let floor_ratio = 1.0 - mix(0.5, 0.65, max(absorb, cloth)) * smoothstep(0.0, 0.33, wd);
+    let ratio = dot(wetted, luma) / max(dot(c, luma), 1e-4);
+    // as much of the darkening as the Sea page's "Darkening" asks (1 as
+    // drawn; past it, darker still)
+    let darkened = wetted * max(floor_ratio / max(ratio, 1e-4), 1.0);
+    m.color = vec4<f32>(max(mix(c, darkened, water_fx.wet.x), vec3<f32>(0.0)), m.color.a);
+    // the meniscus: a thin bright line of the sky and the sun in the water's
+    // curve against the body, a darker edge under it
+    if (meniscus > 0.0) {
+        let v = normalize(frame.camera_pos.xyz - in.world_pos);
+        // (its normal leans out and up, as the water's curve climbs the body)
+        let curve = normalize(m.geo_n + vec3<f32>(0.0, 0.0, 0.6));
+        // (a pale line seen from any side, brighter edge on)
+        let fres = 0.35 + 0.65 * pow(1.0 - max(dot(curve, v), 0.0), 5.0);
+        var glow = sky_color(reflect(-v, curve)) * fres;
+        if (frame.sun_dir.w > 0.01) {
+            let l = normalize(frame.sun_dir.xyz);
+            let h = normalize(l + v);
+            glow += frame.sun_color.rgb * frame.sun_dir.w * pow(max(dot(curve, h), 0.0), 80.0) * 0.8
+                * sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
+        }
+        m.emissive += glow * meniscus * m.color.a;
+        m.color = vec4<f32>(m.color.rgb * (1.0 - 0.2 * meniscus), m.color.a);
+    }
+    // the shine (rad_wet_shine), in the air only: the film's on what is
+    // sealed, a faint sheen on what soaks it up
+    // (little sheen on anything that soaks even partly: a knit misjudged as
+    // half sealed shone like leather)
+    // (as much as the Sea page's "Shine" asks, as water_effects.rs
+    // `wet_shine_stage` gives it, its default 1.5: up to 1 this look,
+    // scaled; from 1 to 2 toward Radiance's own on every surface, reached at
+    // 2 (rdWetLookF.glsl rad_wet_pbr, rad_wet_legacy: the
+    // whole shine stage whatever the material, cloth too, its soaked and
+    // fresh roughness 0.12 and 0.03, the film's cover and grain on all), for
+    // the human to compare with its author's wet cloth, 2026-11-30)
+    let strength = water_fx.wet.y;
+    let his = clamp(strength - 1.0, 0.0, 1.0);
+    let ours = mix(0.6, 0.08, smoothstep(0.1, 0.5, absorb)) * select(1.0, 0.6, strand) * min(strength, 1.0);
+    // Radiance's four steps as it dries, kept whatever the strength: out of
+    // the water a fresh film, almost a mirror over the relief, gone in a
+    // fraction of a second (1 to 0.9 wet); then soaked, darker and a little
+    // shiny (the strength's share, `soaked`); the shine fading out by a
+    // third wet; only then the darkening easing off. (The strength scaled
+    // the whole stage, the fresh film's too: at 100 % it never came, on
+    // cloth hardly a sheen, and the look read as one even fade, Radiance's
+    // author's review, 2026-12-01.)
+    let stage = avatar_wet_shine(w) * air;
+    let soaked = mix(ours, 1.0, his);
+    let fresh = clamp(stage - 1.0, 0.0, 1.0) * min(strength, 1.0);
+    let shine = min(select(stage * soaked, soaked + (stage - 1.0) * (2.0 - soaked) * min(strength, 1.0), stage > 1.0), 2.0);
+    if (shine <= 0.0 && water_fx.wet.z <= 0.0) { return m; }
+    let sealed = 1.0 - absorb;
+    // what soaks even a little is a fabric: its wet sheen soft and dim, its
+    // weave still showing (a wet shirt read as satin); none toward
+    // Radiance's, nor under the fresh film (water over it, not in it)
+    let fabric = smoothstep(0.05, 0.4, max(absorb, cloth)) * (1.0 - his) * (1.0 - fresh);
+    let film = smoothstep(0.5, 1.0, w);
+    // a full film hides the relief and the grain (on what is sealed; on all
+    // toward Radiance's)
+    let filmed = mix(sealed, 1.0, his);
+    let cover = smoothstep(0.9, 1.0, w) * air * filmed;
+    // (half the relief at most: a weave or a skin's pores still show; all
+    // of it under the fresh film, on everything, as Radiance's)
+    m.n = normalize(mix(m.n, m.geo_n, max(0.5 * cover * (1.0 - 0.7 * fabric), smoothstep(0.9, 1.0, w) * air * fresh)));
+    // (in full on cloth, where it reads best: water caught in the weave)
+    let grain = 1.0 + avatar_wet_shimmer(in.uv, w) * w * air * max(filmed, cloth) * (1.0 - cover);
+    // beads on what is sealed and solid here, fewer as it dries, none under
+    // a full film; faded out where they would be smaller than a few pixels
+    var bead = 0.0;
+    var rim = 0.0;
+    // (only on what is clearly sealed: a cloth that half soaks takes none)
+    // (none when the Sea page's "Beads" is off)
+    let beading = smoothstep(0.4, 0.8, sealed) * water_fx.wet.z;
+    if (!strand && beading > 0.0 && air > 0.0) {
+        // (only where a drop is several pixels across: smaller, each one
+        // was a white speck, a skin of pearls)
+        let fine = max(length(drx), length(dry)) * 40.0;
+        let seen = 1.0 - smoothstep(0.04, 0.09, fine);
+        let density = 0.8 * beading * smoothstep(0.05, 0.45, w) * (1.0 - cover);
+        if (seen > 0.0 && density > 0.0) {
+            // a resting bead, or else a drop running while it is soaked
+            var b = avatar_wet_bead(in.rest_wet.xyz, density);
+            if (b.x <= 0.0) {
+                b = avatar_wet_runner(in.rest_wet.xyz, normalize(in.rest_down), beading * smoothstep(0.3, 0.6, w) * (1.0 - cover), frame.camera_pos.w);
+            }
+            if (b.x > 0.0) {
+                bead = smoothstep(0.0, 0.25, b.x) * seen * air;
+                rim = (1.0 - smoothstep(0.05, 0.45, b.x)) * bead;
+                // its dome catches the sun as a drop does: a small sharp glint
+                // where it turns the sun toward the eye, added over the
+                // light; the surface under it keeps its own shading (a dome
+                // of the surface's normal shaded it as a blister of paint)
+                let out = avatar_wet_rest_to_world(b.yzw, drx, dry, dwx, dwy);
+                let along = out - m.n * dot(out, m.n);
+                if (dot(along, along) > 0.0) {
+                    let d = length(b.yzw);
+                    let dome = normalize(m.n * b.x + normalize(along) * min(d, 1.0));
+                    let v = normalize(frame.camera_pos.xyz - in.world_pos);
+                    // the sky in it, brightest toward its edge (Fresnel)
+                    let edge = pow(1.0 - max(dot(dome, v), 0.0), 5.0);
+                    m.emissive += sky_color(reflect(-v, dome)) * (0.02 + 0.3 * edge) * bead;
+                    if (frame.sun_dir.w > 0.01) {
+                        let l = normalize(frame.sun_dir.xyz);
+                        let glint = pow(max(dot(reflect(-l, dome), v), 0.0), 120.0) * smoothstep(0.0, 0.1, dot(dome, l));
+                        if (glint > 0.001) {
+                            let lit = sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
+                            m.emissive += frame.sun_color.rgb * frame.sun_dir.w * glint * 1.2 * lit * bead;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // a drop is clear: the surface shows through it a little darker, and its
+    // thin rim refracts darker still
+    m.color = vec4<f32>(m.color.rgb * (1.0 - 0.08 * bead) * (1.0 - 0.3 * rim), m.color.a);
+    if (water_fx_on(2048u)) {
+        // AURORA_WET_DEBUG: red soaks it up, green sealed, blue see-through,
+        // bright where beads sit, by how wet
+        let kind = select(vec3<f32>(absorb, sealed, 0.0), vec3<f32>(0.0, 0.0, 1.0), strand);
+        m.color = vec4<f32>(mix(kind * (0.25 + 0.75 * w), vec3<f32>(1.0), bead), m.color.a);
+        m.unlit = 1.0;
+    }
+    if (pbr) {
+        let r = avatar_wet_blend(m.roughness, min(m.roughness, mix(0.12, 0.38, fabric)), min(m.roughness, mix(0.03, 0.3, fabric)), shine);
+        m.roughness = clamp(mix(r * grain, 0.04, bead), 0.0, 1.0);
+    } else {
+        // the legacy faces' wet sheen is added over their light, their own
+        // specular and environment left as they are: the legacy lighting's
+        // glossy term takes light from a face lit past white (applyGlossEnv,
+        // not clamped), so raising them drew dark patches on sunlit skin,
+        // speckled by the grain; and its environment mixes the face toward
+        // the sky it mirrors (grey blotches under clouds)
+        let amount = clamp(shine * 0.5 * grain, 0.0, 1.0);
+        if (amount > 0.0) {
+            let v = normalize(frame.camera_pos.xyz - in.world_pos);
+            // (a film of water reads by a clear bright sheen over the skin
+            // and a sharp highlight: water's own 2 % of the sky read as no
+            // more than a slightly shinier skin)
+            let fres = 0.06 + 0.94 * pow(1.0 - max(dot(m.n, v), 0.0), 5.0);
+            var sheen = sky_color(reflect(-v, m.n)) * fres * mix(0.8, 0.45, fabric);
+            if (frame.sun_dir.w > 0.01) {
+                let l = normalize(frame.sun_dir.xyz);
+                let h = normalize(l + v);
+                let highlight = pow(max(dot(m.n, h), 0.0), mix(60.0, 500.0, amount) * mix(1.0, 0.4, fabric)) * max(dot(m.n, l), 0.0)
+                    * mix(2.0, 8.0, amount) * mix(1.0, 0.35, fabric);
+                if (highlight > 0.001) {
+                    sheen += frame.sun_color.rgb * frame.sun_dir.w * highlight * 0.6
+                        * sun_shadow(in.world_pos, m.geo_n, in.view_depth, in.clip.xy);
+                }
+            }
+            m.emissive += sheen * amount * m.color.a;
+        }
+    }
+    return m;
 }
 
 // Aurora Weather: the snow on avatars (the viewer's scene/avatar_snow.rs).
@@ -1422,7 +2111,7 @@ fn eval_material(in: VsOut, front: bool) -> Material {
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
     let d = SnowDerivs(dpdx(in.snow_at), dpdy(in.snow_at), dpdx(in.world_pos), dpdy(in.world_pos));
-    return avatar_snow_on(eval_material_base(in, front), in, front, d);
+    return avatar_snow_on(avatar_wet_on(eval_material_base(in, front), in), in, front, d);
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
@@ -1514,6 +2203,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
         m.unlit = base_s.a;
         m.color.a = rec.base_color.a;
     }
+    m.color.a *= edge_alpha(in.record);
     return m;
 }
 
@@ -2313,8 +3003,8 @@ fn gbuffer(s: Shaded) -> vec4<f32> {
 // cutoff of 0 draws the whole face, which creators use to show opaque a
 // texture whose alpha channel holds something else.
 fn mask_color(rec: DrawRecord, c: vec4<f32>) -> vec4<f32> {
-    let cutoff = rec.params.w;
-    if (cutoff <= 0.0) {
+    let cutoff = mask_cutoff(rec);
+    if (cutoff <= 0.0 || lod_fade_opaque(rec)) {
         return vec4<f32>(c.rgb, 1.0);
     }
     if (!ALPHA_TO_COVERAGE) {
@@ -2342,8 +3032,9 @@ fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f
     let m = eval_material(in, front);
     // Evaluate derivatives before rejection, but do not light uncovered pixels.
     // Zero alpha-to-coverage contributes neither colour nor depth, just as discard.
+    lod_fade_clip(rec, in.clip.xy);
     let alpha = mask_color(rec, m.color).a;
-    if (ALPHA_TO_COVERAGE && alpha <= 0.0) { discard; }
+    if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
     return vec4<f32>(shade_material(in, m).color.rgb, alpha);
 }
 
@@ -2373,8 +3064,9 @@ fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
 fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     let rec = records[in.record];
     let m = eval_material(in, front);
+    lod_fade_clip(rec, in.clip.xy);
     let alpha = mask_color(rec, m.color).a;
-    if (ALPHA_TO_COVERAGE && alpha <= 0.0) { discard; }
+    if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
     let s = shade_material(in, m);
     var o: GOut;
     o.color = vec4<f32>(s.color.rgb, alpha);
@@ -2396,6 +3088,7 @@ fn fs_reflect(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec
     if (!facing && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
     }
+    lod_fade_clip(rec, in.clip.xy);
     // The clip plane and the alpha mask before the lights, as fs_mask
     // (#2185): a grass blade's empty texels and what lies beyond the water
     // plane were lit in full, then thrown away (#3442: the water reflection
@@ -2594,11 +3287,10 @@ fn st_mask(px: vec2<u32>, tie: u32, prim: u32, a: f32) -> u32 {
 // water_clip's decision without the discard (the stochastic passes'
 // alpha-only shading, blend_alpha).
 fn water_clipped(world_pos: vec3<f32>) -> bool {
-    let h = frame.params.y;
-    if (WATER_CLIP == 0u || frame.camera_pos.z < h) {
+    if (WATER_CLIP == 0u || water_clip_camera_under()) {
         return false;
     }
-    return (WATER_CLIP == 1u) != (world_pos.z >= h);
+    return (WATER_CLIP == 1u) != water_clip_above(world_pos);
 }
 
 // A fragment's alpha as the alpha-only passes take it: -1 (fs_blend's
@@ -3658,6 +4350,14 @@ fn glow_amount(in: VsOut, front: bool) -> f32 {
     rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
+    if (edge_out(in.record, in.clip.xy)) { discard; }
+    // a change of level of detail: each level glows over the pixels its
+    // fade keeps, as its colour does (the scene lists the old level's
+    // glowing faces too), so a lamp's glow holds steady through it. A
+    // blended face shows its new level at once, and its glow with it.
+    if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {
+        lod_fade_clip(rec, in.clip.xy);
+    }
     water_clip(in.world_pos);
     if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
         discard;
@@ -4179,7 +4879,9 @@ struct ShadowOut {
 struct ShadowParams {
     vp: mat4x4<f32>,
     anim_clock: vec4<u32>,  // the animation clocks, as Frame's
-    // x: 1 for the rain prototype's shelter map
+    // x: 1 for the rain prototype's shelter map; y: the shore map's lowest
+    // height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
+    // its side turned to the light only (shadow_cull::path::SIDES)
     kind: vec4<u32>,
 };
 
@@ -4213,6 +4915,9 @@ fn vs_shadow(in: VsIn) -> ShadowOut {
 fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     let rec = records[in.record];
     portal_clip(rec, in.world_pos);
+    // a change of level fades the shadow too, its dither still (the shadow
+    // map's texels are filtered anyway)
+    if (lod_fade_hides(rec, in.clip.xy, shadow_params.anim_clock.x, false)) { discard; }
     // the rain's shelter map, seen from straight above (+Y up on the map,
     // as on the ground: a face turned up keeps its winding, `front`): it
     // holds what is seen from above, so a face turned down that the scene
@@ -4226,6 +4931,14 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     // them the cover under a tree broke into bare texels
     let both_ways = (rec.flags.x & (FLAG_DOUBLE_SIDED | FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) != 0u;
     if (shadow_params.kind.x == 1u && !both_ways && !front) { discard; }
+    // the sun's, the moon's and the projectors' maps: a one-sided face
+    // seen from behind casts nothing, as LLPipeline::renderShadow culls it
+    // (GL_CULL_FACE; a double-sided material turns it off,
+    // LLRenderPass::pushGLTFBatch): the light comes in through a dome or a
+    // backdrop whose faces look inwards (#3895). `front` is the winding
+    // the map sees, a mirrored face's included, as the rasterizer's cull
+    // of the depth-only casters.
+    if (shadow_params.kind.x == 0u && shadow_params.kind.z == 1u && !front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     let tex_alpha = sample_tex_unbiased(rec.tex.x, in.uv).a;
     let alpha = tex_alpha * rec.base_color.a;
     // the rain's shelter map: any blended texel that is there at all keeps
@@ -4246,6 +4959,31 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
             if (alpha < cutoff && (u32(in.clip.x) % 2u) == 0u) { discard; }
         }
     }
+}
+
+// ------------------------------------------------------------- shore map
+// The sea grid's shore map (water_shore.rs): the meshes standing in the
+// water seen from straight below, through vs_shadow with the map's view.
+// The view's near plane lies just under the water, so a solid that crosses
+// the water is seen from inside: its first face is its top, turned up.
+// Anything else is first seen by its underside, turned down. On the map's
+// xy (+Y up, as the rain's shelter map) a face turned up keeps its
+// winding: `front`. x the face's height over the map's lowest
+// (`shadow_params.kind.y`, as bits), y 1 turned up (inside), 0 down.
+// (Both faces drawn: a single-sided deck modelled facing up reads as
+// inside a solid there, which holds the sea and calms it all the same.)
+@fragment
+fn fs_shore(in: ShadowOut, @builtin(front_facing) front: bool) -> @location(0) vec2<f32> {
+    let rec = records[in.record];
+    portal_clip(rec, in.world_pos);
+    // what is not there stands for nothing: a masked texel under its cutoff,
+    // a blended one nearly clear (glass stands in the water as any wall)
+    if ((rec.flags.x & (FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) != 0u) {
+        let alpha = sample_tex_unbiased(rec.tex.x, in.uv).a * rec.base_color.a;
+        let cutoff = select(0.02, rec.params.w, (rec.flags.x & FLAG_ALPHA_BLEND) == 0u);
+        if (alpha < cutoff) { discard; }
+    }
+    return vec2<f32>(in.world_pos.z - bitcast<f32>(shadow_params.kind.y), select(0.0, 1.0, front));
 }
 
 // ------------------------------------------------------ the fog's walls

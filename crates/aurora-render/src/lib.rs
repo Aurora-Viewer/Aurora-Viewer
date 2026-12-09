@@ -157,6 +157,7 @@ mod rt_gi_probes;
 mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
+mod rt_lights_debug;
 mod rt_noise;
 mod rt_shadows;
 pub mod second_view;
@@ -194,7 +195,11 @@ pub mod vram;
 pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
+pub mod water_fft;
+mod water_ocean_gpu;
 mod water_optics;
+pub mod water_sea;
+pub mod water_shore;
 mod water_wake;
 pub use rt_shadows::LampQuality;
 pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
@@ -432,6 +437,20 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
         source
             .replace("@early_depth_test(force)", "")
             .replace("@early_depth_test(less_equal)", "")
+    }
+}
+
+/// env.wgsl as the device takes it: without the early depth test of deep
+/// snow's surface (`fs_snow_mesh`, which then runs for the pixels the depth
+/// would have ruled out, and writes the same) where the device does not know
+/// it, as `object_shader_source` does for object.wgsl. Every module made
+/// from env.wgsl takes it from here.
+pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
+    let source = water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"));
+    if features.contains(blend_exact::EARLY_TEST) {
+        source.into_owned()
+    } else {
+        source.replace("@early_depth_test(less_equal)", "")
     }
 }
 
@@ -1142,6 +1161,8 @@ fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
+fn water_fx_under_waves(p:vec3<f32>)->bool {{return false;}}
+fn water_drawn_over(p:vec3<f32>)->i32 {{return -1;}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
 {}
@@ -1422,10 +1443,12 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             "eval_material emissive mask",
         );
         has_line(&material, "m.color.a = rec.base_color.a;", "eval_material emissive mask alpha");
+        // (blended faces alone thin out at the draw distance)
+        has_line(&material, "m.color.a *= edge_alpha(in.record);", "eval_material draw-distance fade");
         let color_assignments: Vec<_> = material.iter().filter(|l| l.starts_with("m.color")).collect();
         assert_eq!(
             color_assignments.len(),
-            3,
+            4,
             "eval_material sets the colour elsewhere: {color_assignments:?}"
         );
         let snow = fn_lines(src, "avatar_snow_on");
@@ -1440,11 +1463,27 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
         }
         let mask = fn_lines(src, "mask_color");
-        has_line(&mask, "let cutoff = rec.params.w;", "mask_color cutoff");
-        has_line(&mask, "if (cutoff <= 0.0) {", "mask_color cutoff 0 keeps the face");
+        has_line(&mask, "let cutoff = mask_cutoff(rec);", "mask_color cutoff");
+        has_line(
+            &fn_lines(src, "mask_cutoff"),
+            "return select(0.0, rec.params.w, (rec.flags.x & FLAG_ALPHA_MASK) != 0u);",
+            "mask_cutoff",
+        );
+        // (an opaque face drawn masked while its level of detail fades
+        // keeps its texels on both sides: only the fade's dither cuts it)
+        has_line(
+            &mask,
+            "if (cutoff <= 0.0 || lod_fade_opaque(rec)) {",
+            "mask_color cutoff 0 keeps the face",
+        );
         has_line(&mask, "if (c.a < cutoff) {", "mask_color test");
         // the prepass: the same alpha, the same test
         let alpha = fn_lines(src, "prepass_mask_alpha");
+        has_line(
+            &alpha,
+            "if (lod_fade_opaque(rec)) { return 1.0; }",
+            "prepass_mask_alpha fading opaque face",
+        );
         has_line(&alpha, "let t = sample_tex(rec.tex.x, uv).a;", "prepass_mask_alpha texel");
         has_line(
             &alpha,
@@ -1454,7 +1493,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         for entry in ["fs_depth_mask", "fs_depth_mask_normal"] {
             let lines = fn_lines(src, entry);
             has_line(&lines, "let a = prepass_mask_alpha(rec, in.uv);", entry);
-            has_line(&lines, "if (a < rec.params.w) {", entry);
+            has_line(&lines, "if (a < mask_cutoff(rec) || edge_out(in.record, in.clip.xy)) {", entry);
         }
         // the same texture coordinates: vs_main (the plain mask prepass and
         // the scene pass) and diffuse_uv (vs_depth_mask_normal) agree on a
