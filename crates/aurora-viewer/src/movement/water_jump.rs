@@ -1,6 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h
+//   [Firestorm] llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llagent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -273,7 +276,9 @@ impl Runtime {
         let was_armed = self.phase.is_some();
         // A water jump starts from a Down tap in the air, during a jump or a
         // fall, never in flight (issue #4476): Firestorm and Alchemy have no
-        // such move, and their Down while flying only flies down (landing on
+        // such move, and their Down while flying only flies down
+        // (LLAgent::moveUp, llagent.cpp: AGENT_CONTROL_UP_NEG, the same in
+        // the Second Life viewer they share it with; landing on
         // contact when automatic landing is on). A tap of "fly down" over water
         // dropped the avatar out of the sky instead. To cannonball from
         // flight, leave it (Fly, or Home), then tap Down while falling.
@@ -569,10 +574,31 @@ mod tests {
             assert!(!r.busy(), "held {tap}");
             r.update(true, clips(), &f, &MoveInput::default(), landing(), at + Duration::from_millis(100));
         }
-        // just above the waves, as a flight down ends
+        // just above the waves, as a flight down ends (a fresh runtime: the
+        // jump from 150 m would read as a teleport and cancel on its own)
+        let mut r = Runtime::default();
         f.position.z = 21.2;
-        r.update(true, clips(), &f, &down, landing(), now + Duration::from_secs(1));
-        assert!(!r.busy());
+        r.update(true, clips(), &f, &MoveInput::default(), landing(), now);
+        for step in 1..=5u64 {
+            // still descending, Down tapped on every other frame
+            f.position.z -= 0.05;
+            let input = if step % 2 == 1 { down } else { MoveInput::default() };
+            r.update(true, clips(), &f, &input, landing(), now + Duration::from_millis(step * 16));
+            assert!(!r.busy(), "step {step}");
+        }
+        // the same tap out of flight does start the cannonball: the guard,
+        // not the height, kept it off above
+        f.flying = false;
+        r.update(
+            true,
+            clips(),
+            &f,
+            &MoveInput::default(),
+            landing(),
+            now + Duration::from_millis(100),
+        );
+        r.update(true, clips(), &f, &down, landing(), now + Duration::from_millis(116));
+        assert!(r.cannonball());
     }
 
     /// The cannonball from the sky: out of flight first, then a Down tap

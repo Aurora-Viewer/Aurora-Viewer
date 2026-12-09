@@ -5677,9 +5677,10 @@ scene picking hierarchy rejecting known solid walls, decks and roofs. A jump
 alone retains its ordinary pose. A fresh descent edge within 450 ms of the jump
 signal arms configured dive clips toward a clear deep-water landing; a second
 edge switches to the optional cannonball. A later descent edge can also arm the cannonball directly
-while airborne above water, including flight, without a previous jump or predicted
-landing. This releases native flight; resuming flight after release, teleports,
-bridge loss, seating, lock and suspension cancel it. No fall force or avatar
+while airborne above water, without a previous jump or predicted landing, but
+never in flight: Down in flight only flies down, as in Firestorm and Alchemy
+(#4476), and a cannonball from the sky starts once flight is left. Flight,
+teleports, bridge loss, seating, lock and suspension cancel any water jump. No fall force or avatar
 relocation is introduced. Bridge protocol 1.25
 adds passive modes 11/12 carrying only height and a bounded action nonce; native
 controls pass through, repeated requests cannot renew an action's deadline,
