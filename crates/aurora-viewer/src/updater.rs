@@ -159,7 +159,8 @@ pub struct Updater {
     /// When that check started: the login waits for it [`LOGIN_WAIT`] at
     /// most, while the check itself goes on up to [`CHECK_TIMEOUT`].
     policy_since: Option<Instant>,
-    /// The login screen is shown (the app sets it before each `poll`). A
+    /// The login screen is shown, no login under way (the app sets it
+    /// before each `poll`, `update_notice::login_not_started`). A
     /// check at launch that ends once the login has gone on answers like a
     /// periodic one: a notice, never the update window over the world.
     pub on_login_screen: bool,

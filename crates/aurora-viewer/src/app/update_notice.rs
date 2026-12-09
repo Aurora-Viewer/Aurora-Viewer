@@ -16,9 +16,13 @@ impl App {
         if self.updater.blocked.is_some() {
             mark_cards_blocked(&mut self.world.notifications.list);
         }
-        // while the world loads, the notice waits for it: a window opened
-        // now would stay over the world once it shows (#4168)
-        if matches!(self.screen, Screen::Loading { .. }) {
+        // while the login runs and the world loads, the notice waits: a
+        // window opened now would stay over the world once it shows (#4168)
+        if notice_waits(
+            matches!(self.screen, Screen::Login),
+            self.login_form.busy,
+            matches!(self.screen, Screen::World),
+        ) {
             return;
         }
         let Some(notice) = self.updater.take_notice().or_else(|| self.demo_update_notice()) else {
@@ -118,9 +122,34 @@ fn mark_cards_blocked(list: &mut [crate::world::notifications::Notification]) {
     }
 }
 
+/// A notice waits from the login's start until the world shows (#4168):
+/// `login_screen` with `login_busy` is a login under way, neither screen
+/// the world loading. A login that fails brings the screen back, and the
+/// notice then opens the window there.
+fn notice_waits(login_screen: bool, login_busy: bool, world: bool) -> bool {
+    if login_screen { login_busy } else { !world }
+}
+
+/// The check at launch answers on the login screen only while no login is
+/// under way: later, it answers as a periodic check does (a notice).
+pub(super) fn login_not_started(login_screen: bool, login_busy: bool) -> bool {
+    login_screen && !login_busy
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{mark_cards_blocked, notice_opens_window};
+    use super::{login_not_started, mark_cards_blocked, notice_opens_window, notice_waits};
+
+    #[test]
+    fn a_late_notice_waits_from_the_login_to_the_world() {
+        // login screen, idle: the window opens there
+        assert!(!notice_waits(true, false, false) && login_not_started(true, false));
+        // login under way, then loading: it waits, and the check answers late
+        assert!(notice_waits(true, true, false) && !login_not_started(true, true));
+        assert!(notice_waits(false, false, false) && !login_not_started(false, false));
+        // the world: a card
+        assert!(!notice_waits(false, false, true));
+    }
     use crate::world::notifications::{Data, Kind, Notifications};
 
     #[test]
