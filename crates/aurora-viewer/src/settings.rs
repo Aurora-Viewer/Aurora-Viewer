@@ -225,7 +225,7 @@ pub enum FavoritesAccess {
     Dock,
 }
 
-/// What the system island shows (its right click, "Show in the island"),
+/// What the system island shows (its right click, "Show in island"),
 /// as Firestorm's status bar menu shows or hides its parts
 /// (menu_hide_navbar.xml); all shown by default.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -919,6 +919,8 @@ pub struct Settings {
     /// (an Aurora switch on the lists, off: the order since #812; the
     /// Legacy Viewer's lists are always by name).
     pub env_lists_by_name: bool,
+    /// The waves of enhanced water (the Aurora Weather window's "Sea").
+    pub sea: crate::weather::sea::SeaSettings,
     /// Which stars the night sky shows: the real sky over Paris (Aurora's
     /// default) or the Legacy Viewer's random stars (world/night_sky.rs).
     pub night_sky: crate::world::night_sky::NightSky,
@@ -1005,6 +1007,12 @@ pub struct Settings {
     /// "Trees", 0 to 1 (the Legacy slider starts at 0.125); the levels set
     /// 0 (Potato), 0.5 or 1 (Deluxe), as its featuretable.
     pub tree_lod_factor: f32,
+    /// Objects fade at the edge of the draw distance instead of popping
+    /// (scene/edge_fade.rs, Aurora's own: the Second Life viewer, Firestorm
+    /// and Alchemy have no such fade). On by default since version 50 (a
+    /// founder's decision, 2026-12-08); no graphics level sets it, as
+    /// `smooth_lod`.
+    pub object_fade: bool,
     /// Texture memory sized from the detected video memory (else `texture_budget_mb`).
     pub texture_budget_auto: bool,
     pub texture_budget_mb: u32,
@@ -1359,6 +1367,10 @@ pub struct Settings {
     /// Three dots in the bubble of a resident who types
     /// (UseTypingBubbles, off).
     pub typing_bubbles: bool,
+    /// Nearby chat in bubbles above the objects that speak, in the Objects
+    /// colour (Appearance › Messages). Off; an Aurora option: neither
+    /// Firestorm nor the Second Life viewer draws a bubble over an object.
+    pub object_chat_bubbles: bool,
     /// Opacity of the bubbles' background (ChatBubbleOpacity, 0.5).
     pub chat_bubble_opacity: f32,
     /// The objects' floating texts (llSetText) fade from this far from the
@@ -1665,8 +1677,9 @@ pub struct Settings {
     /// The Aurora Pay window pays with its contactless terminal: the click
     /// held on a card until its four lights are on, or its Pay button that
     /// holds it in our place (`ui/pay/terminal.rs`); off, the Pay button
-    /// pays at the click. Aurora's own, on by default (the human's choice,
-    /// 2026-11-28); the Legacy look never shows it.
+    /// pays at the click. Aurora's own, under Preferences › Just for fun and
+    /// off by default (the human's choice, 2026-12-09; it was on under
+    /// Preferences › Aurora from 2026-11-28); the Legacy look never shows it.
     pub pay_contactless: bool,
     /// The Legacy Viewer's money tracker (floater_fs_money_tracker.xml)
     /// instead of the Aurora look of `ui/money_tracker/aurora.rs`.
@@ -2476,7 +2489,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 49;
+const SETTINGS_VERSION: u32 = 51;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2937,6 +2950,7 @@ impl Default for Settings {
             env_persist: true,
             weather: Default::default(),
             env_lists_by_name: false,
+            sea: Default::default(),
             night_sky: Default::default(),
             night_sky_place: Default::default(),
             night_sky_latitude: crate::world::night_sky::LATITUDE as f32,
@@ -2963,6 +2977,7 @@ impl Default for Settings {
             lod_test_bar: false,
             smooth_lod: true,
             tree_lod_factor: 0.5,
+            object_fade: true,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
@@ -3096,6 +3111,7 @@ impl Default for Settings {
             chat_bubbles: false,
             chat_bubbles_hide_console: true,
             typing_bubbles: false,
+            object_chat_bubbles: false,
             chat_bubble_opacity: 0.5,
             floating_text_fade_distance: 8.0,
             floating_text_fade_range: 4.0,
@@ -3195,7 +3211,7 @@ impl Default for Settings {
             classic_profiles: false,
             profile_rights: true,
             classic_pay_window: false,
-            pay_contactless: true,
+            pay_contactless: false,
             legacy_money_tracker: false,
             classic_bars: false,
             place_bar_stretch: true,
@@ -3851,7 +3867,7 @@ impl Settings {
             }
         }
         // the shutter's switch of the interface sounds became the photos'
-        // own ("Quiet snapshots"): a shutter turned off there stays off
+        // own ("Quiet photos"): a shutter turned off there stays off
         if self.audio.ui.play.remove("Snapshot") == Some(false) {
             self.snapshot.sound = false;
         }
@@ -4189,6 +4205,19 @@ impl Settings {
             // the one interface scale became two: the bars start where the
             // windows are, so nothing moves until one of them is changed
             self.bar_scale = self.ui_scale;
+        }
+        if self.settings_version < 50 {
+            // the objects' fade came off by default and experimental, then
+            // was turned on by default the same week (edge_fade.rs): an
+            // earlier file takes the new default once, a choice made since
+            // stays
+            self.object_fade = true;
+        }
+        if self.settings_version < 51 {
+            // the Pay window's contactless terminal went to Just for fun,
+            // off by default: every earlier file wrote the former "on", so
+            // it goes off once, and a choice made since stays
+            self.pay_contactless = false;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -5062,6 +5091,23 @@ pub struct WaterEffectsSettings {
     pub caustics: bool,
     pub splashes: bool,
     pub bubbles: bool,
+    /// Avatars wet where they were in the water (scene/avatar_wet.rs).
+    pub wet_avatars: bool,
+    /// The wet look, on the Sea page's "Wet avatars" card
+    /// (aurora_render::WaterEffects `wet_darken` and after): how much
+    /// darker (1 as drawn, up to 1.5) and shinier (up to 2) wet things get, the
+    /// beads, the water line, the drips, whether others get wet, how fast
+    /// it dries (0 quick, 1 normal, 2 slow).
+    pub wet_darken: f32,
+    pub wet_shine: f32,
+    pub wet_beads: bool,
+    pub wet_line: bool,
+    pub wet_drips: bool,
+    pub wet_others: bool,
+    pub wet_drying: u8,
+    /// Debug Settings only, for testing the wet look without water: the own
+    /// avatar in water up to this share of its height (0 none).
+    pub wet_test_level: f32,
 }
 impl Default for WaterEffectsSettings {
     fn default() -> Self {
@@ -5079,6 +5125,15 @@ impl Default for WaterEffectsSettings {
             caustics: true,
             splashes: true,
             bubbles: true,
+            wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
         }
     }
 }
@@ -5099,6 +5154,30 @@ impl WaterEffectsSettings {
             caustics: self.caustics,
             splashes: self.splashes,
             bubbles: self.bubbles,
+            wet_avatars: self.wet_avatars,
+            wet_darken: if self.wet_darken.is_finite() {
+                self.wet_darken.clamp(0.0, 1.5)
+            } else {
+                1.0
+            },
+            wet_shine: if self.wet_shine.is_finite() {
+                self.wet_shine.clamp(0.0, 2.0)
+            } else {
+                1.0
+            },
+            wet_beads: self.wet_beads,
+            wet_line: self.wet_line,
+            wet_drips: self.wet_drips,
+            wet_others: self.wet_others,
+            wet_drying: self.wet_drying.min(2),
+            wet_test_level: if self.wet_test_level.is_finite() {
+                self.wet_test_level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            // (the renderer takes the texture's slot from the frame:
+            // RainLook::water_foam)
+            foam_texture: 0,
         }
     }
 }
@@ -6711,6 +6790,34 @@ mod tests {
         since["enabled"] = serde_json::json!(true);
         let kept = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "weather": since }));
         assert!(kept.weather.enabled && kept.weather.former_region_weather.is_none());
+    }
+
+    /// The objects' fade is on by default since version 50: an earlier file
+    /// takes it once, one saved since keeps its choice.
+    #[test]
+    fn the_object_fade_comes_on_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().object_fade);
+        for version in [0, 48, 49] {
+            let former = read(serde_json::json!({ "settings_version": version, "object_fade": false }));
+            assert!(former.object_fade, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "object_fade": false }));
+        assert!(!chosen.object_fade);
+    }
+
+    /// The contactless terminal is off by default since version 51: an
+    /// earlier file turns it off once, one saved since keeps its choice.
+    #[test]
+    fn the_contactless_terminal_goes_off_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(!Settings::default().sanitized().pay_contactless);
+        for version in [0, 49, 50] {
+            let former = read(serde_json::json!({ "settings_version": version, "pay_contactless": true }));
+            assert!(!former.pay_contactless, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "pay_contactless": true }));
+        assert!(chosen.pay_contactless);
     }
 
     /// The one interface scale became two (version 49): the bars start at

@@ -26,8 +26,9 @@
 //! window open until the server answers and says what was sent; Firestorm's
 //! (`Settings::classic_pay_window`) closes at once, as floater_pay.xml does.
 //!
-//! With `Settings::pay_contactless` (on by default) the Aurora look pays with
-//! its contactless terminal instead of its Pay button: `terminal.rs`.
+//! With `Settings::pay_contactless` (Preferences › Just for fun, off by
+//! default) the Aurora look pays with its contactless terminal instead of
+//! its Pay button: `terminal.rs`.
 
 use super::widgets::{self, ActionKind, DialogButton, Floater, Modal};
 use crate::interaction::{Action, Interactions};
@@ -168,6 +169,9 @@ pub struct PayUi {
     /// `Settings::pay_contactless` says (a test never changes the settings
     /// every viewer shares).
     pub demo_button: bool,
+    /// AURORA_DEMO_PAY=terminal or hold: the contactless terminal for this
+    /// run, whatever `Settings::pay_contactless` says (off by default).
+    pub demo_terminal: bool,
     /// AURORA_DEMO_PAY=classic: the Legacy look for this run, whatever
     /// `Settings::classic_pay_window` says.
     pub demo_classic: bool,
@@ -1233,9 +1237,10 @@ impl PayUi {
     pub fn demo(&mut self, id: Uuid, mode: &str) {
         let group = mode == "group";
         self.open(id, group);
-        // the terminal most of the way through a hold, the Pay button alone,
-        // or the Legacy look
+        // the terminal (most of the way through a hold, or live), the Pay
+        // button alone, or the Legacy look
         self.demo_hold = (mode == "hold").then_some(0.9);
+        self.demo_terminal = matches!(mode, "terminal" | "hold");
         self.demo_button = mode == "button";
         self.demo_classic = mode == "classic";
         if let Some(payee) = self.payee.as_mut() {

@@ -47,8 +47,10 @@ pub mod animesh;
 pub mod animesh_report;
 mod auto_hover;
 pub mod avatar;
+pub mod avatar_drip;
 pub mod avatar_snow;
 pub mod avatar_studio;
+pub mod avatar_wet;
 pub mod banlines;
 pub mod blend_order;
 mod blender_live;
@@ -61,6 +63,7 @@ pub(crate) mod default_motions;
 pub mod describe;
 pub mod draw_limits;
 pub mod drawn;
+pub mod edge_fade;
 pub mod face_pattern;
 pub mod fetch_priority;
 pub(crate) mod flexible;
@@ -136,8 +139,14 @@ mod texture_ui;
 use terrain_surface::SurfaceGpu;
 pub mod textures;
 pub mod water;
+mod water_bed;
 mod water_contacts;
+pub mod water_crash;
 mod water_effects;
+pub mod water_foam;
+pub mod water_ride;
+pub mod water_shelter;
+pub mod water_spindrift;
 pub mod wind_sound;
 
 use crate::far_terrain::objects as far_objects;
@@ -568,6 +577,8 @@ pub struct ObjGpu {
     pub posed_sphere: Option<(Vec3, f32)>,
     /// Avatars: `gpu_cull::avatar_state` of the last lists.
     pub cull_state: u32,
+    /// Fading in after its arrival (`CullObject::arrive`).
+    pub arrive: u32,
     /// Placed by the GPU (anchors.rs): the records are placed from this
     /// anchor (a worn object's attachment point, a rigged mesh's skeleton),
     /// and the sync no longer visits the object while only its wearer moves.
@@ -716,7 +727,7 @@ impl ObjGpu {
             boxes: posed.map_or(0, |p| p.boxes),
             box_count: posed.map_or(0, |p| p.count),
             binds: posed.map_or(0, |p| p.binds),
-            _pad: 0,
+            arrive: self.arrive,
         }
     }
 }
@@ -1009,8 +1020,13 @@ pub struct AvatarSample {
 pub struct Scene {
     /// Aurora Weather: the lying snow's detail texture.
     pub snow_detail: snow_detail::SnowDetail,
+    /// Enhanced water's foam texture (water_foam.rs).
+    pub water_foam: water_foam::WaterFoam,
     /// Aurora Weather: the snow gathered on the avatars near the camera.
     pub avatar_snow: avatar_snow::AvatarSnow,
+    /// Enhanced water: the avatars near the camera wet where they were in
+    /// the water.
+    pub avatar_wet: avatar_wet::AvatarWet,
     /// Aurora Weather: the feet watched for footprints in the snow.
     pub snow_trails: snow_trail::SnowTrails,
     auto_hover: auto_hover::AutoHover,
@@ -1029,6 +1045,9 @@ pub struct Scene {
     /// The plane (point, normal) of the mirror the last frame drew, for the
     /// flexible prims only it shows (flexible.rs).
     pub mirror_plane: Option<(Vec3, Vec3)>,
+    /// The enhanced water's settings and clock this frame, for the flexible
+    /// prims the water moves (flexible.rs `FlexiWater`).
+    pub flexi_water: Option<(aurora_render::WaterEffects, f32)>,
     /// Grass tufts drawn, and the terrain they were placed on (plants.rs).
     grass: HashMap<usize, plants::GrassBuilt>,
     pub textures: TextureStreamer,
@@ -1087,6 +1106,9 @@ pub struct Scene {
     parcel_visibility_version: u64,
     photo_isolation_version: u64,
     studio_visible: bool,
+    /// The frame's water clock (FrameParams::time), for the camera's
+    /// waterline the blended faces are split at (`build_lists`).
+    pub water_clock: f32,
     studio_roots: Vec<Uuid>,
     pub studio_stage: avatar_studio::Stage,
     /// Aurora Weather's tumbleweeds (their own meshes and records).
@@ -1376,6 +1398,10 @@ pub struct Scene {
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
     pub draw_distance: f32,
+    /// Objects fade there (edge_fade.rs).
+    pub edge_fade: edge_fade::EdgeFade,
+    /// And fade in when they arrive.
+    arrivals: edge_fade::Arrivals,
     last_origin: Option<(u32, u32)>,
     blend_tmp: Vec<blend_order::BlendEntry>,
     pub anims: anim::AnimStreamer,
@@ -2230,7 +2256,9 @@ impl Scene {
         let physics_rig = body_physics::PhysicsRig::new(&avatar_lib.shape_params, &avatar_lib.rig).map(Arc::new);
         Scene {
             snow_detail: Default::default(),
+            water_foam: Default::default(),
             avatar_snow: Default::default(),
+            avatar_wet: Default::default(),
             snow_trails: Default::default(),
             jobs,
             job_rx,
@@ -2238,6 +2266,7 @@ impl Scene {
             geoms: Default::default(),
             flexibles: Default::default(),
             mirror_plane: None,
+            flexi_water: None,
             grass: HashMap::new(),
             textures: TextureStreamer::new(cache_dir.clone()),
             meshes: MeshStreamer::new(cache_dir.clone()),
@@ -2277,6 +2306,7 @@ impl Scene {
             parcel_visibility_version: 0,
             photo_isolation_version: 0,
             studio_visible: false,
+            water_clock: 0.0,
             studio_roots: Vec::new(),
             studio_stage: Default::default(),
             tumbleweeds: Default::default(),
@@ -2409,6 +2439,8 @@ impl Scene {
             screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
+            edge_fade: Default::default(),
+            arrivals: Default::default(),
             last_origin: None,
             blend_tmp: Vec::new(),
             sounds: sounds::SoundManager::new(cache_dir_anim.clone()),
@@ -2951,6 +2983,7 @@ impl Scene {
         if let Some(fade) = self.lod_fade.take(idx) {
             self.end_lod_fade(renderer, idx, fade, false);
         }
+        self.arrivals.forget(idx);
         self.drop_faces(renderer, idx, g);
         for t in g.tex_ids.drain(..) {
             self.textures.release(&t);
@@ -3113,6 +3146,7 @@ impl Scene {
         // (each of these holds two slots, lost together or not)
         self.banlines.texture_lost(&mut left, renderer);
         self.snow_detail.texture_lost(&mut left, renderer, refused);
+        self.water_foam.texture_lost(&mut left, renderer, refused);
         self.spinning_cat.texture_lost(&mut left, renderer);
         left.retain(|&slot| !self.land_overlays.texture_lost(slot));
         left
@@ -3193,9 +3227,11 @@ impl Scene {
         for (_, (id, _)) in std::mem::take(&mut self.light_textures) {
             self.textures.release(&id);
         }
-        // the snow's own textures, made again on the new renderer (`clear`
-        // keeps them: a logout or a teleport keeps the renderer)
+        // the snow's and the water's own textures, made again on the new
+        // renderer (`clear` keeps them: a logout or a teleport keeps the
+        // renderer)
         self.snow_detail.forget_gpu();
+        self.water_foam.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the
@@ -3509,9 +3545,22 @@ impl Scene {
         // rotation; hover is in avatar-local space (vehicles can tilt).
         let offset = if o.is_avatar() && o.parent_id != 0 {
             r * (Vec3::Z * dz)
+        } else if o.is_avatar() {
+            // (and sideways with the deck it stands on, as it rocks)
+            world.water_visual_shift(&o.full_id).with_z(dz)
         } else {
             Vec3::Z * dz
         };
+        // a floating root rides the wind's sea, its linkset and who sits on
+        // it with it (water_ride.rs)
+        if o.parent_id == 0
+            && !o.is_avatar()
+            && let Some((heave, tilt, pivot)) = world.water_ride.pose(&o.full_id)
+        {
+            // (turned about its hull's centre, where the sea was read)
+            let (p, r) = crate::movement::water_ride::place(p, r, heave, tilt, pivot);
+            return Some((p, r, hud));
+        }
         Some((p + offset, r, hud))
     }
 
@@ -3856,7 +3905,8 @@ impl Scene {
 
         step(&mut slow, "origin");
         self.sync_terrain(renderer, world, view.eye);
-        self.water.sync(renderer, world, view.eye, self.planet_radius);
+        self.water
+            .sync(renderer, world, view.eye, self.planet_radius, self.water_effects.geometry.is_some());
         step(&mut slow, "terrain");
 
         if self.gpu.len() < world.objects.slots.len() {
@@ -4116,6 +4166,15 @@ impl Scene {
                 renderer.cull.objects.set(idx, g.cull_object(idx));
                 self.pick.set(idx, hover::PickEntry::of(g));
                 self.list_index.set(idx, g);
+            }
+        }
+        // the objects fading in after their arrival
+        let on = self.edge_fade.on;
+        let gpu = &self.gpu;
+        for (idx, arrive) in self.arrivals.step(on, now, |idx| gpu.get(idx).is_some_and(|g| !g.faces.is_empty())) {
+            if let Some(g) = self.gpu.get_mut(idx) {
+                g.arrive = arrive;
+                renderer.cull.objects.set(idx, g.cull_object(idx));
             }
         }
         for idx in crate::world::object_motion_trace::slots() {
@@ -4583,6 +4642,9 @@ impl Scene {
         // objects listed, the backlog)
         if world.objects.is_arrival(idx) {
             self.rez.arrived(idx);
+            if self.edge_fade.on {
+                self.arrivals.arrived(idx, Instant::now());
+            }
         }
         world.objects.settle(idx);
         let Some(g) = self.gpu.get(idx) else {
@@ -6109,6 +6171,7 @@ impl Scene {
                     center,
                     radius: c.radius,
                     alpha: r.surface.masked,
+                    two_sided: false,
                 });
                 if self.reflections {
                     // with its bounds: each reflection pass keeps the chunks
@@ -6361,9 +6424,19 @@ impl Scene {
         fresh.clear();
         self.fresh_usage = fresh;
         let full = !gpu_mode;
+        // While the objects fade at the draw distance (edge_fade.rs), the
+        // blended and glowing faces these lists hold go a little past it, as
+        // the GPU's bins do: one leaving faster than its fade keeps its glass
+        // and glow until the rest of it is gone (each face's fade, from the
+        // GPU's culling, thins them out: what is gone costs a draw, no pixel)
+        let listed_distance = if gpu_mode && self.edge_fade.on {
+            dd + 2.0 * aurora_render::gpu_cull::edge_margin(dd)
+        } else {
+            dd
+        };
         let ctx = CullCtx {
             view,
-            draw_distance: dd,
+            draw_distance: listed_distance,
             shadow_distance: shadow_dist,
             reflection_distance: refl_dist,
             shadows,
@@ -6386,7 +6459,30 @@ impl Scene {
         let give_marks = &self.give_marks.1;
         // the water's plane while the camera is above it: the blended
         // faces under it are drawn before the water (blend_order::water_sides)
-        let under_water_plane = self.water.height.filter(|h| !self.studio_visible && view.eye.z >= *h);
+        // (above the waves at the camera, as the frame takes it, the
+        // renderer's `camera_water_level` and object.wgsl water_clip: by the
+        // still water, a camera in a trough under it drew them as from under
+        // the water, and see-through plants on the sea floor showed over
+        // the waves, the human, 2026-12-01)
+        let water_settings = renderer.water_effects();
+        let under_water_plane = self.water.height.filter(|h| {
+            !self.studio_visible
+                && view.eye.z
+                    >= self.lists.water_ground.camera_level(
+                        view.eye.truncate(),
+                        self.water_clock,
+                        water_settings,
+                        &self.lists.water_sea,
+                        *h,
+                    )
+        });
+        // how far enhanced water's waves move its surface off the plane
+        // (the highest crest the sea stacks), when they are drawn
+        let wave_band = if self.water_effects.geometry.is_some() {
+            self.lists.water_sea.wind[3].max(0.0) + 0.3
+        } else {
+            0.0
+        };
         let face_sort = blend_order::face_sort_enabled();
         // Tests and secondary cameras may not supply the texture-importance
         // direction. The near plane faces into the same view frustum.
@@ -6597,6 +6693,20 @@ impl Scene {
             }
             let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
             let wire = selection_wire.get(&idx);
+            // the old level of a change of level of detail glows too, as
+            // its faces below: each level over the pixels its fade keeps
+            // (object.wgsl `glow_amount`). Without it a lamp's glow dims
+            // where the old level still covers the new one (lod_fade.rs)
+            for f in self.lod_fade.old_faces(idx) {
+                if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
+                    let cmd = f.cmd.with_bounds(sc, sr);
+                    if f.glow_pool {
+                        l.glow_alpha.push(cmd);
+                    } else {
+                        l.glow.push(cmd);
+                    }
+                }
+            }
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
                 let in_view = face_in_view(f);
@@ -6685,6 +6795,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: pass.record_flags() != 0,
+                            two_sided: f.two_sided,
                         });
                     }
                     // the rain's shelter map: blended faces too (glass keeps
@@ -6695,6 +6806,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: pass.record_flags() != 0,
+                            two_sided: f.two_sided,
                         });
                     }
                     if matches!(pass, Pass::Opaque | Pass::OpaqueTwoSided | Pass::Mask | Pass::MaskTwoSided) {
@@ -6703,6 +6815,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: false,
+                            two_sided: f.two_sided,
                         };
                         if reflects {
                             l.refl.push(c);
@@ -6761,7 +6874,15 @@ impl Scene {
                                 .as_ref()
                                 .map(|face| height.of(face.bounds))
                         });
-                        let (after, before) = blend_order::water_sides_of(sc.z, sr, height, under_water_plane);
+                        // (within the waves' band, on both sides: each half is
+                        // cut at the waves' surface itself, object.wgsl
+                        // water_clip)
+                        let (after, before) = blend_order::water_sides_of(
+                            sc.z,
+                            sr + wave_band,
+                            height.map(|(z, half)| (z, half + wave_band)),
+                            under_water_plane,
+                        );
                         if before {
                             l.blend_under.push(entry);
                         }
@@ -6913,6 +7034,7 @@ impl Scene {
                 planes: view.planes,
                 eye: view.eye,
                 draw_distance: dd,
+                edge: self.edge_fade.next(dd, Instant::now()),
                 shadow_distance: shadow_dist,
                 reflection_distance: refl_dist,
                 pixel_scale: view.screen_height / view.tan_half_fov.max(1e-6),
@@ -10130,6 +10252,7 @@ mod tests {
             planes: view.planes,
             eye,
             draw_distance: ctx.draw_distance,
+            edge: [0.0; 2],
             shadow_distance: ctx.shadow_distance,
             reflection_distance: ctx.reflection_distance,
             pixel_scale: view.screen_height / view.tan_half_fov,

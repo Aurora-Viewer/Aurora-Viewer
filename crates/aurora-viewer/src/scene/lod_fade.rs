@@ -27,13 +27,27 @@
 //!   is never lower than in the Second Life viewer, and an object at a
 //!   threshold no longer switches back and forth.
 //!
+//! Two parts follow PR #3911, an earlier take on the same cross-fade
+//! (2026-11-16): the glow and the Linden trees.
+//!
+//! - **The glow.** The glow pass is a CPU list of the object's faces
+//!   (`ObjGpu::special`), and the new level's glow only lands where the
+//!   scene's depth is its own: alone, it left out the pixels the old level
+//!   still covers, and a lamp's glow dimmed at each change. The old level's
+//!   glowing faces stay in that list while they fade, and object.wgsl
+//!   `glow_amount` dithers both levels as their colour.
+//! - **Linden trees.** A tree's four levels are four meshes of its species
+//!   (`GeomKey::Tree`, levels from `plants.rs`): they fade like the others.
+//!   Their levels keep the Second Life viewer's thresholds, without the
+//!   margin (`object_lod` takes `plant_lod` as it is).
+//!
 //! Left out, swapped at once as before: rigged meshes (their records follow
 //! a skeleton's palette), flexible prims (rebuilt as they bend), HUD
-//! attachments, avatars, Linden grass and trees (`plants.rs` has its own
-//! levels), blended faces (sorted on the CPU each frame: the old ones are
-//! not kept, the new ones show at once), and every object while the draw
-//! lists are built on the CPU (no `MULTI_DRAW_INDIRECT_COUNT`, or
-//! `AURORA_CPU_CULL=1`), whose lists only hold the current faces.
+//! attachments, avatars, Linden grass (one level, shown or not), blended
+//! faces (sorted on the CPU each frame: the old ones are not kept, the new
+//! ones show at once), and every object while the draw lists are built on
+//! the CPU (no `MULTI_DRAW_INDIRECT_COUNT`, or `AURORA_CPU_CULL=1`), whose
+//! lists only hold the current faces.
 
 use super::{FaceDraw, GeomKey};
 use aurora_render::DrawRecord;
@@ -53,17 +67,18 @@ pub fn duration() -> Duration {
 }
 
 /// Whether going from geometry `old` to `new` is a change of level of the
-/// same shape, which may fade: the same mesh, sculpt or prim at another
-/// level, or a mesh level going to or from the version Aurora makes of it
-/// or from one of its versions to another (`alt`: a repaired level, the
-/// lighter versions of the high level, scene/meshes.rs).
-/// Anything else (a new shape, a sculpt's placeholder, a flexible prim, a
-/// plant) is swapped at once.
+/// same shape, which may fade: the same mesh, sculpt, prim or Linden tree
+/// species at another level, or a mesh level going to or from the version
+/// Aurora makes of it or from one of its versions to another (`alt`: a
+/// repaired level, the lighter versions of the high level,
+/// scene/meshes.rs). Anything else (a new shape, a sculpt's placeholder, a
+/// flexible prim, grass) is swapped at once.
 pub fn level_change(old: GeomKey, new: GeomKey) -> bool {
     match (old, new) {
         (GeomKey::Prim { hash: a, lod: la }, GeomKey::Prim { hash: b, lod: lb })
         | (GeomKey::Sculpt { hash: a, lod: la }, GeomKey::Sculpt { hash: b, lod: lb }) => a == b && la != lb,
         (GeomKey::Mesh { id: a, lod: la, alt: xa }, GeomKey::Mesh { id: b, lod: lb, alt: xb }) => a == b && (la != lb || xa != xb),
+        (GeomKey::Tree { species: a, lod: la }, GeomKey::Tree { species: b, lod: lb }) => a == b && la != lb,
         _ => false,
     }
 }
@@ -212,7 +227,13 @@ mod tests {
         assert!(!level_change(prim(1, 3), prim(2, 1)));
         let sculpt = |hash, lod| GeomKey::Sculpt { hash, lod };
         assert!(level_change(sculpt(5, 2), sculpt(5, 3)));
-        // the placeholder of a sculpt, a flexible prim, a plant: at once
+        // a Linden tree of the same species, as PR #3911 had it
+        let tree = |species, lod| GeomKey::Tree { species, lod };
+        assert!(level_change(tree(1, 3), tree(1, 2)));
+        assert!(level_change(tree(1, 0), tree(1, 3)));
+        assert!(!level_change(tree(1, 2), tree(1, 2)));
+        assert!(!level_change(tree(1, 3), tree(2, 2)));
+        // the placeholder of a sculpt, a flexible prim, grass: at once
         assert!(!level_change(GeomKey::SculptPlaceholder { hash: 5, lod: 2 }, sculpt(5, 3)));
         assert!(!level_change(sculpt(5, 2), GeomKey::SculptPlaceholder { hash: 5, lod: 3 }));
         let flexible = |lod| GeomKey::Flexible {
@@ -221,8 +242,12 @@ mod tests {
             lod,
         };
         assert!(!level_change(flexible(3), flexible(2)));
-        let tree = |lod| GeomKey::Tree { species: 1, lod };
-        assert!(!level_change(tree(3), tree(2)));
+        let grass = |hash| GeomKey::Grass {
+            id: Uuid::from_u128(2),
+            hash,
+        };
+        assert!(!level_change(grass(1), grass(1)));
+        assert!(!level_change(tree(1, 3), grass(1)));
         // another kind of geometry
         assert!(!level_change(prim(1, 3), sculpt(1, 2)));
     }

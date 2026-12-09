@@ -827,6 +827,14 @@ fn quality(cx: &mut Cx) {
         // and Alchemy swap an object's level of detail at once
         cx.keywords("LOD fade transition pop")
             .toggle(tr!("ui-options-smooth-lod"), tr!("ui-options-smooth-lod-hint"), &field!(smooth_lod));
+        // Aurora's own, apart from the smooth detail changes, on by default
+        // (2026-12-08): the Second Life viewer, Firestorm and Alchemy draw
+        // an object whole or not at all (scene/edge_fade.rs)
+        cx.keywords("draw distance fade in out dither pop").toggle(
+            tr!("ui-options-object-fade"),
+            tr!("ui-options-object-fade-help"),
+            &field!(object_fade),
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,
@@ -1407,7 +1415,7 @@ fn reflections_and_water(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.stepped(
                 tr!("water-effects-quality"),
-                tr!("water-effects-quality-help"),
+                tr!("water-effects-quality-detail-help"),
                 &field!(water_effects.quality),
                 &[
                     tr!("ui-options-low"),
@@ -1427,6 +1435,11 @@ fn reflections_and_water(cx: &mut Cx) {
             cx.toggle(tr!("water-effects-caustics"), "", &field!(water_effects.caustics));
             cx.toggle(tr!("water-effects-splashes"), "", &field!(water_effects.splashes));
             cx.toggle(tr!("water-effects-bubbles"), "", &field!(water_effects.bubbles));
+            cx.toggle(
+                tr!("water-effects-wet-avatars"),
+                tr!("water-effects-wet-avatars-help"),
+                &field!(water_effects.wet_avatars),
+            );
         });
     });
 }
