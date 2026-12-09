@@ -1340,6 +1340,10 @@ pub struct Settings {
     /// Three dots in the bubble of a resident who types
     /// (UseTypingBubbles, off).
     pub typing_bubbles: bool,
+    /// Nearby chat in bubbles above the objects that speak, in the Objects
+    /// colour (Appearance › Messages). Off; an Aurora option: neither
+    /// Firestorm nor the Second Life viewer draws a bubble over an object.
+    pub object_chat_bubbles: bool,
     /// Opacity of the bubbles' background (ChatBubbleOpacity, 0.5).
     pub chat_bubble_opacity: f32,
     /// The objects' floating texts (llSetText) fade from this far from the
@@ -3074,6 +3078,7 @@ impl Default for Settings {
             chat_bubbles: false,
             chat_bubbles_hide_console: true,
             typing_bubbles: false,
+            object_chat_bubbles: false,
             chat_bubble_opacity: 0.5,
             floating_text_fade_distance: 8.0,
             floating_text_fade_range: 4.0,
