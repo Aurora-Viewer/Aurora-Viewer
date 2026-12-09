@@ -4193,6 +4193,10 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
     var wet_h = 1e9;
     var amount = 0.0;
     var snow_depth = 0.0;
+    // the topmost surface the shelter map last showed here (-1e9: never),
+    // for the traced rays, which meet places off the shelter map's square
+    // (rt_snow.wgsl)
+    var topmost = -1e9;
     var known = false;
     if (step.z >= 0.0) {
         let uv = (xy - step.xy) / extent;
@@ -4201,6 +4205,7 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
             wet_h = s.x;
             amount = s.y;
             snow_depth = s.z;
+            topmost = s.w;
             known = true;
         }
     }
@@ -4268,7 +4273,8 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
     } else {
         snow_depth *= exp(-dt / select(900.0, 120.0, snow_melting()));
     }
-    return vec4<f32>(wet_h, amount, snow_depth, 1.0);
+    if (surface > -1e8) { topmost = surface; }
+    return vec4<f32>(wet_h, amount, snow_depth, topmost);
 }
 
 // How wet the surface at `world` is from the memory (0..1, blended between
