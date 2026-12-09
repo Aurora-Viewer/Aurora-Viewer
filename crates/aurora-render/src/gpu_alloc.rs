@@ -244,16 +244,27 @@ pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, b
 }
 
 /// [`scoped_apart`] for a caller that must refuse anything the device
-/// refused (shader_reload.rs): the first validation or memory error of
-/// this thread or of the workers it started, as text.
+/// refused (shader_reload.rs, pipeline_fold.rs): the first validation,
+/// internal or memory error of this thread or of the workers it started,
+/// as text.
 pub fn scoped_error<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option<String>) {
     let (made, _, _, error) = scoped_full(device, make);
     (made, error)
 }
 
+/// `internal`: wgpu's internal errors, what a driver's compiler failing
+/// is to wgpu (wgpu-core 30: `hal::PipelineError::Linkage` becomes
+/// `CreateRenderPipelineError::Internal`, Apple's compiler crashing in
+/// `MTLCompilerService` among them). Without that scope a pipeline Metal
+/// could not compile came back invalid with no error in the scope, and a
+/// folded set that held one was drawn: every frame rejected, a black
+/// screen (an M3, 2026-12-09). They count in the error's text only: a
+/// pipeline the driver cannot compile is not a sign of a full memory
+/// ([`memory_refused`]), so a renderer's start is not made again for it.
 fn scoped_full<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, bool, Option<String>) {
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let workers = Arc::new(WorkerRefusals::default());
     // the outer scope's back after `make`, a panic in it included (a
     // renderer start caught by `start_guarded`)
@@ -267,16 +278,18 @@ fn scoped_full<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, 
     let restore = Restore(ENCLOSING.with(|e| e.replace(Some(workers.clone()))));
     let made = make();
     drop(restore);
+    let internal = pollster::block_on(internal.pop());
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
     let is_invalid = memory_refused(None, invalid.as_ref().map(ToString::to_string).as_deref());
     // said as outside a scope, refused or not
-    for e in oom.iter().chain(&invalid) {
+    for e in oom.iter().chain(&invalid).chain(&internal) {
         say(e);
     }
     let error = oom
         .iter()
         .chain(&invalid)
+        .chain(&internal)
         .map(crate::main_thread::error_text)
         .next()
         .or_else(|| workers.error.lock().ok().and_then(|e| e.clone()));

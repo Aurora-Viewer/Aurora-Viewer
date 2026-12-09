@@ -15163,6 +15163,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD_BREAK=refused` or `accepted` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the folding off |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
@@ -16836,6 +16837,21 @@ What the inventory must show with these scenarios:
   one state give both figures from one session, one place). Measure with
   a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
   comes and goes under both states.
+- **`AURORA_PIPELINE_FOLD_BREAK=refused|accepted`**: every folded set of
+  `AURORA_PIPELINE_FOLD` gets an opaque pipeline with a fragment entry
+  point its module lacks, which any device refuses: on any PC, what a Mac
+  meets when Apple's compiler fails on a folded pipeline (wgpu calls that
+  an internal error). `refused`: the set is refused (the log says
+  `pipeline fold: a folded pipeline was refused`, then `pipeline fold: off
+  for the rest of the session (a set was refused)`), nothing more is
+  compiled, the image stays as it is. `accepted`: the set is drawn
+  anyway, as before the refusal caught Metal's failures: about 15 frames
+  after the switches settle the frame with the set is rejected (`wgpu
+  error: ... RenderPipeline with 'opaque (folded)' label is invalid`), and
+  the device's error handler turns the folding off (`off for the rest of
+  the session (a frame was rejected for a folded pipeline)`): one frame
+  lost, the generic pipelines draw from the next. Without the safety net
+  every frame after it was black.
 - **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>`**: the folded
   pipelines of `AURORA_PIPELINE_FOLD` also take the frame's other
   switches as constants, in groups (`pipeline_fold.rs` `more`, common.wgsl

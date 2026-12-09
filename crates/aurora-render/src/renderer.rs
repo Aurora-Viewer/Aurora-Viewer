@@ -3417,6 +3417,7 @@ use pipeline_batch::Resolve as _;
 
 #[path = "pipeline_fold.rs"]
 mod pipeline_fold;
+pub(crate) use pipeline_fold::note_gpu_error as note_fold_gpu_error;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ObjectHighlight {
