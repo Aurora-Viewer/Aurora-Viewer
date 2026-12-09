@@ -1,10 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llviewerchat.cpp
+//   [Second Life viewer] newview/llviewerchat.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
