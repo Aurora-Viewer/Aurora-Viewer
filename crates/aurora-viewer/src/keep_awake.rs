@@ -31,6 +31,12 @@
 //! PreventUserIdleDisplaySleep assertion on macOS, an
 //! org.freedesktop.ScreenSaver inhibit on Linux. With another application
 //! in front, the display sleeps as usual.
+//!
+//! Not the same means as theirs: winit owns the window procedure, so the
+//! system commands are not eaten. Microsoft documents that the execution
+//! state keeps the display on but may not stop a screen saver; an X11
+//! session with no ScreenSaver service on the bus (SDL resets the X screen
+//! saver there) is not covered either. Both are left to the testers.
 
 /// A system's way of keeping the display awake.
 pub(crate) trait Hold {
@@ -47,7 +53,7 @@ pub(crate) struct KeepAwake<H: Hold = imp::System> {
 
 impl Default for KeepAwake {
     fn default() -> Self {
-        Self::with(imp::System::default())
+        Self::with(imp::system())
     }
 }
 
@@ -78,8 +84,11 @@ mod imp {
 
     /// The execution state belongs to the thread that sets it: the event
     /// loop's, which every update comes from.
-    #[derive(Default)]
     pub(crate) struct System;
+
+    pub(crate) fn system() -> System {
+        System
+    }
 
     impl super::Hold for System {
         fn set(&mut self, awake: bool) {
@@ -111,9 +120,12 @@ mod imp {
     }
 
     /// The assertion held, released when the window leaves the front.
-    #[derive(Default)]
     pub(crate) struct System {
         id: Option<u32>,
+    }
+
+    pub(crate) fn system() -> System {
+        System { id: None }
     }
 
     impl super::Hold for System {
@@ -155,16 +167,14 @@ mod imp {
         tx: Option<Sender<bool>>,
     }
 
-    impl Default for System {
-        fn default() -> Self {
-            let (tx, rx) = channel();
-            let spawned = std::thread::Builder::new().name("keep-awake".into()).spawn(move || run(rx));
-            if let Err(e) = &spawned {
-                log::warn!("keep awake: no thread ({e})");
-            }
-            Self {
-                tx: spawned.is_ok().then_some(tx),
-            }
+    pub(crate) fn system() -> System {
+        let (tx, rx) = channel();
+        let spawned = std::thread::Builder::new().name("keep-awake".into()).spawn(move || run(rx));
+        if let Err(e) = &spawned {
+            log::warn!("keep awake: no thread ({e})");
+        }
+        System {
+            tx: spawned.is_ok().then_some(tx),
         }
     }
 
@@ -207,8 +217,11 @@ mod imp {
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 mod imp {
-    #[derive(Default)]
     pub(crate) struct System;
+
+    pub(crate) fn system() -> System {
+        System
+    }
 
     impl super::Hold for System {
         fn set(&mut self, _awake: bool) {}
