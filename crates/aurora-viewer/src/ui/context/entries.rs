@@ -862,6 +862,12 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
             ui.check(icon, label, f.render == mode, true, CtxAction::SetRender(id, mode));
         }
         ui.separator();
+        ui.submenu("sparkles-filled", aurora_i18n::tr!("ui-options-avatar-physics"), true, |ui| {
+            for (mode, icon, label) in super::physics_choices() {
+                ui.check(icon, label, f.physics == mode, true, CtxAction::SetPhysics(id, mode));
+            }
+        });
+        ui.separator();
         ui.item(
             "photo-filled",
             aurora_i18n::tr!("ui-context-show-textures"),
@@ -1201,6 +1207,11 @@ fn appearance_submenu(ui: &mut Builder, f: &Facts) {
             f.hover_height,
             CtxAction::HoverHeight,
         );
+        ui.submenu("sparkles-filled", aurora_i18n::tr!("ui-options-avatar-physics"), true, |ui| {
+            for (mode, icon, label) in super::physics_choices() {
+                ui.check(icon, label, f.physics == mode, true, CtxAction::SetPhysics(f.me, mode));
+            }
+        });
         ui.separator();
         reset_skeleton_items(ui, f.me);
         ui.item(

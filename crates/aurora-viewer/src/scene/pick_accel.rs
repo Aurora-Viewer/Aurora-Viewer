@@ -276,6 +276,48 @@ impl Accel {
             }
         }
     }
+
+    /// Visit every triangle of `indices` whose bounding box overlaps
+    /// `min`..`max` (object space), for close-range soft-tissue surface
+    /// contact queries.
+    pub fn for_each_in_box(&self, positions: &[[f32; 3]], indices: &[u16], min: Vec3, max: Vec3, mut visit: impl FnMut(Vec3, Vec3, Vec3)) {
+        let pad = 1e-4 * (min.abs().max(max.abs()).max_element() + self.extent);
+        let q_min = min - Vec3::splat(pad);
+        let q_max = max + Vec3::splat(pad);
+        let mut stack = [0u32; 64];
+        let mut top = 1;
+        while top > 0 {
+            top -= 1;
+            let Some(node) = self.nodes.get(stack[top] as usize) else {
+                continue;
+            };
+            if node.max.cmplt(q_min).any() || node.min.cmpgt(q_max).any() {
+                continue;
+            }
+            if node.count == INNER {
+                if top + 2 <= stack.len() {
+                    stack[top] = node.first;
+                    stack[top + 1] = node.first + 1;
+                    top += 2;
+                }
+                continue;
+            }
+            let leaf = self.order.get(node.first as usize..(node.first + node.count) as usize);
+            for &number in leaf.unwrap_or_default() {
+                let Some(t) = indices.get(number as usize * 3..number as usize * 3 + 3) else {
+                    continue;
+                };
+                let p = |i: u16| positions.get(i as usize).map(|p| Vec3::from_array(*p));
+                if let (Some(p0), Some(p1), Some(p2)) = (p(t[0]), p(t[1]), p(t[2])) {
+                    let tri_min = p0.min(p1).min(p2);
+                    let tri_max = p0.max(p1).max(p2);
+                    if !tri_max.cmplt(q_min).any() && !tri_min.cmpgt(q_max).any() {
+                        visit(p0, p1, p2);
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The hierarchy of a picking face, built on demand off the main thread.

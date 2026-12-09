@@ -399,6 +399,7 @@ impl App {
                     .index_of_uuid(id)
                     .and_then(|idx| Some((*self.scene.avatar_complexity.get(id)?, self.scene.too_complex.contains(&idx))));
                 f.render = self.settings.render_exception(id);
+                f.physics = self.settings.physics_exception(id);
                 f.blocked = w.is_avatar_blocked(id);
                 f.voice_muted = w.voice_blocked(id);
                 f.voice_mute_refused = crate::world::mutes::is_linden(&w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id)));
@@ -422,6 +423,7 @@ impl App {
             .as_ref()
             .is_some_and(|m| matches!(m.target, Target::Attachment { .. } | Target::Avatar { own: true, .. }))
         {
+            f.physics = self.settings.physics_exception(&w.agent_id);
             f.attach_points = self.attach_choices();
             f.removable_clothing = crate::world::appearance::worn_clothing(&w.inventory)
                 .into_iter()
@@ -1128,6 +1130,12 @@ impl App {
             CtxAction::EditTerrain => self.build.open_build(crate::build::Tool::Land),
             CtxAction::SetRender(id, mode) => {
                 self.set_avatar_render_settings(&[id], mode);
+            }
+            CtxAction::SetPhysics(id, mode) => {
+                if !id.is_nil() && mode <= 3 && self.settings.physics_exception(&id) != mode {
+                    self.settings.set_physics_exception(id, mode);
+                    self.settings.save();
+                }
             }
             CtxAction::ResetSkeleton { avatar, animations } => self.reset_skeleton(avatar, animations),
             CtxAction::StopAnimations => self.stop_current_animations(),

@@ -171,6 +171,20 @@ impl Import {
     /// may be modified. `Some(message)` when the editor has news to show;
     /// the caller previews the draft again when weights were set.
     pub fn poll(&mut self, draft: Option<&mut Draft>, modify: bool, lad: &ShapeParams) -> Option<(String, bool)> {
+        self.poll_with(draft, modify, |archetype, draft| {
+            let kind = draft.edited.kind;
+            apply(archetype, kind, lad, &mut draft.edited.params)
+        })
+    }
+
+    /// As [`Self::poll`], applying `archetype` via `apply_fn` (e.g. into a
+    /// chosen physics wearable profile).
+    pub fn poll_with(
+        &mut self,
+        draft: Option<&mut Draft>,
+        modify: bool,
+        apply_fn: impl FnOnce(&Archetype, &mut Draft) -> usize,
+    ) -> Option<(String, bool)> {
         let (scope, receiver) = self.job.as_ref()?;
         let outcome = match receiver.try_recv() {
             Ok(outcome) => outcome,
@@ -186,8 +200,7 @@ impl Import {
             // LLPanelEditWearable greys Import out without modify rights.
             Outcome::Read(_) if !modify => Some((aurora_i18n::tr!("appearance-xml-failed").into(), false)),
             Outcome::Read(archetype) => {
-                let kind = draft.edited.kind;
-                let count = apply(&archetype, kind, lad, &mut draft.edited.params);
+                let count = apply_fn(&archetype, draft);
                 log::info!(
                     "appearance XML import: {count} weights set, {} unreadable parameters",
                     archetype.errors

@@ -331,6 +331,8 @@ pub struct Facts {
     pub complexity: Option<(u32, bool)>,
     /// Rendering exception: 0 normal, 1 never fully, 2 always fully.
     pub render: u8,
+    /// Avatar physics override (#1786): 0 preferences, 1 always Enhanced, 2 always Legacy, 3 off.
+    pub physics: u8,
     pub blocked: bool,
     /// Only their voice is blocked for us (LLMute::flagVoiceChat): the
     /// "Block voice" check of the Disturbance submenu.
@@ -512,6 +514,8 @@ pub enum CtxAction {
     Profile(Uuid),
     /// Rendering exception of an avatar (LLRenderMuteList).
     SetRender(Uuid, u8),
+    /// Per-avatar physics override (#1786): 0 preferences, 1 always Enhanced, 2 always Legacy, 3 off.
+    SetPhysics(Uuid, u8),
     /// "Reset skeleton" / "Reset skeleton and animations" of an avatar,
     /// ours included (Avatar.ResetSkeleton, Avatar.ResetSkeletonAndAnimations).
     ResetSkeleton {
@@ -987,6 +991,20 @@ pub(crate) fn render_choices() -> [(u8, &'static str, &'static str); 3] {
     ]
 }
 
+/// Per-avatar physics override choices (`CtxAction::SetPhysics`, #1786).
+pub(crate) fn physics_choices() -> [(u8, &'static str, &'static str); 4] {
+    [
+        (1, "sparkles-filled", aurora_i18n::tr!("ui-context-physics-always-enhanced")),
+        (2, "clock-filled", aurora_i18n::tr!("ui-context-physics-always-legacy")),
+        (3, "ban", aurora_i18n::tr!("ui-context-physics-off")),
+        (
+            0,
+            "adjustments-filled",
+            aurora_i18n::tr!("ui-context-display-according-to-your-preferences"),
+        ),
+    ]
+}
+
 fn voice_moderation(ui: &mut egui::Ui, p: &Palette, id: Uuid, voice: menu::VoiceVolume) {
     // menu_conversation.xml's moderator entries (ModerateVoiceMuteSelected /
     // UnMuteSelected, ModerateVoiceMute / Unmute)
@@ -1390,12 +1408,28 @@ fn avatar_menu_reporting(
             // menu_fs_radar.xml's "Render Settings" (Nearby.People.SetRenderMode,
             // CheckRenderMode): the in-world menu's display choices
             let render = world.render_exceptions.get(&id).copied().unwrap_or(0);
+            let physics = world.physics_exceptions.get(&id).copied().unwrap_or(0);
             menu::submenu(ui, p, "gauge-filled", aurora_i18n::tr!("ui-context-display-options"), true, |ui| {
                 for (mode, icon, label) in render_choices() {
                     if menu::check(ui, p, icon, label, render == mode, true) && render != mode {
                         act(CtxAction::SetRender(id, mode));
                     }
                 }
+                menu::separator(ui, p);
+                menu::submenu(
+                    ui,
+                    p,
+                    "sparkles-filled",
+                    aurora_i18n::tr!("ui-options-avatar-physics"),
+                    true,
+                    |ui| {
+                        for (mode, icon, label) in physics_choices() {
+                            if menu::check(ui, p, icon, label, physics == mode, true) && physics != mode {
+                                act(CtxAction::SetPhysics(id, mode));
+                            }
+                        }
+                    },
+                );
             });
         }
         AvatarList::Friend => {

@@ -22,7 +22,7 @@ use aurora_net::{
     NetCommand, RegionHandle,
     bridge::{
         Endpoint,
-        query::{Altitude, MAX_AVATARS, ObjectInfo, Query, Reply, ScriptInfo},
+        query::{Altitude, MAX_AVATARS, ObjectInfo, PhysicsSync, Query, Reply, ScriptInfo},
     },
 };
 use std::{
@@ -63,9 +63,20 @@ pub struct Services {
     radar: Option<RadarRequest>,
     last_batch: Option<Instant>,
     inspection: Option<Inspection>,
+    /// Desired outbound 66-hex Aurora Enhanced physics whisper payload (`None` = unsplit/default).
+    physics_desired: Option<String>,
+    /// Whether the initial `"ask"` + current `physics_desired` has been acknowledged in this region/session.
+    physics_acked: Option<Option<String>>,
+    physics_inflight: Option<(Uuid, Option<String>, Instant)>,
+    physics_last_sent: Option<Instant>,
 }
 
 impl Services {
+    /// Update the desired 66-hex Aurora Enhanced physics profile to whisper in-world.
+    pub fn set_physics_profile(&mut self, hex: Option<String>) {
+        self.physics_desired = hex;
+    }
+
     /// Reject late replies after teleport, relog, repair or endpoint rotation.
     /// A queued inspection survives initial provisioning, not a region change.
     pub fn sync(&mut self, agent: Uuid, region: Option<RegionHandle>, endpoint: Option<&Endpoint>) -> Option<String> {
@@ -83,6 +94,9 @@ impl Services {
             self.attempts.clear();
             self.radar = None;
             self.last_batch = None;
+            self.physics_acked = None;
+            self.physics_inflight = None;
+            self.physics_last_sent = None;
         }
         self.agent = agent;
         self.region = region;
@@ -118,31 +132,68 @@ impl Services {
     }
 
     pub fn update(&mut self, endpoint: Option<&Endpoint>, now: Instant) -> (Option<NetCommand>, Option<String>) {
-        let Some(pending) = &mut self.inspection else { return (None, None) };
-        let timeout = if pending.request.is_some() {
-            QUERY_TIMEOUT
-        } else {
-            Duration::from_secs(60)
-        };
-        if now.duration_since(pending.at) >= timeout {
-            self.inspection = None;
-            return (None, Some(aurora_i18n::tr!("bridge-query-timeout").into()));
+        if let Some(pending) = &mut self.inspection {
+            let timeout = if pending.request.is_some() {
+                QUERY_TIMEOUT
+            } else {
+                Duration::from_secs(60)
+            };
+            if now.duration_since(pending.at) >= timeout {
+                self.inspection = None;
+                return (None, Some(aurora_i18n::tr!("bridge-query-timeout").into()));
+            }
+            if pending.request.is_some() {
+                return (None, None);
+            }
+            let Some(endpoint) = endpoint else { return (None, None) };
+            let request = Uuid::new_v4();
+            pending.request = Some(request);
+            pending.at = now;
+            return (
+                Some(NetCommand::BridgeQuery {
+                    request,
+                    endpoint: endpoint.clone(),
+                    query: pending.query.clone(),
+                }),
+                None,
+            );
         }
-        if pending.request.is_some() {
-            return (None, None);
+        if self
+            .physics_inflight
+            .as_ref()
+            .is_some_and(|(_, _, at)| now.duration_since(*at) >= QUERY_TIMEOUT)
+        {
+            self.physics_inflight = None;
         }
-        let Some(endpoint) = endpoint else { return (None, None) };
-        let request = Uuid::new_v4();
-        pending.request = Some(request);
-        pending.at = now;
-        (
-            Some(NetCommand::BridgeQuery {
-                request,
-                endpoint: endpoint.clone(),
-                query: pending.query.clone(),
-            }),
-            None,
-        )
+        if self.physics_inflight.is_none()
+            && self.physics_acked != Some(self.physics_desired.clone())
+            && self
+                .physics_last_sent
+                .is_none_or(|at| now.duration_since(at) >= Duration::from_millis(350))
+            && let Some(endpoint) = endpoint
+        {
+            let target = self.physics_desired.clone();
+            let sync = match &target {
+                Some(hex) => PhysicsSync::Set(hex.clone()),
+                None if self.physics_acked.is_none() => PhysicsSync::Ask,
+                None => PhysicsSync::Clear,
+            };
+            let query = Query::PhysicsSync(sync);
+            if query.valid() {
+                let request = Uuid::new_v4();
+                self.physics_inflight = Some((request, target, now));
+                self.physics_last_sent = Some(now);
+                return (
+                    Some(NetCommand::BridgeQuery {
+                        request,
+                        endpoint: endpoint.clone(),
+                        query,
+                    }),
+                    None,
+                );
+            }
+        }
+        (None, None)
     }
 
     pub fn radar(&mut self, seen: &mut [Sighting], enabled: bool, endpoint: Option<&Endpoint>, now: Instant) -> Option<NetCommand> {
@@ -210,10 +261,20 @@ impl Services {
     }
 
     pub fn owns(&self, request: Uuid) -> bool {
-        self.radar.as_ref().is_some_and(|p| p.request == request) || self.inspection.as_ref().is_some_and(|p| p.request == Some(request))
+        self.radar.as_ref().is_some_and(|p| p.request == request)
+            || self.inspection.as_ref().is_some_and(|p| p.request == Some(request))
+            || self.physics_inflight.as_ref().is_some_and(|(r, _, _)| *r == request)
     }
 
     pub fn reply(&mut self, request: Uuid, result: Result<Reply, String>, now: Instant) -> Option<String> {
+        if self.physics_inflight.as_ref().is_some_and(|(r, _, _)| *r == request) {
+            if let Some((_, sent, _)) = self.physics_inflight.take()
+                && matches!(result, Ok(Reply::PhysicsSync))
+            {
+                self.physics_acked = Some(sent);
+            }
+            return None;
+        }
         if self.inspection.as_ref().is_some_and(|p| p.request == Some(request)) {
             let pending = self.inspection.take()?;
             if now.duration_since(pending.at) >= QUERY_TIMEOUT {

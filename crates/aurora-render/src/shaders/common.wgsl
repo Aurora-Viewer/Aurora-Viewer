@@ -527,7 +527,8 @@ struct DrawRecord {
     anim_xf: vec4<f32>,       // texture animation: texture entry parts it leaves alone (tex_anim.rs)
     rez: vec4<u32>,           // rez effect: x start (anim clock ms), y mode | line's length (ms) << 8 | own look << 20, z bottom, w height (f32 bits)
     portal_clip: vec4<f32>,   // finite opening: center.xyz, diamond-coded entry normal
-    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z marks (FOLIAGE_MARK); w spare
+    identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z marks (FOLIAGE_MARK); w LOD fade
+    hair: vec4<u32>,          // x kind, y card-response block, z first vertex, w reserved
 };
 
 const FLAG_FULLBRIGHT: u32 = 1u;
@@ -582,7 +583,13 @@ const AVATAR_SNOW_MARK: f32 = -2.0;
 // AVATAR_WATER: its water line and its block of wet memory, object.wgsl
 // avatar_water), marked as the snow's header
 const AVATAR_WATER: u32 = 276u;
-const PALETTE_STRIDE: u32 = 277u;
+// soft-tissue contact deformer matrices (types.rs AVATAR_SOFT_DEFORM)
+const AVATAR_SOFT_DEFORM: u32 = 277u;
+const AVATAR_SOFT_MARK: f32 = -3.0;
+// GPU hair weight-transfer & multi-strand physics field (types.rs AVATAR_HAIR_PHYSICS)
+const AVATAR_HAIR_PHYSICS: u32 = 288u;
+const AVATAR_HAIR_MARK: f32 = -4.0;
+const PALETTE_STRIDE: u32 = 351u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)

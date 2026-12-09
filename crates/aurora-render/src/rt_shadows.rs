@@ -2256,7 +2256,7 @@ struct Unit {
 /// built, and counted as waiting, and the next nearest takes its place.
 /// `written` is the palettes' entries written since the last frame, in
 /// order and apart ([`merge`]): only those are read, the other joints are
-/// as they were last measured (a skeleton's are 277 matrices, a crowd's
+/// as they were last measured (all palette matrices from each skeleton, a crowd's
 /// megabytes, and each skeleton's anchor is written every frame).
 fn choose_rebuilds(
     palettes: &[[[f32; 4]; 4]],
@@ -8816,6 +8816,7 @@ mod tests {
             ("RECORD_SPEC_UV", std::mem::offset_of!(DrawRecord, spec_uv)),
             ("RECORD_LEGACY", std::mem::offset_of!(DrawRecord, legacy)),
             ("RECORD_SPEC_COLOR", std::mem::offset_of!(DrawRecord, spec_color)),
+            ("RECORD_HAIR", std::mem::offset_of!(DrawRecord, hair)),
         ] {
             assert_eq!(place(name) * vec4, offset, "{name}");
         }

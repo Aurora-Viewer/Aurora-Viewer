@@ -45,15 +45,14 @@ impl App {
         if !self.physics_ui.open {
             return true;
         }
-        if let Some(draft) = &self.physics_ui.draft
-            && (draft.pending.is_some() || draft.dirty())
-        {
-            if draft.pending.is_none() {
+        let pending = self.physics_ui.draft.as_ref().is_some_and(|d| d.pending.is_some());
+        if pending || self.physics_ui.dirty() {
+            if !pending {
                 self.physics_ui.close_confirmation = true;
             }
             return false;
         }
-        self.physics_ui.close(&mut self.world);
+        self.physics_ui.close(&mut self.world, &self.settings.aurora_physics_profiles);
         true
     }
 
@@ -65,6 +64,7 @@ impl App {
             self.appearance_ui.message = aurora_i18n::tr!("physics-other-editor").into();
             return;
         }
+        self.physics_ui.set_default_profile(self.settings.avatar_physics_mode == 1);
         if let Some(command) = self.physics_ui.open_item(&mut self.world, item) {
             // the Legacy Viewer keeps the camera for a physics layer
             // (disable_camera_switch)
@@ -74,7 +74,8 @@ impl App {
                     crate::world::inventory::wearable::create(KIND, &self.world.inventory.items[&item].name, self.world.agent_id)
                 });
                 let asset = self.world.inventory.items[&item].asset_id;
-                self.physics_ui.loaded(&mut self.world, item, asset, &data);
+                self.physics_ui
+                    .loaded(&mut self.world, &self.settings.aurora_physics_profiles, item, asset, &data);
             } else {
                 self.send(command);
             }
@@ -89,6 +90,18 @@ impl App {
                 }
             }
             ui::physics::Action::Save(name) => {
+                if name.is_none()
+                    && self
+                        .physics_ui
+                        .save_local_only(&mut self.world, &mut self.settings.aurora_physics_profiles)
+                {
+                    if !self.demo {
+                        self.settings.save();
+                    }
+                    let hex = self.physics_ui.sync_worn(&mut self.world, &self.settings.aurora_physics_profiles);
+                    self.bridge_services.set_physics_profile(hex);
+                    return;
+                }
                 if let Some(command) = self.physics_ui.save(&self.world, name) {
                     if self.demo {
                         self.demo_save_wearable(command);
@@ -163,12 +176,20 @@ impl App {
         if self.physics_ui.draft.as_ref().is_none_or(|draft| draft.pending != Some(request)) {
             return false;
         }
-        if let Some(item) = self.physics_ui.saved(&mut self.world, request, result.clone()) {
+        if let Some(item) = self
+            .physics_ui
+            .saved(&mut self.world, &mut self.settings.aurora_physics_profiles, request, result.clone())
+        {
+            if !self.demo {
+                self.settings.save();
+            }
             self.apply_appearance_action(crate::world::appearance::Action::WearItem {
                 item,
                 replace: true,
                 point: 0,
             });
+            let hex = self.physics_ui.sync_worn(&mut self.world, &self.settings.aurora_physics_profiles);
+            self.bridge_services.set_physics_profile(hex);
         }
         true
     }
@@ -223,14 +244,23 @@ impl App {
     }
 
     pub(super) fn physics_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {
-        if let Some(item) = self.physics_ui.update(&mut self.world) {
+        if let Some(item) = self.physics_ui.update(&mut self.world, &self.settings.aurora_physics_profiles) {
             self.open_physics_editor(item);
         }
-        let actions = ui::physics::show(ctx, p, &mut self.world, &mut self.physics_ui, self.settings.avatar_physics);
+        let actions = ui::physics::show(
+            ctx,
+            p,
+            &mut self.world,
+            &mut self.physics_ui,
+            &self.settings.aurora_physics_profiles,
+            self.settings.avatar_physics,
+        );
         self.demo_physics_drag();
         for action in actions {
             self.physics_action(action);
         }
+        let hex = self.physics_ui.sync_worn(&mut self.world, &self.settings.aurora_physics_profiles);
+        self.bridge_services.set_physics_profile(hex);
     }
 
     /// AURORA_DEMO_PHYSICS_EDIT: `1` edits a worn physics layer (the lively
@@ -304,12 +334,10 @@ impl App {
         if t <= 0.0 {
             return;
         }
-        let Some(draft) = &mut self.physics_ui.draft else {
-            return;
-        };
+        let profile = self.physics_ui.profile;
         for (id, target) in crate::demo::physics::LAYER {
             if let Some(param) = crate::physics_editor::param_by_id(id) {
-                crate::physics_editor::set(draft, param, param.default + (target - param.default) * t);
+                self.physics_ui.set_in(profile, param, param.default + (target - param.default) * t);
             }
         }
         self.physics_ui.changed(&mut self.world);
