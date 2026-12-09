@@ -224,7 +224,9 @@ pub struct View {
     /// Measured height and look of the lines, by number, for this width
     /// and these texts.
     heights: HashMap<u64, (f32, Look)>,
-    /// Heights of another width, used as estimates.
+    /// Heights the rows stood with before the last layout change (another
+    /// width, filter, find text or look), measured or still estimated, used
+    /// until they are measured again (#6074).
     estimates: HashMap<u64, f32>,
     total: f32,
     /// The content's height at the last `show`: the scroll area's, whose
