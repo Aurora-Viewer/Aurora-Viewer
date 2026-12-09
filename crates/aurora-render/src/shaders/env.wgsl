@@ -10,6 +10,7 @@
 //     originally LGPL 2.1 only, with parts under the MIT licence
 //   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
 //   newview/app_settings/shaders/class1/deferred/cloudsF.glsl,
+//   newview/app_settings/shaders/class1/deferred/cloudsV.glsl,
 //   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
 //   newview/lldrawpoolterrain.cpp, newview/lldrawpoolterrain.h,
 //   newview/lldrawpoolwater.cpp, newview/lldrawpoolwater.h,
@@ -562,9 +563,9 @@ fn fs_cloud_weather(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
         return vec4<f32>(0.0);
     }
     // The map's v runs north over the layer (clouds.wgsl `weather_at`); the
-    // Legacy layer's v runs south (`sky_clouds`, from the dome's texture
+    // flat layer's v runs south (`sky_clouds`, from the dome's texture
     // coordinates of LLVOWLSky::buildStripsBuffer and cloudsV.glsl), so the
-    // texture is read at -v: the volumetric clouds lie the way the Legacy
+    // texture is read at -v: the volumetric clouds lie the way the flat
     // layer does.
     let uv = pos.xy / CLOUD_WEATHER_SIZE * vec2<f32>(1.0, -1.0);
     let pd2 = frame.sky_cloud_pd2.xyz;
