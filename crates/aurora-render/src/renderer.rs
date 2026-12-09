@@ -3192,6 +3192,8 @@ pub(crate) struct Backend {
     records_key: (u64, u64),
     /// The culling's masks it was made with (`GpuCull::masks`).
     masks_made: u64,
+    instance_records: wgpu::Buffer,
+    instance_records_cpu: Vec<u32>,
     /// Shadow atlas: one tile per cascade (see `make_shadow_atlas`).
     shadow_view: wgpu::TextureView,
     /// The shadow map of the probe being captured, its matrix for the shaders
@@ -7124,6 +7126,16 @@ impl Backend {
                 },
                 count: None,
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 7,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         let records_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("records"),
@@ -7223,7 +7235,13 @@ impl Backend {
         let probe_shadow_group = shadow_bind_group(&device, &shadow_layout, &probe_shadow_buffer, &lin_clamp);
         let water_shore = crate::water_shore::ShoreMaps::new(&device, &shadow_layout, &lin_clamp, std::mem::size_of::<ShadowU>() as u64);
         let cull = GpuCull::new(&device);
-        let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0);
+        let instance_records = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("instance records"),
+            size: 65536 * 4,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0, &instance_records);
 
         let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
@@ -7683,6 +7701,8 @@ impl Backend {
             records_bind_group,
             records_key: scene.records_key,
             masks_made: cull.masks().1,
+            instance_records,
+            instance_records_cpu: Vec::new(),
             shadow_view,
             shadow_buffers,
             probe_shadow_view,
@@ -7857,7 +7877,7 @@ impl Backend {
         tex.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
-    fn make_records_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene: &SceneGpu, masks: &wgpu::Buffer) -> wgpu::BindGroup {
+    fn make_records_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene: &SceneGpu, masks: &wgpu::Buffer, instance_records: &wgpu::Buffer) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("records"),
             layout,
@@ -7889,6 +7909,10 @@ impl Backend {
                 wgpu::BindGroupEntry {
                     binding: 6,
                     resource: masks.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: instance_records.as_entire_binding(),
                 },
             ],
         })
@@ -15186,6 +15210,22 @@ impl Backend {
         // cascades, contact or projector maps drawn for shaders that ignore
         // them), `ShaderPaths`
         params.shadows &= self.shader_paths.shadows();
+        #[cfg(target_os = "macos")]
+        {
+            for list in [&mut draw_lists.opaque, &mut draw_lists.opaque_two_sided, &mut draw_lists.mask, &mut draw_lists.mask_two_sided] {
+                if list.len() > 1 {
+                    list.sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.record));
+                }
+            }
+        }
+        #[cfg(target_os = "macos")]
+        for list in [&mut draw_lists.opaque, &mut draw_lists.opaque_two_sided, &mut draw_lists.mask, &mut draw_lists.mask_two_sided] {
+            if list.len() > 1 { list.sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.record)); }
+        }
+        #[cfg(target_os = "macos")]
+        for list in [&mut draw_lists.opaque, &mut draw_lists.opaque_two_sided, &mut draw_lists.mask, &mut draw_lists.mask_two_sided] {
+            if list.len() > 1 { list.sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.record)); }
+        }
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -15408,7 +15448,7 @@ impl Backend {
         // binds the new ones, this one's faces then fade as they did)
         let (masks, masks_made) = self.cull.masks();
         if scene.records_key != self.records_key || masks_made != self.masks_made {
-            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene, masks);
+            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene, masks, &self.instance_records);
             self.records_key = scene.records_key;
             self.masks_made = masks_made;
         }
@@ -16984,9 +17024,30 @@ impl Backend {
                 mapped_at_creation: false,
             });
         }
-        if needed > 0 {
-            self.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&self.indirect_cpu));
+        #[cfg(target_os = "macos")]
+        {
+            let stride = std::mem::size_of::<DrawIndexedIndirect>();
+            let mut sort_range = |r: (u64, u32)| { if r.1 > 1 { let a = (r.0 as usize) / stride; let b = (a + r.1 as usize).min(self.indirect_cpu.len()); self.indirect_cpu[a..b].sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.first_instance)); } };
+            for r in [rg.glow, rg.water_exclusion, rg.refl_water, rg.water_air, rg.refl_mirror, rg.probe, rg.probe_shadow] { sort_range(r); }
+            for &r in &rg.shadow { sort_range(r); }
+            for &r in &rg.shadow_alpha { sort_range(r); }
+            for &r in &rg.spot { sort_range(r); }
+            self.instance_records_cpu.clear();
+            for d in &mut self.indirect_cpu { let base = self.instance_records_cpu.len() as u32; for k in 0..d.instance_count { self.instance_records_cpu.push(d.first_instance + k); } d.first_instance = base; }
         }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let slots = scene.record_slots.max(1) as usize;
+            if self.instance_records_cpu.len() < slots { self.instance_records_cpu = (0..slots as u32).collect(); }
+        }
+        let ir_bytes = (self.instance_records_cpu.len() * 4) as u64;
+        if ir_bytes > self.instance_records.size() {
+            let mut sz = self.instance_records.size(); while sz < ir_bytes { sz *= 2; }
+            self.instance_records = self.device.create_buffer(&wgpu::BufferDescriptor { label: Some("instance records"), size: sz, usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene, self.cull.masks().0, &self.instance_records);
+        }
+        if ir_bytes > 0 { self.queue.write_buffer(&self.instance_records, 0, bytemuck::cast_slice(&self.instance_records_cpu)); }
+        if needed > 0 { self.queue.write_buffer(&self.indirect, 0, bytemuck::cast_slice(&self.indirect_cpu)); }
         for d in &self.indirect_cpu[..main_count] {
             stats.triangles += d.index_count as u64 / 3;
         }
@@ -17167,11 +17228,45 @@ impl Backend {
         };
         // draw commands recorded (AURORA_PROFILE)
         let calls = std::cell::Cell::new(0u32);
+        let emit_indirect_from = |pass: &mut wgpu::RenderPass, buf: &wgpu::Buffer, off: u64, count: u32| {
+            #[cfg(target_os = "macos")]
+            if std::ptr::eq(buf, &self.indirect) {
+                let stride = std::mem::size_of::<DrawIndexedIndirect>();
+                let start = (off as usize) / stride;
+                let end = (start + count as usize).min(self.indirect_cpu.len());
+                let slice = &self.indirect_cpu[start..end];
+                if let Some((first, rest)) = slice.split_first() {
+                    let mut cur = *first;
+                    let mut emitted = 0u32;
+                    for next in rest {
+                        if cur.index_count == next.index_count && cur.first_index == next.first_index && cur.base_vertex == next.base_vertex && cur.first_instance + cur.instance_count == next.first_instance {
+                            cur.instance_count += next.instance_count;
+                        } else {
+                            if cur.index_count > 0 && cur.instance_count > 0 {
+                                pass.draw_indexed(cur.first_index..cur.first_index + cur.index_count, cur.base_vertex, cur.first_instance..cur.first_instance + cur.instance_count);
+                                emitted += 1;
+                            }
+                            cur = *next;
+                        }
+                    }
+                    if cur.index_count > 0 && cur.instance_count > 0 {
+                        pass.draw_indexed(cur.first_index..cur.first_index + cur.index_count, cur.base_vertex, cur.first_instance..cur.first_instance + cur.instance_count);
+                        emitted += 1;
+                    }
+                    calls.set(calls.get() + emitted);
+                }
+                return;
+            }
+            pass.multi_draw_indexed_indirect(buf, off, count);
+            calls.set(calls.get() + 1);
+        };
+        let emit_indirect = |pass: &mut wgpu::RenderPass, off: u64, count: u32| {
+            emit_indirect_from(pass, &self.indirect, off, count);
+        };
         let draw_from = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, buf: &wgpu::Buffer, r: (u64, u32)| {
             if r.1 > 0 {
-                calls.set(calls.get() + 1);
                 pass.set_pipeline(pipe);
-                pass.multi_draw_indexed_indirect(buf, r.0, r.1);
+                emit_indirect_from(pass, buf, r.0, r.1);
             }
         };
         let draw = |pass: &mut wgpu::RenderPass, pipe: &wgpu::RenderPipeline, r| draw_from(pass, pipe, &self.indirect, r);
@@ -17471,8 +17566,7 @@ impl Backend {
                             if count > 0 || gpu_on {
                                 pass.set_pipeline(pipe);
                                 if count > 0 {
-                                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                                    calls.set(calls.get() + 1);
+                                    emit_indirect(&mut pass, off, count);
                                 }
                                 draw_bin(&mut pass, None, bin, bin);
                             }
@@ -17526,8 +17620,7 @@ impl Backend {
                                 }
                                 pass.set_pipeline(objects);
                                 if count > 0 {
-                                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                                    calls.set(calls.get() + 1);
+                                    emit_indirect(&mut pass, off, count);
                                 }
                                 draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
                             }
@@ -18803,8 +18896,7 @@ impl Backend {
                 pass.set_pipeline(&self.pipelines.shadow);
                 let (off, count) = rg.probe_shadow;
                 if count > 0 {
-                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                    calls.set(calls.get() + 1);
+                    emit_indirect(&mut pass, off, count);
                 }
                 draw_bin(&mut pass, None, BIN_PROBE_SHADOW, BIN_PROBE_SHADOW);
                 draw(&mut pass, &self.pipelines.shadow_terrain, rg.probe_shadow_terrain);
@@ -19182,8 +19274,7 @@ impl Backend {
                 });
                 let (off, count) = rg.spot[k];
                 if count > 0 {
-                    pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                    calls.set(calls.get() + 1);
+                    emit_indirect(&mut pass, off, count);
                 }
                 draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
             }
@@ -19246,8 +19337,7 @@ impl Backend {
                     pass.set_bind_group(3, group, &[]);
                     let (off, count) = rg.spot[k];
                     if count > 0 {
-                        pass.multi_draw_indexed_indirect(&self.indirect, off, count);
-                        calls.set(calls.get() + 1);
+                        emit_indirect(&mut pass, off, count);
                     }
                     draw_bin(&mut pass, None, BIN_SPOT + k, BIN_SPOT + k);
                 }
@@ -21807,7 +21897,7 @@ impl Backend {
                 pass.set_vertex_buffer(1, scene.skin.slice(..));
                 pass.set_index_buffer(scene.indices.slice(..), wgpu::IndexFormat::Uint16);
                 pass.set_pipeline(&self.pipelines.shore);
-                pass.multi_draw_indexed_indirect(&self.indirect, rg.shore.0, rg.shore.1);
+                emit_indirect(&mut pass, rg.shore.0, rg.shore.1);
             }
             self.water_shore.encode(&self.device, &mut encoder, request.tag);
         }

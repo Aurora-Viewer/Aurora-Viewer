@@ -97,6 +97,7 @@ enable wgpu_binding_array;
 // viewer shaders (skyV.glsl, cloudsV/F.glsl, waterFogF.glsl), Copyright (C)
 // Linden Research, Inc., LGPL 2.1.
 
+const WBOIT_MACOS: bool = true;
 const MAX_LIGHTS: u32 = 64u;
 const CASCADES: u32 = 3u;
 const PI: f32 = 3.14159265359;
@@ -723,6 +724,7 @@ struct AvatarData {
     products: array<mat4x4<f32>>,
 };
 @group(1) @binding(5) var<storage, read> avatar_data: AvatarData;
+@group(1) @binding(7) var<storage, read> instance_records: array<u32>;
 const AVATAR_WET_JOINTS: u32 = 256u;
 // by record, from this frame's culling (cull.wgsl masks): y the face's fade
 // at the draw distance (object.wgsl edge_gone)

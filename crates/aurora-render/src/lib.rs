@@ -517,7 +517,11 @@ pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
 /// (fog, the stochastic transparency's): without their tests, as before
 /// the paths (`ShaderPaths::apply`).
 pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
-    shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
+    let src: std::borrow::Cow<'static, str> = shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into();
+    #[cfg(not(target_os = "macos"))]
+    return std::borrow::Cow::Owned(src.replace("const WBOIT_MACOS: bool = true;", "const WBOIT_MACOS: bool = false;"));
+    #[cfg(target_os = "macos")]
+    src
 }
 
 /// object.wgsl as the device takes it: without the attributes of the early
