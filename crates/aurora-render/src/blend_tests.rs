@@ -1175,3 +1175,58 @@ fn blended_faces_take_the_screen_terms_by_their_opacity_without_a_step_on_gpu() 
         );
     }
 }
+
+/// The production `fs_impostor_capture_blend`: `rule` gives 1 for a kept
+/// fragment, plus 2 when the lighting ran. `v.x` is the material's alpha,
+/// `v.y` whether it may glare, `v.z` the alpha the glare then gives.
+#[test]
+fn an_impostor_picture_lights_only_the_blended_fragments_it_may_keep_gpu() {
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let fragment = shader_function(&object, "fs_impostor_capture_blend", &[])
+        .replace("@builtin(front_facing) ", "")
+        .replace("@location(0) ", "")
+        .replace("discard;", "return vec4<f32>(-1.0);");
+    assert_eq!(
+        fragment.matches("return vec4<f32>(-1.0);").count(),
+        2,
+        "the early exit and the picture's own"
+    );
+    let source = String::from(
+        "struct DrawRecord {flags:vec4<u32>};
+var<private> records:array<DrawRecord,1>;
+var<private> given:vec4<f32>;
+var<private> lit:f32;
+struct VsOut {clip:vec4<f32>,record:u32,world_pos:vec3<f32>};
+struct Material {color:vec4<f32>};
+struct Shaded {color:vec4<f32>};
+fn eval_material(v:VsOut,front:bool)->Material {return Material(vec4<f32>(0.25,0.25,0.25,given.x));}
+fn legacy_may_glare(r:DrawRecord,m:Material,p:vec3<f32>,f:vec2<f32>)->bool {return given.y>0.5;}
+fn shade_material(v:VsOut,m:Material)->Shaded {
+    lit=1.0;
+    return Shaded(vec4<f32>(m.color.rgb,max(m.color.a,select(0.0,given.z,given.y>0.5))));
+}
+",
+    ) + &fragment
+        + "fn rule(v:vec4<f32>)->f32 {
+    given=v;
+    lit=0.0;
+    let c=fs_impostor_capture_blend(VsOut(vec4<f32>(0.0),0u,vec3<f32>(0.0)),true);
+    return select(1.0,0.0,c.x<0.0)+2.0*lit;
+}";
+    let mut inputs = Vec::new();
+    for alpha in [0.0, 0.003, 0.25, 0.49, 0.5, 0.51, 0.9, 1.0] {
+        for (may, glare) in [(0.0, 0.0), (1.0, 0.0), (1.0, 0.3), (1.0, 0.5), (1.0, 1.0)] {
+            inputs.push([alpha, may, glare, 0.0]);
+        }
+    }
+    let Some(values) = evaluate(&source, &inputs) else {
+        return;
+    };
+    for ([alpha, may, glare, _], value) in inputs.iter().zip(&values) {
+        // what the picture kept when every fragment was lit first
+        let kept = alpha.max(*glare) >= 0.5;
+        let lit = *alpha >= 0.5 || *may > 0.5;
+        let expected = f32::from(u8::from(kept)) + 2.0 * f32::from(u8::from(lit));
+        assert_eq!(*value, expected, "alpha {alpha}, may glare {may}, glare {glare}");
+    }
+}
