@@ -9301,10 +9301,12 @@ impl App {
             self.send(c);
         }
         // A worn attachment's new name or description: its inventory item
-        // takes it too (LLPanelPermissions::onCommitName / onCommitDesc).
+        // takes it too (see `BuildTool::set_name`). Only an item the
+        // inventory window itself may rename: stricter than the reference
+        // viewers, which send the update and leave it to the server.
         for (item, description, text) in std::mem::take(&mut self.build.worn_item_edits) {
             let inv = &self.world.inventory;
-            if !inv.items.contains_key(&item) || !crate::world::inventory::actions::renameable(inv, item) {
+            if !crate::world::inventory::actions::renameable(inv, item) {
                 continue;
             }
             let body = if description {

@@ -56,7 +56,8 @@ fn editor_item(mut item: InvItem, agent: Uuid, member: bool, manipulate: bool, o
 /// embedded items) read the item through a one-item inventory that has no
 /// agent, so `actions::held` falls on the everyone mask: the item carries
 /// the rights computed for the agent in both, or a notecard the agent may
-/// modify opened read-only whenever everyone could not (#6038).
+/// modify opened read-only whenever everyone could not (#6038). The
+/// window's copy is never sent: its saves read the object's item again.
 fn held_as(item: &mut InvItem, mask: u32) {
     item.owner_mask = mask;
     item.everyone_mask = mask;
