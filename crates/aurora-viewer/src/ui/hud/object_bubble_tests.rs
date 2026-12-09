@@ -16,16 +16,25 @@ fn demo_world() -> World {
     world
 }
 
-/// Two loose world prims of the demo (no parent, not worn): their indices.
-fn two_prims(world: &World) -> (usize, usize) {
-    let mut loose = world
+/// Loose world prims of the demo (no parent, not worn, no text, small
+/// enough that their text anchor stays near them): their indices.
+fn small_prims(world: &World) -> Vec<usize> {
+    world
         .objects
         .iter()
-        .filter(|(idx, o)| !o.is_avatar() && o.parent_id == 0 && world.hud_root(*idx).is_none() && o.text.is_empty())
-        .map(|(idx, _)| idx);
-    let a = loose.next().expect("the demo has objects");
-    let b = loose.next().expect("the demo has two objects");
-    (a, b)
+        .filter(|(idx, o)| {
+            !o.is_avatar() && o.parent_id == 0 && world.hud_root(*idx).is_none() && o.text.is_empty() && o.scale.max_element() < 4.0
+        })
+        .map(|(idx, _)| idx)
+        .take(3)
+        .collect()
+}
+
+fn two_prims(world: &World) -> (usize, usize) {
+    match small_prims(world)[..] {
+        [a, b, ..] => (a, b),
+        _ => panic!("the demo has two small objects"),
+    }
 }
 
 fn says(world: &mut World, idx: usize, now: Instant) -> Uuid {
@@ -127,17 +136,21 @@ fn our_own_attachments_bubble_follows_our_own_tag() {
         let o = world.objects.get_mut(prim).expect("prim");
         o.parent_id = key.local_id;
         o.parent_region = key.region;
+        // attachment point 2, the chest (attachment_point swaps the
+        // nibbles of `state`)
+        o.state = 0x20;
     }
+    assert_eq!(world.objects.get(prim).expect("prim").attachment_point(), 2);
+    assert!(
+        Scene::object_transform(&world, prim, now, 0).is_some_and(|(_, _, hud)| !hud),
+        "worn in the world"
+    );
     says(&mut world, prim, now);
     let eye = world.agent.position + Vec3::new(3.0, 0.0, 1.0);
+    // as any object, on our body
+    assert_eq!(object_bubble_spots(&world, eye, &settings, true, None, now).len(), 1);
     // mouselook, the animation editor
     assert!(object_bubble_spots(&world, eye, &settings, false, None, now).is_empty());
-    // else as any object, wherever the attachment stands
-    let placed = Scene::object_transform(&world, prim, now, 0).is_some_and(|(_, _, hud)| !hud);
-    assert_eq!(
-        object_bubble_spots(&world, eye, &settings, true, None, now).len(),
-        usize::from(placed)
-    );
 }
 
 /// A HUD that speaks (with a floating text or not) has no bubble: it stands
@@ -160,7 +173,48 @@ fn a_hud_gets_no_bubble() {
     }
     set_text(&mut world, prim, "Menu", 255);
     assert!(world.hud_root(prim).is_some(), "worn on a HUD point");
+    assert!(
+        Scene::object_transform(&world, prim, now, 0).is_some_and(|(_, _, hud)| hud),
+        "placed on the HUD"
+    );
+    assert!(label_visible(&world, prim, &world.objects.get(prim).expect("prim").full_id));
     says(&mut world, prim, now);
     let eye = world.agent.position + Vec3::new(3.0, 0.0, 1.0);
     assert!(object_bubble_spots(&world, eye, &settings, true, None, now).is_empty());
+}
+
+/// Two speakers of one linkset on one anchor (two children under the
+/// root's text): one bubble over the other, the newest speaker's nearest
+/// the text; another anchor's bubble keeps its own place.
+#[test]
+fn speakers_on_one_anchor_are_stacked() {
+    let t0 = Instant::now();
+    let later = t0 + std::time::Duration::from_secs(2);
+    let gap = super::super::chat_bubbles::GAP;
+    // (anchor, newest line, height): 7's older speaker, 7's newer, 9's
+    let lifts = stacked_lifts(&[(7, t0, 40.0), (7, later, 20.0), (9, t0, 30.0)]);
+    assert_eq!(lifts, vec![20.0 + gap, 0.0, 0.0]);
+}
+
+#[test]
+fn two_children_under_their_roots_text_share_its_anchor() {
+    let now = Instant::now();
+    let mut world = demo_world();
+    let settings = crate::settings::Settings::default();
+    let [root, a, b] = small_prims(&world)[..] else {
+        panic!("the demo has three small objects");
+    };
+    let key: ObjKey = world.objects.get(root).expect("root").key;
+    for child in [a, b] {
+        let c = world.objects.get_mut(child).expect("child");
+        c.parent_id = key.local_id;
+        c.parent_region = key.region;
+    }
+    set_text(&mut world, root, "Vendor", 255);
+    says(&mut world, a, now);
+    says(&mut world, b, now);
+    let eye = eye_near(&world, root, 3.0, now);
+    let spots = object_bubble_spots(&world, eye, &settings, true, None, now);
+    assert_eq!(spots.len(), 2);
+    assert!(spots.iter().all(|s| s.anchor == root));
 }

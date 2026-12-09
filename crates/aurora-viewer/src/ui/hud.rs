@@ -519,17 +519,47 @@ fn text_fade(settings: &crate::settings::Settings, distance: f32, highlighted: b
 struct BubbleSpot {
     /// The speaker (`World::object_bubble_chat`).
     id: uuid::Uuid,
-    /// Where its floating text stands (`text_anchor`), the bubble's foot.
+    /// The prim whose text anchor the bubble stands on: the speaker's, or
+    /// its root's. Several speakers of a linkset can share one.
+    anchor: usize,
+    /// When the speaker's newest line was said.
+    newest: Instant,
+    /// Where that prim's floating text stands (`text_anchor`), the foot.
     at: Vec3,
     distance: f32,
     /// The floating text `draw` paints there, which the bubble rises over.
     text: Option<String>,
+    /// That text is hover-highlighted: `draw` paints it in front of the
+    /// scene, and the bubble goes with it.
+    highlighted: bool,
+}
+
+/// How far each bubble on one anchor rises over the one under it: the
+/// newest speaker's against the text (or the anchor), the others stacked
+/// above it, newer under older, as the lines of one bubble read. `spots`:
+/// (anchor, newest line, bubble height); the result is in the same order.
+fn stacked_lifts(spots: &[(usize, Instant, f32)]) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..spots.len()).collect();
+    order.sort_by(|&a, &b| spots[a].0.cmp(&spots[b].0).then(spots[b].1.cmp(&spots[a].1)));
+    let mut lifts = vec![0.0; spots.len()];
+    let mut under: Option<(usize, f32)> = None;
+    for k in order {
+        let (anchor, _, height) = spots[k];
+        let lift = match under {
+            Some((a, top)) if a == anchor => top,
+            _ => 0.0,
+        };
+        lifts[k] = lift;
+        under = Some((anchor, lift + height + super::chat_bubbles::GAP));
+    }
+    lifts
 }
 
 /// The objects with a bubble to show, and where (`object_bubbles`). A child
-/// prim without a text of its own speaks from under its root's, while the
-/// root's shows (the vendor's script in a child, the text on the root: as
-/// `text_highlighted` takes them together); else from its own place.
+/// prim without a visible text of its own speaks from under its root's when
+/// the root has one (the vendor's script in a child, the text on the root:
+/// as `text_highlighted` takes them together), at any distance so that the
+/// bubble does not jump when that text fades out; else from its own place.
 /// `show_own`: our own attachments too; `hovered`: the object under the
 /// pointer, whose linkset's text `draw` highlights at any distance.
 fn object_bubble_spots(
@@ -586,11 +616,17 @@ fn object_bubble_spots(
         // not yet too faint for `floating_text::paint` (alpha under 3)
         let highlighted = highlight_root.is_some_and(|r| text_highlighted(world, text_idx, r));
         let shown = has_text(t) && (highlighted || f32::from(t.text_color[3]) * text_fade(settings, distance, false) >= 3.0);
+        let Some(newest) = world.object_bubble_chat.lines(&id, now).last().map(|(l, _)| l.said) else {
+            continue;
+        };
         spots.push(BubbleSpot {
             id,
+            anchor: text_idx,
+            newest,
             at,
             distance,
             text: shown.then(|| hover_text(world, t.full_id, false, &t.text)),
+            highlighted: shown && highlighted,
         });
     }
     spots
@@ -617,7 +653,7 @@ pub fn object_bubbles(
 ) {
     let now = Instant::now();
     let painter = world_painter(ctx);
-    let mut bubbles = Vec::new();
+    let mut laid = Vec::new();
     for spot in object_bubble_spots(world, eye, settings, show_own, hovered, now) {
         let Some(bubble) = super::chat_bubbles::object_layout(&painter, p, world, &world.object_bubble_chat, now, spot.id, spot.distance)
         else {
@@ -626,16 +662,30 @@ pub fn object_bubbles(
         let Some((sp, _)) = proj.project(spot.at) else {
             continue;
         };
-        let text = spot
-            .text
-            .map_or(0.0, |t| super::floating_text::height(ctx, t, super::floating_text::WORLD_SIZE));
-        let top = Pos2::new(sp.x, sp.y - text - bubble.size.y - super::chat_bubbles::GAP);
-        bubbles.push((spot.distance, spot.at, top, bubble));
+        let text = spot.text.as_ref().map_or(0.0, |t| {
+            super::floating_text::height(ctx, t.clone(), super::floating_text::WORLD_SIZE)
+        });
+        laid.push((spot, Pos2::new(sp.x, sp.y - text - super::chat_bubbles::GAP), bubble));
     }
-    bubbles.sort_by(|a, b| b.0.total_cmp(&a.0));
+    if laid.is_empty() {
+        return;
+    }
+    // speakers of one linkset on one anchor: stacked, not on top of each other
+    let lifts = stacked_lifts(&laid.iter().map(|(s, _, b)| (s.anchor, s.newest, b.size.y)).collect::<Vec<_>>());
+    let mut bubbles: Vec<_> = laid
+        .into_iter()
+        .zip(lifts)
+        .map(|((spot, foot, bubble), lift)| {
+            let top = Pos2::new(foot.x, foot.y - lift - bubble.size.y);
+            (spot.highlighted, spot.distance, spot.at, top, bubble)
+        })
+        .collect();
+    // far first; those over a highlighted text last, in front of the scene
+    // as that text is (`draw`: no depth test while highlighted)
+    bubbles.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
     let now_s = ctx.input(|i| i.time);
-    for (_, at, top, bubble) in &bubbles {
-        aurora_render::world_label_at(ctx, Some(*at));
+    for (highlighted, _, at, top, bubble) in &bubbles {
+        aurora_render::world_label_at(ctx, (!highlighted).then_some(*at));
         super::chat_bubbles::paint(&painter, p, bubble, *top, 1.0, settings.chat_bubble_opacity, plate, now_s);
     }
     aurora_render::world_label_at(ctx, None);
