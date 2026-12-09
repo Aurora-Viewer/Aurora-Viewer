@@ -18360,7 +18360,8 @@ after an engaged dive switches to the cannonball. The early gesture window is
 450 ms from the observed jump signal; a later press remains a cannonball.
 `cannonball` presses the resolved descend control once in midair;
 `cannonball-flight` starts in flight above deep water, with no jump or predicted
-dive, then taps descent to release flight and tuck. `water-walk` and `water-run`
+dive, leaves flight, then taps descent while falling to tuck. A descent tap
+while still flying only flies down and never starts a cannonball (#4476). `water-walk` and `water-run`
 hold the synthetic root with its feet at the native waterline, choose an
 ordinary AO gait and highlight the bottom-toolbar walking toggle. Raw falling
 signals deliberately exercise local/observer suppression. These paths are
