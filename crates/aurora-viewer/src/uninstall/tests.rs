@@ -306,11 +306,13 @@ fn the_printed_report_names_every_part_and_place() {
 /// A token of Rust source, enough to read a call: comments and spaces are
 /// gone, a string literal of any form (`"…"`, `r#"…"#`, `b"…"`, `br"…"`,
 /// `c"…"`, `cr"…"`) is one token with its text, so what it holds is never
-/// read as code.
+/// read as code. A char literal is one token too: dropped, `("x", 'y')`
+/// would read as a trailing comma.
 #[derive(Debug, PartialEq)]
 enum Token {
     Ident(String),
     Str(String),
+    Char,
     Punct(char),
 }
 
@@ -398,6 +400,7 @@ fn tokens(source: &str) -> Vec<Token> {
                 i += if chars[i] == '\\' { 2 } else { 1 };
             }
             i += 1;
+            out.push(Token::Char);
         } else {
             out.push(Token::Punct(c));
             i += 1;
@@ -475,6 +478,10 @@ fn the_source_scan_reads_split_calls_and_skips_comments_and_literals() {
         }
         fn seven(d: &Dirs) -> (PathBuf, PathBuf) {
             (d.data_local_dir().join("trailing-comma",), d.data_local_dir().join(r#"raw-trailing-comma"#,))
+        }
+        fn eight(d: &Dirs) -> (PathBuf, PathBuf, PathBuf) {
+            // a second argument, a char literal included, is not a folder name
+            (d.data_local_dir().join("x", 'y'), d.data_local_dir().join(r#"x"#, '\n'), d.data_local_dir().join("x", b'y',))
         }
     "####;
     let names: Vec<String> = data_folders_written(source).into_iter().collect();
