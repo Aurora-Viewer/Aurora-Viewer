@@ -3686,6 +3686,9 @@ impl App {
                     next_owner_mask: permissions.map_or(0x7fff_ffff, |p| p.next_owner),
                     group_mask: permissions.map_or(0, |p| p.group),
                     everyone_mask: permissions.map_or(0, |p| p.everyone),
+                    // the server dates every item it creates: the Recent
+                    // tab leaves out an undated one (#5891)
+                    created_at: crate::ui::inventory::view::now(),
                     ..Default::default()
                 };
                 self.on_app_event(NetEvent::InventoryCreated(item));
@@ -13346,8 +13349,7 @@ impl App {
                 || self.director_playing()
                 || self.director_filming()
                 || self.interface.ui_off
-                || self.inventory_images.capture.is_some()
-                || self.inventory_images.capturing.is_some();
+                || self.inventory_images.photo_pending();
             // (and LiveMesh's Fit lab clipping map)
             if bare {
                 self.scene.fit_clip = None;
@@ -15519,7 +15521,13 @@ impl App {
                 || self.report_abuse.capture_pending
             {
                 self.inventory_images.capture = Some(request);
+            } else if !self.inventory_images.staged {
+                // first a frame drawn bare (`photo_pending`): the request
+                // came after this one's world was prepared (#5652)
+                self.inventory_images.staged = true;
+                self.inventory_images.capture = Some(request);
             } else {
+                self.inventory_images.staged = false;
                 gfx.renderer.capture_scene = true;
                 self.inventory_images.capturing = Some(request);
             }
@@ -20605,7 +20613,8 @@ impl App {
                 // no tag, mark nor guide (they are drawn before the film's frame is
                 // taken, `Capture::Scene`)
                 let filming = self.director_filming();
-                let bare = held || filming;
+                // (nor in an item's picture, #5652: inventory_thumbnail.rs)
+                let bare = held || filming || self.inventory_images.photo_pending();
                 // what belongs to the world first: the HUD attachments, the bars and
                 // every window cover the name tags, the floating texts and the beacon
                 // the look-at crosshairs under the name tags (none over a held

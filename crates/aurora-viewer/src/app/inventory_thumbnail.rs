@@ -45,6 +45,11 @@ pub(super) struct ImageJobs {
     clipboard: ThumbnailClipboard,
     pub capture: Option<Uuid>,
     pub capturing: Option<Uuid>,
+    /// The asked photo has had its bare frame: the request comes from the
+    /// interface, after the frame's world was prepared, so the capture waits
+    /// for the next one, drawn without the build tools' outlines nor the
+    /// world's overlays (#5652).
+    pub staged: bool,
     pub auto_capture_pending: bool,
     /// An outfit's picture waiting for the photo pass, or drawn by it.
     pub photo: Option<(Uuid, bool)>,
@@ -66,6 +71,7 @@ impl Default for ImageJobs {
             clipboard: ThumbnailClipboard::default(),
             capture: None,
             capturing: None,
+            staged: false,
             auto_capture_pending: false,
             photo: None,
             outfit: None,
@@ -76,6 +82,13 @@ impl Default for ImageJobs {
 impl ImageJobs {
     pub(super) fn contains_request(&self, request: Uuid) -> bool {
         self.requests.contains_key(&request)
+    }
+    /// An item's picture is asked or being taken: the world is drawn alone,
+    /// as LLFloaterSimpleSnapshot's snapshot skips render_ui and with it the
+    /// selections and the HUD effects, the edit beam included
+    /// (indra/newview/llviewerdisplay.cpp; #5652).
+    pub(super) fn photo_pending(&self) -> bool {
+        self.capture.is_some() || self.capturing.is_some()
     }
 }
 fn panel(st: &mut InventoryUi, request: Uuid) -> Option<&mut ThumbnailUi> {
