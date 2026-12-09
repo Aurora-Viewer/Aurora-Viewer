@@ -8132,6 +8132,7 @@ ui-options-section-extras = Extras
 ui-options-fun-plates = Name plates
 ui-options-fun-classic-tags = These options play with name plates: the classic name tags chosen on the Aurora page stay as they are.
 ui-options-fun-reduced-motion = “Reduce animations” is on: the plates do not wobble, and the counter shows without its effects.
+ui-options-fun-classic-pay = The terminal belongs to the Aurora Pay window: the classic window chosen on the Aurora page pays at the click.
 ui-options-fun-jiggle = Jiggly name plates
 ui-options-fun-jiggle-help = A plate wobbles like a jelly every time the cursor reaches it, with no wait: the more you fidget, the more it shakes. A plate that grows springs past its size and settles.
 ui-options-fun-click-combo = Click combo counter

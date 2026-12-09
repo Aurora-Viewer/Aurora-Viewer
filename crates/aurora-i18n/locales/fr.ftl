@@ -8143,6 +8143,7 @@ ui-options-section-extras = Extras
 ui-options-fun-plates = Plaques de nom
 ui-options-fun-classic-tags = Ces options jouent avec les plaques de nom : les étiquettes de nom classiques choisies sur la page Aurora restent telles quelles.
 ui-options-fun-reduced-motion = « Réduire les animations » est activé : les plaques ne gigotent pas, et le compteur s’affiche sans ses effets.
+ui-options-fun-classic-pay = Le terminal appartient à la fenêtre Payer d'Aurora : la fenêtre classique choisie sur la page Aurora paie dès le clic.
 ui-options-fun-jiggle = Plaques de nom en gelée
 ui-options-fun-jiggle-help = Une plaque tremble comme une gelée chaque fois que le pointeur l’atteint, sans attente : plus vous la titillez, plus elle gigote. Une plaque qui s’agrandit dépasse sa taille puis se pose.
 ui-options-fun-click-combo = Compteur de combo de clics

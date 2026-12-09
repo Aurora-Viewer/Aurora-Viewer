@@ -8242,14 +8242,15 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   L$ 500, the confirmation asked above the threshold (Preferences ›
   Payments). `sent`: the end of a payment, with its message. `group`: the
   Northern Wolves group as the payee (its insignia on the card), without a
-  message field. With Preferences › Aurora › Pay window › Contactless
-  payment (on by default) the Aurora look shows its terminal in every mode:
-  hold the click on the card until the four lights are on, or press Pay,
-  which holds it; let go sooner and nothing is paid. `hold`: the terminal
-  drawn most of the way through a hold (the card on the reader, three
-  lights on), for a capture. `button`: the Pay button alone for this run,
-  as with the setting off; `classic`: the Legacy look for this run (the
-  shared settings are not changed by either). An object's payment is
+  message field. With Preferences › Just for fun › Contactless payment
+  (off by default) the Aurora look shows its terminal in every mode: hold
+  the click on the card until the four lights are on, or press Pay, which
+  holds it; let go sooner and nothing is paid. `terminal`: the terminal for
+  this run, as with the setting on. `hold`: the terminal drawn most of the
+  way through a hold (the card on the reader, three lights on), for a
+  capture. `button`: the Pay button alone for this run, as with the setting
+  off; `classic`: the Legacy look for this run (the shared settings are not
+  changed by any of them). An object's payment is
   `AURORA_DEMO_ACTIONS=pay`.
 - **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money tracker on twelve
   made-up transactions of the last 75 minutes (tips through an object,

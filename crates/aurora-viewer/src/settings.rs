@@ -1650,8 +1650,9 @@ pub struct Settings {
     /// The Aurora Pay window pays with its contactless terminal: the click
     /// held on a card until its four lights are on, or its Pay button that
     /// holds it in our place (`ui/pay/terminal.rs`); off, the Pay button
-    /// pays at the click. Aurora's own, on by default (the human's choice,
-    /// 2026-11-28); the Legacy look never shows it.
+    /// pays at the click. Aurora's own, under Preferences › Just for fun and
+    /// off by default (the human's choice, 2026-12-09; it was on under
+    /// Preferences › Aurora from 2026-11-28); the Legacy look never shows it.
     pub pay_contactless: bool,
     /// The Legacy Viewer's money tracker (floater_fs_money_tracker.xml)
     /// instead of the Aurora look of `ui/money_tracker/aurora.rs`.
@@ -2461,7 +2462,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 50;
+const SETTINGS_VERSION: u32 = 51;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -3178,7 +3179,7 @@ impl Default for Settings {
             classic_profiles: false,
             profile_rights: true,
             classic_pay_window: false,
-            pay_contactless: true,
+            pay_contactless: false,
             legacy_money_tracker: false,
             classic_bars: false,
             place_bar_stretch: true,
@@ -4179,6 +4180,12 @@ impl Settings {
             // earlier file takes the new default once, a choice made since
             // stays
             self.object_fade = true;
+        }
+        if self.settings_version < 51 {
+            // the Pay window's contactless terminal went to Just for fun,
+            // off by default: every earlier file wrote the former "on", so
+            // it goes off once, and a choice made since stays
+            self.pay_contactless = false;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -6753,6 +6760,20 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "object_fade": false }));
         assert!(!chosen.object_fade);
+    }
+
+    /// The contactless terminal is off by default since version 51: an
+    /// earlier file turns it off once, one saved since keeps its choice.
+    #[test]
+    fn the_contactless_terminal_goes_off_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(!Settings::default().sanitized().pay_contactless);
+        for version in [0, 49, 50] {
+            let former = read(serde_json::json!({ "settings_version": version, "pay_contactless": true }));
+            assert!(!former.pay_contactless, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "pay_contactless": true }));
+        assert!(chosen.pay_contactless);
     }
 
     /// The one interface scale became two (version 49): the bars start at

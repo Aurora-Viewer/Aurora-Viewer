@@ -8027,6 +8027,7 @@ ui-options-section-extras = 特殊機能
 ui-options-fun-plates = 名前プレート
 ui-options-fun-classic-tags = これらのオプションは名前プレートで遊ぶものです：Auroraのページで選んだクラシックの名前タグはそのままです。
 ui-options-fun-reduced-motion = 「アニメーションを減らす」がオンです：プレートは揺れず、カウンターはエフェクトなしで表示されます。
+ui-options-fun-classic-pay = 端末はAuroraの支払いウィンドウのものです：Auroraのページで選んだクラシックなウィンドウは、クリックするとすぐに支払います。
 ui-options-fun-jiggle = ぷるぷる名前プレート
 ui-options-fun-jiggle-help = ポインターが触れるたびに、待ち時間なしでプレートがゼリーのように揺れます：動かすほどよく揺れます。大きくなるプレートは大きさを行き過ぎてから落ち着きます。
 ui-options-fun-click-combo = クリックコンボカウンター
