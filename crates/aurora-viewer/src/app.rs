@@ -8464,9 +8464,10 @@ impl App {
 
     fn record_inventory_logout(&mut self) {
         if self.in_world() && !self.demo {
-            // LLAppViewer::disconnectViewer stores LastLogoff on the grid's
-            // clock (time_corrected), the clock of the items' creation dates
-            // the Recent tab compares it with (#5891).
+            // LLAppViewer::disconnectViewer (indra/newview/llappviewer.cpp)
+            // stores LastLogoff on the grid's clock (`view::now`), the clock
+            // of the items' creation dates the Recent tab compares it with
+            // (#5891).
             self.settings.inventory.last_logout = crate::ui::inventory::view::now();
             self.settings.save();
             // LLAppViewer::disconnectViewer: the next login flies if this
@@ -13343,8 +13344,7 @@ impl App {
             // the Create tool's preview, the holograms and the physics
             // shapes. The tools may be open behind the photo view, or in a
             // window outside. (Nor in an inventory item's picture, from its
-            // request to its capture: LLFloaterSimpleSnapshot's snapshot
-            // skips render_ui, and its selections, llviewerdisplay.cpp; #5652.)
+            // request to its capture: `ImageJobs::photo_pending`, #5652.)
             let bare = self.photo_full_frame()
                 || self.director_playing()
                 || self.director_filming()
@@ -20770,7 +20770,9 @@ impl App {
                 if let Some(action) = self.draw_hover_tips(&ctx, &p, !self.camera.mouselook() && !bare) {
                     a.ctx_action = Some(action);
                 }
-                if !filming {
+                // (nor in an item's picture: the beacons go with render_ui
+                // too, `ImageJobs::photo_pending`)
+                if !filming && !self.inventory_images.photo_pending() {
                     ui::sky_beacons::draw(
                         &ctx,
                         &p,

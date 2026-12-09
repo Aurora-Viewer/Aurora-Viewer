@@ -5272,11 +5272,11 @@ What sets the frame rate at KB once the ray tracing is kept to Deluxe (RT) ([PR 
 - 🟡 Inventory pictures and the Recent tab (task `fix/inventory-pictures-recents`, 2026-12-09; [#5891](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5891), [#5775](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5775), [#5652](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5652)):
   - Recent compares the items' server dates with the grid's clock: the last logout is stored, and the "since logout" and age limits are worked out, on `time_corrected` like LLAppViewer::disconnectViewer and LLInventoryFilter, so a computer clock ahead of the grid no longer hides every new item (#5891).
   - An item picture's hover tooltip shows the copy a window already holds (the Edit object thumbnail window's) instead of loading it a second time in the hover cache, which competed with that window for the same decoded copy (#5775).
-  - Taking an item's picture draws the world alone, from the request to the capture: the build tools' outlines, gizmo and guides, the edit beam, name tags and look-at marks are left out, as LLFloaterSimpleSnapshot's snapshot skips render_ui (its selections and HUD effects). The request comes from the interface after the frame's world is prepared, so the capture waits for the next, bare frame (#5652).
+  - Taking an item's picture draws the world alone, from the request to the capture: the build tools' outlines, gizmo and guides, the edit beam, name tags, look-at marks and beacons are left out, as LLFloaterSimpleSnapshot's snapshot skips render_ui (its selections and HUD effects). The request comes from the interface after the frame's world is prepared, so the capture waits for the next, bare frame (#5652).
   - Demo mode dates the items it creates (new items, new scripts) like the server, so they show in the Recent tab.
   - Checked in demo mode on 2026-12-09 by the human: Recent, hover picture with the window open and after a move, photo without outline.
   - ⬜ Grid check: Recent shows a purchase and a new item at once; a picture taken with Edit object thumbnail left open still shows on hover, also after moving the item and on other items; a worn attachment's picture with Show highlight on has no outline.
-  - ⬜ later: the last logout is one setting for every account (Firestorm keeps LastLogoff per account).
+  - ⬜ later: the last logout is one setting for every account (the reference viewers keep LastLogoff per account).
 
 ## Audio and voice
 
