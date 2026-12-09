@@ -19079,7 +19079,7 @@ impl Backend {
                 ) =>
             {
                 let dof = self.dof.as_mut().expect("made by dof_targets");
-                post_bg = dof.encode(
+                (post_bg, post_src) = dof.encode(
                     &self.device,
                     &self.queue,
                     &mut encoder,
