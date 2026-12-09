@@ -10452,6 +10452,7 @@ monitor-whole-machine = whole machine · { $value }
 monitor-processes-title = Processes
 monitor-processes-units = % of one core · memory
 monitor-no-media-process = No media process running.
+monitor-threads-awaiting-sample = Waiting for a CPU sample…
 monitor-col-thread = Thread
 monitor-col-count = Count
 monitor-col-busiest = Busiest thread

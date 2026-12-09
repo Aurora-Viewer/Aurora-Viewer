@@ -10330,6 +10330,7 @@ monitor-setting-chat-logs = チャットログ
 monitor-setting-cache-size = キャッシュサイズ
 monitor-threads-sub = Auroraは{ $cores }コア中{ $used }コアを使用・{ $threads }スレッド
 monitor-no-system-counters = ここではシステムのカウンターを読み取れません。
+monitor-threads-awaiting-sample = CPU の測定を待っています…
 monitor-cores-title = 論理コアごとの負荷
 monitor-whole-machine = マシン全体・{ $value }
 monitor-processes-title = プロセス

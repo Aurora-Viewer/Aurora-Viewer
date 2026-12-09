@@ -10452,6 +10452,7 @@ monitor-setting-chat-logs = Journaux de chat
 monitor-setting-cache-size = Taille du cache
 monitor-threads-sub = Aurora utilise { $used } cœurs sur { $cores } · { $threads } threads
 monitor-no-system-counters = Les compteurs du système ne sont pas lisibles ici.
+monitor-threads-awaiting-sample = En attente d’une mesure du processeur…
 monitor-cores-title = Charge par cœur logique
 monitor-whole-machine = machine entière · { $value }
 monitor-processes-title = Processus

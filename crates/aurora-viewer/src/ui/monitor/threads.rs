@@ -57,24 +57,17 @@ fn priority(p: Option<i32>) -> std::borrow::Cow<'static, str> {
 }
 
 pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
-    let Some(cpu) = &s.cpu else {
-        super::heading(ui, p, tr!("monitor-tab-threads"), "", |_| {});
-        draw::text(ui, tr!("monitor-no-system-counters"), draw::BODY, p.muted);
-        return;
-    };
-    let threads: usize = cpu.groups.iter().map(|g| g.threads).sum();
-    super::heading(
-        ui,
-        p,
-        tr!("monitor-tab-threads"),
-        &tr!(
+    let cpu = s.cpu.as_ref();
+    let subtitle = cpu.map(|cpu| {
+        let threads: usize = cpu.groups.iter().map(|g| g.threads).sum();
+        tr!(
             "monitor-threads-sub",
             used = aurora_i18n::number(f64::from(cpu.process) * cpu.cores as f64 / 100.0, 1),
             cores = cpu.cores as i64,
             threads = threads as i64
-        ),
-        |_| {},
-    );
+        )
+    });
+    super::heading(ui, p, tr!("monitor-tab-threads"), subtitle.as_deref().unwrap_or(""), |_| {});
     let gap = 10.0;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = gap;
@@ -87,19 +80,31 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
                     tr!("monitor-cores-title"),
                     &tr!(
                         "monitor-whole-machine",
-                        value = cpu.machine.map_or("–".into(), |v| fmt::pct(f64::from(v)))
+                        value = cpu.and_then(|cpu| cpu.machine).map_or("–".into(), |v| fmt::pct(f64::from(v)))
                     ),
                 );
-                cores(ui, p, &cpu.per_core);
+                if let Some(cpu) = cpu {
+                    cores(ui, p, &cpu.per_core);
+                } else {
+                    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 54.0), Sense::hover());
+                    ui.painter().rect_filled(rect, widgets::inner_radius(ui.visuals()), p.field);
+                    ui.painter().text(
+                        rect.center(),
+                        egui::Align2::CENTER_CENTER,
+                        "–",
+                        egui::FontId::proportional(draw::BODY),
+                        p.muted,
+                    );
+                }
             });
         });
         ui.allocate_ui_with_layout(vec2(half, 110.0), egui::Layout::top_down(egui::Align::Min), |ui| {
             draw::card(ui, p, |ui| {
                 draw::card_title(ui, p, tr!("monitor-processes-title"), tr!("monitor-processes-units"));
-                let own = f64::from(cpu.process) * cpu.cores as f64;
+                let own = cpu.map(|cpu| f64::from(cpu.process) * cpu.cores as f64);
                 process_row(ui, p, "Aurora", own, s.memory.map(|mem| mem.working_set as f64));
                 for (proc_, usage) in &s.attribution.media {
-                    let one_core = usage.get(Column::Cpu).map_or(0.0, |v| v * cpu.cores as f64);
+                    let one_core = cpu.and_then(|cpu| usage.get(Column::Cpu).map(|v| v * cpu.cores as f64));
                     process_row(ui, p, &format!("SLPlugin · {}", proc_.label), one_core, usage.get(Column::Ram));
                 }
                 if s.attribution.media.is_empty() {
@@ -126,6 +131,19 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &Snapshot) {
         ui.set_height(ui.available_height());
         ui.spacing_mut().item_spacing.y = 0.0;
         draw::header(ui, p, &cols);
+        let Some(cpu) = cpu else {
+            let message = if cfg!(any(windows, target_os = "linux")) {
+                tr!("monitor-threads-awaiting-sample")
+            } else {
+                tr!("monitor-no-system-counters")
+            };
+            ui.add_space(6.0);
+            ui.horizontal(|ui| {
+                ui.add_space(10.0);
+                draw::text(ui, message, draw::BODY, p.muted);
+            });
+            return;
+        };
         egui::ScrollArea::vertical()
             .id_salt("monitor-threads")
             .auto_shrink([false, false])
@@ -179,7 +197,7 @@ fn cores(ui: &mut egui::Ui, p: &Palette, per_core: &[f32]) {
     }
 }
 
-fn process_row(ui: &mut egui::Ui, p: &Palette, name: &str, one_core: f64, ram: Option<f64>) {
+fn process_row(ui: &mut egui::Ui, p: &Palette, name: &str, one_core: Option<f64>, ram: Option<f64>) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 22.0), Sense::hover());
     let cy = rect.center().y;
     let font = egui::FontId::proportional(draw::BODY);
@@ -187,11 +205,15 @@ fn process_row(ui: &mut egui::Ui, p: &Palette, name: &str, one_core: f64, ram: O
     let rg = ui.painter().layout_no_wrap(ram, font.clone(), p.muted);
     let rx = rect.right() - rg.size().x;
     widgets::paint_row_text(ui.painter(), rg, rx, cy, p.muted);
-    let cg = ui.painter().layout_no_wrap(fmt::pct(one_core), font.clone(), p.ink);
+    let cg = ui
+        .painter()
+        .layout_no_wrap(one_core.map_or("–".into(), fmt::pct), font.clone(), p.ink);
     let cx = rx - 16.0 - cg.size().x;
     widgets::paint_row_text(ui.painter(), cg, cx, cy, p.ink);
     let meter = Rect::from_min_size(pos2(cx - 98.0, cy - 3.0), vec2(90.0, 6.0));
-    draw::paint_meter(ui, p, meter, (one_core / 600.0) as f32, p.violet);
+    if let Some(one_core) = one_core {
+        draw::paint_meter(ui, p, meter, (one_core / 600.0) as f32, p.violet);
+    }
     widgets::paint_elided(
         ui,
         name,
@@ -200,4 +222,87 @@ fn process_row(ui: &mut egui::Ui, p: &Palette, name: &str, one_core: f64, ram: O
         font,
         p.ink,
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::sys_probe::{CpuSnapshot, GroupLoad};
+
+    #[test]
+    fn threads_keeps_its_layout_until_the_first_cpu_sample() {
+        let mut snapshot = Snapshot {
+            attribution: Default::default(),
+            cpu: None,
+            probes: None,
+            fps: 60.0,
+            fg_shown_fps: None,
+            frame_ms: 16.7,
+            parts: Default::default(),
+            memory: None,
+            page_faults_per_s: None,
+            vram: Default::default(),
+            texture: Default::default(),
+            geometry: Default::default(),
+            net: Default::default(),
+            regions: Vec::new(),
+            disk: Default::default(),
+            scene: Default::default(),
+            region: None,
+        };
+        let ctx = egui::Context::default();
+        let palette = crate::theme::Theme::default().palette();
+        let labels = |s: &Snapshot| {
+            let input = egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(1200.0, 760.0))),
+                ..Default::default()
+            };
+            let mut output = ctx.run_ui(input, |ui| show(ui, &palette, s));
+            output.textures_delta.clear();
+            output
+                .shapes
+                .into_iter()
+                .filter_map(|shape| match shape.shape {
+                    egui::Shape::Text(text) => Some(text.galley.text().to_owned()),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
+        let pending = labels(&snapshot);
+        snapshot.cpu = Some(CpuSnapshot {
+            cores: 1,
+            process: 42.0,
+            machine: Some(42.0),
+            per_core: vec![42.0],
+            groups: vec![GroupLoad {
+                group: "fresh-worker".into(),
+                threads: 1,
+                percent: 42.0,
+                busiest: 42.0,
+                priority: None,
+            }],
+            ..Default::default()
+        });
+        let fresh = labels(&snapshot);
+        for label in [
+            tr!("monitor-cores-title"),
+            tr!("monitor-processes-title"),
+            tr!("monitor-col-thread"),
+            "Aurora",
+        ] {
+            assert!(pending.iter().any(|text| text == label), "{label} is missing while waiting");
+            assert!(fresh.iter().any(|text| text == label), "{label} is missing after sampling");
+        }
+        let message = if cfg!(any(windows, target_os = "linux")) {
+            tr!("monitor-threads-awaiting-sample")
+        } else {
+            tr!("monitor-no-system-counters")
+        };
+        assert!(pending.iter().any(|text| text == message));
+        assert!(pending.iter().any(|text| text == "–"));
+        assert!(!pending.iter().any(|text| text == "fresh-worker" || text == &fmt::pct(0.0)));
+        assert!(!fresh.iter().any(|text| text == message));
+        assert!(fresh.iter().any(|text| text == "fresh-worker"));
+        assert!(fresh.contains(&fmt::pct(42.0)));
+    }
 }
