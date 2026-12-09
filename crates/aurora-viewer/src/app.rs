@@ -21020,6 +21020,12 @@ impl App {
                     graphics_saved: crate::graphics_presets::saved::choices(&self.settings),
                     fps_cap: self.settings.fps_cap,
                     fps_limit: self.settings.fps_limit,
+                    fps_target: ui::bars::fps_target(
+                        self.settings.fps_cap,
+                        self.settings.fps_limit,
+                        self.settings.vsync,
+                        self.screen_rate.hz(),
+                    ),
                     camera_preset: self.settings.camera.preset,
                     interface_hidden: self.interface.hidden,
                     interface_keys: self.interface_keys(),

@@ -321,6 +321,21 @@ pub struct IslandsLook {
     pub rights_text: bool,
 }
 
+/// The frame rate the frames are held to, for the frame rate's colour: the
+/// FPS limit when it is on, or the screen's rate under vsync when that is
+/// lower (FIRE-14482, LLStatusBar::refresh, indra/newview/llstatusbar.cpp).
+/// None when nothing holds them (#5982). Only the two settings count, as in
+/// Firestorm: the background cap, `--fps-limit`, another viewer in front and
+/// gaming mode slow the frames without changing the colour's target.
+pub fn fps_target(cap: bool, limit: u32, vsync: bool, screen_hz: f32) -> Option<f32> {
+    let limit = (cap && limit > 0).then_some(limit as f32);
+    let screen = (vsync && screen_hz.is_finite() && screen_hz > 0.0).then_some(screen_hz);
+    match (limit, screen) {
+        (Some(l), Some(s)) => Some(l.min(s)),
+        (l, s) => l.or(s),
+    }
+}
+
 pub struct StatusInfo<'a> {
     pub location_hidden: bool,
     pub show_bug_report: bool,
@@ -457,6 +472,9 @@ pub struct StatusInfo<'a> {
     pub graphics_saved: Vec<(String, bool)>,
     pub fps_cap: bool,
     pub fps_limit: u32,
+    /// The frame rate the frames are held to (`fps_target`): the frame rate's
+    /// readout is teal once it reaches it.
+    pub fps_target: Option<f32>,
     pub camera_preset: crate::camera::CameraPreset,
     /// The interface hidden (an edge brought the islands back), and the
     /// keys of its shortcut.
