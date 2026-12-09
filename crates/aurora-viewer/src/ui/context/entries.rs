@@ -344,7 +344,7 @@ fn object_menu(ui: &mut Builder, f: &Facts, key: ObjKey, id: Uuid, offset: Vec3,
         );
         ui.check(
             "ban",
-            aurora_i18n::tr!("common-ignore"),
+            aurora_i18n::tr!("common-block"),
             o.blocked,
             true,
             CtxAction::ToggleBlockObject { id, name: o.name.clone() },
@@ -908,7 +908,7 @@ fn avatar_groups(ui: &mut Builder, f: &Facts, id: Uuid, attachment: Option<Uuid>
         // indra/newview/llviewermenu.cpp).
         ui.check(
             "ban",
-            aurora_i18n::tr!("common-ignore"),
+            aurora_i18n::tr!("common-block"),
             f.blocked,
             !f.name_hidden,
             CtxAction::ToggleBlock(id),
@@ -2268,8 +2268,8 @@ mod tests {
             }
             // blocking would file their real name in the block list
             // (enable_object_mute, LLObjectMute)
-            assert!(find(world_menu(&target, &open, Vec3::ZERO), "common-ignore").enabled);
-            assert!(!find(world_menu(&target, &hidden, Vec3::ZERO), "common-ignore").enabled);
+            assert!(find(world_menu(&target, &open, Vec3::ZERO), "common-block").enabled);
+            assert!(!find(world_menu(&target, &hidden, Vec3::ZERO), "common-block").enabled);
             // @startim and @shownames each grey IM and Call on their own
             let startim = Facts {
                 im_blocked: true,
@@ -2278,7 +2278,7 @@ mod tests {
             for key in ["ui-context-send-im", "common-voice-call"] {
                 assert!(!find(world_menu(&target, &startim, Vec3::ZERO), key).enabled, "{key}");
             }
-            // a friend is never offered "Become friends"
+            // a friend is never offered "Add friend"
             let friend = Facts {
                 friend: true,
                 ..open.clone()
@@ -2312,8 +2312,8 @@ mod tests {
             let entry = block_voice(&target, &muted);
             assert!(entry.enabled);
             assert_eq!(entry.checked, Some(true));
-            // a full block is another row: muting the voice leaves Ignore unchecked
-            assert_eq!(row(world_menu(&target, &muted, Vec3::ZERO), "common-ignore").checked, Some(false));
+            // a full block is another row: muting the voice leaves Block unchecked
+            assert_eq!(row(world_menu(&target, &muted, Vec3::ZERO), "common-block").checked, Some(false));
             let linden = Facts {
                 voice_mute_refused: true,
                 ..Facts::default()
@@ -2368,7 +2368,7 @@ mod tests {
             let invite = find(world_menu(&target, &f, Vec3::ZERO), "ui-context-invite-to-group");
             assert!(invite.enabled);
             assert!(matches!(invite.kind, Kind::Action(CtxAction::InviteToGroup(i)) if i == id));
-            // "Give my calling card": enabled, OfferCallingCard to them
+            // "Give calling card": enabled, OfferCallingCard to them
             let card = find(world_menu(&target, &f, Vec3::ZERO), "ui-context-give-my-calling-card");
             assert!(card.enabled);
             assert!(matches!(card.kind, Kind::Action(CtxAction::GiveCallingCard(i)) if i == id));

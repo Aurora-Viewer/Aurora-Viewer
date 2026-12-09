@@ -282,12 +282,16 @@ mod tests {
     fn links_use_original_masks_and_missing_or_cyclic_links_remain_unknown() {
         let original = Uuid::from_u128(1);
         let link = Uuid::from_u128(2);
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(3),
+            ..Default::default()
+        };
         inv.items.insert(
             original,
             InvItem {
                 id: original,
                 asset_type: 6,
+                owner: inv.owner,
                 owner_mask: perm::COPY,
                 next_owner_mask: perm::TRANSFER,
                 ..Default::default()
@@ -299,6 +303,7 @@ mod tests {
                 id: link,
                 asset_type: 24,
                 asset_id: original,
+                owner: inv.owner,
                 owner_mask: u32::MAX,
                 ..Default::default()
             },

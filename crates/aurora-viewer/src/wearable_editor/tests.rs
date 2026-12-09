@@ -21,6 +21,7 @@ pub(crate) fn fixture(kind: u8) -> (World, State, Uuid) {
         .clone();
     let mut world = World::new(library);
     world.agent_id = Uuid::from_u128(42);
+    world.inventory.owner = world.agent_id;
     world.inventory.root = Uuid::from_u128(43);
     appearance::seed_demo(&mut world.inventory, world.agent_id);
     let id = Uuid::from_u128(9000 + u128::from(kind));

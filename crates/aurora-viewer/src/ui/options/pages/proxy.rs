@@ -405,7 +405,7 @@ fn direct_modal(ctx: &egui::Context, p: &Palette, s: &mut Settings, st: &mut Opt
         ui.set_width(380.0);
         ui.label(RichText::new(title).size(15.0).strong().color(p.ink));
         ui.add_space(6.0);
-        ui.label(RichText::new(text).size(12.5).color(p.muted));
+        crate::ui::widgets::dialog_text(ui, RichText::new(text).size(12.5).color(p.muted));
         ui.add_space(10.0);
         ui.horizontal(|ui| {
             let size = Vec2::new(0.0, 26.0);

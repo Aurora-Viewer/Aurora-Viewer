@@ -372,26 +372,52 @@ pub fn context_menu_at(ui: &Ui, id: Id, pos: egui::Pos2, p: &Palette, body: impl
 
 /// Moving or resizing any window dismisses menus at once, as the Legacy Viewer's
 /// LLMenuHolderGL::handleMouseDown does before LLDragHandle/LLResizeBar take
-/// capture (indra/llui/llmenugl.cpp, lldraghandle.cpp, llresizebar.cpp). Check
-/// before painting, including menus drawn before the window being moved or
-/// resized and menus with external state.
+/// capture (indra/llui/llmenugl.cpp, lldraghandle.cpp, llresizebar.cpp), and so
+/// does a command that closes them (`hide_menus`). Check before painting,
+/// including menus drawn before the window being moved or resized and menus
+/// with external state.
 pub(crate) fn dismiss_on_window_change(ctx: &egui::Context) -> bool {
-    let changed = ctx
-        .data(|d| d.get_temp::<u64>(Id::unique("menus_native_window_change")))
+    let hidden = ctx
+        .data(|d| d.get_temp::<u64>(hidden_through_id()))
         .is_some_and(|frame| ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) <= frame);
-    if !changed && !super::widgets::window_dragging(ctx) {
+    if !hidden && !super::widgets::window_dragging(ctx) {
         return false;
     }
     Popup::close_all(ctx);
     true
 }
 
+/// egui temp data: the last frame menus are dismissed in.
+fn hidden_through_id() -> Id {
+    Id::unique("menus_hidden_through")
+}
+
+/// Close every open menu, including externally owned ones, until the end of
+/// the frame `through` (all its layout passes).
+fn hide_menus_through(ctx: &egui::Context, through: u64) {
+    ctx.data_mut(|d| d.insert_temp(hidden_through_id(), through));
+    Popup::close_all(ctx);
+}
+
+/// The last frame `hide_menus` or a window change dismisses menus in.
+#[cfg(test)]
+pub(crate) fn hidden_through(ctx: &egui::Context) -> Option<u64> {
+    ctx.data(|d| d.get_temp::<u64>(hidden_through_id()))
+}
+
 /// Native move/resize events arrive between egui frames. Keep dismissal through
 /// the next frame and all its layout passes, including externally owned menus.
 pub(crate) fn window_geometry_changed(ctx: &egui::Context) {
-    let through = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1;
-    ctx.data_mut(|d| d.insert_temp(Id::unique("menus_native_window_change"), through));
-    Popup::close_all(ctx);
+    hide_menus_through(ctx, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1);
+}
+
+/// Close every open menu, the world's pie and list menus included, for the
+/// rest of this frame: the Second Life viewer's and Firestorm's
+/// LLMenuHolderGL::hideMenus (indra/llui/llmenugl.cpp), called by a command
+/// run while a menu is open. Call it before the menus are drawn this frame; a
+/// menu opened in a later frame stays open.
+pub(crate) fn hide_menus(ctx: &egui::Context) {
+    hide_menus_through(ctx, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
 }
 
 fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: impl FnOnce(&mut Ui)) -> bool {
@@ -1232,18 +1258,28 @@ pub fn toggle(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool) 
     toggle_keys(ui, p, icon, label, on, "")
 }
 
+/// `toggle` with a tooltip.
+pub fn toggle_tip(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, tip: &str) -> bool {
+    toggle_row(ui, p, icon, label, on, "").on_hover_text(tip).clicked()
+}
+
 /// `toggle` with the keys of its shortcut (an empty `keys` shows none).
 pub fn toggle_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, keys: &str) -> bool {
+    toggle_row(ui, p, icon, label, on, keys).clicked()
+}
+
+/// The row of `toggle_keys` and `toggle_tip`: flips `on` when clicked.
+fn toggle_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, keys: &str) -> egui::Response {
     let end = if keys.is_empty() {
         End::Check(*on)
     } else {
         End::CheckKeys(*on, keys)
     };
-    let clicked = row(ui, p, icon, label, true, end, false).clicked();
-    if clicked {
+    let resp = row(ui, p, icon, label, true, end, false);
+    if resp.clicked() {
         *on = !*on;
     }
-    clicked
+    resp
 }
 
 /// Entry that leaves the menu open (a step before the menu's own action,

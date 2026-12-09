@@ -1194,6 +1194,153 @@ fn general_name_edit_commits_to_each_selected_object_root() {
     assert_eq!(changed[0].0, &keys.iter().map(|key| key.local_id).collect::<Vec<_>>());
 }
 
+/// Edit Linked Parts, root and child selected: the General tab says the
+/// selection is multiple, and a committed name (and description) updates
+/// both prims. Children alone, and a linkset with linked editing off, stay
+/// on the previous rule (#5442).
+#[test]
+fn general_name_edit_renames_root_and_child_when_linked_parts_are_on() {
+    use aurora_net::{NetCommand, build::BuildCmd};
+
+    let (mut world, mut tool, _) = fixture();
+    let root_idx = tool.roots(&world)[0];
+    let root = world.objects.get(root_idx).unwrap();
+    let (root_key, root_id) = (root.key, root.full_id);
+    let child_idx = world
+        .objects
+        .iter()
+        .find(|(idx, object)| *idx != root_idx && !object.is_avatar() && object.key.region == root_key.region)
+        .expect("a second prim in the root's region")
+        .0;
+    let child = world.objects.get_mut(child_idx).unwrap();
+    child.parent_id = root_key.local_id;
+    child.parent_region = root_key.region;
+    let (child_key, child_id) = (child.key, child.full_id);
+    assert_eq!(crate::build::root_of(&world, child_idx), root_idx);
+    let full = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+    for (id, local_id) in [(root_id, root_key.local_id), (child_id, child_key.local_id)] {
+        tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                name: format!("Part {local_id}"),
+                description: format!("About {local_id}"),
+                owner_id: world.agent_id,
+                creator_id: world.agent_id,
+                owner_mask: full,
+                base_mask: full,
+                ..Default::default()
+            },
+        );
+    }
+    tool.selection_linked = true;
+    tool.selection = vec![root_key, child_key];
+    assert_eq!(tool.prop_targets(&world), vec![root_idx], "permissions stay on the root");
+    assert_eq!(tool.sel_prims(&world), vec![root_idx, child_idx]);
+    tool.out.clear();
+
+    let p = crate::theme::Theme::default().palette();
+    let ctx = egui::Context::default();
+    let mut show = |events| frame(&ctx, events, |ui| general::show(ui, &p, &mut tool, &mut world, false));
+    let mut texts = show(vec![]);
+    for _ in 0..3 {
+        texts = show(vec![]);
+    }
+    let name_field = texts
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("build-ui-general-multiple-selection"))
+        .expect("root plus child is a multiple selection")
+        .1
+        .center();
+    show(vec![egui::Event::PointerMoved(name_field)]);
+    for pressed in [true, false] {
+        show(vec![egui::Event::PointerButton {
+            pos: name_field,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }]);
+    }
+    let select_all = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    show(vec![
+        egui::Event::ModifiersChanged(select_all),
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: select_all,
+        },
+    ]);
+    show(vec![
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        egui::Event::Text("Both parts".into()),
+    ]);
+    show(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+
+    let changed: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|command| match command {
+            NetCommand::Build(BuildCmd::SetName { local_ids, name, .. }) => Some((local_ids.clone(), name.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changed.len(), 1, "one region packet: {:?}", tool.out);
+    assert_eq!(changed[0].1, "Both parts");
+    assert_eq!(changed[0].0, vec![root_key.local_id, child_key.local_id]);
+    assert_eq!(tool.props.get(&root_id).unwrap().name, "Both parts");
+    assert_eq!(tool.props.get(&child_id).unwrap().name, "Both parts");
+
+    tool.out.clear();
+    tool.set_name(&world, "Both notes", true);
+    let described: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|command| match command {
+            NetCommand::Build(BuildCmd::SetDescription {
+                local_ids, description, ..
+            }) => Some((local_ids.clone(), description.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(described, vec![(vec![root_key.local_id, child_key.local_id], "Both notes".into())]);
+
+    tool.selection = vec![child_key];
+    tool.out.clear();
+    tool.set_name(&world, "Child only", false);
+    assert!(matches!(
+        tool.out.as_slice(),
+        [NetCommand::Build(BuildCmd::SetName { local_ids, name, .. })]
+            if local_ids == &[child_key.local_id] && name == "Child only"
+    ));
+
+    tool.selection_linked = false;
+    tool.selection = vec![root_key];
+    tool.out.clear();
+    tool.set_name(&world, "Root only", false);
+    assert!(
+        matches!(
+            tool.out.as_slice(),
+            [NetCommand::Build(BuildCmd::SetName { local_ids, name, .. })]
+                if local_ids == &[root_key.local_id] && name == "Root only"
+        ),
+        "linked editing off renames the root: {:?}",
+        tool.out
+    );
+}
+
 #[test]
 fn megaprim_edit_keeps_server_dimensions_until_a_size_edit() {
     for legacy in [false, true] {
@@ -3988,6 +4135,61 @@ fn a_value_typed_for_one_selection_lands_on_it_not_on_the_next() {
     }
 }
 
+/// A value typed, then a drag in the world with the move tool: the press
+/// takes the keyboard and waits for one interface pass (`press_while_typing`,
+/// app/click_pick.rs), where the field commits, and only then does the world
+/// hold the mouse and the build windows step aside (held.rs). The value
+/// stays committed while they are off screen and after they come back,
+/// as Firestorm's field commits when the world takes its focus. Both styles.
+#[test]
+fn a_value_typed_before_a_world_drag_is_kept_while_the_windows_step_aside() {
+    let caption = aurora_i18n::tr!("build-ui-texture-transparency");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.edit_mode = EditMode::Move;
+        let a = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(a).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        Arc::make_mut(object.te.as_mut().unwrap()).faces[2].color[3] = 0.5;
+        for _ in 0..5 {
+            inspector.show(vec![]);
+        }
+        let (_, texts) = inspector.show(vec![]);
+        let (_, field) = row_field(&texts, caption).expect("transparency field");
+        press(&mut inspector, field.center());
+        inspector.show(vec![egui::Event::Text("0".into())]);
+        // the raw press in the world takes the keyboard, then waits for a pass
+        inspector.ctx.memory_mut(|m| {
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
+        inspector.show(vec![]);
+        // the world holds the mouse: the windows step aside
+        inspector.tool.ui.world_hold = crate::build::ui::held::WorldHold {
+            press: true,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let (_, texts) = inspector.show(vec![]);
+            assert!(row_field(&texts, caption).is_none(), "legacy={legacy}: off screen while held");
+        }
+        let te = inspector.world.objects.get(a).unwrap().te.clone().unwrap();
+        assert_eq!(
+            te.faces[2].color[3], 1.0,
+            "legacy={legacy}: committed before the windows stepped aside"
+        );
+        inspector.tool.ui.world_hold = crate::build::ui::held::WorldHold::default();
+        inspector.show(vec![]);
+        let (_, texts) = inspector.show(vec![]);
+        assert!(row_field(&texts, caption).is_some(), "legacy={legacy}: back on release");
+        let te = inspector.world.objects.get(a).unwrap().te.clone().unwrap();
+        assert_eq!(te.faces[2].color[3], 1.0, "legacy={legacy}: kept after the release");
+    }
+}
+
 /// A press on the build window outside the typing field takes its focus at
 /// once, as LLButton::handleMouseDown does: the field commits to the face it
 /// was typed for before the release, where the next part / face button, the
@@ -4863,4 +5065,48 @@ fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
     click_at(&mut inspector, first);
     assert_eq!(inspector.tool.tool, Tool::Create);
     assert_eq!(inspector.settings.create_shape, 0);
+}
+
+/// The build tools' Delete key closes the menus in the frame it sends the
+/// delete, the world's pie menu included, which leaves the key to them while
+/// it shows over the build window (the Second Life viewer's, Firestorm's and
+/// Alchemy's handle_object_delete, llviewermenu.cpp). A Delete that sends
+/// nothing (a worn object, an empty selection) closes nothing.
+#[test]
+fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+    let delete = |inspector: &mut Inspector| -> bool {
+        inspector.tool.out.clear();
+        let frame = inspector.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        inspector.show(
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: Some(egui::Key::Delete),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+        );
+        let sent = inspector
+            .tool
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })));
+        let hidden = crate::ui::menu::hidden_through(&inspector.ctx) == Some(frame);
+        assert_eq!(sent, hidden, "the menus close exactly when a delete is sent");
+        sent
+    };
+    let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    assert!(crate::ui::menu::hidden_through(&inspector.ctx).is_none());
+    assert!(delete(&mut inspector), "Delete sends the selection to the trash");
+    // nothing left selected: Delete sends nothing and the menus stay
+    inspector.tool.deselect_all(&inspector.world);
+    let before = crate::ui::menu::hidden_through(&inspector.ctx);
+    assert!(!delete(&mut inspector));
+    assert_eq!(crate::ui::menu::hidden_through(&inspector.ctx), before);
 }
