@@ -387,8 +387,12 @@ fn a_batch_open_on_a_texture_calculates_the_fees_of_every_checked_mesh() {
         Ok(Source::Texture(crate::imports::tests::image(16, 16))),
         Default::default(),
     );
-    let (first, second, mut unchecked) = (mesh("one.dae"), mesh("two.dae"), mesh("three.dae"));
+    let (first, mut second, mut unchecked) = (mesh("one.dae"), mesh("two.dae"), mesh("three.dae"));
     unchecked.selected = false;
+    // a dropped mesh nobody opened has no prepared preview yet: it is priced too
+    if let Some(Source::Mesh(draft)) = &mut second.source {
+        draft.prepared = None;
+    }
     let ids = [first.id, second.id];
     let mut imports = Imports {
         choice: Choice::Bulk,

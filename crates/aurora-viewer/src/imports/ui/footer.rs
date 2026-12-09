@@ -159,6 +159,10 @@ pub(super) fn show(
                 });
                 if quote.clicked() {
                     actions.push(Action::Quote(entry.id));
+                    // in a batch, one click prices every checked mesh, not only this one
+                    if imports.choice == Choice::Bulk {
+                        actions.extend(unquoted_meshes(imports).into_iter().filter(|id| *id != entry.id).map(Action::Quote));
+                    }
                 }
             } else if imports.choice == Choice::Bulk {
                 // a batch whose open file is not a mesh: the checked meshes still
@@ -305,7 +309,9 @@ fn unquoted_meshes(imports: &Imports) -> Vec<Uuid> {
             matches!(&entry.source, Some(Source::Mesh(draft))
                 if draft.quote.is_none()
                     && draft.pending.is_none()
-                    && draft.prepared.as_ref().is_some_and(|prepared| prepared.degenerate_triangles == 0))
+                    // a mesh whose preview has not been prepared yet is prepared
+                    // by the fee request itself (Imports::quote_mesh)
+                    && !draft.prepared.as_ref().is_some_and(|prepared| prepared.degenerate_triangles > 0))
         })
         .map(|entry| entry.id)
         .collect()

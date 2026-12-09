@@ -163,7 +163,13 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, imports: &mut Imports, height
                             let status_width = if show_status { 18.0 + ui.spacing().item_spacing.x } else { 0.0 };
                             let response = ui.add_sized(
                                 Vec2::new((ui.available_width() - status_width).max(1.0), row_height),
-                                egui::Button::selectable(selected, "").left_text(&entry.name).truncate(),
+                                egui::Button::selectable(selected, "")
+                                    .left_text(if entry.source.is_some() {
+                                        RichText::new(&entry.name)
+                                    } else {
+                                        RichText::new(&entry.name).color(p.muted)
+                                    })
+                                    .truncate(),
                             );
                             let rect = response.rect;
                             if show_status {
