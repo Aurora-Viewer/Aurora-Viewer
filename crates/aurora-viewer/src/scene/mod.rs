@@ -10064,7 +10064,7 @@ mod tests {
             Vec3::new(-0.21, -0.03, -0.39),
         ];
         let positions = shape.map(|point| to_local.transform_point3(point).to_array());
-        let key = GeomKey::Mesh { id, lod: 3 };
+        let key = GeomKey::Mesh { id, lod: 3, alt: 0 };
         scene.geom_insert(
             key,
             GeomState::Ready(Arc::new(GpuGeom {

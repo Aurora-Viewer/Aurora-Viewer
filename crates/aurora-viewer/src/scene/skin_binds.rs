@@ -258,6 +258,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: Uuid::from_u128(42),
             lod: 3,
+            alt: 0,
         };
         let rig = rig(4);
         let mut binds = SkinBinds::default();
