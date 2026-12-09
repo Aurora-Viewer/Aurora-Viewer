@@ -3302,6 +3302,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
             let lnl = max(dot(n, ll), 0.0);
             if (lnl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
+                if (atten < 0.04) { continue; }
                 let h = normalize(ll + v);
                 let nh = max(dot(n, h), 0.0);
                 let vh = max(dot(v, h), 0.0);
@@ -4234,11 +4235,13 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
             let ll = to_l / max(dist, 1e-4);
             let lnl = max(dot(n, ll), 0.0);
             if (lnl > 0.0) {
+                let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
+                if (atten < 0.04) { continue; }
                 let h = normalize(ll + v);
                 let f = f_schlick(f0, max(dot(v, h), 0.0));
                 let spec = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
                 let diff = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-                let intensity = ll_light_atten(dist / radius, lt.color_falloff.w) * lt.color_falloff.rgb;
+                let intensity = atten * lt.color_falloff.rgb;
                 col += intensity * clamp(lnl * (diff + spec), vec3<f32>(0.0), vec3<f32>(10.0));
             }
         }

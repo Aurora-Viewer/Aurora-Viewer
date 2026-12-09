@@ -379,15 +379,18 @@ fn weighted_products(base: u32, j: vec4<u32>, w: vec4<f32>, ws: f32) -> mat4x4<f
 
 // Linear blend skinning.
 fn skin_matrix(rec: DrawRecord, j: vec4<u32>, w: vec4<f32>, invariant_position: bool) -> mat4x4<f32> {
+    if (w.y <= 0.01 && w.z <= 0.01 && w.w <= 0.01) {
+        return joint_matrix(rec, j.x);
+    }
     let ws = max(w.x + w.y + w.z + w.w, 1e-4);
     let start = product_start(rec.identity.z, j);
     if (invariant_position & (start != 0u)) {
         return weighted_products(start - 1u, j, w, ws);
     }
     var m = joint_matrix(rec, j.x) * w.x;
-    if (w.y > 0.0) { m += joint_matrix(rec, j.y) * w.y; }
-    if (w.z > 0.0) { m += joint_matrix(rec, j.z) * w.z; }
-    if (w.w > 0.0) { m += joint_matrix(rec, j.w) * w.w; }
+    if (w.y > 0.01) { m += joint_matrix(rec, j.y) * w.y; }
+    if (w.z > 0.01) { m += joint_matrix(rec, j.z) * w.z; }
+    if (w.w > 0.01) { m += joint_matrix(rec, j.w) * w.w; }
     return m * (1.0 / ws);
 }
 
@@ -2291,7 +2294,11 @@ fn eval_material(in: VsOut, front: bool) -> Material {
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
     let d = SnowDerivs(dpdx(in.snow_at), dpdy(in.snow_at), dpdx(in.world_pos), dpdy(in.world_pos));
-    return avatar_snow_on(avatar_wet_on(eval_material_base(in, front), in), in, front, d);
+    let base = eval_material_base(in, front);
+    if ((records[in.record].flags.x & FLAG_ALPHA_BLEND) != 0u) {
+        return base;
+    }
+    return avatar_snow_on(avatar_wet_on(base, in), in, front, d);
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
