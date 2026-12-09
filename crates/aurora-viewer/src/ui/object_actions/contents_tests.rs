@@ -1,6 +1,7 @@
 //! Real Open-window pointer/keyboard regressions for issue #1410.
 use super::*;
 use crate::build::BuildTool;
+use crate::build::task_inventory::Rule;
 use crate::interaction::{Contents, Target};
 use aurora_net::build::perm;
 use aurora_net::inventory::InvItem;
@@ -242,7 +243,7 @@ fn selected_contents_copy_uses_the_open_buttons_name_and_permissions_without_uns
             .map(|i| task_inventory::from_inventory(w.object, &listing[i]))
             .collect::<Vec<_>>();
         let full = copy_request(c, Some(&props), &w.world).unwrap();
-        let selected = task_copy_request(w.object, items.clone(), Some(&props), &w.world).unwrap();
+        let selected = task_copy_request(w.object, items.clone(), Some(&props), &w.world, Rule::Item).unwrap();
         assert_eq!(selected.name, full.name);
         assert_eq!(selected.object, full.object);
         assert_eq!(selected.items, items);
@@ -252,19 +253,33 @@ fn selected_contents_copy_uses_the_open_buttons_name_and_permissions_without_uns
 
         let mut no_copy = items;
         no_copy[1].owner_mask &= !perm::COPY;
-        let selected = task_copy_request(w.object, no_copy.clone(), Some(&props), &w.world);
-        assert_eq!(
-            selected.unwrap().transfer.moved,
-            [w.ids[2]],
-            "an owned object moves its no-copy item, worn or not"
-        );
+        // A selection follows the item rule: LLTaskInvFVBridge::startDrag refuses a no-copy item
+        // of any attachment, owned or not. The whole-contents rule is the Open button's.
+        let selected = task_copy_request(w.object, no_copy.clone(), Some(&props), &w.world, Rule::Item);
         if worn {
+            assert!(selected.is_err(), "a selection cannot take a no-copy item out of a worn object");
+            let whole = task_copy_request(w.object, no_copy.clone(), Some(&props), &w.world, Rule::Contents).unwrap();
+            assert_eq!(
+                whole.transfer.moved,
+                [w.ids[2]],
+                "the whole-contents rule moves it from our own worn object"
+            );
+            assert_eq!(whole.rule, Rule::Contents);
             let idx = w.world.objects.index_of_uuid(&w.object).unwrap();
             let object = w.world.objects.get_mut(idx).unwrap();
             object.owner_id = Uuid::nil();
             object.update_flags &= !crate::ui::context::flags::OBJECT_YOU_OWNER;
-            let foreign = task_copy_request(w.object, no_copy, Some(&props), &w.world);
-            assert!(foreign.is_err(), "someone else's worn attachment still refuses a no-copy item");
+            for rule in [Rule::Item, Rule::Contents] {
+                let foreign = task_copy_request(w.object, no_copy.clone(), Some(&props), &w.world, rule);
+                assert!(
+                    foreign.is_err(),
+                    "someone else's worn attachment refuses a no-copy item under either rule"
+                );
+            }
+        } else {
+            let selected = selected.unwrap();
+            assert_eq!(selected.transfer.moved, [w.ids[2]], "one shared move warning");
+            assert_eq!(selected.rule, Rule::Item);
         }
     }
 }
@@ -306,7 +321,7 @@ fn open_contents_select_all_delete_is_scoped_and_readonly_and_repeats_are_safe()
 }
 
 #[test]
-fn open_contents_drag_moves_owned_no_copy_items_and_refuses_someone_elses_attachment() {
+fn open_contents_drag_is_all_or_nothing_for_no_copy_worn_items_and_whole_copy_ignores_selection() {
     for worn in [false, true] {
         let mut w = Window::new();
         w.state.contents.as_mut().unwrap().result.as_mut().unwrap().as_mut().unwrap()[2].owner_mask &= !perm::COPY;
@@ -318,33 +333,23 @@ fn open_contents_drag_moves_owned_no_copy_items_and_refuses_someone_elses_attach
         }
         w.click("Entry 000", Modifiers::NONE, PointerButton::Primary);
         w.click("Entry 002", Modifiers::CTRL, PointerButton::Primary);
-        let request = copy_request(w.state.contents.as_ref().unwrap(), None, &w.world);
-        assert_eq!(
-            request.unwrap().items.len(),
-            4,
-            "Copy to inventory still unpacks the whole box, worn or not"
-        );
+        // The Open button copies the whole contents: our own worn object moves its no-copy item.
+        let request = copy_request(w.state.contents.as_ref().unwrap(), None, &w.world).unwrap();
+        assert_eq!(request.items.len(), 4, "Copy to inventory still unpacks the whole box");
+        assert_eq!(request.rule, Rule::Contents);
+        assert_eq!(request.transfer.moved.len(), 1);
+        // A dragged selection follows the item rule.
         w.drag("Entry 000");
-        let drag = egui::DragAndDrop::payload::<super::super::inventory::task_drop::TaskDrag>(&w.ctx).unwrap();
-        assert_eq!(drag.requests.len(), 2);
-        assert!(matches!(drag.kind, crate::build::task_inventory::TransferKind::Move { .. }));
+        let drag = egui::DragAndDrop::payload::<super::super::inventory::task_drop::TaskDrag>(&w.ctx);
+        if worn {
+            assert!(drag.is_none(), "one refused no-copy item refuses the batch");
+        } else {
+            let drag = drag.unwrap();
+            assert_eq!(drag.requests.len(), 2);
+            assert!(drag.requests.iter().all(|request| request.rule == Rule::Item));
+            assert!(matches!(drag.kind, crate::build::task_inventory::TransferKind::Move { .. }));
+        }
     }
-    let mut foreign = Window::new();
-    foreign.state.contents.as_mut().unwrap().result.as_mut().unwrap().as_mut().unwrap()[2].owner_mask &= !perm::COPY;
-    let idx = foreign.world.objects.index_of_uuid(&foreign.object).unwrap();
-    let object = foreign.world.objects.get_mut(idx).unwrap();
-    object.parent_id = 1;
-    object.state = 0x10;
-    object.owner_id = Uuid::nil();
-    object.update_flags &= !crate::ui::context::flags::OBJECT_YOU_OWNER;
-    foreign.click("Entry 000", Modifiers::NONE, PointerButton::Primary);
-    foreign.click("Entry 002", Modifiers::CTRL, PointerButton::Primary);
-    assert!(copy_request(foreign.state.contents.as_ref().unwrap(), None, &foreign.world).is_err());
-    foreign.drag("Entry 000");
-    assert!(
-        egui::DragAndDrop::payload::<super::super::inventory::task_drop::TaskDrag>(&foreign.ctx).is_none(),
-        "one refused no-copy item refuses the batch from an attachment we do not own"
-    );
 }
 
 #[test]

@@ -1095,6 +1095,7 @@ mod tests {
                     object: source,
                     item: item.clone(),
                     folder: Uuid::nil(),
+                    rule: crate::build::task_inventory::Rule::Item,
                     approved: None,
                     ignore_warning: false,
                 })
