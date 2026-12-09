@@ -3763,7 +3763,7 @@ pub fn show(
     } else if narrow {
         aurora::narrow(ctx, "inventory");
     }
-    st.hover.show(p, inv, prefs, hover_images, &mut st.wanted_hover_images);
+    st.hover.show(p, inv, prefs, images, hover_images, &mut st.wanted_hover_images);
     st.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
     controls::dialogs(ctx, p, st, prefs);
     folder_colors::show(ctx, p, inv, st, prefs);
@@ -3802,7 +3802,7 @@ pub fn show(
     }
     if let Some(dual) = dual.as_deref_mut() {
         dual.hover
-            .show(p, &world.inventory, prefs, hover_images, &mut dual.wanted_hover_images);
+            .show(p, &world.inventory, prefs, images, hover_images, &mut dual.wanted_hover_images);
         dual.was_open = *open && !super::widgets::floater_minimized(ctx, "inventory");
         controls::dialogs(ctx, p, dual, prefs);
         folder_colors::show(ctx, p, &world.inventory, dual, prefs);
@@ -4002,7 +4002,7 @@ pub fn show(
         }
         w.state
             .hover
-            .show(p, &world.inventory, prefs, hover_images, &mut w.state.wanted_hover_images);
+            .show(p, &world.inventory, prefs, images, hover_images, &mut w.state.wanted_hover_images);
         w.state.was_open = w.open && !super::widgets::floater_minimized(ctx, &window_id);
         bulk_permissions::show(ctx, p, &mut world.inventory, &mut w.state, world.agent_id, &mut actions);
         if !w.hosted() {

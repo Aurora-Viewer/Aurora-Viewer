@@ -5269,6 +5269,12 @@ What sets the frame rate at KB once the ray tracing is kept to Deluxe (RT) ([PR 
 
 - 🟡 [#2556](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/2556), [PR #2614](https://github.com/Aurora-Viewer/Aurora-Viewer/pull/2614): group notice attachments accept copyable, transferable landmarks dragged from Favorites and Places, including linked landmarks; unsafe or non-transferable items remain refused.
   - ⬜ Grid check: a landmark dragged from Places and from the dock's favourites menu onto a notice's attachment (same payload as the Favorites bar, not tried on the grid).
+- 🔧 Inventory pictures and the Recent tab (task `fix/inventory-pictures-recents`, 2026-12-09; [#5891](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5891), [#5775](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5775), [#5652](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/5652)):
+  - Recent compares the items' server dates with the grid's clock: the last logout is stored, and the "since logout" and age limits are worked out, on `time_corrected` like LLAppViewer::disconnectViewer and LLInventoryFilter, so a computer clock ahead of the grid no longer hides every new item (#5891).
+  - An item picture's hover tooltip shows the copy a window already holds (the Edit object thumbnail window's) instead of loading it a second time in the hover cache, which competed with that window for the same decoded copy (#5775).
+  - Taking an item's picture hides the build tools' selection highlight, from the request to the capture, as LLFloaterSimpleSnapshot's snapshot skips render_ui and its selections (#5652).
+  - ⬜ Grid check: Recent shows a purchase and a new item at once; a picture taken with Edit object thumbnail left open still shows on hover, also after moving the item and on other items; a worn attachment's picture with Show highlight on has no outline.
+  - ⬜ later: the last logout is one setting for every account (Firestorm keeps LastLogoff per account).
 
 ## Audio and voice
 

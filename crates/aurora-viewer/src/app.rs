@@ -8461,9 +8461,10 @@ impl App {
 
     fn record_inventory_logout(&mut self) {
         if self.in_world() && !self.demo {
-            self.settings.inventory.last_logout = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_secs() as i64);
+            // LLAppViewer::disconnectViewer stores LastLogoff on the grid's
+            // clock (time_corrected), the clock of the items' creation dates
+            // the Recent tab compares it with (#5891).
+            self.settings.inventory.last_logout = crate::ui::inventory::view::now();
             self.settings.save();
             // LLAppViewer::disconnectViewer: the next login flies if this
             // session ends flying (world/flying_at_exit.rs)
@@ -13338,8 +13339,15 @@ impl App {
             // it: the outlines here, the faces' halo and pattern, and below
             // the Create tool's preview, the holograms and the physics
             // shapes. The tools may be open behind the photo view, or in a
-            // window outside.
-            let bare = self.photo_full_frame() || self.director_playing() || self.director_filming() || self.interface.ui_off;
+            // window outside. (Nor in an inventory item's picture, from its
+            // request to its capture: LLFloaterSimpleSnapshot's snapshot
+            // skips render_ui, and its selections, llviewerdisplay.cpp; #5652.)
+            let bare = self.photo_full_frame()
+                || self.director_playing()
+                || self.director_filming()
+                || self.interface.ui_off
+                || self.inventory_images.capture.is_some()
+                || self.inventory_images.capturing.is_some();
             // (and LiveMesh's Fit lab clipping map)
             if bare {
                 self.scene.fit_clip = None;
