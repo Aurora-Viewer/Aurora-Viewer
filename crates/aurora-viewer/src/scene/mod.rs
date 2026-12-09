@@ -7299,14 +7299,18 @@ impl Scene {
             let (target, ahead) = world.look_at.gaze_of(owner, world.agent_id);
             let photo_look = world.look_at.photo.at(owner, world.agent_id).is_some();
             use crate::world::lookat::Gaze;
+            // (mode, target): 0 follows the target (None: straight ahead),
+            // 1 cleared: the head motion stops, the eyes keep their point,
+            // 2 ahead: the head motion stops too, the eyes come back ahead
             let look = match crate::world::lookat::gaze(target, ahead) {
-                Gaze::Unknown | Gaze::Ahead => Some((false, None)),
-                Gaze::Cleared => Some((true, None)),
+                Gaze::Unknown => Some((0, None)),
+                Gaze::Ahead => Some((2, None)),
+                Gaze::Cleared => Some((1, None)),
                 Gaze::At(t) => match (self.look_target_pos(world, owner, &t, now), self.head_world(world, &owner, now)) {
                     (Some(tp), Some(head)) => {
                         let rot = Self::object_transform(world, idx, now, 0).map(|x| x.1).unwrap_or(Quat::IDENTITY);
                         let d = rot.inverse() * (tp - head);
-                        d.is_finite().then_some((false, Some(d)))
+                        d.is_finite().then_some((0, Some(d)))
                     }
                     _ => None,
                 },
@@ -7391,16 +7395,20 @@ impl Scene {
                 None
             };
             match look {
-                Some((true, _)) => motions.look_cleared = true,
-                Some((false, None)) => {
+                Some((1, _)) => motions.look_cleared = true,
+                Some((2, _)) => {
+                    motions.look_cleared = true;
+                    motions.look = None;
+                }
+                Some((0, None)) => {
                     motions.look_cleared = false;
                     motions.look = None;
                 }
-                Some((false, Some(d))) => {
+                Some((_, Some(d))) => {
                     motions.look_cleared = false;
                     motions.look = Some(d);
                 }
-                None => {}
+                Some(_) | None => {}
             }
             let anims = &mut self.anims;
             if motions.control {

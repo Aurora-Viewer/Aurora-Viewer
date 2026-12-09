@@ -2132,9 +2132,10 @@ when unfocused") is ignored during a screenshot.
   leaves from between the eyes (capture at frame 420).
   **`AURORA_DEMO_LOOKAT=ahead`**: from frame 300 the camera in front of our
   face and our eyes on a point far to our left (a focus), then from frame
-  500 Privacy › "Send no target at all, not even to me" on (in memory): head
-  and eyes come back straight ahead (captures at frames 480 and 640),
-  instead of the eyes staying on the last point.
+  500 Privacy › "Send no target at all, not even to me" on (in memory): the
+  head stops following (the pose shows again, as in Firestorm where
+  HEAD_ROT stops) and the eyes come back straight ahead (captures at
+  frames 480 and 640), instead of the eyes staying on the last point.
   **`AURORA_DEMO_LOOKAT=focus`**: from frame 100 the camera in front of our
   face, then from frame 450 focused on a point of our own face (the Alt-focus
   / Camera tool path): our head and eyes stare 1 m directly in front, not at

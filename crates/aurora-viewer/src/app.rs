@@ -17132,7 +17132,8 @@ impl App {
             // "ahead": from frame 300 the camera in front of our face, our
             // eyes on a point far to our left (a focus, which never times
             // out), then from frame 500 "no look-at target, even for me":
-            // head and eyes come back straight ahead
+            // the head stops following (the pose shows again), the eyes
+            // come back straight ahead
             if mode == "ahead" {
                 self.demo_look_ahead = self.frame_count >= 500;
                 if (300..500).contains(&self.frame_count)
