@@ -4026,10 +4026,38 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
                 let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
                 let surface = portal_surface(rec, in.uv, portal_aa);
                 light = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos) * surface.alpha;
-            } else if (((rec.flags.x & FLAG_SKINNED) != 0u) && in.view_depth < 6.0) {
-                let c = shade_material(in, m).color;
-                let lit = clamp(c.a * rez, 0.0, 1.0);
-                light = c.rgb * lit;
+            } else if (((rec.flags.x & FLAG_SKINNED) != 0u) && in.view_depth < 8.0) {
+                let lit = clamp(m.color.a * rez, 0.0, 1.0);
+                var b_col = m.color.rgb;
+                if (m.unlit <= 0.5) {
+                    let hemi = mix(frame.ground_color.rgb, frame.sky_zenith.rgb, m.n.z * 0.5 + 0.5);
+                    let sun_l = normalize(frame.sun_dir.xyz);
+                    var acc = hemi * 0.65 + frame.sun_color.rgb * (max(dot(m.n, sun_l), 0.0) * 0.25);
+                    var h_lights = light_walk(in.world_pos, in.clip.xy);
+                    let h_share = local_share(in.clip.xy);
+                    var h_cnt = 0u;
+                    for (var li = next_light(&h_lights); li >= 0 && h_cnt < 4u; li = next_light(&h_lights)) {
+                        let lt = shared_light(li, h_share);
+                        let to_l = lt.pos_radius.xyz - in.world_pos;
+                        let dist = length(to_l);
+                        let rad = lt.pos_radius.w;
+                        if (dist < rad) {
+                            let lnl = max(dot(m.n, to_l / max(dist, 1e-4)), 0.0);
+                            if (lnl > 0.0) {
+                                let att = ll_light_atten(dist / rad, lt.color_falloff.w);
+                                if (att >= 0.04) {
+                                    acc += lt.color_falloff.rgb * (lnl * att * 0.55);
+                                    h_cnt += 1u;
+                                }
+                            }
+                        }
+                    }
+                    b_col = b_col * acc + m.emissive;
+                } else {
+                    b_col = b_col + m.emissive;
+                }
+                b_col = apply_fog(b_col, in.world_pos);
+                light = b_col * lit;
                 a8 = u32(lit * 255.0 + 0.5);
             } else {
                 let lit = clamp(m.color.a * rez, 0.0, 1.0);

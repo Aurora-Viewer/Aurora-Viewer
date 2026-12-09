@@ -3287,8 +3287,10 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
         col += (kd + spec) * frame.sun_color.rgb * sun_glass * nl * shadow;
     }
-    // local lights
+    // local lights (hoist 1/PI and skip full GGX BRDF on rough matte surfaces)
     var local = vec3<f32>(0.0);
+    let diff_pi = diffuse_color * (1.0 / PI);
+    let fast_matte = a > 0.45;
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
     let share = local_share(frag);
@@ -3303,13 +3305,17 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
             if (lnl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
                 if (atten < 0.04) { continue; }
-                let h = normalize(ll + v);
-                let nh = max(dot(n, h), 0.0);
-                let vh = max(dot(v, h), 0.0);
-                let f = f_schlick(f0, vh);
-                let spec = d_ggx(nh, a) * v_smith(nv, lnl, a) * f;
-                let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
-                local += (kd + spec) * lt.color_falloff.rgb * lnl * atten;
+                if (fast_matte) {
+                    local += (diff_pi + f0 * 0.12) * lt.color_falloff.rgb * (lnl * atten);
+                } else {
+                    let h = normalize(ll + v);
+                    let nh = max(dot(n, h), 0.0);
+                    let vh = max(dot(v, h), 0.0);
+                    let f = f_schlick(f0, vh);
+                    let spec = d_ggx(nh, a) * v_smith(nv, lnl, a) * f;
+                    let kd = (vec3<f32>(1.0) - f) * diff_pi;
+                    local += (kd + spec) * lt.color_falloff.rgb * (lnl * atten);
+                }
             }
         }
     }
