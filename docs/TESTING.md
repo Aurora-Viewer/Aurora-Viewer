@@ -15044,6 +15044,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
 | `AURORA_DEMO_LOD_SHUT=<frame>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: the triangles no eye can see are drawn again at that frame and left out again 120 frames later, as the switch of the bar does |
 | `AURORA_DEMO_LOD_COVER=<frame>` | With `AURORA_DEMO_LOD_REPAIR=worn` and `AURORA_LOD_REPAIR_BAR=1`: the bar's measure of what the outfits of the nearest avatars hide starts at that frame, as its button does |
+| `AURORA_DEMO_LOD_LAYERS=<frame>` | With `AURORA_DEMO_LOD_REPAIR=worn` and `AURORA_LOD_REPAIR_BAR=1`: the bar's count of the layers of what every avatar present wears starts at that frame, as its button does |
 | `AURORA_LOD_SHUT=off` or `all` | `off`: what avatars wear and rigged meshes draw a dense high level and its lighter versions with the triangles enclosed in the closed shells of their opaque faces (`mesh_lod::enclosed`, `meshes::SHUT`), to compare; the bar of `AURORA_LOD_REPAIR_BAR=1` has a switch that starts from it. `all`: the objects rezzed in the world leave them out too (they draw every triangle by default), to measure |
 | `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, the close-up of avatars (as uploaded or not, and its distance), a switch for the triangles no eye can see (left out or drawn), and a button that measures what the outfits of the nearest avatars hide |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
@@ -16549,7 +16550,20 @@ What the inventory must show with these scenarios:
   point) and the counts at 1, 5 and 20 mm. It runs on a thread of its own
   and takes the processor for a few seconds. What is not rigged and the
   system body neither cover nor count. `AURORA_DEMO_LOD_COVER=<frame>`
-  presses it in the demo. The
+  presses it in the demo. A sixth row has the button "Count the layers of
+  bodies", on every avatar present (`scene/worn_layers.rs`): a layer is a
+  blended or cut-out face of a rigged mesh that lies within 5 mm of faces
+  at least as opaque, as the tattoo layers of a mesh body lie on its
+  skin. The line above the controls gives their faces and triangles, the
+  empty ones (a texture with no visible texel that is not the transparent
+  texture), those that could be merged into the face under them and the
+  others; the log (the `worn layers:` lines, each count as
+  faces/triangles/square metres) has each avatar and its attachments, the
+  layers by what merging them would take (colour alone, with their maps,
+  a glow, other texture coordinates, another material system, an animated
+  texture), what the merging ones lie on and their gaps. Nothing is drawn
+  differently. `AURORA_DEMO_LOD_LAYERS=<frame>` presses it in the demo.
+  The
   lines at
   the top of the bar give the level of detail factor, the frame rate and
   the triangles drawn for each combination of the two switches shown so

@@ -143,7 +143,7 @@ impl Measure {
 /// The matrix of each joint of a mesh: its bind shape and inverse bind,
 /// then the skeleton's joint as posed, as the vertex shader composes them
 /// (`skin_matrix` in object.wgsl, the bindings of `SkinBinds::mesh`).
-fn joint_matrices(skin: &SkinInfo, rig: &super::anim::Rig, palette: &[Mat4]) -> Vec<Mat4> {
+pub(super) fn joint_matrices(skin: &SkinInfo, rig: &super::anim::Rig, palette: &[Mat4]) -> Vec<Mat4> {
     skin.joint_names
         .iter()
         .zip(&skin.inverse_bind)
@@ -156,7 +156,7 @@ fn joint_matrices(skin: &SkinInfo, rig: &super::anim::Rig, palette: &[Mat4]) -> 
 
 /// The vertices of a face where its joints put them; None for a face
 /// without weights.
-fn posed(face: &MeshFace, joints: &[Mat4]) -> Option<Vec<Vec3>> {
+pub(super) fn posed(face: &MeshFace, joints: &[Mat4]) -> Option<Vec<Vec3>> {
     if face.joints.len() != face.positions.len() || face.weights.len() != face.positions.len() {
         return None;
     }
@@ -267,7 +267,7 @@ fn measure(wearers: &[Wearer], rig: &super::anim::Rig) -> Report {
 
 /// The root of the attachment object `idx` belongs to: the last object
 /// before the avatar.
-fn attachment_root(world: &World, mut idx: usize) -> usize {
+pub(super) fn attachment_root(world: &World, mut idx: usize) -> usize {
     for _ in 0..super::sync_sets::MAX_DEPTH {
         let Some(parent) = world.objects.get(idx).and_then(|o| world.objects.parent_of(o)) else {
             break;
@@ -283,7 +283,7 @@ fn attachment_root(world: &World, mut idx: usize) -> usize {
 /// How the log names an attachment: the inventory item of one of ours,
 /// else its attachment point (the names of the others' are not known
 /// without asking the region for them).
-fn attachment_name(world: &World, root: usize) -> String {
+pub(super) fn attachment_name(world: &World, root: usize) -> String {
     let Some(o) = world.objects.get(root) else {
         return "?".to_owned();
     };
@@ -294,17 +294,19 @@ fn attachment_name(world: &World, root: usize) -> String {
 }
 
 impl Scene {
+    /// The matrices of the skeleton of the avatar `avatar` as posed now;
+    /// None when it has none.
+    pub(super) fn skeleton_now(&self, world: &World, avatar: usize) -> Option<Vec<Mat4>> {
+        let id = world.objects.get(avatar)?.full_id;
+        let base = self.palette_of(&id)? as usize;
+        let palette = self.palettes.get(base..base + super::anim::PALETTE_JOINTS)?;
+        Some(palette.iter().map(Mat4::from_cols_array_2d).collect())
+    }
+
     /// The avatar `avatar`, `distance` from the camera, with the rigged
     /// meshes it wears as they are drawn now; None when it wears none.
     fn wearer(&self, world: &World, avatar: usize, distance: f32) -> Option<Wearer> {
-        let id = world.objects.get(avatar)?.full_id;
-        let base = self.palette_of(&id)? as usize;
-        let palette: Vec<Mat4> = self
-            .palettes
-            .get(base..base + super::anim::PALETTE_JOINTS)?
-            .iter()
-            .map(Mat4::from_cols_array_2d)
-            .collect();
+        let palette = self.skeleton_now(world, avatar)?;
         let (mut roots, mut attachments, mut worn, mut left_out) = (Vec::new(), Vec::new(), Vec::new(), 0);
         for (idx, g) in self.gpu.iter().enumerate() {
             if g.owner_avatar != Some(avatar) || !g.rigged || g.hud || g.is_avatar {

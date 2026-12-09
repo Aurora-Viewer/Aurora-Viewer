@@ -16726,6 +16726,12 @@ lod-repair-bar-cover-running = アバター{ $avatars }人を計測中…
 lod-repair-bar-cover-none = { $metres }ｍ以内にリグ付きメッシュを装着したアバターはいません
 lod-repair-bar-cover-failed = アウトフィットの計測に失敗しました
 lod-repair-bar-cover-result = アバター{ $avatars }人のアウトフィット：三角形{ $triangles }のうち{ $hidden }がどこからも見えません（{ $percent }％）。覆いの下５ｍｍより深いものは{ $deep }％
+lod-repair-bar-layers = ボディのレイヤーを数える
+lod-repair-bar-layers-hint = その場にいるすべてのアバターについて、装着しているメッシュのうち、別の面の上に重なっている面（メッシュボディの肌に重なるタトゥーレイヤーなど）を数えます。空のもの、下の面に統合できるもの、その他に分けます。描画は変わらず、詳細はログに記録されます。
+lod-repair-bar-layers-running = アバター{ $avatars }人のレイヤーを集計中…
+lod-repair-bar-layers-none = リグ付きメッシュを装着したアバターはいません
+lod-repair-bar-layers-failed = レイヤーの集計に失敗しました
+lod-repair-bar-layers-result = アバター{ $avatars }人のレイヤー：{ $layers }面、三角形{ $triangles }（装着物の{ $percent }％）。空{ $empty }、統合可能{ $merging }、その他{ $others }
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット

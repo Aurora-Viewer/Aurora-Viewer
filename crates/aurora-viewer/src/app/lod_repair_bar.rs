@@ -21,6 +21,11 @@
 //!   of what they wear (scene/worn_cover.rs): the triangles no eye outside
 //!   reaches, a body under opaque clothes. It draws nothing differently,
 //!   and its details go to the log;
+//! - a button that counts the layers of what every avatar present wears
+//!   (scene/worn_layers.rs): the faces that lie on another one, as the
+//!   tattoo layers of a mesh body on its skin, the empty ones and those
+//!   that could be merged into the face under them. It draws nothing
+//!   differently either, and its details go to the log;
 //! - the frame rate, the time of the graphics card and the triangles drawn,
 //!   measured for each combination of the two switches while it is the one
 //!   shown;
@@ -35,6 +40,7 @@
 
 use super::App;
 use crate::scene::worn_cover;
+use crate::scene::worn_layers;
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind};
 use aurora_assets::mesh_lod::cover::Hidden;
@@ -135,6 +141,19 @@ enum Covered {
     },
 }
 
+/// The last answer of the count of the layers avatars wear.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Layered {
+    /// No avatar present wears a rigged mesh.
+    Nobody,
+    /// Its thread ended without a report.
+    Failed,
+    Found {
+        avatars: usize,
+        layers: worn_layers::Layers,
+    },
+}
+
 /// A combination of the two settings, as an index of `State::costs`: the
 /// repair is 1, the lighter high levels 2.
 pub fn mode(repair: bool, lighten: bool) -> usize {
@@ -164,6 +183,10 @@ pub struct State {
     /// answer.
     cover: Option<worn_cover::Measure>,
     covered: Option<Covered>,
+    /// The count of the layers avatars wear, while it runs, and its last
+    /// answer.
+    layers: Option<worn_layers::Count>,
+    layered: Option<Layered>,
 }
 
 impl Default for State {
@@ -179,6 +202,8 @@ impl Default for State {
             logged_at: None,
             cover: None,
             covered: None,
+            layers: None,
+            layered: None,
         }
     }
 }
@@ -311,6 +336,29 @@ fn factor_text(factor: f32) -> String {
     aurora_i18n::number(f64::from(factor), decimals as usize)
 }
 
+/// The line of the count of the layers avatars wear: its last answer.
+fn layered_text(layered: &Layered) -> String {
+    match *layered {
+        Layered::Nobody => aurora_i18n::tr!("lod-repair-bar-layers-none").to_owned(),
+        Layered::Failed => aurora_i18n::tr!("lod-repair-bar-layers-failed").to_owned(),
+        Layered::Found { avatars, layers } => {
+            let all = layers.layers();
+            let (empty, merging) = (layers.of(worn_layers::Kind::Empty), layers.merging());
+            let others = all.triangles.saturating_sub(empty.triangles + merging.triangles);
+            aurora_i18n::tr!(
+                "lod-repair-bar-layers-result",
+                avatars = avatars,
+                layers = aurora_i18n::integer(i64::from(all.faces)),
+                triangles = short_count(all.triangles as f32),
+                percent = aurora_i18n::number(100.0 * f64::from(all.triangles) / f64::from(layers.drawn.triangles.max(1)), 1),
+                empty = short_count(empty.triangles as f32),
+                merging = short_count(merging.triangles as f32),
+                others = short_count(others as f32)
+            )
+        }
+    }
+}
+
 /// The line of the measure of what outfits hide: its last answer.
 fn covered_text(covered: &Covered) -> String {
     match *covered {
@@ -358,6 +406,8 @@ enum Action {
     Shut,
     /// Measure what the outfits of the nearest avatars hide.
     Cover,
+    /// Count the layers of what every avatar present wears.
+    Layers,
 }
 
 /// What the scene draws now: the two settings, the level of detail
@@ -429,6 +479,9 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                 }
                 if let Some(covered) = &state.covered {
                     ui.label(egui::RichText::new(covered_text(covered)).size(12.0).color(p.ink));
+                }
+                if let Some(layered) = &state.layered {
+                    ui.label(egui::RichText::new(layered_text(layered)).size(12.0).color(p.ink));
                 }
                 ui.add_space(4.0);
                 // the controls last: the lines above come and go over them
@@ -518,6 +571,19 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                             ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
                         }
                         ui.end_row();
+                        let label = aurora_i18n::tr!("lod-repair-bar-layers");
+                        let hint = aurora_i18n::tr!("lod-repair-bar-layers-hint");
+                        let idle = state.layers.is_none();
+                        let button =
+                            widgets::action_button_if(ui, p, "stack-2-filled", label, ActionKind::Flat, egui::vec2(0.0, 28.0), idle);
+                        if button.on_hover_text(hint).clicked() {
+                            action = Some(Action::Layers);
+                        }
+                        if let Some(count) = &state.layers {
+                            let text = aurora_i18n::tr!("lod-repair-bar-layers-running", avatars = count.avatars);
+                            ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
+                        }
+                        ui.end_row();
                     });
             });
         });
@@ -575,6 +641,22 @@ impl App {
                 None => {
                     log::warn!("worn cover: the measure ended without a report");
                     Covered::Failed
+                }
+            });
+        }
+        if let Some(answer) = self.lod_repair_bar.layers.as_ref().and_then(worn_layers::Count::poll) {
+            self.lod_repair_bar.layers = None;
+            self.lod_repair_bar.layered = Some(match answer {
+                Some(report) => {
+                    report.log();
+                    Layered::Found {
+                        avatars: report.avatars.len(),
+                        layers: report.total(),
+                    }
+                }
+                None => {
+                    log::warn!("worn layers: the count ended without a report");
+                    Layered::Failed
                 }
             });
         }
@@ -645,6 +727,10 @@ impl App {
                 self.measure_worn_cover();
                 save = false;
             }
+            Some(Action::Layers) => {
+                self.count_worn_layers();
+                save = false;
+            }
             None => save = false,
         }
         if save {
@@ -671,6 +757,26 @@ impl App {
             None => {
                 log::info!("worn cover: no avatar within {} m wears a rigged mesh", worn_cover::REACH);
                 self.lod_repair_bar.covered = Some(Covered::Nobody);
+            }
+        }
+    }
+
+    /// The bar's button: starts counting the layers of what every avatar
+    /// present wears (`Scene::count_worn_layers`), unless a count is under
+    /// way. Its answer is shown and logged when it comes
+    /// (`show_lod_repair_bar`).
+    pub(super) fn count_worn_layers(&mut self) {
+        if self.lod_repair_bar.layers.is_some() {
+            return;
+        }
+        match self.scene.count_worn_layers(&self.world, self.camera.position) {
+            Some(count) => {
+                log::info!("worn layers: counting the layers of {} avatars", count.avatars);
+                self.lod_repair_bar.layers = Some(count);
+            }
+            None => {
+                log::info!("worn layers: no avatar present wears a rigged mesh");
+                self.lod_repair_bar.layered = Some(Layered::Nobody);
             }
         }
     }

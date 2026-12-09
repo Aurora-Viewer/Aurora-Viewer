@@ -12180,6 +12180,9 @@ impl App {
             if crate::demo::lod_repair::covers(self.frame_count) {
                 self.measure_worn_cover();
             }
+            if crate::demo::lod_repair::counts_layers(self.frame_count) {
+                self.count_worn_layers();
+            }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }

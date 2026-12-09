@@ -16938,6 +16938,18 @@ lod-repair-bar-cover-result = { $avatars ->
     [one] Outfit of 1 avatar: { $hidden } of { $triangles } triangles out of every eye's reach ({ $percent } %), { $deep } % more than 5 mm under their cover
    *[other] Outfits of { $avatars } avatars: { $hidden } of { $triangles } triangles out of every eye's reach ({ $percent } %), { $deep } % more than 5 mm under their cover
     }
+lod-repair-bar-layers = Count the layers of bodies
+lod-repair-bar-layers-hint = Counts, on every avatar present, the faces of what they wear that lie on another face, as the tattoo layers of a mesh body lie on its skin: the empty ones, those that could be merged into the face under them, and the others. Nothing is drawn differently, and the details go to the log.
+lod-repair-bar-layers-running = { $avatars ->
+    [one] Counting the layers of 1 avatar…
+   *[other] Counting the layers of { $avatars } avatars…
+    }
+lod-repair-bar-layers-none = No avatar wearing rigged meshes
+lod-repair-bar-layers-failed = The count of the layers failed
+lod-repair-bar-layers-result = { $avatars ->
+    [one] Layers of 1 avatar: { $layers } faces, { $triangles } triangles ({ $percent } % of what it wears): { $empty } empty, { $merging } to merge, { $others } others
+   *[other] Layers of { $avatars } avatars: { $layers } faces, { $triangles } triangles ({ $percent } % of what they wear): { $empty } empty, { $merging } to merge, { $others } others
+    }
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Reset the view

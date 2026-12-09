@@ -498,6 +498,13 @@ pub fn covers(frame: u64) -> bool {
     on() && std::env::var("AURORA_DEMO_LOD_COVER").ok().and_then(|v| v.trim().parse().ok()) == Some(frame)
 }
 
+/// `AURORA_DEMO_LOD_LAYERS=<frame>`: the bar's count of the layers of
+/// what every avatar present wears starts at this frame, as its button
+/// does (`App::count_worn_layers`; the bar has to be shown).
+pub fn counts_layers(frame: u64) -> bool {
+    on() && std::env::var("AURORA_DEMO_LOD_LAYERS").ok().and_then(|v| v.trim().parse().ok()) == Some(frame)
+}
+
 /// The objects at the high level, by version, in the log.
 fn log_high_counts(scene: &crate::scene::Scene, frame: u64) {
     log::info!(

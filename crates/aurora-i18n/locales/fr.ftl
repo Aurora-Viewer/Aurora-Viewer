@@ -16950,6 +16950,18 @@ lod-repair-bar-cover-result = { $avatars ->
     [one] Tenue de 1 avatar : { $hidden } triangles sur { $triangles } hors de portée de tout œil ({ $percent } %), et { $deep } % à plus de 5 mm sous ce qui les couvre
    *[other] Tenues de { $avatars } avatars : { $hidden } triangles sur { $triangles } hors de portée de tout œil ({ $percent } %), et { $deep } % à plus de 5 mm sous ce qui les couvre
     }
+lod-repair-bar-layers = Compter les couches des corps
+lod-repair-bar-layers-hint = Compte, sur tous les avatars présents, les faces de ce qu'ils portent qui sont posées sur une autre face, comme les couches de tatouage d'un corps mesh sur sa peau : les vides, celles qui pourraient être fondues dans la face du dessous, et les autres. Rien n'est dessiné autrement, et le détail va dans le journal.
+lod-repair-bar-layers-running = { $avatars ->
+    [one] Comptage des couches de 1 avatar…
+   *[other] Comptage des couches de { $avatars } avatars…
+    }
+lod-repair-bar-layers-none = Aucun avatar portant des meshes riggés
+lod-repair-bar-layers-failed = Le comptage des couches a échoué
+lod-repair-bar-layers-result = { $avatars ->
+    [one] Couches de 1 avatar : { $layers } faces, { $triangles } triangles ({ $percent } % de ce qu'il porte) : { $empty } vides, { $merging } à fondre, { $others } autres
+   *[other] Couches de { $avatars } avatars : { $layers } faces, { $triangles } triangles ({ $percent } % de ce qu'ils portent) : { $empty } vides, { $merging } à fondre, { $others } autres
+    }
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Réinitialiser la vue
