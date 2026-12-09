@@ -157,6 +157,20 @@ const AVATAR_ZOOM_FOCUS_Z: f32 = 0.6;
 /// Aurora's right-drag orbit rate (radians per pixel at sensitivity 1).
 pub(crate) const DRAG_RATE: f32 = 0.0042;
 
+/// The width a camera drag turns 360° across (LLToolCamera::handleHover's
+/// `getWorldViewWidthScaled`, lltoolfocus.cpp): the window's width in UI
+/// points, not in physical pixels. Firestorm and Alchemy divide by the width
+/// scaled by the display and UI scale; the physical width made the drag
+/// twice as slow on a 200 % display (issue #4843).
+pub(crate) fn drag_width(physical_width: f32, pixels_per_point: f32) -> f32 {
+    let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
+        pixels_per_point
+    } else {
+        1.0
+    };
+    (physical_width / scale).max(1.0)
+}
+
 /// LLSmoothInterpolation::getInterpolant.
 fn interpolant(half_life: f32, dt: f32) -> f32 {
     if half_life <= 0.0 {
@@ -2121,8 +2135,16 @@ impl Camera {
     }
 
     /// Mouse motion during a camera drag (LLToolCamera::handleHover), in
-    /// window pixels (y down). A full window width turns 360°.
-    pub fn drag(&mut self, mode: ToolMode, dx: f32, dy: f32, width: f32, agent: &mut AgentState) {
+    /// mouse counts (y down). `width` is the window's width in UI points
+    /// ([`drag_width`]): a drag across it turns 360° at a `sensitivity` of 1.
+    ///
+    /// Firestorm and Alchemy leave MouseSensitivity to mouselook; Aurora's
+    /// Mouse › Sensitivity scales every mouse camera motion, this drag (Alt,
+    /// object view, steering on our avatar) as the right drag and mouselook,
+    /// so one setting answers "the mouse moves the view too fast or too
+    /// slowly" (issues #4843, #5096). At its default (1) the drag is
+    /// LLToolCamera's. The slop is measured before it, as in LLToolCamera.
+    pub fn drag(&mut self, mode: ToolMode, dx: f32, dy: f32, width: f32, sensitivity: f32, agent: &mut AgentState) {
         let Some(t) = &mut self.tool else {
             return;
         };
@@ -2134,6 +2156,7 @@ impl Camera {
         if !outside_x && !outside_y {
             return;
         }
+        let (dx, dy) = (dx * sensitivity, dy * sensitivity);
         if steering {
             // the mouse turns the avatar from where the camera looks, a right
             // drag orbit included
@@ -2200,8 +2223,8 @@ impl Camera {
 
     /// Left-drag on our avatar with ClickOnAvatarKeepsCamera: orbit the view
     /// without turning the agent (Legacy Viewer while stationary). Uses the
-    /// same full-window 360° scale as [`Self::drag`].
-    pub fn avatar_keep_orbit_drag(&mut self, dx: f32, dy: f32, width: f32, agent: &mut AgentState) {
+    /// same full-window 360° scale and sensitivity as [`Self::drag`].
+    pub fn avatar_keep_orbit_drag(&mut self, dx: f32, dy: f32, width: f32, sensitivity: f32, agent: &mut AgentState) {
         let Some(t) = &mut self.tool else {
             return;
         };
@@ -2212,6 +2235,7 @@ impl Camera {
         if !t.outside_x && !t.outside_y {
             return;
         }
+        let (dx, dy) = (dx * sensitivity, dy * sensitivity);
         let k = TAU / width.max(1.0);
         if self.focus_on_avatar && self.third_person() {
             self.orbit_yaw -= dx * k;
@@ -6354,7 +6378,7 @@ mod tests {
                 let dy = if i % 2 == 0 { high } else { low };
                 total += dy;
                 let before = cam.position.distance(cam.target).ln();
-                cam.drag(ToolMode::Zoom, 0.0, dy, 1280.0, &mut w.agent);
+                cam.drag(ToolMode::Zoom, 0.0, dy, 1280.0, 1.0, &mut w.agent);
                 cam.update(&mut w, &s, &f);
                 steps.push((cam.position.distance(cam.target).ln() - before).abs());
             }
@@ -6393,7 +6417,7 @@ mod tests {
         let mut asked = cam.focus_offset_target.length();
         for dy in [12.0, -5.0] {
             asked *= 0.99f32.powf(-dy);
-            cam.drag(ToolMode::Zoom, 0.0, dy, 1280.0, &mut w.agent);
+            cam.drag(ToolMode::Zoom, 0.0, dy, 1280.0, 1.0, &mut w.agent);
             cam.update(&mut w, &s, &f);
             let got = cam.focus_offset_target.length();
             assert!((got - asked).abs() < asked * 1e-4, "{dy}: {got} for {asked}");
@@ -6440,7 +6464,7 @@ mod tests {
                 (ToolMode::Pan, 3.0, 0.0),
             ] {
                 let (mut cam, mut w) = alt_focused(distance, &s);
-                let longest = longest_step(&mut cam, &mut w, &s, 600, |c, w| c.drag(mode, dx, dy, 1280.0, &mut w.agent));
+                let longest = longest_step(&mut cam, &mut w, &s, 600, |c, w| c.drag(mode, dx, dy, 1280.0, 1.0, &mut w.agent));
                 assert!(longest < 1.0, "{mode:?} ({dx}, {dy}) at {distance} m: {longest} m in a frame");
             }
         }
@@ -6451,10 +6475,10 @@ mod tests {
         let s = strongest_smoothing();
         let (mut cam, mut w) = alt_focused(35.0, &s);
         longest_step(&mut cam, &mut w, &s, 300, |c, w| {
-            c.drag(ToolMode::Zoom, 6.0, 0.0, 1280.0, &mut w.agent)
+            c.drag(ToolMode::Zoom, 6.0, 0.0, 1280.0, 1.0, &mut w.agent)
         });
         let longest = longest_step(&mut cam, &mut w, &s, 60, |c, w| {
-            c.drag(ToolMode::Pan, 3.0, 0.0, 1280.0, &mut w.agent)
+            c.drag(ToolMode::Pan, 3.0, 0.0, 1280.0, 1.0, &mut w.agent)
         });
         assert!(longest < 1.0, "{longest} m in a frame");
     }
@@ -6464,7 +6488,7 @@ mod tests {
         let s = strongest_smoothing();
         let (mut cam, mut w) = alt_focused(20.0, &s);
         longest_step(&mut cam, &mut w, &s, 120, |c, w| {
-            c.drag(ToolMode::Zoom, 6.0, 0.0, 1280.0, &mut w.agent)
+            c.drag(ToolMode::Zoom, 6.0, 0.0, 1280.0, 1.0, &mut w.agent)
         });
         cam.end_drag();
         cam.handle_reset_view(&mut w.agent, &s);
@@ -6786,9 +6810,9 @@ mod tests {
         cam.orbit_drag(-200.0, 0.0, 1.0, &mut agent);
         let heading = agent.yaw + cam.orbit_yaw;
         cam.begin_drag(true);
-        cam.drag(ToolMode::Zoom, 0.0, 0.0, 1280.0, &mut agent);
+        cam.drag(ToolMode::Zoom, 0.0, 0.0, 1280.0, 1.0, &mut agent);
         assert!(cam.orbit_yaw > 0.5, "a still press changes nothing");
-        cam.drag(ToolMode::Zoom, -40.0, 0.0, 1280.0, &mut agent);
+        cam.drag(ToolMode::Zoom, -40.0, 0.0, 1280.0, 1.0, &mut agent);
         assert_eq!(cam.orbit_yaw, 0.0);
         let turned = TAU / 1280.0 * 40.0;
         assert!((agent.yaw - (heading + turned)).abs() < 1e-5, "the mouse turns the avatar itself");
@@ -8314,9 +8338,9 @@ mod tests {
                 let focus = (cam.focus_point(), cam.focus_object_id());
                 let distance = cam.position.distance(cam.target);
                 cam.begin_drag(true);
-                cam.drag(ToolMode::Zoom, 2.0, 0.0, 1280.0, &mut w.agent);
+                cam.drag(ToolMode::Zoom, 2.0, 0.0, 1280.0, 1.0, &mut w.agent);
                 assert_eq!(w.agent.yaw, heading, "a click inside the drag threshold must not turn");
-                cam.drag(ToolMode::Zoom, dx, 0.0, 1280.0, &mut w.agent);
+                cam.drag(ToolMode::Zoom, dx, 0.0, 1280.0, 1.0, &mut w.agent);
                 let expected = heading - dx * TAU / 1280.0;
                 assert!((w.agent.yaw - expected).abs() < 1e-5, "follow={follow}, dx={dx}");
                 assert_eq!((cam.focus_point(), cam.focus_object_id()), focus);
@@ -8335,7 +8359,7 @@ mod tests {
                 assert!(body.angle_between(w.bodies[&w.agent_id].rotation) > 0.5);
                 assert!((cam.position.distance(cam.target) - distance).abs() < 0.02);
                 cam.end_drag();
-                cam.drag(ToolMode::Zoom, dx, 0.0, 1280.0, &mut w.agent);
+                cam.drag(ToolMode::Zoom, dx, 0.0, 1280.0, 1.0, &mut w.agent);
                 assert!((w.agent.yaw - expected).abs() < 1e-5, "release ends steering");
             }
         }
@@ -8355,7 +8379,7 @@ mod tests {
             }
             w.agent.rotate_grabbed = true;
             cam.begin_drag(true);
-            cam.drag(ToolMode::Zoom, 256.0, 0.0, 1280.0, &mut w.agent);
+            cam.drag(ToolMode::Zoom, 256.0, 0.0, 1280.0, 1.0, &mut w.agent);
             assert_eq!(w.agent.yaw, 0.0, "steering, follow={follow}");
             cam.end_drag();
         }
@@ -8401,9 +8425,9 @@ mod tests {
         let heading = w.agent.yaw;
         let focus = (cam.focus_point(), cam.focus_object_id());
         cam.begin_drag(false);
-        cam.avatar_keep_orbit_drag(2.0, 0.0, 1280.0, &mut w.agent);
+        cam.avatar_keep_orbit_drag(2.0, 0.0, 1280.0, 1.0, &mut w.agent);
         assert_eq!(w.agent.yaw, heading, "inside the drag threshold");
-        cam.avatar_keep_orbit_drag(256.0, 0.0, 1280.0, &mut w.agent);
+        cam.avatar_keep_orbit_drag(256.0, 0.0, 1280.0, 1.0, &mut w.agent);
         assert_eq!(w.agent.yaw, heading, "stationary keep-camera orbit must not steer");
         assert_eq!((cam.focus_point(), cam.focus_object_id()), focus);
         assert!(cam.orbit_yaw.abs() > 0.1, "the follow camera orbited");
@@ -8460,7 +8484,7 @@ mod tests {
         w.agent.yaw = 0.0;
         let heading = w.agent.yaw;
         cam.begin_drag(false);
-        cam.avatar_keep_orbit_drag(256.0, 0.0, 1280.0, &mut w.agent);
+        cam.avatar_keep_orbit_drag(256.0, 0.0, 1280.0, 1.0, &mut w.agent);
         assert_eq!(w.agent.yaw, heading, "orbit around the hit must not steer");
         assert!((cam.focus_target - hit).length() < 1e-3, "focus stays on the hit");
     }
@@ -8503,7 +8527,7 @@ mod tests {
             );
             let heading = world.agent.yaw;
             camera.begin_drag(false);
-            camera.avatar_keep_orbit_drag(150.0, 0.0, 1280.0, &mut world.agent);
+            camera.avatar_keep_orbit_drag(150.0, 0.0, 1280.0, 1.0, &mut world.agent);
             camera.update(&mut world, &settings, &input);
             assert_eq!(world.agent.yaw, heading);
             assert!(camera.target.abs_diff_eq(hit, 1e-3));
@@ -8517,14 +8541,72 @@ mod tests {
             let (mut w, mut cam, _, _) = focused_object();
             let heading = w.agent.yaw;
             cam.begin_drag(false);
-            cam.drag(mode, 256.0, 0.0, 1280.0, &mut w.agent);
+            cam.drag(mode, 256.0, 0.0, 1280.0, 1.0, &mut w.agent);
             assert_eq!(w.agent.yaw, heading, "{mode:?} keeps independent camera control");
             cam.begin_drag(true);
-            cam.drag(ToolMode::Zoom, 0.0, 40.0, 1280.0, &mut w.agent);
+            cam.drag(ToolMode::Zoom, 0.0, 40.0, 1280.0, 1.0, &mut w.agent);
             assert_eq!(w.agent.yaw, heading, "vertical steering only tilts the view");
             cam.orbit_drag(256.0, 0.0, 1.0, &mut w.agent);
             assert_eq!(w.agent.yaw, heading, "right drag keeps independent camera control");
         }
+    }
+
+    /// The yaw of the alt-camera's offset around its focus after `dx` of a
+    /// Ctrl+Alt (orbit) drag across `width`, at `sensitivity`.
+    fn orbit_turn(dx: f32, width: f32, sensitivity: f32) -> f32 {
+        let (mut w, mut cam, _, _) = focused_object();
+        let before = cam.focus_offset_target;
+        cam.begin_drag(false);
+        // past the slop first: LLToolCamera moves nothing inside it
+        cam.drag(ToolMode::Orbit, SLOP_RANGE, 0.0, width, sensitivity, &mut w.agent);
+        cam.drag(ToolMode::Orbit, -SLOP_RANGE, 0.0, width, sensitivity, &mut w.agent);
+        cam.drag(ToolMode::Orbit, dx, 0.0, width, sensitivity, &mut w.agent);
+        let after = cam.focus_offset_target;
+        let turn = after.y.atan2(after.x) - before.y.atan2(before.x);
+        // (-π, π]
+        (turn + PI).rem_euclid(TAU) - PI
+    }
+
+    /// LLToolCamera::handleHover: a drag across the world view's width in UI
+    /// points turns 360° (#4843), and Mouse › Sensitivity scales it (#5096).
+    #[test]
+    fn an_orbit_drag_turns_a_quarter_across_a_quarter_of_the_width_in_points() {
+        // a 3840-pixel window at 200 %: 1920 points
+        let width = drag_width(3840.0, 2.0);
+        assert_eq!(width, 1920.0);
+        let quarter = orbit_turn(480.0, width, 1.0);
+        assert!((quarter.abs() - PI / 2.0).abs() < 1e-3, "{quarter}");
+        // the mouse goes left to right: the camera goes around clockwise
+        // seen from above, as cameraOrbitAround(-dx)
+        assert!(quarter < 0.0, "{quarter}");
+        // twice the sensitivity: half the motion for the same turn
+        let fast = orbit_turn(240.0, width, 2.0);
+        assert!((fast - quarter).abs() < 1e-3, "{fast} vs {quarter}");
+        // a tenth: ten times the motion
+        let slow = orbit_turn(48.0, width, 0.1);
+        assert!((slow.abs() - PI / 20.0).abs() < 1e-3, "{slow}");
+    }
+
+    #[test]
+    fn the_drag_width_never_divides_by_zero() {
+        assert_eq!(drag_width(1280.0, 1.0), 1280.0);
+        assert_eq!(drag_width(2560.0, 1.25), 2048.0);
+        assert_eq!(drag_width(1280.0, 0.0), 1280.0);
+        assert_eq!(drag_width(1280.0, f32::NAN), 1280.0);
+        assert_eq!(drag_width(0.0, 1.0), 1.0);
+    }
+
+    /// The slop is LLToolCamera's, in mouse counts, whatever the sensitivity:
+    /// a low sensitivity does not make a click harder to tell from a drag.
+    #[test]
+    fn the_slop_is_measured_before_the_sensitivity() {
+        let (mut w, mut cam, _, _) = focused_object();
+        let before = cam.focus_offset_target;
+        cam.begin_drag(false);
+        cam.drag(ToolMode::Orbit, SLOP_RANGE - 1.0, 0.0, 1280.0, 0.1, &mut w.agent);
+        assert_eq!(cam.focus_offset_target, before, "inside the slop");
+        cam.drag(ToolMode::Orbit, 1.0, 0.0, 1280.0, 0.1, &mut w.agent);
+        assert_ne!(cam.focus_offset_target, before, "past it, at a tenth of the speed");
     }
 
     #[test]

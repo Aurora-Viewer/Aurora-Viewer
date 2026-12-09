@@ -7508,6 +7508,7 @@ ui-options-commands-teleport-home = Teleport home
 ui-options-commands-teleport-to-a-position-in-the-region = Teleport to a position in the region
 ui-options-based-on-detected-video-memory = Based on detected video memory
 ui-options-sensitivity = Sensitivity
+ui-options-sensitivity-help = How fast the mouse turns the view: in mouselook, with the right drag, and when you drag the camera with Alt, in Object view or on your avatar.
 build-ui-floaters-server = Server
 ui-options-l-sound-threshold = L$ sound threshold
 ui-options-only-avatars-above-the-limit-shown-as-silhouettes = Only avatars above the limit (shown as silhouettes)
