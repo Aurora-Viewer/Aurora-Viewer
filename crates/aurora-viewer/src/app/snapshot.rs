@@ -881,7 +881,38 @@ impl App {
         }
         let pass = job.tiles[job.next];
         let Some((_, _, pixels)) = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height)) else {
-            log::warn!("photo: part {} of {} not drawn", job.next + 1, job.tiles.len());
+            // the video memory refused the pass's targets (the renderer
+            // draws the interface alone and sends no frame back): drawn
+            // again from the start in smaller parts, like a pass the driver
+            // ended; given up with the device lost, or once the parts are
+            // no larger than the live frame
+            let part = (job.next + 1, job.tiles.len());
+            let size = job.size;
+            let frame = snapshot::world_frame(renderer.size(), self.settings.render_scale_percent);
+            if !renderer.device_lost()
+                && self
+                    .snapshots
+                    .gpu_cost
+                    .failed(u64::from(pass.draw.width) * u64::from(pass.draw.height), frame)
+            {
+                let tiles = self.photo_tiles(renderer, size);
+                log::warn!(
+                    "photo: part {} of {} ({} x {}) not drawn (out of video memory?): drawn again in {} part(s)",
+                    part.0,
+                    part.1,
+                    pass.draw.width,
+                    pass.draw.height,
+                    tiles.len()
+                );
+                if let Some(job) = self.snapshots.job.as_mut() {
+                    job.tiles = tiles;
+                    job.next = 0;
+                    job.pixels = Vec::new();
+                    job.hold = None;
+                }
+                return;
+            }
+            log::warn!("photo: part {} of {} not drawn", part.0, part.1);
             self.snapshots.job = None;
             self.snapshots.message = Some((aurora_i18n::tr!("photo-draw-failed").to_owned(), true));
             return;
@@ -908,7 +939,10 @@ impl App {
             && self
                 .snapshots
                 .gpu_cost
-                .failed(u64::from(pass.draw.width) * u64::from(pass.draw.height), renderer.size())
+                .failed(
+                    u64::from(pass.draw.width) * u64::from(pass.draw.height),
+                    snapshot::world_frame(renderer.size(), self.settings.render_scale_percent),
+                )
         {
             let part = (job.next + 1, job.tiles.len());
             let size = job.size;
@@ -1575,7 +1609,10 @@ impl App {
             .video_memory
             .read(&renderer.device)
             .map_or(DEFAULT_TARGET_BYTES, |m| m.budget.saturating_sub(m.usage) / 2);
-        snapshot::pass_pixels(free, per_pixel, renderer.size()).min(self.snapshots.gpu_cost.pass_pixels(renderer.size(), ms))
+        // (the floor is the world frame drawn every frame, at the render
+        // scale: the window's size at 50 % on a 4K screen is four times it)
+        let frame = snapshot::world_frame(renderer.size(), self.settings.render_scale_percent);
+        snapshot::pass_pixels(free, per_pixel, frame).min(self.snapshots.gpu_cost.pass_pixels(frame, ms))
     }
 
     /// LLViewerWindow::playSnapshotAnimAndSound: the snapshot animation and

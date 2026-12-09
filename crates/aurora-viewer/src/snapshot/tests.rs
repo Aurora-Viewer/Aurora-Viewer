@@ -938,3 +938,24 @@ fn a_photo_waits_while_the_drawing_is_paused_then_starts_over_once_the_textures_
     );
     assert_eq!(w.next(at(700) + quality::DETAIL_WAIT, false, 5, 9), PausedPart::Draw);
 }
+
+#[test]
+fn the_world_frame_is_the_window_at_the_render_scale() {
+    assert_eq!(world_frame((1920, 1080), 100), (1920, 1080));
+    // a 4K window drawn at half scale: the live frame is 2 Mpx, not 8
+    assert_eq!(world_frame((3840, 2126), 50), (1920, 1063));
+    // (the scale is clamped like the setting)
+    assert_eq!(world_frame((3840, 2160), 10), (1920, 1080));
+    assert_eq!(world_frame((3840, 2160), 200), (3840, 2160));
+    assert_eq!(world_frame((1, 1), 50), (1, 1));
+}
+
+#[test]
+fn a_tight_card_at_half_scale_plans_passes_of_the_live_frame() {
+    // the log of the failed photo: 483 MB free (half of it for the pass),
+    // 361 bytes a pixel, a 4K window at 50 %
+    let frame = world_frame((3840, 2126), 50);
+    let max = pass_pixels(483 << 20 >> 1, 361, frame);
+    assert_eq!(max, 1920 * 1063);
+    assert!(max < 3840 * 2126);
+}

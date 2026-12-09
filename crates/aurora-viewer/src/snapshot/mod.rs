@@ -528,6 +528,20 @@ pub fn pass_pixels(free_bytes: u64, per_pixel: u64, window: (u32, u32)) -> u64 {
     (free_bytes / per_pixel.max(1)).max(window)
 }
 
+/// The world pixels of the window's live frame, drawn every frame: the
+/// window at the render scale (`render_percent`, 50 to 100). A photo pass
+/// is drawn at 100 %: with the scale at 50 % on a 4K window, the window's
+/// own size is four times what the live frame's targets take, and a floor
+/// at it planned 8 Mpx passes on a card with 500 MB free, whose targets the
+/// video memory refused ("Could not draw the photo").
+pub fn world_frame(window: (u32, u32), render_percent: u32) -> (u32, u32) {
+    let percent = render_percent.clamp(50, 100);
+    (
+        (window.0.saturating_mul(percent) / 100).max(1),
+        (window.1.saturating_mul(percent) / 100).max(1),
+    )
+}
+
 /// Bytes a photo pass takes beyond its render targets, for each pixel: its
 /// own output texture (8-bit RGBA) and the buffer it is read back into.
 pub const PASS_OUTPUT_BYTES: u64 = 8;
