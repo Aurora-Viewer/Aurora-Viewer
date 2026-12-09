@@ -5130,6 +5130,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_FOOTPRINTS_REACH=<m>` | The footprints' distance (32 to 64 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_DEPTH=0\|alt` | Deep snow left out of the depth prepass, as it was drawn before (`alt`: in and out every two seconds) |
+| `AURORA_SNOW_TRAIL_FULL=1\|alt` | The footprints' map drawn afresh whenever its prints change, as before #6118 (`alt`: ten seconds each way) |
 | `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
 | `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |
@@ -5138,6 +5139,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
 | `AURORA_DEMO_WEATHER_OFF=<frame>` | The same trail, then the weather's main switch turned off at this frame, for the run only |
 | `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
+| `AURORA_DEMO_SNOW_WALKERS=<n>[,<laid>[,wide]]` | n walkers circling in the snow about the arrival, after older prints: the footprints of a busy place |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
 | `AURORA_DEMO_STEEP_HILL=1` | A 10 m mound north-east of the plaza, its sides past 45° |
 | `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not; `=deep`: deep snow tinted) |
@@ -5357,7 +5359,21 @@ both open states and the selection count. Capture at frame 620.
   them in place; neither is saved. With `AURORA_PROFILE=1`,
   `g_deep_snow` is the GPU time of its two passes (the depth and the
   colour); it reads 0 with `AURORA_SNOW_DEPTH=0`, whose single pass is
-  counted with the scene. `AURORA_THUNDER_AT=<s>` makes one strike
+  counted with the scene. `AURORA_DEMO_SNOW_WALKERS=<n>[,<laid>[,wide]]`
+  (with `AURORA_SNOW` and `AURORA_SNOW_LYING`) lays `laid` prints (8,000
+  by default) along the circles of n walkers about the arrival at frame
+  300, then the walkers step on at walking pace, each on frames of its own
+  (frame-timed: run it with `AURORA_FPS_LIMIT=60`); `wide` makes every
+  print a moving prim's widest, 2 m round, as moving linksets near the
+  ground press. `40,16000,wide` is the load of #6118: with
+  `AURORA_PROFILE=1`, `g_weather_memory` was 16 ms on an RTX 5090 when
+  every print was drawn again each frame, about 0.13 ms since each is
+  drawn once. `AURORA_SNOW_TRAIL_FULL=1` draws the footprints' map afresh
+  whenever its prints, its square or the shelter map change and every
+  half second, as before #6118 (the picture is the same, the cost is
+  not); `alt` switches every ten seconds in one session and logs each
+  switch (`snow footprints: drawn afresh on every change on|off`), to
+  compare the two's `g_weather_memory` in place. Neither is saved. `AURORA_THUNDER_AT=<s>` makes one strike
   1 km away, `s` seconds after the start, whether Thunder is on or not: its
   flash at once and, for most strikes, a bolt in the sky in its direction,
   then its thunder as sound travels, about 3 s later (heard only with
