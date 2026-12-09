@@ -15041,6 +15041,11 @@ impl App {
         // what the windows outside copy or open leaves with the viewer's
         // own output: the same rules, and one clipboard
         full.platform_output.commands.splice(0..0, self.outside.take_commands());
+        // the links to open go to the system as the reference viewers hand
+        // them over, not through egui-winit's `webbrowser` (open_path.rs)
+        for url in crate::open_path::take_open_urls(&mut full.platform_output.commands) {
+            crate::open_path::open_url(&url);
+        }
         ui::chat::previews::clipboard_update(&ctx, &mut full.platform_output);
         self.inventory_ui.clipboard_output(&full.platform_output.commands);
         self.thumbnail_clipboard_output(&full.platform_output.commands, || gfx.egui_state.clipboard_text());
