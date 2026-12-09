@@ -1,7 +1,37 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/llavatarjoint.cpp, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, llcharacter/lleditingmotion.cpp,
+//   llcharacter/lleditingmotion.h, llcharacter/llheadrotmotion.cpp,
+//   llcharacter/llheadrotmotion.h, llcharacter/llkeyframemotion.cpp,
+//   llcharacter/llkeyframemotion.h, llcharacter/llmotion.cpp,
+//   llcharacter/llmotion.h, llcharacter/llmotioncontroller.cpp,
+//   llcharacter/llmotioncontroller.h, llcharacter/llpose.cpp,
+//   llcharacter/llpose.h, llcommon/llcriticaldamp.cpp, llmath/llmath.h,
+//   llmath/llquaternion.cpp, llmath/xform.h, newview/llcontrolavatar.cpp,
+//   newview/llcontrolavatar.h, newview/llemote.cpp, newview/llemote.h,
+//   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llskinningutil.cpp, newview/llskinningutil.h,
+//   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
+//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml, newview/character/avatar_skeleton.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Skeletal animation: rig built from `avatar_skeleton.xml` (base + Bento
 //! bones), animation asset streaming and per-avatar pose evaluation into
 //! joint palettes (joint world matrices; meshes apply their inverse binds).
 
+mod ground_sit;
+pub(crate) use ground_sit::lowest_contact;
 pub(super) mod grounding;
 mod legacy_grounding;
 mod pointing;
@@ -23,15 +53,21 @@ pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 
 /// Palette entries reserved per skeleton instance: its joints, the anchors
 /// of the objects it wears (anchors.rs), the weights of its live morphs
-/// (live_morphs.rs), then the snow on it (avatar_snow.rs).
-pub const PALETTE_JOINTS: usize = AVATAR_SNOW + 1;
+/// (live_morphs.rs), the snow on it (avatar_snow.rs), then enhanced water
+/// on it (avatar_wet.rs).
+pub const PALETTE_JOINTS: usize = AVATAR_WATER + 1;
 
-/// The palette entry holding how much snow is on the avatar (x of its
-/// first column): after the live morphs' weights.
+/// The first palette entry of the snow on the avatar (a block of
+/// `avatar_snow::ENTRIES` matrices): after the live morphs' weights.
 pub const AVATAR_SNOW: usize = super::live_morphs::WEIGHTS + super::live_morphs::WEIGHT_MATRICES;
 
 // the shaders find them as these (common.wgsl)
+/// The palette entry of enhanced water on the avatar (its water line and
+/// its block of wet memory, avatar_wet.rs `palette_entry`): after the snow.
+pub const AVATAR_WATER: usize = AVATAR_SNOW + super::avatar_snow::ENTRIES;
+
 const _: () = assert!(AVATAR_SNOW == aurora_render::AVATAR_SNOW as usize);
+const _: () = assert!(AVATAR_WATER == aurora_render::AVATAR_WATER as usize);
 const _: () = assert!(PALETTE_JOINTS == aurora_render::PALETTE_STRIDE as usize);
 
 /// First anchor matrix of a palette; the joints are below it.
@@ -616,6 +652,22 @@ pub struct Controller {
     /// Ownership is the saved option, never the availability of a support hit.
     pub(super) aurora_feet: bool,
     placement: grounding::Placement,
+    /// Ground-sit height limit when its correction is on (ground_sit.rs):
+    /// Dynamic ground sit, or our automatic ground hover.
+    pub(super) sit_height: Option<f32>,
+    /// Dynamic ground sit: the limbs fit the ground, and without
+    /// `sit_server` the body height is drawn here too.
+    pub(super) sit_limbs: bool,
+    /// Our automatic ground hover: the height goes to the simulator.
+    pub(super) sit_server: bool,
+    /// Dynamic ground sit's experimental fits: hands, a raised knee, a
+    /// lying back.
+    pub(super) sit_experimental: bool,
+    /// A ground sit's support frame when Aurora feet are off (`ground` is
+    /// then None): for our automatic ground hover, and for Dynamic ground
+    /// sit, which does not need foot placement.
+    pub(super) sit_frame: Option<grounding::Frame>,
+    sit: ground_sit::SitHeight,
     legacy_rot: Vec<Quat>,
     legacy_held: bool,
     ground_handoff: legacy_grounding::Handoff,
@@ -958,6 +1010,19 @@ fn facing(dir: Vec3) -> Option<Quat> {
 }
 
 impl Controller {
+    /// The frame the scene's ground query casts in for this avatar: foot
+    /// placement's, or its ground sit's when foot placement has none (the
+    /// automatic ground hover, Dynamic ground sit without Aurora feet).
+    pub(super) fn support_frame(&self) -> Option<grounding::Frame> {
+        self.ground.or(self.sit_frame)
+    }
+
+    /// The last completed ground-sit solve: its count and the height change
+    /// it asks, for the automatic ground hover.
+    pub(crate) fn ground_sit_solution(&self) -> Option<(u64, f32)> {
+        self.sit.solution()
+    }
+
     /// Dev Toolbox J9: the motions playing, newest first, with their local
     /// time (s) and blend weight.
     pub(crate) fn playing(&self, now: Instant) -> Vec<(Uuid, Arc<BoundAnim>, f64, f32)> {
@@ -1094,6 +1159,7 @@ impl Controller {
         self.constraint_pelvis = Vec3::ZERO;
         self.last_eval = None;
         self.placement = grounding::Placement::default();
+        self.sit = ground_sit::SitHeight::default();
         self.legacy_rot.clear();
         self.legacy_held = false;
         self.ground_handoff = legacy_grounding::Handoff::default();
@@ -1146,6 +1212,7 @@ impl Controller {
         pr.noise_start = pr.noise_start.map(|t| t + d);
         self.last_eval = self.last_eval.map(|t| t + d);
         self.placement.resume(d);
+        self.sit.resume(d);
         self.ground_handoff.resume(d);
         self.pointing.resume(d);
     }
@@ -1932,18 +1999,6 @@ impl Controller {
         if editing || !self.aurora_feet {
             self.placement = grounding::Placement::default();
         }
-        let frame = self.ground.filter(|frame| {
-            self.aurora_feet
-                && !self.control
-                && !self.ik.edit.active
-                && self.poser.is_none()
-                && self.preview_start.is_none()
-                && (frame.standing_anchor || frame.velocity_z.abs() < 0.5)
-                && !self
-                    .motions
-                    .iter()
-                    .any(|motion| motion.stop.is_none() && grounding::unplanted(motion.id, frame.standing_anchor))
-        });
         let fallback;
         let skeleton = match base {
             Some(base) => base,
@@ -1955,6 +2010,99 @@ impl Controller {
                 &fallback
             }
         };
+        // A ground sit, not the stand drawn over an owned anchor sit.
+        let ground_sit = self.ground.or(self.sit_frame).zip(self.sit_height).filter(|(frame, _)| {
+            !frame.standing_anchor
+                && self
+                    .motions
+                    .iter()
+                    .any(|motion| motion.stop.is_none() && motion.id == crate::ao::State::GroundSit.motion())
+        });
+        let sit = if editing {
+            self.sit = ground_sit::SitHeight::default();
+            None
+        } else {
+            let source = ground_sit.map(|_| rig.world_with(source_rotations, pelvis_offset, &local_pos, &skeleton.scale));
+            let input = ground_sit.zip(source.as_deref()).map(|((frame, max_height), world)| {
+                // Only motions that can move a contact: mesh heads and hands
+                // play short face/hand one-shots all the time, and each would
+                // otherwise restart the solve before it completes.
+                let arms: &[&str] = if self.sit_limbs && self.sit_experimental {
+                    &ground_sit::ARM_JOINTS
+                } else {
+                    &[]
+                };
+                let contact: Vec<usize> = ground_sit::CONTACT_JOINTS
+                    .iter()
+                    .chain(arms)
+                    .filter_map(|name| rig.names.get(*name).copied())
+                    .collect();
+                let mut signature = std::hash::DefaultHasher::new();
+                let mut settled = true;
+                for motion in &self.motions {
+                    if !motion.anim.signature.iter().any(|(joint, _)| contact.contains(joint)) {
+                        continue;
+                    }
+                    if motion.stop.is_none() {
+                        std::hash::Hash::hash(&motion.id, &mut signature);
+                        settled &= motion.weight >= 0.999;
+                    } else {
+                        settled &= motion.weight <= 0.001;
+                    }
+                }
+                ground_sit::Input {
+                    world,
+                    frame,
+                    signature: std::hash::Hasher::finish(&signature),
+                    settled,
+                    feet_available: self.aurora_feet && allowed.iter().all(|allowed| *allowed),
+                    legs_available: allowed,
+                    limbs: self.sit_limbs,
+                    server: self.sit_server,
+                    experimental: self.sit_limbs && self.sit_experimental,
+                    reference_offset: self.pelvis_offset.map_or(Vec3::ZERO, |_| -pelvis_rest),
+                    max_height,
+                }
+            });
+            self.sit.update(rig, skeleton, input, now, &ground)
+        };
+        // A sit standing on its soles (a squat) is foot placement's, like a
+        // stand: its sole offset joins the source pose before placement.
+        let planted_sit = ground_sit.is_some() && sit.is_some_and(|sit| sit.planted);
+        // A rigid sit's floating legs and resting hands, brought to their own
+        // ground (a slope's downhill knee or foot, a hand on the slope), on
+        // top of the animated pose.
+        let fitted_legs;
+        let source_rotations = match sit {
+            Some(sit) if sit.fitted().next().is_some() => {
+                let mut rotations = source_rotations.to_vec();
+                for (joint, swing) in sit.fitted() {
+                    if let Some(rotation) = rotations.get_mut(joint) {
+                        *rotation = (swing * *rotation).normalize();
+                    }
+                }
+                fitted_legs = rotations;
+                fitted_legs.as_slice()
+            }
+            _ => source_rotations,
+        };
+        let (pelvis_offset, sit_pelvis) = match sit {
+            Some(sit) if planted_sit => (pelvis_offset + sit.pelvis, Vec3::ZERO),
+            sit => (pelvis_offset, sit.map_or(Vec3::ZERO, |sit| sit.pelvis)),
+        };
+        let frame = self.ground.filter(|frame| {
+            let standing = frame.standing_anchor || planted_sit;
+            self.aurora_feet
+                && !self.control
+                && !self.ik.edit.active
+                && self.poser.is_none()
+                && self.preview_start.is_none()
+                && (standing || frame.velocity_z.abs() < 0.5)
+                && !self
+                    .motions
+                    .iter()
+                    .any(|motion| motion.stop.is_none() && grounding::unplanted(motion.id, standing))
+        });
         let corrected = self
             .aurora_feet
             .then(|| {
@@ -2004,6 +2152,7 @@ impl Controller {
         let (rotations, pelvis) = transitioned.as_ref().map_or((selected, selected_pelvis), |pose| {
             (pose.rotations.as_slice(), pelvis_offset + pose.pelvis)
         });
+        let pelvis = pelvis + sit_pelvis;
         // Explicit contacts and authored poses take precedence over automatic
         // foot placement; keep all corrections out of the animation blend state.
         if self.ik.edit.active {
@@ -2294,7 +2443,7 @@ impl AnimStreamer {
                 let path = crate::cache::path(&self.cache_dir, "anim", &id, "anim");
                 let tx = self.tx.clone();
                 let rig = rig.clone();
-                jobs.spawn(move || {
+                jobs.kept().spawn(move || {
                     // (a failed parse counts as a failure: retried later)
                     let a = super::jobs::caught(|| {
                         let a = aurora_assets::anim::parse_animation_with_constraints(&d).ok();

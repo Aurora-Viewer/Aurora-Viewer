@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Enhancer orchestration. No position prediction is changed on a real grid.
 use super::*;
 use crate::movement::{Frame, Style};
@@ -496,8 +507,19 @@ impl App {
                 .map(|g| g[0])
                 .or(frame.ground)
                 .unwrap_or(level - 20.0);
-            aurora_render::water_effects::surface_level(position.truncate(), time, self.settings.water_effects.render(), level, ground)
-                - level
+            let at = self
+                .scene
+                .lists
+                .water_ground
+                .sea_point(position.truncate(), &self.scene.lists.water_sea, level - ground);
+            aurora_render::water_effects::surface_level(
+                position.truncate(),
+                time,
+                self.settings.water_effects.render(),
+                &self.scene.lists.water_sea,
+                level,
+                &at,
+            ) - level
         });
         self.world.water_float.update(
             self.world.main_region.unwrap_or(0),

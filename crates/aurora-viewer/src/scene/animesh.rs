@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llcontrolavatar.cpp, newview/llcontrolavatar.h,
+//   newview/llface.cpp, newview/llface.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h, newview/llvovolume.cpp, newview/llvovolume.h,
+//   newview/pipeline.cpp
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Independent animated-object skeletons, following LLVOVolume::isAnimatedObject,
 //! LLControlAvatar::updateAnimations and LLVOAvatar::updateAttachmentOverrides
 //! (indra/newview/llvovolume.cpp, llcontrolavatar.cpp, llvoavatar.cpp, LGPL 2.1).
@@ -12,7 +26,7 @@ use uuid::Uuid;
 /// The linkset root owns the control skeleton even when its parent is an avatar.
 /// A flag on a child cannot turn a regular attachment into an animated object.
 pub fn owner(objects: &ObjectStore, mut idx: usize) -> Option<(Uuid, usize)> {
-    for _ in 0..16 {
+    for _ in 0..crate::world::objects::MAX_PARENT_DEPTH {
         let o = objects.get(idx)?;
         if o.is_avatar() {
             return Some((o.full_id, idx));
@@ -29,12 +43,25 @@ pub fn owner(objects: &ObjectStore, mut idx: usize) -> Option<(Uuid, usize)> {
     None
 }
 
+/// The avatar wearing the animated linkset whose skeleton `owner` (its
+/// root, `owner`'s first answer) drives: none for an avatar's own skeleton
+/// or an animesh standing free. A worn animesh (a tail, wings, a pet on the
+/// shoulder) takes its wearer's weather, as the rest of what it wears.
+pub fn wearer(objects: &ObjectStore, owner: &Uuid) -> Option<Uuid> {
+    let o = objects.get(objects.index_of_uuid(owner)?)?;
+    if o.is_avatar() || o.parent_id == 0 {
+        return None;
+    }
+    let parent = objects.get(objects.parent_of(o)?)?;
+    parent.is_avatar().then_some(parent.full_id)
+}
+
 /// Includes an animesh's root mesh, excludes other skeletons and their children.
 ///
 /// Same members as keeping the descendants whose `owner` is `root`, without
 /// walking up from each one: below a member, a child belongs to another
 /// skeleton only when it is an avatar, or an animated linkset root worn by
-/// the avatar `root`; `owner` gives up beyond 16 levels.
+/// the avatar `root`; `owner` gives up beyond `MAX_PARENT_DEPTH` levels.
 pub fn members(objects: &ObjectStore, root: usize) -> Vec<usize> {
     let mut result = Vec::new();
     let Some(r) = objects.get(root) else {
@@ -575,11 +602,11 @@ impl super::Scene {
             }
         }
         if demo.soft_mask {
-            // pelvis shell: a Mask-classified soft fringe that must Blend when
-            // rigged (LLFace::canRenderAsMask never auto-masks skinned faces)
+            // a flat shell around the hips, its texture on the strip whose
+            // alpha fades (`crate::demo::TEX_SOFT_MASK`)
             meshes.push((
                 crate::demo::SOFT_MASK_MESH,
-                vec![sphere("mPelvis", Vec3::new(0.0, 0.0, -0.02), Vec3::new(0.12, 0.1, 0.14))],
+                vec![sphere("mPelvis", Vec3::new(0.0, 0.0, 0.02), Vec3::new(0.17, 0.2, 0.1))],
             ));
         }
         for (id, faces) in meshes {
@@ -810,7 +837,6 @@ impl super::Scene {
     }
 
     pub fn install_demo_animesh(&mut self, renderer: &mut aurora_render::Renderer) {
-        use super::jobs::JobResult;
         self.install_demo_animesh_mesh(renderer, crate::demo::ANIMESH_MESH);
         if crate::demo::animesh_points() {
             self.install_demo_point_mesh(renderer);
@@ -845,29 +871,7 @@ impl super::Scene {
         }
         self.textures
             .acquire(renderer, crate::demo::ANIMESH_TEXTURE, super::textures::TexSource::Asset);
-        let mut rgba = Vec::new();
-        for y in 0..32 {
-            for x in 0..32 {
-                let alpha = if x < 4 || y < 4 || x > 27 || y > 27 {
-                    0
-                } else if x < 6 || y < 6 || x > 25 || y > 25 {
-                    100
-                } else {
-                    255
-                };
-                rgba.extend([255, 255, 255, alpha]);
-            }
-        }
-        self.textures.on_job(JobResult::Texture {
-            id: crate::demo::ANIMESH_TEXTURE,
-            discard: 0,
-            pick_mask: super::textures::PickMask::from_rgba(32, 32, &rgba),
-            mips: vec![(32, 32, rgba)],
-            staged: None,
-            alpha: super::jobs::AlphaKind::Blend,
-            alpha_channel: true,
-            sculpt: None,
-        });
+        self.textures.feed_demo_animesh();
     }
 }
 
@@ -910,6 +914,17 @@ mod tests {
         assert!(!human.contains(&index(&w, 9203)));
         assert!(members(&w.objects, index(&w, 9200)).contains(&index(&w, 9200)));
         assert_eq!(members(&w.objects, index(&w, 9201)).len(), 2);
+    }
+
+    /// A worn animesh takes its wearer's weather; an avatar's own skeleton
+    /// and an animesh standing on the ground have no wearer.
+    #[test]
+    fn a_worn_animesh_has_its_wearer_and_a_free_one_none() {
+        let w = fixture();
+        let id = |local| w.objects.get(index(&w, local)).expect("fixture object").full_id;
+        assert_eq!(wearer(&w.objects, &id(9203)), Some(id(9001)));
+        assert_eq!(wearer(&w.objects, &id(9200)), None);
+        assert_eq!(wearer(&w.objects, &id(9001)), None);
     }
 
     /// `members` by its definition: the descendants whose `owner` is `root`.

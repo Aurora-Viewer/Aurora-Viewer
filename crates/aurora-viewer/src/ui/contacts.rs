@@ -1,7 +1,45 @@
-//! Contacts window, port of Firestorm's FSFloaterContacts and
-//! FSPanelContactSets (indra/newview/fsfloatercontacts.cpp,
-//! fspanelcontactsets.cpp, floater_fs_contacts.xml,
-//! panel_fs_contacts_{friends,groups,sets}.xml, originally LGPL 2.1): the
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloateraddtocontactset.cpp,
+//   newview/fsfloatercontactsetconfiguration.cpp,
+//   newview/fsfloatercontactsetconfiguration.h,
+//   newview/fspanelcontactsets.cpp, newview/fspanelcontactsets.h
+//     (C) 2013 Cinder Roxley @ Second Life
+//     Boost Software License 1.0
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/llavataractions.cpp, newview/llavataractions.h, llui/llbutton.cpp,
+//   llui/llbutton.h, newview/llfloateravatarpicker.cpp,
+//   newview/llfloateravatarpicker.h, newview/llfloatergroupinvite.cpp,
+//   newview/llfloatergroupinvite.h, llrender/llfontgl.cpp,
+//   llrender/llfontgl.h, newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgrouplist.cpp, newview/llgrouplist.h, llui/llmultifloater.cpp,
+//   llui/llmultifloater.h, llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h,
+//   newview/roles_constants.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Contacts window, port of Firestorm's FSFloaterContacts
+//! (indra/newview/fsfloatercontacts.cpp, floater_fs_contacts.xml,
+//! panel_fs_contacts_{friends,groups,sets}.xml, originally LGPL 2.1) and
+//! FSPanelContactSets (fspanelcontactsets.cpp, originally under the Boost
+//! Software License, Copyright (C) 2013 Cinder Roxley: its notice is at the
+//! top of `ui/people/sets.rs` and in NOTICE.md): the
 //! first tab of the Conversations window (or its own window once torn off,
 //! ContactsTornOff) with three tabs:
 //! - "Friends": the friend list (multi-selection, online first, configurable
@@ -289,13 +327,13 @@ impl ContactsUi {
         self.group_filter = text.to_owned();
     }
 
-    /// "Add..." of the friend list: the resident picker.
+    /// "Add…" of the friend list: the resident picker.
     pub fn pick_new_friend(&mut self) {
         self.pick_for = Some(PickFor::Friend);
         self.picker.open(PICKER_ID, false);
     }
 
-    /// "Become friends" of any menu (AddFriendWithMessage).
+    /// "Add friend" of any menu (AddFriendWithMessage).
     pub fn ask_friendship(&mut self, to: Uuid) {
         self.dialog = Some(Dialog::Friendship {
             to,
@@ -303,7 +341,7 @@ impl ContactsUi {
         });
     }
 
-    /// "Remove this friend" of any menu (RemoveFromFriends).
+    /// "Remove friend" of any menu (RemoveFromFriends).
     pub fn ask_remove_friend(&mut self, id: Uuid) {
         self.dialog = Some(Dialog::RemoveFriends(vec![id]));
     }
@@ -356,7 +394,7 @@ impl ContactsUi {
         self.dialog = Some(Dialog::ModifyRights { friend, rights, grant });
     }
 
-    /// "Add..." of a contact set: the resident picker, several at once.
+    /// "Add…" of a contact set: the resident picker, several at once.
     pub fn pick_for_set(&mut self, set: &str) {
         self.pick_for = Some(PickFor::Set(set.to_owned()));
         self.picker.open(PICKER_ID, true);
@@ -836,10 +874,10 @@ pub fn window(
 
 /// The resident picker of the contacts window: what it was opened for.
 enum PickFor {
-    /// "Add..." of the friend list (LLFloaterAvatarPicker with
+    /// "Add…" of the friend list (LLFloaterAvatarPicker with
     /// isItemsFreeOfFriends).
     Friend,
-    /// "Add..." of a contact set.
+    /// "Add…" of a contact set.
     Set(String),
 }
 
@@ -1306,7 +1344,7 @@ fn friend_menu(
     }
 }
 
-/// "Options..." of the friend list menu: columns, sort, name format,
+/// "Options…" of the friend list menu: columns, sort, name format,
 /// and Legacy list presentation (onColumnDisplayModeChanged keeps one name
 /// column). These options never affect Aurora's rich rows.
 fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut ContactsSettings) {
@@ -2359,34 +2397,22 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
             } else {
                 usize::MAX
             };
-            let message_field = matches!(
-                d,
-                Dialog::Friendship { .. } | Dialog::TeleportRequest { .. } | Dialog::OfferTeleport { .. }
-            );
-            let hint = if message_field {
-                aurora_i18n::tr!("ui-contacts-message-hint")
-            } else {
-                aurora_i18n::tr!("ui-contacts-enter-to-confirm")
-            };
-            let buf = match d {
+            // (a message may stay empty; a set's or an alias's name may not)
+            let (buf, optional) = match d {
                 Dialog::Friendship { message, .. } | Dialog::TeleportRequest { message, .. } | Dialog::OfferTeleport { message, .. } => {
-                    message
+                    (message, true)
                 }
-                Dialog::AddSet(s) => s,
-                Dialog::SetAlias { alias, .. } => alias,
+                Dialog::AddSet(s) => (s, false),
+                Dialog::SetAlias { alias, .. } => (alias, false),
                 _ => unreachable!("dialog without input"),
             };
-            let r = ui
-                .add(
-                    egui::TextEdit::singleline(buf)
-                        .char_limit(limit)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(hint.to_owned()),
-                )
-                .on_hover_text(aurora_i18n::tr!("ui-contacts-enter-to-confirm"));
-            // Enter while the field has focus (or just gave it up) confirms —
-            // same pattern as script search. Relying on lost_focus alone missed
-            // presses that left the field focused, so Send never ran.
+            let mut field = egui::TextEdit::singleline(buf).char_limit(limit).desired_width(f32::INFINITY);
+            if optional {
+                field = field.hint_text(aurora_i18n::tr!("ui-contacts-message-optional-hint"));
+            }
+            let r = ui.add(field).on_hover_text(aurora_i18n::tr!("ui-contacts-enter-confirms-tip"));
+            // Enter in the field answers as the main button does, whether
+            // the field still holds the focus or has just given it up
             if (r.has_focus() || r.lost_focus()) && widgets::enter_pressed(ui) {
                 done = Some(true);
             }

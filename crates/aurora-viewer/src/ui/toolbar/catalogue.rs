@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertoybox.cpp, newview/llfloatertoybox.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/commands.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The commands of the "Toolbar buttons" window: Firestorm's toybox
 //! (indra/newview/app_settings/commands.xml, the commands with
 //! `available_in_toybox`, originally LGPL 2.1) and Aurora's own (friends,
@@ -75,7 +89,7 @@ pub const COMMANDS: &[Command] = commands![
     "texture_library", "stack-2-filled", "texture-library-title", true;
     "gestures", "Command_Gestures_Icon", "gesture-title", true;
     "appearance", "Command_Appearance_Icon", "common-appearance", true;
-    "avatar_studio", "man-filled", "avatar-studio-title", true;
+    "avatar_studio", "accessible-filled", "avatar-studio-title", true;
     "search", "Command_Search_Icon", "search-title", true;
     "places", "Command_Places_Icon", "common-places", true;
     "snapshot", "Command_Snapshot_Icon", "photo-title", true;

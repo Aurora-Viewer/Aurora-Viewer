@@ -1,6 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llgiveinventory.cpp, newview/llgiveinventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Outgoing inventory offers use a reliable IM. Its transport receipt confirms
 //! the simulator saw the message; only a separate resident reply accepts it.
 use super::{Inventory, actions};
+use crate::world::chat_log::service::message::LiveContext;
 use aurora_net::{
     InventoryOfferStatus, NetCommand,
     inventory::{InvItem, ais::ItemReads},
@@ -24,6 +36,10 @@ struct Pending {
     recipient: Uuid,
     name: String,
     folder: bool,
+    /// The Chat Service boundary taken before the offer left
+    /// (History::outgoingContext), for its capture once it is confirmed
+    /// (`World::inventory_offer_sent`, #4891).
+    context: Option<LiveContext>,
     originals: HashMap<Uuid, Uuid>,
     state: State,
 }
@@ -66,7 +82,12 @@ impl Feedback {
 }
 
 pub(crate) enum Effect {
-    Sent { recipient: Uuid, name: String, folder: bool },
+    Sent {
+        recipient: Uuid,
+        name: String,
+        folder: bool,
+        context: Option<LiveContext>,
+    },
     Feedback(Feedback),
     Check(Box<NetCommand>),
 }
@@ -118,6 +139,7 @@ impl Inventory {
         recipient: Uuid,
         root: Uuid,
         bucket: Vec<u8>,
+        context: Option<LiveContext>,
     ) -> Result<NetCommand, Feedback> {
         let session = session.ok_or(Feedback::Unsent)?;
         let ids: Vec<_> = bucket
@@ -152,6 +174,7 @@ impl Inventory {
                 recipient,
                 name,
                 folder,
+                context,
                 originals: reappeared,
                 state: State::Retry,
             };
@@ -174,6 +197,7 @@ impl Inventory {
             recipient,
             name: name.clone(),
             folder,
+            context,
             originals,
             state: State::Sending {
                 receipt: rx,
@@ -266,6 +290,7 @@ impl Inventory {
                                 recipient: p.recipient,
                                 name: std::mem::take(&mut p.name),
                                 folder: p.folder,
+                                context: p.context.take(),
                             });
                             let ids = p
                                 .originals

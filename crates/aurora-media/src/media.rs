@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llwindow/llkeyboardmacosx.cpp, llwindow/llkeyboardmacosx.h,
+//   newview/llmimetypes.cpp, newview/llmimetypes.h,
+//   llplugin/llpluginclassmedia.cpp, llplugin/llpluginclassmedia.h,
+//   llplugin/llpluginclassmediaowner.h, llcommon/llsdutil.cpp,
+//   llcommon/llsdutil.h, newview/llviewermedia.cpp,
+//   llwindow/llwindowmacosx.cpp, llwindow/llwindowmacosx.h,
+//   llwindow/llwindowsdl.cpp, llwindow/llwindowsdl.h,
+//   media_plugins/cef/media_plugin_cef.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/mime_types.xml,
+//   newview/skins/default/xui/en/mime_types_linux.xml,
+//   newview/skins/default/xui/en/mime_types_mac.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! One media instance (LLPluginClassMedia): size negotiation with the
 //! plugin, shared-memory pixels, dirty rectangles, status / navigation /
 //! time events, input forwarding and transport controls.

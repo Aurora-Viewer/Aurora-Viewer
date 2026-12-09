@@ -1,5 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llcircuit.cpp, llmessage/llcircuit.h, newview/llstartup.cpp,
+//   newview/llstartup.h, llmessage/message.cpp, llmessage/message.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Reliable UDP circuit bookkeeping (port of the essentials of
-//! `llmessage/llcircuit.cpp`): sequence numbers, resends, acks, dedupe.
+//! `llmessage/llcircuit.cpp`, originally LGPL 2.1): sequence numbers,
+//! resends, acks, dedupe.
 
 use crate::circuit_socket::DatagramOut;
 use crate::packet_loss::PacketLoss;
@@ -131,6 +144,12 @@ pub struct Circuit {
 }
 
 impl Circuit {
+    /// Acks waiting to go out (tests).
+    #[cfg(test)]
+    pub fn pending_ack_count(&self) -> usize {
+        self.pending_acks.len()
+    }
+
     pub fn new(addr: SocketAddr) -> Self {
         Self {
             addr,

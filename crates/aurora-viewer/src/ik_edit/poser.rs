@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloaterreg.cpp, llui/llfloaterreg.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
+//   newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Photo posing over the current shaped Bento rig, independent of simulator motions.
 //! Reference: fsfloaterposer.cpp / fsposeranimator.cpp, local joint frames and consent.
 use super::*;
@@ -209,7 +225,7 @@ pub(super) struct State {
     /// what a close that stops the pose would lose.
     edited_total: usize,
     /// The window's close waits for the confirmation (Minimize or Close
-    /// anyway), and its "Don't ask again" ticked.
+    /// anyway), and its "Don’t ask again" ticked.
     close_asked: bool,
     close_dont_ask: bool,
     /// How the compact window's Load list loads a pose.
@@ -299,8 +315,8 @@ pub(super) fn inner_bone(name: &str) -> bool {
 pub(super) fn optional_bone(name: &str) -> bool {
     ["Wing", "Tail", "HindLimb"].iter().any(|part| name.contains(part))
 }
-pub(super) const FULL_WINDOW: &str = "poser";
-pub(super) const COMPACT_WINDOW: &str = "poser-compact";
+pub(crate) const FULL_WINDOW: &str = "poser";
+pub(crate) const COMPACT_WINDOW: &str = "poser-compact";
 pub(super) fn window_id(compact: bool) -> &'static str {
     if compact { COMPACT_WINDOW } else { FULL_WINDOW }
 }

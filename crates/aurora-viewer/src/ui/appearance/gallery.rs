@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/lloutfitgallery.cpp, newview/lloutfitslist.cpp,
+//   newview/llpanelwearing.cpp, newview/llpanelwearing.h
+//     Copyright (C) 2010-2015, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLOutfitGalleryContextMenu / LLOutfitContextMenu (Firestorm
 //! lloutfitgallery.cpp, lloutfitslist.cpp, menu_gallery_outfit_tab.xml, LGPL 2.1).
 
@@ -188,7 +201,7 @@ pub(super) fn can_copy_list(inv: &Inventory, id: Uuid) -> bool {
     outfit_list(inv, id).is_some()
 }
 
-/// "Copy outfit list to clipboard" of the outfit `id`: the names and
+/// "Copy outfit list" of the outfit `id`: the names and
 /// creators of its items, once their names are known (`finish_copy`).
 pub(super) fn copy_list(ctx: &egui::Context, world: &World, st: &mut AppearanceUi, id: Uuid) {
     let inv = &world.inventory;

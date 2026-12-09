@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
+//   newview/llstartup.cpp, newview/llstartup.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Restoring the outfit at login, as LLAppearanceMgr::updateAppearanceFromCOF
 //! (callAfterCOFFetch in llstartup.cpp) does: fetch the Current Outfit
 //! folder, wear the objects it links to that are not worn yet

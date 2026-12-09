@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventoryicon.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! UI icons: Tabler SVGs (MIT, see assets/icons/tabler/LICENSE), rasterized
 //! at startup as white alpha masks so they can be tinted with the skin
 //! palette. Names follow Tabler: `eye-off` is the outline icon, `eye-filled`
@@ -56,6 +67,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "cake",
     "camera-cog",
     "camera-off",
+    "capture-off",
     "chart-line",
     "check",
     "chevron-down",
@@ -106,6 +118,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "grid-3x3",
     "grip-horizontal",
     "grip-vertical",
+    "hammer",
     "hammer-off",
     "hand-grab",
     "hand-move",
@@ -181,6 +194,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "rotate-clockwise-2",
     "route",
     "rss",
+    "ruler-2",
     "run",
     "scan-eye",
     "select-all",
@@ -205,6 +219,7 @@ const OUTLINE: &[(&str, &[u8])] = svg_list!(
     "square",
     "star",
     "stack-2",
+    "ruler",
     "stopwatch",
     "stretching",
     "sun-moon",
@@ -290,7 +305,9 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "calendar",
     "calendar-event",
     "camera",
+    "capture",
     "car",
+    "car-suv",
     "caret-down",
     "caret-left",
     "caret-right",
@@ -334,6 +351,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "dots",
     "download",
     "droplet",
+    "droplets",
     "edit",
     "external-link",
     "eye",
@@ -348,6 +366,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "filter",
     "filters",
     "flag",
+    "flag-2",
     "flask",
     "folder",
     "folder-open",
@@ -356,6 +375,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "ghost",
     "ghost-2",
     "gift",
+    "globe",
     "grid-pattern",
     "hanger-2",
     "headphones",
@@ -399,6 +419,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "lock",
     "lock-square-rounded",
     "man",
+    "windsock",
     "woman",
     "mail",
     "map-pin",
@@ -516,6 +537,7 @@ const FILLED: &[(&str, &[u8])] = svg_list!(
     "square-rounded-plus",
     "stack",
     "star",
+    "speedboat",
     "steering-wheel",
     "stack-2",
     "sun",

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewermenufile.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! User-requested layouts over the shared toolbar and interface-look settings.
 //! The traditional command order follows skins/default/toolbars.xml and the
 //! native upload types follow indra/newview/llviewermenufile.cpp.
@@ -193,6 +204,38 @@ mod tests {
         let toolbar = settings.toolbar.as_ref().expect("the Legacy layout");
         assert!(toolbar.locked, "still locked");
         assert_eq!(toolbar.left, Preset::Legacy.layout(&Layout::default()).left);
+    }
+
+    /// An interface changes the interface only, never the colors, opacities
+    /// or color vision aid chosen by the user (reported 2026-12-01).
+    #[test]
+    fn no_interface_touches_the_chosen_colors() {
+        let mut chosen = Settings::default();
+        chosen.interface_colors.accent = Some([1, 2, 3, 255]);
+        chosen.interface_colors.surface = Some([4, 5, 6, 255]);
+        chosen.interface_colors.text = Some([7, 8, 9, 255]);
+        chosen.colors.chat_direct = [10, 11, 12, 255];
+        chosen.color_blindness_strength = 0.5;
+        chosen.window_opacity_active = 0.5;
+        chosen.bar_opacity = 0.5;
+        chosen.menu_opacity = 0.5;
+        let kept = |s: &Settings| {
+            serde_json::json!([
+                s.interface_colors,
+                s.colors,
+                s.color_blindness,
+                s.color_blindness_strength,
+                s.window_opacity_active,
+                s.window_opacity_inactive,
+                s.bar_opacity,
+                s.menu_opacity,
+            ])
+        };
+        let mut settings = chosen.clone();
+        for preset in Preset::ALL.into_iter().chain(Preset::ALL) {
+            assert!(preset.apply(&mut settings, &Layout::default()));
+            assert_eq!(kept(&settings), kept(&chosen), "{preset:?}");
+        }
     }
 
     /// The built-in interfaces are the human's saved layouts (2026-11-26),

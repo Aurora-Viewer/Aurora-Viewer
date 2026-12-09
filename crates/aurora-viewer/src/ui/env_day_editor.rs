@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatereditextdaycycle.cpp, newview/llfloatereditextdaycycle.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Day cycle editor: Firestorm's LLFloaterEditExtDayCycle
 //! (newview/llfloatereditextdaycycle.cpp, floater_edit_ext_day_cycle.xml),
 //! in its inventory, parcel and region contexts. Top to bottom like the
@@ -995,7 +1006,7 @@ impl DayEditorUi {
                 ui.set_width(380.0);
                 ui.label(RichText::new(aurora_i18n::tr!("common-save-as")).size(17.0).strong().color(p.ink));
                 ui.add_space(6.0);
-                ui.label(aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("ui-env-editor-save-as-prompt"));
                 ui.add_space(8.0);
                 crate::ui::widgets::restricted_text_field(ui, true, &mut name, crate::ui::widgets::TextPolicy::Ascii, |b, _| {
                     egui::TextEdit::singleline(b).desired_width(f32::INFINITY).char_limit(63)

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llprimitive/llmaterialtable.cpp, llprimitive/llmaterialtable.h,
+//   newview/llpanelvolume.cpp, newview/llpanelvolume.h,
+//   llprimitive/llprimitive.cpp, llprimitive/llprimitive.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llvovolume.cpp, newview/llvovolume.h, llprimitive/material_codes.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Features tab ("Features", LLPanelVolume, indra/newview/llpanelvolume.cpp,
 //! originally LGPL 2.1): animated mesh, flexible path, light (and its
 //! projector texture), reflection probe, physics shape and material.
@@ -168,22 +183,23 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
         });
     });
 
-    let animated = extra.extended_mesh_flags.unwrap_or(0) & EXTENDED_MESH_ANIMATED != 0;
+    let animated_mesh = tool.animated_mesh_root(world);
+    let animated = animated_mesh.is_some_and(|(_, flags, _)| flags & EXTENDED_MESH_ANIMATED != 0);
     if let Some(v) = check(
         ui,
         p,
         animated,
         false,
         aurora_i18n::tr!("build-ui-features-animated-mesh"),
-        tool.animated_mesh_editable(world),
-    ) {
-        let flags = extra.extended_mesh_flags.unwrap_or(0);
+        animated_mesh.is_some_and(|(_, _, editable)| editable),
+    ) && let Some((root, flags, true)) = animated_mesh
+    {
         let f = if v {
             flags | EXTENDED_MESH_ANIMATED
         } else {
             flags & !EXTENDED_MESH_ANIMATED
         };
-        tool.set_extra(world, idx, Extra::ExtendedMesh(Some(f)));
+        tool.set_extra(world, root, Extra::ExtendedMesh(Some(f)));
     }
     let (flexibility, open) = (aurora_i18n::tr!("build-ui-features-flexibility"), flexible);
     feature_group(
@@ -766,6 +782,7 @@ mod tests {
     #[test]
     fn a_projector_the_agent_cannot_copy_leaves_the_target_its_own() {
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = uuid::Uuid::from_u128(0x11a0);
         let map = uuid::Uuid::from_u128(0x11a1);
         let image = Some(aurora_prim::extra::LightImageParams {
             texture: map,

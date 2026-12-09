@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The cards under the links of a conversation (`link_preview.rs` decides,
 //! downloads and decodes): a picture, an animated GIF or WebP, a YouTube
 //! video or a video file of a trusted site (#983) that plays in its card or
@@ -331,6 +343,18 @@ impl Previews {
 
     pub fn enlarged(&self) -> bool {
         self.lightbox.is_some()
+    }
+
+    /// Escape pressed in the window `pressed_in` (`None`: the viewer's own)
+    /// is the enlarged picture's, which closes on it: the key does nothing
+    /// else. The picture is in the window Conversations is drawn in; Escape
+    /// pressed in another window keeps its own use (with Conversations
+    /// outside, it did nothing at all in the viewer's window while a
+    /// picture was enlarged).
+    pub fn takes_escape(&self, ctx: &egui::Context, pressed_in: Option<egui::ViewportId>) -> bool {
+        let owner = egui::Id::unique("conversations");
+        let shown_in = crate::ui::widgets::floater_outside(ctx, owner).then(|| crate::outside::viewport(owner));
+        self.enlarged() && pressed_in == shown_in
     }
 
     pub fn image_window_open(&self) -> bool {

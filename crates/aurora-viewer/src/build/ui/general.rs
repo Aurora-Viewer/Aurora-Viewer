@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   newview/llpanelpermissions.cpp, newview/llpanelpermissions.h,
+//   newview/llpanelprofile.cpp, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/llsidepaneltaskinfo.cpp,
+//   newview/llsidepaneltaskinfo.h, llui/llurlentry.cpp,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   llprimitive/object_flags.h, newview/roles_constants.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/skins/default/xui/en/menu_url_group.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! General tab (LLPanelPermissions, indra/newview/llpanelpermissions.cpp,
 //! originally LGPL 2.1): name, description, creator / owner / previous
 //! owner, group, share / deed, click action, sale, object key, search,
@@ -348,9 +372,10 @@ pub(crate) fn property_dialogs(ctx: &egui::Context, p: &Palette, tool: &mut Buil
 
 fn name_description_fields(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &World, props: &[ObjectProps], modify: bool) {
     let legacy = super::legacy::active(ui);
-    for (field, title, limit, description) in [
-        ("name", aurora_i18n::tr!("common-name-2"), 63, false),
-        ("desc", aurora_i18n::tr!("common-description"), 127, true),
+    use super::name_focus::Which;
+    for (field, which, title, limit, description) in [
+        ("name", Which::Name, aurora_i18n::tr!("common-name-2"), 63, false),
+        ("desc", Which::Desc, aurora_i18n::tr!("common-description"), 127, true),
     ] {
         let current = if props.len() == 1 {
             if description {
@@ -370,9 +395,10 @@ fn name_description_fields(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool,
             };
             let width = ui.available_width();
             // Read only without the modify right, still selectable.
-            // Stable id: an empty click focuses this row (name_focus,
+            // Stable id, scoped to this window (Object > Profile draws
+            // General too): an empty click focuses this row (name_focus,
             // LLLineEditor::setFocus when select_on_focus is set).
-            let field_id = super::name_focus::field_id(field);
+            let field_id = super::name_focus::field_id(ui, which);
             let r =
                 crate::ui::widgets::restricted_text_field(ui, modify, &mut v, crate::ui::widgets::TextPolicy::PrintableNoPipe, |b, _| {
                     egui::TextEdit::singleline(b)
@@ -381,7 +407,7 @@ fn name_description_fields(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool,
                         .char_limit(limit)
                         .hint_text(hint)
                 });
-            super::name_focus::remember_value(ui.ctx(), field, &v);
+            super::name_focus::shown(ui, which, &r, modify, &v);
             if description {
                 r.clone().on_hover_text(aurora_i18n::tr!("build-ui-general-127-bytes-maximum"));
             } else {
@@ -415,6 +441,25 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     if !root_selected {
         targets = tool.sel_prims(world);
     }
+    // Name and description follow every selected prim when Edit Linked Parts
+    // is on, root included (#5442). Permissions, owner and sale stay on the
+    // roots collected above.
+    let name_targets = if tool.selection_linked {
+        tool.sel_prims(world)
+    } else {
+        targets.clone()
+    };
+    let name_props: Vec<ObjectProps> = name_targets
+        .iter()
+        .filter_map(|&index| {
+            world
+                .objects
+                .get(index)
+                .and_then(|object| tool.props.get(&object.full_id))
+                .filter(|props| props.full)
+                .cloned()
+        })
+        .collect();
     let ids: Vec<Uuid> = targets.iter().filter_map(|&i| world.objects.get(i).map(|o| o.full_id)).collect();
     let props: Vec<ObjectProps> = ids.iter().filter_map(|id| tool.props.get(id).cloned()).collect();
     if !targets.is_empty()
@@ -447,6 +492,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     // Editing and changing ownership permissions are separate rights
     // (LLPanelPermissions::refresh / LLViewerObject::permModify).
     let modify = allowed && targets.iter().all(|&idx| tool.can_modify(world, idx));
+    let name_modify = property_policy(tool, world, &name_targets) && name_targets.iter().all(|&idx| tool.can_modify(world, idx));
     let all_volume = targets.iter().all(|&index| {
         world
             .objects
@@ -466,7 +512,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
     };
     let can_transfer = owner.0 & perm::TRANSFER != 0;
     if !permissions {
-        name_description_fields(ui, p, tool, world, &props, modify);
+        name_description_fields(ui, p, tool, world, &name_props, name_modify);
         ui.add_space(4.0);
 
         // ---- creator, owner, previous owner, group
@@ -909,11 +955,13 @@ mod tests {
         use aurora_net::inventory::InvItem;
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         world.agent_id = Uuid::from_u128(1);
+        world.inventory.owner = world.agent_id;
         let full = perm::UNRESTRICTED | perm::MOVE | perm::EXPORT;
         let upload = |id: u128, asset: u128| InvItem {
             id: Uuid::from_u128(id),
             asset_id: Uuid::from_u128(asset),
             creator: Uuid::from_u128(1),
+            owner: Uuid::from_u128(1),
             base_mask: full,
             owner_mask: full,
             ..Default::default()
@@ -940,6 +988,7 @@ mod tests {
         assert!(!standard_texture(Uuid::from_u128(77)));
         let upload = InvItem {
             creator: me,
+            owner: me,
             base_mask: full,
             owner_mask: full,
             everyone_mask: 0,

@@ -80,7 +80,7 @@ A Vulkan renderer, a clean interface, and the Second Life you already know.
 Aurora Viewer is a Second Life client written in Rust, with a modern GPU
 renderer (wgpu on Vulkan) and a clean, flat interface. It is a new codebase,
 not a fork: many of its parts are Rust ports of code from the Second Life
-viewer and the Legacy Viewer, credited file by file ([NOTICE.md](NOTICE.md)). It follows the
+viewer and Firestorm, credited file by file ([NOTICE.md](NOTICE.md)). It follows the
 behaviour of the Legacy Viewer — same protocol, same rules, same defaults —
 while rethinking the user interface.
 
@@ -111,38 +111,36 @@ while rethinking the user interface.
   </tr>
 </table>
 
-### New in 0.9.13 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
+### New in 0.9.14 <img src="docs/readme/pill-new.svg" alt="New" height="18" align="absmiddle">
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <h3>Ray tracing: Deluxe (RT)</h3>
-      On cards with ray tracing, the Deluxe (RT) level traces the shadows
-      of the sun, the moon and the lamps, exact where things touch, with
-      coloured glass tinting the light, and lets the light bounce into
-      rooms. A ray tracing quality fits it to smaller cards.
+      <h3>Your own interface</h3>
+      Put any button or menu command on four bars, group them into blocks,
+      drawers or floating blocks, save your interfaces and switch in one
+      click, with undo and redo in the editor.
     </td>
     <td width="50%" valign="top">
-      <h3>Windows outside the viewer</h3>
-      Send Conversations, the inventory or any other window to a screen
-      of its own and bring it back; drag and drop still works between
-      them. Voice chat can play on its own output device.
+      <h3>An inventory like a file manager</h3>
+      The wide inventory gets Back and Forward, a breadcrumb, columns,
+      filters, a preview pane, tabs, a split view and undo. Inspect and
+      Area Search are redesigned, with a 3D view.
     </td>
   </tr>
   <tr>
     <td valign="top">
-      <h3>A new LiveMesh and photo filters</h3>
-      LiveMesh is rebuilt with live thumbnails, Quick look, a weight bend
-      test and an Undo button. Photo filters become cards you drag, with
-      a catalogue that previews each effect, and Phototools gets its
-      Light and DoF &amp; glow tabs.
+      <h3>LiveMesh for Maya, a new AO</h3>
+      LiveMesh works with Maya 2022 and later, and its Fit lab shows a
+      garment on several bodies at once. The AO window is rebuilt with a 3D
+      preview of your avatar. Voice carries across region borders.
     </td>
     <td valign="top">
-      <h3>Faster textures, a rounder world</h3>
-      aurora-j2k, a JPEG 2000 decoder written in Rust, decodes textures
-      faster. Soft sun shadows and planet curvature are new options, a
-      Mini AO window stays open, and updates install only when signed by
-      the Release workflow.
+      <h3>Light, weather and credits</h3>
+      Sun and moon rays (experimental), adjustable motion blur and fog for
+      Aurora Weather. Ported files carry their authors' copyright notices,
+      listed on the <a href="https://aurora-viewer.org/attributions/">Attributions page</a>.
+      <a href="docs/DLSS.md">NVIDIA DLSS</a> is optional, for a viewer you build yourself.
     </td>
   </tr>
 </table>
@@ -343,7 +341,7 @@ are planned or in progress: they are not in the viewer yet.
 - **Camera presets**: save a whole shot by name and bring it back in one
   click: where the camera stands (held by your avatar, at a place, or
   following an object), the lens, the filters and the light.
-- **Quiet snapshots**: like the Legacy Viewer, the shutter is heard around you
+- **Quiet photos**: like the Second Life viewer, the shutter is heard around you
   and your avatar plays the snapshot animation; one switch keeps both quiet.
 - **Isolate your subject**: your avatar alone, or the avatars and objects you
   click, on a transparent background: a PNG ready for a poster or a profile,
@@ -477,7 +475,7 @@ are planned or in progress: they are not in the viewer yet.
   favourites in a menu, row or dock, and windows that move over the whole
   screen. The Legacy Viewer's toolbar buttons are all there: Quick
   preferences, a built-in web browser on a home page you choose, the voice
-  controls, Statistics, Picks, Beacons, Snapshot to disk and Show Friends
+  controls, Statistics, Picks, Beacons, Save photo to disk and Show Friends
   Only, each one lit while its window is open.
 - **Right-click menus that do it all**: Inspect an avatar, Derender and the
   asset blacklist, invite to a group, add to a contact set, block particles,
@@ -583,6 +581,10 @@ are planned or in progress: they are not in the viewer yet.
   A portal opens where you may build, like rezzing an object, and only you
   see it; a portal that opens on you never pulls you in. The way back opens
   behind you when you arrive.
+- **Instruments for your vehicles**: the wolf menu's Vehicles entry puts
+  boating, flying or driving instruments over the world (wind, depth,
+  horizon, altitude, lap timer, vehicle radar, next region…), each moved,
+  resized and hidden on its own.
 - **Just your parcel, if you like**: hide what stands outside the current
   parcel, everywhere or only on the parcels you list, with exceptions that
   stay visible and options for neighbouring parcels of the same owner or
@@ -615,7 +617,7 @@ are planned or in progress: they are not in the viewer yet.
 ### Open
 
 - **Free software (GPLv3)**, a new codebase in Rust, not a fork; the parts
-  ported from the Second Life viewer and the Legacy Viewer are credited in
+  ported from the Second Life viewer and Firestorm are credited in
   [NOTICE.md](NOTICE.md).
 - **Windows, Linux and macOS**: every release has a Linux build
   ([install guide](docs/LINUX.md)), with its sound through PulseAudio or
@@ -762,7 +764,8 @@ Voice is WebRTC only; Vivox is not supported.
 
 **Planned**
 
-- Frame Generation (under investigation).
+- Frame Generation out of its experimental stage (Preferences › Graphics ›
+  Image, Vulkan).
 - Compression for the textures that fast BC7 encoding would harm (they
   stay uncompressed and are decoded at each visit).
 - The water effects out of their experimental stage.
@@ -1002,8 +1005,8 @@ a trash badge before release; dropping outside the viewer cancels. Empty bars sh
 throughout interface editing. Drag inside the Aurora menu to reorder entries or move them into
 another submenu; a group cannot be moved inside itself.
 
-Choose **Customize interface** from the Aurora menu, add its toolbar button, or open
-**Buttons and menus** to enter the visual editing mode. The four bars remain
+Choose **Customize interface** from the Aurora menu, or add its toolbar button,
+to enter the visual editing mode. The four bars remain
 translucent and outlined, including empty destinations. Glass groups are called
 blocks; drag their compact dotted handle to move every control together. The
 adjacent settings gear changes only that block. Both controls face inward and
@@ -1070,14 +1073,14 @@ The catalogue groups commands by category, with a category filter and a search
 across labels. Known menu/toolbar aliases appear once. Drag the window's edges to
 resize it; the grid reflows. Block settings are available from each block's gear.
 
-Restore defaults keeps the integrated navigation/address field, groups the right-hand
+Reset to defaults keeps the integrated navigation/address field, groups the right-hand
 information together, places media, music and volume in their own block, and
 keeps notifications alone in the rightmost block.
 The nearby-chat input is a movable entry: edit the interface to drag its field
 or whole block to any edge or into a drawer. It participates in the bottom toolbar's
 ordinary layout even when it is the first block;
 input, drafts, keyboard focus and the width handle follow it.
-Restore defaults places its block at the left; explicit saved alignments stay in effect.
+Reset to defaults places its block at the left; explicit saved alignments stay in effect.
 
 The **Presets** section above the catalogue offers four complete arrangements, saved layouts bundled with the viewer (`crates/aurora-viewer/assets/toolbar/`):
 
@@ -1086,7 +1089,7 @@ The **Presets** section above the catalogue offers four complete arrangements, s
 - **Aurora Photographer**: Aurora's bars with the capture tools on the left (snapshot, photo roll, 360° capture, immersive mode, Director, second camera) and Phototools, quick preferences, environments and personal lighting at the top.
 - **Legacy**: the traditional arrangement and the existing global Legacy look, with the Interfaces block right of Bug report.
 
-**Save to a notecard…** asks for a name and creates a native inventory notecard in `#Aurora/Aurora Interfaces`, creating missing folders before uploading. The Saved interfaces list reads this inventory folder automatically alongside the built-in presets; selecting a card restores it through the same guarded loader. It uses indented technical JSON containing the four bars, blocks, drawers, menu placements, separators and button appearances. **Load from a notecard…** browses your inventory and restores a validated configuration after you select a copyable notecard. The required `base` field restores Aurora or Legacy bars along with their layout; loading succeeds without a confirmation message. Other window styles, graphics preferences and window positions stay in effect. Cards use schema version 2; older cards are not supported. A download never replaces a layout or base you changed or locked while it was loading.
+**Save to a notecard…** asks for a name and creates a native inventory notecard in `#Aurora/Aurora Interfaces`, creating missing folders before uploading. The Interface layouts list reads this inventory folder automatically alongside the built-in presets; selecting a card restores it through the same guarded loader. It uses indented technical JSON containing the four bars, blocks, drawers, menu placements, separators and button appearances. **Load from a notecard…** browses your inventory and restores a validated configuration after you select a copyable notecard. The required `base` field restores Aurora or Legacy bars along with their layout; loading succeeds without a confirmation message. Other window styles, graphics preferences and window positions stay in effect. Cards use schema version 2; older cards are not supported. A download never replaces a layout or base you changed or locked while it was loading.
 
 Choosing a preset replaces the current toolbar arrangement, even locked: the new
 one stays locked. Selecting a button no longer inserts actions into this window;
@@ -1122,11 +1125,11 @@ Right-click a
 button or menu entry and choose **Button appearance** to override just that
 command: icon, label, both, or the containing block/drawer/menu default. Individual
 button overrides retain priority. The menu entry and its toolbar copy have independent overrides. The searchable
-icon grid picks another bundled or skin icon; **Restore default icon** clears that override.
+icon grid picks another bundled or skin icon; **Reset icon to default** clears that override.
 The **Report a bug** button offers version copying from its context menu;
 customize its appearance from the catalogue.
 
-The **SLURL address bar** button opens its own field beside the button, towards
+The **SLurl address bar** button opens its own field beside the button, towards
 the inside of the viewport. Reclicking closes it. Opening refreshes and selects
 the current SLURL for copying or entering a destination, independently of the
 integrated navigation field. **Ctrl+L** opens integrated navigation; this shortcut is configurable. Location
@@ -1243,7 +1246,8 @@ git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
 
 The tools check the environment and offer to **repair** it: they install
 whatever is missing (GitHub CLI, the Visual Studio C++ tools, Rust), clone
-the Legacy Viewer sources next to the repository, and download the Rust
+the reference viewers' sources (the Second Life viewer, Firestorm and
+Alchemy) next to the repository, and download the Rust
 toolchain and the crates. On Linux, `aurora-tools.sh` is the same tool (see
 [Installing on Linux](docs/LINUX.md#development-environment)). Then, driven by
 the keyboard: release /
@@ -1319,7 +1323,7 @@ exe before publishing; the local build also writes it to `version.txt`.
 | `--vr` | Enters VR once the world shows, with a headset connected (Windows and Linux) |
 | `--language <code>` | Forces the language of this instance (`en`, `fr`, `ja`, or another language added to the catalogues), without changing the saved choice |
 | `--grid <name>` | Selects the login grid: `agni`, `aditi`, a saved grid name/nickname or a login URI (`--loginuri <uri>` too) |
-| `--login <first> <last> <password>` | Logs in with this account as soon as the login screen opens |
+| `--login <first> <last>` | Logs in with this account as soon as the login screen opens, with the password remembered for it (never a password on the command line) |
 | `--packaged` | A package manager installs Aurora's updates, as `AURORA_PACKAGED=1` (`docs/LINUX.md`, *Updates*); the link entry Aurora registers passes it, before the link |
 | `<slurl>`, `--url <slurl>` | Starts at this place, or hands it to the viewer already running; must come last |
 | `-h`, `--help` | Shows the help |
@@ -1359,7 +1363,12 @@ exe before publishing; the local build also writes it to `version.txt`.
   removes nothing.
 - `--login`: the account follows the usual "remember" choices; a single
   user name is written `<name> Resident`. `--grid` alone selects the grid of
-  a new account's form.
+  a new account's form. Aurora takes no password on the command line, where
+  the process list, the shell history and launcher logs would show it: it
+  logs in with the password remembered for the account on that grid, and
+  without one it stops on the account, waiting for the password to be typed.
+  A third value after the name (the Firestorm form) is ignored with a
+  warning.
 
 ### Demo mode and test switches
 
@@ -1385,7 +1394,7 @@ The compact build inspector also accepts `AURORA_DEMO_BUILD_TAB=transform|shape`
 scenarios use the existing inventory, appearance, land, profile, environment
 and preferences switches listed in [docs/TESTING.md](docs/TESTING.md).
 
-Local and editing HUD zoom scenarios (`AURORA_DEMO_HUDS=scale|scale-copy|scale-touch|scale-reset|scale-forget|scale-ctrl|scale-key|scale-secondary|edit-scroll`)
+Local and editing HUD zoom scenarios (`AURORA_DEMO_HUDS=scale|scale-copy|scale-touch|scale-reset|scale-forget|scale-ctrl|scale-key|scale-secondary|media-scale|edit-scroll`)
 are described in [the testing guide](docs/TESTING.md#huds).
 
 The script editor demos (`AURORA_DEMO_SCRIPTS`): `close-brace` /
@@ -1414,17 +1423,23 @@ its own task in its own git worktree:
   captures, diagnostics) and profiling
 - [docs/IK_EDIT.md](docs/IK_EDIT.md) — frozen-pose skeleton editor
 
-Pull requests follow the [pull request template](.github/pull_request_template.md):
-a check lists what a description is missing, and maintainers review a PR
+Pull requests follow the [pull request template](.github/pull_request_template.md),
+whose How to test section gives the testers their steps. A check lists what
+a description is missing, and maintainers review a PR
 once its description and its CI are complete. An outside contributor's PR
 still incomplete 3 days later is closed, and can be reopened once it is
 complete. Each outside contributor has up to 10 pull requests in review at
 a time; the others wait in a queue and come back to review on their own,
 oldest first.
 
-Behaviour follows the Legacy Viewer: its sources are expected next to the repository
-(`../phoenix-firestorm`, cloned from
-[FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm)).
+Aurora follows three reference viewers, whose sources are expected next to the
+repository (AGENTS.md, section 2): the network protocol and the rendering follow
+the Default release of the Second Life viewer (`../secondlife-viewer`, from
+[secondlife/viewer](https://github.com/secondlife/viewer)); the features follow
+the better of Firestorm (`../phoenix-firestorm`, from
+[FirestormViewer/phoenix-firestorm](https://github.com/FirestormViewer/phoenix-firestorm))
+and the newest release of Alchemy (`../alchemy-viewer`, from
+[AlchemyViewer/Alchemy](https://github.com/AlchemyViewer/Alchemy)).
 
 Questions and ideas are welcome on [Discord](https://discord.gg/TK4nbMGmKt).
 
@@ -1439,7 +1454,7 @@ openly.
   sent to an AI service.
 - **AI never sees your password**: the AI tools run only on the developers'
   computers while they write code. Your password goes from your computer to
-  Linden Lab, and nowhere else.
+  the grid you log in to (Linden Lab, for Second Life), and nowhere else.
 - **[AGENTS.md](AGENTS.md) is not part of the viewer**: it holds the
   guidelines for contributors who use AI, so that those tools follow strict
   rules. Its first rule forbids them to connect to Second Life or to handle

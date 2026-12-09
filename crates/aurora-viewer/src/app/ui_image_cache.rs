@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llviewertexturelist.cpp, newview/llviewertexturelist.h
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The interface's images of a whole session: profile pictures, insignias,
 //! thumbnails. Each is an egui texture (and its CPU copy, egui_shadow.rs),
 //! made once from a texture of the streamer and asked for by the windows
@@ -104,6 +115,20 @@ impl UiImageCache {
         if let Some(held) = self.held.get_mut(image) {
             held.used = now;
         }
+    }
+
+    /// `image` came from the streamer and can be read again (not a local
+    /// import nor one of the demo's own).
+    pub fn holds(&self, image: &Uuid) -> bool {
+        self.held.contains_key(image)
+    }
+
+    /// `image` was asked for or drawn lately: what eviction would keep for
+    /// its use alone (the refinement of a coarse copy goes on for it).
+    pub fn in_use(&self, image: &Uuid, now: Instant) -> bool {
+        self.held
+            .get(image)
+            .is_some_and(|held| now.saturating_duration_since(held.used) < IDLE)
     }
 
     /// A frame's shapes, every `LOOK_EVERY` frames: what they draw is used.

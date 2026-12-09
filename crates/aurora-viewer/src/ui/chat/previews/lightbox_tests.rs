@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::ui::chat::previews::{Entry, Previews, card};
 use std::time::Duration;
@@ -207,6 +219,34 @@ fn closing_drops_pending_detail_and_hidden_windows_dismiss_the_image() {
     pv.lightbox(&ctx, &crate::theme::Theme::default().palette(), None);
     assert!(!pv.enlarged());
     assert!(tx.send(Err(lp::Failure::Unavailable)).is_err());
+}
+
+#[test]
+fn escape_is_the_enlarged_picture_s_only_in_the_window_it_is_shown_in() {
+    let ctx = Context::default();
+    let owner = Id::unique("conversations");
+    let outside = Some(crate::outside::viewport(owner));
+    let other = Some(crate::outside::viewport(Id::unique("inventory")));
+    let mut pv = Previews {
+        demo_zoom: None,
+        ..Default::default()
+    };
+    // no picture: the key is never taken
+    assert!(!pv.takes_escape(&ctx, None));
+    pv.lightbox = Some(Lightbox::new(&ctx, String::new(), shown(&ctx)));
+    // Conversations inside the viewer's window
+    assert!(pv.takes_escape(&ctx, None));
+    assert!(!pv.takes_escape(&ctx, other));
+    // Conversations in its window outside: Escape in the viewer's own
+    // window keeps its use there
+    crate::outside::want(&ctx, owner, true);
+    crate::outside::set_native(&ctx, owner, true);
+    assert!(pv.takes_escape(&ctx, outside));
+    assert!(!pv.takes_escape(&ctx, None));
+    assert!(!pv.takes_escape(&ctx, other));
+    // asked outside, its window not there yet: still drawn inside
+    crate::outside::set_native(&ctx, owner, false);
+    assert!(pv.takes_escape(&ctx, None));
 }
 
 #[test]

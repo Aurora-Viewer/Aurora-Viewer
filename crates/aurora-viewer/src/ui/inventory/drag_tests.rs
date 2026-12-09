@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Real row selection/drag/release, including nested and cross-window targets.
 use super::*;
 use aurora_net::inventory::operations::Operation;
@@ -603,6 +614,30 @@ fn inventory_drag_short_drop_keeps_the_selection() {
     f.button(to, false, false);
     assert!(f.actions.is_empty());
     assert_eq!(f.state.selection, HashSet::from([id(100), id(101)]));
+}
+
+/// An item's row takes a drop for the folder holding it, as Firestorm's
+/// LLFolderViewItem::handleDragAndDrop hands it to mParentFolder
+/// (indra/llui/llfolderviewitem.cpp): never into another folder.
+#[test]
+fn inventory_drop_on_an_item_row_goes_to_the_folder_holding_it() {
+    let mut f = Fixture::new();
+    f.inv.add_items(vec![aurora_net::inventory::InvItem {
+        id: id(200),
+        parent: id(20),
+        name: "Item 200".into(),
+        owner: id(2),
+        owner_mask: rules::COPY | rules::MODIFY | rules::TRANSFER,
+        ..Default::default()
+    }]);
+    f.state.reveal_path.insert(id(20));
+    f.state.reveal = Some(id(200));
+    f.settle();
+    f.start(100);
+    let to = f.row(200);
+    assert_eq!(f.hover(to), egui::CursorIcon::Move);
+    f.button(to, false, false);
+    assert_eq!(f.moved(), vec![(id(100), id(20))]);
 }
 
 #[test]

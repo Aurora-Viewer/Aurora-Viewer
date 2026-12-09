@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   llui/llspellcheckmenuhandler.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Right-click menu of every text field, like Firestorm's text editors
 //! (LLLineEditor / LLTextEditor::showContextMenu and menu_text_editor.xml,
 //! indra/llui, originally LGPL 2.1): Cut, Copy, Paste, Delete and Select
@@ -195,6 +208,17 @@ impl TextMenu {
 
     pub fn is_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// A Paste chosen outside this menu (the script editor's own menus and
+    /// toolbar) runs like this menu's: `field` takes the focus back, the
+    /// clipboard is read before the next frame and played there as the
+    /// Event::Paste of Ctrl+V. Read during the click, Windows often gives
+    /// nothing for text copied outside the viewer (#5040).
+    pub fn paste_into(&mut self, ctx: &Context, field: Id) {
+        ctx.memory_mut(|m| m.request_focus(field));
+        self.paste = None;
+        self.pending = Some((field, Pending::Entry(Entry::Paste)));
     }
 
     pub fn dismiss(&mut self) {

@@ -17,7 +17,8 @@
 //!   directions turned by the frame's rotation ([`rotation`]). The tracer
 //!   is the shared ray-tracing module's and writes `rays`: the radiance
 //!   reaching the probe and the hit distance, negative when the ray left the
-//!   scene (rgb is then the sky's). The update passes
+//!   scene (it then brings no light and counts as sky: the volume's light
+//!   is what the faces bounce, gi_trace.wgsl). The update passes
 //!   (`shaders/gi_update.wgsl`) fold them into each texel of the probe's
 //!   octahedral tiles, irradiance and distance moments, with a hysteresis
 //!   that grows with the probe's age ([`hysteresis`]), and write the atlases
@@ -138,7 +139,7 @@ pub fn sample_source() -> String {
 }
 
 /// The volume's read with its bindings at group [`SAMPLE_GROUP`]
-/// ([`GiVolume::sample_layout`]) and `gi_hit_light`, for a ray-traced
+/// ([`GiVolume::sample_layout`]) and `gi_hit_radiance`, for a ray-traced
 /// shader (after rt_light.wgsl): the probes' tracer and the indirect light's
 /// hits (rt_gi.wgsl).
 pub fn bound_sample_source() -> String {
@@ -508,7 +509,7 @@ fn sample_sampler(device: &wgpu::Device) -> wgpu::Sampler {
 /// A group of [`sample_layout`] with no volume behind it, for a pass that
 /// reads the volume when there is none (the traced indirect light off):
 /// its uniforms are zero, so `gi_read` finds nothing (`gi.frame.y` 0) and
-/// `gi_sky` lets the whole sky through.
+/// `gi_sky_share` lets the whole sky through.
 pub fn empty_sample_group(device: &wgpu::Device) -> wgpu::BindGroup {
     let buffer = |label, size: u64, usage| {
         device.create_buffer(&wgpu::BufferDescriptor {
