@@ -1940,9 +1940,10 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let steep=length(fold_grad);
             let leading=smoothstep(-0.2,0.5,-dot(fold_grad,toward)/max(steep,1e-6));
             let lip=smoothstep(start,start+0.06,fine.fold)*leading;
-            // (the short waves' phase speed, some 1.5 to 3 m/s)
-            let run=rest-toward*frame.camera_pos.w*clamp(0.8+0.12*u,1.2,3.0);
-            let crest_way=vec2<f32>(dot(run,toward),dot(run,vec2<f32>(-toward.y,toward.x)));
+            // (running at the short waves' phase speed, some 1.5 to 3 m/s:
+            // as far as they have run, Sea::run, never that speed times the
+            // clock)
+            let crest_way=vec2<f32>(dot(rest,toward)-water_fx.sea.run.z,dot(rest,vec2<f32>(-toward.y,toward.x)));
             let dash=smoothstep(0.32,0.62,water_fx_noise(crest_way*vec2<f32>(0.35,0.7)+vec2<f32>(0.0,frame.camera_pos.w*0.06)));
             // (the shelter is in the fold already: the maps are read at the
             // chop it leaves)
@@ -4936,15 +4937,16 @@ fn sand_snakes(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let dist = distance(world, frame.camera_pos.xyz);
     if (dist > 40.0 || rain_sheltered(world + n * 0.05) > 0.5) { return vec4<f32>(0.0); }
     let dir = w / speed;
-    let t = frame.camera_pos.w;
     let along = dot(world.xy, dir);
     let across = dot(world.xy, vec2<f32>(-dir.y, dir.x));
     // broad soft ribbons (half a metre across, a few metres long) drifting
     // downwind at about an eighth of the wind's speed, as the grains go
     // along the ground, their meanders fixed (no back and forth); faster or
-    // thinner ones raced and shimmered
+    // thinner ones raced and shimmered. As far as the wind has blown
+    // (`weather_tint[3].z`), not its speed now times the clock (each gust
+    // swept them away and back)
     let wave = across * 1.1 + 0.6 * sin(along * 0.25);
-    let flow = along * 0.18 - t * speed * 0.0225;
+    let flow = along * 0.18 - frame.weather_tint[3].z * 0.0225;
     let a = snow_noise(vec2<f32>(flow, wave));
     let b = snow_noise(vec2<f32>(flow * 1.7 + 3.0, wave * 1.6 + 7.0));
     let wisp = smoothstep(0.55, 0.95, a * 0.75 + b * 0.25);

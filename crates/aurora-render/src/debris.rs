@@ -540,6 +540,17 @@ mod tests {
             assert!(sim.contains(&format!("const DK_{name}: u32 = {}u;", kind.index())), "DK_{name}");
             assert!(draw.contains(&format!("const DD_{name}: u32 = {}u;", kind.index())), "DD_{name}");
         }
+        // the eddies' lattice: its period, and its cells a metre (the drift
+        // is sent in them)
+        assert!(sim.contains(&format!("const DS_NOISE_CELLS: i32 = {};", EDDY_CELLS as i32)));
+        assert!(
+            sim.contains(&format!("p * {:?} - vec3<f32>(dp.drift.xy", EDDY_SCALE[0] as f32)),
+            "air"
+        );
+        assert!(
+            sim.contains(&format!("p.xyz * {:?} - vec3<f32>(dp.drift.zw", EDDY_SCALE[1] as f32)),
+            "motes"
+        );
         // a particle is four vec4
         assert_eq!(STRIDE, 4 * 16);
         assert!(common.contains(&format!("const FOLIAGE_MARK: u32 = {}u;", crate::types::DrawRecord::FOLIAGE)));

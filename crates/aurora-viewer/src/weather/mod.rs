@@ -604,6 +604,7 @@ impl WeatherSettings {
             },
             wind: wind.now.to_array(),
             drift: wind.drift.to_array(),
+            run: wind.run as f32,
             snow: if self.snowing() { self.flake_scale() } else { 0.0 },
             // the app gives the detail texture's slot (scene/snow_detail.rs)
             snow_detail: 0,
@@ -681,6 +682,9 @@ pub struct Wind {
     pub gust: f32,
     /// How far it has carried a drop so far (m).
     pub drift: Vec2,
+    /// How far it has blown along its own way so far (m: its speed summed
+    /// over time, f64 so that hours of it keep a frame's step).
+    pub run: f64,
 }
 
 impl Default for Wind {
@@ -692,6 +696,7 @@ impl Default for Wind {
             now: Vec2::ZERO,
             gust: 0.0,
             drift: Vec2::ZERO,
+            run: 0.0,
         }
     }
 }
@@ -736,6 +741,7 @@ impl Wind {
         let dir = Vec2::from_angle(swing).rotate(self.heading);
         self.now = dir * speed;
         self.drift += self.now * dt;
+        self.run += f64::from(speed * dt);
     }
 
     /// The wind's speed now (m/s).

@@ -100,9 +100,10 @@ pub struct Sea {
     /// The same along the wind, for what is drawn in the wind's own frame
     /// and turns with it (the whitecaps' patches, the old foam's streaks;
     /// `water_wind_run`: `a·y + b·x` m): x the wind's speed summed over
-    /// time (m), y the time it was summed over (s); z, w unused. (In the
-    /// world, as `drift`, a turn of the wind would swing the whole run
-    /// round the origin.)
+    /// time (m), y the time it was summed over (s); z how far the small
+    /// waves' lips have run (m, `lip_speed`); w unused. (In the world, as
+    /// `drift`, a turn of the wind would swing the whole run round the
+    /// origin.)
     pub run: [f32; 4],
 }
 
@@ -1027,20 +1028,32 @@ pub struct SeaDriver {
     /// a second), eased into `Sea::foam` in between.
     foam_at: Option<f32>,
     foam_aim: [f32; 2],
-    /// `Sea::drift` (the heading's sum, the wind's) and `Sea::run` as
-    /// they add up (f64: hours of a gale keep a frame's step).
-    drift: [DVec2; 3],
+    /// `Sea::drift` (the heading's sum, the wind's) and `Sea::run` (the
+    /// speed's and the time's, the lips') as they add up (f64: hours of a
+    /// gale keep a frame's step).
+    drift: [DVec2; 4],
+}
+
+/// How fast the small waves' lips run downwind (m/s) in a wind of
+/// `speed` m/s: the short waves' phase speed, some 1.5 to 3 m/s (env.wgsl,
+/// `lip_foam`).
+pub fn lip_speed(speed: f32) -> f32 {
+    (0.8 + 0.12 * speed).clamp(1.2, 3.0)
 }
 
 /// `SeaDriver::drift` moved on by `dt` s of a wind blowing toward
 /// `heading` (unit) at `speed` m/s; `Sea::drift` and `Sea::run` from it.
-fn add_drift(drift: &mut [DVec2; 3], heading: Vec2, speed: f32, dt: f32) -> ([f32; 4], [f32; 4]) {
-    let (dt, speed) = (f64::from(dt), f64::from(speed.max(0.0)));
-    drift[0] += heading.as_dvec2() * dt;
-    drift[1] += heading.as_dvec2() * speed * dt;
-    drift[2] += DVec2::new(speed, 1.0) * dt;
-    let [along, wind, run] = drift.map(|d| d.as_vec2());
-    ([along.x, along.y, wind.x, wind.y], [run.x, run.y, 0.0, 0.0])
+/// A wind that is not finite adds nothing (it would stay in the sums).
+fn add_drift(drift: &mut [DVec2; 4], heading: Vec2, speed: f32, dt: f32) -> ([f32; 4], [f32; 4]) {
+    if heading.is_finite() && speed.is_finite() && dt.is_finite() {
+        let (dt, speed) = (f64::from(dt.max(0.0)), speed.max(0.0));
+        drift[0] += heading.as_dvec2() * dt;
+        drift[1] += heading.as_dvec2() * f64::from(speed) * dt;
+        drift[2] += DVec2::new(f64::from(speed), 1.0) * dt;
+        drift[3].x += f64::from(lip_speed(speed)) * dt;
+    }
+    let [along, wind, run, lips] = drift.map(|d| d.as_vec2());
+    ([along.x, along.y, wind.x, wind.y], [run.x, run.y, lips.x, 0.0])
 }
 
 /// How many points of the sea `whitecap_folds` reads (some 0.1 ms).
@@ -1069,7 +1082,7 @@ impl Default for SeaDriver {
             lakes: true,
             foam_at: None,
             foam_aim: [1.0, 1.0],
-            drift: [DVec2::ZERO; 3],
+            drift: [DVec2::ZERO; 4],
         }
     }
 }
@@ -1690,7 +1703,7 @@ mod tests {
     #[test]
     fn what_drifts_with_the_wind_moves_by_its_step_never_by_the_clock() {
         // a steady wind: the same as the wind times the clock was
-        let mut drift = [DVec2::ZERO; 3];
+        let mut drift = [DVec2::ZERO; 4];
         let heading = Vec2::new(0.6, 0.8);
         let (mut sea_drift, mut run) = ([0.0; 4], [0.0; 4]);
         for _ in 0..600 {
@@ -1711,12 +1724,18 @@ mod tests {
             (Vec2::new(b[0] - a[0], b[1] - a[1]) * k + Vec2::new(b[2] - a[2], b[3] - a[3]) * j).length()
         };
         assert!(moved(before.0, after_drift, 0.5, 0.08) < (0.5 + 0.08 * 20.0) / 60.0 + 1e-3);
-        assert!((after_run[1] * 0.3 + after_run[0] * 0.04) - along < (0.3 + 0.04 * 20.0) / 60.0 + 1e-3);
+        let ran = (after_run[1] * 0.3 + after_run[0] * 0.04) - along;
+        assert!((ran - (0.3 + 0.04 * 20.0) / 60.0).abs() < 1e-3, "{ran}");
+        assert!((after_run[2] - run[2] - lip_speed(20.0) / 60.0).abs() < 1e-3);
+        // a wind that is not finite leaves the sums as they were
+        let kept = add_drift(&mut drift, turned, f32::INFINITY, 1.0 / 60.0);
+        assert_eq!(kept, (after_drift, after_run));
         // and ten hours of a gale keep a frame's step to a centimetre
         let mut far = [
             DVec2::new(36_000.0, 0.0),
             DVec2::new(20.0 * 36_000.0, 0.0),
             DVec2::new(20.0 * 36_000.0, 36_000.0),
+            DVec2::new(3.0 * 36_000.0, 0.0),
         ];
         let (a, _) = add_drift(&mut far, Vec2::X, 20.0, 0.0);
         let (b, _) = add_drift(&mut far, Vec2::X, 20.0, 1.0 / 60.0);

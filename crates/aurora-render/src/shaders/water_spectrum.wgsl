@@ -14,7 +14,7 @@ struct WaterSea {
     foam: vec4<f32>,            // the whitecaps' folds (water_sea.rs whitecap_folds): x the dense core's, y the veil's, z their coverage; x 0: by the roughness
     home: vec4<f32>,            // xy how far the world's coordinates have moved with our region (Sea::home)
     drift: vec4<f32>,           // xy the wind's heading summed over time (s), zw the wind's (m): water_wind_drift (Sea::drift)
-    run: vec4<f32>,             // x the wind's speed summed over time (m), y that time (s): water_wind_run (Sea::run)
+    run: vec4<f32>,             // x the wind's speed summed over time (m), y that time (s): water_wind_run; z how far the small waves' lips have run (m) (Sea::run)
 };
 // How far what drifts downwind on the water at `a + b·speed` m/s has gone
 // (m): the wind's speeds summed over time (Sea::drift), never the wind now
