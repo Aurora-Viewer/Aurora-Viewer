@@ -676,6 +676,10 @@ pub struct ShadowCaster {
     /// Shadow casters: the face is masked or blended, its shadow is alpha
     /// tested (`fs_shadow`); the others are drawn depth only.
     pub alpha: bool,
+    /// The face is drawn on both its sides (a double-sided material): it
+    /// casts from both, where a one-sided face casts from its side turned
+    /// to the light only (`shadow_cull::path::SIDES`).
+    pub two_sided: bool,
 }
 
 /// How faint a blended fragment `RiggedBlendDepth::Exact` still composes in
@@ -2698,12 +2702,16 @@ pub struct FrameParams {
     /// there once the drawing comes back (its steps' time is capped at a
     /// second, `RainWet::advance`).
     pub scene_paused: bool,
-    /// Aurora Weather: the footprints kept in the region, each x, y (m),
-    /// heading (rad), half length (m), the sole's height (m), the snow
-    /// fallen when it was pressed (`snow_fallen`'s count), 0, 0; and their
-    /// generation (uploaded again when it changes).
+    /// Aurora Weather: the footprints kept in the region, oldest first, each
+    /// x, y (m), heading (rad), half length (m), the sole's height (m), the
+    /// snow fallen when it was pressed (`snow_fallen`'s count), how hard it
+    /// presses, its width over its length. They are the last of the
+    /// `snow_prints_total` kept so far (only those after the ones already
+    /// drawn are drawn again); `snow_prints_epoch` changes when they all
+    /// go at once.
     pub snow_prints: Option<std::sync::Arc<Vec<[f32; 8]>>>,
-    pub snow_prints_gen: u64,
+    pub snow_prints_total: u64,
+    pub snow_prints_epoch: u64,
     /// How much snow has fallen so far (seconds of falling, times how hard):
     /// a print fills in as it grows.
     pub snow_fallen: f32,
@@ -3056,8 +3064,9 @@ pub struct RenderStats {
     /// GPU time of [`GpuElement::Weather`] in parts (ms): the shelter map,
     /// the wetness and footprints memories, the wet ground (with the snow
     /// lying), the drops and flakes with the distant layers and the debris
-    /// drawn, the fog's volume, the debris' canopy map and simulation.
-    pub gpu_weather: Option<[f32; 6]>,
+    /// drawn, the fog's volume, the debris' canopy map and simulation, deep
+    /// snow's surface (its depth in the prepass and its colour).
+    pub gpu_weather: Option<[f32; 7]>,
     /// CPU time of each step of the renderer's frame (ms), in
     /// [`RENDER_PHASES`] order; "acquire" is the wait for the swapchain.
     /// Spent on the render thread when there is one (then they are those

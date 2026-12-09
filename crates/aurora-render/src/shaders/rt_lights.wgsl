@@ -180,8 +180,6 @@ fn neighbours() -> u32 {
 // How far around a pixel (pixels each way) this frame's sun rays bound its
 // history, and the lamps' rays the share's (`lamp_range`).
 const SUN_RANGE: i32 = 2;
-// The sun rays of the square `SUN_RANGE` bounds, every other pixel.
-const SUN_RAYS_AROUND: u32 = 13u;
 // A sun shadow whose penumbra is narrower than this on the screen (pixels,
 // rt_sun_ray.wgsl `penumbra_pixels`) is sharp: one cast from close by, the
 // parts of a vehicle on the ground under it. What its pixels hold between
@@ -674,7 +672,7 @@ fn lamp_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, own
         *through *= pane_passes(c, posed, dir, own_pane, lying);
         return false;
     }
-    return shadows_but(c, posed, dir, curved, own);
+    return shadows_at(c, h, dir, curved, own);
 }
 
 // `glass_passes`, 1 for a pane of the light's own prim (`own`) and for one
@@ -999,7 +997,39 @@ fn nearest_tap(t: Taps) -> vec2<i32> {
 // (`SUN_ASK_SLOTS`): this frame's count in one half, last frame's in the
 // other, by the frame's parity (rt_shadows.rs `encode_lights` empties this
 // frame's half before the pass).
-@group(0) @binding(25) var<storage, read_write> sun_asks: array<atomic<u32>, SUN_ASK_WORDS>;
+// After the counts (`SUN_ASK_WORDS`), the same buffer holds what the pass of
+// their own needs of the further rays (`cs_lights_ask`,
+// `cs_sun_more_trace`, `cs_lights_reuse_list`; rt_shadows.rs `SunList`
+// sizes it): how many rays the frame's pixels listed (`MORE_COUNT`), how
+// many the list holds (`MORE_ROOM`), the tally that chooses the pass
+// (`TALLY_AT`), then from `MORE_LIST_AT` the list itself, one word a ray (x,
+// y << 13, which << 26), what each ray found (six words: `MoreRay`), and
+// for each pixel of the view where its first ray is (first << 3 | how
+// many).
+@group(0) @binding(25) var<storage, read_write> sun_asks: array<atomic<u32>>;
+const MORE_COUNT: u32 = 128u;
+const MORE_ROOM: u32 = 129u;
+const TALLY_AT: u32 = 160u;
+const TALLY_SLOTS: u32 = 32u;
+const MORE_LIST_AT: u32 = 256u;
+
+// Counts, for one pixel in sixteen, the further rays it sent to the sun and
+// how many of them tested an alpha-masked candidate (`sun_met_mask`):
+// foliage and lace, where a ray stays long in its traversal and the rays
+// are faster traced gathered in a pass of their own than each in its
+// pixel's thread of the reuse (rt_shadows.rs `SunMorePass`, which reads the
+// counts back and chooses). Over `TALLY_SLOTS` words, so that the threads
+// do not all wait on one.
+fn sun_more_tally(id: vec2<u32>, traced: u32, masked: u32) {
+    if (((id.x | id.y) & 3u) != 0u) {
+        return;
+    }
+    let slot = ((id.x / 8u) * 7u + (id.y / 8u) * 13u) % TALLY_SLOTS;
+    atomicAdd(&sun_asks[TALLY_AT + 2u * slot], traced);
+    if (masked > 0u) {
+        atomicAdd(&sun_asks[TALLY_AT + 2u * slot + 1u], masked);
+    }
+}
 
 // How many further rays the pixel sends to the sun at a sharp shadow's edge
 // (`sun_more`): `SHARP_RAYS`, as long as the view's pixels that ask leave
@@ -1082,6 +1112,7 @@ fn sun_more(
     let p = vec2<f32>(id);
     let start = vec2<f32>(ign(p + vec2<f32>(5.0, 23.0)), ign(p.yx + vec2<f32>(47.0, 11.0)));
     var sum = vec4<f32>(0.0);
+    var masked = 0u;
     for (var k = 0u; k < count; k++) {
         let index = f32((frame * SHARP_RAYS + k) % 4096u);
         let at = fract(start + index * vec2<f32>(0.7548776662, 0.5698402910)) - vec2<f32>(0.5);
@@ -1091,14 +1122,58 @@ fn sun_more(
         let dir = sun_direction(params.sun.xyz, params.history.y, disc);
         var far = -1.0;
         var shift = 0.0;
+        sun_met_mask = false;
         sum += sun_ray(origin, flat, dir, dist, params.history.z, params.mode.y > 0.5, params.changes.w > 0.5, &far, &shift);
+        masked += select(0u, 1u, sun_met_mask);
         if (far >= 0.0) {
             let penumbra = penumbra_pixels(far, params.history.y, wide);
             *near = min(*near, penumbra);
             *haste = max(*haste, shadow_haste(shift, penumbra * wide, wide));
         }
     }
+    sun_more_tally(id, count, masked);
     return sum;
+}
+
+// The `k`th of `sun_more`'s rays from the pixel `id`, alone, as `sun_more`
+// sends it (the same point of the footprint, the same point of the disc):
+// what `sun_more` adds to its sum for it, the penumbra of what stopped it
+// (pixels, `PENUMBRA_UNKNOWN` for a ray that arrived) and how fast that
+// shadow moves. `cs_sun_more_trace` sends the rays one a thread.
+struct MoreRay {
+    sum: vec4<f32>,
+    near: f32,
+    haste: f32,
+};
+
+fn sun_more_one(id: vec2<u32>, k: u32) -> MoreRay {
+    let pixel = vec2<i32>(id);
+    let depth = textureLoad(depth_tex, pixel, 0);
+    let dist = distance(unproject(pixel, depth), params.camera.xyz);
+    let flat = normal_at(pixel, depth);
+    let around = footprint(pixel, depth);
+    let frame = u32(params.mode.z);
+    let wide = pixel_width(pixel, depth);
+    let p = vec2<f32>(id);
+    let start = vec2<f32>(ign(p + vec2<f32>(5.0, 23.0)), ign(p.yx + vec2<f32>(47.0, 11.0)));
+    let index = f32((frame * SHARP_RAYS + k) % 4096u);
+    let at = fract(start + index * vec2<f32>(0.7548776662, 0.5698402910)) - vec2<f32>(0.5);
+    let place = footprint_point(around, at);
+    let origin = ray_origin(params.camera.xyz + place, flat, length(place));
+    let disc = disc_point(id + vec2<u32>(13u, 7u) * (k + 1u), frame);
+    let dir = sun_direction(params.sun.xyz, params.history.y, disc);
+    var far = -1.0;
+    var shift = 0.0;
+    sun_met_mask = false;
+    var out = MoreRay(vec4<f32>(0.0), PENUMBRA_UNKNOWN, 0.0);
+    out.sum = sun_ray(origin, flat, dir, dist, params.history.z, params.mode.y > 0.5, params.changes.w > 0.5, &far, &shift);
+    sun_more_tally(id, 1u, select(0u, 1u, sun_met_mask));
+    if (far >= 0.0) {
+        let penumbra = penumbra_pixels(far, params.history.y, wide);
+        out.near = penumbra;
+        out.haste = shadow_haste(shift, penumbra * wide, wide);
+    }
+    return out;
 }
 
 @group(0) @binding(27) var layer_surface: texture_2d<f32>;
@@ -1322,8 +1397,132 @@ fn cs_lights(@builtin(global_invocation_id) id: vec3<u32>) {
     textureStore(out_mid, pixel, vec4<u32>(word, bitcast<u32>(w), found, pack2x16snorm(pack_normal(n))));
 }
 
+// The reuse (`lights_reuse`) sends the sun's further rays itself
+// (`PHASE_FULL`), each pixel its own in its thread. Where those rays test
+// alpha-masked faces a thread stays long in its traversal while its
+// neighbours, which asked for none, wait for it: the rays then go in a pass
+// of their own (rt_shadows.rs `SunMorePass` chooses, from what
+// `sun_more_tally` counts). `cs_lights_ask` runs the reuse up to the
+// pixel's count of them and lists them (`PHASE_ASK`, which writes no
+// image); `cs_sun_more_trace` traces the list, a ray a thread, all of them
+// busy; `cs_lights_reuse_list` is the reuse again, which reads what its
+// rays found (`PHASE_LIST`) and so holds no ray query. The same rays, added
+// in the same order: the image is the same either way.
+const PHASE_FULL: u32 = 0u;
+const PHASE_ASK: u32 = 1u;
+const PHASE_LIST: u32 = 2u;
+
 @compute @workgroup_size(8, 8)
 fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
+    lights_reuse(id, PHASE_FULL);
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_lights_reuse_list(@builtin(global_invocation_id) id: vec3<u32>) {
+    lights_reuse(id, PHASE_LIST);
+}
+
+// `PHASE_ASK`: how many further rays the pixel asks for, and whether the
+// reuse came to count them at all.
+var<private> reuse_asked: u32;
+var<private> reuse_reached: bool;
+var<workgroup> ask_count: atomic<u32>;
+var<workgroup> ask_base: u32;
+
+@compute @workgroup_size(8, 8)
+fn cs_lights_ask(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    if (li == 0u) {
+        atomicStore(&ask_count, 0u);
+    }
+    workgroupBarrier();
+    reuse_asked = 0u;
+    reuse_reached = false;
+    lights_reuse(id, PHASE_ASK);
+    // the group's rays one after the other in the list (one add to the
+    // frame's count for the group), so that the threads of a group of
+    // `cs_sun_more_trace` trace from the same tile
+    let asked = select(0u, reuse_asked, reuse_reached);
+    let local = atomicAdd(&ask_count, asked);
+    workgroupBarrier();
+    if (li == 0u) {
+        let total = atomicLoad(&ask_count);
+        ask_base = select(0u, atomicAdd(&sun_asks[MORE_COUNT], total), total > 0u);
+    }
+    workgroupBarrier();
+    if (!reuse_reached) {
+        return;
+    }
+    let room = atomicLoad(&sun_asks[MORE_ROOM]);
+    var n = reuse_asked;
+    var first = 0u;
+    if (n > 0u) {
+        first = ask_base + local;
+        // (a list that is full: the pixel goes without, as one the frame's
+        // rays left none; rt_shadows.rs `SunList::room` leaves room for
+        // twice the frame's rays, the most `sun_more_count` lets go)
+        n = select(0u, min(n, room - first), first < room);
+        for (var k = 0u; k < n; k++) {
+            atomicStore(&sun_asks[MORE_LIST_AT + first + k], id.x | (id.y << 13u) | (k << 26u));
+        }
+    }
+    atomicStore(&sun_asks[MORE_LIST_AT + 7u * room + id.y * u32(params.screen.x) + id.x], (first << 3u) | n);
+}
+
+var<workgroup> more_total: u32;
+var<workgroup> more_room: u32;
+
+@compute @workgroup_size(64)
+fn cs_sun_more_trace(@builtin(global_invocation_id) id: vec3<u32>, @builtin(local_invocation_index) li: u32) {
+    // (the count read once a group: all the threads on one word wait on
+    // one another)
+    if (li == 0u) {
+        more_room = atomicLoad(&sun_asks[MORE_ROOM]);
+        more_total = min(atomicLoad(&sun_asks[MORE_COUNT]), more_room);
+    }
+    let total = workgroupUniformLoad(&more_total);
+    let room = workgroupUniformLoad(&more_room);
+    let j = id.x;
+    if (j >= total) {
+        return;
+    }
+    let o = atomicLoad(&sun_asks[MORE_LIST_AT + j]);
+    let r = sun_more_one(vec2<u32>(o & 0x1FFFu, (o >> 13u) & 0x1FFFu), o >> 26u);
+    let at = MORE_LIST_AT + room + 6u * j;
+    atomicStore(&sun_asks[at], bitcast<u32>(r.sum.x));
+    atomicStore(&sun_asks[at + 1u], bitcast<u32>(r.sum.y));
+    atomicStore(&sun_asks[at + 2u], bitcast<u32>(r.sum.z));
+    atomicStore(&sun_asks[at + 3u], bitcast<u32>(r.sum.w));
+    atomicStore(&sun_asks[at + 4u], bitcast<u32>(r.near));
+    atomicStore(&sun_asks[at + 5u], bitcast<u32>(r.haste));
+}
+
+// The pixel's further rays, as `cs_lights_ask` listed them: x where the
+// first one's results are in `sun_asks`, y how many.
+fn listed_rays(id: vec2<u32>) -> vec2<u32> {
+    let room = atomicLoad(&sun_asks[MORE_ROOM]);
+    let word = atomicLoad(&sun_asks[MORE_LIST_AT + 7u * room + id.y * u32(params.screen.x) + id.x]);
+    return vec2<u32>(MORE_LIST_AT + room + 6u * (word >> 3u), word & 7u);
+}
+
+// `sun_more` for the `rays.y` rays that `cs_sun_more_trace` traced, read
+// where it left them (`rays.x`).
+fn sun_more_listed(rays: vec2<u32>, near: ptr<function, f32>, haste: ptr<function, f32>) -> vec4<f32> {
+    var sum = vec4<f32>(0.0);
+    for (var k = 0u; k < rays.y; k++) {
+        let at = rays.x + 6u * k;
+        sum += vec4<f32>(
+            bitcast<f32>(atomicLoad(&sun_asks[at])),
+            bitcast<f32>(atomicLoad(&sun_asks[at + 1u])),
+            bitcast<f32>(atomicLoad(&sun_asks[at + 2u])),
+            bitcast<f32>(atomicLoad(&sun_asks[at + 3u])),
+        );
+        *near = min(*near, bitcast<f32>(atomicLoad(&sun_asks[at + 4u])));
+        *haste = max(*haste, bitcast<f32>(atomicLoad(&sun_asks[at + 5u])));
+    }
+    return sum;
+}
+
+fn lights_reuse(id: vec3<u32>, phase: u32) {
     let pixel = vec2<i32>(id.xy);
     let size = vec2<i32>(params.screen.xy);
     if (any(pixel >= size)) {
@@ -1331,6 +1530,9 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     let depth = textureLoad(depth_tex, pixel, 0);
     let tinted = params.prev_camera.w > 0.5;
+    if (depth <= 0.0 && phase == PHASE_ASK) {
+        return;
+    }
     if (depth <= 0.0) {
         textureStore(out_share, pixel, vec4<f32>(1.0, 1.0, 0.0, 0.0));
         textureStore(out_guide, pixel, vec4<f32>(0.0));
@@ -1359,7 +1561,8 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
     var total = 0.0;
     // a frame's share in the history: each light's, by its light here
     var fresh = 0.0;
-    var near = lights_near(pixel, world, listed);
+    // (the count of the sun's further rays takes nothing from the lamps)
+    var near = lights_near(pixel, world, select(listed, 0u, phase == PHASE_ASK));
     for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
         let p = light_target(i, world, n);
         if (p > 0.0) {
@@ -1582,7 +1785,6 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             // penumbra's mixed rays, a shadow's edge. Where they all agree
             // against it, it comes to them, and its length down by as
             // much, once they are too unlikely under it (`SHARP_DOUBT`).
-            var seen: array<f32, SUN_RAYS_AROUND>;
             var lo = sun_now;
             var hi = sun_now;
             // the narrowest penumbra of what stopped a ray around
@@ -1598,7 +1800,6 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
                     let q = clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), size - vec2<i32>(1));
                     let r = textureLoad(sun_tex, q, 0);
                     let v = 1.0 - r.g;
-                    seen[count] = v;
                     count += 1u;
                     lo = min(lo, v);
                     hi = max(hi, v);
@@ -1627,11 +1828,27 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             let stays = !moving && past.moving < 0.5;
             sharp = sharp && stays;
             var more_rays = 0u;
+            var listed_more = vec2<u32>(0u);
             if (sharp && params.sun.w > 0.5) {
-                more_rays = sun_more_count(id.xy);
+                if (phase == PHASE_LIST) {
+                    listed_more = listed_rays(id.xy);
+                    more_rays = listed_more.y;
+                } else {
+                    more_rays = sun_more_count(id.xy);
+                }
+            }
+            if (phase == PHASE_ASK) {
+                reuse_asked = more_rays;
+                reuse_reached = true;
+                return;
             }
             if (more_rays > 0u) {
-                let more = sun_more(id.xy, pixel, depth, dist, more_rays, &near, &haste);
+                var more = vec4<f32>(0.0);
+                if (phase == PHASE_LIST) {
+                    more = sun_more_listed(listed_more, &near, &haste);
+                } else {
+                    more = sun_more(id.xy, pixel, depth, dist, more_rays, &near, &haste);
+                }
                 moving = haste > HASTE_MOVING;
                 arrived = more.w;
                 sent = f32(more_rays);
@@ -1664,9 +1881,13 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
                         if (((x + y) & 1) != 0) {
                             continue;
                         }
+                        // (this frame's ray read again: kept in an array
+                        // over the further rays, it cost the pass more
+                        // than the read)
+                        let now = clamp(pixel + vec2<i32>(x, y), vec2<i32>(0), size - vec2<i32>(1));
+                        let v = 1.0 - textureLoad(sun_tex, now, 0).g;
                         let q = clamp(pixel + vec2<i32>(x, y) + shift, vec2<i32>(0), size - vec2<i32>(1));
-                        likely *= 1.0 - abs(seen[count] - textureLoad(prev_share, q, 0).g);
-                        count += 1u;
+                        likely *= 1.0 - abs(v - textureLoad(prev_share, q, 0).g);
                     }
                 }
                 // Kept on the frames before as well: the chance is that of
@@ -1733,10 +1954,27 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
         // `UNCOVERED_FRAMES`: its next ray then weighs as one of several.
         // (as many as the frame's rays leave it, `sun_uncovered_count`:
         // none, and the place is as any with no history)
-        let count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));
+        var count = 0u;
+        var listed_more = vec2<u32>(0u);
+        if (phase == PHASE_LIST) {
+            listed_more = listed_rays(id.xy);
+            count = listed_more.y;
+        } else {
+            count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));
+        }
+        if (phase == PHASE_ASK) {
+            reuse_asked = count;
+            reuse_reached = true;
+            return;
+        }
         if (count > 0u) {
             var near = PENUMBRA_UNKNOWN;
-            let more = sun_more(id.xy, pixel, depth, dist, count, &near, &haste);
+            var more = vec4<f32>(0.0);
+            if (phase == PHASE_LIST) {
+                more = sun_more_listed(listed_more, &near, &haste);
+            } else {
+                more = sun_more(id.xy, pixel, depth, dist, count, &near, &haste);
+            }
             moving = haste > HASTE_MOVING;
             kept_moving = select(0.0, MOVING_KEPT, moving);
             sun_now = (sun_now + more.w) / (1.0 + f32(count));
@@ -1746,6 +1984,9 @@ fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
             sharp = sharp && !moving;
             note_rays = 1.0 + f32(count);
         }
+    }
+    if (phase == PHASE_ASK) {
+        return;
     }
     lamp_kept = select(lamp_kept, LAMP_MOVING_KEPT, lamp_most < LAMP_FAST);
     textureStore(out_share, pixel, vec4<f32>(share, sun, sun_frames_kept(sun_frames, sharp, run, kept_moving), share_frames_kept(frames, lamp_kept)));

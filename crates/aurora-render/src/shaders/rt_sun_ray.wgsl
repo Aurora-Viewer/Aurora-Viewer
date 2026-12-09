@@ -149,6 +149,11 @@ fn sun_ray(
 // (`lies_on`). A pane of glass (a blended face: the `GLASS` instances,
 // none of them posed or merged, rt_shadows.rs `look`) never does: what it
 // leaves of the light multiplies `glass`, as the ray of its own did.
+// Whether `sun_meets` tested an alpha-masked candidate since this was last
+// set false: what the sun's further rays count to choose the pass that
+// traces them (rt_lights.wgsl `sun_more_tally`).
+var<private> sun_met_mask: bool;
+
 fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32, curved: bool, glass: ptr<function, vec3<f32>>) -> bool {
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || lies_on(c, posed, dir, flat, lying)) {
         return false;
@@ -158,5 +163,8 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
         *glass *= glass_passes(c, posed, dir);
         return false;
     }
-    return shadows(c, posed, dir, curved);
+    if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u) {
+        sun_met_mask = true;
+    }
+    return shadows_at(c, h, dir, curved, 0.0);
 }
