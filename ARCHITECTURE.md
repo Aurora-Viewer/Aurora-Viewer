@@ -2595,6 +2595,16 @@ The shared modal supports both inventory items and folders. Only the chosen
 pixels enter the existing
 InventoryThumbnailUpload/AIS path; cancellation retains the previous thumbnail.
 Scene snapshot framing and existing inventory texture assignment are unchanged.
+The Image editor accepts one inventory texture through `ui/resource_drop.rs`,
+using the picker's copy/transfer and size rules. `app/inventory_thumbnail.rs`
+keeps a private, session-scoped copy of a non-exportable thumbnail selected
+from editable inventory metadata, distinct from an externally supplied UUID.
+Thumbnail Copy clears the ordinary inventory clipboard in both panes and
+their windows. The Copy button caches display eligibility, but activation
+checks current rights.
+The frame captures the native clipboard baseline while it owns the graphics
+state; repeated pastes validate the existing image without requiring a separate
+texture item. The shared asset-id rule still gates all system clipboard output.
 
 Thumbnail mutations confirm the expected asset UUID through complete AIS parent
 snapshots, preserving sibling metadata; legacy folder listings can omit it.
