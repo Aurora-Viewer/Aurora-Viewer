@@ -1504,8 +1504,11 @@ impl App {
         let s = &self.settings.snapshot;
         // a cut-out photo is a PNG or WebP whatever the format chosen: the only
         // two of them with an alpha
-        let alpha_format = if s.format.alpha_support() {s.format} else {snapshot::FileFormat::Png};
-
+        let alpha_format = if s.format.alpha_support() {
+            s.format
+        } else {
+            snapshot::FileFormat::Png
+        };
 
         let wanted = if cutout { alpha_format } else { s.format };
         let (format, path) = match chosen {
