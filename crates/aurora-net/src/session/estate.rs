@@ -551,7 +551,10 @@ impl Session<'_> {
 /// GET of a capability of the window: its LLSD, None on a failure.
 async fn fetch_llsd(http: &reqwest::Client, url: &str, what: Get) -> Option<Llsd> {
     match http.get(url).header("Accept", "application/llsd+xml").send().await {
-        Ok(r) if r.status().is_success() => r.bytes().await.ok().and_then(|b| aurora_llsd::from_xml(&b).ok()),
+        Ok(r) if r.status().is_success() => crate::http_body::read(r, crate::http_body::CAPABILITY_REPLY)
+            .await
+            .ok()
+            .and_then(|b| aurora_llsd::from_xml(&b).ok()),
         Ok(r) => {
             log::info!("region / estate {what:?}: HTTP {}", r.status().as_u16());
             None

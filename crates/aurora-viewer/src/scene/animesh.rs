@@ -43,6 +43,19 @@ pub fn owner(objects: &ObjectStore, mut idx: usize) -> Option<(Uuid, usize)> {
     None
 }
 
+/// The avatar wearing the animated linkset whose skeleton `owner` (its
+/// root, `owner`'s first answer) drives: none for an avatar's own skeleton
+/// or an animesh standing free. A worn animesh (a tail, wings, a pet on the
+/// shoulder) takes its wearer's weather, as the rest of what it wears.
+pub fn wearer(objects: &ObjectStore, owner: &Uuid) -> Option<Uuid> {
+    let o = objects.get(objects.index_of_uuid(owner)?)?;
+    if o.is_avatar() || o.parent_id == 0 {
+        return None;
+    }
+    let parent = objects.get(objects.parent_of(o)?)?;
+    parent.is_avatar().then_some(parent.full_id)
+}
+
 /// Includes an animesh's root mesh, excludes other skeletons and their children.
 ///
 /// Same members as keeping the descendants whose `owner` is `root`, without
@@ -589,11 +602,11 @@ impl super::Scene {
             }
         }
         if demo.soft_mask {
-            // pelvis shell: a Mask-classified soft fringe that must Blend when
-            // rigged (LLFace::canRenderAsMask never auto-masks skinned faces)
+            // a flat shell around the hips, its texture on the strip whose
+            // alpha fades (`crate::demo::TEX_SOFT_MASK`)
             meshes.push((
                 crate::demo::SOFT_MASK_MESH,
-                vec![sphere("mPelvis", Vec3::new(0.0, 0.0, -0.02), Vec3::new(0.12, 0.1, 0.14))],
+                vec![sphere("mPelvis", Vec3::new(0.0, 0.0, 0.02), Vec3::new(0.17, 0.2, 0.1))],
             ));
         }
         for (id, faces) in meshes {
@@ -901,6 +914,17 @@ mod tests {
         assert!(!human.contains(&index(&w, 9203)));
         assert!(members(&w.objects, index(&w, 9200)).contains(&index(&w, 9200)));
         assert_eq!(members(&w.objects, index(&w, 9201)).len(), 2);
+    }
+
+    /// A worn animesh takes its wearer's weather; an avatar's own skeleton
+    /// and an animesh standing on the ground have no wearer.
+    #[test]
+    fn a_worn_animesh_has_its_wearer_and_a_free_one_none() {
+        let w = fixture();
+        let id = |local| w.objects.get(index(&w, local)).expect("fixture object").full_id;
+        assert_eq!(wearer(&w.objects, &id(9203)), Some(id(9001)));
+        assert_eq!(wearer(&w.objects, &id(9200)), None);
+        assert_eq!(wearer(&w.objects, &id(9001)), None);
     }
 
     /// `members` by its definition: the descendants whose `owner` is `root`.

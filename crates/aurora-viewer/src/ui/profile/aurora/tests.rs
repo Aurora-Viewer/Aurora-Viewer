@@ -190,7 +190,7 @@ fn a_friends_rights_can_be_hidden() {
             "{width}: the cards stay"
         );
     }
-    // a stranger's "Add as friend" is not a right: it stays, on its line
+    // a stranger's "Add friend" is not a right: it stays, on its line
     // of Info
     let mut stranger = world;
     stranger.social.friends.clear();

@@ -28,7 +28,10 @@
 //! Ported from Firestorm's llworldmapview.cpp / llfloaterworldmap.cpp
 //! (originally LGPL 2.1, Linden Research, Inc.).
 
+mod globe;
 mod overlay;
+mod projection;
+mod sky;
 
 use super::map_tiles::{MAP_LEVELS, MapTiles, scale_to_level, tile_origin};
 use super::minimap::{MapCamera, TRACK_COLOR, View, draw_directions, draw_self, draw_tracking, text_shadow, to_global};
@@ -62,6 +65,13 @@ const PAN_TAU: f32 = 0.75;
 const SIDE_W: f32 = 236.0;
 const SIDE_MAP_MIN: (f32, f32) = (120.0, 160.0);
 const PAN_TAU_CENTER: f32 = 0.1;
+/// A move of the camera's global position by more than this in one frame,
+/// during a teleport or just after it (`TELEPORT_SETTLE`), is the teleport's
+/// jump: with `world_keep_place_on_teleport` the map stays on its place.
+const JUMP_M: f64 = 32.0;
+/// Frames after a teleport finished during which the camera may still land
+/// on the arrival (a camera placed the frame after the agent).
+const TELEPORT_SETTLE: u32 = 30;
 /// Items clickable within this many points.
 const ITEM_PICK: f32 = 6.0;
 
@@ -82,6 +92,13 @@ pub struct WorldMapUi {
     pan: Vec2,
     target_pan: Vec2,
     pan_tau: f32,
+    /// The global position the pan is relative to (the camera's) last
+    /// frame, while the map is open (`keep_place`).
+    anchor: Option<(f64, f64)>,
+    /// `World::teleports_finished` last frame: a teleport finished since.
+    teleports_seen: u64,
+    /// Frames left of the last teleport's `TELEPORT_SETTLE`.
+    settling: u32,
     /// log2(pixels per region / 256), animated towards `target_zoom`.
     zoom: f32,
     target_zoom: f32,
@@ -104,9 +121,38 @@ pub struct WorldMapUi {
     pub want_folders: HashSet<Uuid>,
     /// AURORA_DEMO_MAP=legacy: the side panel without touching the setting.
     pub demo_style: Option<WorldMapStyle>,
+    /// AURORA_DEMO_MAP=keep-place: "Keep the place after a teleport" on
+    /// without touching the setting.
+    pub demo_keep_place: bool,
+    /// AURORA_DEMO_MAP=scale:<pixels per region>: the map's zoom for this
+    /// launch, never written to the setting (`maps.world_scale`).
+    pub demo_scale: Option<f32>,
     /// The teleport history's days in the drawer: the zone of Places
     /// (`tp_history_zone`), set by the app before each frame.
     pub history_zone: crate::settings::HistoryZone,
+    /// The session's grid is Second Life's, set by the app before each
+    /// frame: the globe seen whole is then around the mainland, on another
+    /// grid around the place the map shows (`globe::middle_for`).
+    pub second_life: bool,
+    /// The globe, shown in place of the flat map once zoomed out past its
+    /// widest view (`globe.rs`); `globe_pending` opens it at the next frame.
+    globe: Option<globe::Globe>,
+    globe_pending: bool,
+    /// AURORA_DEMO_MAP=globe: the pending globe opens seen whole.
+    demo_whole: bool,
+    /// The globe's smallest zoom for the map's last size (seen whole).
+    globe_min: f32,
+    /// AURORA_DEMO_MAP=globe-terminator: the globe turns to where day meets
+    /// night, once the sun is known.
+    demo_terminator: bool,
+    /// AURORA_DEMO_MAP=globe-zoom:<zoom>: the globe pinned for this launch
+    /// (the saved switch untouched), at that zoom.
+    demo_pin: Option<f32>,
+    demo_pinned: bool,
+    /// The night sky behind the globe (its texture, once baked).
+    sky: sky::Sky,
+    /// The flat map's widest zoom for the map's last size.
+    zoom_min: f32,
 }
 
 impl Default for WorldMapUi {
@@ -115,6 +161,9 @@ impl Default for WorldMapUi {
             pan: Vec2::ZERO,
             target_pan: Vec2::ZERO,
             pan_tau: PAN_TAU,
+            anchor: None,
+            teleports_seen: 0,
+            settling: 0,
             zoom: -1.0,
             target_zoom: -1.0,
             zoom_pivot: None,
@@ -130,7 +179,19 @@ impl Default for WorldMapUi {
             wanted_pics: HashSet::new(),
             want_folders: HashSet::new(),
             demo_style: None,
+            demo_keep_place: false,
+            demo_scale: None,
             history_zone: crate::settings::HistoryZone::default(),
+            second_life: true,
+            globe: None,
+            globe_pending: false,
+            demo_whole: false,
+            globe_min: ZOOM_MIN,
+            demo_terminator: false,
+            demo_pin: None,
+            demo_pinned: false,
+            sky: Default::default(),
+            zoom_min: ZOOM_MIN,
         }
     }
 }
@@ -210,8 +271,120 @@ impl WorldMapUi {
         self.ov.demo_drawer(tab);
     }
 
+    /// The pan is relative to the camera, as LLWorldMapView::draw centres
+    /// on getCameraPositionGlobal plus sPanX / sPanY: walking or flying,
+    /// the map follows the camera. When a teleport finishes, the map
+    /// centres on the agent again (LLFloaterWorldMap::onTeleportFinished,
+    /// setPan(0, 0, true)); a failed or cancelled one leaves it. With
+    /// `keep` (Aurora's own option, `world_keep_place_on_teleport`) a jump
+    /// of the camera's global position (`JUMP_M`) while `teleporting` or
+    /// just after a teleport moves the pan by the same distance the other
+    /// way instead, so the map keeps showing the place it showed; any other
+    /// move of the camera, a snap back from a far Alt view included, is
+    /// followed. "Me" still centres on the agent.
+    fn keep_place(&mut self, anchor: (f64, f64), keep: bool, teleporting: bool, teleport_done: bool) {
+        let last = self.anchor.replace(anchor);
+        self.settling = if teleport_done {
+            TELEPORT_SETTLE
+        } else {
+            self.settling.saturating_sub(1)
+        };
+        if !keep {
+            if teleport_done {
+                self.pan = Vec2::ZERO;
+                self.target_pan = Vec2::ZERO;
+            }
+            return;
+        }
+        let Some(last) = last.filter(|_| teleporting || self.settling > 0) else {
+            return;
+        };
+        let (dx, dy) = (anchor.0 - last.0, anchor.1 - last.1);
+        if dx.hypot(dy) > JUMP_M {
+            let s = f64::from(self.zoom.exp2());
+            let d = vec2((dx * s) as f32, -(dy * s) as f32);
+            self.pan += d;
+            self.target_pan += d;
+        }
+    }
+
+    /// AURORA_DEMO_MAP=…,globe: the map opens on the globe, with made-up
+    /// tiles (the offline demo has no map server).
+    pub fn demo_globe(&mut self, ctx: &egui::Context, tiles: &mut MapTiles, terminator: bool, zoom: Option<f32>) {
+        self.demo_terminator = terminator;
+        self.demo_pin = zoom;
+        for ((x, y), image) in globe::demo_tiles() {
+            let tex = ctx.load_texture(format!("demo-globe-{x}-{y}"), image, egui::TextureOptions::LINEAR);
+            tiles.insert_ready(MAP_LEVELS, x, y, tex);
+        }
+        self.globe_pending = true;
+        self.demo_whole = zoom.is_none();
+    }
+
+    /// The zoom buttons: on the flat map at its widest, zooming out goes
+    /// on to the globe; on the globe they run down to it seen whole.
+    fn zoom_step(&mut self, step: f32) {
+        if let Some(g) = &mut self.globe {
+            g.cancel_flight();
+        }
+        if self.globe.is_none() && step < 0.0 && self.target_zoom <= self.zoom_min + 1e-3 {
+            self.globe_pending = true;
+        }
+        let lo = if self.globe.is_some() || self.globe_pending {
+            self.globe_min
+        } else {
+            ZOOM_MIN
+        };
+        self.target_zoom = (self.target_zoom + step).clamp(lo, ZOOM_MAX);
+        self.zoom_pivot = None;
+    }
+
+    fn can_zoom_in(&self) -> bool {
+        self.target_zoom < ZOOM_MAX
+    }
+
+    fn can_zoom_out(&self) -> bool {
+        self.globe.is_none() || self.target_zoom > self.globe_min + 1e-3
+    }
+
+    /// A globe on the place the map shows, around the grid's land.
+    fn new_globe(&self, world: &World, cam: &MapCamera, pinned: bool) -> globe::Globe {
+        let focus = self.view_center_grid(world, cam);
+        globe::Globe::new(focus, self.second_life, pinned)
+    }
+
+    /// Where a globe that takes over starts (regions): the flat map's
+    /// middle once it has slid to its target, so that a place shown as the
+    /// map opens (Show on map, a place link) is where the globe opens.
+    fn view_center_grid(&self, world: &World, cam: &MapCamera) -> glam::DVec2 {
+        if let Some(g) = &self.globe {
+            return g.focus();
+        }
+        let (cx, cy) = to_global(world, cam.pos);
+        let ppm = self.zoom.exp2() as f64;
+        glam::DVec2::new(cx - self.target_pan.x as f64 / ppm, cy + self.target_pan.y as f64 / ppm) / 256.0
+    }
+
+    /// "Center on my position" (the overlay's button): the globe turns to
+    /// face us; the flat map pans back.
+    fn center_on_me(&mut self, world: &World) {
+        if let Some(g) = self.globe.as_mut() {
+            let (x, y) = to_global(world, world.agent.position);
+            g.turn_to(glam::DVec2::new(x, y) / 256.0, self.target_zoom);
+        } else {
+            self.target_pan = Vec2::ZERO;
+            self.pan_tau = PAN_TAU_CENTER;
+        }
+    }
+
     /// Center the map on a global position (centerOnTarget).
     fn center_on(&mut self, world: &World, cam: &MapCamera, x: f64, y: f64) {
+        if let Some(g) = self.globe.as_mut() {
+            // the globe flies to it, landing at the zoom asked for (a
+            // search's -1, else the zoom of the moment)
+            g.turn_to(glam::DVec2::new(x, y) / 256.0, self.target_zoom);
+            return;
+        }
         let (cx, cy) = to_global(world, cam.pos);
         let s = 256.0 * self.zoom.exp2() / 256.0;
         self.target_pan = vec2(-((x - cx) as f32 * s).floor(), ((y - cy) as f32 * s).floor());
@@ -247,6 +420,8 @@ impl WorldMapUi {
         // show it while @showworldmap holds, whatever asked for it: no frame
         // is drawn and no map item is asked for.
         *open &= !world.rlva.has("showworldmap");
+        // a new World (a relog) counts from 0 again: no teleport there
+        let teleport_done = world.teleports_finished > std::mem::replace(&mut self.teleports_seen, world.teleports_finished);
         if !*open {
             self.was_open = false;
             self.focus_search = false;
@@ -265,24 +440,52 @@ impl WorldMapUi {
             self.focus_search = !by_script;
             self.pan = Vec2::ZERO;
             self.target_pan = Vec2::ZERO;
-            self.zoom = (opts.world_scale.max(1.0) / 256.0).log2().clamp(ZOOM_MIN, ZOOM_MAX);
+            let scale = self.demo_scale.unwrap_or(opts.world_scale);
+            self.zoom = (scale.max(1.0) / 256.0).log2().clamp(ZOOM_MIN, ZOOM_MAX);
             self.target_zoom = self.zoom;
+            self.anchor = None;
+            self.globe = None;
             self.ov.reopen_card();
             world.map.reload_items(false);
         }
+        let keep = opts.world_keep_place_on_teleport || self.demo_keep_place;
+        self.keep_place(to_global(world, cam.pos), keep, world.teleporting, teleport_done);
+        if teleport_done && !keep && self.globe.is_some() {
+            // the globe, like the flat map, goes back to us after a teleport
+            self.center_on_me(world);
+        }
         self.focus(world, cam);
+        // the globe, or one opening this frame (the switch, a zoom out past
+        // the flat map's widest view, the demo)
+        let globe_soon = self.globe.is_some() || opts.world_globe || self.globe_pending || self.demo_pinned || self.demo_pin.is_some();
+        if globe_soon {
+            // the region sky's sun and moon textures, as interface images
+            let b = world.sky_bodies;
+            for id in [b.sun, b.moon] {
+                if !id.is_nil() {
+                    self.wanted_images.insert(id);
+                }
+            }
+            self.sky.bodies = sky::Bodies {
+                sun: pictures.images.get(&b.sun).cloned(),
+                moon: pictures.images.get(&b.moon).cloned(),
+                sun_scale: b.sun_scale,
+                moon_scale: b.moon_scale,
+                moon_brightness: b.moon_brightness,
+            };
+        }
         let screen = ctx.content_rect();
         if self.demo_style.unwrap_or(style) == WorldMapStyle::Aurora {
             // the mockup's window: a map twice the side panel layout's
             let size = vec2(1040.0, 640.0);
             let default_pos = pos2((screen.width() - size.x).max(0.0) * 0.5, 60.0);
-            Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, size)
-                .help(aurora_i18n::tr!(
-                    "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
-                ))
-                .show(ctx, p, open, |ui| {
-                    self.full_frame(ui, p, world, tiles, cam, opts, pictures, &mut actions);
-                });
+            let mut floater = Floater::new("worldmap", aurora_i18n::tr!("common-world-map"), default_pos, size).help(aurora_i18n::tr!(
+                "ui-worldmap-click-place-marker-double-click-teleport-wheel-zoom-drag"
+            ));
+            floater.min_size = vec2(330.0, 300.0);
+            floater.show(ctx, p, open, |ui| {
+                self.full_frame(ui, p, world, tiles, cam, opts, pictures, &mut actions);
+            });
             return actions;
         }
         let default_pos = pos2((screen.width() - 700.0).max(0.0) * 0.5, 60.0);
@@ -360,15 +563,75 @@ impl WorldMapUi {
             dragging: resp.dragged(),
             pin: None,
         };
+        self.zoom_min = zoom_min;
+        let globe_min = globe::min_zoom(rect);
+        self.globe_min = globe_min;
+        // the map's Globe switch: on, the globe at every zoom; off, the flat
+        // map, whose widest view goes on to an unpinned globe
+        if let Some(z) = self.demo_pin.take() {
+            self.globe = Some(self.new_globe(world, cam, true));
+            self.zoom = z.clamp(globe_min, ZOOM_MAX);
+            self.target_zoom = self.zoom;
+            self.demo_pinned = true;
+        }
+        if opts.world_globe || self.demo_pinned {
+            match &mut self.globe {
+                Some(g) => g.pinned = true,
+                None => self.globe = Some(self.new_globe(world, cam, true)),
+            }
+        } else if let Some(g) = &mut self.globe {
+            g.pinned = false;
+        }
+        if std::mem::take(&mut self.globe_pending) && self.globe.is_none() {
+            self.globe = Some(self.new_globe(world, cam, opts.world_globe));
+            if std::mem::take(&mut self.demo_whole) {
+                // opened on the globe (the demo): seen whole
+                self.zoom = globe_min + 0.6;
+                self.target_zoom = self.zoom;
+            }
+        }
+        let lo = if self.globe.is_some() { globe_min } else { zoom_min };
         if resp.hovered() {
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
             if scroll != 0.0 {
                 input.touched = true;
-                self.target_zoom = (self.target_zoom + scroll / 50.0 / 3.0).clamp(zoom_min, ZOOM_MAX);
+                if let Some(g) = &mut self.globe {
+                    g.cancel_flight();
+                }
+                if scroll < 0.0 && self.globe.is_none() && self.target_zoom <= zoom_min + 1e-3 && self.zoom <= zoom_min + 0.01 {
+                    // zooming out past the widest flat view: the globe
+                    self.globe = Some(self.new_globe(world, cam, false));
+                }
+                let lo = if self.globe.is_some() { globe_min } else { zoom_min };
+                self.target_zoom = (self.target_zoom + scroll / 50.0 / 3.0).clamp(lo, ZOOM_MAX);
                 self.zoom_pivot = resp.hover_pos().map(|m| m - rect.center());
             }
         }
-        self.target_zoom = self.target_zoom.clamp(zoom_min, ZOOM_MAX);
+        self.target_zoom = self.target_zoom.clamp(lo, ZOOM_MAX);
+        if let Some(g) = &self.globe
+            && !g.pinned
+            && self.target_zoom > zoom_min + 1e-3
+        {
+            // an unpinned globe zoomed back in past the flat map's widest
+            // view: the flat map, on the globe's middle or where it was
+            // going (a search from the globe zooms in on its place)
+            let f = g.destination();
+            self.globe = None;
+            self.zoom = self.zoom.max(zoom_min);
+            self.center_on(world, cam, f.x * 256.0, f.y * 256.0);
+            self.pan = self.target_pan;
+        }
+        // a flight to a place (search, landmark, Show on map, our
+        // position): it sets the zoom while it lasts
+        if let Some(g) = &mut self.globe
+            && let Some(z) = g.fly(dt, self.zoom, rect.width())
+        {
+            self.zoom = z.clamp(lo, ZOOM_MAX);
+            self.target_zoom = self.zoom;
+            self.zoom_pivot = None;
+            ui.ctx().request_repaint();
+        }
+        let old_zoom = self.zoom;
         let old_scale = 256.0 * self.zoom.exp2();
         if (self.zoom - self.target_zoom).abs() > 0.005 {
             let k = (dt / ZOOM_TIME).min(ZOOM_MAX_INTERP);
@@ -378,21 +641,42 @@ impl WorldMapUi {
             self.zoom_pivot = None;
         }
         let scale = 256.0 * self.zoom.exp2();
-        if scale != old_scale {
-            // LLWorldMapView::setScale: the point under the pivot stays put
-            let kk = scale / old_scale;
-            let rel = self.zoom_pivot.unwrap_or(Vec2::ZERO);
-            self.pan = self.pan * kk + rel * (1.0 - kk);
-            self.target_pan = self.target_pan * kk + rel * (1.0 - kk);
-        }
-        opts.world_scale = scale;
-        if resp.dragged() {
-            self.pan += resp.drag_delta();
-            self.target_pan = self.pan;
-            self.pan_tau = PAN_TAU;
+        if let Some(g) = &mut self.globe {
+            // the globe: the point under the pivot stays put, a drag turns
+            // it
+            if scale != old_scale {
+                let at = rect.center() + self.zoom_pivot.unwrap_or(Vec2::ZERO);
+                let v = g.view(rect, old_zoom);
+                if let Some(under) = v.to_grid(at) {
+                    g.zoom_about(&v, under, (scale / old_scale) as f64);
+                }
+            }
+            if resp.dragged() {
+                let v = g.view(rect, self.zoom);
+                g.drag(&v, resp.drag_delta());
+            }
+            if self.demo_scale.is_none() {
+                opts.world_scale = scale.max(256.0 * zoom_min.exp2());
+            }
         } else {
-            let k = 1.0 - (-dt / self.pan_tau).exp2();
-            self.pan += (self.target_pan - self.pan) * k;
+            if scale != old_scale {
+                // LLWorldMapView::setScale: the point under the pivot stays put
+                let kk = scale / old_scale;
+                let rel = self.zoom_pivot.unwrap_or(Vec2::ZERO);
+                self.pan = self.pan * kk + rel * (1.0 - kk);
+                self.target_pan = self.target_pan * kk + rel * (1.0 - kk);
+            }
+            if self.demo_scale.is_none() {
+                opts.world_scale = scale;
+            }
+            if resp.dragged() {
+                self.pan += resp.drag_delta();
+                self.target_pan = self.pan;
+                self.pan_tau = PAN_TAU;
+            } else {
+                let k = 1.0 - (-dt / self.pan_tau).exp2();
+                self.pan += (self.target_pan - self.pan) * k;
+            }
         }
         if scale != self.last_scale {
             self.tiles_complete = false;
@@ -400,23 +684,46 @@ impl WorldMapUi {
         }
 
         let ppm = scale / 256.0;
-        let view = View::new(rect.center() + self.pan, to_global(world, cam.pos), ppm, 0.0);
+        let me = to_global(world, world.agent.position);
+        let proj = match &mut self.globe {
+            Some(g) => {
+                let v = g.view(rect, self.zoom);
+                // the region's sun and moon over our position
+                let (sun, moon) = world.sky_directions;
+                let light = (sun.is_finite() && moon.is_finite() && sun.length_squared() > 1e-6).then(|| {
+                    let sun = sun.normalize();
+                    globe::Light::from_region(v.cap(), glam::DVec2::new(me.0, me.1) / 256.0, sun, moon.normalize_or(-sun))
+                });
+                if let Some(l) = light.filter(|_| std::mem::take(&mut self.demo_terminator)) {
+                    // between us and the point under the sun: day and night
+                    // both in view
+                    let up = globe::to_local(v.cap(), glam::DVec2::new(me.0, me.1) / 256.0);
+                    g.turn_to(globe::from_local(v.cap(), up + l.sun.as_dvec3()), self.zoom);
+                }
+                let v = v.with_light(light.as_ref());
+                v.paint_backdrop(&painter, rect, &mut self.sky, light.as_ref());
+                projection::Projection::Globe(v)
+            }
+            None => {
+                painter.rect_filled(rect, 0.0, OCEAN);
+                projection::Projection::Flat(View::new(rect.center() + self.pan, to_global(world, cam.pos), ppm, 0.0))
+            }
+        };
         let level = scale_to_level(scale);
         let info = level <= DRAW_SIMINFO_THRESHOLD;
 
-        // --- ocean + tiles (coarser levels under the loading one) ---
-        painter.rect_filled(rect, 0.0, OCEAN);
-        let gmin = view.to_global(rect.left_bottom());
-        let gmax = view.to_global(rect.right_top());
-        if !self.tiles_complete {
-            for l in (level + 1..=MAP_LEVELS).rev() {
-                draw_level(&painter, tiles, &view, gmin, gmax, l, false);
+        // --- tiles (coarser levels under the loading one) ---
+        if let Some((gmin, gmax)) = proj.bounds(rect) {
+            if !self.tiles_complete {
+                for l in (level + 1..=MAP_LEVELS).rev() {
+                    draw_level(&painter, tiles, &proj, gmin, gmax, l, false);
+                }
+                if level > 1 {
+                    draw_level(&painter, tiles, &proj, gmin, gmax, level - 1, false);
+                }
             }
-            if level > 1 {
-                draw_level(&painter, tiles, &view, gmin, gmax, level - 1, false);
-            }
+            self.tiles_complete = draw_level(&painter, tiles, &proj, gmin, gmax, level, true);
         }
-        self.tiles_complete = draw_level(&painter, tiles, &view, gmin, gmax, level, true);
 
         // --- regions: down ones, labels, people counts ---
         let my_sim = {
@@ -427,7 +734,9 @@ impl WorldMapUi {
         for (key, s) in &world.map.sims {
             let x0 = key.0 as f64 * 256.0;
             let y0 = key.1 as f64 * 256.0;
-            let r = Rect::from_two_pos(view.to_screen(x0, y0), view.to_screen(x0 + s.size_x as f64, y0 + s.size_y as f64));
+            let Some(r) = proj.box_rect(x0, y0, x0 + s.size_x as f64, y0 + s.size_y as f64) else {
+                continue;
+            };
             if !r.intersects(rect) {
                 continue;
             }
@@ -525,7 +834,9 @@ impl WorldMapUi {
                     if (kind == ItemKind::Infohub && !opts.world_infohubs) || (kind == ItemKind::Telehub && !opts.world_telehubs) {
                         continue;
                     }
-                    let sp = view.to_screen(it.x as f64, it.y as f64);
+                    let Some(sp) = proj.to_screen(it.x as f64, it.y as f64) else {
+                        continue;
+                    };
                     if !rect.contains(sp) {
                         continue;
                     }
@@ -539,34 +850,37 @@ impl WorldMapUi {
         // --- landmarks of the inventory (the full-frame layout's layer) ---
         let mut pin_hits: Vec<(Pos2, usize)> = Vec::new();
         for (i, pin) in pins.iter().enumerate() {
-            let sp = view.to_screen(pin.x, pin.y);
-            if rect.expand(8.0).contains(sp) {
+            if let Some(sp) = proj.to_screen(pin.x, pin.y)
+                && rect.expand(8.0).contains(sp)
+            {
                 pin_hits.push((draw_pin(&painter, p, sp), i));
             }
         }
 
         // --- home ---
-        if let Some((hx, hy, _)) = world.map.home {
-            let sp = view.to_screen(hx, hy);
-            if rect.contains(sp) {
-                draw_icon(&painter, "home-filled", sp, 16.0, Color32::from_rgb(255, 214, 102));
-            }
+        if let Some((hx, hy, _)) = world.map.home
+            && let Some(sp) = proj.to_screen(hx, hy)
+            && rect.contains(sp)
+        {
+            draw_icon(&painter, "home-filled", sp, 16.0, Color32::from_rgb(255, 214, 102));
         }
 
         // --- camera cone: white, fading out ---
         let dir = cam.dir.truncate();
         let dir = if dir.length() < 1e-3 { glam::Vec2::X } else { dir.normalize() };
-        let apex = view.to_screen(view.cam.0, view.cam.1);
-        let len = cam.far * ppm;
-        let half = cam.far * (cam.hfov * 0.5).tan() * ppm;
-        let fwd = vec2(dir.x, -dir.y);
-        let left = vec2(-fwd.y, fwd.x);
-        let mut mesh = egui::Mesh::default();
-        mesh.colored_vertex(apex, Color32::from_white_alpha(64));
-        mesh.colored_vertex(apex + fwd * len + left * half, Color32::from_white_alpha(5));
-        mesh.colored_vertex(apex + fwd * len - left * half, Color32::from_white_alpha(5));
-        mesh.add_triangle(0, 1, 2);
-        painter.add(egui::Shape::mesh(mesh));
+        let cam_at = to_global(world, cam.pos);
+        if let Some(apex) = proj.to_screen(cam_at.0, cam_at.1) {
+            let len = cam.far * ppm;
+            let half = cam.far * (cam.hfov * 0.5).tan() * ppm;
+            let fwd = vec2(dir.x, -dir.y);
+            let left = vec2(-fwd.y, fwd.x);
+            let mut mesh = egui::Mesh::default();
+            mesh.colored_vertex(apex, Color32::from_white_alpha(64));
+            mesh.colored_vertex(apex + fwd * len + left * half, Color32::from_white_alpha(5));
+            mesh.colored_vertex(apex + fwd * len - left * half, Color32::from_white_alpha(5));
+            mesh.add_triangle(0, 1, 2);
+            painter.add(egui::Shape::mesh(mesh));
+        }
 
         // --- people (MAP_ITEM_AGENT_LOCATIONS, stacked dots) ---
         if info && opts.world_people {
@@ -574,7 +888,9 @@ impl WorldMapUi {
             let col = super::colors::c(k.map_other);
             for key in &visible {
                 for (x, y, n) in world.map.agents.get(key).map(|v| v.as_slice()).unwrap_or(&[]) {
-                    let sp = view.to_screen(*x as f64, *y as f64);
+                    let Some(sp) = proj.to_screen(*x as f64, *y as f64) else {
+                        continue;
+                    };
                     for i in 0..(*n).clamp(1, 20) {
                         painter.circle(
                             sp - vec2(0.0, 3.0 * i as f32),
@@ -587,28 +903,29 @@ impl WorldMapUi {
             }
         }
 
-        // --- ourselves ---
-        let me = to_global(world, world.agent.position);
-        let sp = view.to_screen(me.0, me.1);
+        // --- ourselves (on the globe's far side: not drawn) ---
         let me_col = super::colors::c(super::colors::get().map_me);
-        if aurora && rect.shrink(2.0).contains(sp) {
-            draw_heading(&painter, p, sp, dir);
-        } else if rect.shrink(2.0).contains(sp) {
-            draw_self(&painter, sp, 4.5, me_col);
-        } else {
-            draw_tracking(
-                &painter,
-                rect,
-                sp,
-                Color32::from_rgb(255, 204, 0),
-                0.0,
-                Some(aurora_i18n::tr!("ui-worldmap-you-are-here")),
-            );
+        if let Some(sp) = proj.to_screen(me.0, me.1) {
+            if aurora && rect.shrink(2.0).contains(sp) {
+                draw_heading(&painter, p, sp, dir);
+            } else if rect.shrink(2.0).contains(sp) {
+                draw_self(&painter, sp, 4.5, me_col);
+            } else {
+                draw_tracking(
+                    &painter,
+                    rect,
+                    sp,
+                    Color32::from_rgb(255, 204, 0),
+                    0.0,
+                    Some(aurora_i18n::tr!("ui-worldmap-you-are-here")),
+                );
+            }
         }
 
         // --- tracking ---
-        if let Some(t) = &world.map.track {
-            let sp = view.to_screen(t.x, t.y);
+        if let Some(t) = &world.map.track
+            && let Some(sp) = proj.to_screen(t.x, t.y)
+        {
             if aurora && rect.shrink(2.0).contains(sp) {
                 // the full-frame layout's pin: its card says the rest
                 let color = if t.pending {
@@ -653,12 +970,13 @@ impl WorldMapUi {
             }
         }
 
-        draw_directions(&painter, rect, 0.0);
+        if !aurora {
+            draw_directions(&painter, rect, 0.0);
+        }
         painter.rect_stroke(rect, 0.0, Stroke::new(1.0, p.raised), egui::StrokeKind::Inside);
 
         // --- ask the regions on screen (updateVisibleBlocks, level <= 3) ---
-        if info {
-            let c = view.to_global(rect.center());
+        if info && let Some(c) = proj.to_global(rect.center()) {
             let (cx, cy) = (c.0 / 256.0, c.1 / 256.0);
             let hw = (rect.width() * 0.5 / scale) as f64;
             let hh = (rect.height() * 0.5 / scale) as f64;
@@ -680,8 +998,7 @@ impl WorldMapUi {
             } else if let Some((_, kind, i)) = item {
                 world_ref_items(&world.map.items, item_type(kind), i).map(|it| item_tooltip_of(it, kind))
             } else {
-                let g = view.to_global(m);
-                world.map.sim_at_global(g.0, g.1).map(|(key, s)| {
+                proj.to_global(m).and_then(|g| world.map.sim_at_global(g.0, g.1)).map(|(key, s)| {
                     let name = if world.rlva.has("showloc") {
                         aurora_i18n::tr!("rlva-hidden-region")
                     } else {
@@ -739,8 +1056,9 @@ impl WorldMapUi {
                     }
                 }
                 None => {
-                    let (x, y) = view.to_global(m);
-                    world.map.track_location(x, y, z, teleport);
+                    if let Some((x, y)) = proj.to_global(m) {
+                        world.map.track_location(x, y, z, teleport);
+                    }
                 }
             }
         }
@@ -762,8 +1080,7 @@ impl WorldMapUi {
             self.search.clear();
             self.landmark = None;
             self.selected = None;
-            self.target_pan = Vec2::ZERO;
-            self.pan_tau = PAN_TAU_CENTER;
+            self.center_on_me(world);
         }
         response
     }
@@ -873,8 +1190,7 @@ impl WorldMapUi {
                 .on_hover_text(aurora_i18n::tr!("ui-worldmap-center-map-on-my-position"))
                 .clicked()
             {
-                self.target_pan = Vec2::ZERO;
-                self.pan_tau = PAN_TAU_CENTER;
+                self.center_on_me(world);
             }
             // LLFloaterWorldMap's Go Home button: greyed under RLVa @tplm + @tploc
             let home = ui
@@ -950,6 +1266,14 @@ impl WorldMapUi {
                 });
             });
         });
+        legend_check(
+            ui,
+            p,
+            &mut opts.world_globe,
+            aurora_i18n::tr!("ui-worldmap-globe"),
+            Some("globe-filled"),
+            p.teal,
+        );
         if level > DRAW_SIMINFO_THRESHOLD {
             ui.label(
                 RichText::new(aurora_i18n::tr!("ui-worldmap-zoom-in-to-see-details"))
@@ -957,6 +1281,14 @@ impl WorldMapUi {
                     .color(p.muted),
             );
         }
+
+        super::widgets::checkbox(
+            ui,
+            p,
+            &mut opts.world_keep_place_on_teleport,
+            aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport"),
+        )
+        .on_hover_text(aurora_i18n::tr!("ui-worldmap-keep-place-on-teleport-help"));
 
         heading(ui, aurora_i18n::tr!("ui-worldmap-find-on-map"));
         // landmarks of the inventory, sorted
@@ -1383,7 +1715,7 @@ fn draw_pin(painter: &egui::Painter, p: &Palette, at: Pos2) -> Pos2 {
 fn draw_level(
     painter: &egui::Painter,
     tiles: &mut MapTiles,
-    view: &View,
+    proj: &projection::Projection,
     gmin: (f64, f64),
     gmax: (f64, f64),
     level: u32,
@@ -1397,12 +1729,14 @@ fn draw_level(
     while y < gmax.1 {
         let mut x = x0;
         while x < gmax.0 {
+            if !proj.tile_shows(x, y, tile_m) {
+                // behind the globe's rim: neither drawn nor downloaded
+                x += tile_m;
+                continue;
+            }
             let (gx, gy) = tile_origin((x / 256.0) as u32, (y / 256.0) as u32, level);
             match tiles.get(level, gx, gy, load) {
-                Ok(t) => {
-                    let r = Rect::from_two_pos(view.to_screen(x, y + tile_m), view.to_screen(x + tile_m, y));
-                    painter.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
-                }
+                Ok(t) => proj.paint_tile(painter, t.id(), x, y, tile_m),
                 Err(missing) => complete &= missing,
             }
             x += tile_m;
@@ -2236,6 +2570,182 @@ mod focus_tests {
             bench.frame(true, vec![egui::Event::Text("ab".into())]);
             assert_eq!(bench.query(), "", "typed text must not reach {style:?} map search");
         }
+    }
+
+    /// The global place the map settles on (its target pan's centre).
+    fn place(bench: &Bench) -> (f64, f64) {
+        let (cx, cy) = to_global(&bench.world, bench.camera.pos);
+        let s = f64::from(bench.map.zoom.exp2());
+        let t = bench.map.target_pan;
+        (cx - f64::from(t.x) / s, cy + f64::from(t.y) / s)
+    }
+
+    fn assert_near(a: (f64, f64), b: (f64, f64), what: &str) {
+        assert!((a.0 - b.0).abs() < 0.1 && (a.1 - b.1).abs() < 0.1, "{what}: {a:?} then {b:?}");
+    }
+
+    /// The map open and panned away from the agent.
+    fn panned(style: WorldMapStyle, keep: bool) -> Bench {
+        let mut bench = Bench::new(style);
+        bench.settings.world_keep_place_on_teleport = keep;
+        bench.frame(true, vec![]);
+        bench.frame(true, vec![]);
+        bench.map.pan = vec2(120.0, -80.0);
+        bench.map.target_pan = bench.map.pan;
+        bench
+    }
+
+    /// A teleport to another region: TeleportFinish changes the main region
+    /// before the arrival places the camera, then the teleport ends.
+    fn teleport_away(bench: &mut Bench) {
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.main_region = Some(aurora_net::origin_to_handle(512000, 768000));
+        bench.frame(true, vec![]);
+        bench.camera.pos = glam::Vec3::new(30.0, 220.0, 25.0);
+        bench.world.teleporting = false;
+        bench.world.teleports_finished += 1;
+        bench.frame(true, vec![]);
+    }
+
+    /// By default a teleport finished centres the map on the agent, in both
+    /// layouts (LLFloaterWorldMap::onTeleportFinished, setPan(0, 0, true)).
+    #[test]
+    fn a_teleport_centres_the_map_on_the_agent_by_default() {
+        for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
+            let mut bench = panned(style, false);
+            teleport_away(&mut bench);
+            assert_eq!((bench.map.pan, bench.map.target_pan), (Vec2::ZERO, Vec2::ZERO), "{style:?}");
+        }
+    }
+
+    /// A failed teleport leaves the map where the resident put it.
+    #[test]
+    fn a_failed_teleport_leaves_the_map() {
+        let mut bench = panned(WorldMapStyle::Aurora, false);
+        let pan = bench.map.target_pan;
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.teleporting = false;
+        bench.world.tp_failed = true;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, pan);
+    }
+
+    /// With the option on, a teleport to another region, then one inside
+    /// it, leave the map on the place it showed instead of moving it with
+    /// the camera.
+    #[test]
+    fn with_the_option_a_teleport_keeps_the_map_on_its_place_in_both_layouts() {
+        for style in [WorldMapStyle::Legacy, WorldMapStyle::Aurora] {
+            let mut bench = panned(style, true);
+            let before = place(&bench);
+            bench.world.teleporting = true;
+            bench.frame(true, vec![]);
+            bench.world.main_region = Some(aurora_net::origin_to_handle(512000, 768000));
+            bench.frame(true, vec![]);
+            assert_near(before, place(&bench), &format!("{style:?}, new region"));
+            bench.camera.pos = glam::Vec3::new(30.0, 220.0, 25.0);
+            bench.world.teleporting = false;
+            bench.world.teleports_finished += 1;
+            bench.frame(true, vec![]);
+            assert_near(before, place(&bench), &format!("{style:?}, arrival"));
+            // a local teleport (TeleportLocal) inside the region
+            bench.world.teleporting = true;
+            bench.camera.pos = glam::Vec3::new(200.0, 40.0, 25.0);
+            bench.frame(true, vec![]);
+            bench.world.teleporting = false;
+            bench.world.teleports_finished += 1;
+            bench.frame(true, vec![]);
+            assert_near(before, place(&bench), &format!("{style:?}, local teleport"));
+            assert_ne!(bench.map.target_pan, Vec2::ZERO);
+        }
+    }
+
+    /// With the option on, a jump of the camera that is no teleport (Esc
+    /// after a far Alt view) is followed like walking, and so is a jump long
+    /// after the last teleport.
+    #[test]
+    fn with_the_option_a_camera_snap_without_a_teleport_follows_the_camera() {
+        let mut bench = panned(WorldMapStyle::Aurora, true);
+        let pan = bench.map.target_pan;
+        bench.camera.pos.x += 60.0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, pan, "no teleport: the map follows");
+        // a teleport, then the settling frames, then another snap
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.teleporting = false;
+        bench.world.teleports_finished += 1;
+        bench.frame(true, vec![]);
+        for _ in 0..TELEPORT_SETTLE {
+            bench.frame(true, vec![]);
+        }
+        bench.camera.pos.x -= 60.0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, pan, "long after the teleport: the map follows");
+    }
+
+    /// With the option on, a camera landing on the arrival the frame after
+    /// the teleport finished still keeps the place.
+    #[test]
+    fn with_the_option_a_camera_landing_late_keeps_the_place() {
+        let mut bench = panned(WorldMapStyle::Aurora, true);
+        let before = place(&bench);
+        bench.world.teleporting = true;
+        bench.frame(true, vec![]);
+        bench.world.teleporting = false;
+        bench.world.teleports_finished += 1;
+        bench.frame(true, vec![]);
+        bench.camera.pos = glam::Vec3::new(10.0, 230.0, 25.0);
+        bench.frame(true, vec![]);
+        assert_near(before, place(&bench), "camera placed a frame late");
+    }
+
+    /// A relog makes a new World, whose count starts again: no teleport.
+    #[test]
+    fn a_relog_is_no_teleport() {
+        let mut bench = panned(WorldMapStyle::Aurora, false);
+        bench.world.teleports_finished = 3;
+        bench.frame(true, vec![]);
+        bench.map.target_pan = vec2(50.0, 20.0);
+        bench.world.teleports_finished = 0;
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, vec2(50.0, 20.0));
+    }
+
+    /// Walking or flying, the map follows the camera either way
+    /// (LLWorldMapView::draw centres on the camera every frame), and a
+    /// region crossing whose positions follow the new region in the same
+    /// frame moves nothing.
+    #[test]
+    fn walking_and_crossing_follow_the_camera() {
+        for keep in [false, true] {
+            let mut bench = panned(WorldMapStyle::Aurora, keep);
+            let (x, y) = place(&bench);
+            let pan = bench.map.target_pan;
+            bench.camera.pos.x += 3.0;
+            bench.frame(true, vec![]);
+            assert_eq!(bench.map.target_pan, pan, "the pan stays relative to the camera (keep {keep})");
+            assert_near((x + 3.0, y), place(&bench), "walked 3 m east");
+            // walking into the eastern neighbour: same global place
+            bench.world.main_region = Some(aurora_net::origin_to_handle(256256, 256000));
+            bench.camera.pos.x -= 256.0;
+            bench.frame(true, vec![]);
+            assert_eq!(bench.map.target_pan, pan, "a crossing is no jump (keep {keep})");
+        }
+    }
+
+    /// Closed during a teleport, the map opens on the agent again
+    /// (LLFloaterWorldMap::onOpen), with nothing left of the jump.
+    #[test]
+    fn a_teleport_while_closed_opens_on_the_agent() {
+        let mut bench = panned(WorldMapStyle::Aurora, true);
+        bench.frame(false, vec![]);
+        bench.world.main_region = Some(aurora_net::origin_to_handle(512000, 768000));
+        bench.camera.pos = glam::Vec3::new(30.0, 220.0, 25.0);
+        bench.frame(true, vec![]);
+        assert_eq!(bench.map.target_pan, Vec2::ZERO);
     }
 
     #[test]

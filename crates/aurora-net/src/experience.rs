@@ -29,6 +29,7 @@
 //! indra/newview/llenvironment.cpp, originally LGPL 2.1).
 
 use crate::caps::CapsError;
+use crate::http_body;
 use aurora_llsd::{Llsd, llsd_map};
 use uuid::Uuid;
 
@@ -364,7 +365,9 @@ async fn llsd(request: reqwest::RequestBuilder) -> Result<Llsd, CapsError> {
     if !status.is_success() {
         return Err(CapsError::Status(status.as_u16()));
     }
-    let bytes = resp.bytes().await.map_err(|e| CapsError::Http(e.without_url().to_string()))?;
+    let bytes = http_body::read(resp, http_body::CAPABILITY_REPLY)
+        .await
+        .map_err(|e| CapsError::Http(e.to_string()))?;
     if bytes.is_empty() {
         return Ok(Llsd::Undef);
     }
