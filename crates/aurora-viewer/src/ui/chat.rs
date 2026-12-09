@@ -5024,8 +5024,8 @@ fn classic_pane(
                 gif_picker::button(&b, p, st);
             }
             #[cfg(feature = "chat-translation")]
-            if world.can_translate_conversation(st.selected) {
-                translation::toolbar(ui, p, icons, &st.translation, world.chat_translation.characters());
+            if st.translation.visible_in(st.selected) && world.can_translate_conversation(st.selected) {
+                translation::toolbar(ui, p, icons, &st.translation, &world.chat_translation);
             }
             // leave exactly the send button + spacing (else the row overflows
             // and the resizable window grows every frame)

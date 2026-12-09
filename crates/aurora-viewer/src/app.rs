@@ -25662,6 +25662,19 @@ impl ApplicationHandler for App {
                     use_deepl: mode.starts_with("deepl"),
                     ..Default::default()
                 };
+                if let Some(percent) = mode
+                    .strip_prefix("deepl-usage-")
+                    .or_else(|| mode.strip_prefix("azure-usage-"))
+                    .and_then(|value| value.parse::<u64>().ok())
+                    .filter(|percent| *percent <= 100)
+                {
+                    let limit = if self.settings.chat_translation.use_deepl {
+                        1_000_000
+                    } else {
+                        2_000_000
+                    };
+                    self.world.chat_translation.demo_usage(limit * percent / 100, limit);
+                }
                 let private = matches!(mode.as_str(), "private" | "private-result");
                 let original = crate::chat_translation::DEMO_ORIGINAL;
                 if private {
@@ -25684,9 +25697,11 @@ impl ApplicationHandler for App {
                         self.world.chat_translation.demo_line(session.clock.token, session.clock.first);
                     }
                 } else {
+                    let own = mode == "deepl-own";
+                    let source = if own { self.world.agent_id } else { crate::demo::DEMO_NOVA };
                     self.world.apply(NetEvent::Chat(aurora_net::ChatMessage {
-                        from_name: "Nova Demo".into(),
-                        source_id: crate::demo::DEMO_NOVA,
+                        from_name: if own { "Aurora Demo" } else { "Nova Demo" }.into(),
+                        source_id: source,
                         owner_id: uuid::Uuid::nil(),
                         source_type: aurora_net::ChatSourceType::Agent,
                         chat_type: aurora_net::ChatType::Normal,
@@ -25695,7 +25710,7 @@ impl ApplicationHandler for App {
                         message: original.into(),
                     }));
                     let clock = self.world.chat_clock;
-                    if !matches!(mode.as_str(), "manual" | "deepl-manual")
+                    if !matches!(mode.as_str(), "manual" | "deepl-manual" | "deepl-own")
                         && self.world.chat.back().is_some_and(|line| line.source == crate::demo::DEMO_NOVA)
                     {
                         self.world

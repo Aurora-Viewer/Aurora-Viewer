@@ -17,7 +17,7 @@
 //! both default Nearby translation off. This experiment adds a manual action
 //! so readers can choose when to send a specific line.
 
-use super::Settings;
+use super::{Settings, quota::Report};
 use crossbeam_channel::{Receiver, TryRecvError, bounded};
 use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderValue};
 use serde::Deserialize;
@@ -26,10 +26,11 @@ use std::time::{Duration, Instant};
 use tokio::{runtime::Handle, task::JoinHandle};
 
 const AZURE: &str = "https://api.cognitive.microsofttranslator.com/translate";
-const DEEPL: &str = "https://api.deepl.com/v2/translate";
-const DEEPL_FREE: &str = "https://api-free.deepl.com/v2/translate";
+const DEEPL: &str = "https://api.deepl.com/v2/";
+const DEEPL_FREE: &str = "https://api-free.deepl.com/v2/";
 const MAX_PENDING: usize = 4;
 const MAX_RESPONSE: usize = 32 * 1024;
+const USAGE_REFRESH: Duration = Duration::from_secs(120);
 pub const DEMO_ORIGINAL: &str = "¡Hola! ¿Vienes al concierto esta noche?";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub enum Outcome {
     Translated(String),
     SameLanguage,
     Credentials,
+    InvalidRequest,
     RateLimited,
     Quota,
     Unavailable,
@@ -96,24 +98,21 @@ fn request(client: &reqwest::Client, settings: &Settings, text: &str) -> reqwest
 }
 
 fn deepl_request(client: &reqwest::Client, settings: &Settings, text: &str) -> reqwest::RequestBuilder {
-    let key = settings.active_key();
+    let target = settings.target_language().to_ascii_uppercase();
+    deepl_call(client, reqwest::Method::POST, settings.active_key(), "translate")
+        .header(CONTENT_TYPE, "application/json")
+        .body(serde_json::json!({ "text": [text], "target_lang": target }).to_string())
+}
+
+fn deepl_call(client: &reqwest::Client, method: reqwest::Method, key: &str, path: &str) -> reqwest::RequestBuilder {
     // DeepL marks legacy API Free keys with :fx. Developer and paid keys
     // use the main endpoint documented in the Developer quickstart.
     let endpoint = if key.ends_with(":fx") { DEEPL_FREE } else { DEEPL };
     let mut authorization = HeaderValue::from_str(&format!("DeepL-Auth-Key {key}")).expect("validated API key header");
     authorization.set_sensitive(true);
-    let code = settings.target_language().to_ascii_uppercase();
-    let target = match code.as_str() {
-        "EN" => "EN-US",
-        "PT" => "PT-BR",
-        "ZH" => "ZH-HANS",
-        code => code,
-    };
     client
-        .post(endpoint)
+        .request(method, format!("{endpoint}{path}"))
         .header(AUTHORIZATION, authorization)
-        .header(CONTENT_TYPE, "application/json")
-        .body(serde_json::json!({ "text": [text], "target_lang": target }).to_string())
 }
 
 fn parse_deepl(body: &[u8], original: &str) -> Result<Option<Outcome>, Outcome> {
@@ -134,6 +133,7 @@ fn parse_deepl(body: &[u8], original: &str) -> Result<Option<Outcome>, Outcome> 
 fn status_error(status: u16, deepl: bool) -> Option<Outcome> {
     match status {
         200 => None,
+        400 => Some(Outcome::InvalidRequest),
         401 | 403 => Some(Outcome::Credentials),
         429 => Some(Outcome::RateLimited),
         456 if deepl => Some(Outcome::Quota),
@@ -141,11 +141,7 @@ fn status_error(status: u16, deepl: bool) -> Option<Outcome> {
     }
 }
 
-async fn translate(client: &reqwest::Client, settings: &Settings, text: &str) -> Result<Option<Outcome>, Outcome> {
-    let mut response = request(client, settings, text).send().await.map_err(|_| Outcome::Unavailable)?;
-    if let Some(error) = status_error(response.status().as_u16(), settings.use_deepl) {
-        return Err(error);
-    }
+async fn response_body(mut response: reqwest::Response) -> Result<Vec<u8>, Outcome> {
     if response.content_length().is_some_and(|len| len > MAX_RESPONSE as u64) {
         return Err(Outcome::Unavailable);
     }
@@ -156,11 +152,38 @@ async fn translate(client: &reqwest::Client, settings: &Settings, text: &str) ->
         }
         body.extend_from_slice(&chunk);
     }
+    Ok(body)
+}
+
+async fn translate(client: &reqwest::Client, settings: &Settings, text: &str) -> Result<Option<Outcome>, Outcome> {
+    let response = request(client, settings, text).send().await.map_err(|_| Outcome::Unavailable)?;
+    if let Some(error) = status_error(response.status().as_u16(), settings.use_deepl) {
+        return Err(error);
+    }
+    let body = response_body(response).await?;
     if settings.use_deepl {
         parse_deepl(&body, text)
     } else {
         parse(&body, text, settings.target_language())
     }
+}
+
+fn http_client() -> Option<reqwest::Client> {
+    aurora_proxy::http_client(|builder| {
+        builder
+            .timeout(Duration::from_secs(8))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .referer(false)
+            .https_only(true)
+    })
+    .ok()
+}
+
+async fn read_usage(client: &reqwest::Client, key: &str) -> Option<Report> {
+    let response = deepl_call(client, reqwest::Method::GET, key, "usage").send().await.ok()?;
+    let response = response.error_for_status().ok()?;
+    Report::parse(&response_body(response).await.ok()?)
 }
 
 pub fn eligible_body(text: &str) -> Option<&str> {
@@ -184,12 +207,12 @@ pub fn detect_source(text: &str) -> Option<whatlang::Lang> {
 
 pub fn targets_source(source: whatlang::Lang, target: &str) -> bool {
     let language = match target.trim().to_ascii_lowercase().as_str() {
-        "en" => "eng",
+        "en" | "en-us" | "en-gb" => "eng",
         "es" => "spa",
         "fr" => "fra",
         "de" => "deu",
         "it" => "ita",
-        "pt" | "pt-pt" => "por",
+        "pt" | "pt-br" | "pt-pt" => "por",
         "ja" => "jpn",
         "ko" => "kor",
         "ru" => "rus",
@@ -221,6 +244,17 @@ impl Drop for Job {
     }
 }
 
+struct UsageJob {
+    result: Receiver<Option<Report>>,
+    task: JoinHandle<()>,
+}
+
+impl Drop for UsageJob {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
 #[derive(Default)]
 pub struct Nearby {
     settings: Option<Settings>,
@@ -232,6 +266,12 @@ pub struct Nearby {
     characters: usize,
     usage_deepl: bool,
     interface_target: Option<&'static str>,
+    usage: Option<Report>,
+    usage_job: Option<UsageJob>,
+    next_usage: Option<Instant>,
+    usage_stale: bool,
+    quota_rejected: bool,
+    usage_demo: bool,
 }
 
 impl Nearby {
@@ -243,6 +283,15 @@ impl Nearby {
             self.characters = 0;
         }
         let settings = settings.filter(|s| s.enabled && s.ready());
+        let former_key = self.settings.as_ref().and_then(|s| s.use_deepl.then(|| s.active_key()));
+        if former_key != settings.and_then(|s| s.use_deepl.then(|| s.active_key())) {
+            self.usage = None;
+            self.usage_job = None;
+            // Coalesce edits in the key field before contacting DeepL.
+            self.next_usage = Some(Instant::now() + Duration::from_secs(2));
+            self.usage_stale = false;
+            self.quota_rejected = false;
+        }
         let interface_target = settings.filter(|s| s.target.trim().is_empty()).map(Settings::default_target);
         if self.settings.as_ref() != settings || self.interface_target != interface_target {
             self.interface_target = interface_target;
@@ -265,6 +314,58 @@ impl Nearby {
 
     pub fn characters(&self) -> usize {
         self.characters
+    }
+
+    pub fn usage(&self) -> Option<Report> {
+        self.usage
+    }
+
+    pub fn usage_stale(&self) -> bool {
+        self.usage_stale
+    }
+
+    pub fn quota_rejected(&self) -> bool {
+        self.quota_rejected
+    }
+
+    pub fn usage_demo(&self) -> bool {
+        self.usage_demo
+    }
+
+    fn refresh_usage(&mut self) {
+        if let Some(job) = &self.usage_job {
+            match job.result.try_recv() {
+                Ok(report) => {
+                    self.usage_stale = report.is_none();
+                    self.usage = report.or(self.usage);
+                }
+                Err(TryRecvError::Empty) => return,
+                Err(TryRecvError::Disconnected) => self.usage_stale = true,
+            }
+            self.usage_job = None;
+        }
+        let (Some(settings), Some(runtime)) = (&self.settings, &self.runtime) else {
+            return;
+        };
+        let now = Instant::now();
+        if !settings.use_deepl || self.next_usage.is_some_and(|next| now < next) {
+            return;
+        }
+        self.next_usage = Some(now + USAGE_REFRESH);
+        if self.client.is_none() {
+            self.client = http_client();
+        }
+        let Some(client) = &self.client else {
+            self.usage_stale = true;
+            return;
+        };
+        let key = settings.active_key().to_owned();
+        let client = client.clone();
+        let (send, result) = bounded(1);
+        let task = runtime.spawn(async move {
+            let _ = send.send(read_usage(&client, &key).await);
+        });
+        self.usage_job = Some(UsageJob { result, task });
     }
 
     pub fn pending(&self, token: u64, seq: u64) -> bool {
@@ -292,15 +393,7 @@ impl Nearby {
             return;
         }
         if self.client.is_none() {
-            self.client = aurora_proxy::http_client(|builder| {
-                builder
-                    .timeout(Duration::from_secs(8))
-                    .redirect(reqwest::redirect::Policy::none())
-                    .retry(reqwest::retry::never())
-                    .referer(false)
-                    .https_only(true)
-            })
-            .ok();
+            self.client = http_client();
         }
         let Some(client) = &self.client else {
             self.pause_until = Some(Instant::now() + Duration::from_secs(30));
@@ -329,8 +422,10 @@ impl Nearby {
     }
 
     pub fn poll(&mut self) {
+        self.refresh_usage();
         self.jobs.retain(|job| match job.result.try_recv() {
             Ok(Ok(result)) => {
+                self.quota_rejected = false;
                 self.characters = self.characters.saturating_add(job.characters);
                 if let Some(result) = result.or_else(|| job.manual.then_some(Outcome::SameLanguage)) {
                     self.outcomes.insert(job.line, result);
@@ -338,6 +433,9 @@ impl Nearby {
                 false
             }
             Ok(Err(error)) => {
+                if error == Outcome::Quota {
+                    self.quota_rejected = true;
+                }
                 if job.manual || self.pause_until.is_none_or(|until| Instant::now() >= until) {
                     self.outcomes.insert(job.line, error);
                 }
@@ -354,6 +452,14 @@ impl Nearby {
 
     pub fn outcome(&self, token: u64, seq: u64) -> Option<&Outcome> {
         self.outcomes.get(&(token, seq))
+    }
+
+    pub fn demo_usage(&mut self, used: u64, limit: u64) {
+        self.usage = Some(Report {
+            account: crate::chat_translation::Reading { used, limit: Some(limit) },
+            key: None,
+        });
+        self.usage_demo = true;
     }
 
     /// This fixture stays entirely offline, even if the user saved a key.
@@ -402,14 +508,27 @@ mod tests {
         assert!(settings.ready());
         assert!(!settings.automatic_nearby());
         let call = request(&client, &settings, "Hallo").build().unwrap();
-        assert_eq!(call.url().as_str(), DEEPL);
+        assert_eq!(call.url().as_str(), "https://api.deepl.com/v2/translate");
         assert_eq!(call.headers()[AUTHORIZATION], "DeepL-Auth-Key developer-fixture");
         assert!(call.headers()[AUTHORIZATION].is_sensitive());
         assert!(!call.headers().contains_key("Ocp-Apim-Subscription-Key"));
         let body: serde_json::Value = serde_json::from_slice(call.body().unwrap().as_bytes().unwrap()).unwrap();
         assert_eq!(body, serde_json::json!({"text": ["Hallo"], "target_lang": "EN-US"}));
+        let usage = deepl_call(&client, reqwest::Method::GET, settings.active_key(), "usage")
+            .build()
+            .unwrap();
+        assert_eq!(usage.url().as_str(), "https://api.deepl.com/v2/usage");
         settings.deepl_key = "legacy-fixture:fx".into();
-        assert_eq!(request(&client, &settings, "Hallo").build().unwrap().url().as_str(), DEEPL_FREE);
+        assert_eq!(
+            request(&client, &settings, "Hallo").build().unwrap().url().as_str(),
+            "https://api-free.deepl.com/v2/translate"
+        );
+        let usage = deepl_call(&client, reqwest::Method::GET, settings.active_key(), "usage")
+            .build()
+            .unwrap();
+        assert_eq!(usage.url().as_str(), "https://api-free.deepl.com/v2/usage");
+        assert!(usage.headers()[AUTHORIZATION].is_sensitive());
+        assert!(usage.body().is_none());
     }
 
     #[test]
@@ -421,6 +540,7 @@ mod tests {
         assert_eq!(status_error(456, true), Some(Outcome::Quota));
         assert_eq!(status_error(429, true), Some(Outcome::RateLimited));
         assert_eq!(status_error(403, true), Some(Outcome::Credentials));
+        assert_eq!(status_error(400, true), Some(Outcome::InvalidRequest));
     }
 
     #[test]
@@ -429,6 +549,7 @@ mod tests {
         let mut nearby = Nearby::default();
         let settings = Settings {
             enabled: true,
+            use_deepl: false,
             azure_key: "azure-fixture".into(),
             ..Settings::default()
         };
@@ -452,6 +573,7 @@ mod tests {
         let mut nearby = Nearby::default();
         let settings = Settings {
             enabled: true,
+            use_deepl: false,
             azure_key: "example".into(),
             ..Settings::default()
         };
@@ -471,6 +593,7 @@ mod tests {
     fn azure_request_sends_text_in_json_and_a_sensitive_key_header() {
         let settings = Settings {
             target: "zh-Hans".into(),
+            use_deepl: false,
             azure_key: "example".into(),
             azure_region: "westus2".into(),
             ..Settings::default()
@@ -507,6 +630,8 @@ mod tests {
     fn confident_local_detection_hides_same_language_only() {
         let message = "Hello, is anyone around right now?";
         assert!(likely_target_language(message, " EN "));
+        assert!(likely_target_language(message, "EN-US"));
+        assert!(likely_target_language(message, "en-GB"));
         assert!(!likely_target_language(message, "fr"));
         assert!(!likely_target_language("ok", "en"));
         assert!(!likely_target_language("欢迎回家", "zh-Hant"));

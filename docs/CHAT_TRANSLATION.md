@@ -27,16 +27,34 @@ on privacy and release scope before extending IM coverage.
 
 ## Try DeepL without a card
 
-In the experimental build, open **Preferences › Chat › Nearby chat**, select **DeepL** under
-**Translation service**, paste your key, then enable translation. DeepL is available for manual Nearby Chat translation.
-Switching providers clears the active opt-in and the automatic Nearby setting.
+In the experimental build, open **Preferences › Chat › Nearby chat** and
+enable chat translation to unlock setup. DeepL is selected for new settings.
+Paste your DeepL key and click the translation icon under an eligible live
+Nearby message. Your own live Nearby messages can be translated by clicking
+their icon, which makes it possible to try with a synthetic line and one
+account. DeepL only offers manual Nearby translation.
+Switching providers preserves the main switch and turns automatic Nearby off.
+Turning the main switch off hides translation controls from the chat UI.
 Leave the target language blank to follow the viewer language, or enter a
 provider language code to override it. Each provider has its own key, and
 the settings apply as you type or paste. DeepL's key is held in memory for this run
 and must be entered again after restarting. Neither key is included in
 settings backups. DeepL's API terms prohibit using the Developer plan
 to process personal data. Use it only on non-personal text that you are
-allowed to share.
+allowed to share. The translation menu shows the plan limits and links to
+DeepL's actual account usage. Its session count covers only successful
+requests made in this session.
+
+The menu reads DeepL's `GET /v2/usage` after setup and refreshes it every
+two minutes while translation is enabled. The request authenticates to the
+same DeepL host as translation and contains no chat text. DeepL's reported
+totals can lag by a few minutes. The menu shows account usage and any
+configured key limit. At 60% the quota marker turns amber, at 85% it turns
+red, and quota exhaustion points to the account and plan options.
+
+Azure shows the local viewer session count and links to Azure for resource
+usage. The Translate resource key is used for text translation. Azure
+Monitor account totals require separate Azure management access.
 
 DeepL's Developer plan advertises card-free signup and gives one million
 characters in total. That allowance does not reset. Existing legacy API
@@ -77,6 +95,8 @@ mode.
 | `manual` | Click the Azure action beside the Spanish line. The fixed translation appears and the original stays visible. |
 | `deepl` | The DeepL Nearby demo shows both texts. |
 | `deepl-manual` | The Nearby action is offered before the fixed translation appears. For the DeepL setup page, also set `AURORA_DEMO_OPTIONS=chat:translation`. Expect an empty key field, translation off, and the notice about personal data. |
+| `deepl-own` | Click the translation action under your own simulated Spanish Nearby line. The original stays visible and the fixed English result appears below it. |
+| `deepl-usage-60` or `azure-usage-85` | Open the translation menu to inspect synthetic quota totals. A percentage from 0 through 100 is supported. The fixture makes no provider request. |
 | `private` or `private-result` | Inspect the existing Azure private IM fixture before or after translation. |
 
 Unset `AURORA_DEMO_OPTIONS` when testing the conversation view.
@@ -89,8 +109,8 @@ Unset `AURORA_DEMO_OPTIONS` when testing the conversation view.
 
 ## Azure setup and data flow
 
-In an experimental build, select **Azure** in **Preferences › Chat › Nearby chat**,
-enter an Azure Translator key and any required region, then enable translation. The client is created on the first eligible request and
+In an experimental build, enable chat translation in **Preferences › Chat › Nearby chat**,
+select **Azure**, and enter an Azure Translator key and any required region. The client is created on the first eligible request and
 released when disabled. A per-message click works for Nearby and supported
 one-to-one IM. Automatic translation is a separate option for newly received,
 eligible Nearby lines. Both switches start off. Use cloud translation only

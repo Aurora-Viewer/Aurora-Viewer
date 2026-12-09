@@ -2887,13 +2887,18 @@ impl World {
     }
 
     #[cfg(feature = "chat-translation")]
-    pub fn translation_text<'a>(&self, conversation: Option<Uuid>, line: &'a ChatLine) -> Option<&'a str> {
-        if line.origin != Origin::Live || line.blocked || line.source.is_nil() || line.source == self.agent_id {
+    pub fn translation_text<'a>(&self, conversation: Option<Uuid>, line: &'a ChatLine, manual: bool) -> Option<&'a str> {
+        if line.origin != Origin::Live || line.blocked || line.source.is_nil() {
             return None;
         }
         match (conversation, line.kind) {
-            (None, ChatKind::Local(ChatType::Whisper | ChatType::Normal | ChatType::Shout)) => (),
-            (Some(id), ChatKind::Im) if line.source == id && self.can_translate_conversation(conversation) => (),
+            (None, ChatKind::Own(ChatType::Whisper | ChatType::Normal | ChatType::Shout)) if manual && line.source == self.agent_id => (),
+            (None, ChatKind::Local(ChatType::Whisper | ChatType::Normal | ChatType::Shout)) if line.source != self.agent_id => (),
+            (Some(id), ChatKind::Im)
+                if line.source == id && line.source != self.agent_id && self.can_translate_conversation(conversation) =>
+            {
+                ()
+            }
             _ => return None,
         }
         crate::chat_translation::eligible_body(&line.text)
@@ -2913,7 +2918,7 @@ impl World {
         if clock.token == token
             && let Some(index) = seq.checked_sub(clock.first)
             && let Some(line) = lines.get(index as usize)
-            && self.translation_text(conversation, line).is_some()
+            && self.translation_text(conversation, line, true).is_some()
         {
             if demo && line.text == crate::chat_translation::DEMO_ORIGINAL {
                 self.chat_translation.demo_line(token, seq);
@@ -5982,7 +5987,7 @@ impl World {
         #[cfg(feature = "chat-translation")]
         if self.chat_translation.automatic_nearby()
             && let Some(line) = self.chat.back()
-            && self.translation_text(None, line).is_some()
+            && self.translation_text(None, line, false).is_some()
         {
             let seq = self.chat_clock.first + self.chat.len() as u64 - 1;
             self.chat_translation.offer(self.chat_clock.token, seq, &line.text, false);
@@ -7913,6 +7918,36 @@ fn appearance_verdict(a: &AvatarAppearance, own: bool, received: i32) -> Appeara
         };
     }
     AppearanceVerdict::Apply
+}
+
+#[cfg(all(test, feature = "chat-translation"))]
+#[test]
+fn own_nearby_lines_are_eligible_only_for_manual_translation() {
+    let mut world = World::new(Arc::new(AvatarLibrary::load()));
+    world.agent_id = Uuid::new_v4();
+    world.apply(NetEvent::Chat(ChatMessage {
+        from_name: "Demo resident".into(),
+        message: crate::chat_translation::DEMO_ORIGINAL.into(),
+        source_id: world.agent_id,
+        owner_id: Uuid::nil(),
+        source_type: ChatSourceType::Agent,
+        chat_type: ChatType::Normal,
+        region: world.main_region,
+        position: world.agent.position,
+    }));
+    let line = world.chat.back().expect("our live Nearby chat");
+    assert_eq!(
+        world.translation_text(None, line, true),
+        Some(crate::chat_translation::DEMO_ORIGINAL)
+    );
+    assert_eq!(world.translation_text(None, line, false), None);
+    assert_eq!(world.translation_text(Some(Uuid::new_v4()), line, true), None);
+    let seq = world.chat_clock.first + world.chat.len() as u64 - 1;
+    world.translate_chat_line(None, world.chat_clock.token, seq, true);
+    assert!(matches!(
+        world.chat_translation.outcome(world.chat_clock.token, seq),
+        Some(crate::chat_translation::Outcome::Translated(_))
+    ));
 }
 
 #[cfg(test)]

@@ -15428,3 +15428,14 @@ game-control-action-boom-down = 相机下移 ↓
 game-control-action-escape = Esc
 picker-local-newest = 最新优先
 picker-local-name = 名称 A–Z
+
+ui-chat-quota-account = 账户用量
+ui-chat-quota-key = API 密钥用量
+ui-chat-quota-demo = 模拟用量
+ui-chat-quota-count = { $used } / { $limit } 字符 · { $percent }%
+ui-chat-quota-unlimited = 已用 { $used } 字符 · 未设上限
+ui-chat-quota-delay = 服务商的统计可能延迟几分钟。
+ui-chat-quota-stale = 刷新失败，显示上次读到的用量。
+ui-chat-quota-unavailable = 暂时无法读取用量，请前往账户页面查看。
+ui-chat-quota-loading = 正在查看 DeepL 用量…
+ui-chat-quota-next = 字符额度已用完。请查看账户或 API 密钥上限，以及可用的套餐。

@@ -863,6 +863,7 @@ fn chat_translation(cx: &mut Cx) {
     cx.group(tr!("ui-options-chat-translation"), |cx| {
         let previous_provider = cx.s.chat_translation.use_deepl;
         cx.toggle(tr!("ui-options-chat-translation-on"), "", &field!(chat_translation.enabled));
+        cx.greyed(!cx.s.chat_translation.enabled);
         cx.choice(
             tr!("ui-options-chat-translation-provider"),
             tr!("ui-options-chat-translation-provider-hint"),
@@ -871,7 +872,6 @@ fn chat_translation(cx: &mut Cx) {
         );
         let use_deepl = cx.s.chat_translation.use_deepl;
         if previous_provider != use_deepl {
-            cx.s.chat_translation.enabled = false;
             cx.s.chat_translation.automatic_nearby = false;
         }
         cx.note(if use_deepl {
@@ -879,6 +879,9 @@ fn chat_translation(cx: &mut Cx) {
         } else {
             tr!("ui-options-chat-translation-cloud-disclosure")
         });
+        if use_deepl {
+            cx.note(tr!("ui-chat-translation-deepl-allowance"));
+        }
         if !use_deepl {
             cx.toggle(
                 tr!("ui-options-chat-translation-auto"),

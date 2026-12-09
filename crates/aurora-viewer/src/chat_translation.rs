@@ -6,9 +6,13 @@ use serde::{Deserialize, Serialize};
 #[cfg(feature = "chat-translation")]
 mod azure;
 #[cfg(feature = "chat-translation")]
+mod quota;
+#[cfg(feature = "chat-translation")]
 pub use azure::{DEMO_ORIGINAL, Nearby, Outcome, detect_source, eligible_body, targets_source};
+#[cfg(feature = "chat-translation")]
+pub use quota::{Reading, Status};
 
-#[derive(Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Settings {
     pub enabled: bool,
@@ -19,6 +23,20 @@ pub struct Settings {
     pub use_deepl: bool,
     #[serde(skip)]
     pub deepl_key: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            automatic_nearby: false,
+            target: String::new(),
+            azure_key: String::new(),
+            azure_region: String::new(),
+            use_deepl: true,
+            deepl_key: String::new(),
+        }
+    }
 }
 
 impl std::fmt::Debug for Settings {
@@ -36,12 +54,17 @@ impl Settings {
     /// An empty override follows the active interface language, which already
     /// follows the system language when the viewer language is set to default.
     pub fn default_target(&self) -> &'static str {
-        interface_target(aurora_i18n::language(), self.use_deepl)
+        let language = aurora_i18n::language();
+        known_target(language, self.use_deepl).unwrap_or_else(|| aurora_i18n::grid_code(language))
     }
 
     pub fn target_language(&self) -> &str {
         let target = self.target.trim();
-        if target.is_empty() { self.default_target() } else { target }
+        if target.is_empty() {
+            self.default_target()
+        } else {
+            known_target(target, self.use_deepl).unwrap_or(target)
+        }
     }
 
     pub fn ready(&self) -> bool {
@@ -72,13 +95,24 @@ impl Settings {
 }
 
 #[cfg(feature = "chat-translation")]
-fn interface_target(language: &str, use_deepl: bool) -> &str {
-    match (language, use_deepl) {
-        ("en-GB" | "en-AU", true) => "en-GB",
-        ("en", true) => "en-US",
-        ("zh" | "zh-Hans", _) => "zh-Hans",
-        ("zh-Hant" | "pt-BR" | "pt-PT", _) => language,
-        _ => aurora_i18n::grid_code(language),
+fn known_target(language: &str, use_deepl: bool) -> Option<&'static str> {
+    let has = |codes: &[&str]| codes.iter().any(|code| language.eq_ignore_ascii_case(code));
+    if has(&["en-gb", "en-uk", "en-au", "en-nz", "en-ie"]) {
+        Some(if use_deepl { "en-GB" } else { "en" })
+    } else if has(&["en", "en-us", "en-ca"]) {
+        Some(if use_deepl { "en-US" } else { "en" })
+    } else if has(&["zh", "zh-cn", "zh-sg", "zh-hans", "zh-hans-cn", "zh-hans-sg"]) {
+        Some("zh-Hans")
+    } else if has(&["zh-tw", "zh-hk", "zh-mo", "zh-hant", "zh-hant-tw", "zh-hant-hk", "zh-hant-mo"]) {
+        Some("zh-Hant")
+    } else if has(&["pt", "pt-br"]) {
+        Some(if use_deepl { "pt-BR" } else { "pt" })
+    } else if has(&["pt-pt"]) {
+        Some("pt-PT")
+    } else if has(&["no", "nb", "nb-no"]) {
+        Some("nb")
+    } else {
+        None
     }
 }
 
@@ -88,17 +122,23 @@ fn automatic_target_preserves_supported_language_variants() {
     for (locale, azure, deepl) in [
         ("en-AU", "en", "en-GB"),
         ("en", "en", "en-US"),
-        ("fr", "fr", "fr"),
+        ("en-UK", "en", "en-GB"),
+        ("EN-US", "en", "en-US"),
         ("zh", "zh-Hans", "zh-Hans"),
-        ("zh-Hant", "zh-Hant", "zh-Hant"),
+        ("zh-CN", "zh-Hans", "zh-Hans"),
+        ("ZH-HANT-TW", "zh-Hant", "zh-Hant"),
+        ("pt-BR", "pt", "pt-BR"),
         ("pt-PT", "pt-PT", "pt-PT"),
     ] {
-        assert_eq!(interface_target(locale, false), azure);
-        assert_eq!(interface_target(locale, true), deepl);
+        assert_eq!(known_target(locale, false), Some(azure));
+        assert_eq!(known_target(locale, true), Some(deepl));
     }
     let settings = Settings {
         target: " ja ".into(),
         ..Default::default()
     };
     assert_eq!(settings.target_language(), "ja");
+    assert!(Settings::default().use_deepl);
+    let saved: Settings = serde_json::from_value(serde_json::json!({"use_deepl": false})).unwrap();
+    assert!(!saved.use_deepl);
 }

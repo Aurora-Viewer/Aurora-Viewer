@@ -217,7 +217,7 @@ pub(super) fn show(
                             super::gif_picker::button(&b, p, st);
                         }
                         #[cfg(feature = "chat-translation")]
-                        if world.can_translate_conversation(st.selected) {
+                        if st.translation.visible_in(st.selected) && world.can_translate_conversation(st.selected) {
                             let button = box_button(
                                 ui,
                                 p,
@@ -225,7 +225,7 @@ pub(super) fn show(
                                 aurora_i18n::tr!("ui-chat-translation-menu"),
                                 st.translation.enabled,
                             );
-                            super::translation::toolbar_menu(&button, p, &st.translation, world.chat_translation.characters());
+                            super::translation::toolbar_menu(&button, p, &st.translation, &world.chat_translation);
                         }
                         // narrow, only its icon. An IM has no attach button:
                         // inventory is given by dropping it on the
