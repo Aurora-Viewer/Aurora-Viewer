@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterperformance.cpp, newview/fsfloaterperformance.h,
+//   newview/llfloaterperformance.cpp, newview/llfloaterperformance.h
+//     Copyright (C) 2021, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the resource monitor draws, gathered by the app every half second
 //! (`app/monitor.rs`) and kept for a minute: the latest snapshot whole,
 //! the history as the few numbers the graphs need.
@@ -37,6 +49,9 @@ pub struct TextureInfo {
     pub target: u64,
     pub pressure: u8,
     pub max_pressure: u8,
+    /// The highest step held because the window stepped back, not because
+    /// the memory is short (texture_budget::stepped_back).
+    pub stepped_back: Option<crate::scene::texture_budget::SteppedBack>,
     /// Textures lowered on the GPU this session.
     pub reduced: u64,
     /// The budget follows the video memory (the setting).
@@ -258,6 +273,9 @@ pub struct Snapshot {
     pub cpu: Option<CpuSnapshot>,
     pub probes: Option<ProbeTotals>,
     pub fps: f32,
+    /// The frames shown a second while DLSS frame generation shows frames;
+    /// `fps` stays the frames drawn.
+    pub fg_shown_fps: Option<f32>,
     pub frame_ms: f32,
     pub parts: FrameParts,
     pub memory: Option<ProcessMemory>,
@@ -360,6 +378,7 @@ mod tests {
             cpu: None,
             probes: None,
             fps,
+            fg_shown_fps: None,
             frame_ms: 1000.0 / fps,
             parts: FrameParts::default(),
             memory: None,

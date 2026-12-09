@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/llnavigationbar.cpp, newview/llnavigationbar.h,
+//   newview/llslurl.cpp, newview/llslurl.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h, llui/llurlregistry.cpp, llui/llurlregistry.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The place island of the Aurora bars: back, forward, home, favourites,
 //! then the place (rating, parcel, region and position, the parcel's
 //! rights) and the landmark star. A click on the place opens its menu

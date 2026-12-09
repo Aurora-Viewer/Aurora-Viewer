@@ -30,6 +30,10 @@ pub fn panorama_items() -> [Uuid; 3] {
 }
 
 pub fn seed_panorama(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let item = |n: u128, name: &str, owner_mask: u32| InvItem {
         id: id(1000 + n),
         parent: inv.root,
@@ -116,6 +120,10 @@ pub fn cascade_items(kind: i32) -> [Uuid; 6] {
 }
 
 pub fn seed_cascade(inv: &mut Inventory, agent: Uuid, kind: i32) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     if !matches!(kind, 7 | 10) {
         return;
     }

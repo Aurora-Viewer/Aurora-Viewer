@@ -1,9 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsparticipantlist.cpp, newview/fsparticipantlist.h,
+//   newview/llagent.cpp, newview/llagent.h, newview/llgroupactions.cpp,
+//   newview/llgroupactions.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A group chat's moderator options, in the right-click menu of a member of
 //! its members' panel: eject them from the group, allow or forbid their
 //! text in the chat, and ban them. Port of FSParticipantList's menu
 //! (indra/newview/fsparticipantlist.cpp: isGroupModerator, hasAbilityToBan,
 //! canBanSelectedMember, menu_participant_list.xml) and
-//! LLGroupActions::canEjectFromGroup (indra/newview/llgroupactions.cpp).
+//! LLGroupActions::canEjectFromGroup (indra/newview/llgroupactions.cpp), both
+//! originally LGPL 2.1.
 //!
 //! The voice items of the Legacy Viewer's submenu are not here: Aurora's
 //! group calls have no moderator controls yet.
@@ -305,7 +323,7 @@ pub fn confirm(ctx: &egui::Context, p: &Palette, world: &World, c: &Confirm) -> 
     let mut done = None;
     let modal = widgets::Modal::new(egui::Id::unique(("group_chat_moderation_confirm", agent))).show(ctx, |ui| {
         ui.set_width(380.0);
-        ui.label(egui::RichText::new(&text).size(12.5).color(p.ink));
+        crate::ui::widgets::dialog_text(ui, egui::RichText::new(&text).size(12.5).color(p.ink));
         if !groups.is_empty() {
             ui.add_space(6.0);
             egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {

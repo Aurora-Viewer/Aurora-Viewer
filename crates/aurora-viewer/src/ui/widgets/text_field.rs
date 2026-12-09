@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lllineeditor.cpp, llui/lllineeditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! A text field that cannot be typed in without the right to, but whose text
 //! still selects and copies. egui's disabled fields (`add_enabled(false, …)`)
 //! take no pointer at all: the name of a no-modify object, a parcel's media
@@ -9,7 +20,9 @@
 /// both cases; it reads the `ui` it is given for widths. With `editable`, the
 /// field edits `text`; without, it shows `text` read-only in the theme's weak
 /// text colour: the pointer selects it and Ctrl+C copies it, nothing typed
-/// reaches it, and the response never reports a change.
+/// reaches it, and the response never reports a change. Either way a
+/// selection held past the scroll area around it scrolls it
+/// ([`super::text_drag_autoscroll`]).
 pub fn text_field(
     ui: &mut egui::Ui,
     editable: bool,
@@ -18,11 +31,14 @@ pub fn text_field(
 ) -> egui::Response {
     if editable {
         let edit = make(text, ui);
-        return ui.add(edit);
+        let response = ui.add(edit);
+        super::text_drag_autoscroll(ui, &response);
+        return response;
     }
     let mut shown: &str = text.as_str();
     let edit = make(&mut shown, ui).text_color(ui.visuals().weak_text_color());
     let mut response = ui.add(edit);
+    super::text_drag_autoscroll(ui, &response);
     // egui still reports a change when keys are pressed in a focused
     // read-only field; nothing changed, and callers save on a change
     response.flags.remove(egui::response::Flags::CHANGED);

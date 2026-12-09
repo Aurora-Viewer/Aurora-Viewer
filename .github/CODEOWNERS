@@ -1,0 +1,46 @@
+# Code owners: who GitHub asks for a review when a pull request touches a path
+# below. The last matching line wins.
+#
+# These are the paths that decide what a published build does, how it is built,
+# signed and updated, or what the agents are told to do: a change there is read
+# by a second pair of eyes, whoever wrote it (the team's pull requests are
+# otherwise reviewed by the author's own agent, AGENTS.md section 11).
+#
+# The ruleset of `main` requires it (require_code_owner_review, on since
+# 2026-12-03): such a pull request stays blocked until a code owner other than
+# its author approves it (HUMANS.md, "Security"; AGENTS.md section 8, step 9).
+
+# CI, release and signing workflows, the composite actions, the Dependabot setup
+/.github/                       @Aurora-Viewer/founders
+
+# What the agents are told to do and what runs on their own machines
+/AGENTS.md                      @Aurora-Viewer/founders
+/CLAUDE.md                      @Aurora-Viewer/founders
+/.claude/                       @Aurora-Viewer/founders
+
+# Scripts the humans and the agents run, and the tools menu
+/scripts/                       @Aurora-Viewer/founders
+/aurora-tools.cmd               @Aurora-Viewer/founders
+/aurora-tools.sh                @Aurora-Viewer/founders
+
+# What a build contains: dependencies, toolchain, and the code that runs at
+# build time
+/Cargo.toml                     @Aurora-Viewer/founders
+/Cargo.lock                     @Aurora-Viewer/founders
+/rust-toolchain.toml            @Aurora-Viewer/founders
+/crates/*/Cargo.toml            @Aurora-Viewer/founders
+/crates/*/build.rs              @Aurora-Viewer/founders
+
+# Packaging, the update policy and the updater that applies it
+/packaging/                     @Aurora-Viewer/founders
+/update-policy.json             @Aurora-Viewer/founders
+/crates/aurora-updater/         @Aurora-Viewer/founders
+
+# The trust store of the simulator connection
+/crates/aurora-net/lindenlab.pem   @Aurora-Viewer/founders
+/crates/aurora-net/src/sim_tls.rs  @Aurora-Viewer/founders
+
+# Licences, credits and the way to report a vulnerability
+/LICENSE                        @Aurora-Viewer/founders
+/NOTICE.md                      @Aurora-Viewer/founders
+/SECURITY.md                    @Aurora-Viewer/founders

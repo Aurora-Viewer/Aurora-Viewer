@@ -65,8 +65,14 @@ Sources: `llfloaterimagepreview.cpp`, `floater_image_preview.xml`,
 - WAV: PCM restrictions, channels, sample rate, bit depth and duration;
   conversion to the Vorbis sound of Second Life, with the Legacy Viewer's
   parameters.
+- Aurora also accepts MP3 in the sound and bulk importers. Symphonia decodes
+  the selected file locally and the importer prepares 44.1 kHz mono samples
+  in memory for the same preview, edit and Vorbis upload steps.
 - Name/description, fee and destination; local sound preview.
   The Play and Stop controls are placed side by side.
+  The playback slider shares the waveform's time scale and starts playback
+  at the chosen position within the selection when released. The time readout
+  is beside the playback controls.
 - Aurora extension requested by the human: edit the selected interval and
   import gain (0–400%) without changing the source. Amplified PCM is clipped
   to the digital ceiling, with orange waveform peaks and an explicit indicator.
@@ -74,11 +80,12 @@ Sources: `llfloaterimagepreview.cpp`, `floater_image_preview.xml`,
   restarts the current audition with that result.
 - Optional maximum piece length creates consecutive `_01`, `_02`, … inventory
   sound assets from the selected interval. Boundaries use sample indices, with
-  no gaps or duplicated samples; the last piece can be shorter. The confirmation
-  includes every piece's fee. Each verified receipt is kept, so restoring a
-  failed split draft does not upload its acknowledged pieces again.
-- Long sources up to 600 seconds and 16 MiB can be decoded for editing;
-  sources above the grid limit automatically enable splitting. Each resulting
+  no gaps or duplicated samples; the last piece can be shorter. Quick and
+  advanced confirmations show how many audio clips the price covers. Each
+  verified receipt is kept, so restoring a failed split draft does not upload
+  its acknowledged pieces again.
+- Long sources up to 600 seconds and 32 MiB per audio file can be decoded for
+  editing. Sources above the grid limit automatically enable splitting. Each resulting
   asset retains the grid's 30-second (SL) or 60-second limit. WAV format,
   mono conversion and Vorbis codec rules are unchanged.
 
@@ -141,7 +148,7 @@ Sources: `llmaterialeditor.cpp`, `panel_gltf_material.xml`,
 - Four LODs: file, generation, reuse; counters and validation of the
   faces/instances, suffixes and search for the associated files.
   The window shows the preview to the right of the name, description and
-  destination fields; three sections, LOD, Collisions and Upload, sit below.
+  destination fields; three sections, LOD, Physics and Upload, sit below.
   The High LOD is shown by default, without a second level selector.
   Help texts, counters and statistics use the normal text size.
   In Upload, the options of the model and those of the upload take two

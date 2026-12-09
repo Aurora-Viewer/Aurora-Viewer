@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llscrolllistctrl.cpp, llui/llscrolllistctrl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsareasearch.cpp
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   newview/fscontactsfriendsmenu.cpp, newview/fsscrolllistctrl.cpp,
+//   newview/fsscrolllistctrl.h
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsnamelistavatarmenu.cpp
+//     Copyright (c) 2015 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsradarmenu.cpp, llui/fsregistrarutils.cpp
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Selected result rows: the multiple selection of the Legacy Viewer's result
 //! list (LLScrollListCtrl with multi_select, floater_fs_area_search.xml).
 //! A click selects one row, Ctrl adds or removes one, Shift selects the rows

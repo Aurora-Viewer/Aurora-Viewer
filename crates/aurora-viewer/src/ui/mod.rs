@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatergrouptitles.cpp, newview/fsfloatergrouptitles.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llfloaterenvironmentadjust.cpp,
+//   newview/llfloaterenvironmentadjust.h,
+//   newview/llfloaterpreferenceviewadvanced.cpp,
+//   newview/llfloaterpreferenceviewadvanced.h
+//     Copyright (C) 2011-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! egui user interface.
 
 pub mod about;
@@ -14,6 +34,7 @@ pub mod avatar_render_settings;
 pub mod avatar_welcome;
 pub mod backdrop;
 pub mod balance_gains;
+pub mod bar_scale;
 pub mod bars;
 pub mod bidi;
 pub mod blacklist;
@@ -61,11 +82,14 @@ pub mod environment;
 pub mod exit;
 pub mod experience_profile;
 pub mod experiences;
+pub mod far_regions;
 pub mod find_shortcut;
 mod floating_text;
 pub mod fly_override;
 pub mod follow;
 pub mod fonts;
+#[cfg(test)]
+mod frame_output_guard;
 pub mod friend_prompt;
 pub mod gestures;
 pub(crate) mod give_drop;
@@ -142,6 +166,7 @@ pub mod script_queue;
 pub mod scripts;
 pub mod search;
 pub mod second_camera;
+pub mod shader_notice;
 pub mod shape;
 pub mod sheet;
 pub mod signup;
@@ -165,6 +190,7 @@ mod theme_guard;
 pub mod toolbar;
 pub mod uninstall;
 pub mod update;
+pub mod vehicle_hud;
 pub mod viewfinder;
 pub mod voice_tag;
 pub mod wearable;
@@ -200,6 +226,8 @@ pub struct Panels {
     pub snapshot_pano: bool,
     /// The World filters window (`ui/world_look.rs`).
     pub world_look: bool,
+    /// The far terrain's Saved regions window (`ui/far_regions.rs`).
+    pub far_regions: bool,
     pub people: bool,
     pub minimap: bool,
     /// World map (Ctrl+M).
@@ -323,6 +351,7 @@ impl Panels {
             snapshot: false,
             snapshot_pano: false,
             world_look: false,
+            far_regions: false,
             people: settings.show_people,
             minimap: settings.show_minimap,
             world_map: false,

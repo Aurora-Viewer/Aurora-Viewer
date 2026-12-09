@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, llmessage/llcachename.cpp,
+//   llmessage/llcachename.h, newview/llenvironment.cpp,
+//   newview/llenvironment.h, newview/llfloaterland.cpp,
+//   newview/llfloaterland.h, newview/llfloatermyscripts.cpp,
+//   newview/llfloatermyscripts.h, newview/llfloaterscriptlimits.cpp,
+//   newview/llfloaterscriptlimits.h, newview/llfloaterurlentry.cpp,
+//   newview/llfloaterurlentry.h, newview/llpanelenvironment.cpp,
+//   newview/llpanelexperiencepicker.cpp, newview/llpanelexperiencepicker.h,
+//   newview/llpanelland.cpp, newview/llpanelwearing.cpp,
+//   newview/llpanelwearing.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
+//   newview/roles_constants.h
+//     Copyright (C) 2010-2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The parcel shown in "About Land": LLViewerParcelMgr's selection
 //! (selectParcelAt, the selected LLParcel with its access / ban /
 //! experience lists, dwell), the estate covenant, the parcel environment,
@@ -30,6 +53,8 @@ pub mod powers {
     pub const LAND_CHANGE_MEDIA: u64 = 1 << 20;
     pub const LAND_EDIT: u64 = 1 << 21;
     pub const LAND_OPTIONS: u64 = 1 << 22;
+    /// Edit the terrain of the group's land whatever its options.
+    pub const LAND_ALLOW_EDIT_LAND: u64 = 1 << 23;
     pub const LAND_ALLOW_FLY: u64 = 1 << 24;
     /// Create and edit objects on the group's land whatever its options.
     pub const LAND_ALLOW_CREATE: u64 = 1 << 25;
@@ -267,7 +292,7 @@ pub enum OwnerList {
     /// Not asked yet (or the parcel changed).
     #[default]
     Idle,
-    /// "Search..." until the first reply.
+    /// "Search…" until the first reply.
     Searching,
     Rows(Vec<ObjectOwner>),
 }
@@ -469,7 +494,7 @@ pub struct Selection {
     pub parcel: Option<Arc<ParcelInfo>>,
     /// PARCEL_RESULT_* of the last answer.
     pub result: i32,
-    /// None = "Loading..." (DWELL_NAN).
+    /// None = "Loading…" (DWELL_NAN).
     pub dwell: Option<f32>,
     pub access: Vec<AccessEntry>,
     pub bans: Vec<AccessEntry>,
@@ -1141,7 +1166,7 @@ impl Land {
         }
     }
 
-    /// onClickRefresh: ParcelObjectOwnersRequest, "Search..." meanwhile.
+    /// onClickRefresh: ParcelObjectOwnersRequest, "Search…" meanwhile.
     pub fn refresh_owners(&mut self) {
         if let Some(sel) = self.sel.as_mut() {
             sel.owners = OwnerList::Searching;

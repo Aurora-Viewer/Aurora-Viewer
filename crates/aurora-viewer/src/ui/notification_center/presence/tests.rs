@@ -165,6 +165,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         maturity: "",
         position: glam::Vec3::new(132.0, 126.0, 33.0),
         fps: 60.0,
+        fg_rates: None,
         flying: false,
         seated: false,
         clouds_paused: false,
@@ -178,9 +179,11 @@ fn status(classic: bool) -> StatusInfo<'static> {
         slurl: String::new(),
         status: Default::default(),
         ban_lines: 0,
+        vehicle_hud: Default::default(),
         parcel_icons: Vec::new(),
         local_env: false,
         env_keys: Default::default(),
+        toggles: Default::default(),
         double_click: Default::default(),
         quickjump: false,
         friends_only: false,
@@ -237,6 +240,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         render_type_keys: Default::default(),
         ui_feature_keys: Default::default(),
         conversation_thumbnails: 0,
+        conversation_thumbnails_scroll: false,
     }
 }
 
@@ -365,11 +369,12 @@ fn frames_with(size: Vec2, classic: bool, at: PresencePosition, center: Center) 
             crate::ui::chat::toasts(
                 ui.ctx(),
                 &p,
+                &mut emoji,
                 &world,
                 &pics,
                 &mut names,
                 &mut wanted,
-                bottom_top,
+                crate::ui::chat::LinesPlace::above(bottom_top),
                 20.0,
                 40,
                 true,

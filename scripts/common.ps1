@@ -7,7 +7,7 @@
 $ErrorActionPreference = 'Continue'
 
 # Main repository (also when called from a worktree) and its parent folder,
-# which holds work\ and phoenix-firestorm\. Found from the scripts' own
+# which holds work\ and the reference viewers' sources. Found from the scripts' own
 # folder, so a script works whatever the current folder (double-click…).
 function Get-AuroraPaths {
     $common = (git -C $PSScriptRoot rev-parse --path-format=absolute --git-common-dir).Trim()
@@ -395,6 +395,27 @@ function Get-MainRepo([string]$Dir) {
     }
 }
 
+# Why PR $Number may not be built on this PC (build-release.ps1 -Pr), or
+# nothing when it may. Building a PR runs its code here (its build scripts,
+# procedural macros, packaging script), so only the PR of a branch of the
+# main repository, which only those with write access push to, or of the own
+# fork of its author when they are the repository's owner, a member of its
+# organisation or a collaborator. An outside contributor's fork is pushed to
+# from outside the team: their PR is read on GitHub, where its CI runs once a
+# maintainer approves it, never built here. $Info: the PR's head repository and its
+# owner, its author and author_association, as GitHub's API gives them
+# (repos/<main>/pulls/<n>); names are compared without case, like GitHub's,
+# the association exactly. A field that is missing refuses the PR.
+function Get-PrBuildRefusal([int]$Number, $Info, [string]$MainRepo) {
+    $repo = [string]$Info.repo
+    if (-not $repo) { return "PR #${Number}: its branch is gone (fork deleted), nothing to build." }
+    if ($MainRepo -and $repo -ieq $MainRepo) { return }
+    $owner = [string]$Info.owner
+    $team = 'OWNER', 'MEMBER', 'COLLABORATOR'
+    if ($owner -and $owner -ieq [string]$Info.author -and $team -ccontains [string]$Info.association) { return }
+    "PR #${Number}: its branch is on $repo, neither $MainRepo nor the own fork of a team member, so someone outside the team may have pushed to it. Building it would run its code on this PC: read it on GitHub instead."
+}
+
 # GitHub owners whose copy of the repository may hold the head of a task
 # branch's PR, surest first: the remotes the branch's settings push it to
 # (branch push remote, remote.pushDefault, a tracked branch of the same
@@ -428,13 +449,17 @@ function Get-BranchHeadOwners([string]$Dir, [string]$Branch) {
 }
 
 # The newest of $Prs (gh pr list JSON, newest first) whose head is in the
-# repository of one of $Owners, and whose head commit passes $HasHead when
-# given: another contributor's PR from a branch of the same name (main,
-# fix/...) is not ours.
-function Select-BranchPr($Prs, [string[]]$Owners, [scriptblock]$HasHead) {
+# repository of one of $Owners: another contributor's PR from a branch of
+# the same name (main, fix/...) is not ours. With $Tip, a commit of the
+# repository in $Dir, only a PR whose head holds it (Test-CommitIn).
+# The commit check is called here, not handed over as a script block: one
+# made with GetNewClosure() only finds the functions of the global scope,
+# not those a called script dot-sourced, so end-task.ps1 got "Test-CommitIn
+# is not recognized" and no PR, merged or not.
+function Select-BranchPr($Prs, [string[]]$Owners, [string]$Dir, [string]$Tip) {
     foreach ($pr in $Prs) {
         if (-not $pr.headRepositoryOwner -or $Owners -notcontains $pr.headRepositoryOwner.login) { continue }
-        if ($HasHead -and -not (& $HasHead $pr.headRefOid)) { continue }
+        if ($Tip -and -not (Test-CommitIn $Dir $Tip $pr.headRefOid)) { continue }
         return $pr
     }
 }
@@ -477,11 +502,10 @@ function Get-BranchPr([string]$Dir, [string]$Branch, [switch]$AllCommits) {
     # pipeline as one object
     $prs = ($json -join "`n") | ConvertFrom-Json
     if (-not $prs) { return }
-    $hasHead = $null
+    $tip = $null
     if ($AllCommits) {
         $tip = git -C $Dir rev-parse --verify --quiet "refs/heads/$Branch" 2>$null
         if (-not $tip) { return }
-        $hasHead = { param($Oid) Test-CommitIn $Dir $tip $Oid }.GetNewClosure()
     }
-    Select-BranchPr $prs (Get-BranchHeadOwners $Dir $Branch) $hasHead
+    Select-BranchPr $prs (Get-BranchHeadOwners $Dir $Branch) $Dir $tip
 }

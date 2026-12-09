@@ -1,3 +1,25 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsareasearch.cpp, newview/fsareasearch.h
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   newview/llselectmgr.cpp, newview/llselectmgr.h,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Area Search's live data and bounded ObjectSelect/ObjectDeselect requests.
 //! FSAreaSearch::findObjects / processRequestQueue / requestObjectProperties
 //! (indra/newview/fsareasearch.cpp). Avatars are excluded; attachments are opt-in.
@@ -1030,8 +1052,14 @@ mod tests {
         store.upsert(1, update(12, 10, Vec3::ZERO));
         let child = placement(&store, &Object::from_update(1, update(13, 12, Vec3::ZERO))).unwrap();
         assert!(child.attachment && child.child);
+        // a loop the region sends is cut by the store (the newest link wins,
+        // ObjectStore::break_parent_loop); one left in the fields is refused
         store.upsert(1, update(14, 15, Vec3::ZERO));
-        store.upsert(1, update(15, 14, Vec3::ZERO));
+        let fifteen = store.upsert(1, update(15, 14, Vec3::ZERO));
+        let fourteen = store.index_of_uuid(&Uuid::from_u128(14)).expect("14");
+        assert_eq!(store.get(fourteen).expect("14").parent_id, 0);
+        assert_eq!(store.get(fifteen).expect("15").parent_id, 14);
+        store.get_mut(fourteen).expect("14").parent_id = 15;
         assert!(placement(&store, &Object::from_update(1, update(16, 14, Vec3::ZERO))).is_none());
         let local = Object::from_update(crate::world::objects::PREVIEW_REGION, update(17, 0, Vec3::ZERO));
         assert!(placement(&store, &local).is_none());

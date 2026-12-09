@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfolderview.cpp, llui/llfolderview.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The list's selection keys beyond the arrows: Home, End, Page Up, Page
 //! Down (Shift extends from the anchor), select all, invert, Esc to select
 //! nothing, type-ahead, and in the explorer Ctrl+↑/↓ to move the keyboard's
@@ -180,7 +191,11 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
     let mut moves = Vec::new();
     let mut typed = String::new();
     ui.input_mut(|input| {
-        let held = input.modifiers;
+        // a text's modifiers are those of the key that typed it (egui-winit
+        // sends the key, then its text), not `i.modifiers`, the last of the
+        // pass: "a" then Alt+D in one frame types the "a". An input
+        // method's text, after no key, takes the pass's.
+        let mut held = input.modifiers;
         input.events.retain(|event| match event {
             egui::Event::Key {
                 key,
@@ -188,6 +203,7 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
                 modifiers,
                 ..
             } => {
+                held = *modifiers;
                 let plain = !modifiers.alt && !modifiers.command && !modifiers.ctrl;
                 // the Control key itself: on a Mac, Cmd+↑ is Finder's Up
                 // (`keybinds::inventory_accepts`)

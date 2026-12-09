@@ -1,6 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolbarview.cpp, newview/lltoolbarview.h,
+//   newview/llviewermenu.cpp
+//     Copyright (C) 2011-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 use crate::ui::{Panels, bars, chat::ChatUi, icons::Icons};
 use egui::Vec2;
+
+mod item_buttons;
 
 pub(super) fn button(command: &str) -> ToolButton {
     ToolButton {
@@ -663,6 +677,7 @@ fn drawer_contents_participate_in_live_menu_refresh_and_bug_visibility() {
                 enabled: true,
                 checked: None,
             }],
+            ..Default::default()
         },
     );
     assert!(!ToolbarUi::default().needs_commands(&ctx, Some(&ToolbarSettings::default())));
@@ -1512,12 +1527,23 @@ fn favorites_left_grid_and_normal_customization_menu_stay_separate_on_every_bar(
                 appearance.y < customize.y,
                 "its settings precede customization: {bar:?}, islands={islands}"
             );
-            // the block's settings between (human request, 2026-11-25)
+            // the block's type between (human request, 2026-11-25); its
+            // editor and removal wait for "Customize interface" (human
+            // request, 2026-11-29)
             let floating = bench.text(aurora_i18n::tr!("toolbar-block-kind-floating"));
-            let edit = bench.text(aurora_i18n::tr!("toolbar-block-edit"));
-            assert!(appearance.y < floating.y && floating.y < edit.y && edit.y < customize.y);
-            let remove = bench.text(aurora_i18n::tr!("toolbar-block-remove"));
-            assert!(edit.y < remove.y && remove.y < customize.y, "the block's removal ends its settings");
+            assert!(appearance.y < floating.y && floating.y < customize.y);
+            let shapes = bench.frame(vec![]).shapes;
+            let shown = |wanted: &str| {
+                fn has(shape: &egui::Shape, wanted: &str) -> bool {
+                    match shape {
+                        egui::Shape::Text(t) => t.galley.text() == wanted,
+                        egui::Shape::Vec(v) => v.iter().any(|s| has(s, wanted)),
+                        _ => false,
+                    }
+                }
+                shapes.iter().any(|s| has(&s.shape, wanted))
+            };
+            assert!(!shown(aurora_i18n::tr!("toolbar-block-edit")) && !shown(aurora_i18n::tr!("toolbar-block-remove")));
             bench.pointer(customize, true, false);
             bench.pointer(customize, false, false);
             assert!(bench.state.open);
@@ -1786,7 +1812,7 @@ fn commands(list: &[ToolButton]) -> Vec<&str> {
 
 /// LLToolBarView keeps a command in one toolbar: dropped in another it
 /// moves there; removed, it leaves the one it was in; Clear all empties
-/// the three, Restore defaults brings the skin's bottom toolbar back with
+/// the three, Reset to defaults brings the skin's bottom toolbar back with
 /// empty side ones and the looks' defaults (loadDefaultToolbars).
 #[test]
 fn toolbar_commands_stand_in_one_of_three_toolbars() {
@@ -2306,7 +2332,7 @@ fn menu_toolbar_build_buttons_have_short_labels() {
 /// command's of the catalogue.
 #[test]
 fn menu_toolbar_commands_have_icons_of_their_own() {
-    for id in ["movement_enhancer", "movelock_options"] {
+    for id in ["movement_enhancer", "movelock_options", "avatar_studio"] {
         let icon = catalogue::find(id).expect("menu command").icon;
         let others: Vec<_> = COMMANDS.iter().filter(|c| c.id != id && c.icon == icon).map(|c| c.id).collect();
         assert!(others.is_empty(), "{id}'s {icon} is also {others:?}'s");
@@ -2648,6 +2674,79 @@ fn the_interfaces_block_lists_the_presets_then_the_personal_interfaces() {
     }
 }
 
+/// The Interfaces block on the top bar, as the presets place it.
+fn interfaces_on_a_bar() -> Bench {
+    let mut bench = Bench::default();
+    bench.settings.top = vec![button(drawers::INTERFACES)];
+    bench
+        .settings
+        .drawers
+        .insert(drawers::INTERFACES.into(), drawers::Drawer::default());
+    bench
+}
+
+/// The Interfaces block closes as the editor opens ("Customize interface"
+/// is its last button) and as the editor closes; opened again meanwhile, it
+/// stays, as any drawer while the bars are edited (human request,
+/// 2026-12-03).
+#[test]
+fn the_interfaces_block_closes_as_the_editor_opens_and_as_it_closes() {
+    let mut bench = interfaces_on_a_bar();
+    bench.frame(vec![]);
+    drawers::set_open(&bench.ctx, drawers::INTERFACES, true);
+    bench.frame(vec![]);
+    assert!(drawers::is_open(&bench.ctx, drawers::INTERFACES), "open on the world");
+    bench.state.open = true;
+    bench.frame(vec![]);
+    assert!(!drawers::is_open(&bench.ctx, drawers::INTERFACES), "closed as the editor opens");
+    drawers::set_open(&bench.ctx, drawers::INTERFACES, true);
+    bench.frame(vec![]);
+    bench.frame(vec![]);
+    assert!(drawers::is_open(&bench.ctx, drawers::INTERFACES), "kept while the bars are edited");
+    bench.state.open = false;
+    bench.frame(vec![]);
+    assert!(!drawers::is_open(&bench.ctx, drawers::INTERFACES), "closed as the editor closes");
+}
+
+/// An eye clicked in the editor opens the Interfaces block of a bar, where
+/// its interface comes or goes; a floating block, or none, opens nothing
+/// (human request, 2026-12-03).
+#[test]
+fn an_eye_opens_the_interfaces_block_of_a_bar() {
+    let eye = |bench: &mut Bench| {
+        bench.state.open = true;
+        for _ in 0..3 {
+            bench.frame(vec![]);
+        }
+        let eye = bench
+            .ctx
+            .data(|data| data.get_temp::<Rect>(egui::Id::unique(("toolbar_interface_eye_rect", "legacy"))))
+            .expect("the Legacy preset's eye")
+            .center();
+        bench.pointer(eye, true, false);
+        bench.pointer(eye, false, false);
+        bench.frame(vec![]);
+    };
+    let mut bench = interfaces_on_a_bar();
+    eye(&mut bench);
+    assert!(bench.settings.hidden_interfaces.contains("legacy"));
+    assert!(drawers::is_open(&bench.ctx, drawers::INTERFACES));
+
+    let mut floating = interfaces_on_a_bar();
+    floating.settings.drawers.get_mut(drawers::INTERFACES).expect("the block").floating = Some(Default::default());
+    eye(&mut floating);
+    assert!(floating.settings.hidden_interfaces.contains("legacy"));
+    assert!(
+        !drawers::is_open(&floating.ctx, drawers::INTERFACES),
+        "a floating block shows already"
+    );
+
+    let mut absent = Bench::default();
+    eye(&mut absent);
+    assert!(absent.settings.hidden_interfaces.contains("legacy"));
+    assert!(!drawers::is_open(&absent.ctx, drawers::INTERFACES), "no Interfaces block on a bar");
+}
+
 /// "Customize interface" on a bar becomes the Interfaces block, with its
 /// look and its block's style, once (human request,
 /// 2026-11-26).
@@ -2903,7 +3002,7 @@ fn blocks_drawers_and_floating_blocks_switch_into_one_another() {
 }
 
 /// While the interface is edited its lock is set aside: the frame's edits
-/// act as unlocked, "Interface locked" still shows it, and it comes back
+/// act as unlocked, "Lock interface" still shows it, and it comes back
 /// after them; clicked meanwhile, it unlocks (human request, 2026-11-26).
 #[test]
 fn the_lock_is_set_aside_while_the_interface_is_edited() {
@@ -2933,7 +3032,7 @@ fn the_lock_is_set_aside_while_the_interface_is_edited() {
     ToolbarUi::restore_lock(&mut settings, suspended);
     assert!(settings.locked);
     assert_eq!(commands(settings.buttons.as_ref().expect("bottom")), ["inventory", "search"]);
-    // "Interface locked" clicked while editing: unlocked
+    // "Lock interface" clicked while editing: unlocked
     let suspended = state.suspend_lock(&ctx, &mut settings);
     state.pending = Some(Edit::Lock);
     assert!(state.commit(&layout(), &mut settings));
