@@ -73,10 +73,10 @@ pub fn estate_manager() -> bool {
     editor().is_some_and(|s| s.starts_with("region"))
 }
 
-/// `AURORA_DEMO_WEATHER_WINDOW=rain|snow|night`: the Aurora Weather window
-/// opens at the start on a weather of its own: a thunderstorm with
-/// puddles, a snowfall that settles, or a clear night with the northern
-/// lights.
+/// `AURORA_DEMO_WEATHER_WINDOW=rain|snow|night|auto`: the Aurora Weather
+/// window opens at the start on a weather of its own: a thunderstorm with
+/// puddles, a snowfall that settles, a clear night with the northern
+/// lights, or Aurora deciding (its Auto card on).
 pub fn weather_window() -> Option<&'static str> {
     static S: OnceLock<String> = OnceLock::new();
     let s = S.get_or_init(|| std::env::var("AURORA_DEMO_WEATHER_WINDOW").unwrap_or_default().trim().to_owned());
@@ -150,6 +150,11 @@ pub fn weather_scene(mode: &str, w: &mut crate::weather::WeatherSettings) {
     w.precipitation_on = mode != "night";
     w.wind_on = true;
     match mode {
+        "auto" => {
+            w.auto.on = true;
+            w.precipitation = Precipitation::Rain;
+            w.aurora = false;
+        }
         "snow" => {
             w.precipitation = Precipitation::Snow;
             w.amount = 0.6;

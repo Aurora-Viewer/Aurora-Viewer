@@ -85,6 +85,11 @@ pub(super) struct SurfaceGpu {
     pub pbr: bool,
     pub masked: bool,
     paint_slot: Option<(Uuid, u32)>,
+    /// Each layer's colour for the auto weather's ground
+    /// (`Scene::ground_looks`): its texture, if any, and the factor its
+    /// material multiplies it by (linear; white for a texture layer). None:
+    /// no layer, or its material not loaded.
+    ground_layers: [Option<(Option<Uuid>, [f32; 3])>; 4],
 }
 
 impl SurfaceGpu {
@@ -142,6 +147,23 @@ impl SurfaceGpu {
         self.pbr = input.materials.unwrap_or(!any_texture && loaded.iter().any(Option::is_some));
         self.masked = self.pbr && loaded.iter().flatten().any(|m| m.alpha_mode == aurora_assets::AlphaMode::Mask);
         let mut wanted = Vec::with_capacity(16);
+        // the ground's colours, measured for the auto weather (the region's
+        // own layers, not a camera override's)
+        self.ground_layers = std::array::from_fn(|i| {
+            if self.pbr {
+                loaded[i].as_deref().map(|m| {
+                    let [r, g, b, _] = m.base_color_factor;
+                    (m.base_color_texture.filter(|id| !id.is_nil()), [r, g, b])
+                })
+            } else {
+                Some(input.ids[i]).filter(|id| !id.is_nil()).map(|id| (Some(id), [1.0; 3]))
+            }
+        });
+        for (id, _) in self.ground_layers.iter().flatten() {
+            if let Some(id) = id {
+                textures.want_colour(*id);
+            }
+        }
         if self.pbr {
             let layers = *self
                 .layers
@@ -302,6 +324,23 @@ fn terrain_chunk_order(heightmap: &terrain::Heightmap, dirty: &HashSet<u32>, eye
 }
 
 impl Scene {
+    /// How each of a region's four ground layers looks to the auto weather
+    /// (`weather::auto::measure`): None for a layer not drawn yet, or whose
+    /// texture is not measured yet.
+    pub fn ground_looks(&self, handle: u64) -> [Option<crate::weather::auto::climate::GroundLook>; 4] {
+        let Some(region) = self.regions.get(&handle) else {
+            return [None; 4];
+        };
+        region.surface.ground_layers.map(|layer| {
+            let (texture, factor) = layer?;
+            let colour = match texture {
+                Some(id) => Some(self.textures.colour_of(&id)?),
+                None => None,
+            };
+            Some(crate::weather::auto::measure::layer_look(colour, factor))
+        })
+    }
+
     pub(super) fn sync_terrain(&mut self, renderer: &mut Renderer, world: &mut World, eye: Vec3) {
         let stale: Vec<_> = self.regions.keys().filter(|h| !world.regions.contains_key(h)).copied().collect();
         for h in stale {
