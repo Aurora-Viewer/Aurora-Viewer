@@ -25,6 +25,7 @@ fn portal_aperture_on_gpu_keeps_side_and_corner_geometry_and_matches_picking() {
     normal_passes.push_str(&object[threshold..threshold + object[threshold..].find('\n').unwrap() + 1]);
     for name in [
         "fs_depth_portal_normal",
+        "mask_cutoff",
         "prepass_mask_alpha",
         "fs_depth_mask_normal",
         "depth_contact",
@@ -114,6 +115,7 @@ const FLAG_PORTAL_CLIP:u32=16384u;
 const FLAG_PORTAL_EFFECT:u32=32768u;
 const FLAG_DOUBLE_SIDED:u32=2048u;
 const FLAG_EMISSIVE_MASK:u32=512u;
+const FLAG_ALPHA_MASK:u32=2u;
 const PORTAL_HALF_WIDTH:f32={PORTAL_HALF_WIDTH:.1};
 const PORTAL_HALF_HEIGHT:f32={PORTAL_HALF_HEIGHT:.1};
 const PORTAL_SURFACE_SCALE:f32=1.16;
@@ -130,8 +132,10 @@ fn depth_normal(n:vec3<f32>,front:bool,cur:vec4<f32>,prev:vec4<f32>,c:f32)->vec4
 fn normal_composition(r:DrawRecord)->f32{{return 0.0;}}
 fn water_clip(p:vec3<f32>){{}}
 // no record here changes its level of detail (object.wgsl's lod_fade_*)
+// nor fades at the draw distance (edge_out)
 fn lod_fade_clip(r:DrawRecord,p:vec2<f32>){{}}
 fn lod_fade_opaque(r:DrawRecord)->bool{{return false;}}
+fn edge_out(record:u32,pixel:vec2<f32>)->bool{{return false;}}
 {cut}
 {normal_passes}
 @vertex fn vs(@builtin(vertex_index) i:u32)->@builtin(position) vec4<f32>{{

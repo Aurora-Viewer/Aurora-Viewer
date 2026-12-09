@@ -171,6 +171,29 @@ impl Drop for HeldTextures {
     }
 }
 
+/// The device as the viewer's exit leaves it: once told it is the exit
+/// (`Renderer::leak_device_at_exit`), it decides as it is dropped, after
+/// the host (the renderer's field before it). The render thread has then
+/// finished its last frame and been joined, so a window outside whose
+/// first swapchain that frame made counts too; a thread left behind in the
+/// GPU keeps the device anyway, its frame unfinished.
+struct ExitDevice {
+    device: wgpu::Device,
+    at_exit: bool,
+}
+
+impl Drop for ExitDevice {
+    fn drop(&mut self) {
+        if !self.at_exit {
+            return;
+        }
+        if let Some(why) = crate::outside::device_kept_at_exit() {
+            log::info!("the device is left to the process at exit: {why}");
+            std::mem::forget(self.device.clone());
+        }
+    }
+}
+
 /// Handles of the scene's buffers (reference counted: no GPU work).
 fn scene_gpu(
     records: &RecordStore,
@@ -208,6 +231,9 @@ pub struct Renderer {
     /// Where the backend runs. First field: dropped first, so the render
     /// thread has left before the scene's stores go.
     host: Host,
+    /// Right after the host: the device kept at the exit is decided once
+    /// the render thread has left (`ExitDevice`).
+    exit_device: ExitDevice,
     vr: Arc<crate::vr_control::Control>,
     #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
     _xr_graphics: Option<crate::xr_device::Graphics>,
@@ -870,6 +896,10 @@ impl Renderer {
         crate::pipeline_cache::log_start();
         Ok(Renderer {
             host,
+            exit_device: ExitDevice {
+                device: device.clone(),
+                at_exit: false,
+            },
             vr,
             #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
             _xr_graphics: xr_graphics,
@@ -1554,6 +1584,16 @@ impl Renderer {
 
     pub fn replace_texture(&mut self, slot: u32, mips: &[MipLevel]) -> bool {
         self.textures.replace(&self.device, &mut self.writes, slot, mips)
+    }
+
+    /// At the viewer's exit only, before the renderer is dropped (winit's
+    /// `exiting`): the device is left to the process when destroying it
+    /// would fault in the driver (`outside::device_kept_at_exit`), decided
+    /// as the renderer drops, once its render thread has left
+    /// (`ExitDevice`). Never on a renderer a recovery or a remake replaces:
+    /// each would keep a device more.
+    pub fn leak_device_at_exit(&mut self) {
+        self.exit_device.at_exit = true;
     }
 
     /// Staging memory shared with the background jobs (upload.rs).
@@ -2493,12 +2533,13 @@ fn open_device(
     } else {
         return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
-    // The fragment stage of the world passes reads five storage buffers
+    // The fragment stage of the world passes reads six storage buffers
     // (the frame group's 9, 16 and 24, the night sky's stars in stars.rs;
-    // the records; the texture pages), one more than wgpu's downlevel
-    // minimum. Drivers with descriptor indexing give far more: say so here
-    // rather than fail when the pipelines are made.
-    const FRAGMENT_STORAGE_BUFFERS: u32 = 5;
+    // the records and their fades at the draw distance; the texture
+    // pages), two more than wgpu's downlevel minimum. Drivers with
+    // descriptor indexing give far more: say so here rather than fail when
+    // the pipelines are made.
+    const FRAGMENT_STORAGE_BUFFERS: u32 = 6;
     if alim.max_storage_buffers_per_shader_stage < FRAGMENT_STORAGE_BUFFERS {
         return Err(RenderError::Device(
             crate::adapter_choice::Lack::StorageBuffers {
