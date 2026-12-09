@@ -1430,7 +1430,10 @@ fn cell_geometries(faces: &[Posed]) -> impl Iterator<Item = (u32, bool)> {
 /// What finds the face of a hit in a merged cell's level, whose geometries
 /// are not its faces ([`cell_geometries`]): the number of its opaque faces
 /// and of its masked ones, then for each face, in their order, its first
-/// triangle in its geometry and its record (rt_common.wgsl `hit_of`).
+/// triangle in its geometry and its record (rt_common.wgsl `hit_of`); then,
+/// for each triangle of the masked geometry, its face among the masked
+/// ones, two a word (a part has `PART_FACES` faces at most): the rays test
+/// those triangles one by one, and read their face there.
 fn cell_table(faces: &[Posed]) -> Vec<u32> {
     let split = faces.partition_point(|f| f.opaque);
     let mut table = Vec::with_capacity(2 + 2 * faces.len());
@@ -1442,6 +1445,12 @@ fn cell_table(faces: &[Posed]) -> Vec<u32> {
             triangle += f.index_count / 3;
         }
     }
+    let masked: Vec<u32> = faces[split..]
+        .iter()
+        .enumerate()
+        .flat_map(|(i, f)| std::iter::repeat_n(i as u32 & 0xFFFF, (f.index_count / 3) as usize))
+        .collect();
+    table.extend(masked.chunks(2).map(|pair| pair[0] | pair.get(1).copied().unwrap_or(0) << 16));
     table
 }
 
@@ -3108,11 +3117,21 @@ struct Lights {
     filter_layout: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
     reuse: wgpu::ComputePipeline,
+    /// The sun's further rays in a pass of their own (rt_lights.wgsl
+    /// `cs_lights_ask`, `cs_sun_more_trace`, `cs_lights_reuse_list`).
+    ask: wgpu::ComputePipeline,
+    more: wgpu::ComputePipeline,
+    reuse_list: wgpu::ComputePipeline,
+    /// Which of the two traces them, and this frame's choice.
+    sun_pass: SunMorePass,
+    own_pass: bool,
     filter: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     /// How many pixels asked for further rays to the sun, this frame and
-    /// last (rt_lights.wgsl `sun_asks`).
+    /// last (rt_lights.wgsl `sun_asks`), then the rays' list for the pass of
+    /// their own, as large as `sun_list` says.
     sun_asks: wgpu::Buffer,
+    sun_list: SunList,
     denoise: Denoise,
     /// The lights listed this frame (the timer's log counts them).
     listed: Vec<TracedLightU>,
@@ -5425,7 +5444,7 @@ impl RtShadows {
                     Some(table) => self.merged_list.extend_from_slice(table),
                     None => self.merged_list.extend(cell_table(&cell.faces)),
                 }
-                self.merged_faces += (self.merged_list.len() - from).saturating_sub(2) / 2;
+                self.merged_faces += self.merged_list.get(from..from + 2).map_or(0, |w| (w[0] + w[1]) as usize);
                 let sides = if cell.double { SIDE_DOUBLE } else { 0 };
                 slots[placed] = Some(wgpu::TlasInstance::new(blas, IDENTITY, MERGED | first, SOLID as u8).with_flags(facing(sides)));
                 placed += 1;
@@ -6004,6 +6023,269 @@ fn sun_more_budget(size: (u32, u32), more: u32) -> f32 {
     size.0 as f32 * size.1 as f32 * more.min(SUN_MORE_MOST) as f32 / (1024.0 * SUN_ASK_SLOTS as f32)
 }
 
+/// What `sun_asks` holds after its counts for the pass of the sun's further
+/// rays (rt_lights.wgsl `MORE_LIST_AT`): room for `room` rays (a word each,
+/// then six for what each found) and a word for each of `pixels` pixels.
+/// None of it until that pass first runs: a place whose rays never meet
+/// alpha-masked faces keeps the 1 KB of the counts.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct SunList {
+    room: u32,
+    pixels: u64,
+}
+
+impl SunList {
+    /// rt_lights.wgsl `MORE_COUNT`, `MORE_ROOM`, `TALLY_AT`, `TALLY_SLOTS`
+    /// and `MORE_LIST_AT`, in words.
+    const COUNT: u64 = 128;
+    const ROOM: u64 = 129;
+    const TALLY: u64 = 160;
+    const TALLY_SLOTS: u64 = 32;
+    const HEAD: u64 = 256;
+    /// The most rays a list holds (58 MB of them), and the widest view a
+    /// ray's word names a pixel of (13 bits each way).
+    const MOST: u32 = 1 << 21;
+    const WIDEST: u32 = 8191;
+
+    /// The list a view of `size` needs where each of its `SUN_ASK_SLOTS`
+    /// shares sends `rays` further rays a frame (`sun_more_budget`): room
+    /// for twice the frame's rays, the most `sun_more_count` lets go
+    /// whatever asks (and a margin for the parts of a ray it rounds up).
+    /// `None` for a view or a count of rays the pass of their own is not
+    /// made for: the reuse then traces them, as it always can.
+    fn of(size: (u32, u32), rays: f32) -> Option<SunList> {
+        let most = 2.0 * f64::from(rays.max(0.0)) * f64::from(SUN_ASK_SLOTS);
+        let fits = size.0.max(size.1) <= Self::WIDEST && most > 0.0 && most + 4096.0 <= f64::from(Self::MOST);
+        fits.then(|| SunList {
+            room: (most as u32 + 4096).next_multiple_of(64),
+            pixels: u64::from(size.0) * u64::from(size.1),
+        })
+    }
+
+    fn holds(self, other: SunList) -> bool {
+        self.room >= other.room && self.pixels >= other.pixels
+    }
+
+    fn bytes(self) -> u64 {
+        (Self::HEAD + 7 * u64::from(self.room) + self.pixels) * 4
+    }
+
+    fn buffer(self, device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rt lights sun asks"),
+            size: self.bytes(),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+}
+
+/// `AURORA_RT_SUN_MORE_PASS` (docs/TESTING.md): the pass that traces the
+/// sun's further rays, forced for a launch.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum SunMoreForced {
+    /// Unset: chosen by what the rays meet.
+    Chosen,
+    /// `reuse`: always the reuse, as before the pass of their own.
+    Reuse,
+    /// `own`: always the pass of their own.
+    Own,
+    /// `alt`: the reuse while the clock's seconds, divided by
+    /// `AURORA_ALT_SECONDS` (five by default), are even, the choice
+    /// otherwise: a comparison within one session.
+    Alternate,
+}
+
+fn sun_more_pass_named(value: Option<&str>) -> SunMoreForced {
+    match value.map(str::trim) {
+        Some("reuse") => SunMoreForced::Reuse,
+        Some("own") => SunMoreForced::Own,
+        Some("alt") => SunMoreForced::Alternate,
+        _ => SunMoreForced::Chosen,
+    }
+}
+
+/// The share of the sun's further rays that tested an alpha-masked face,
+/// over the last readings: each reading weighs nine tenths of the one
+/// after it, so that a few pixels' counts of one frame do not swing it.
+#[derive(Clone, Copy, Default, Debug)]
+struct MaskedShare {
+    traced: f64,
+    masked: f64,
+}
+
+impl MaskedShare {
+    /// Fewer counted rays than this say nothing.
+    const ENOUGH: f64 = 256.0;
+
+    fn add(&mut self, traced: u64, masked: u64) -> Option<f64> {
+        self.traced = 0.9 * self.traced + traced as f64;
+        self.masked = 0.9 * self.masked + masked as f64;
+        (self.traced >= Self::ENOUGH).then(|| self.masked / self.traced)
+    }
+}
+
+/// Whether the sun's further rays go in a pass of their own, from the share
+/// of them that tested an alpha-masked face and from where they go now:
+/// above six tenths they move there, under four tenths they come back.
+/// Measured on an RTX 3090 (2026-12-08): the pass of their own is the
+/// faster where the rays cross foliage or lace, the reuse where they meet
+/// opaque faces, by a few percent of the lights' passes each way.
+fn sun_more_own(own: bool, share: f64) -> bool {
+    if own { share > 0.4 } else { share > 0.6 }
+}
+
+/// Which pass traces the sun's further rays: the reuse, each pixel its own
+/// (rt_lights.wgsl `cs_lights_reuse`), or a pass of their own
+/// (`cs_lights_ask`, `cs_sun_more_trace`, `cs_lights_reuse_list`), whichever
+/// is the faster for what they meet (`sun_more_own`). Both send the same
+/// rays and add them in the same order: the choice never changes the image.
+/// The shader counts the rays of one pixel in sixteen (`sun_more_tally`);
+/// the counts come back a few frames late, without waiting on the GPU.
+struct SunMorePass {
+    ring: Vec<(wgpu::Buffer, Arc<std::sync::atomic::AtomicU8>)>,
+    next: usize,
+    forced: SunMoreForced,
+    own: bool,
+    share: MaskedShare,
+    /// Frames since the choice last changed: it holds for `HOLD` at least.
+    since: u32,
+    /// Frames left in the reuse after a list that was too short.
+    rest: u32,
+    last: Option<bool>,
+}
+
+impl SunMorePass {
+    /// The count of the listed rays and the tally, in `sun_asks`.
+    const AT: u64 = SunList::COUNT * 4;
+    const BYTES: u64 = (SunList::TALLY + 2 * SunList::TALLY_SLOTS - SunList::COUNT) * 4;
+    const HOLD: u32 = 60;
+    const REST: u32 = 600;
+
+    fn new(device: &wgpu::Device) -> Self {
+        let ring = (0..3)
+            .map(|_| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("rt lights sun more read back"),
+                    size: crate::readback::readback_size(Self::BYTES),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (buffer, Arc::new(std::sync::atomic::AtomicU8::new(FREE)))
+            })
+            .collect();
+        static FORCED: OnceLock<SunMoreForced> = OnceLock::new();
+        let forced = *FORCED.get_or_init(|| sun_more_pass_named(std::env::var("AURORA_RT_SUN_MORE_PASS").ok().as_deref()));
+        if forced != SunMoreForced::Chosen {
+            log::info!("rt lights: the sun's further rays' pass is forced: {forced:?} (AURORA_RT_SUN_MORE_PASS)");
+        }
+        SunMorePass {
+            ring,
+            next: 0,
+            forced,
+            own: false,
+            share: MaskedShare::default(),
+            since: Self::HOLD,
+            rest: 0,
+            last: None,
+        }
+    }
+
+    /// Once a frame, before its passes: takes the counts that came back,
+    /// sends last frame's to a free read back and empties them. Whether
+    /// this frame's rays go in the pass of their own, whose list holds
+    /// `room` rays.
+    fn own(&mut self, encoder: &mut wgpu::CommandEncoder, sun_asks: &wgpu::Buffer, room: u32) -> bool {
+        use std::sync::atomic::Ordering;
+        self.since = self.since.saturating_add(1);
+        self.rest = self.rest.saturating_sub(1);
+        for (buffer, state) in &self.ring {
+            match state.load(Ordering::Acquire) {
+                WRITTEN => {
+                    state.store(MAPPING, Ordering::Release);
+                    let state = state.clone();
+                    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                        state.store(if r.is_ok() { MAPPED } else { FREE }, Ordering::Release);
+                    });
+                }
+                MAPPED => {
+                    let (mut listed, mut traced, mut masked) = (0u32, 0u64, 0u64);
+                    if let Ok(data) = buffer.slice(..).get_mapped_range() {
+                        let words: &[u32] = bytemuck::cast_slice(&data[..Self::BYTES as usize]);
+                        listed = words[0];
+                        for pair in words[(SunList::TALLY - SunList::COUNT) as usize..].as_chunks::<2>().0 {
+                            traced += u64::from(pair[0]);
+                            masked += u64::from(pair[1]);
+                        }
+                    }
+                    buffer.unmap();
+                    state.store(FREE, Ordering::Release);
+                    // (cannot be, by what `sun_more_count` lets go: pixels
+                    // went without their rays that frame)
+                    if room > 0 && listed > room && self.rest == 0 {
+                        log::warn!("rt lights: {listed} further rays to the sun for a list of {room}: the reuse traces them for a while");
+                        self.rest = Self::REST;
+                    }
+                    if let Some(share) = self.share.add(traced, masked)
+                        && self.since >= Self::HOLD
+                        && sun_more_own(self.own, share) != self.own
+                    {
+                        self.own = !self.own;
+                        self.since = 0;
+                        log::info!(
+                            "rt lights: the sun's further rays now go in {} ({:.0} % of those counted tested an alpha-masked face)",
+                            if self.own { "a pass of their own" } else { "the reuse" },
+                            100.0 * share
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (readback, state) = &self.ring[self.next];
+        if state.load(Ordering::Acquire) == FREE {
+            encoder.copy_buffer_to_buffer(sun_asks, Self::AT, readback, 0, Self::BYTES);
+            state.store(WRITTEN, Ordering::Release);
+            self.next = (self.next + 1) % self.ring.len();
+        }
+        encoder.clear_buffer(sun_asks, SunList::TALLY * 4, Some(2 * SunList::TALLY_SLOTS * 4));
+        let own = self.rest == 0
+            && match self.forced {
+                SunMoreForced::Chosen => self.own,
+                SunMoreForced::Reuse => false,
+                SunMoreForced::Own => true,
+                SunMoreForced::Alternate => !alt_even() && self.own,
+            };
+        if self.forced == SunMoreForced::Alternate && self.last != Some(alt_even()) {
+            self.last = Some(alt_even());
+            log::info!(
+                "rt lights: sun more pass alternation: now {}",
+                if alt_even() { "the reuse (as before)" } else { "the choice" }
+            );
+        }
+        own
+    }
+}
+
+/// Whether the clock's seconds, divided by `AURORA_ALT_SECONDS` (five
+/// unless a whole number from 1 to 3600), are even: the half of
+/// `AURORA_RT_SUN_MORE_PASS=alt` that draws as before.
+fn alt_even() -> bool {
+    static SECONDS: OnceLock<u64> = OnceLock::new();
+    let seconds = *SECONDS.get_or_init(|| {
+        std::env::var("AURORA_ALT_SECONDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|s| (1..=3600).contains(s))
+            .unwrap_or(5)
+    });
+    (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        / seconds)
+        .is_multiple_of(2)
+}
+
 /// `AURORA_RT_SUN_MORE=<count>` (docs/TESTING.md): the further rays to the
 /// sun for each 1024 pixels this launch, whatever the ray tracing quality:
 /// 0 for none, 3072 for every pixel that asks.
@@ -6579,6 +6861,21 @@ impl Lights {
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
             "cs_lights_reuse",
         );
+        let ask = pipeline(
+            "rt lights ask",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_ask",
+        );
+        let more = pipeline(
+            "rt lights sun more",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_sun_more_trace",
+        );
+        let reuse_list = pipeline(
+            "rt lights reuse list",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_reuse_list",
+        );
         let filter = pipeline("rt lights filter", &[Some(&filter_layout)], "cs_lights_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt lights"),
@@ -6586,12 +6883,8 @@ impl Lights {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sun_asks = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rt lights sun asks"),
-            size: 2 * u64::from(SUN_ASK_SLOTS) * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let sun_list = SunList::default();
+        let sun_asks = sun_list.buffer(device);
         Lights {
             points,
             noted,
@@ -6602,9 +6895,15 @@ impl Lights {
             filter_layout,
             trace,
             reuse,
+            ask,
+            more,
+            reuse_list,
+            sun_pass: SunMorePass::new(device),
+            own_pass: false,
             filter,
             buffer,
             sun_asks,
+            sun_list,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_LIGHTS),
                 ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
@@ -6998,6 +7297,25 @@ impl RtShadows {
         // (rt_lights.wgsl `sun_more_count`): the other half is last frame's
         let half = u64::from(SUN_ASK_SLOTS) * 4;
         encoder.clear_buffer(&l.sun_asks, u64::from(l.frame & 1) * half, Some(half));
+        // the sun's further rays in a pass of their own, where that is the
+        // faster (`SunMorePass`) and the view has a list for them
+        if round.first() {
+            l.own_pass = l.sun_pass.own(encoder, &l.sun_asks, l.sun_list.room);
+        }
+        let list = SunList::of(t.size, u.tuning[1]).filter(|_| l.own_pass);
+        if let Some(list) = list.filter(|list| !l.sun_list.holds(*list)) {
+            // a longer list: the counts go with it, the rest starts empty
+            let grown = SunList {
+                room: list.room.max(l.sun_list.room),
+                pixels: list.pixels.max(l.sun_list.pixels),
+            };
+            let buffer = grown.buffer(device);
+            encoder.copy_buffer_to_buffer(&l.sun_asks, 0, &buffer, 0, 2 * half);
+            queue.write_buffer(&buffer, SunList::ROOM * 4, bytemuck::bytes_of(&grown.room));
+            l.sun_asks = buffer;
+            l.sun_list = grown;
+        }
+        encoder.clear_buffer(&l.sun_asks, SunList::COUNT * 4, Some(4));
         let timer = l.timer.as_ref().filter(|_| round.first());
         let uniform = wgpu::BindGroupEntry {
             binding: 0,
@@ -7127,7 +7445,34 @@ impl RtShadows {
                     end_of_pass_write_index: None,
                 }),
             });
-            pass.set_pipeline(&l.reuse);
+            pass.set_bind_group(0, &reuse_group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            if list.is_some() {
+                pass.set_pipeline(&l.ask);
+            } else {
+                pass.set_pipeline(&l.reuse);
+            }
+            pass.dispatch_workgroups(groups.0, groups.1, 1);
+        }
+        // (a pass each: what one writes in `sun_asks` the next one reads)
+        if list.is_some() {
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("rt lights sun more"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&l.more);
+                pass.set_bind_group(0, &reuse_group, &[]);
+                pass.set_bind_group(1, &scene_group, &[]);
+                pass.set_bind_group(2, &scene.textures, &[]);
+                pass.dispatch_workgroups(l.sun_list.room / 64, 1, 1);
+            }
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt lights reuse list"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&l.reuse_list);
             pass.set_bind_group(0, &reuse_group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -10070,7 +10415,12 @@ mod tests {
         let opaque = list[head];
         let masked = geometry == 1 || opaque == 0;
         let base = head + 2 + if masked { 2 * opaque as usize } else { 0 };
-        let (mut lo, mut hi) = (0, if masked { list[head + 1] } else { opaque } as usize);
+        if masked {
+            let triangles = base + 2 * list[head + 1] as usize;
+            let face = (list[triangles + primitive as usize / 2] >> (16 * (primitive & 1)) & 0xFFFF) as usize;
+            return (list[base + 2 * face + 1], primitive - list[base + 2 * face]);
+        }
+        let (mut lo, mut hi) = (0, opaque as usize);
         while hi > lo + 1 {
             let mid = (lo + hi) / 2;
             if list[base + 2 * mid] <= primitive {
@@ -10107,7 +10457,9 @@ mod tests {
         // the opaque ones' geometry, then the masked ones'
         assert_eq!(cell_geometries(faces).collect::<Vec<_>>(), [(27, true), (18, false)]);
         let table = cell_table(faces);
-        assert_eq!(table, [3, 2, 0, 3, 5, 8, 8, 9, 0, 4, 4, 7]);
+        // (then the masked geometry's six triangles: four of face 0, two
+        // of face 1)
+        assert_eq!(table, [3, 2, 0, 3, 5, 8, 8, 9, 0, 4, 4, 7, 0, 0, 0x0001_0001]);
         // every triangle finds its face, behind another cell's table
         let mut list = vec![1, 0, 0, 99];
         let head = list.len();
@@ -11226,7 +11578,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(lights.contains("let nth = f32(atomicAdd(&sun_asks[half + slot], asks));"));
         assert!(lights.contains("let share = min(rays / max(asked, 1.0), f32(SHARP_RAYS)) * f32(asks);"));
         assert!(lights.contains("return min(u32(share + turn), most);"));
-        assert!(lights.contains("let count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));"));
+        assert!(lights.contains("count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));"));
         // what a share's pixels send over many frames, `asked` of them
         // having asked last frame and `now` asking this one
         let sent = |rays: f32, asked: u32, now: u32| {
@@ -11283,6 +11635,80 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         for none in ["", "high", "-1", "1.5"] {
             assert_eq!(sun_more_named(Some(none)), None, "{none}");
         }
+    }
+
+    /// The sun's further rays go in a pass of their own where they test
+    /// alpha-masked faces (`SunMorePass`): the choice holds between four
+    /// and six tenths, a few counted rays say nothing, the list has room
+    /// for twice the frame's rays, and the shader reads the buffer as
+    /// `SunList` lays it out.
+    #[test]
+    fn rt_lights_sun_more_rays_have_a_pass_of_their_own_where_they_meet_masks() {
+        assert!(!sun_more_own(false, 0.5) && sun_more_own(true, 0.5));
+        assert!(sun_more_own(false, 0.61) && !sun_more_own(true, 0.39));
+        assert!(!sun_more_own(false, 0.6) && sun_more_own(true, 0.41));
+        // a share over the last readings, once enough rays are counted
+        let mut share = MaskedShare::default();
+        assert_eq!(share.add(100, 100), None);
+        assert_eq!(share.add(0, 0), None);
+        let all = share.add(200, 200).expect("enough rays");
+        assert!((all - 1.0).abs() < 1e-9);
+        // one reading the other way does not swing it past the middle
+        let after = share.add(100, 0).expect("enough rays");
+        assert!(after > 0.6 && after < 1.0, "{after}");
+        let mut later = after;
+        for _ in 0..40 {
+            later = share.add(100, 0).expect("enough rays");
+        }
+        assert!(later < 0.05, "{later}");
+        // the list: twice the frame's rays and a margin, a word a pixel
+        let rays = sun_more_budget((2560, 1440), 64);
+        let list = SunList::of((2560, 1440), rays).expect("a list");
+        assert_eq!(list.pixels, 2560 * 1440);
+        assert_eq!(list.room % 64, 0);
+        let frame = (rays * SUN_ASK_SLOTS as f32) as u32;
+        assert!(list.room >= 2 * frame + 4096 && list.room < 2 * frame + 4096 + 64, "{}", list.room);
+        assert_eq!(list.bytes(), (256 + 7 * u64::from(list.room) + list.pixels) * 4);
+        assert_eq!(SunList::default().bytes(), 1024);
+        assert!(list.holds(SunList::of((1280, 720), sun_more_budget((1280, 720), 64)).expect("a list")));
+        assert!(!SunList::default().holds(list));
+        // none for no ray, for every pixel's three (too many to list) or
+        // for a view wider than a ray's word says
+        assert_eq!(SunList::of((2560, 1440), 0.0), None);
+        assert_eq!(SunList::of((2560, 1440), sun_more_budget((2560, 1440), SUN_MORE_MOST)), None);
+        assert_eq!(SunList::of((8192, 100), 1.0), None);
+        assert!(SunList::of((3840, 2160), sun_more_budget((3840, 2160), 64)).is_some());
+        // AURORA_RT_SUN_MORE_PASS
+        assert_eq!(sun_more_pass_named(None), SunMoreForced::Chosen);
+        assert_eq!(sun_more_pass_named(Some(" reuse ")), SunMoreForced::Reuse);
+        assert_eq!(sun_more_pass_named(Some("own")), SunMoreForced::Own);
+        assert_eq!(sun_more_pass_named(Some("alt")), SunMoreForced::Alternate);
+        assert_eq!(sun_more_pass_named(Some("on")), SunMoreForced::Chosen);
+        // the shader's side of the layout, and of the choice
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        assert!(lights.contains(&format!("const MORE_COUNT: u32 = {}u;", SunList::COUNT)));
+        assert!(lights.contains(&format!("const MORE_ROOM: u32 = {}u;", SunList::ROOM)));
+        assert!(lights.contains(&format!("const TALLY_AT: u32 = {}u;", SunList::TALLY)));
+        assert!(lights.contains(&format!("const TALLY_SLOTS: u32 = {}u;", SunList::TALLY_SLOTS)));
+        assert!(lights.contains(&format!("const MORE_LIST_AT: u32 = {}u;", SunList::HEAD)));
+        assert!(2 * u64::from(SUN_ASK_SLOTS) <= SunList::COUNT && SunList::TALLY + 2 * SunList::TALLY_SLOTS <= SunList::HEAD);
+        assert!(lights.contains("atomicStore(&sun_asks[MORE_LIST_AT + first + k], id.x | (id.y << 13u) | (k << 26u));"));
+        assert!(
+            lights.contains("atomicStore(&sun_asks[MORE_LIST_AT + 7u * room + id.y * u32(params.screen.x) + id.x], (first << 3u) | n);")
+        );
+        // (a pixel's count on three bits, a ray's pixel on thirteen each way)
+        assert!(UNCOVERED_RAYS.max(SHARP_RAYS) < 8 && SunList::WIDEST < 1 << 13);
+        // the three phases of the one reuse: only the full one sends rays
+        assert!(lights.contains(
+            "fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
+    lights_reuse(id, PHASE_FULL);"
+        ));
+        assert!(lights.contains(
+            "fn cs_lights_reuse_list(@builtin(global_invocation_id) id: vec3<u32>) {
+    lights_reuse(id, PHASE_LIST);"
+        ));
+        assert!(lights.contains("    lights_reuse(id, PHASE_ASK);"));
+        assert!(include_str!("shaders/rt_sun_ray.wgsl").contains("        sun_met_mask = true;"));
     }
 
     /// A lamp's sample says how many frames the share may average of the
