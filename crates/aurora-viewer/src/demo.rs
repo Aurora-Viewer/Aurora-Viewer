@@ -406,6 +406,10 @@ pub mod snow_roof;
 /// AURORA_DEMO_SNOW_SPIN: turning boxes in lying snow (#3642).
 #[path = "demo_snow_spin.rs"]
 pub mod snow_spin;
+/// The lying snow on what the traced rays hit: a mirror, a shed and a wall
+/// in the snow (AURORA_DEMO_SNOW_TRACED).
+#[path = "demo_snow_traced.rs"]
+pub mod snow_traced;
 /// A resident's "Invite to group", "Add to contact set" and "Block
 /// particles" (AURORA_DEMO_SOCIAL_MENU).
 #[path = "demo_social_menu.rs"]
@@ -7563,6 +7567,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(soft_shadows::events());
     ev.extend(lamp_rows::events());
     ev.extend(reflect_edge::events());
+    ev.extend(snow_traced::events());
     ev.extend(thin_shadows::events());
     ev.extend(lamp_walk::events());
     ev.extend(veils::events());
