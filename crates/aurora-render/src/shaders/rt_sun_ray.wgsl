@@ -54,7 +54,8 @@ fn shadow_haste(shift: f32, penumbra: f32, pixel: f32) -> f32 {
 // (`penumbra_pixels`). `shift`: raised to how far what stopped it moved
 // since last frame where the ray met it (m, rt_common.wgsl `caster_shift`),
 // where it is one of the posed level's (an avatar, what it wears, a part
-// that moves); left as it is otherwise.
+// that moves); left as it is otherwise. `apart`: the glass has a traversal
+// of its own (rt_shadows.rs `GLASS_APART_FROM`).
 fn sun_ray(
     origin: vec3<f32>,
     n: vec3<f32>,
@@ -62,6 +63,7 @@ fn sun_ray(
     dist: f32,
     reach: f32,
     posed: bool,
+    apart: bool,
     stopped_at: ptr<function, f32>,
     shift: ptr<function, f32>,
 ) -> vec4<f32> {
@@ -77,8 +79,13 @@ fn sun_ray(
     // every pane on its way. One traversal of each level instead of two.
     // Not for a curved pixel, whose ray meets the faces from both sides
     // where the panes are met from their front (`SHADOW_CULL`): its glass
-    // keeps a ray of its own.
-    let ray = RayDesc(flags, select(SOLID | GLASS, SOLID, curved), 0.0, reach, origin, dir);
+    // keeps a ray of its own. Nor where the scene holds much glass
+    // (`apart`): there most rays are stopped by an opaque face, and the
+    // panes they met on the way were weighed for nothing; the glass's own
+    // ray is traced only where nothing stopped the first, and meets the
+    // same panes.
+    let own_ray = curved || apart;
+    let ray = RayDesc(flags, select(SOLID | GLASS, SOLID, own_ray), 0.0, reach, origin, dir);
     // the masked and blended layers lying on the pixel's surface cast
     // nothing on it, as in the shadow maps (rt_view.wgsl `lies_on`); none
     // for a curved pixel, turned from the sun
@@ -111,9 +118,9 @@ fn sun_ray(
             *shift = max(*shift, caster_shift(worn.instance_custom_data, origin + dir * worn.t));
         }
     }
-    // a curved pixel's glass, where nothing stopped its ray: every pane is
-    // a candidate, none is committed
-    if (shadow < 0.5 && curved) {
+    // the glass's own ray (a curved pixel, `apart`), where nothing stopped
+    // the first: every pane is a candidate, none is committed
+    if (shadow < 0.5 && own_ray) {
         let pane = RayDesc(SHADOW_CULL, GLASS, 0.0, reach, origin, dir);
         rayQueryInitialize(&rq, scene_tlas, pane);
         while (rayQueryProceed(&rq)) {

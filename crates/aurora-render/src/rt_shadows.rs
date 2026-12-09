@@ -1828,6 +1828,34 @@ fn mask_of(i: &Instance) -> u8 {
     (if i.glass { GLASS } else { SOLID }) as u8
 }
 
+/// From this many triangles of glass in the still set on, the sun's and the
+/// lamps' rays leave the glass to a traversal of its own, run only where
+/// nothing stopped them (rt_sun_ray.wgsl `sun_ray`, rt_lights.wgsl
+/// `lamp_trace`); under it the panes ride along with the opaque faces, one
+/// traversal instead of two. The light is the same either way. Measured on
+/// the traced passes (RTX 3090, 2026-12-09): the own traversal slower by
+/// 4 % with 1,140 triangles of glass, faster by 9 % with 4,380, by 13 %
+/// with 13,020, by 18 % with 37,860, and by 21 % in a scene of 1.28 million
+/// (frame 160 -> 137 ms).
+const GLASS_APART_FROM: u64 = 4096;
+
+/// Whether the still set holds enough glass for a traversal of its own
+/// ([`GLASS_APART_FROM`]). No pane is merged, so each has its instance.
+fn glass_apart(still: &[Instance]) -> bool {
+    still.iter().filter(|i| i.glass).map(|i| u64::from(i.index_count / 3)).sum::<u64>() >= GLASS_APART_FROM
+}
+
+/// `AURORA_RT_GLASS=along|apart`: the choice of [`glass_apart`] taken from
+/// it, to measure one against the other in the same scene.
+fn glass_apart_forced() -> Option<bool> {
+    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *FORCED.get_or_init(|| match std::env::var("AURORA_RT_GLASS").as_deref().map(str::trim) {
+        Ok("along") => Some(false),
+        Ok("apart") => Some(true),
+        _ => None,
+    })
+}
+
 /// The instance flags that make a ray see a face's sides as the rasterizer
 /// does, for the shadow rays' culling ([`Cull`]): a face drawn on both sides
 /// is met from both, and a mirrored one keeps its front. A ray decides the
@@ -3794,6 +3822,8 @@ pub(crate) struct RtShadows {
     /// their set's number: it stands, with no build, until another comes.
     still: Arc<Vec<Instance>>,
     set: Option<u64>,
+    /// [`glass_apart`] of `still`.
+    glass_apart: bool,
     /// The merged cells of the set (`Faces::cells`), their levels by key,
     /// those of `cells` whose level is to make (the next one last), and
     /// the records of the levels the top level places, one after the
@@ -4129,6 +4159,7 @@ impl RtShadows {
             tlas: None,
             still: Arc::default(),
             set: None,
+            glass_apart: false,
             cells: Arc::default(),
             merged: HashMap::new(),
             cell_queue: Vec::new(),
@@ -4977,7 +5008,12 @@ impl RtShadows {
             // soft where the lights' passes average and filter it, as
             // Preferences set it (0: sharp, its ray to the sun's centre)
             soft: match (&self.lights, &t.lights) {
-                (Some(l), Some(_)) => [SUN_DISC_TAN * sun_softness.max(0.0), (l.frame % (1 << 20)) as f32, 0.0, 0.0],
+                (Some(l), Some(_)) => [
+                    SUN_DISC_TAN * sun_softness.max(0.0),
+                    (l.frame % (1 << 20)) as f32,
+                    f32::from(self.glass_apart),
+                    0.0,
+                ],
                 _ => [0.0; 4],
             },
         };
@@ -5135,6 +5171,7 @@ impl RtShadows {
             self.still = faces.still.clone();
             self.cells = faces.cells.clone();
             self.set = Some(faces.set);
+            self.glass_apart = glass_apart_forced().unwrap_or_else(|| glass_apart(&self.still));
             // the merged cells: the levels the set holds, and the cells
             // that have none, or one made for other faces (which stands
             // until theirs is made)
@@ -6958,7 +6995,7 @@ impl RtShadows {
                 if valid { 1.0 } else { 0.0 },
             ],
             changed: changed.places,
-            changes: [changed.count as f32, 0.0, changed.flags()[2], 0.0],
+            changes: [changed.count as f32, 0.0, changed.flags()[2], f32::from(self.glass_apart)],
             sets: [
                 light.light_sets.forward[0],
                 light.light_sets.forward[1],
@@ -10401,6 +10438,53 @@ mod tests {
         let masked = instance_of(2, &solid, &masked);
         assert!(!masked.glass && !masked.opaque);
         assert_eq!(mask_of(&masked), SOLID as u8);
+    }
+
+    #[test]
+    fn rt_shadows_much_glass_has_a_traversal_of_its_own() {
+        let face = CullFace {
+            bits: pass::BLEND,
+            ..CullFace::NONE
+        };
+        let mut blended = DrawRecord::default();
+        blended.flags[0] |= flags::ALPHA_BLEND;
+        let pane = |triangles: u32| Instance {
+            index_count: triangles * 3,
+            ..instance_of(3, &face, &blended)
+        };
+        let solid = Instance {
+            index_count: 3_000_000,
+            ..instance_of(
+                1,
+                &CullFace {
+                    bits: pass::OPAQUE,
+                    ..CullFace::NONE
+                },
+                &DrawRecord::default(),
+            )
+        };
+        // the opaque faces do not count, however many
+        assert!(!glass_apart(&[]));
+        assert!(!glass_apart(&[solid]));
+        // the panes' triangles add up, to the threshold
+        assert!(!glass_apart(&[pane(4095), solid]));
+        assert!(glass_apart(&[pane(4096), solid]));
+        assert!(glass_apart(&[pane(2048), solid, pane(2048)]));
+        assert!(!glass_apart(&[pane(2048), solid, pane(2047)]));
+        // both shaders take the choice, and trace the glass's own ray only
+        // where nothing stopped the first
+        let sun = include_str!("shaders/rt_sun_ray.wgsl");
+        assert!(sun.contains("let own_ray = curved || apart;"));
+        assert!(sun.contains("select(SOLID | GLASS, SOLID, own_ray)"));
+        assert!(sun.contains("if (shadow < 0.5 && own_ray) {"));
+        let lamps = include_str!("shaders/rt_lights.wgsl");
+        assert!(lamps.contains("let own_ray = curved || params.changes.w > 0.5;"));
+        assert!(lamps.contains("if (own_ray && far > 0.0) {"));
+        assert_eq!(
+            lamps.matches("params.mode.y > 0.5, params.changes.w > 0.5, &far, &shift)").count(),
+            2
+        );
+        assert!(include_str!("shaders/rt_shadows.wgsl").contains("params.mode.w > 0.5, params.soft.z > 0.5, &far, &shift)"));
     }
 
     #[test]

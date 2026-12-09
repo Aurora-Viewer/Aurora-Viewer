@@ -120,7 +120,8 @@ struct Params {
     changed: array<vec4<f32>, 8>,
     // x: how many of them, y: 0 (the sun's and the sky's light are not
     // this history's), z: the frames the history averages at most where
-    // one did.
+    // one did, w: 1 when the glass has a traversal of its own (`lamp_trace`,
+    // rt_sun_ray.wgsl `sun_ray`).
     changes: vec4<f32>,
     // The lights by screen tile and depth (light_tiles.rs `LightSets`, the
     // main view's): xyz the camera's forward axis, w: 1 when the sets
@@ -552,7 +553,11 @@ fn light_fresh(i: u32) -> f32 {
 // way. One traversal of each level and stretch instead of two. Not for a
 // curved pixel, whose ray meets the faces from both sides where the panes
 // are met from their front (`SHADOW_CULL`): its glass keeps a ray of its
-// own. One query serves every trace: a pass pays for each ray query its
+// own. Nor where the scene holds much glass (`params.changes.w`,
+// rt_shadows.rs `GLASS_APART_FROM`): there most rays are stopped by an
+// opaque face, and the panes they met on the way were weighed for nothing;
+// the glass's own ray is traced only where nothing stopped the first, and
+// meets the same panes. One query serves every trace: a pass pays for each ray query its
 // shader holds, run or not. `shift`: raised to how far what stopped the ray
 // moved since last frame where the ray met it (m, rt_common.wgsl
 // `caster_shift`), where it is one of the posed level's (an avatar, what
@@ -573,7 +578,8 @@ fn lamp_trace(
     var through = vec3<f32>(1.0);
     // (the light's own panes let it through wherever the ray meets them)
     let own_pane = select(0.0, own, past);
-    let mask = select(SOLID | GLASS, SOLID, curved);
+    let own_ray = curved || params.changes.w > 0.5;
+    let mask = select(SOLID | GLASS, SOLID, own_ray);
     var rq: ray_query;
     if (reach > 0.0) {
         // (the curved pixel's own mesh is sorted by `shadows`, so its ray
@@ -634,10 +640,10 @@ fn lamp_trace(
             return vec4<f32>(0.0, 0.0, 0.0, hit.t);
         }
     }
-    // a curved pixel's glass, over the same way: every pane is a
-    // candidate, none is committed
+    // the glass's own ray (a curved pixel, much glass), over the same way:
+    // every pane is a candidate, none is committed
     let far = select(reach, last, past);
-    if (curved && far > 0.0) {
+    if (own_ray && far > 0.0) {
         let ray = RayDesc(SHADOW_CULL, GLASS, 0.0, far, origin, dir);
         rayQueryInitialize(&rq, scene_tlas, ray);
         while (rayQueryProceed(&rq)) {
@@ -1085,7 +1091,7 @@ fn sun_more(
         let dir = sun_direction(params.sun.xyz, params.history.y, disc);
         var far = -1.0;
         var shift = 0.0;
-        sum += sun_ray(origin, flat, dir, dist, params.history.z, params.mode.y > 0.5, &far, &shift);
+        sum += sun_ray(origin, flat, dir, dist, params.history.z, params.mode.y > 0.5, params.changes.w > 0.5, &far, &shift);
         if (far >= 0.0) {
             let penumbra = penumbra_pixels(far, params.history.y, wide);
             *near = min(*near, penumbra);
@@ -1158,7 +1164,7 @@ fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         for (var r = 0u; r < samples; r++) {
             let disk = vec2<f32>((f32(r)+0.5)/f32(samples), fract(f32(r)*0.618034));
             let dir = sun_direction(params.sun.xyz, params.history.y, disk);
-            sun += sun_ray(origin, flat, dir, layer.z, params.history.z, params.mode.y > 0.5, &far, &shift);
+            sun += sun_ray(origin, flat, dir, layer.z, params.history.z, params.mode.y > 0.5, params.changes.w > 0.5, &far, &shift);
         }
         sun /= f32(samples);
     }

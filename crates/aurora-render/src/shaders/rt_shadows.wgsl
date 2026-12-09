@@ -42,7 +42,9 @@ struct Params {
     // x: the ray flags, y: 1 when the contact mask is read, z: the rays'
     // reach (m), w: 1 when the avatars' top level is traced.
     mode: vec4<f32>,
-    // x: the tangent of the disc's radius (0: sharp), y: the frame's number.
+    // x: the tangent of the disc's radius (0: sharp), y: the frame's number,
+    // z: 1 when the glass has a traversal of its own (rt_sun_ray.wgsl
+    // `sun_ray`).
     soft: vec4<f32>,
 };
 
@@ -98,7 +100,7 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let dir = sun_direction(params.light.xyz, params.soft.x, disc_point(id.xy, u32(params.soft.y)));
     var far = 0.0;
     var shift = 0.0;
-    let sun = sun_ray(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, &far, &shift);
+    let sun = sun_ray(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, params.soft.z > 0.5, &far, &shift);
     let shadow = 1.0 - sun.w;
     // how wide the penumbra of what stopped the ray is here, for
     // rt_lights.wgsl to tell a sharp shadow from a soft one, and in alpha
