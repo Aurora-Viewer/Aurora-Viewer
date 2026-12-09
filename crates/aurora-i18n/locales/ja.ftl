@@ -4889,6 +4889,8 @@ ui-appearance-portrait-studio = スタジオ
 ui-appearance-portrait-region = リージョンのライト
 ui-appearance-portrait-hide-others = 撮影中はほかのアバターを隠す
 ui-appearance-portrait-keep = 次のポートレートでもこの設定を使う
+ui-appearance-portrait-wait = 一括自動撮影までの待ち時間
+ui-appearance-portrait-wait-help = 各アウトフィットの読み込み後に加える時間です。一括撮影までにアルファや足のポーズを調整できます。足のポーズを調整する場合は「現在のポーズ」を選んでください。
 ui-appearance-portrait-take = 写真を撮る
 ui-appearance-portrait-taking = 撮影中…
 ui-appearance-portrait-use = この写真を使う
@@ -4955,6 +4957,7 @@ ui-appearance-batch-wearing = アウトフィットを着ています…
 ui-appearance-batch-loading = アウトフィットを読み込み中… { $worn } / { $total } 個
 ui-appearance-batch-loading-look = アウトフィットを読み込み中… テクスチャとレイヤー
 ui-appearance-batch-framing = フレーミング中…
+ui-appearance-batch-adjusting = アルファまたはポーズを調整中…
 ui-appearance-batch-shooting = ポートレートを撮影中…
 ui-appearance-batch-saving = 画像を保存中…
 ui-appearance-batch-done = 完了
@@ -16722,6 +16725,8 @@ ui-options-trees = 樹木
 ui-options-trees-hint = 遠くにあるリンデンの樹木の詳細度です（デフォルトは0.5）。0にすると樹木と草は表示されません。
 ui-options-smooth-lod = 詳細レベルの滑らかな切り替え
 ui-options-smooth-lod-hint = オブジェクトの詳細レベルが変わるとき、一瞬で切り替えずに０．２５秒かけて２つのレベルを溶け込ませます。境界付近のオブジェクトが何度も切り替わることもなくなります。
+ui-options-object-fade = オブジェクトのフェードイン・アウト
+ui-options-object-fade-help = 描画距離に入るオブジェクトと出るオブジェクト、そして目の前で読み込まれるオブジェクトが、一度にではなく短い時間をかけて現れて消えます。アバターと着用物は対象外です。TAAまたはFSRで最も滑らかになります。Firestormとは異なる表示になります
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = 作成ツールで作ったプリムの初期状態です。

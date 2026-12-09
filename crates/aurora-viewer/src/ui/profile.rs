@@ -242,7 +242,7 @@ struct Window {
     classifieds_asked: bool,
     /// Pick / classified / parcel details already asked for.
     asked: HashSet<Uuid>,
-    /// "Delete..." waiting for a yes.
+    /// "Delete…" waiting for a yes.
     confirm_delete: bool,
     /// Rights we grant this friend, being edited (LLFloaterProfilePermissions).
     rights_edit: Option<i32>,

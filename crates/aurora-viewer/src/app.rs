@@ -2034,6 +2034,11 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
     }
+    // a view from under the ground (the soles of an avatar, the underside
+    // of what stands on the land) needs the camera's limits lifted
+    if let Ok(v) = std::env::var("AURORA_CAMERA_LIMITS") {
+        settings.camera.disable_constraints = v == "0";
+    }
     if let Ok(v) = std::env::var("AURORA_NORMAL_PRECISION") {
         match v.as_str() {
             "auto" => settings.normal_precision = crate::settings::NORMAL_PRECISION_AUTO,
@@ -2968,6 +2973,13 @@ impl App {
                 return;
             }
         }
+        // one grant of rights in flight per friend (world/friend_rights.rs):
+        // a newer choice waits for the server's answer to the one sent
+        if let NetCommand::GrantUserRights { friend, rights } = cmd
+            && !self.world.social.rights_sync.send(friend, rights, Instant::now())
+        {
+            return;
+        }
         if let NetCommand::PickInfoRequest { creator, pick } = &cmd {
             use crate::world::profiles::PickRead;
             match self.world.profiles.pick_read(*creator, *pick, Instant::now()) {
@@ -3140,6 +3152,18 @@ impl App {
             }
         }
         if self.demo && self.gesture_demo_command(&cmd) {
+            return;
+        }
+        // the demo server applies a grant of rights and answers it a little
+        // later, as the grid does (AURORA_DEMO_RIGHTS_DELAY_MS)
+        if self.demo && matches!(cmd, NetCommand::GrantUserRights { .. }) {
+            match crate::demo::rights_answer_delay() {
+                Some(delay) => {
+                    log::info!("demo rights: {cmd:?} answered in {delay:?}");
+                    self.demo_lookups.push((Instant::now() + delay, cmd));
+                }
+                None => log::info!("demo rights: {cmd:?} left without an answer"),
+            }
             return;
         }
         // AURORA_DEMO_SLURLS: a region lookup answered a little later
@@ -4170,6 +4194,10 @@ impl App {
         self.record_inventory_logout();
         // the session's photo reel and its copies
         self.photo_reel_end();
+        // the photo mode's kept framing belongs to this session (#5098):
+        // a relog used to open on that shot, or on the avatar once the
+        // shot no longer matched the new region
+        self.snapshots.view_kept = None;
         if !self.demo {
             self.settings.release_hover_account();
             self.settings.release_autoresponse_account();
@@ -8155,6 +8183,22 @@ impl App {
         }
     }
 
+    /// Before a logout: the rights choices still waiting behind a grant in
+    /// flight leave now (world/friend_rights.rs). The grants already
+    /// queued go through the same gate first, so that they are included.
+    /// Invisible saves its give-backs as done when it is turned off, and
+    /// they would be lost with the logout: friends left hidden for good.
+    fn send_waiting_rights(&mut self) {
+        for cmd in self.world.take_social_commands() {
+            self.send(cmd);
+        }
+        for (friend, rights) in self.world.social.rights_sync.take_waiting() {
+            self.net.send(NetCommand::GrantUserRights { friend, rights });
+        }
+        // and the give-backs the server confirmed are written now
+        self.world.status.save_confirmed(Instant::now(), true);
+    }
+
     fn confirm_exit(&mut self, action: ui::exit::Action) {
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
@@ -8172,6 +8216,7 @@ impl App {
             self.record_inventory_logout();
             self.want_scene_capture = true;
             self.release_bridge();
+            self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
         }
     }
@@ -8210,6 +8255,7 @@ impl App {
         self.close_pose_stand();
         if self.in_world() {
             self.release_bridge();
+            self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -11391,7 +11437,7 @@ impl App {
                 self.show_place_profile(source);
             }
         }
-        // AURORA_DEMO_LANDMARK: World › Landmark this place, or a landmark of
+        // AURORA_DEMO_LANDMARK: World › Create landmark…, or a landmark of
         // the plaza already made, once the agent stands on a parcel
         let folder_ready = |kind: i32| {
             let inv = &self.world.inventory;
@@ -11556,12 +11602,20 @@ impl App {
         let (due, later) = std::mem::take(&mut self.demo_lookups).into_iter().partition(|(at, _)| *at <= now);
         self.demo_lookups = later;
         for (_, cmd) in due {
+            if let NetCommand::GrantUserRights { friend, rights } = cmd {
+                // ChangeUserRights about our own grant
+                self.world.apply(NetEvent::UserRights {
+                    agent: self.world.agent_id,
+                    rights: vec![(friend, rights)],
+                });
+                continue;
+            }
             for ev in crate::demo::demo_reply(&cmd) {
                 self.world.apply(ev);
             }
         }
-        if !self.demo_lookups.is_empty() {
-            self.egui_ctx.request_repaint_after(crate::demo::SLURLS_LOOKUP_DELAY / 4);
+        if let Some(next) = self.demo_lookups.iter().map(|(at, _)| *at).min() {
+            self.egui_ctx.request_repaint_after(next.saturating_duration_since(now));
         }
         let me = ui::minimap::to_global(&self.world, self.world.agent.position);
         if self.world.movement_complete && !self.world.teleporting {
@@ -12981,7 +13035,12 @@ impl App {
         self.scene.drawing_paused = scene_paused;
         if in_world {
             self.step_draw_distance();
-            self.scene.draw_distance = self.settings.draw_distance;
+            self.scene.edge_fade.on = crate::scene::edge_fade::on(self.settings.object_fade);
+            self.scene.draw_distance = if self.demo {
+                crate::demo::edge_fade::distance(self.settings.draw_distance)
+            } else {
+                self.settings.draw_distance
+            };
             self.scene.synchronize_animations = self.settings.synchronize_animations;
             self.scene.ground_avatar_feet = self.settings.ground_avatar_feet;
             self.scene.ground_feet_while_moving = self.settings.ground_feet_while_moving;
@@ -16348,6 +16407,8 @@ impl App {
                 // the loss it is, as after a recovery from a loss; another
                 // failure (no window, no adapter) is not a loss
                 if aurora_render::loss_details().is_some() {
+                    // this loss never reaches gpu_stall_frame: its state is noted here
+                    self.note_state_at_loss(Instant::now());
                     crate::crash::gpu_lost();
                 }
                 self.close_while_gpu_stalled(event_loop);
@@ -17940,12 +18001,14 @@ impl App {
     fn send_local_chat(&mut self, mut c: ui::chat::OutgoingChat) {
         if c.channel == 0 {
             // the OOC close and the MU* pose first, then the gesture
-            // (FSNearbyChat::sendChat), and the channel read again from what
-            // the gesture says (#1916)
+            // (FSNearbyChat::sendChat), the "/whisper" or "/shout" trigger,
+            // and the channel read again from what the gesture says (#1916)
             let rewrite = self.line_rewrite();
-            let (channel, message, gesture) = ui::chat::prepare_local_line(&mut self.gesture_state.manager, &c.message, rewrite);
+            let (channel, message, chat_type, gesture) =
+                ui::chat::prepare_local_line(&mut self.gesture_state.manager, &c.message, rewrite, c.chat_type);
             c.channel = channel;
             c.message = message;
+            c.chat_type = chat_type;
             if let Some(id) = gesture {
                 self.gesture_play(id, None);
             }
@@ -18305,6 +18368,7 @@ impl App {
                 self.ik_editor.stop_editing();
                 self.want_scene_capture = true;
                 self.release_bridge();
+                self.send_waiting_rights();
                 self.net.send(NetCommand::Logout);
                 self.world.system_message(aurora_i18n::tr!("app-logging-out"));
             }
@@ -25251,7 +25315,7 @@ impl ApplicationHandler for App {
             }
             // AURORA_DEMO_CONTACTS=friends|groups|sets|detached|add|hidden|lost|sheet|collapsed|groups-sheet|groups-collapsed:
             // the Contacts tab of Conversations (or its torn-off window, or
-            // the resident picker of "Add...", or its friends or groups in a
+            // the resident picker of "Add…", or its friends or groups in a
             // window wide enough for the sheet, shown or collapsed); `lost` starts
             // in the state a restart used to leave: torn off, its tab hidden
             // and its window never reopened
@@ -26079,6 +26143,7 @@ impl ApplicationHandler for App {
             if let Some((eye, target)) = crate::demo::reflect_edge::view()
                 .or_else(crate::demo::thin_shadows::view)
                 .or_else(crate::demo::lamp_walk::view)
+                .or_else(crate::demo::skirt::view)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
@@ -27654,6 +27719,11 @@ impl ApplicationHandler for App {
                 "staging pools left to the process: {} of the renderer, {replaced} of renderers a GPU recovery replaced",
                 usize::from(current)
             );
+        }
+        // Before the renderer goes, which takes the viewer's own reference
+        // to the device with it.
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.leak_device_at_exit();
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]

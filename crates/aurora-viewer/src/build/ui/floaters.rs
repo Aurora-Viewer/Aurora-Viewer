@@ -623,15 +623,22 @@ fn media_settings(ctx: &egui::Context, p: &Palette, tool: &mut BuildTool, world:
         }
     }
     if apply {
-        // home_url is required for a new media (selectionSetMedia)
-        let entry = (!st.entry.home_url.trim().is_empty()).then(|| st.entry.clone());
-        if entry.is_some() {
-            tool.apply_media(world, env, entry);
-        }
+        commit_media_settings(tool, world, env, &st);
     }
     if open && !close {
         tool.ui.media_settings = Some(st);
     }
+}
+
+/// OK and Apply of the media settings (LLFloaterMediaSettings::apply,
+/// Second Life viewer, indra/newview/llfloatermediasettings.cpp; Firestorm's
+/// and Alchemy's are the same). The window always sends its home page, empty or not, so
+/// LLSelectMgr::selectionSetMedia adds or updates the media of every
+/// selected face: an empty home page is no reason to drop the other
+/// settings (issue #4030, a scripted player that sets only its current
+/// page lost "Allow navigation" and "Show control bar" on OK).
+fn commit_media_settings(tool: &mut BuildTool, world: &mut World, env: &mut super::Env, st: &MediaSettingsState) {
+    tool.apply_media(world, env, Some(st.entry.clone()));
 }
 
 /// LLFloaterGroupPicker: the agent's groups and "none".
@@ -1054,5 +1061,61 @@ mod link_error_tests {
             assert!(tool.ui.link_error.is_none());
             assert!(tool.open, "Escape dismissed the notice, preserving the editor");
         }
+    }
+}
+
+#[cfg(test)]
+mod media_settings_tests {
+    use super::*;
+    use crate::media::entry::{PERM_ANYONE, PERM_OWNER};
+
+    /// Issue #4030: OK with an empty home page keeps the other settings, as
+    /// LLFloaterMediaSettings::apply does.
+    #[test]
+    fn ok_with_an_empty_home_page_saves_the_settings() {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events().into_iter().chain(crate::demo::face_selection_events(false)) {
+            world.apply(event);
+        }
+        let idx = world.objects.index_of_uuid(&crate::demo::action_id(99620)).unwrap();
+        let id = world.objects.get(idx).unwrap().full_id;
+        let mut tool = BuildTool::default();
+        tool.click_select(&mut world, &crate::build::BuildSettings::default(), Some(idx), false);
+        let mut scene = crate::scene::Scene::new(std::env::temp_dir(), world.avatar_lib.clone());
+        let mut media = Default::default();
+        let mut env = super::super::Env {
+            images: &Default::default(),
+            media: &mut media,
+            scene: &mut scene,
+            zoom_fraction: 0.0,
+            property_lines: &mut false,
+            demo: false,
+        };
+        let mut st = MediaSettingsState::new(Some(MediaEntry {
+            current_url: "https://example.org/".into(),
+            ..Default::default()
+        }));
+        st.entry.perms_interact = PERM_OWNER | PERM_ANYONE;
+        st.entry.perms_control = PERM_OWNER | PERM_ANYONE;
+        assert!(st.entry.home_url.is_empty());
+        tool.out.clear();
+        commit_media_settings(&mut tool, &mut world, &mut env, &st);
+
+        let saved = tool.ui.media_data.get(&id).expect("the media settings are kept");
+        let faces: Vec<&MediaEntry> = saved.faces.iter().flatten().collect();
+        assert!(!faces.is_empty());
+        for face in faces {
+            assert_eq!(face.perms_interact, PERM_OWNER | PERM_ANYONE);
+            assert_eq!(face.perms_control, PERM_OWNER | PERM_ANYONE);
+            assert_eq!(face.current_url, "https://example.org/");
+        }
+        assert!(
+            tool.out.iter().any(|c| matches!(
+                c,
+                aurora_net::NetCommand::Build(BuildCmd::Cap { cap, body, .. })
+                    if cap == "ObjectMedia" && body.get("verb").as_str() == "UPDATE"
+            )),
+            "the ObjectMedia UPDATE is sent"
+        );
     }
 }

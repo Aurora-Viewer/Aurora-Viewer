@@ -97,6 +97,8 @@ const XR_IDLE_POLL: std::time::Duration = std::time::Duration::from_millis(250);
 /// export asks for it again within a frame or two.
 const DLSS_ASIDE: std::time::Duration = std::time::Duration::from_secs(2);
 const HDR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+/// `Targets::snow_mask`: one bit a pixel is all it holds.
+const SNOW_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// The G-buffer at the Standard precision: 8 bits per channel.
 const GBUF_STANDARD: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 /// A colour target of 16 normalized bits per channel, on the device that has
@@ -359,7 +361,9 @@ struct FrameU {
 struct ShadowU {
     vp: [[f32; 4]; 4],
     anim_clock: [u32; 4],
-    /// x: 1 for the rain prototype's shelter map (`fs_shadow`)
+    /// x: 1 for the rain prototype's shelter map (`fs_shadow`); z: 1 where
+    /// a one-sided face casts from its lit side only
+    /// (`shadow_cull::path::SIDES`)
     kind: [u32; 4],
 }
 
@@ -1212,6 +1216,10 @@ struct Targets {
     /// faces draw into, writing their depth as they go
     /// (`RiggedBlendDepth::Layered` and `Layers`, made on its first use).
     blend_layers: Option<(wgpu::Texture, wgpu::TextureView)>,
+    /// Where deep snow's surface is the one the depth prepass drew, 1 or 0 a
+    /// pixel (env.wgsl `snow_mask`; the size of `depth_ss`, made on its
+    /// first use: `Renderer::snow_mask_wanted`).
+    snow_mask: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// The lists of the blended fragments of each pixel
     /// (`RiggedBlendDepth::Exact`, made on its first use).
     blend_exact: Option<crate::blend_exact::Lists>,
@@ -1373,8 +1381,16 @@ struct Pipelines {
     debris: wgpu::RenderPipeline,
     /// Rain prototype's splashes (`vs_rain_splash`).
     rain_splash: wgpu::RenderPipeline,
-    /// Deep snow's surface (`vs_snow_mesh`): writes the depth.
+    /// Deep snow's surface (`vs_snow_mesh`) drawn whole in one pass: writes
+    /// the depth. With MSAA, or without its depth prepass
+    /// (`SnowDepth::Off`).
     snow_mesh: wgpu::RenderPipeline,
+    /// Its surface in the depth prepass (`fs_snow_depth`): the depth and
+    /// its mark, [1] with the normals and the motion before the mark.
+    snow_depth: [wgpu::RenderPipeline; 2],
+    /// Its colour over the pixels the prepass marked (`fs_snow_fill`), with
+    /// scene pass A's targets: reads the depth, writes none.
+    snow_fill: wgpu::RenderPipeline,
     /// Rain prototype's distant rain (`fs_rain_far`).
     rain_far: wgpu::RenderPipeline,
     /// Rain prototype's wetness memory update (`fs_rain_wet_update`).
@@ -1485,6 +1501,9 @@ struct Pipelines {
     shadow: wgpu::RenderPipeline,
     /// Opaque shadow casters: the same vertices, no fragment shader.
     shadow_depth: wgpu::RenderPipeline,
+    /// The same with the faces seen from behind culled: one-sided opaque
+    /// casters (`shadow_cull::path::SIDES`).
+    shadow_depth_sided: wgpu::RenderPipeline,
     /// Terrain casters with the terrain's alpha test (`fs_shadow_terrain`):
     /// the other casters keep `fs_shadow` without the terrain's inputs.
     shadow_terrain: wgpu::RenderPipeline,
@@ -1582,7 +1601,7 @@ struct GpuTimer {
     /// order.
     last_effects: Option<[f32; 4]>,
     /// Last times of the weather (ms), in [`GPU_WEATHER_PARTS`] order.
-    last_weather: Option<[f32; 6]>,
+    last_weather: Option<[f32; 7]>,
     /// AURORA_MSAA_PREPASS=alt: the variant each readback slot's frame was
     /// drawn with, and the frames measured since the variant last changed.
     slot_prepass: [std::cell::Cell<bool>; 3],
@@ -1668,7 +1687,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 45;
+const GPU_MARKS: u32 = 47;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -1714,7 +1733,9 @@ const GPU_SHADOW_PARTS: [&[(u32, u32)]; 5] = [
     &[(MARK_SHADOW_C0_END, MARK_SHADOW_C1_END)],
     // the third cascade and the projectors' maps, without the shelter map
     &[(MARK_SHADOW_C1_END, MARK_SHELTER_BEGIN), (MARK_SHELTER_END, MARK_SHADOWS_END)],
-    &[(MARK_SHADOWS_END, MARK_DEPTH_END)],
+    // (the weather's memories and deep snow's depth, on either side of the
+    // prepass, are the weather's)
+    &[(MARK_SHADOWS_END, MARK_WEATHER_MEMORY_BEGIN), GPU_DEPTH[0]],
 ];
 /// After the prepass of the multisampled depth, which opens the scene
 /// encoder (written right after `MARK_SCENE_BEGIN` without MSAA).
@@ -1725,7 +1746,10 @@ const MARK_BLOOM_BEGIN: u32 = 21;
 const MARK_BLOOM_END: u32 = 22;
 /// The depth prepasses on their own, both counted in the first element:
 /// single-sample prepass with the occlusion culling, multisampled prepass.
-const GPU_DEPTH: [(u32, u32); 2] = [(MARK_SHADOWS_END, MARK_DEPTH_END), (MARK_WATER_INTERFACE_END, MARK_DEPTH_MSAA_END)];
+const GPU_DEPTH: [(u32, u32); 2] = [
+    (MARK_WEATHER_MEMORY_END, MARK_SNOW_DEPTH_BEGIN),
+    (MARK_WATER_INTERFACE_END, MARK_DEPTH_MSAA_END),
+];
 /// After the contact shadows and the ray-traced passes, which follow the
 /// occlusion in that order (`MARK_TRACE_BEGIN` between the two; written
 /// there when they are off): inside the effects' range from
@@ -1741,8 +1765,8 @@ const MARK_RAIN_BEGIN: u32 = 28;
 const MARK_RAIN_END: u32 = 29;
 /// Aurora Weather: around the shelter map (the last projector map, inside
 /// the shadow pass after the cascades; both written together when it is not
-/// drawn), and around the wetness and footprints memories (after scene pass
-/// A, before the scene copy).
+/// drawn), and around the wetness and footprints memories (after the
+/// shadows, before the depth prepass, where deep snow is drawn from them).
 const MARK_SHELTER_BEGIN: u32 = 30;
 const MARK_SHELTER_END: u32 = 31;
 const MARK_WEATHER_MEMORY_BEGIN: u32 = 32;
@@ -1783,6 +1807,11 @@ const MARK_TRACE_BEGIN: u32 = 44;
 const MARK_DEBRIS_BEGIN: u32 = 45;
 /// Before the far terrain, the last of scene pass A (far_terrain.rs).
 const MARK_FAR_BEGIN: u32 = 46;
+/// Deep snow's surface (Aurora Weather): before it is drawn into the depth
+/// prepass (`MARK_DEPTH_END` ends it), and after its colour, drawn after
+/// scene pass A; written every frame.
+const MARK_SNOW_DEPTH_BEGIN: u32 = 47;
+const MARK_SNOW_END: u32 = 48;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1791,19 +1820,29 @@ const MARK_FAR_BEGIN: u32 = 46;
 const GPU_EFFECT_PARTS: [&[(u32, u32)]; 4] = [
     &[(MARK_SOFT_END, MARK_WATER_AIR_BEGIN)],
     &[(MARK_WATER_AIR_END, MARK_REFL_END)],
-    &[
-        (MARK_SCENE_A_END, MARK_WEATHER_MEMORY_BEGIN),
-        (MARK_WEATHER_MEMORY_END, MARK_COPY_END),
-    ],
+    &[(MARK_SNOW_END, MARK_COPY_END)],
     &[(MARK_COPY_END, MARK_WET_BEGIN)],
 ];
 /// What `GpuElement::Weather` is made of (`RenderStats::gpu_weather`): the
 /// shelter map, the wetness and footprints memories, the wet ground (with
 /// the snow lying), the drops and flakes with the distant layers and the
-/// debris drawn, the fog's volume, the debris' canopy map and simulation.
-const GPU_WEATHER_PARTS: [(u32, u32); 6] = [
+/// debris drawn, the fog's volume, the debris' canopy map and simulation,
+/// deep snow's surface (its depth in the prepass, then its colour).
+const GPU_WEATHER_PARTS: [&[(u32, u32)]; 7] = [
+    &[(MARK_SHELTER_BEGIN, MARK_SHELTER_END)],
+    &[(MARK_WEATHER_MEMORY_BEGIN, MARK_WEATHER_MEMORY_END)],
+    &[(MARK_WET_BEGIN, MARK_SSR_END)],
+    &[(MARK_RAIN_BEGIN, MARK_RAIN_END)],
+    &[(MARK_FOG_BEGIN, MARK_FOG_END)],
+    &[(MARK_DEBRIS_BEGIN, MARK_FOG_BEGIN)],
+    &[GPU_WEATHER[2], GPU_WEATHER[3]],
+];
+/// Those ranges, in the frame's order.
+const GPU_WEATHER: [(u32, u32); 8] = [
     (MARK_SHELTER_BEGIN, MARK_SHELTER_END),
     (MARK_WEATHER_MEMORY_BEGIN, MARK_WEATHER_MEMORY_END),
+    (MARK_SNOW_DEPTH_BEGIN, MARK_DEPTH_END),
+    (MARK_SCENE_A_END, MARK_SNOW_END),
     (MARK_WET_BEGIN, MARK_SSR_END),
     (MARK_RAIN_BEGIN, MARK_RAIN_END),
     (MARK_FOG_BEGIN, MARK_FOG_END),
@@ -1815,7 +1854,7 @@ const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
     // shadows and depth (the shelter map is the weather's)
     &[
         (0, MARK_SHELTER_BEGIN),
-        (MARK_SHELTER_END, MARK_SHADOWS_END),
+        (MARK_SHELTER_END, MARK_WEATHER_MEMORY_BEGIN),
         GPU_DEPTH[0],
         GPU_DEPTH[1],
     ],
@@ -1824,8 +1863,7 @@ const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
         (MARK_DEPTH_END, MARK_SSAO_END),
         (MARK_SSAO_END, MARK_WATER_AIR_BEGIN),
         (MARK_WATER_AIR_END, MARK_REFL_END),
-        (MARK_SCENE_A_END, MARK_WEATHER_MEMORY_BEGIN),
-        (MARK_WEATHER_MEMORY_END, MARK_COPY_END),
+        (MARK_SNOW_END, MARK_COPY_END),
         (MARK_COPY_END, MARK_WET_BEGIN),
     ],
     // terrain and sky (the fog's volume and the debris are the weather's)
@@ -1853,7 +1891,7 @@ const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
         (MARK_RAIN_END, MARK_SCENE_END),
     ],
     // weather
-    &GPU_WEATHER_PARTS,
+    &GPU_WEATHER,
     // post: glow, TAA, tonemap, SMAA and screen-space HUDs
     &[(MARK_WATER_END, MARK_GLOW_END), (MARK_SCENE_END, 1)],
 ];
@@ -2004,7 +2042,7 @@ impl GpuTimer {
                                 }
                             }
                             self.last_effects = Some(GPU_EFFECT_PARTS.map(sum));
-                            self.last_weather = Some(GPU_WEATHER_PARTS.map(|(a, b)| ms(a, b)));
+                            self.last_weather = Some(GPU_WEATHER_PARTS.map(sum));
                             if msaa_prepass() == MsaaPrepass::Alternate {
                                 let mut times = [0.0; COMPARE_KEYS.len()];
                                 times[0] = ms(0, 1);
@@ -2137,6 +2175,44 @@ fn msaa_prepass() -> MsaaPrepass {
         Ok("alt") => MsaaPrepass::Alternate,
         _ => MsaaPrepass::On,
     })
+}
+
+/// AURORA_SNOW_DEPTH: whether deep snow's surface (Aurora Weather) is drawn
+/// into the depth prepass, where the occlusion, the traced lighting, the
+/// motion and the wet pass read it (env.wgsl `fs_snow_depth`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum SnowDepth {
+    On,
+    /// `0`: after scene pass A alone, as before: those passes read the
+    /// surface the snow buries.
+    Off,
+    /// `alt`: two seconds in the prepass, two out of it, to compare the
+    /// two on screen in one session.
+    Alternate,
+}
+
+impl SnowDepth {
+    fn parse(v: Option<&str>) -> SnowDepth {
+        match v.map(str::trim) {
+            Some("0") => SnowDepth::Off,
+            Some("alt") => SnowDepth::Alternate,
+            _ => SnowDepth::On,
+        }
+    }
+
+    fn from_env() -> SnowDepth {
+        static MODE: std::sync::OnceLock<SnowDepth> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| SnowDepth::parse(std::env::var("AURORA_SNOW_DEPTH").ok().as_deref()))
+    }
+
+    /// Whether the frame drawn `secs` whole seconds after the start draws it.
+    fn applied(self, secs: u64) -> bool {
+        match self {
+            SnowDepth::On => true,
+            SnowDepth::Off => false,
+            SnowDepth::Alternate => secs % 4 < 2,
+        }
+    }
 }
 
 /// AURORA_PBR_OCCLUSION: whether a PBR face's reflection and ambient take
@@ -2629,6 +2705,8 @@ pub(crate) struct Backend {
     /// frame's `SceneGpu::records_key` differs from `records_key`.
     records_bind_group: wgpu::BindGroup,
     records_key: (u64, u64),
+    /// The culling's masks it was made with (`GpuCull::masks`).
+    masks_made: u64,
     /// Shadow atlas: one tile per cascade (see `make_shadow_atlas`).
     shadow_view: wgpu::TextureView,
     /// The shadow map of the probe being captured, its matrix for the shaders
@@ -2681,6 +2759,8 @@ pub(crate) struct Backend {
     rlva_spheres: Option<crate::rlva::Spheres>,
     /// The motion vectors' view (AURORA_DEBUG_MOTION).
     motion_debug: Option<crate::motion_debug::MotionDebug>,
+    /// The traced shadows' history in colours (AURORA_RT_LIGHTS_DIAG).
+    lights_debug: Option<crate::rt_lights_debug::LightsDebug>,
     /// Frame generation (frame_gen.rs): Preferences › Graphics, or the
     /// test modes of AURORA_FG_PROTO.
     frame_gen: Option<crate::frame_gen::FrameGen>,
@@ -5774,6 +5854,9 @@ impl Backend {
                 },
                 count: None,
             },
+            // where deep snow's surface is the one the depth prepass drew
+            // (env.wgsl `snow_mask`)
+            float_tex(46),
             // the night sky's stars (stars.rs)
             wgpu::BindGroupLayoutEntry {
                 binding: 24,
@@ -5920,6 +6003,17 @@ impl Backend {
                 },
                 count: None,
             },
+            // each face's fade at the draw distance (the culling's masks)
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         let records_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("records"),
@@ -6018,7 +6112,8 @@ impl Backend {
         });
         let probe_shadow_group = shadow_bind_group(&device, &shadow_layout, &probe_shadow_buffer, &lin_clamp);
         let water_shore = crate::water_shore::ShoreMaps::new(&device, &shadow_layout, &lin_clamp, std::mem::size_of::<ShadowU>() as u64);
-        let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene);
+        let cull = GpuCull::new(&device);
+        let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0);
 
         let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
@@ -6314,9 +6409,10 @@ impl Backend {
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
-        let cull = GpuCull::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
         let motion_debug = crate::motion_debug::asked().then(|| crate::motion_debug::MotionDebug::new(&device, config.format));
+        let lights_debug = crate::rt_shadows::lights_diag()
+            .map(|(view, blink)| crate::rt_lights_debug::LightsDebug::new(&device, config.format, view, blink));
         // (the test modes from the start; the setting's when it is first on)
         let frame_gen =
             crate::frame_gen::mode().map(|mode| crate::frame_gen::FrameGen::new(&device, &queue, mode, crate::frame_gen::presents()));
@@ -6456,6 +6552,7 @@ impl Backend {
             lin_clamp,
             records_bind_group,
             records_key: scene.records_key,
+            masks_made: cull.masks().1,
             shadow_view,
             shadow_buffers,
             probe_shadow_view,
@@ -6484,6 +6581,7 @@ impl Backend {
             look_thumbs: None,
             rlva_spheres: None,
             motion_debug,
+            lights_debug,
             frame_gen,
             frame_gen_refused: false,
             frame_gen_resized: None,
@@ -6618,7 +6716,7 @@ impl Backend {
         tex.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
-    fn make_records_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene: &SceneGpu) -> wgpu::BindGroup {
+    fn make_records_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene: &SceneGpu, masks: &wgpu::Buffer) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("records"),
             layout,
@@ -6646,6 +6744,10 @@ impl Backend {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: scene.avatar_wet.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: masks.as_entire_binding(),
                 },
             ],
         })
@@ -7445,6 +7547,52 @@ impl Backend {
             constants: rain_constants(),
             ..base("deep snow", "vs_snow_mesh", "fs_snow_mesh")
         });
+        // its surface in the single-sample depth prepass, drawn after the
+        // opaque faces: the depth, and the mark of the pixels it is seen at
+        // (`Targets::snow_mask`), after the normals where the prepass
+        // draws them
+        let snow_depth = [
+            pipe(PipeDesc {
+                vb: Vb::None,
+                cull: None,
+                samples: 1,
+                format: Some(SNOW_MASK_FORMAT),
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_compare: wgpu::CompareFunction::Greater,
+                constants: rain_constants(),
+                ..base("deep snow depth", "vs_snow_mesh", "fs_snow_depth")
+            }),
+            pipe(PipeDesc {
+                vb: Vb::None,
+                cull: None,
+                samples: 1,
+                format: Some(crate::gtao::NORMAL_FORMAT),
+                gbuf: Some(SNOW_MASK_FORMAT),
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_compare: wgpu::CompareFunction::Greater,
+                constants: rain_constants(),
+                ..base("deep snow depth normals", "vs_snow_mesh", "fs_snow_depth_normal")
+            }),
+        ];
+        // its colour on those pixels (single sample), into scene pass A's
+        // targets: the depth is the prepass's, read (at or before what it
+        // holds: the face is never behind its own carved point)
+        let snow_fill = pipe(PipeDesc {
+            vb: Vb::None,
+            cull: None,
+            blend: Some(suppress),
+            write_mask: wgpu::ColorWrites::ALL,
+            depth_write: false,
+            samples: 1,
+            gbuf: gbuf.filter(|_| samples == 1),
+            albedo: albedo && samples == 1,
+            constants: rain_constants(),
+            ..base(
+                "deep snow colour",
+                "vs_snow_mesh",
+                if ssr && samples == 1 { "fs_snow_fill_g" } else { "fs_snow_fill" },
+            )
+        });
         let rain_wet_update = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -8236,6 +8384,14 @@ impl Backend {
         // vertex shader alone writes the same depth, without a texture read
         // per fragment
         let shadow_depth = batch.add(&module, &shadow_pl, shadow_desc("shadow depth", None));
+        let shadow_depth_sided = batch.add(
+            &module,
+            &shadow_pl,
+            PipeDesc {
+                cull: Some(wgpu::Face::Back),
+                ..shadow_desc("shadow depth sided", None)
+            },
+        );
         let shadow_terrain = batch.add(
             &module,
             &shadow_pl,
@@ -8411,6 +8567,8 @@ impl Backend {
             rain_wet_g: rain_wet_g.resolve(&mut done),
             rain_splash: rain_splash.resolve(&mut done),
             snow_mesh: snow_mesh.resolve(&mut done),
+            snow_depth: snow_depth.resolve(&mut done),
+            snow_fill: snow_fill.resolve(&mut done),
             rain_far: rain_far.resolve(&mut done),
             rain_wet_update: rain_wet_update.resolve(&mut done),
             snow_trail_update: snow_trail_update.resolve(&mut done),
@@ -8466,6 +8624,7 @@ impl Backend {
             refl_blend: refl_blend.resolve(&mut done),
             shadow: shadow.resolve(&mut done),
             shadow_depth: shadow_depth.resolve(&mut done),
+            shadow_depth_sided: shadow_depth_sided.resolve(&mut done),
             shadow_terrain: shadow_terrain.resolve(&mut done),
             shelter: shelter.resolve(&mut done),
             shelter_terrain: shelter_terrain.resolve(&mut done),
@@ -8771,6 +8930,7 @@ impl Backend {
             depth_msaa,
             depth_msaa_tex,
             blend_layers: None,
+            snow_mask: None,
             blend_exact: None,
             depth_ss,
             water_interface,
@@ -8834,7 +8994,8 @@ impl Backend {
                   open: &wgpu::TextureView,
                   sample_water: bool,
                   sample_mask: bool,
-                  soft: Option<&wgpu::TextureView>| {
+                  soft: Option<&wgpu::TextureView>,
+                  snow: &wgpu::TextureView| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some(label),
                 layout,
@@ -9012,6 +9173,10 @@ impl Backend {
                         resource: wgpu::BindingResource::TextureView(water_effects.ocean_view()),
                     },
                     wgpu::BindGroupEntry {
+                        binding: 46,
+                        resource: wgpu::BindingResource::TextureView(snow),
+                    },
+                    wgpu::BindGroupEntry {
                         binding: 15,
                         resource: wgpu::BindingResource::TextureView(&water_effects.view),
                     },
@@ -9099,6 +9264,10 @@ impl Backend {
                 .map(|g| &g.points)
                 .unwrap_or(&dummies.white);
         let soft = t.soft.as_ref().map(|s| s.result());
+        // where deep snow's surface is the one the prepass drew (env.wgsl
+        // `snow_mask`): scene pass B's group alone reads it, the prepass
+        // writes it
+        let snow_mark = t.snow_mask.as_ref().map_or(&dummies.black, |(_, view)| view);
         // the solid surfaces of the depth the occlusion and the contact
         // shadows read (a dummy without either: nothing reads it)
         let occlusion = t.solid_depth.as_ref().map_or(&dummies.depth, |(_, view)| view);
@@ -9119,6 +9288,7 @@ impl Backend {
                 false,
                 false,
                 None,
+                &dummies.black,
             ),
             a: mk(
                 "frame a",
@@ -9136,6 +9306,7 @@ impl Backend {
                 false,
                 true,
                 soft,
+                &dummies.black,
             ),
             blend: mk(
                 "frame blend",
@@ -9153,6 +9324,7 @@ impl Backend {
                 false,
                 true,
                 soft,
+                &dummies.black,
             ),
             b: mk(
                 "frame b",
@@ -9170,6 +9342,7 @@ impl Backend {
                 true,
                 true,
                 soft,
+                snow_mark,
             ),
             refl: [
                 mk(
@@ -9188,6 +9361,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame mirror",
@@ -9205,6 +9379,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame probe capture",
@@ -9222,6 +9397,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame impostor 0",
@@ -9239,6 +9415,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame impostor 1",
@@ -9256,6 +9433,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame HUD",
@@ -9273,6 +9451,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame drawn pick",
@@ -9290,6 +9469,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame water exterior",
@@ -9307,6 +9487,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame probe irradiance capture",
@@ -9324,6 +9505,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
                 mk(
                     "frame far survey",
@@ -9341,6 +9523,7 @@ impl Backend {
                     false,
                     false,
                     None,
+                    &dummies.black,
                 ),
             ],
         }
@@ -13577,9 +13760,13 @@ impl Backend {
         }
 
         // ---- resources: the scene's buffers as they are for this frame
-        if scene.records_key != self.records_key {
-            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene);
+        // (the culling's masks may grow later in the frame: the next one
+        // binds the new ones, this one's faces then fade as they did)
+        let (masks, masks_made) = self.cull.masks();
+        if scene.records_key != self.records_key || masks_made != self.masks_made {
+            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene, masks);
             self.records_key = scene.records_key;
+            self.masks_made = masks_made;
         }
         prof.mark("resources");
 
@@ -13723,6 +13910,22 @@ impl Backend {
                 self.rain_wet.restart_texels();
             }
         }
+        // deep snow's mark in the depth prepass (`Targets::snow_mask`), made
+        // on its first use, and again after the targets are (the frame
+        // groups bind it). Refused by the video memory, deep snow is drawn
+        // after scene pass A alone, as with AURORA_SNOW_DEPTH=0
+        if f.rain_look.deep_snow && !f.cutout && self.targets.snow_mask.is_none() && SnowDepth::from_env() != SnowDepth::Off {
+            let size = self.targets.depth_ss_tex.size();
+            let lost = self.lost.get();
+            let made = extra(&mut self.oom, &self.device, lost, "deep snow mask", |d| {
+                let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+                make_view(d, "deep snow mask", size.width, size.height, SNOW_MASK_FORMAT, 1, usage)
+            });
+            if let Some(made) = made {
+                self.targets.snow_mask = Some(made);
+                self.remake_frame_groups();
+            }
+        }
         let extent = self.water_effects.rain_wet_size as f32 / RAIN_WET_TEXELS_PER_M;
         self.follow_shelter(f.camera_pos);
         self.rain_wet.snow = self.rain_wet.snow.max(f.rain_look.snow_lying.clamp(0.0, 1.0));
@@ -13813,6 +14016,11 @@ impl Backend {
         }
         if self.taa.as_ref().is_some_and(|t| t.fsr.is_some()) {
             main.tex_lod[0] = crate::fsr::mip_bias(world_size.0, post_size.0);
+        }
+        // the objects fade at the edge of the draw distance: only where the
+        // GPU culls them, which says how much of each goes
+        if lists.gpu.is_some_and(|g| g.edge[0] > 0.0) {
+            main.tex_lod[1] = 1.0;
         }
         {
             // after the scene moved as a whole or the camera jumped
@@ -14222,6 +14430,8 @@ impl Backend {
             // (its group binds no soft shadow mask)
             u.soft[0] = 0.0;
             u.soft[3] = u8::from(mode.through_ignored()) as f32;
+            // (what fades is still there to be clicked on)
+            u.tex_lod[1] = 0.0;
             u.view_proj = (narrow * main_vp).to_cols_array_2d();
             u.eye_view_proj = (narrow * Mat4::from_cols_array_2d(&main.eye_view_proj)).to_cols_array_2d();
             self.queue.write_buffer(&self.refl_buffers[6], 0, bytemuck::bytes_of(&u));
@@ -14237,6 +14447,8 @@ impl Backend {
             // nor a planet under it: the curvature would lower every HUD face
             // by the drop at the camera's place in the region
             hud.curvature = [0.0; 4];
+            // (nothing of a HUD fades at the draw distance)
+            hud.tex_lod[1] = 0.0;
             hud.screen = [
                 self.config.width as f32,
                 self.config.height as f32,
@@ -14378,7 +14590,7 @@ impl Backend {
                         vp: vp.to_cols_array_2d(),
                         anim_clock: self.anim_now,
                         // not the rain prototype's shelter map
-                        kind: [0; 4],
+                        kind: [0, 0, u32::from(self.shadow_path & crate::shadow_cull::path::SIDES != 0), 0],
                     };
                     self.queue.write_buffer(&self.probe_shadow_buffer, 0, bytemuck::bytes_of(&shadow));
                 }
@@ -14462,6 +14674,11 @@ impl Backend {
                 bytemuck::cast_slice(&lists.impostor_sprites[..n_sprites]),
             );
         }
+        // One-sided faces cast from their lit side only: the depth-only
+        // casters are drawn with their back faces culled, and a
+        // double-sided opaque one goes through `fs_shadow`, which keeps
+        // both its sides (as the GPU's bins, cull.wgsl).
+        let shadow_sides = self.shadow_path & crate::shadow_cull::path::SIDES != 0;
         // projector shadow maps of the frame (none without shadows)
         let shelter_map = self.rain_shelter_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
@@ -14471,7 +14688,12 @@ impl Backend {
             let u = ShadowU {
                 vp: m.to_cols_array_2d(),
                 anim_clock: self.anim_now,
-                kind: [u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)), 0, 0, 0],
+                kind: [
+                    u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)),
+                    0,
+                    u32::from(shadow_sides),
+                    0,
+                ],
             };
             self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
         }
@@ -14584,11 +14806,8 @@ impl Backend {
             // the light through the projection the depth prepass was drawn
             // with (jittered under TAA)
             let light = crate::contact_shadows::light_projection(fu.proj * fu.view, f.sun_dir);
-            // an infinite reversed projection keeps its near plane there
-            // (centred or not: tiled photos); a photo larger than the
-            // viewfinder marches as much further
-            self.contact
-                .write(&self.device, &self.queue, t, light, fu.proj.w_axis.z, f.photo_scale);
+            // a photo larger than the viewfinder marches as much further
+            self.contact.write(&self.device, &self.queue, t, light, fu.proj, f.photo_scale);
         }
         // what the traced reflections read after the scene copy
         let rt_clip_from_world = fu.proj * fu.view;
@@ -14712,17 +14931,17 @@ impl Backend {
             for (ci, m) in cascades.iter().enumerate() {
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
+                    let depth_only = shadow_depth_only && !c.alpha && !(shadow_sides && c.two_sided);
                     if !crate::gpu_cull::in_cascade(m, c.center, c.radius)
                         || !crate::shadow_cull::casts_into(&caster_planes[ci], c.center, c.radius)
-                        || (!c.alpha
-                            && shadow_depth_only
+                        || (depth_only
                             && crate::shadow_cull::merged_from_finer(&cascades, &caster_planes, merge_size, ci, c.center, c.radius))
                     {
                         continue;
                     }
-                    if terrain && (c.alpha || !shadow_depth_only) {
+                    if terrain && !depth_only {
                         shadow_terrain_lists[ci].push(c.cmd);
-                    } else if c.alpha || !shadow_depth_only {
+                    } else if !depth_only {
                         shadow_alpha_lists[ci].push(c.cmd);
                     } else {
                         shadow_lists[ci].push(c.cmd);
@@ -14847,6 +15066,7 @@ impl Backend {
                 (occl, frame_flags::OCCLUSION),
                 (profile(), frame_flags::SHADOW_STATS),
                 (!shadow_depth_only, frame_flags::SHADOW_ALPHA_ALL),
+                (shadow_sides, frame_flags::SHADOW_SIDES),
                 (crate::shadow_cull::blend_casts(), frame_flags::BLEND_CASTS),
                 (self.rain_shelter(f), frame_flags::SPOT_SHELTER),
             ] {
@@ -15418,6 +15638,7 @@ impl Backend {
                             // depth only, then alpha tested: the depth kept
                             // is the nearest whatever the order
                             let (pipe, (off, count), bin) = match step {
+                                Opaque(_) if shadow_sides => (&self.pipelines.shadow_depth_sided, rg.shadow[ci], BIN_SHADOW + ci),
                                 Opaque(_) => (&self.pipelines.shadow_depth, rg.shadow[ci], BIN_SHADOW + ci),
                                 _ => (&self.pipelines.shadow, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
                             };
@@ -15510,6 +15731,281 @@ impl Backend {
         }
         prof.mark("shadows");
         mark(&mut encoder, MARK_SHADOWS_END);
+        // ---- the weather's memories, before the depth prepass: deep snow's
+        // surface is drawn into it from the maps made here (its base, its
+        // grid's points), as its colour is after scene pass A. They read
+        // the shelter map, drawn with the shadows above, and nothing of
+        // the passes below.
+        // rain prototype: the wetness memory, from the last one and the
+        // shelter map, then copied where it is read
+        let rain_wet = !f.cutout && !f.scene_paused && self.rain_wet.active();
+        mark(&mut encoder, MARK_WEATHER_MEMORY_BEGIN);
+        if rain_wet {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("rain wetness"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.rain_wet_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.rain_wet_update);
+                pass.draw(0..3, 0..1);
+            }
+            let size = wgpu::Extent3d {
+                width: self.water_effects.rain_wet_size,
+                height: self.water_effects.rain_wet_size,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(
+                self.water_effects.rain_wet_target.as_image_copy(),
+                self.water_effects.rain_wet.as_image_copy(),
+                size,
+            );
+        }
+        // (again only when what it is drawn from changed, `SnowTrail::redraw`)
+        let prints_drawn = self.snow_trail.prints.as_ref().map_or(u64::MAX, |p| p.1);
+        let shelter_now = self.shelter_drawn;
+        if self.snow_trail.active() && !f.scene_paused && self.snow_trail.redraw(prints_drawn, shelter_now) {
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow footprints"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.snow_trail_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                if let Some((buffer, _, n)) = self.snow_trail.prints.as_ref().filter(|p| p.2 > 0) {
+                    bind_mesh(&mut pass, &self.groups.a);
+                    pass.set_pipeline(&self.pipelines.snow_trail_update);
+                    pass.set_vertex_buffer(0, buffer.slice(..));
+                    pass.draw(0..6, 0..*n);
+                }
+            }
+            let size = wgpu::Extent3d {
+                width: crate::water_effects::SNOW_TRAIL_SIZE,
+                height: crate::water_effects::SNOW_TRAIL_SIZE,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_trail_target.as_image_copy(),
+                self.water_effects.snow_trail.as_image_copy(),
+                size,
+            );
+        }
+        // what deep snow lies on, from the shelter map
+        // (again only when that was drawn again, or my avatar walked on)
+        // (its corner as the frame's uniform has it, `snow_base_corner`: by
+        // another rounding, it could move without the map being redrawn)
+        let base_corner = snow_base_corner(f.rain_look.trail_centre);
+        let base_now = (self.shelter_drawn, base_corner);
+        let base_due = self
+            .snow_base_drawn
+            .is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);
+        let base_made = self.water_effects.snow_base_size == crate::water_effects::SNOW_BASE_SIZE;
+        if base_due && base_made && rain_wet && f.rain_look.deep_snow && self.rain_shelter(f) {
+            self.snow_base_drawn = Some((base_now.0, base_now.1, Instant::now()));
+            let reach = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach).reach;
+            let drawn = snow_base_drawn_rect(f.rain_look.trail_centre, base_corner, reach);
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow base"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.snow_base_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_base);
+                // (only as far as deep snow reaches: the rest left clear, none)
+                pass.set_scissor_rect(drawn[0], drawn[1], drawn[2].max(1), drawn[3].max(1));
+                pass.draw(0..3, 0..1);
+            }
+            let size = wgpu::Extent3d {
+                width: crate::water_effects::SNOW_BASE_SIZE,
+                height: crate::water_effects::SNOW_BASE_SIZE,
+                depth_or_array_layers: 1,
+            };
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_base_target.as_image_copy(),
+                self.water_effects.snow_base.as_image_copy(),
+                size,
+            );
+        }
+        // deep snow's grid points, for its draw below (`fs_snow_points`)
+        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
+            && f.rain_look.deep_snow
+            && !f.cutout
+            && base_made
+            && self.rain_shelter(f);
+        if points_on {
+            // (only the texels of the levels drawn: the textures are made for
+            // 8 levels of 192 cells, and deep snow draws 3 at the default
+            // reach. The rest is cleared, and nothing reads it)
+            let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
+            let size = wgpu::Extent3d {
+                width: (mesh.cells + 1).min(crate::water_effects::SNOW_POINTS_WIDE),
+                height: ((mesh.cells + 1) * mesh.levels).min(crate::water_effects::SNOW_POINTS_TALL),
+                depth_or_array_layers: 1,
+            };
+            let cells_size = wgpu::Extent3d {
+                width: (mesh.cells * 2).min(crate::water_effects::SNOW_CELLS_WIDE),
+                height: (mesh.cells * mesh.levels).min(crate::water_effects::SNOW_CELLS_TALL),
+                depth_or_array_layers: 1,
+            };
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow points"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.water_effects.snow_points_target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.water_effects.snow_ground_target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        }),
+                    ],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_points);
+                pass.set_scissor_rect(0, 0, size.width, size.height);
+                pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_points_target.as_image_copy(),
+                self.water_effects.snow_points.as_image_copy(),
+                size,
+            );
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_ground_target.as_image_copy(),
+                self.water_effects.snow_ground.as_image_copy(),
+                size,
+            );
+            // their pillows and banks (`fs_snow_point_shape`)
+            {
+                let ops = wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                };
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow point shape"),
+                    color_attachments: &[
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.water_effects.snow_pillow_target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops,
+                        }),
+                        Some(wgpu::RenderPassColorAttachment {
+                            view: &self.water_effects.snow_bank_target_view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops,
+                        }),
+                    ],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_point_shape);
+                pass.set_scissor_rect(0, 0, size.width, size.height);
+                pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_pillow_target.as_image_copy(),
+                self.water_effects.snow_pillow.as_image_copy(),
+                size,
+            );
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_bank_target.as_image_copy(),
+                self.water_effects.snow_bank.as_image_copy(),
+                size,
+            );
+            // and its triangles, from those points (`fs_snow_cells`)
+            {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("snow cells"),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &self.water_effects.snow_cells_target_view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_cells);
+                pass.set_scissor_rect(0, 0, cells_size.width, cells_size.height);
+                pass.draw(0..3, 0..1);
+            }
+            encoder.copy_texture_to_texture(
+                self.water_effects.snow_cells_target.as_image_copy(),
+                self.water_effects.snow_cells.as_image_copy(),
+                cells_size,
+            );
+        }
+        mark(&mut encoder, MARK_WEATHER_MEMORY_END);
+        // deep snow's surface is drawn this frame (its grid's points are made)
+        let snow_drawn = points_on;
+        // and in the single-sample depth prepass, after the opaque faces
+        // (env.wgsl `fs_snow_depth`): what every pass that reads that
+        // depth then takes for the surface there. Not where its mark could
+        // not be made (`Targets::snow_mask`), nor with AURORA_SNOW_DEPTH=0
+        let snow_in_prepass = snow_drawn && self.targets.snow_mask.is_some() && {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            SnowDepth::from_env().applied(START.get_or_init(Instant::now).elapsed().as_secs())
+        };
         let (pre_opaque, pre_opaque_2s) = if draw_lists.portal_clipping {
             (&self.pipelines.pre_portal, &self.pipelines.pre_portal_2s)
         } else {
@@ -15631,6 +16127,45 @@ impl Backend {
         }
         if gpu_on {
             cull.copy_counts(&mut encoder);
+        }
+        // ---- deep snow's surface, after the opaque faces and tested
+        // against them: the prepass's depth, the mark of the pixels it is
+        // seen at, and its normals and motion where the prepass draws them.
+        // The occlusion's depth, the traced passes and the motion below
+        // then read the snow, not what it buries
+        mark(&mut encoder, MARK_SNOW_DEPTH_BEGIN);
+        if let (true, Some((_, mask))) = (snow_in_prepass, &self.targets.snow_mask) {
+            let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
+            let mut atts = Vec::with_capacity(2);
+            atts.extend(normal_target(wgpu::LoadOp::Load));
+            atts.push(Some(wgpu::RenderPassColorAttachment {
+                view: mask,
+                depth_slice: None,
+                resolve_target: None,
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    store: wgpu::StoreOp::Store,
+                },
+            }));
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("deep snow depth"),
+                color_attachments: &atts,
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.targets.depth_ss,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            bind_mesh(&mut pass, &self.groups.a);
+            pass.set_pipeline(&self.pipelines.snow_depth[usize::from(normals.is_some())]);
+            // twice: an edge's lower side and its upper one
+            pass.draw(0..mesh.vertices(), 0..2);
         }
 
         prof.mark("prepass");
@@ -16932,6 +17467,62 @@ impl Backend {
 
         prof.mark("scene_a");
         mark(&mut encoder, MARK_SCENE_A_END);
+        // ---- deep snow's colour, before the scene copy and the rest of
+        // the frame (the wet pass and the blended faces come over it).
+        // Single sample: on the pixels its prepass marked, into scene pass
+        // A's targets, reading that depth; the copy, the reflections and
+        // Ray Reconstruction's guides then hold the snow, where scene pass
+        // A drew nothing behind it. With MSAA, whose samples that prepass
+        // does not give: whole in one pass, writing its depth. (Without the
+        // prepass it is drawn after the copy, as it was: `scene b`.)
+        if snow_in_prepass {
+            let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
+            if self.targets.color_msaa.is_none() {
+                let keep = wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                };
+                let target = |view| {
+                    Some(wgpu::RenderPassColorAttachment {
+                        view,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: keep,
+                    })
+                };
+                let mut atts = vec![target(&self.targets.color)];
+                if let Some(g) = &self.targets.gbuf {
+                    atts.push(target(g));
+                    if let Some(albedo) = &self.targets.albedo {
+                        atts.push(target(albedo));
+                    }
+                }
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("deep snow colour"),
+                    color_attachments: &atts,
+                    // read, by the test and by the shader
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &self.targets.depth_ss,
+                        depth_ops: None,
+                        stencil_ops: None,
+                    }),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                bind_mesh(&mut pass, &self.groups.b);
+                pass.set_pipeline(&self.pipelines.snow_fill);
+                // twice: an edge's lower side and its upper one
+                pass.draw(0..mesh.vertices(), 0..2);
+            } else {
+                // (it writes the depth, so the frame group without it)
+                let mut pass = begin_scene_b(&mut encoder, &self.targets, "deep snow", false, true);
+                bind_mesh(&mut pass, &self.groups.a);
+                pass.set_pipeline(&self.pipelines.snow_mesh);
+                pass.draw(0..mesh.vertices(), 0..2);
+            }
+        }
+        mark(&mut encoder, MARK_SNOW_END);
         // Ray Reconstruction's depth: the surface scene pass A drew into the
         // G-buffer, the impostor cards included, before the blended passes
         // write theirs; then the blended faces opaque to the eye over it,
@@ -17002,266 +17593,6 @@ impl Backend {
             .debris
             .as_ref()
             .filter(|_| f.debris.is_some() && !f.cutout && self.rain_shelter_map(f).is_some());
-        // rain prototype: the wetness memory, from the last one and the
-        // shelter map, then copied where it is read
-        let rain_wet = !f.cutout && !f.scene_paused && self.rain_wet.active();
-        mark(&mut encoder, MARK_WEATHER_MEMORY_BEGIN);
-        if rain_wet {
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("rain wetness"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.water_effects.rain_wet_target_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.a);
-                pass.set_pipeline(&self.pipelines.rain_wet_update);
-                pass.draw(0..3, 0..1);
-            }
-            let size = wgpu::Extent3d {
-                width: self.water_effects.rain_wet_size,
-                height: self.water_effects.rain_wet_size,
-                depth_or_array_layers: 1,
-            };
-            encoder.copy_texture_to_texture(
-                self.water_effects.rain_wet_target.as_image_copy(),
-                self.water_effects.rain_wet.as_image_copy(),
-                size,
-            );
-        }
-        // (again only when what it is drawn from changed, `SnowTrail::redraw`)
-        let prints_drawn = self.snow_trail.prints.as_ref().map_or(u64::MAX, |p| p.1);
-        let shelter_now = self.shelter_drawn;
-        if self.snow_trail.active() && !f.scene_paused && self.snow_trail.redraw(prints_drawn, shelter_now) {
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("snow footprints"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.water_effects.snow_trail_target_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                if let Some((buffer, _, n)) = self.snow_trail.prints.as_ref().filter(|p| p.2 > 0) {
-                    bind_mesh(&mut pass, &self.groups.a);
-                    pass.set_pipeline(&self.pipelines.snow_trail_update);
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(0..6, 0..*n);
-                }
-            }
-            let size = wgpu::Extent3d {
-                width: crate::water_effects::SNOW_TRAIL_SIZE,
-                height: crate::water_effects::SNOW_TRAIL_SIZE,
-                depth_or_array_layers: 1,
-            };
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_trail_target.as_image_copy(),
-                self.water_effects.snow_trail.as_image_copy(),
-                size,
-            );
-        }
-        // what deep snow lies on, from the shelter map
-        // (again only when that was drawn again, or my avatar walked on)
-        // (its corner as the frame's uniform has it, `snow_base_corner`: by
-        // another rounding, it could move without the map being redrawn)
-        let base_corner = snow_base_corner(f.rain_look.trail_centre);
-        let base_now = (self.shelter_drawn, base_corner);
-        let base_due = self
-            .snow_base_drawn
-            .is_none_or(|(shelter, corner, at)| (shelter, corner) != base_now || at.elapsed() > SHELTER_REFRESH);
-        let base_made = self.water_effects.snow_base_size == crate::water_effects::SNOW_BASE_SIZE;
-        if base_due && base_made && rain_wet && f.rain_look.deep_snow && self.rain_shelter(f) {
-            self.snow_base_drawn = Some((base_now.0, base_now.1, Instant::now()));
-            let reach = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach).reach;
-            let drawn = snow_base_drawn_rect(f.rain_look.trail_centre, base_corner, reach);
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("snow base"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.water_effects.snow_base_target_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.a);
-                pass.set_pipeline(&self.pipelines.snow_base);
-                // (only as far as deep snow reaches: the rest left clear, none)
-                pass.set_scissor_rect(drawn[0], drawn[1], drawn[2].max(1), drawn[3].max(1));
-                pass.draw(0..3, 0..1);
-            }
-            let size = wgpu::Extent3d {
-                width: crate::water_effects::SNOW_BASE_SIZE,
-                height: crate::water_effects::SNOW_BASE_SIZE,
-                depth_or_array_layers: 1,
-            };
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_base_target.as_image_copy(),
-                self.water_effects.snow_base.as_image_copy(),
-                size,
-            );
-        }
-        // deep snow's grid points, for its draw below (`fs_snow_points`)
-        let points_on = (f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY)
-            && f.rain_look.deep_snow
-            && !f.cutout
-            && base_made
-            && self.rain_shelter(f);
-        if points_on {
-            // (only the texels of the levels drawn: the textures are made for
-            // 8 levels of 192 cells, and deep snow draws 3 at the default
-            // reach. The rest is cleared, and nothing reads it)
-            let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
-            let size = wgpu::Extent3d {
-                width: (mesh.cells + 1).min(crate::water_effects::SNOW_POINTS_WIDE),
-                height: ((mesh.cells + 1) * mesh.levels).min(crate::water_effects::SNOW_POINTS_TALL),
-                depth_or_array_layers: 1,
-            };
-            let cells_size = wgpu::Extent3d {
-                width: (mesh.cells * 2).min(crate::water_effects::SNOW_CELLS_WIDE),
-                height: (mesh.cells * mesh.levels).min(crate::water_effects::SNOW_CELLS_TALL),
-                depth_or_array_layers: 1,
-            };
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("snow points"),
-                    color_attachments: &[
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: &self.water_effects.snow_points_target_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        }),
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: &self.water_effects.snow_ground_target_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops: wgpu::Operations {
-                                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                                store: wgpu::StoreOp::Store,
-                            },
-                        }),
-                    ],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.a);
-                pass.set_pipeline(&self.pipelines.snow_points);
-                pass.set_scissor_rect(0, 0, size.width, size.height);
-                pass.draw(0..3, 0..1);
-            }
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_points_target.as_image_copy(),
-                self.water_effects.snow_points.as_image_copy(),
-                size,
-            );
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_ground_target.as_image_copy(),
-                self.water_effects.snow_ground.as_image_copy(),
-                size,
-            );
-            // their pillows and banks (`fs_snow_point_shape`)
-            {
-                let ops = wgpu::Operations {
-                    load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                    store: wgpu::StoreOp::Store,
-                };
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("snow point shape"),
-                    color_attachments: &[
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: &self.water_effects.snow_pillow_target_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops,
-                        }),
-                        Some(wgpu::RenderPassColorAttachment {
-                            view: &self.water_effects.snow_bank_target_view,
-                            depth_slice: None,
-                            resolve_target: None,
-                            ops,
-                        }),
-                    ],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.a);
-                pass.set_pipeline(&self.pipelines.snow_point_shape);
-                pass.set_scissor_rect(0, 0, size.width, size.height);
-                pass.draw(0..3, 0..1);
-            }
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_pillow_target.as_image_copy(),
-                self.water_effects.snow_pillow.as_image_copy(),
-                size,
-            );
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_bank_target.as_image_copy(),
-                self.water_effects.snow_bank.as_image_copy(),
-                size,
-            );
-            // and its triangles, from those points (`fs_snow_cells`)
-            {
-                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("snow cells"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &self.water_effects.snow_cells_target_view,
-                        depth_slice: None,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                    multiview_mask: None,
-                });
-                bind_mesh(&mut pass, &self.groups.a);
-                pass.set_pipeline(&self.pipelines.snow_cells);
-                pass.set_scissor_rect(0, 0, cells_size.width, cells_size.height);
-                pass.draw(0..3, 0..1);
-            }
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_cells_target.as_image_copy(),
-                self.water_effects.snow_cells.as_image_copy(),
-                cells_size,
-            );
-        }
-        mark(&mut encoder, MARK_WEATHER_MEMORY_END);
         if water_particles > 0 && above_water_possible {
             let mut pass = begin_scene_b(&mut encoder, &self.targets, "submerged water particles", false, false);
             bind_mesh(&mut pass, &self.groups.a);
@@ -17693,11 +18024,12 @@ impl Backend {
         };
         let exact_glow = glow_on && glow_skip & 8 == 0;
         {
-            // deep snow: its surface, before the rest of pass B (what is
-            // drawn there, the wet pass and the blended faces, comes over
-            // it); it writes the depth, so the frame group without it
-            let snow_on = f.rain_look.snow > 0.0 || self.rain_wet.snow > RAIN_WET_DRY;
-            if f.rain_look.deep_snow && snow_on && !f.cutout && self.rain_shelter(f) && points_on {
+            // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
+            // mark for it): its surface whole, after the copy and before
+            // the rest of pass B (what is drawn there, the wet pass and the
+            // blended faces, comes over it), as it was drawn before it had
+            // a prepass; it writes the depth, so the frame group without it
+            if snow_drawn && !snow_in_prepass {
                 let mesh = DeepSnowMesh::new(f.rain_look.quality, f.rain_look.deep_reach);
                 let mut pass = begin_scene_b(&mut encoder, &self.targets, "deep snow", false, true);
                 bind_mesh(&mut pass, &self.groups.a);
@@ -18679,6 +19011,18 @@ impl Backend {
                 Mat4::from_cols_array_2d(&main.motion_reproj),
                 world_size,
                 scene_target,
+            );
+            calls.set(calls.get() + 1);
+        }
+
+        if let (Some(debug), Some(notes)) = (&self.lights_debug, self.targets.rt.as_ref().and_then(|t| t.lights_note())) {
+            debug.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                notes,
+                scene_target,
+                crate::rt_shadows::ab_marker(),
             );
             calls.set(calls.get() + 1);
         }
@@ -20674,6 +21018,9 @@ mod tests {
         MARK_SHELTER_BEGIN,
         MARK_SHELTER_END,
         MARK_SHADOWS_END,
+        MARK_WEATHER_MEMORY_BEGIN,
+        MARK_WEATHER_MEMORY_END,
+        MARK_SNOW_DEPTH_BEGIN,
         MARK_DEPTH_END,
         MARK_SSAO_END,
         MARK_TRACE_BEGIN,
@@ -20695,8 +21042,7 @@ mod tests {
         MARK_OBJECTS_END,
         MARK_FAR_BEGIN,
         MARK_SCENE_A_END,
-        MARK_WEATHER_MEMORY_BEGIN,
-        MARK_WEATHER_MEMORY_END,
+        MARK_SNOW_END,
         MARK_COPY_END,
         MARK_WET_BEGIN,
         MARK_SSR_END,
@@ -20753,7 +21099,12 @@ mod tests {
             inside(part, GpuElement::ShadowsDepth);
         }
         inside(&GPU_DEPTH, GpuElement::ShadowsDepth);
-        inside(&GPU_WEATHER_PARTS, GpuElement::Weather);
+        inside(&GPU_WEATHER, GpuElement::Weather);
+        for part in GPU_WEATHER_PARTS {
+            inside(part, GpuElement::Weather);
+        }
+        let parts: usize = GPU_WEATHER_PARTS.iter().map(|part| part.len()).sum();
+        assert_eq!(parts, GPU_WEATHER.len(), "every range of the weather in one part");
         for part in GPU_EFFECT_PARTS {
             inside(part, GpuElement::Effects);
         }
@@ -20951,6 +21302,18 @@ mod tests {
         assert!((0..4).all(|s| !SpecularAa::Off.applied(true, s)));
         let alt: Vec<bool> = (0..4).map(|s| SpecularAa::Alternate.applied(false, s)).collect();
         assert_eq!(alt, [true, false, true, false]);
+    }
+
+    #[test]
+    fn deep_snow_is_in_the_depth_prepass_unless_turned_off_and_alternates_by_two_seconds() {
+        assert_eq!(SnowDepth::parse(None), SnowDepth::On);
+        assert_eq!(SnowDepth::parse(Some(" 0 ")), SnowDepth::Off);
+        assert_eq!(SnowDepth::parse(Some("alt")), SnowDepth::Alternate);
+        assert_eq!(SnowDepth::parse(Some("1")), SnowDepth::On);
+        assert!((0..8).all(|s| SnowDepth::On.applied(s)));
+        assert!((0..8).all(|s| !SnowDepth::Off.applied(s)));
+        let alt: Vec<bool> = (0..8).map(|s| SnowDepth::Alternate.applied(s)).collect();
+        assert_eq!(alt, [true, true, false, false, true, true, false, false]);
     }
 
     #[test]
