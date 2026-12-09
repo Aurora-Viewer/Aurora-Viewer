@@ -676,6 +676,10 @@ pub struct ShadowCaster {
     /// Shadow casters: the face is masked or blended, its shadow is alpha
     /// tested (`fs_shadow`); the others are drawn depth only.
     pub alpha: bool,
+    /// The face is drawn on both its sides (a double-sided material): it
+    /// casts from both, where a one-sided face casts from its side turned
+    /// to the light only (`shadow_cull::path::SIDES`).
+    pub two_sided: bool,
 }
 
 /// How faint a blended fragment `RiggedBlendDepth::Exact` still composes in

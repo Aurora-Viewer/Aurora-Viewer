@@ -4825,7 +4825,8 @@ struct ShadowParams {
     vp: mat4x4<f32>,
     anim_clock: vec4<u32>,  // the animation clocks, as Frame's
     // x: 1 for the rain prototype's shelter map; y: the shore map's lowest
-    // height (f32 bits, fs_shore)
+    // height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
+    // its side turned to the light only (shadow_cull::path::SIDES)
     kind: vec4<u32>,
 };
 
@@ -4875,6 +4876,14 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     // them the cover under a tree broke into bare texels
     let both_ways = (rec.flags.x & (FLAG_DOUBLE_SIDED | FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) != 0u;
     if (shadow_params.kind.x == 1u && !both_ways && !front) { discard; }
+    // the sun's, the moon's and the projectors' maps: a one-sided face
+    // seen from behind casts nothing, as LLPipeline::renderShadow culls it
+    // (GL_CULL_FACE; a double-sided material turns it off,
+    // LLRenderPass::pushGLTFBatch): the light comes in through a dome or a
+    // backdrop whose faces look inwards (#3895). `front` is the winding
+    // the map sees, a mirrored face's included, as the rasterizer's cull
+    // of the depth-only casters.
+    if (shadow_params.kind.x == 0u && shadow_params.kind.z == 1u && !front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     let tex_alpha = sample_tex_unbiased(rec.tex.x, in.uv).a;
     let alpha = tex_alpha * rec.base_color.a;
     // the rain's shelter map: any blended texel that is there at all keeps

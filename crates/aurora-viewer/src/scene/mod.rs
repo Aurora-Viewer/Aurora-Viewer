@@ -5867,6 +5867,7 @@ impl Scene {
                     center,
                     radius: c.radius,
                     alpha: r.surface.masked,
+                    two_sided: false,
                 });
                 if self.reflections {
                     // with its bounds: each reflection pass keeps the chunks
@@ -6466,6 +6467,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: pass.record_flags() != 0,
+                            two_sided: f.two_sided,
                         });
                     }
                     // the rain's shelter map: blended faces too (glass keeps
@@ -6476,6 +6478,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: pass.record_flags() != 0,
+                            two_sided: f.two_sided,
                         });
                     }
                     if matches!(pass, Pass::Opaque | Pass::OpaqueTwoSided | Pass::Mask | Pass::MaskTwoSided) {
@@ -6484,6 +6487,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: false,
+                            two_sided: f.two_sided,
                         };
                         if reflects {
                             l.refl.push(c);

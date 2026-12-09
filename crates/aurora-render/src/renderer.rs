@@ -361,7 +361,9 @@ struct FrameU {
 struct ShadowU {
     vp: [[f32; 4]; 4],
     anim_clock: [u32; 4],
-    /// x: 1 for the rain prototype's shelter map (`fs_shadow`)
+    /// x: 1 for the rain prototype's shelter map (`fs_shadow`); z: 1 where
+    /// a one-sided face casts from its lit side only
+    /// (`shadow_cull::path::SIDES`)
     kind: [u32; 4],
 }
 
@@ -1499,6 +1501,9 @@ struct Pipelines {
     shadow: wgpu::RenderPipeline,
     /// Opaque shadow casters: the same vertices, no fragment shader.
     shadow_depth: wgpu::RenderPipeline,
+    /// The same with the faces seen from behind culled: one-sided opaque
+    /// casters (`shadow_cull::path::SIDES`).
+    shadow_depth_sided: wgpu::RenderPipeline,
     /// Terrain casters with the terrain's alpha test (`fs_shadow_terrain`):
     /// the other casters keep `fs_shadow` without the terrain's inputs.
     shadow_terrain: wgpu::RenderPipeline,
@@ -8361,6 +8366,14 @@ impl Backend {
         // vertex shader alone writes the same depth, without a texture read
         // per fragment
         let shadow_depth = batch.add(&module, &shadow_pl, shadow_desc("shadow depth", None));
+        let shadow_depth_sided = batch.add(
+            &module,
+            &shadow_pl,
+            PipeDesc {
+                cull: Some(wgpu::Face::Back),
+                ..shadow_desc("shadow depth sided", None)
+            },
+        );
         let shadow_terrain = batch.add(
             &module,
             &shadow_pl,
@@ -8593,6 +8606,7 @@ impl Backend {
             refl_blend: refl_blend.resolve(&mut done),
             shadow: shadow.resolve(&mut done),
             shadow_depth: shadow_depth.resolve(&mut done),
+            shadow_depth_sided: shadow_depth_sided.resolve(&mut done),
             shadow_terrain: shadow_terrain.resolve(&mut done),
             shelter: shelter.resolve(&mut done),
             shelter_terrain: shelter_terrain.resolve(&mut done),
@@ -14545,7 +14559,7 @@ impl Backend {
                         vp: vp.to_cols_array_2d(),
                         anim_clock: self.anim_now,
                         // not the rain prototype's shelter map
-                        kind: [0; 4],
+                        kind: [0, 0, u32::from(self.shadow_path & crate::shadow_cull::path::SIDES != 0), 0],
                     };
                     self.queue.write_buffer(&self.probe_shadow_buffer, 0, bytemuck::bytes_of(&shadow));
                 }
@@ -14629,6 +14643,11 @@ impl Backend {
                 bytemuck::cast_slice(&lists.impostor_sprites[..n_sprites]),
             );
         }
+        // One-sided faces cast from their lit side only: the depth-only
+        // casters are drawn with their back faces culled, and a
+        // double-sided opaque one goes through `fs_shadow`, which keeps
+        // both its sides (as the GPU's bins, cull.wgsl).
+        let shadow_sides = self.shadow_path & crate::shadow_cull::path::SIDES != 0;
         // projector shadow maps of the frame (none without shadows)
         let shelter_map = self.rain_shelter_map(f);
         let spot_vp: [Option<Mat4>; SPOT_SHADOWS] =
@@ -14638,7 +14657,12 @@ impl Backend {
             let u = ShadowU {
                 vp: m.to_cols_array_2d(),
                 anim_clock: self.anim_now,
-                kind: [u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)), 0, 0, 0],
+                kind: [
+                    u32::from(shelter_map.is_some_and(|(k, _)| i == CASCADES + k)),
+                    0,
+                    u32::from(shadow_sides),
+                    0,
+                ],
             };
             self.queue.write_buffer(&self.shadow_buffers[i], 0, bytemuck::bytes_of(&u));
         }
@@ -14879,17 +14903,17 @@ impl Backend {
             for (ci, m) in cascades.iter().enumerate() {
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
+                    let depth_only = shadow_depth_only && !c.alpha && !(shadow_sides && c.two_sided);
                     if !crate::gpu_cull::in_cascade(m, c.center, c.radius)
                         || !crate::shadow_cull::casts_into(&caster_planes[ci], c.center, c.radius)
-                        || (!c.alpha
-                            && shadow_depth_only
+                        || (depth_only
                             && crate::shadow_cull::merged_from_finer(&cascades, &caster_planes, merge_size, ci, c.center, c.radius))
                     {
                         continue;
                     }
-                    if terrain && (c.alpha || !shadow_depth_only) {
+                    if terrain && !depth_only {
                         shadow_terrain_lists[ci].push(c.cmd);
-                    } else if c.alpha || !shadow_depth_only {
+                    } else if !depth_only {
                         shadow_alpha_lists[ci].push(c.cmd);
                     } else {
                         shadow_lists[ci].push(c.cmd);
@@ -15014,6 +15038,7 @@ impl Backend {
                 (occl, frame_flags::OCCLUSION),
                 (profile(), frame_flags::SHADOW_STATS),
                 (!shadow_depth_only, frame_flags::SHADOW_ALPHA_ALL),
+                (shadow_sides, frame_flags::SHADOW_SIDES),
                 (crate::shadow_cull::blend_casts(), frame_flags::BLEND_CASTS),
                 (self.rain_shelter(f), frame_flags::SPOT_SHELTER),
             ] {
@@ -15585,6 +15610,7 @@ impl Backend {
                             // depth only, then alpha tested: the depth kept
                             // is the nearest whatever the order
                             let (pipe, (off, count), bin) = match step {
+                                Opaque(_) if shadow_sides => (&self.pipelines.shadow_depth_sided, rg.shadow[ci], BIN_SHADOW + ci),
                                 Opaque(_) => (&self.pipelines.shadow_depth, rg.shadow[ci], BIN_SHADOW + ci),
                                 _ => (&self.pipelines.shadow, rg.shadow_alpha[ci], BIN_SHADOW_ALPHA + ci),
                             };

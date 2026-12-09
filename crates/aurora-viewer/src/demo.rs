@@ -159,6 +159,9 @@ pub mod delivery;
 /// The Destination Guide made up offline (AURORA_DEMO_DESTINATIONS).
 #[path = "demo_destinations.rs"]
 pub mod destinations;
+/// An inside-out dome around the plaza (AURORA_DEMO_DOME).
+#[path = "demo_dome.rs"]
+pub mod dome;
 #[path = "demo_eep.rs"]
 pub mod eep;
 /// A facial expression and a hand pose (AURORA_DEMO_EMOTE).
@@ -7527,6 +7530,7 @@ pub fn events() -> Vec<NetEvent> {
         ev.extend(lure_events(scene, agent));
     }
     ev.extend(sculpt::events());
+    ev.extend(dome::events());
     ev.extend(plants::events());
     ev.extend(blend_shadows::events());
     ev.extend(soft_blend::events());
