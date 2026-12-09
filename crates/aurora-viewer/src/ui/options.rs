@@ -663,7 +663,7 @@ pub struct OptionsUi {
     /// A Legacy Viewer's folder was picked: whether to share it, asked with
     /// Share and Cancel until answered (set by the app).
     pub chat_log_share_offer: Option<ShareOffer>,
-    /// "Erase this account's history?" confirmation open.
+    /// "Erase this account’s history?" confirmation open.
     confirm_erase_logs: bool,
     /// A new cache folder was chosen: the notice that the cache moves at
     /// the next start, with that folder, until its OK (set by the app and
