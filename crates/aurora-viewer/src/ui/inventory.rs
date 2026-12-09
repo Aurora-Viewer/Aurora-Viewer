@@ -2385,8 +2385,7 @@ fn folder_window_contents(
     controls::search(ui, p, inv, st, prefs, aurora_i18n::tr!("ui-inventory-filter-inventory-folder"));
     next_owner_control(ui, p, st);
     ui.add_space(3.0);
-    let q = st.search.trim().to_lowercase();
-    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active();
+    let filtered = !st.search.trim().is_empty() || st.links_filter.is_some() || st.filters.active();
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
@@ -2396,7 +2395,7 @@ fn folder_window_contents(
         st.view.search(
             inv,
             root,
-            &q,
+            &st.search,
             prefs,
             &st.filters,
             0,
@@ -7729,6 +7728,31 @@ mod tests {
         st.search = inv.folders[&Uuid::from_u128(8002)].info.name.clone();
         folder_window_frame(&ctx, &mut inv, root, &mut st);
         assert!(st.visible.is_empty());
+    }
+
+    #[test]
+    fn folder_window_name_search_preserves_trailing_spaces() {
+        let ctx = egui::Context::default();
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let root = Uuid::from_u128(8000);
+        let mut first = inv.items[&Uuid::from_u128(8100)].clone();
+        first.name = "Teegle horse".into();
+        first.parent = root;
+        let mut second = first.clone();
+        second.id = Uuid::from_u128(8200);
+        second.name = "Teeglepet horse".into();
+        inv.add_items(vec![first, second]);
+        let mut st = InventoryUi {
+            search: "teegle ".into(),
+            ..Default::default()
+        };
+        folder_window_frame(&ctx, &mut inv, root, &mut st);
+        assert!(st.view.results.contains(&Uuid::from_u128(8100)));
+        assert!(!st.view.results.contains(&Uuid::from_u128(8200)));
+        st.search.pop();
+        folder_window_frame(&ctx, &mut inv, root, &mut st);
+        assert!(st.view.results.contains(&Uuid::from_u128(8200)));
     }
 
     #[test]

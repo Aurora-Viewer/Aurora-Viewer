@@ -1243,7 +1243,11 @@ impl ViewCache {
             // Refresh relative dates once a minute, not once per frame.
             _ => time / 60 * 60 - i64::from(filters.hours.min(876_000)) * 3600,
         };
-        let text = text.trim().to_lowercase();
+        // LLInventoryFilter::setFilterSubString and check (Second Life viewer,
+        // Firestorm and Alchemy, llinventoryfilter.cpp) trim only the head of
+        // a name query and keep spaces in each + term (#6103).
+        let name_search = prefs.search_field == SearchField::Name;
+        let text = if name_search { text.trim_start() } else { text.trim() }.to_lowercase();
         let smart = filters.smart.as_ref();
         // Advanced Date rules read the clock (`Matcher` rounds it to the
         // minute): the key follows it, as the age filter's cutoff does.
@@ -1401,9 +1405,9 @@ impl ViewCache {
                     }
                     return !filters.active()
                         && match query.field {
-                            SearchField::Name => matches_text(&e.name, &query.text),
-                            SearchField::Uuid => matches_text(&e.id.to_string(), &query.text),
-                            SearchField::All => matches_text(&format!("{} {}", e.name, e.id), &query.text),
+                            SearchField::Name => matches_text(&e.name, &query.text, true),
+                            SearchField::Uuid => matches_text(&e.id.to_string(), &query.text, false),
+                            SearchField::All => matches_text(&format!("{} {}", e.name, e.id), &query.text, false),
                             SearchField::Description | SearchField::Creator => query.text.is_empty(),
                         };
                 }
@@ -1501,11 +1505,11 @@ impl ViewCache {
                     std::borrow::Cow::Owned(label)
                 };
                 match query.field {
-                    SearchField::Name => matches_text(&name(), &query.text),
-                    SearchField::Description => matches_text(&e.desc, &query.text),
-                    SearchField::Creator => matches_text(&creator(), &query.text),
-                    SearchField::Uuid => matches_text(&e.id.to_string(), &query.text),
-                    SearchField::All => matches_text(&format!("{} {} {} {}", name(), e.desc, creator(), e.id), &query.text),
+                    SearchField::Name => matches_text(&name(), &query.text, true),
+                    SearchField::Description => matches_text(&e.desc, &query.text, false),
+                    SearchField::Creator => matches_text(&creator(), &query.text, false),
+                    SearchField::Uuid => matches_text(&e.id.to_string(), &query.text, false),
+                    SearchField::All => matches_text(&format!("{} {} {} {}", name(), e.desc, creator(), e.id), &query.text, false),
                 }
             })
             .map(|e| e.id)
@@ -1898,11 +1902,13 @@ fn rights_rank(inv: &Inventory, id: Uuid) -> u32 {
 }
 
 /// Inventory text matching on a label and query already folded to the same case.
-pub(crate) fn matches_text(value: &str, query: &str) -> bool {
+pub(crate) fn matches_text(value: &str, query: &str, preserve_spaces: bool) -> bool {
     if let Some(exact) = query.strip_prefix('"').and_then(|q| q.strip_suffix('"')) {
         return value.split_whitespace().any(|word| word == exact);
     }
-    query.split('+').all(|token| value.contains(token.trim()))
+    query
+        .split('+')
+        .all(|token| value.contains(if preserve_spaces { token } else { token.trim() }))
 }
 
 #[cfg(test)]
@@ -1987,6 +1993,66 @@ mod tests {
         let mut view = ViewCache::default();
         view.search(inv, inv.root, text, &prefs, &Filters::default(), 0, None, facts, facts.agent, 1000);
         view.results
+    }
+
+    #[test]
+    fn name_search_preserves_trailing_spaces_and_invalidates_cached_results() {
+        let (mut inv, facts) = fixture();
+        inv.add_items(vec![
+            item(91, id(2), "Teegle horse", 100),
+            item(92, id(2), "Teeglepet horse", 100),
+            item(93, id(2), "[Teegle] horse", 100),
+            item(94, id(2), "Teegle  horse", 100),
+        ]);
+        let root = inv.root;
+        folder(&mut inv, 95, root, -1, "Teegle folder");
+        folder(&mut inv, 96, root, -1, "Teeglepet folder");
+        let prefs = InventoryPreferences::default();
+        let mut view = ViewCache::default();
+        for (text, expected) in [
+            ("teegle", &[91, 92, 93, 94, 95, 96][..]),
+            ("  TEEGLE ", &[91, 94, 95][..]),
+            ("teegle  ", &[94][..]),
+            ("teegle +horse", &[91, 94][..]),
+            ("teegle+ horse", &[91, 92, 93, 94][..]),
+            ("teegle", &[91, 92, 93, 94, 95, 96][..]),
+            ("\"teegle\"", &[91, 94, 95][..]),
+        ] {
+            view.search(
+                &inv,
+                inv.root,
+                text,
+                &prefs,
+                &Filters::default(),
+                0,
+                None,
+                &facts,
+                facts.agent,
+                1000,
+            );
+            let actual: HashSet<_> = view.results.iter().copied().collect();
+            assert_eq!(
+                actual,
+                expected.iter().copied().map(id).collect::<std::collections::HashSet<_>>(),
+                "{text:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn name_search_preserves_spaces_without_changing_other_search_modes() {
+        assert!(matches_text("teeglepet horse", "teegle + horse", false));
+        assert!(!matches_text("teeglepet horse", "teegle + horse", true));
+        assert!(matches_text("teegle horse", "teegle + horse", true));
+        assert!(matches_text("teegle horse", "horse+teegle", true));
+        assert!(matches_text("teegle horse", "\"teegle\"", true));
+        assert!(!matches_text("teeglepet horse", "\"teegle\"", true));
+        let (mut inv, facts) = fixture();
+        let mut entry = item(91, id(2), "Teeglepet", 100);
+        entry.desc = "violet horse".into();
+        inv.add_items(vec![entry]);
+        assert_eq!(search_text(&inv, &facts, SearchField::Description, "  violet + horse  "), [id(91)]);
+        assert_eq!(search_text(&inv, &facts, SearchField::All, "  teegle  "), [id(91)]);
     }
 
     #[test]
@@ -3151,8 +3217,8 @@ mod tests {
         assert!(!search(&inv, &facts, &prefs, &filters, 4).contains(&id(2)));
         prefs.favorites_show_parent_folders = true;
         assert!(search(&inv, &facts, &prefs, &filters, 4).contains(&id(2)));
-        assert!(matches_text("a coat", "\"coat\""));
-        assert!(!matches_text("a raincoat", "\"coat\""));
+        assert!(matches_text("a coat", "\"coat\"", false));
+        assert!(!matches_text("a raincoat", "\"coat\"", false));
     }
 
     #[test]
