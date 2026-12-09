@@ -97,6 +97,8 @@ enable wgpu_binding_array;
 // viewer shaders (skyV.glsl, cloudsV/F.glsl, waterFogF.glsl), Copyright (C)
 // Linden Research, Inc., LGPL 2.1.
 
+alias hf = f32;
+alias hv3 = vec3<f32>;
 const WBOIT_MACOS: bool = true;
 const MAX_LIGHTS: u32 = 64u;
 const CASCADES: u32 = 3u;
@@ -3287,9 +3289,13 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
         col += (kd + spec) * frame.sun_color.rgb * sun_glass * nl * shadow;
     }
-    // local lights (hoist 1/PI and skip full GGX BRDF on rough matte surfaces)
-    var local = vec3<f32>(0.0);
-    let diff_pi = diffuse_color * (1.0 / PI);
+    var local_h = hv3(0.0);
+    let diff_pi_h = hv3(diffuse_color * (1.0 / PI));
+    let f0_h = hv3(f0);
+    let n_h = hv3(n);
+    let v_h = hv3(v);
+    let nv_h = hf(nv);
+    let a_h = hf(a);
     let fast_matte = a > 0.45;
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
@@ -3300,25 +3306,33 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let dist = length(to_l);
         let radius = lt.pos_radius.w;
         if (dist < radius) {
-            let ll = to_l / max(dist, 1e-4);
-            let lnl = max(dot(n, ll), 0.0);
-            if (lnl > 0.0) {
-                let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
-                if (atten < 0.04) { continue; }
+            let ll_h = hv3(to_l / max(dist, 1e-4));
+            let lnl_h = max(dot(n_h, ll_h), hf(0.0));
+            if (lnl_h > hf(0.0)) {
+                let atten_h = hf(ll_light_atten(dist / radius, lt.color_falloff.w));
+                if (atten_h < hf(0.04)) { continue; }
+                let lcol_h = hv3(min(lt.color_falloff.rgb, vec3<f32>(65000.0)));
                 if (fast_matte) {
-                    local += (diff_pi + f0 * 0.12) * lt.color_falloff.rgb * (lnl * atten);
+                    local_h += (diff_pi_h + f0_h * hf(0.12)) * lcol_h * (lnl_h * atten_h);
                 } else {
-                    let h = normalize(ll + v);
-                    let nh = max(dot(n, h), 0.0);
-                    let vh = max(dot(v, h), 0.0);
-                    let f = f_schlick(f0, vh);
-                    let spec = d_ggx(nh, a) * v_smith(nv, lnl, a) * f;
-                    let kd = (vec3<f32>(1.0) - f) * diff_pi;
-                    local += (kd + spec) * lt.color_falloff.rgb * (lnl * atten);
+                    let h_h = normalize(ll_h + v_h);
+                    let nh_h = max(dot(n_h, h_h), hf(0.0));
+                    let vh_h = max(dot(v_h, h_h), hf(0.0));
+                    let om_vh = hf(1.0) - vh_h;
+                    let om_vh2 = om_vh * om_vh;
+                    let f_h = f0_h + (hv3(1.0) - f0_h) * (om_vh2 * om_vh2 * om_vh);
+                    let a2_h = a_h * a_h;
+                    let denom_h = nh_h * nh_h * (a2_h - hf(1.0)) + hf(1.0);
+                    let d_h = a2_h / max(hf(PI) * denom_h * denom_h, hf(1e-4));
+                    let v_vis_h = hf(0.5) / max(lnl_h * sqrt(nv_h * nv_h * (hf(1.0) - a2_h) + a2_h) + nv_h * sqrt(lnl_h * lnl_h * (hf(1.0) - a2_h) + a2_h), hf(1e-4));
+                    let spec_h = (d_h * v_vis_h) * f_h;
+                    let kd_h = (hv3(1.0) - f_h) * diff_pi_h;
+                    local_h += (kd_h + spec_h) * lcol_h * (lnl_h * atten_h);
                 }
             }
         }
     }
+    var local = vec3<f32>(local_h);
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         local += pbr_local_light(projector_at(i, world_pos, n, frag), n, v, f0, a, nv, diffuse_color);
     }

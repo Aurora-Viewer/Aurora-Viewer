@@ -4383,9 +4383,15 @@ pub(crate) fn fiber_depth_vertices(limits: &wgpu::Limits, src: &str) -> (&'stati
 /// does not read it again), and the selection's wires
 /// where the device has the barycentrics.
 pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) -> String {
+    let f16_on = features.contains(wgpu::Features::SHADER_F16);
+    let common = if f16_on {
+        common_shader_for(paths).replace("alias hf = f32;\nalias hv3 = vec3<f32>;", "alias hf = f16;\nalias hv3 = vec3<f16>;")
+    } else {
+        common_shader_for(paths).into_owned()
+    };
+    let f16_dir = if f16_on { "enable f16;\n" } else { "" };
     let src = format!(
-        "{}\n{}\n{}\n{}",
-        common_shader_for(paths),
+        "{f16_dir}{common}\n{}\n{}\n{}",
         crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
         include_str!("shaders/debris.wgsl")
