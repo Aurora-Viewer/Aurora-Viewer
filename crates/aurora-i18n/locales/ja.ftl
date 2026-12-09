@@ -4095,6 +4095,8 @@ ui-options-chat-bubbles-hide-console = チャットバーの上には表示し�
 ui-options-chat-bubbles-hide-console-hint = 住人の発言は近くのチャットには残りますが、チャットバーの上には表示されなくなります。オブジェクトの発言は引き続き表示されます。
 ui-options-typing-bubbles = フキダシに入力中を表示
 ui-options-typing-bubbles-hint = 入力中の住人のフキダシに三点リーダーを表示します。
+ui-options-object-chat-bubbles = オブジェクトの上にフキダシチャットを表示
+ui-options-object-chat-bubbles-hint = 近くのオブジェクトの発言を、その上に２４秒間、「外観 › メッセージ」の「オブジェクト」の色で表示します。Aurora独自の機能です。
 ui-options-chat-bubble-opacity = 名前タグとフキダシの不透明度
 ui-options-toasts = トースト通知
 ui-options-toast-friends-online = フレンドのオンライン／オフライン
@@ -6316,6 +6318,9 @@ ui-options-ray-traced-reflections-help = 画面に映っていないものの反
 ui-options-ray-tracing-unsupported = このグラフィックカードまたはドライバはレイトレーシングに対応していません
 ui-options-ray-tracing-vr = ＶＲ用に開始したセッションでは利用できません
 ui-options-tab-ray-tracing = レイトレーシング
+ui-options-mesh-optimization = メッシュの最適化
+ui-options-lod-test-bar = 最適化のテストバーを表示する
+ui-options-lod-test-bar-hint = 画面下部のバーで、各最適化をワンクリックでオン・オフし、変化するオブジェクトを点滅させ、組み合わせごとの負荷（フレームレート、グラフィックカードの時間、三角形数）を確認できます。
 ui-options-deluxe-rt-warning-title = デラックス (RT) をオンにしますか？
 ui-options-deluxe-rt-warning-text = デラックス (RT) は、影と間接光をグラフィックスカードのレイトレーシングで描く「高」です。ハードウェアレイトレーシング対応のカード（NVIDIA RTX、AMD Radeon RX 6000 以降、Intel Arc）と最新のドライバーが必要で、「高」よりはるかに負荷がかかります。ミドルクラスのカードでは、混雑した場所でフレームレートが大きく下がることがあります。レイトレーシングはまだテスト中です。画像がおかしい、またはビューアーが重くなった場合は「高」に戻してください。設定は「レイトレーシング」タブにあります。
 ui-options-deluxe-rt-warning-turn-on = オンにする
@@ -8048,6 +8053,7 @@ ui-options-section-extras = 特殊機能
 ui-options-fun-plates = 名前プレート
 ui-options-fun-classic-tags = これらのオプションは名前プレートで遊ぶものです：Auroraのページで選んだクラシックの名前タグはそのままです。
 ui-options-fun-reduced-motion = 「アニメーションを減らす」がオンです：プレートは揺れず、カウンターはエフェクトなしで表示されます。
+ui-options-fun-classic-pay = 端末はAuroraの支払いウィンドウのものです：Auroraのページで選んだクラシックなウィンドウは、クリックするとすぐに支払います。
 ui-options-fun-jiggle = ぷるぷる名前プレート
 ui-options-fun-jiggle-help = ポインターが触れるたびに、待ち時間なしでプレートがゼリーのように揺れます：動かすほどよく揺れます。大きくなるプレートは大きさを行き過ぎてから落ち着きます。
 ui-options-fun-click-combo = クリックコンボカウンター
@@ -16796,6 +16802,32 @@ ui-options-attached-particles-hint = アバターが装着しているものの�
 # Preferences › Graphics: progressive draw distance (FSRenderFarClipStepping)
 ui-options-draw-distance-stepping = 描画距離を段階的に広げる
 ui-options-draw-distance-stepping-hint = ログイン後と別のリージョンへのテレポート後、描画距離を32mから始めて設定値まで倍々に広げ、近くのものから読み込みます。
+ui-options-lod-repair = 粗悪なＬｏＤを補正する
+ui-options-lod-repair-hint = 遠距離用のモデルがほぼ空（数メートル離れると崩れる、または消える）、近距離用と形が違う、あるいは近距離用と同じ重さのメッシュは、Auroraが生成したモデルに置き換えます。元の形との差は約１ピクセル以内です。これらのモデルは、メッシュが初めて表示されたときにプロセッサーがバックグラウンドで計算し、キャッシュに保存します。初めて訪れる場所に着いたときは、プロセッサーの処理が増えます。
+lod-repair-bar-show = { $count ->
+    [0] 補正されたオブジェクトはありません
+   *[other] 補正されたオブジェクト{ $count }個を表示
+    }
+lod-repair-bar-show-hint = 補正されたＬｏＤで描画されているオブジェクトをしばらく点滅させます。
+lod-repair-bar-repaired = 補正あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-uploaded = 補正なし、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+ui-options-lod-lighten = 離れて見える高密度メッシュを軽量化する
+ui-options-lod-lighten-hint = 三角形が多く、画面いっぱいには映っていないメッシュと、数メートル以上離れたアバターが身に着けているメッシュは、Auroraが生成した軽量なモデルで描画します。元の形との差は約１ピクセル以内です。近くで見るときは元のまま描画します。これらのモデルは、メッシュが初めて表示されたときにプロセッサーがバックグラウンドで計算し、キャッシュに保存します。初めて訪れる場所に着いたときは、プロセッサーの処理が増えます。
+lod-repair-bar-show-light = { $count ->
+    [0] 軽量化されたオブジェクトはありません
+   *[other] 軽量化されたオブジェクト{ $count }個を表示
+    }
+lod-repair-bar-show-light-hint = 高ＬｏＤの軽量なモデルで描画されているオブジェクトをしばらく点滅させます。
+lod-repair-bar-both = 補正・軽量化あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-lightened = 軽量化あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-gpu = ＧＰＵ{ $ms }ミリ秒
+lod-repair-bar-jobs = 直近{ $seconds }秒：メッシュ処理{ $ms }ミリ秒（{ $levels }レベル）・{ $slow }ミリ秒を超えたフレーム{ $count }、最長{ $worst }ミリ秒
+ui-options-lod-worn-original = 近くのアバターの装着メッシュは元のまま描画する
+ui-options-lod-worn-original-hint = 「離れて見える高密度メッシュを軽量化する」がオンのとき、下の距離より近いアバターのメッシュは元のまま描画します。オフにすると、距離にかかわらず軽量なモデルで描画します。
+ui-options-lod-worn-distance = アバターを近くとみなす距離
+ui-options-lod-worn-distance-hint = アバターが身に着けているメッシュを元のまま描画する距離の上限です（初期値は２．５ｍ）。ズームは近づいたものとして扱います。
+lod-repair-bar-worn-original = アバターを元のまま描画する距離
+lod-repair-bar-worn-original-hint = オフにすると、アバターが身に着けているメッシュは距離にかかわらず軽量なモデルで描画します。
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット

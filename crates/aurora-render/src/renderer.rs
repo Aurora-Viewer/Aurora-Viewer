@@ -57,6 +57,7 @@ use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState};
 use crate::pipeline_cache::CachedPipelines;
+use crate::shader_paths::{PathUse, ShaderPaths};
 use crate::types::*;
 use crate::ui_frame::EguiFrame;
 use crate::upload::FrameUploads;
@@ -353,6 +354,14 @@ struct FrameU {
     /// Aurora Weather's debris pictures (`DebrisLook::pictures`): [0..2]
     /// the leaves', [2..4] the paper's; zero: none.
     debris_pictures: [[u32; 4]; 4],
+    /// The footprints' map's depths (`SnowTrail::base_uniform`): x the snow
+    /// fallen they are kept at, y the factor the snow fallen since scales
+    /// them by (read them times y); zw unused.
+    snow_trail_base: [f32; 4],
+    /// The map carried over this frame (`SnowTrail::carry_uniform`): xy the
+    /// texel offset to the map before, z the factor its depths are scaled
+    /// by; w unused.
+    snow_trail_carry: [f32; 4],
 }
 
 /// Must match `ShadowParams` in object.wgsl.
@@ -1397,6 +1406,10 @@ struct Pipelines {
     rain_wet_update: wgpu::RenderPipeline,
     /// Snow footprints' update (`fs_snow_trail_update`).
     snow_trail_update: wgpu::RenderPipeline,
+    /// Their map carried over as it moves on (`fs_snow_trail_carry`), and a
+    /// part of it cleared (`fs_snow_trail_clear`).
+    snow_trail_carry: wgpu::RenderPipeline,
+    snow_trail_clear: wgpu::RenderPipeline,
     /// What deep snow lies on (`fs_snow_base`).
     snow_base: wgpu::RenderPipeline,
     /// What each of deep snow's grid points lies on (`fs_snow_points`).
@@ -2824,9 +2837,11 @@ pub(crate) struct Backend {
     finishers: Helpers<wgpu::CommandEncoder, wgpu::CommandBuffer>,
     msaa_samples: u32,
     /// The optional paths the scene's pipelines were compiled with
-    /// ([`ShaderPaths`]): the soft shadows' mask is drawn and read only while
-    /// they carry its path.
+    /// (shader_paths.rs): a feature is drawn only while its path is in (the
+    /// soft shadows' mask, the sun shadows' maps, the traced light).
     shader_paths: ShaderPaths,
+    /// When the frames last used each path (`paths_wanted`).
+    path_use: PathUse,
     /// The G-buffer the scene's pipelines were compiled for: its format,
     /// none without it (`gbuf_wanted`; with Ray Reconstruction alone asking
     /// for one, they draw its own, `gbuf_drawn`). The targets are made of
@@ -3081,6 +3096,10 @@ impl Drop for Backend {
             // is being dropped.
             unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
         }
+        // the windows outside's surfaces too, before Streamline is shut
+        // down: destroying a surface and the wait before its swapchain goes
+        // still pass through its interposer on Windows
+        drop(std::mem::take(&mut self.outside));
         // the main renderer goes with its device (the viewer's exit, a
         // switch to or from VR): Streamline is shut down on it, bounded, and lets
         // go of it (an external renderer shares the main one's device)
@@ -3673,52 +3692,23 @@ fn soft_wanted(s: &RenderSettings) -> bool {
     soft_path(s) && s.shadow_resolution > 0
 }
 
-/// The optional paths of common.wgsl the scene's pipelines are compiled
-/// with ([`common_shader_for`]). A path a frame never takes still costs the
-/// object shaders registers when it is compiled in: on an integrated GPU,
-/// where they already spill, folding the ray tracer's and the sun shadows'
-/// paths at Medium took the frame from 28.9 to 34.8 fps (Intel Arrow Lake,
-/// 2026-12-03, TASKS.md "Integrated GPUs"). A change of any path builds the
-/// pipelines again on their worker, as a change of MSAA samples does: the
-/// frames keep the set of before until the new one is ready.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ShaderPaths {
-    /// The soft shadows' mask and the projectors' filter (`SOFT_PATH`,
-    /// [`soft_path`]).
-    pub soft: bool,
-    /// What the ray tracer made (`TRACE_PATH`, [`traced_path`]).
-    pub traced: bool,
-    /// The sun's shadow maps, with the contact and projector shadows drawn
-    /// only with them (`SHADOW_PATH`): the settings draw sun shadows
-    /// (`shadow_resolution` above 0). The frame's own flag
-    /// (`FrameParams::shadows`) comes from the same shadow quality.
-    pub shadows: bool,
-}
-
-impl ShaderPaths {
-    /// Every path compiled in: the source as it stands.
-    #[cfg(test)]
-    pub(crate) const ALL: ShaderPaths = ShaderPaths {
-        soft: true,
-        traced: true,
-        shadows: true,
-    };
-    /// None of them.
-    #[cfg(test)]
-    pub(crate) const NONE: ShaderPaths = ShaderPaths {
-        soft: false,
-        traced: false,
-        shadows: false,
-    };
-
-    /// The paths the frames of settings `s` take on this device.
-    fn wanted(device: &wgpu::Device, external: bool, s: &RenderSettings) -> ShaderPaths {
-        ShaderPaths {
-            soft: soft_path(s),
-            traced: traced_path(device, external, s),
-            shadows: s.shadow_resolution > 0,
-        }
-    }
+/// The optional paths of common.wgsl that the settings `s` decide on this
+/// device (shader_paths.rs [`ShaderPaths::SETTINGS`]): the soft shadows'
+/// ([`soft_path`]), the ray tracer's ([`traced_path`]) and the sun shadows'
+/// (`shadow_resolution` above 0; the frame's own flag,
+/// `FrameParams::shadows`, comes from the same shadow quality). A path a
+/// frame never takes still costs the object shaders registers when it is
+/// compiled in: on an integrated GPU, where they already spill, folding the
+/// ray tracer's and the sun shadows' paths at Medium took the frame from
+/// 28.9 to 34.8 fps (Intel Arrow Lake, 2026-12-03, TASKS.md "Integrated
+/// GPUs"). A change of any path builds the pipelines again on their worker,
+/// as a change of MSAA samples does: the frames keep the set of before until
+/// the new one is ready.
+fn settings_paths(device: &wgpu::Device, external: bool, s: &RenderSettings) -> ShaderPaths {
+    ShaderPaths::NONE
+        .with(ShaderPaths::SOFT, soft_path(s))
+        .with(ShaderPaths::TRACED, traced_path(device, external, s))
+        .with(ShaderPaths::SHADOW, s.shadow_resolution > 0)
 }
 
 /// Whether the scene's pipelines carry the ray tracer's path for `s`: the
@@ -3731,31 +3721,32 @@ fn traced_path(device: &wgpu::Device, external: bool, s: &RenderSettings) -> boo
     crate::rt_shadows::traced(device, external, s.ray_tracing).shadows && s.shadow_resolution > 0
 }
 
-const SOFT_PATH_ON: &str = "const SOFT_PATH: bool = true;";
-const TRACE_PATH_ON: &str = "const TRACE_PATH: bool = true;";
-const SHADOW_PATH_ON: &str = "const SHADOW_PATH: bool = true;";
+/// The optional shader paths (shader_paths.rs) the frames use through a
+/// pass drawn with the frame uniform `u`: the runtime tests of common.wgsl
+/// and object.wgsl each path is ANDed into. The settings' paths (the soft
+/// and sun shadows, the ray tracer's) are not noted: the settings decide
+/// them (`settings_paths`). A reflection pass skips some of them; they
+/// count anyway, which only keeps a path compiled.
+fn paths_used(u: &FrameU) -> ShaderPaths {
+    let mode = u.light_sets.mode;
+    let mirror = u.mirror_plane[..3].iter().map(|v| v * v).sum::<f32>() >= 0.5;
+    ShaderPaths::NONE
+        // screen_ao and the blended faces' (misc.x), contact_visibility
+        // (contact.x), screen_indirect (SCREEN_INDIRECT)
+        .with(ShaderPaths::SCREEN, u.misc[0] > 0.5 || u.contact[0] > 0.5 || mode[2] & 0x400 != 0)
+        .with(ShaderPaths::MIRROR, mirror)
+        // fog_mode
+        .with(ShaderPaths::WEATHER, (u.fog_look[2][3] as u32) & 3 != 0)
+        // debug_view, light_tiles_checked, LEGACY_NAN_CHECK
+        .with(ShaderPaths::DEBUG, mode[2] & 0xff != 0 || mode[1] != 0 || mode[2] & 0x40_0000 != 0)
+}
 
 /// The common shader with the optional `paths` compiled in, the others'
-/// `const …_PATH` line set to `false`: their branches are folded away at
-/// compile time.
+/// `const …_PATH` line set to `false` (their branches are folded away at
+/// compile time) and the tests of those that are on taken out
+/// (`ShaderPaths::apply`).
 pub(crate) fn common_shader_for(paths: ShaderPaths) -> std::borrow::Cow<'static, str> {
-    let mut common = crate::common_shader_source();
-    for (on, line, name) in [
-        (paths.soft, SOFT_PATH_ON, "soft shadows'"),
-        (paths.traced, TRACE_PATH_ON, "ray tracer's"),
-        (paths.shadows, SHADOW_PATH_ON, "sun shadows'"),
-    ] {
-        if on {
-            continue;
-        }
-        if !common.contains(line) {
-            // (the tests fail on it; at run time the path is kept)
-            log::warn!("common.wgsl has no `{line}` line: the {name} path stays compiled in");
-            continue;
-        }
-        common = common.replace(line, &line.replace("true", "false")).into();
-    }
-    common
+    paths.apply(&crate::common_shader_text()).into()
 }
 
 /// The scene's module (`Backend::make_pipelines`): common, object and env
@@ -3766,7 +3757,7 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
     let src = format!(
         "{}\n{}\n{}\n{}",
         common_shader_for(paths),
-        crate::oit_stochastic::without_st(&crate::object_shader_source(features)),
+        crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
         include_str!("shaders/debris.wgsl")
     );
@@ -3932,28 +3923,170 @@ const SNOW_MELT_SECS: f32 = 900.0;
 const SNOW_RAIN_MELT_SECS: f32 = 120.0;
 
 /// Snow footprints' bookkeeping: the trail map follows the camera, snapped
-/// to a metre (the update reads the last one at the same places).
+/// to 32 texels. Each print is drawn into it once, the frame it comes (a
+/// crowd presses prints every frame, and all of them drawn again each time,
+/// up to 16 384 of a moving prim's width, cost 16 ms a frame on an RTX 5090,
+/// #6118). The map is carried along when it moves on, only the strip it
+/// comes onto drawn, and drawn again a band of rows at a time for what
+/// changes slowly (prints dropped, the shelter map, a lying body sinking):
+/// all of it every `SNOW_TRAIL_REDRAW`, at most `SNOW_TRAIL_BAND_TEXELS` of
+/// prints a frame. The snow fallen fills every print in alike: the map
+/// keeps their depths as at its `base` (snow fallen), the frame scales them
+/// (`FrameU::snow_trail_base`).
 #[derive(Default)]
 struct SnowTrail {
     origin: Option<Vec2>,
     last: Option<Instant>,
     uniform: [f32; 4],
     step: [f32; 4],
-    /// The footprints' instances: the buffer, the generation it holds,
-    /// how many.
-    prints: Option<(wgpu::Buffer, u64, u32)>,
-    /// What the map was last drawn from (the prints' generation, its corner
-    /// and size, the shelter map it reads) and when (`redraw`).
-    drawn: Option<SnowTrailDrawn>,
+    /// The prints, print `i` in slot `i % MAX_SNOW_PRINTS` (32 bytes each).
+    ring: Option<wgpu::Buffer>,
+    /// Each slot's print's ground bounds (min x, min y, max x, max y, m).
+    bounds: Vec<[f32; 4]>,
+    /// The prints' epoch and how many were kept so far, as in the ring.
+    uploaded: Option<(u64, u64)>,
+    /// The frame's prints: indices `held.0..held.1`.
+    held: (u64, u64),
+    /// The map as drawn (`plan`).
+    map: Option<TrailMap>,
+    /// The frame's work on the map (`plan`).
+    plan: TrailPlan,
+    /// Whether the last frame drew it afresh on every change
+    /// (AURORA_SNOW_TRAIL_FULL), for the log.
+    full: Option<bool>,
 }
 
-/// `SnowTrail::drawn`: the prints' generation, the map's corner and size,
-/// the shelter map drawn, and when the map was drawn.
-type SnowTrailDrawn = (u64, [f32; 3], Option<(Mat4, Instant)>, Instant);
+/// `SnowTrail::map`: what the footprints' map holds.
+#[derive(Clone, Copy, Debug)]
+struct TrailMap {
+    /// The prints' epoch, and the prints drawn into it (indices from, to).
+    epoch: u64,
+    drawn: (u64, u64),
+    /// Its corner and size (m).
+    square: [f32; 3],
+    /// The snow fallen its depths are kept at.
+    base: f32,
+    /// The next row the band draws again, and the rows due (fractional).
+    band_row: u32,
+    band_due: f32,
+    /// The shelter map it read, and when it was planned (drawn afresh).
+    shelter: Option<(Mat4, Instant)>,
+    at: Instant,
+    fresh_at: Instant,
+}
 
-/// How often the footprints' map is drawn again when nothing it is drawn
-/// from changed (`SnowTrail::redraw`): for what changes slowly.
+/// `SnowTrail::plan`: one frame's work on the footprints' map.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TrailPlan {
+    /// Cleared and drawn from every print.
+    fresh: bool,
+    /// Carried over from the map before: the texel its texel `p` was
+    /// (`p + offset`), and the factor its depths are scaled by.
+    carry: Option<([i32; 2], f32)>,
+    /// Texel rects cleared and drawn again from every print (x, y, w, h).
+    redraw: Vec<[u32; 4]>,
+    /// The prints new to the map (indices from, to) and the texels they
+    /// cover.
+    new: Option<((u64, u64), [u32; 4])>,
+}
+
+impl TrailPlan {
+    /// The texel rects the frame changes (copied into the map the frame
+    /// reads), or None: all of it.
+    fn changed(&self) -> Option<Vec<[u32; 4]>> {
+        if self.fresh || self.carry.is_some() {
+            return None;
+        }
+        Some(self.redraw.iter().copied().chain(self.new.map(|(_, r)| r)).collect())
+    }
+
+    fn idle(&self) -> bool {
+        !self.fresh && self.carry.is_none() && self.redraw.is_empty() && self.new.is_none()
+    }
+}
+
+/// How often the whole footprints' map is drawn again, a band of rows at a
+/// time (`SnowTrail::plan`): for what changes slowly.
 const SNOW_TRAIL_REDRAW: Duration = Duration::from_millis(500);
+
+/// At most this many texels of prints drawn again a frame (the band's
+/// prints, each its quad's bounds; at least a row): about 0.06 ms on an RTX
+/// 5090. A busy place's map holds up to 600 million, drawn again in about
+/// five seconds.
+const SNOW_TRAIL_BAND_TEXELS: f32 = 2.0e6;
+
+/// The snow fallen past the map's base before its depths are rescaled to
+/// it (a carry): the newest prints are kept at up to e^1 times their depth
+/// (half floats).
+const SNOW_TRAIL_REBASE: f32 = 240.0;
+
+/// How fast the snow fallen fills a print in (env.wgsl `vs_snow_print`:
+/// exp(-fallen / 240)).
+const SNOW_TRAIL_FILL: f32 = 240.0;
+
+/// A print's ground bounds (min x, min y, max x, max y, m): its quad in
+/// env.wgsl `vs_snow_print`, with the snow it pushed aside round it.
+fn snow_print_bounds(p: &[f32; 8]) -> [f32; 4] {
+    let past = 0.36 * 1.1;
+    let half_len = p[3].max(0.04);
+    let (reach, half_wide) = if p[7] < 0.0 {
+        let half_wide = (p[3] * -p[7]).max(0.03) * 1.1 + past;
+        (p[3] + half_wide, half_wide)
+    } else {
+        (half_len * 1.25 + past, half_len * 0.75f32.max(p[7].abs() * 1.25) + past)
+    };
+    let (s, c) = p[2].sin_cos();
+    let ex = c.abs() * reach + s.abs() * half_wide;
+    let ey = s.abs() * reach + c.abs() * half_wide;
+    if !(ex.is_finite() && ey.is_finite() && p[0].is_finite() && p[1].is_finite()) {
+        return [0.0; 4];
+    }
+    [p[0] - ex, p[1] - ey, p[0] + ex, p[1] + ey]
+}
+
+/// The texels of the map (`square`: corner, size) ground bounds cover, with
+/// a texel more each way; None outside it.
+fn trail_texels(b: [f32; 4], square: [f32; 3]) -> Option<[u32; 4]> {
+    let size = crate::water_effects::SNOW_TRAIL_SIZE as f32;
+    let per = size / square[2];
+    let x0 = ((b[0] - square[0]) * per).floor() - 1.0;
+    let y0 = ((b[1] - square[1]) * per).floor() - 1.0;
+    let x1 = ((b[2] - square[0]) * per).ceil() + 1.0;
+    let y1 = ((b[3] - square[1]) * per).ceil() + 1.0;
+    let (x0, y0, x1, y1) = (x0.max(0.0), y0.max(0.0), x1.min(size), y1.min(size));
+    (x1 > x0 && y1 > y0).then_some([x0 as u32, y0 as u32, (x1 - x0) as u32, (y1 - y0) as u32])
+}
+
+/// The rects of a map moved on by `offset` texels that it did not hold.
+fn trail_strips(offset: [i32; 2]) -> Vec<[u32; 4]> {
+    let size = crate::water_effects::SNOW_TRAIL_SIZE as i32;
+    let mut strips = Vec::new();
+    let [dx, dy] = offset;
+    if dx > 0 {
+        strips.push([(size - dx) as u32, 0, dx as u32, size as u32]);
+    } else if dx < 0 {
+        strips.push([0, 0, (-dx) as u32, size as u32]);
+    }
+    if dy > 0 {
+        strips.push([0, (size - dy) as u32, size as u32, dy as u32]);
+    } else if dy < 0 {
+        strips.push([0, 0, size as u32, (-dy) as u32]);
+    }
+    strips
+}
+
+/// The ring's slots of prints `from..to` (at most two runs, empty ones
+/// left out), as instance ranges.
+fn ring_runs(from: u64, to: u64) -> impl Iterator<Item = std::ops::Range<u32>> {
+    let cap = MAX_SNOW_PRINTS as u64;
+    let count = to.saturating_sub(from).min(cap);
+    let start = (to - count) % cap;
+    let first = count.min(cap - start);
+    [start..start + first, 0..count - first]
+        .into_iter()
+        .filter(|r| r.start < r.end)
+        .map(|r| r.start as u32..r.end as u32)
+}
 
 impl SnowTrail {
     /// One frame, `on` while footprints are kept (snow lying, the setting
@@ -3961,13 +4094,14 @@ impl SnowTrail {
     /// env.wgsl), so the shaders stop reading the map left from the last
     /// frame it was drawn (#4019: the trails stayed, frozen, with
     /// Footprints off, and wherever a teleport took me); on again, the map
-    /// is drawn from the region's prints, as every frame.
+    /// is drawn afresh from the region's prints.
     fn advance(&mut self, on: bool, snowing: f32, at: Vec2, fallen: f32, extent: f32) {
         if !on {
             self.origin = None;
             self.last = None;
             self.uniform = [0.0; 4];
-            self.drawn = None;
+            self.map = None;
+            self.plan = TrailPlan::default();
             return;
         }
         let now = Instant::now();
@@ -3990,22 +4124,168 @@ impl SnowTrail {
         self.last.is_some()
     }
 
-    /// Whether the map is drawn again this frame: when its prints, its
-    /// square or the shelter map it reads changed (`generation`, `shelter`:
-    /// what is drawn now), else every `SNOW_TRAIL_REDRAW` for what changes
-    /// slowly (the snow fallen since each print, which fills it in over
-    /// minutes; the memory a lying body sinks into). Drawn every frame, its
-    /// prints' thousands of texels each and its 16 MB copy cost the same
-    /// while everyone stood still.
-    fn redraw(&mut self, generation: u64, shelter: Option<(Mat4, Instant)>) -> bool {
-        let square = [self.uniform[0], self.uniform[1], self.uniform[2]];
-        let due = self
-            .drawn
-            .is_none_or(|(g, s, sh, at)| (g, s, sh) != (generation, square, shelter) || at.elapsed() >= SNOW_TRAIL_REDRAW);
-        if due {
-            self.drawn = Some((generation, square, shelter, Instant::now()));
+    /// The frame's prints (the last `prints.len()` of the `total` kept so
+    /// far, `epoch`): their bounds noted, and those the ring lacks (a range
+    /// of `prints`, to upload at slot `total - prints.len() + start`).
+    fn keep(&mut self, prints: &[[f32; 8]], total: u64, epoch: u64) -> std::ops::Range<usize> {
+        let prints = &prints[prints.len().saturating_sub(MAX_SNOW_PRINTS)..];
+        let first = total.saturating_sub(prints.len() as u64);
+        let from = match self.uploaded {
+            Some((e, t)) if e == epoch && t <= total => t.max(first),
+            _ => first,
+        };
+        if self.bounds.len() != MAX_SNOW_PRINTS {
+            self.bounds = vec![[0.0; 4]; MAX_SNOW_PRINTS];
         }
-        due
+        for i in from..total {
+            self.bounds[(i % MAX_SNOW_PRINTS as u64) as usize] = snow_print_bounds(&prints[(i - first) as usize]);
+        }
+        self.uploaded = Some((epoch, total));
+        self.held = (first, total);
+        (from - first) as usize..prints.len()
+    }
+
+    /// The frame's work on the map (`self.plan`), from the prints `keep`
+    /// noted, the map's square and the snow fallen (`uniform`) and the
+    /// shelter map drawn. `full`: drawn afresh whenever any of them
+    /// changed, and every `SNOW_TRAIL_REDRAW` (AURORA_SNOW_TRAIL_FULL, as
+    /// before #6118).
+    fn plan(&mut self, shelter: Option<(Mat4, Instant)>, now: Instant, full: bool) {
+        let square = [self.uniform[0], self.uniform[1], self.uniform[2]];
+        let fallen = self.uniform[3];
+        let epoch = self.uploaded.map_or(0, |u| u.0);
+        let size = crate::water_effects::SNOW_TRAIL_SIZE;
+        let texel = square[2] / size as f32;
+        let offset = self.map.map(|m| {
+            [
+                ((square[0] - m.square[0]) / texel).round() as i32,
+                ((square[1] - m.square[1]) / texel).round() as i32,
+            ]
+        });
+        let fresh = match (self.map, offset) {
+            (Some(m), Some(o)) => {
+                m.epoch != epoch
+                    || m.square[2] != square[2]
+                    || o[0].unsigned_abs() >= size
+                    || o[1].unsigned_abs() >= size
+                    || (full
+                        && ((m.drawn, o, m.shelter) != (self.held, [0, 0], shelter) || now.duration_since(m.fresh_at) >= SNOW_TRAIL_REDRAW))
+            }
+            _ => true,
+        };
+        let mut plan = TrailPlan::default();
+        if fresh {
+            self.map = Some(TrailMap {
+                epoch,
+                drawn: self.held,
+                square,
+                base: fallen,
+                band_row: 0,
+                band_due: 0.0,
+                shelter,
+                at: now,
+                fresh_at: now,
+            });
+            plan.fresh = true;
+            self.plan = plan;
+            return;
+        }
+        let (Some(mut m), Some(offset)) = (self.map, offset) else {
+            return;
+        };
+        if full {
+            self.plan = plan;
+            return;
+        }
+        // moved on, or the snow fallen far past its base: carried over
+        let rebase = fallen - m.base > SNOW_TRAIL_REBASE;
+        if offset != [0, 0] || rebase {
+            let factor = if rebase {
+                let f = (-(fallen - m.base) / SNOW_TRAIL_FILL).exp();
+                m.base = fallen;
+                f
+            } else {
+                1.0
+            };
+            plan.carry = Some((offset, factor));
+            plan.redraw = trail_strips(offset);
+            m.square = square;
+        }
+        // a band of rows drawn again, the whole map every SNOW_TRAIL_REDRAW
+        // at most SNOW_TRAIL_BAND_TEXELS of prints a frame
+        let dt = now.duration_since(m.at).as_secs_f32();
+        m.band_due = (m.band_due + size as f32 * dt / SNOW_TRAIL_REDRAW.as_secs_f32()).min(size as f32);
+        let most = (m.band_due as u32).min(size - m.band_row);
+        if most > 0 {
+            let rows = self.band_rows(m.band_row, most, square);
+            plan.redraw.push([0, m.band_row, size, rows]);
+            m.band_row = (m.band_row + rows) % size;
+            m.band_due -= rows as f32;
+        }
+        // the prints new to it
+        if self.held.1 > m.drawn.1 {
+            let from = m.drawn.1.max(self.held.0);
+            let cap = MAX_SNOW_PRINTS as u64;
+            let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+            for i in from..self.held.1 {
+                let p = self.bounds[(i % cap) as usize];
+                b = [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[2]), b[3].max(p[3])];
+            }
+            if let Some(rect) = trail_texels(b, square) {
+                plan.new = Some(((from, self.held.1), rect));
+            }
+        }
+        m.drawn = self.held;
+        m.shelter = shelter;
+        m.at = now;
+        self.map = Some(m);
+        self.plan = plan;
+    }
+
+    /// How many of the `most` rows from `row` the band draws again: as many
+    /// as fit in `SNOW_TRAIL_BAND_TEXELS` of the prints' bounds across
+    /// them, at least one.
+    fn band_rows(&self, row: u32, most: u32, square: [f32; 3]) -> u32 {
+        let size = crate::water_effects::SNOW_TRAIL_SIZE as f32;
+        let per = size / square[2];
+        // each row's texels of prints: a print's width added at its first
+        // row, taken away past its last
+        let mut steps = vec![0.0f32; most as usize + 1];
+        let cap = MAX_SNOW_PRINTS as u64;
+        for i in self.held.0..self.held.1 {
+            let b = self.bounds[(i % cap) as usize];
+            let y0 = ((b[1] - square[1]) * per).floor().max(row as f32);
+            let y1 = ((b[3] - square[1]) * per).ceil().min((row + most) as f32);
+            if y1 <= y0 {
+                continue;
+            }
+            let wide = ((b[2] - b[0]) * per).clamp(0.0, size);
+            steps[(y0 as u32 - row) as usize] += wide;
+            steps[(y1 as u32 - row) as usize] -= wide;
+        }
+        let mut across = 0.0;
+        let mut texels = 0.0;
+        for (k, step) in steps.iter().take(most as usize).enumerate() {
+            across += step;
+            texels += across;
+            if texels > SNOW_TRAIL_BAND_TEXELS {
+                return (k as u32).max(1);
+            }
+        }
+        most
+    }
+
+    /// The frame's depth scale (`FrameU::snow_trail_base`): the map's base,
+    /// how much the snow fallen since has filled its prints in.
+    fn base_uniform(&self) -> [f32; 4] {
+        let base = self.map.map_or(self.uniform[3], |m| m.base);
+        [base, (-(self.uniform[3] - base).max(0.0) / SNOW_TRAIL_FILL).exp(), 0.0, 0.0]
+    }
+
+    /// The carry's offset and factor (`FrameU::snow_trail_carry`).
+    fn carry_uniform(&self) -> [f32; 4] {
+        let (o, f) = self.plan.carry.unwrap_or(([0, 0], 1.0));
+        [o[0] as f32, o[1] as f32, f, 0.0]
     }
 
     /// Every position moved by `by` (a border crossing): the map stays on
@@ -4014,6 +4294,39 @@ impl SnowTrail {
         if let Some(o) = &mut self.origin {
             *o += by;
         }
+        if let Some(m) = &mut self.map {
+            m.square[0] += by.x;
+            m.square[1] += by.y;
+        }
+    }
+}
+
+/// AURORA_SNOW_TRAIL_FULL: the footprints' map drawn afresh whenever its
+/// prints change, as before #6118 (`1`), or ten seconds each way (`alt`),
+/// to compare the two's cost in one session.
+fn snow_trail_full(secs: u64) -> bool {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match MODE
+        .get_or_init(|| std::env::var("AURORA_SNOW_TRAIL_FULL").ok())
+        .as_deref()
+        .map(str::trim)
+    {
+        Some("1") => true,
+        Some("alt") => secs % 20 < 10,
+        _ => false,
+    }
+}
+
+/// AURORA_RT_SNOW: the lying snow on what the traced rays hit
+/// (shaders/rt_snow.wgsl) left out (`0`), or ten seconds each way (`alt`),
+/// to compare the indirect light and the mirrors with and without it in one
+/// session. On otherwise.
+fn rt_snow_on(secs: u64) -> bool {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match MODE.get_or_init(|| std::env::var("AURORA_RT_SNOW").ok()).as_deref().map(str::trim) {
+        Some("0") => false,
+        Some("alt") => secs % 20 < 10,
+        _ => true,
     }
 }
 
@@ -4427,7 +4740,16 @@ fn make_pipeline_folded(
         constants: &fragment_constants,
         ..Default::default()
     };
-    device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+    // a pipeline the driver cannot compile is counted for the set it
+    // belongs to (`pipelines_failed`), in scopes of its own on whichever
+    // thread makes it: it comes back invalid, and each pass that sets it
+    // voids the frame's whole command buffer. Metal's compiler failing
+    // (`new_render_pipeline_state`, the M5's XPC_ERROR_CONNECTION_INTERRUPTED)
+    // is an internal error to wgpu, not a validation one
+    let label = d.label;
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
         label: Some(d.label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
@@ -4476,7 +4798,26 @@ fn make_pipeline_folded(
         }),
         multiview_mask: None,
         cache: None,
-    })
+    });
+    let internal = pollster::block_on(internal.pop());
+    let invalid = pollster::block_on(invalid.pop());
+    if internal.is_some() || invalid.is_some() {
+        PIPELINES_FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    for e in internal.iter().chain(&invalid) {
+        // (as the device's handler writes the others, main_thread.rs, with
+        // the pipeline first: a tester's grep keeps the first line only)
+        log::error!("wgpu error: pipeline '{label}' not made: {}", crate::main_thread::error_text(e));
+    }
+    pipeline
+}
+
+/// The render pipelines `make_pipeline` could not make since the start
+/// (each one said in the log).
+static PIPELINES_FAILED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn pipelines_failed() -> usize {
+    PIPELINES_FAILED.load(std::sync::atomic::Ordering::Relaxed)
 }
 
 fn premultiplied() -> wgpu::BlendState {
@@ -4842,7 +5183,8 @@ struct PipelineBuild {
     /// the loading screen when the settings are applied for the first time.
     noticed: bool,
     started: std::time::Instant,
-    done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines)>,
+    /// The pipelines, and whether one of them failed to compile.
+    done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines, bool)>,
 }
 
 /// A shader reload compiling on a worker thread (shader_reload.rs), for
@@ -5085,7 +5427,7 @@ impl Impostors {
         format!(
             "{}\n{}\n{}",
             common_shader_for(paths),
-            crate::object_shader_source(features),
+            paths.apply(&crate::object_shader_source(features)),
             crate::env_shader_source(features)
         )
     }
@@ -6242,7 +6584,12 @@ impl Backend {
             .collect();
         let msaa_samples = if msaa_supported.contains(&4) { 4 } else { 1 };
         let settings = RenderSettings::default();
-        let shader_paths = ShaderPaths::wanted(&device, external, &settings);
+        // every path at the start, those of the settings too: the first
+        // frames draw whatever they use, and a set without some paths is
+        // compiled once the frames and the settings say which
+        // (`paths_wanted`). A device whose compiler refuses such a set
+        // (Apple's on an M5) keeps this one.
+        let shader_paths = ShaderPaths::ALL;
         let gbuf_wide: Vec<u32> = if device.features().contains(GBUF_WIDE) {
             let wide = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm).flags;
             [1u32, 2, 4, 8].into_iter().filter(|n| wide.sample_count_supported(*n)).collect()
@@ -6621,6 +6968,7 @@ impl Backend {
             rr_latched: false,
             settings_applied: false,
             shader_paths,
+            path_use: PathUse::new(Instant::now()),
             gbuf_pipelines,
             gbuf_wide,
             rr_compiled: rr,
@@ -7626,6 +7974,22 @@ impl Backend {
             depth_format: None,
             ..base("snow footprints", "vs_snow_print", "fs_snow_print")
         });
+        let trail_whole = |label, fs| {
+            pipe(PipeDesc {
+                vb: Vb::None,
+                cull: None,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+                depth_write: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                samples: 1,
+                format: Some(wgpu::TextureFormat::Rg16Float),
+                depth_format: None,
+                ..base(label, "vs_rain_wet", fs)
+            })
+        };
+        let snow_trail_carry = trail_whole("snow footprints carried", "fs_snow_trail_carry");
+        let snow_trail_clear = trail_whole("snow footprints cleared", "fs_snow_trail_clear");
         let snow_base = pipe(PipeDesc {
             vb: Vb::None,
             cull: None,
@@ -8572,6 +8936,8 @@ impl Backend {
             rain_far: rain_far.resolve(&mut done),
             rain_wet_update: rain_wet_update.resolve(&mut done),
             snow_trail_update: snow_trail_update.resolve(&mut done),
+            snow_trail_carry: snow_trail_carry.resolve(&mut done),
+            snow_trail_clear: snow_trail_clear.resolve(&mut done),
             snow_base: snow_base.resolve(&mut done),
             snow_points: snow_points.resolve(&mut done),
             snow_cells: snow_cells.resolve(&mut done),
@@ -9548,7 +9914,7 @@ impl Backend {
         let secs = START.get_or_init(Instant::now).elapsed().as_secs();
         shadows
             && softness > 0.0
-            && self.shader_paths.soft
+            && self.shader_paths.soft()
             && self.soft.is_some()
             && self.targets.soft.is_some()
             && self.shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0
@@ -10212,9 +10578,13 @@ impl Backend {
             AntiAliasing::Msaa(n) => self.msaa_supported.iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
             _ => 1,
         };
-        let paths = ShaderPaths::wanted(&self.device, self.external, &s);
+        let paths = self.paths_wanted(&s);
         let albedo = self.rr_here(&s);
         let gbuf = gbuf_wanted(&self.device, self.external, &self.gbuf_wide, &s, samples);
+        // (the frames' paths alone change: the same targets draw with the
+        // new set, which is swapped in as it is)
+        let paths_alone = (samples, gbuf, albedo) == (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled)
+            && paths & ShaderPaths::SETTINGS == self.shader_paths & ShaderPaths::SETTINGS;
         if (samples, gbuf, albedo, paths) == (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths) {
             // (a set still compiling for other samples is no longer wanted)
             self.pipeline_build = None;
@@ -10226,25 +10596,31 @@ impl Backend {
             .as_ref()
             .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.paths) != (samples, gbuf, albedo, paths))
         {
-            log::info!(
-                "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, soft shadows {}, traced {}, sun shadows {}",
-                if s.ssr { "on" } else { "off" },
-                gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
-                if albedo { "on" } else { "off" },
-                if paths.soft { "on" } else { "off" },
-                if paths.traced { "on" } else { "off" },
-                if paths.shadows { "on" } else { "off" }
-            );
-            if gbuf.is_some() && self.gbuf_pipelines.is_some() && gbuf != self.gbuf_pipelines {
-                // (what `gbuf_wanted` read, when the precision changes
-                // between two sets: which of them moved tells why)
+            if paths_alone {
                 log::info!(
-                    "G-buffer precision {:?}: sun shadows {} px, ray tracing asked {:?}, traced {:?}",
-                    s.normal_precision,
-                    s.shadow_resolution,
-                    s.ray_tracing,
-                    crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing)
+                    "compiling the scene's pipelines with the shader paths {} (were {})",
+                    paths.names(),
+                    self.shader_paths.names()
                 );
+            } else {
+                log::info!(
+                    "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, shader paths {}",
+                    if s.ssr { "on" } else { "off" },
+                    gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
+                    if albedo { "on" } else { "off" },
+                    paths.names()
+                );
+                if gbuf.is_some() && self.gbuf_pipelines.is_some() && gbuf != self.gbuf_pipelines {
+                    // (what `gbuf_wanted` read, when the precision changes
+                    // between two sets: which of them moved tells why)
+                    log::info!(
+                        "G-buffer precision {:?}: sun shadows {} px, ray tracing asked {:?}, traced {:?}",
+                        s.normal_precision,
+                        s.shadow_resolution,
+                        s.ray_tracing,
+                        crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing)
+                    );
+                }
             }
             let (build, worker) = self.start_pipeline_build(samples, gbuf, albedo, paths);
             self.pipeline_workers.retain(|w| !w.is_finished());
@@ -10262,14 +10638,35 @@ impl Backend {
             build.done.try_recv()
         };
         match done {
-            Ok((scene, impostors)) => {
+            Ok((_, _, true)) if paths != ShaderPaths::ALL => {
+                // a set without some paths that the driver could not
+                // compile: dropped, the frames keep the set they have and
+                // the next one takes every path, as at the start (Apple's
+                // compiler on an M5 crashed on such sets, which it took with
+                // every path, `ShaderPaths::apply`)
+                log::warn!(
+                    "pipelines with the shader paths {} failed to compile: dropped, every path kept from now on",
+                    paths.names()
+                );
+                self.path_use.keep_all();
+                self.pipeline_build = None;
+            }
+            Ok((scene, impostors, _)) => {
                 log::info!(
-                    "pipelines for {samples} sample(s) ready in {} ms{}",
+                    "pipelines for {samples} sample(s), shader paths {}, ready in {} ms{}",
+                    paths.names(),
                     build.started.elapsed().as_millis(),
                     if build.cached { ", from the pipeline cache" } else { "" }
                 );
                 crate::pipeline_cache::set_made(build.set);
                 self.pipeline_build = None;
+                self.shader_paths = paths;
+                if paths_alone {
+                    self.pipelines = scene;
+                    self.impostors.set_pipelines(impostors);
+                    self.apply_settings_with(s, None);
+                    return;
+                }
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
             }
@@ -10322,10 +10719,26 @@ impl Backend {
                     albedo,
                     paths,
                 );
+                self.shader_paths = paths;
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
             }
         }
+    }
+
+    /// The optional shader paths the scene's pipelines should have
+    /// (shader_paths.rs): those the frames used within the hold, those the
+    /// settings `s` decide (`settings_paths`), and those the settings turn
+    /// on, compiled before a frame draws with them (a photo's settings are
+    /// applied, and their pipelines waited for, before its frames:
+    /// `settings_applied`). Every path during the first hold and once a set
+    /// failed (`PathUse::keep_all`).
+    fn paths_wanted(&self, s: &RenderSettings) -> ShaderPaths {
+        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing) != RayTracing::default();
+        self.path_use.wanted(Instant::now())
+            | settings_paths(&self.device, self.external, s)
+                .with(ShaderPaths::SCREEN, s.ssao > 0 || s.contact_shadows || s.screen_indirect || traced)
+                .with(ShaderPaths::WATER_FX, s.water_effects.flags() != 0)
     }
 
     /// Compile the pipelines for `samples`, the G-buffer `gbuf` (the
@@ -10357,6 +10770,7 @@ impl Backend {
         let spawned = std::thread::Builder::new().name("aurora-pipelines".into()).spawn(move || {
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
+            let failed_before = pipelines_failed();
             let scene = Self::make_pipelines(
                 &device,
                 frame,
@@ -10383,7 +10797,7 @@ impl Backend {
                 paths,
             );
             // (refused when other settings came meanwhile: the set is dropped)
-            let _ = tx.send((scene, impostors));
+            let _ = tx.send((scene, impostors, pipelines_failed() != failed_before));
         });
         let worker = spawned
             .inspect_err(|e| {
@@ -10487,7 +10901,7 @@ impl Backend {
             },
             build.samples,
             build.gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
-            if build.paths.soft { "on" } else { "off" },
+            if build.paths.soft() { "on" } else { "off" },
             if made.changed.is_empty() {
                 "nothing".to_string()
             } else {
@@ -10689,7 +11103,6 @@ impl Backend {
         if let Some((samples, gbuf, scene, impostors)) = rebuilt {
             self.msaa_samples = samples;
             self.gbuf_pipelines = gbuf;
-            self.shader_paths = ShaderPaths::wanted(&self.device, self.external, &s);
             self.pipelines = scene;
             self.impostors.set_pipelines(impostors);
         }
@@ -11912,6 +12325,8 @@ impl Backend {
             u.snow_cover[2] += 8.0;
         }
         u.snow_trail = self.snow_trail.uniform;
+        u.snow_trail_base = self.snow_trail.base_uniform();
+        u.snow_trail_carry = self.snow_trail.carry_uniform();
         // my avatar: deep snow's grid centred on it, not on the camera (an
         // orbiting camera would move it, and its cells resample what they
         // cover: narrow strips spiking as it pans)
@@ -13107,7 +13522,13 @@ impl Backend {
             || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0);
         let held = self.capturing || self.snapshot_window.is_some();
         self.rr_latched = (held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
-        if settings != self.settings || self.pipeline_build.is_some() || self.rr_compiled != self.rr_here(&settings) {
+        // (and when a shader path is needed again or has gone unused,
+        // `paths_wanted`)
+        if settings != self.settings
+            || self.pipeline_build.is_some()
+            || self.rr_compiled != self.rr_here(&settings)
+            || self.paths_wanted(&settings) != self.shader_paths
+        {
             self.apply_frame_settings(settings);
         }
         // (at each frame until its worker is done, whatever else the
@@ -13547,7 +13968,7 @@ impl Backend {
         // set with `SHADOW_PATH` compiles, the frames stay as before (no
         // cascades, contact or projector maps drawn for shaders that ignore
         // them), `ShaderPaths`
-        params.shadows &= self.shader_paths.shadows;
+        params.shadows &= self.shader_paths.shadows();
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -13846,7 +14267,7 @@ impl Backend {
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = f.shadows && self.shader_paths.traced && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = f.shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
@@ -13952,7 +14373,7 @@ impl Backend {
                     self.remake_frame_groups();
                     // (started again: its texels are new)
                     self.snow_trail.last = None;
-                    self.snow_trail.drawn = None;
+                    self.snow_trail.map = None;
                 }
             }
             let base_texels = if f.rain_look.deep_snow && snow_about {
@@ -13977,29 +14398,46 @@ impl Backend {
             self.snow_trail
                 .advance(trail_on, snow, Vec2::from(f.rain_look.trail_centre), f.snow_fallen, trail_extent);
         }
-        // the region's footprints, uploaded when they changed
+        // the region's footprints new to the ring uploaded, and the frame's
+        // work on their map planned (its depth scale goes in the uniforms)
         if let Some(prints) = f.snow_prints.as_ref().filter(|_| trail_on) {
-            let stale = self.snow_trail.prints.as_ref().is_none_or(|p| p.1 != f.snow_prints_gen);
-            if stale {
-                let n = prints.len().min(MAX_SNOW_PRINTS);
-                let buffer = match self.snow_trail.prints.take() {
-                    Some((b, _, _)) => b,
-                    None => self.device.create_buffer(&wgpu::BufferDescriptor {
+            let fresh = self.snow_trail.keep(prints, f.snow_prints_total, f.snow_prints_epoch);
+            if !fresh.is_empty() {
+                let ring = self.snow_trail.ring.get_or_insert_with(|| {
+                    self.device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("snow footprints"),
                         size: (MAX_SNOW_PRINTS * 32) as u64,
                         usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
-                    }),
-                };
-                if n > 0 {
+                    })
+                });
+                let kept = &prints[prints.len().saturating_sub(MAX_SNOW_PRINTS)..];
+                let first = f.snow_prints_total - kept.len() as u64;
+                let mut at = fresh.start;
+                for run in ring_runs(first + fresh.start as u64, f.snow_prints_total) {
+                    let n = run.len();
                     self.queue
-                        .write_buffer(&buffer, 0, bytemuck::cast_slice(&prints[prints.len() - n..]));
+                        .write_buffer(ring, run.start as u64 * 32, bytemuck::cast_slice(&kept[at..at + n]));
+                    at += n;
                 }
-                self.snow_trail.prints = Some((buffer, f.snow_prints_gen, n as u32));
             }
+        }
+        if self.snow_trail.active() && !f.scene_paused {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            let full = snow_trail_full(START.get_or_init(Instant::now).elapsed().as_secs());
+            if self.snow_trail.full.is_some_and(|was| was != full) {
+                log::info!("snow footprints: drawn afresh on every change {}", if full { "on" } else { "off" });
+            }
+            self.snow_trail.full = Some(full);
+            self.snow_trail.plan(self.shelter_drawn, Instant::now(), full);
+        } else {
+            self.snow_trail.plan = TrailPlan::default();
         }
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
+        // the optional shader paths the passes below take (`paths_used`);
+        // Aurora Weather's fog kept while it is on, under the water too
+        let mut paths = ShaderPaths::NONE.with(ShaderPaths::WEATHER, f.fog.is_some());
         if self.fog_volume_now {
             main.fog_look[2][3] = crate::fog::MODE_VOLUME;
             // the fog's flow grid, for the surfaces in closed rooms
@@ -14043,6 +14481,7 @@ impl Backend {
             let mut air = self.frame_uniforms(&rf, view, None, &cascades, &splits);
             air.misc = [0.0, 0.0, 0.0, 1.0];
             air.clip_plane = [0.0, 0.0, 1.0, -f.water_height];
+            paths |= paths_used(&air);
             self.queue.write_buffer(&self.refl_buffers[7], 0, bytemuck::bytes_of(&air));
         }
         if self.rt_now {
@@ -14385,6 +14824,7 @@ impl Backend {
             // (env.wgsl, features.w: the sky pass leaves the clouds to clouds.rs)
             main.features[3] = 1;
         }
+        paths |= paths_used(&main);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
         // the pipelines compiled for these switches, once they are made:
         // scene pass A and the exact blend order draw with them, and they
@@ -14411,6 +14851,29 @@ impl Backend {
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
+        // the lying snow, where the traced rays land (rt_snow.wgsl): what
+        // the view's pixels take it from
+        let fu_snow = {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            static WAS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            let on = rt_snow_on(START.get_or_init(Instant::now).elapsed().as_secs());
+            let now = if on { 2 } else { 1 };
+            let was = WAS.swap(now, std::sync::atomic::Ordering::Relaxed);
+            if was != 0 && was != now {
+                log::info!("traced snow: {}", if on { "on" } else { "off" });
+            }
+            crate::rt_hit_light::snow_rows(
+                &crate::rt_hit_light::SnowFrame {
+                    memory: main.rain_wet,
+                    falling: main.rain_look[3],
+                    cover: main.snow_cover,
+                    far: main.snow_far[0],
+                    tint: main.weather_tint,
+                    eye: fu.camera_pos,
+                },
+                on,
+            )
+        };
         // a pixel whose drawn faces are asked: the same camera, narrowed to it
         let main_vp = Mat4::from_cols_array_2d(&main.view_proj);
         // (asked in window pixels: a photo frame answers none of them)
@@ -14523,6 +14986,7 @@ impl Backend {
             u.curvature[2] = -u.curvature[2];
             u.sky_star_pass = star_pass(&self.targets.water_refl);
             water_vp = Mat4::from_cols_array_2d(&u.view_proj);
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[0], 0, bytemuck::bytes_of(&u));
         }
         if let Some(m) = &mirror {
@@ -14538,10 +15002,12 @@ impl Backend {
             }
             mirror_vp = Mat4::from_cols_array_2d(&u.view_proj);
             mirror_eye = Vec3::from_slice(&u.camera_pos[..3]);
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[1], 0, bytemuck::bytes_of(&u));
         }
         // ---- reflection probes: list for the shaders, face capture uniforms
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
+        paths = paths.with(ShaderPaths::PROBE, f.probes.enabled && !probe_list.is_empty());
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
         // (nor while the 3D drawing is paused, `scene_paused`: its switches,
         // the shadows off among them, would compile a set no scene is drawn
@@ -14602,6 +15068,7 @@ impl Backend {
             }
             let r = crate::probes::CAPTURE_RES as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[2], 0, bytemuck::bytes_of(&u));
             if c.face == 0 {
                 self.probe_irr_faces = 0;
@@ -14611,6 +15078,7 @@ impl Backend {
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
+                paths |= paths_used(&u);
                 self.queue.write_buffer(&self.refl_buffers[8], 0, bytemuck::bytes_of(&u));
                 self.probe_irr_faces |= 1 << c.face;
             }
@@ -14633,6 +15101,7 @@ impl Backend {
             u.curvature = [0.0; 4];
             let r = IMPOSTOR_TILE as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[3 + i], 0, bytemuck::bytes_of(&u));
         }
         // the far terrain's survey: straight down, without light nor haze
@@ -14663,8 +15132,10 @@ impl Backend {
             u.curvature = [0.0; 4];
             let r = crate::far_survey::PIXELS as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[9], 0, bytemuck::bytes_of(&u));
         }
+        self.path_use.note(paths, Instant::now());
         let old_impostor_atlas = self.impostors.prepare(&self.device, lists);
         let n_sprites = lists.impostor_sprites.len();
         if n_sprites > 0 {
@@ -15773,10 +16244,13 @@ impl Backend {
                 size,
             );
         }
-        // (again only when what it is drawn from changed, `SnowTrail::redraw`)
-        let prints_drawn = self.snow_trail.prints.as_ref().map_or(u64::MAX, |p| p.1);
-        let shelter_now = self.shelter_drawn;
-        if self.snow_trail.active() && !f.scene_paused && self.snow_trail.redraw(prints_drawn, shelter_now) {
+        // the footprints' map: the frame's work (`SnowTrail::plan`), drawn
+        // into its target, then what changed copied into the map read
+        let plan = std::mem::take(&mut self.snow_trail.plan);
+        if !plan.idle() {
+            let size = crate::water_effects::SNOW_TRAIL_SIZE;
+            let held = self.snow_trail.held;
+            let ring = self.snow_trail.ring.as_ref();
             {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("snow footprints"),
@@ -15785,7 +16259,11 @@ impl Backend {
                         depth_slice: None,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            load: if plan.fresh {
+                                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)
+                            } else {
+                                wgpu::LoadOp::Load
+                            },
                             store: wgpu::StoreOp::Store,
                         },
                     })],
@@ -15794,23 +16272,54 @@ impl Backend {
                     occlusion_query_set: None,
                     multiview_mask: None,
                 });
-                if let Some((buffer, _, n)) = self.snow_trail.prints.as_ref().filter(|p| p.2 > 0) {
-                    bind_mesh(&mut pass, &self.groups.a);
-                    pass.set_pipeline(&self.pipelines.snow_trail_update);
-                    pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(0..6, 0..*n);
+                bind_mesh(&mut pass, &self.groups.a);
+                let draw_prints = |pass: &mut wgpu::RenderPass, from: u64, to: u64| {
+                    if let Some(ring) = ring {
+                        pass.set_pipeline(&self.pipelines.snow_trail_update);
+                        pass.set_vertex_buffer(0, ring.slice(..));
+                        for run in ring_runs(from, to) {
+                            pass.draw(0..6, run);
+                        }
+                    }
+                };
+                if plan.fresh {
+                    draw_prints(&mut pass, held.0, held.1);
+                }
+                if plan.carry.is_some() {
+                    pass.set_pipeline(&self.pipelines.snow_trail_carry);
+                    pass.draw(0..3, 0..1);
+                }
+                for r in &plan.redraw {
+                    pass.set_scissor_rect(r[0], r[1], r[2], r[3]);
+                    pass.set_pipeline(&self.pipelines.snow_trail_clear);
+                    pass.draw(0..3, 0..1);
+                    draw_prints(&mut pass, held.0, held.1);
+                }
+                if let Some(((from, to), _)) = plan.new {
+                    pass.set_scissor_rect(0, 0, size, size);
+                    draw_prints(&mut pass, from, to);
                 }
             }
-            let size = wgpu::Extent3d {
-                width: crate::water_effects::SNOW_TRAIL_SIZE,
-                height: crate::water_effects::SNOW_TRAIL_SIZE,
-                depth_or_array_layers: 1,
-            };
-            encoder.copy_texture_to_texture(
-                self.water_effects.snow_trail_target.as_image_copy(),
-                self.water_effects.snow_trail.as_image_copy(),
-                size,
-            );
+            let whole = [[0, 0, size, size]];
+            let changed = plan.changed();
+            for r in changed.as_deref().unwrap_or(&whole) {
+                let origin = wgpu::Origin3d { x: r[0], y: r[1], z: 0 };
+                encoder.copy_texture_to_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        origin,
+                        ..self.water_effects.snow_trail_target.as_image_copy()
+                    },
+                    wgpu::TexelCopyTextureInfo {
+                        origin,
+                        ..self.water_effects.snow_trail.as_image_copy()
+                    },
+                    wgpu::Extent3d {
+                        width: r[2],
+                        height: r[3],
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
         }
         // what deep snow lies on, from the shelter map
         // (again only when that was drawn again, or my avatar walked on)
@@ -16509,6 +17018,8 @@ impl Backend {
                 pbr_occlusion: pbr_occlusion_now(),
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                snow: fu_snow,
+                snow_memory: &self.water_effects.rain_wet_view,
             };
             for n in 0..rounds {
                 let round = if rt_still {
@@ -17733,6 +18244,8 @@ impl Backend {
                         pbr_occlusion: pbr_occlusion_now(),
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                        snow: fu_snow,
+                        snow_memory: &self.water_effects.rain_wet_view,
                     };
                     rt.encode_reflections(
                         &self.device,
@@ -20492,33 +21005,54 @@ mod tests {
 
     #[test]
     fn the_scene_shader_without_an_optional_path_drops_it() {
+        let on = |name: &str| format!("const {name}: bool = true;");
+        let off = |name: &str| format!("const {name}: bool = false;");
         let with = common_shader_for(ShaderPaths::ALL);
-        assert!(with.contains(SOFT_PATH_ON), "common.wgsl has its SOFT_PATH line");
-        assert!(with.contains(TRACE_PATH_ON), "common.wgsl has its TRACE_PATH line");
-        assert!(with.contains(SHADOW_PATH_ON), "common.wgsl has its SHADOW_PATH line");
-        let unsoft = common_shader_for(ShaderPaths {
-            soft: false,
-            ..ShaderPaths::ALL
-        });
-        assert!(!unsoft.contains(SOFT_PATH_ON) && unsoft.contains("const SOFT_PATH: bool = false;"));
-        assert!(unsoft.contains(TRACE_PATH_ON));
-        assert_eq!(unsoft.len(), with.len() + 1);
-        let untraced = common_shader_for(ShaderPaths {
-            traced: false,
-            ..ShaderPaths::ALL
-        });
-        assert!(!untraced.contains(TRACE_PATH_ON) && untraced.contains("const TRACE_PATH: bool = false;"));
-        assert!(untraced.contains(SOFT_PATH_ON));
-        let unshadowed = common_shader_for(ShaderPaths {
-            shadows: false,
-            ..ShaderPaths::ALL
-        });
-        assert!(!unshadowed.contains(SHADOW_PATH_ON) && unshadowed.contains("const SHADOW_PATH: bool = false;"));
-        assert!(unshadowed.contains(SOFT_PATH_ON) && unshadowed.contains(TRACE_PATH_ON));
+        for name in ["SOFT_PATH", "TRACE_PATH", "SHADOW_PATH"] {
+            assert!(with.contains(&on(name)), "common.wgsl has its {name} line");
+        }
+        for (path, name, kept) in [
+            (ShaderPaths::SOFT, "SOFT_PATH", "TRACE_PATH"),
+            (ShaderPaths::TRACED, "TRACE_PATH", "SOFT_PATH"),
+            (ShaderPaths::SHADOW, "SHADOW_PATH", "TRACE_PATH"),
+        ] {
+            let without = common_shader_for(ShaderPaths::ALL.without(path));
+            assert!(!without.contains(&on(name)) && without.contains(&off(name)), "{name}");
+            assert!(without.contains(&on(kept)));
+            // (its tests stay in, the others' go)
+            assert!(without.contains(&format!("{name} && ")) || without.contains(&format!("!{name} || ")));
+            assert!(!without.contains(&format!("{kept} && ")) && !without.contains(&format!("!{kept} || ")));
+        }
         let none = common_shader_for(ShaderPaths::NONE);
-        assert!(none.contains("const SOFT_PATH: bool = false;") && none.contains("const TRACE_PATH: bool = false;"));
-        assert!(none.contains("const SHADOW_PATH: bool = false;"));
-        assert_eq!(none.len(), with.len() + 3);
+        for name in ["SOFT_PATH", "TRACE_PATH", "SHADOW_PATH"] {
+            assert!(none.contains(&off(name)));
+        }
+    }
+
+    #[test]
+    fn a_pass_takes_the_shader_paths_of_its_features_only() {
+        let none: FrameU = bytemuck::Zeroable::zeroed();
+        assert_eq!(paths_used(&none), ShaderPaths::NONE);
+        let with = |set: &dyn Fn(&mut FrameU)| {
+            let mut u = none;
+            set(&mut u);
+            paths_used(&u)
+        };
+        assert_eq!(with(&|u| u.misc[0] = 2.0), ShaderPaths::SCREEN);
+        assert_eq!(with(&|u| u.contact[0] = 1.0), ShaderPaths::SCREEN);
+        assert_eq!(with(&|u| u.light_sets.mode[2] = 0x400), ShaderPaths::SCREEN);
+        assert_eq!(with(&|u| u.mirror_plane = [0.0, 0.0, 1.0, -20.0]), ShaderPaths::MIRROR);
+        assert_eq!(with(&|u| u.fog_look[2][3] = crate::fog::MODE_VOLUME), ShaderPaths::WEATHER);
+        // the shelter alone is no fog
+        assert_eq!(with(&|u| u.fog_look[2][3] = crate::fog::MODE_SHELTER), ShaderPaths::NONE);
+        assert_eq!(with(&|u| u.light_sets.mode[2] = 3), ShaderPaths::DEBUG);
+        assert_eq!(with(&|u| u.light_sets.mode[1] = 1), ShaderPaths::DEBUG);
+        assert_eq!(with(&|u| u.light_sets.mode[2] = 0x40_0000), ShaderPaths::DEBUG);
+        // the settings' paths are the settings' (`settings_paths`)
+        assert_eq!(with(&|u| u.params[2] = 1.0), ShaderPaths::NONE);
+        assert_eq!(with(&|u| u.light_sets.mode[3] = 0x100), ShaderPaths::NONE);
+        // a reflection pass (misc.w) with nothing on takes none
+        assert_eq!(with(&|u| u.misc = [0.0, 0.0, 0.0, 1.0]), ShaderPaths::NONE);
     }
 
     /// The traced bits of the frame are read through the switch only: a
@@ -20574,32 +21108,202 @@ mod tests {
         assert!(x + w <= size && y + h <= size);
     }
 
-    /// The footprints' map is drawn again when what it is drawn from
-    /// changes, not every frame; what changes slowly waits for the refresh.
+    /// A foot's print at `x`, `y`, pressed under `fallen` snow.
+    fn trail_print(x: f32, y: f32, fallen: f32) -> [f32; 8] {
+        [x, y, 0.3, 0.13, 0.0, fallen, 0.8, 0.0]
+    }
+
+    /// The bounds a print is copied and budgeted by hold its quad (env.wgsl
+    /// `vs_snow_print`): a sole, a body part's oval, a drag.
     #[test]
-    fn footprints_map_redraws_only_when_its_sources_change() {
-        let mut trail = SnowTrail {
-            uniform: [16.0, 32.0, 64.0, 0.0],
+    fn a_prints_bounds_hold_its_quad() {
+        for p in [
+            [3.0, 4.0, 0.7, 0.13, 0.0, 0.0, 0.8, 0.0],
+            [3.0, 4.0, -2.1, 2.0, 0.0, 0.0, 0.7, 1.0],
+            [3.0, 4.0, 1.2, 0.3, 0.0, 0.0, 0.5, -0.42],
+        ] {
+            let b = snow_print_bounds(&p);
+            let past = 0.36 * 1.1;
+            let half_len = p[3].max(0.04);
+            let (reach, half_wide) = if p[7] < 0.0 {
+                let w = (p[3] * -p[7]).max(0.03) * 1.1 + past;
+                (p[3] + w, w)
+            } else {
+                (half_len * 1.25 + past, half_len * 0.75f32.max(p[7].abs() * 1.25) + past)
+            };
+            let along = Vec2::new(p[2].cos(), p[2].sin());
+            let side = Vec2::new(-along.y, along.x);
+            for c in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
+                let q = Vec2::new(p[0], p[1]) + along * c[0] * reach + side * c[1] * half_wide;
+                assert!(
+                    q.x >= b[0] - 1e-4 && q.y >= b[1] - 1e-4 && q.x <= b[2] + 1e-4 && q.y <= b[3] + 1e-4,
+                    "{p:?}"
+                );
+            }
+        }
+        assert_eq!(snow_print_bounds(&[f32::NAN, 0.0, 0.0, 0.1, 0.0, 0.0, 0.8, 0.0]), [0.0; 4]);
+    }
+
+    #[test]
+    fn the_rings_runs_wrap_round() {
+        let cap = MAX_SNOW_PRINTS as u64;
+        assert_eq!(ring_runs(5, 9).collect::<Vec<_>>(), vec![5..9]);
+        assert_eq!(
+            ring_runs(cap - 2, cap + 3).collect::<Vec<_>>(),
+            vec![(cap - 2) as u32..cap as u32, 0..3]
+        );
+        assert_eq!(ring_runs(7, 7).count(), 0);
+        // more than the ring holds: its newest
+        let runs: Vec<_> = ring_runs(0, cap * 2 + 5).collect();
+        assert_eq!(runs.iter().map(|r| r.len()).sum::<usize>(), MAX_SNOW_PRINTS);
+        assert_eq!(runs[0].start, 5);
+    }
+
+    /// Only the prints the ring lacks are uploaded; all of them again once
+    /// they all went at once.
+    #[test]
+    fn the_ring_takes_only_new_prints() {
+        let mut trail = SnowTrail::default();
+        let prints: Vec<_> = (0..10).map(|i| trail_print(i as f32, 0.0, 0.0)).collect();
+        assert_eq!(trail.keep(&prints, 10, 0), 0..10);
+        assert_eq!(trail.held, (0, 10));
+        assert_eq!(trail.keep(&prints, 10, 0), 10..10, "nothing new");
+        // two pressed, three dropped
+        let later: Vec<_> = (3..12).map(|i| trail_print(i as f32, 0.0, 0.0)).collect();
+        assert_eq!(trail.keep(&later, 12, 0), 7..9);
+        assert_eq!(trail.held, (3, 12));
+        assert_eq!(trail.bounds[11], snow_print_bounds(&later[8]));
+        // cleared, then pressed again
+        let again = vec![trail_print(1.0, 1.0, 0.0)];
+        assert_eq!(trail.keep(&again, 13, 1), 0..1);
+        assert_eq!(trail.held, (12, 13));
+    }
+
+    fn trail_at(corner: [f32; 2], fallen: f32) -> SnowTrail {
+        SnowTrail {
+            uniform: [corner[0], corner[1], 64.0, fallen],
             ..Default::default()
-        };
-        assert!(trail.redraw(1, None), "first frame");
-        assert!(!trail.redraw(1, None), "nothing changed");
-        assert!(trail.redraw(2, None), "a print pressed");
-        trail.uniform[0] = 20.0;
-        assert!(trail.redraw(2, None), "the map moved on");
-        let shelter = Some((Mat4::IDENTITY, Instant::now()));
-        assert!(trail.redraw(2, shelter), "the shelter map drawn again");
-        assert!(!trail.redraw(2, shelter));
-        // the snow fallen fills the prints in over minutes: at the refresh
-        trail.uniform[3] = 5.0;
-        assert!(!trail.redraw(2, shelter));
-        trail.drawn = trail
-            .drawn
-            .map(|(g, s, sh, at)| (g, s, sh, at.checked_sub(SNOW_TRAIL_REDRAW).expect("half a second ago")));
-        assert!(trail.redraw(2, shelter), "the refresh");
-        // footprints off: drawn again from scratch when they come back
+        }
+    }
+
+    /// The map drawn afresh only when it must; each print drawn once, the
+    /// map carried along as it moves on, the rest a band at a time.
+    #[test]
+    fn the_footprints_map_draws_each_print_once() {
+        let size = crate::water_effects::SNOW_TRAIL_SIZE;
+        let mut trail = trail_at([0.0, 0.0], 0.0);
+        let t0 = Instant::now();
+        let prints: Vec<_> = (0..4).map(|i| trail_print(10.0 + i as f32, 20.0, 0.0)).collect();
+        trail.keep(&prints, 4, 0);
+        trail.plan(None, t0, false);
+        assert!(trail.plan.fresh, "first frame");
+        // the same frame again: nothing to do
+        trail.plan(None, t0, false);
+        assert!(trail.plan.idle(), "{:?}", trail.plan);
+        // one new print a frame later: drawn alone, its texels copied
+        let mut more = prints.clone();
+        more.push(trail_print(30.0, 40.0, 0.0));
+        trail.keep(&more, 5, 0);
+        let t1 = t0 + Duration::from_millis(16);
+        trail.plan(None, t1, false);
+        let plan = trail.plan.clone();
+        assert!(!plan.fresh && plan.carry.is_none());
+        let ((from, to), rect) = plan.new.expect("the new print");
+        assert_eq!((from, to), (4, 5));
+        // 32 texels a metre: about the print's 1.1 m round (30, 40)
+        assert!(rect[0] <= 30 * 32 && rect[0] + rect[2] >= 30 * 32 && rect[1] <= 40 * 32 && rect[1] + rect[3] >= 40 * 32);
+        assert!(rect[2] < 64 && rect[3] < 64, "{rect:?}");
+        // and a band of rows: the whole map in SNOW_TRAIL_REDRAW (65 rows in 16 ms)
+        assert_eq!(plan.redraw, vec![[0, 0, size, 65]]);
+        assert_eq!(plan.changed().map(|c| c.len()), Some(2));
+        // moved on a metre: carried over, the strip it came onto drawn
+        trail.uniform[0] = 1.0;
+        trail.plan(None, t1, false);
+        assert_eq!(trail.plan.carry, Some(([32, 0], 1.0)));
+        assert_eq!(trail.plan.redraw[0], [size - 32, 0, 32, size]);
+        assert!(trail.plan.changed().is_none(), "all of it copied");
+        // the snow fallen far past its base: rescaled to it
+        trail.uniform[3] = 300.0;
+        trail.plan(None, t1, false);
+        let (offset, factor) = trail.plan.carry.expect("rescaled");
+        assert_eq!(offset, [0, 0]);
+        assert!((factor - (-300.0f32 / 240.0).exp()).abs() < 1e-6);
+        assert_eq!(trail.base_uniform(), [300.0, 1.0, 0.0, 0.0]);
+        trail.uniform[3] = 360.0;
+        assert!((trail.base_uniform()[1] - (-0.25f32).exp()).abs() < 1e-6);
+        // cleared all at once, a teleport far away, a resize: afresh
+        trail.keep(&[], 5, 1);
+        trail.plan(None, t1, false);
+        assert!(trail.plan.fresh, "cleared");
+        trail.uniform[0] = 500.0;
+        trail.plan(None, t1, false);
+        assert!(trail.plan.fresh, "far away");
+        trail.uniform[2] = 32.0;
+        trail.plan(None, t1, false);
+        assert!(trail.plan.fresh, "resized");
+        // footprints off: afresh when they come back
         trail.advance(false, 0.0, Vec2::ZERO, 0.0, 64.0);
-        assert!(trail.drawn.is_none());
+        assert!(trail.map.is_none());
+    }
+
+    /// The band redraws at most SNOW_TRAIL_BAND_TEXELS of prints a frame,
+    /// at least a row: a crowd's thousands of overlapping prints are drawn
+    /// again over many frames, not in one.
+    #[test]
+    fn the_footprints_band_keeps_to_its_budget() {
+        let size = crate::water_effects::SNOW_TRAIL_SIZE;
+        let mut trail = trail_at([0.0, 0.0], 0.0);
+        // 16 000 prints of a moving prim's width, in a 4 m square
+        let prints: Vec<_> = (0..16_000)
+            .map(|i| {
+                [
+                    2.0 + (i % 40) as f32 * 0.1,
+                    2.0 + (i / 400) as f32 * 0.1,
+                    0.0,
+                    2.0,
+                    0.0,
+                    0.0,
+                    0.7,
+                    1.0,
+                ]
+            })
+            .collect();
+        trail.keep(&prints, 16_000, 0);
+        let t0 = Instant::now();
+        trail.plan(None, t0, false);
+        trail.plan(None, t0 + SNOW_TRAIL_REDRAW, false);
+        let band = trail.plan.redraw[0];
+        assert_eq!(band[1], 0);
+        assert!(band[3] >= 1 && band[3] < 20, "{band:?}");
+        // a map of a few prints: its whole due band
+        let mut light = trail_at([0.0, 0.0], 0.0);
+        light.keep(&prints[..3], 3, 0);
+        light.plan(None, t0, false);
+        light.plan(None, t0 + SNOW_TRAIL_REDRAW, false);
+        assert_eq!(light.plan.redraw, vec![[0, 0, size, size]]);
+    }
+
+    /// AURORA_SNOW_TRAIL_FULL: drawn afresh when the prints change and at
+    /// the refresh, as before.
+    #[test]
+    fn the_full_footprints_switch_draws_afresh_as_before() {
+        let mut trail = trail_at([0.0, 0.0], 0.0);
+        let t0 = Instant::now();
+        let prints = vec![trail_print(1.0, 1.0, 0.0)];
+        trail.keep(&prints, 1, 0);
+        trail.plan(None, t0, true);
+        assert!(trail.plan.fresh);
+        trail.plan(None, t0, true);
+        assert!(trail.plan.idle());
+        let more = vec![trail_print(1.0, 1.0, 0.0), trail_print(2.0, 1.0, 0.0)];
+        trail.keep(&more, 2, 0);
+        trail.plan(None, t0, true);
+        assert!(trail.plan.fresh, "a print pressed");
+        trail.plan(None, t0 + SNOW_TRAIL_REDRAW, true);
+        assert!(trail.plan.fresh, "the refresh");
+        let shelter = Some((Mat4::IDENTITY, t0));
+        trail.plan(shelter, t0 + SNOW_TRAIL_REDRAW, true);
+        assert!(trail.plan.fresh, "the shelter map drawn again");
     }
 
     #[test]

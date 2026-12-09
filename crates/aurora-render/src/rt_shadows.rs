@@ -1430,7 +1430,10 @@ fn cell_geometries(faces: &[Posed]) -> impl Iterator<Item = (u32, bool)> {
 /// What finds the face of a hit in a merged cell's level, whose geometries
 /// are not its faces ([`cell_geometries`]): the number of its opaque faces
 /// and of its masked ones, then for each face, in their order, its first
-/// triangle in its geometry and its record (rt_common.wgsl `hit_of`).
+/// triangle in its geometry and its record (rt_common.wgsl `hit_of`); then,
+/// for each triangle of the masked geometry, its face among the masked
+/// ones, two a word (a part has `PART_FACES` faces at most): the rays test
+/// those triangles one by one, and read their face there.
 fn cell_table(faces: &[Posed]) -> Vec<u32> {
     let split = faces.partition_point(|f| f.opaque);
     let mut table = Vec::with_capacity(2 + 2 * faces.len());
@@ -1442,6 +1445,12 @@ fn cell_table(faces: &[Posed]) -> Vec<u32> {
             triangle += f.index_count / 3;
         }
     }
+    let masked: Vec<u32> = faces[split..]
+        .iter()
+        .enumerate()
+        .flat_map(|(i, f)| std::iter::repeat_n(i as u32 & 0xFFFF, (f.index_count / 3) as usize))
+        .collect();
+    table.extend(masked.chunks(2).map(|pair| pair[0] | pair.get(1).copied().unwrap_or(0) << 16));
     table
 }
 
@@ -1826,6 +1835,273 @@ const SIDE_GLASS: u8 = 4;
 /// An instance's cull mask ([`SOLID`], [`GLASS`]).
 fn mask_of(i: &Instance) -> u8 {
     (if i.glass { GLASS } else { SOLID }) as u8
+}
+
+/// `AURORA_RT_GLASS` (docs/TESTING.md): how the sun's and the lamps' rays
+/// trace the glass, for measurements. `Sun` and `Lamps` give it a
+/// traversal of its own on those rays alone; `Alternate` rides along (as
+/// before) and follows the choice by turns ([`alt_even`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GlassForced {
+    Chosen,
+    Along,
+    Apart,
+    Sun,
+    Lamps,
+    Alternate,
+}
+
+fn glass_named(value: Option<&str>) -> GlassForced {
+    match value.map(str::trim) {
+        Some("along") => GlassForced::Along,
+        Some("apart") => GlassForced::Apart,
+        Some("sun") => GlassForced::Sun,
+        Some("lamps") => GlassForced::Lamps,
+        Some("alt") => GlassForced::Alternate,
+        _ => GlassForced::Chosen,
+    }
+}
+
+/// Whether the glass has a traversal of its own, from what the counted rays
+/// met and from how it is traced now. A pane costs a ray more among the
+/// opaque faces' candidates than in a traversal of the glass alone, and
+/// that traversal is one more for each ray that nothing stops (`passed`):
+/// apart from [`GLASS_APART_FROM`] panes weighed (`weighed`) a ray that
+/// passes, along again under [`GLASS_ALONG_UNDER`]. The light is the same
+/// either way. Measured on the traced passes (RTX 3090, 2026-12-09, a
+/// scene of glass balls): the sun's further rays weigh 0.9 pane each with
+/// 1,140 triangles of glass, and either way costs the same; 2 with 4,380,
+/// and the glass's own traversal is faster by 15 %; 7 with 37,860, by
+/// 14 %. The threads of a group wait for the slowest, so a few rays among
+/// many panes cost their whole group.
+fn glass_apart(apart: bool, weighed: f64, passed: f64) -> bool {
+    weighed > passed * if apart { GLASS_ALONG_UNDER } else { GLASS_APART_FROM }
+}
+
+const GLASS_APART_FROM: f64 = 1.0;
+const GLASS_ALONG_UNDER: f64 = 0.4;
+
+/// What the counted rays of one kind (the view's rays to the sun, the lamps',
+/// the sun's further rays) met over the
+/// last readings, each weighing 49 fiftieths of the one after it (the
+/// counted tiles change each frame, and few of them hold most of the
+/// panes), and the choice they led to.
+#[derive(Clone, Copy, Debug)]
+struct GlassMet {
+    rays: f64,
+    passed: f64,
+    weighed: f64,
+    apart: bool,
+    /// Frames since the choice last changed: it holds for `HOLD` at least.
+    since: u32,
+}
+
+impl GlassMet {
+    /// Fewer counted rays than this say nothing.
+    const ENOUGH: f64 = 1024.0;
+    const HOLD: u32 = 120;
+    const KEPT: f64 = 0.98;
+
+    const NEW: GlassMet = GlassMet {
+        rays: 0.0,
+        passed: 0.0,
+        weighed: 0.0,
+        apart: false,
+        since: Self::HOLD,
+    };
+
+    /// A reading's counts (rt_shadows.wgsl `glass_tally`: the rays, those
+    /// that passed, the panes they weighed, `GLASS_SLOTS` times).
+    /// Whether the choice changed.
+    fn add(&mut self, words: &[u32]) -> bool {
+        let mut sums = [0u64; 3];
+        for slot in words.as_chunks::<3>().0 {
+            for (sum, word) in sums.iter_mut().zip(slot) {
+                *sum += u64::from(*word);
+            }
+        }
+        self.rays = Self::KEPT * self.rays + sums[0] as f64;
+        self.passed = Self::KEPT * self.passed + sums[1] as f64;
+        self.weighed = Self::KEPT * self.weighed + sums[2] as f64;
+        let changes =
+            self.rays >= Self::ENOUGH && self.since >= Self::HOLD && glass_apart(self.apart, self.weighed, self.passed) != self.apart;
+        if changes {
+            self.apart = !self.apart;
+            self.since = 0;
+        }
+        changes
+    }
+}
+
+/// How the sun's and the lamps' rays trace the glass: along with the opaque
+/// faces, one traversal for both (rt_sun_ray.wgsl `sun_ray`, rt_lights.wgsl
+/// `lamp_trace`), or in a traversal of its own where nothing stopped the
+/// ray, whichever is the faster for what the rays meet ([`glass_apart`]),
+/// chosen for each of three kinds of rays: the view's to the sun
+/// (rt_shadows.wgsl), the lamps', and the further rays to the sun at sharp
+/// shadows' edges and from translucent surfaces (rt_lights.wgsl), which
+/// cross many more panes than the view's. The shaders count the rays of one
+/// tile of 8 pixels in sixty-four, others each frame (rt_sun_ray.wgsl
+/// `glass_tile_counts`), which always trace the glass along; the counts come
+/// back a few frames late, without waiting on the GPU. Both ways meet the
+/// same panes: the choice never changes the image.
+struct GlassRays {
+    /// The counts (rt_shadows.wgsl `glass_tally`): the sun's rays', then
+    /// the lamps' and the sun's further rays' (rt_lights.wgsl
+    /// `GLASS_LAMPS_AT`, `GLASS_MORE_AT`).
+    counts: wgpu::Buffer,
+    ring: Vec<(wgpu::Buffer, Arc<std::sync::atomic::AtomicU8>)>,
+    next: usize,
+    forced: GlassForced,
+    sun: GlassMet,
+    lamps: GlassMet,
+    more: GlassMet,
+    frame: u32,
+    last: Option<bool>,
+}
+
+impl GlassRays {
+    /// rt_shadows.wgsl and rt_lights.wgsl `GLASS_SLOTS`, three words each.
+    const SLOTS: u64 = 8;
+    const WORDS: u64 = 3 * Self::SLOTS;
+    const BYTES: u64 = 3 * Self::WORDS * 4;
+
+    fn new(device: &wgpu::Device) -> Self {
+        let counts = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rt glass counts"),
+            size: Self::BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ring = (0..3)
+            .map(|_| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("rt glass counts read back"),
+                    size: crate::readback::readback_size(Self::BYTES),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (buffer, Arc::new(std::sync::atomic::AtomicU8::new(FREE)))
+            })
+            .collect();
+        static FORCED: OnceLock<GlassForced> = OnceLock::new();
+        let forced = *FORCED.get_or_init(|| glass_named(std::env::var("AURORA_RT_GLASS").ok().as_deref()));
+        if forced != GlassForced::Chosen {
+            log::info!("rt shadows: the glass's traversal is forced: {forced:?} (AURORA_RT_GLASS)");
+        }
+        GlassRays {
+            counts,
+            ring,
+            next: 0,
+            forced,
+            sun: GlassMet::NEW,
+            lamps: GlassMet::NEW,
+            more: GlassMet::NEW,
+            frame: 0,
+            last: None,
+        }
+    }
+
+    /// Once a frame, before its passes: takes the counts that came back,
+    /// sends last frame's to a free read back and empties them.
+    fn frame(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        use std::sync::atomic::Ordering;
+        self.frame = self.frame.wrapping_add(1);
+        self.sun.since = self.sun.since.saturating_add(1);
+        self.lamps.since = self.lamps.since.saturating_add(1);
+        self.more.since = self.more.since.saturating_add(1);
+        for (buffer, state) in &self.ring {
+            match state.load(Ordering::Acquire) {
+                WRITTEN => {
+                    state.store(MAPPING, Ordering::Release);
+                    let state = state.clone();
+                    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                        state.store(if r.is_ok() { MAPPED } else { FREE }, Ordering::Release);
+                    });
+                }
+                MAPPED => {
+                    let mut words = [0u32; 3 * Self::WORDS as usize];
+                    if let Ok(data) = buffer.slice(..).get_mapped_range() {
+                        words.copy_from_slice(bytemuck::cast_slice(&data[..Self::BYTES as usize]));
+                    }
+                    buffer.unmap();
+                    state.store(FREE, Ordering::Release);
+                    let (sun, rest) = words.split_at(Self::WORDS as usize);
+                    let (lamps, more) = rest.split_at(Self::WORDS as usize);
+                    for (met, words, whose) in [
+                        (&mut self.sun, sun, "sun's"),
+                        (&mut self.lamps, lamps, "lamps'"),
+                        (&mut self.more, more, "sun's further"),
+                    ] {
+                        if met.add(words) {
+                            log::info!(
+                                "rt shadows: the glass on the {whose} rays now {} ({:.0} panes weighed and {:.0} rays that passed, of {:.0} counted)",
+                                if met.apart { "has a traversal of its own" } else { "rides along" },
+                                met.weighed,
+                                met.passed,
+                                met.rays
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (readback, state) = &self.ring[self.next];
+        if state.load(Ordering::Acquire) == FREE {
+            encoder.copy_buffer_to_buffer(&self.counts, 0, readback, 0, Self::BYTES);
+            state.store(WRITTEN, Ordering::Release);
+            self.next = (self.next + 1) % self.ring.len();
+        }
+        encoder.clear_buffer(&self.counts, 0, None);
+        if self.forced == GlassForced::Alternate && self.last != Some(alt_even()) {
+            self.last = Some(alt_even());
+            log::info!(
+                "rt shadows: glass alternation: now {}",
+                if alt_even() { "along (as before)" } else { "the choice" }
+            );
+        }
+        // (a forced way says what its rays meet, to compare the two)
+        if self.forced != GlassForced::Chosen && self.frame.is_multiple_of(300) {
+            for (met, whose) in [(&self.sun, "sun's"), (&self.lamps, "lamps'"), (&self.more, "sun's further")] {
+                log::info!(
+                    "rt shadows: glass counts, the {whose} rays: {:.0} counted, {:.0} passed, {:.0} panes weighed, the choice would be {}",
+                    met.rays,
+                    met.passed,
+                    met.weighed,
+                    if met.apart { "apart" } else { "along" }
+                );
+            }
+        }
+    }
+
+    fn sun_way(&self, chosen: bool) -> bool {
+        match self.forced {
+            GlassForced::Chosen => chosen,
+            GlassForced::Along | GlassForced::Lamps => false,
+            GlassForced::Apart | GlassForced::Sun => true,
+            GlassForced::Alternate => !alt_even() && chosen,
+        }
+    }
+
+    /// Whether the glass has a traversal of its own on the view's rays to
+    /// the sun, on the sun's further rays, and on the lamps'.
+    fn sun_apart(&self) -> bool {
+        self.sun_way(self.sun.apart)
+    }
+
+    fn more_apart(&self) -> bool {
+        self.sun_way(self.more.apart)
+    }
+
+    fn lamps_apart(&self) -> bool {
+        match self.forced {
+            GlassForced::Chosen => self.lamps.apart,
+            GlassForced::Along | GlassForced::Sun => false,
+            GlassForced::Apart | GlassForced::Lamps => true,
+            GlassForced::Alternate => !alt_even() && self.lamps.apart,
+        }
+    }
 }
 
 /// The instance flags that make a ray see a face's sides as the rasterizer
@@ -3108,11 +3384,21 @@ struct Lights {
     filter_layout: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
     reuse: wgpu::ComputePipeline,
+    /// The sun's further rays in a pass of their own (rt_lights.wgsl
+    /// `cs_lights_ask`, `cs_sun_more_trace`, `cs_lights_reuse_list`).
+    ask: wgpu::ComputePipeline,
+    more: wgpu::ComputePipeline,
+    reuse_list: wgpu::ComputePipeline,
+    /// Which of the two traces them, and this frame's choice.
+    sun_pass: SunMorePass,
+    own_pass: bool,
     filter: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     /// How many pixels asked for further rays to the sun, this frame and
-    /// last (rt_lights.wgsl `sun_asks`).
+    /// last (rt_lights.wgsl `sun_asks`), then the rays' list for the pass of
+    /// their own, as large as `sun_list` says.
     sun_asks: wgpu::Buffer,
+    sun_list: SunList,
     denoise: Denoise,
     /// The lights listed this frame (the timer's log counts them).
     listed: Vec<TracedLightU>,
@@ -3387,6 +3673,8 @@ struct Gi {
     filter_layout: wgpu::BindGroupLayout,
     sky_layout: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    /// `trace` with the lying snow, once it shows.
+    snow_trace: crate::rt_hit_light::SnowPipeline,
     reuse: wgpu::ComputePipeline,
     filter: wgpu::ComputePipeline,
     /// The probes' sight of the sky at half resolution (`cs_gi_sky`).
@@ -3659,7 +3947,7 @@ pub(crate) fn uncovered_rays(reproj: glam::Mat4) -> u32 {
 
 /// The frame's view and light, as the reflections and the GI shade what
 /// the view does not see.
-pub(crate) struct TraceLight {
+pub(crate) struct TraceLight<'a> {
     /// The main view's lights by screen tile and depth, of the frame's
     /// list in its order (the whole list where the frame has none).
     pub light_sets: crate::light_tiles::LightSets,
@@ -3687,9 +3975,13 @@ pub(crate) struct TraceLight {
     /// reflected face the view does not show takes the volume's light
     /// times it too.
     pub indirect_strength: f32,
+    /// Where the hits find the lying snow (rt_hit_light.rs `snow_rows`),
+    /// and the weather's memory they read it from (shaders/rt_snow.wgsl).
+    pub snow: crate::rt_hit_light::SnowRows,
+    pub snow_memory: &'a wgpu::TextureView,
 }
 
-impl TraceLight {
+impl TraceLight<'_> {
     /// rt_light.wgsl's `HitLight`.
     fn lit(&self) -> crate::rt_hit_light::HitLightU {
         let mut lit = [[0.0; 4]; crate::rt_hit_light::ROWS];
@@ -3703,7 +3995,9 @@ impl TraceLight {
             self.sky_horizon,
             self.ground_color,
         ]);
-        lit[5..].copy_from_slice(&self.sky_rows);
+        let sky_end = 5 + crate::rt_hit_light::SKY_ROWS;
+        lit[5..sky_end].copy_from_slice(&self.sky_rows);
+        lit[sky_end..].copy_from_slice(&self.snow);
         lit
     }
 
@@ -3729,6 +4023,9 @@ struct Reflect {
     filter_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
     gloss: wgpu::ComputePipeline,
+    /// `pipeline` and `gloss` with the lying snow, once it shows.
+    snow: crate::rt_hit_light::SnowPipeline,
+    snow_gloss: crate::rt_hit_light::SnowPipeline,
     filter: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     denoise: Denoise,
@@ -3805,6 +4102,8 @@ pub(crate) struct RtShadows {
     /// their set's number: it stands, with no build, until another comes.
     still: Arc<Vec<Instance>>,
     set: Option<u64>,
+    /// How the rays trace the glass, from what they meet.
+    glass: GlassRays,
     /// The merged cells of the set (`Faces::cells`), their levels by key,
     /// those of `cells` whose level is to make (the next one last), and
     /// the records of the levels the top level places, one after the
@@ -4107,6 +4406,7 @@ impl RtShadows {
                     },
                     count: None,
                 },
+                storage_entry(7, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -4140,6 +4440,7 @@ impl RtShadows {
             tlas: None,
             still: Arc::default(),
             set: None,
+            glass: GlassRays::new(device),
             cells: Arc::default(),
             merged: HashMap::new(),
             cell_queue: Vec::new(),
@@ -4627,6 +4928,7 @@ pub(crate) fn source(parts: &[&str]) -> String {
 
 const RT_SUN: &str = include_str!("shaders/rt_sun_ray.wgsl");
 const RT_VIEW: &str = include_str!("shaders/rt_view.wgsl");
+pub(crate) const RT_SNOW: &str = include_str!("shaders/rt_snow.wgsl");
 pub(crate) const RT_LIGHT: &str = include_str!("shaders/rt_light.wgsl");
 const RT_HISTORY: &str = include_str!("shaders/rt_history.wgsl");
 const RT_PROBES: &str = include_str!("shaders/rt_probes.wgsl");
@@ -4986,10 +5288,19 @@ impl RtShadows {
             screen: [w, h, 1.0 / w, 1.0 / h],
             mode: [0.0, if contact { 1.0 } else { 0.0 }, REACH, 0.0],
             // soft where the lights' passes average and filter it, as
-            // Preferences set it (0: sharp, its ray to the sun's centre)
-            soft: match (&self.lights, &t.lights) {
-                (Some(l), Some(_)) => [SUN_DISC_TAN * sun_softness.max(0.0), (l.frame % (1 << 20)) as f32, 0.0, 0.0],
-                _ => [0.0; 4],
+            // Preferences set it (0: sharp, its ray to the sun's centre);
+            // then how the glass is traced and which tiles count it
+            soft: {
+                let [soft, frame] = match (&self.lights, &t.lights) {
+                    (Some(l), Some(_)) => [SUN_DISC_TAN * sun_softness.max(0.0), (l.frame % (1 << 20)) as f32],
+                    _ => [0.0; 2],
+                };
+                [
+                    soft,
+                    frame,
+                    f32::from(self.glass.sun_apart()),
+                    (self.glass.frame % (1 << 20)) as f32,
+                ]
             },
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
@@ -5425,7 +5736,7 @@ impl RtShadows {
                     Some(table) => self.merged_list.extend_from_slice(table),
                     None => self.merged_list.extend(cell_table(&cell.faces)),
                 }
-                self.merged_faces += (self.merged_list.len() - from).saturating_sub(2) / 2;
+                self.merged_faces += self.merged_list.get(from..from + 2).map_or(0, |w| (w[0] + w[1]) as usize);
                 let sides = if cell.double { SIDE_DOUBLE } else { 0 };
                 slots[placed] = Some(wgpu::TlasInstance::new(blas, IDENTITY, MERGED | first, SOLID as u8).with_flags(facing(sides)));
                 placed += 1;
@@ -5654,8 +5965,15 @@ impl RtShadows {
                     // with the traced lights, their passes average it
                     resource: wgpu::BindingResource::TextureView(t.lights.as_ref().map_or(&t.glass, |l| &l.sun_glass)),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: self.glass.counts.as_entire_binding(),
+                },
             ],
         });
+        if round.first() {
+            self.glass.frame(encoder);
+        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt shadows"),
@@ -5681,7 +5999,7 @@ impl RtShadows {
     }
 }
 
-fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -5727,6 +6045,7 @@ impl Reflect {
                 probe_cubes_entry(22),
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
+                texture_entry(25, unfiltered),
             ],
         });
         let gloss_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5751,6 +6070,7 @@ impl Reflect {
                 probe_cubes_entry(22),
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
+                texture_entry(25, unfiltered),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5794,6 +6114,24 @@ impl Reflect {
             &[Some(&gloss_layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
             "cs_gloss",
         );
+        let snow_pipeline = |label: &'static str, layouts: &[Option<&wgpu::BindGroupLayout>], entry: &'static str| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: layouts,
+                immediate_size: 0,
+            });
+            crate::rt_hit_light::SnowPipeline::new(device, label, &layout, &module, entry)
+        };
+        let snow = snow_pipeline(
+            "rt reflections, snow",
+            &[Some(&layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
+            "cs_reflect",
+        );
+        let snow_gloss = snow_pipeline(
+            "rt reflections glossy, snow",
+            &[Some(&gloss_layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
+            "cs_gloss",
+        );
         let filter = pipeline("rt reflections filter", &[Some(&filter_layout)], "cs_gloss_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt reflections"),
@@ -5809,6 +6147,8 @@ impl Reflect {
             filter_layout,
             pipeline: trace,
             gloss,
+            snow,
+            snow_gloss,
             filter,
             buffer,
             denoise: Denoise {
@@ -6002,6 +6342,270 @@ const SUN_MORE_MOST: u32 = SHARP_RAYS * 1024;
 /// size, as the sun's own ray a pixel does, and not what the view shows.
 fn sun_more_budget(size: (u32, u32), more: u32) -> f32 {
     size.0 as f32 * size.1 as f32 * more.min(SUN_MORE_MOST) as f32 / (1024.0 * SUN_ASK_SLOTS as f32)
+}
+
+/// What `sun_asks` holds after its counts for the pass of the sun's further
+/// rays (rt_lights.wgsl `MORE_LIST_AT`): room for `room` rays (a word each,
+/// then six for what each found) and a word for each of `pixels` pixels.
+/// None of it until that pass first runs: a place whose rays never meet
+/// alpha-masked faces keeps the 1 KB of the counts.
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+struct SunList {
+    room: u32,
+    pixels: u64,
+}
+
+impl SunList {
+    /// rt_lights.wgsl `MORE_COUNT`, `MORE_ROOM`, `TALLY_AT`, `TALLY_SLOTS`
+    /// and `MORE_LIST_AT`, in words.
+    const COUNT: u64 = 128;
+    const ROOM: u64 = 129;
+    const TALLY: u64 = 160;
+    const TALLY_SLOTS: u64 = 32;
+    const HEAD: u64 = 256;
+    /// The most rays a list holds (58 MB of them), and the widest view a
+    /// ray's word names a pixel of (13 bits each way).
+    const MOST: u32 = 1 << 21;
+    const WIDEST: u32 = 8191;
+
+    /// The list a view of `size` needs where each of its `SUN_ASK_SLOTS`
+    /// shares sends `rays` further rays a frame (`sun_more_budget`): room
+    /// for twice the frame's rays, the most `sun_more_count` lets go
+    /// whatever asks (and a margin for the parts of a ray it rounds up).
+    /// `None` for a view or a count of rays the pass of their own is not
+    /// made for: the reuse then traces them, as it always can.
+    fn of(size: (u32, u32), rays: f32) -> Option<SunList> {
+        let most = 2.0 * f64::from(rays.max(0.0)) * f64::from(SUN_ASK_SLOTS);
+        let fits = size.0.max(size.1) <= Self::WIDEST && most > 0.0 && most + 4096.0 <= f64::from(Self::MOST);
+        fits.then(|| SunList {
+            room: (most as u32 + 4096).next_multiple_of(64),
+            pixels: u64::from(size.0) * u64::from(size.1),
+        })
+    }
+
+    fn holds(self, other: SunList) -> bool {
+        self.room >= other.room && self.pixels >= other.pixels
+    }
+
+    fn bytes(self) -> u64 {
+        (Self::HEAD + 7 * u64::from(self.room) + self.pixels) * 4
+    }
+
+    fn buffer(self, device: &wgpu::Device) -> wgpu::Buffer {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rt lights sun asks"),
+            size: self.bytes(),
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        })
+    }
+}
+
+/// `AURORA_RT_SUN_MORE_PASS` (docs/TESTING.md): the pass that traces the
+/// sun's further rays, forced for a launch.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum SunMoreForced {
+    /// Unset: chosen by what the rays meet.
+    Chosen,
+    /// `reuse`: always the reuse, as before the pass of their own.
+    Reuse,
+    /// `own`: always the pass of their own.
+    Own,
+    /// `alt`: the reuse while the clock's seconds, divided by
+    /// `AURORA_ALT_SECONDS` (five by default), are even, the choice
+    /// otherwise: a comparison within one session.
+    Alternate,
+}
+
+fn sun_more_pass_named(value: Option<&str>) -> SunMoreForced {
+    match value.map(str::trim) {
+        Some("reuse") => SunMoreForced::Reuse,
+        Some("own") => SunMoreForced::Own,
+        Some("alt") => SunMoreForced::Alternate,
+        _ => SunMoreForced::Chosen,
+    }
+}
+
+/// The share of the sun's further rays that tested an alpha-masked face,
+/// over the last readings: each reading weighs nine tenths of the one
+/// after it, so that a few pixels' counts of one frame do not swing it.
+#[derive(Clone, Copy, Default, Debug)]
+struct MaskedShare {
+    traced: f64,
+    masked: f64,
+}
+
+impl MaskedShare {
+    /// Fewer counted rays than this say nothing.
+    const ENOUGH: f64 = 256.0;
+
+    fn add(&mut self, traced: u64, masked: u64) -> Option<f64> {
+        self.traced = 0.9 * self.traced + traced as f64;
+        self.masked = 0.9 * self.masked + masked as f64;
+        (self.traced >= Self::ENOUGH).then(|| self.masked / self.traced)
+    }
+}
+
+/// Whether the sun's further rays go in a pass of their own, from the share
+/// of them that tested an alpha-masked face and from where they go now:
+/// above six tenths they move there, under four tenths they come back.
+/// Measured on an RTX 3090 (2026-12-08): the pass of their own is the
+/// faster where the rays cross foliage or lace, the reuse where they meet
+/// opaque faces, by a few percent of the lights' passes each way.
+fn sun_more_own(own: bool, share: f64) -> bool {
+    if own { share > 0.4 } else { share > 0.6 }
+}
+
+/// Which pass traces the sun's further rays: the reuse, each pixel its own
+/// (rt_lights.wgsl `cs_lights_reuse`), or a pass of their own
+/// (`cs_lights_ask`, `cs_sun_more_trace`, `cs_lights_reuse_list`), whichever
+/// is the faster for what they meet (`sun_more_own`). Both send the same
+/// rays and add them in the same order: the choice never changes the image.
+/// The shader counts the rays of one pixel in sixteen (`sun_more_tally`);
+/// the counts come back a few frames late, without waiting on the GPU.
+struct SunMorePass {
+    ring: Vec<(wgpu::Buffer, Arc<std::sync::atomic::AtomicU8>)>,
+    next: usize,
+    forced: SunMoreForced,
+    own: bool,
+    share: MaskedShare,
+    /// Frames since the choice last changed: it holds for `HOLD` at least.
+    since: u32,
+    /// Frames left in the reuse after a list that was too short.
+    rest: u32,
+    last: Option<bool>,
+}
+
+impl SunMorePass {
+    /// The count of the listed rays and the tally, in `sun_asks`.
+    const AT: u64 = SunList::COUNT * 4;
+    const BYTES: u64 = (SunList::TALLY + 2 * SunList::TALLY_SLOTS - SunList::COUNT) * 4;
+    const HOLD: u32 = 60;
+    const REST: u32 = 600;
+
+    fn new(device: &wgpu::Device) -> Self {
+        let ring = (0..3)
+            .map(|_| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("rt lights sun more read back"),
+                    size: crate::readback::readback_size(Self::BYTES),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (buffer, Arc::new(std::sync::atomic::AtomicU8::new(FREE)))
+            })
+            .collect();
+        static FORCED: OnceLock<SunMoreForced> = OnceLock::new();
+        let forced = *FORCED.get_or_init(|| sun_more_pass_named(std::env::var("AURORA_RT_SUN_MORE_PASS").ok().as_deref()));
+        if forced != SunMoreForced::Chosen {
+            log::info!("rt lights: the sun's further rays' pass is forced: {forced:?} (AURORA_RT_SUN_MORE_PASS)");
+        }
+        SunMorePass {
+            ring,
+            next: 0,
+            forced,
+            own: false,
+            share: MaskedShare::default(),
+            since: Self::HOLD,
+            rest: 0,
+            last: None,
+        }
+    }
+
+    /// Once a frame, before its passes: takes the counts that came back,
+    /// sends last frame's to a free read back and empties them. Whether
+    /// this frame's rays go in the pass of their own, whose list holds
+    /// `room` rays.
+    fn own(&mut self, encoder: &mut wgpu::CommandEncoder, sun_asks: &wgpu::Buffer, room: u32) -> bool {
+        use std::sync::atomic::Ordering;
+        self.since = self.since.saturating_add(1);
+        self.rest = self.rest.saturating_sub(1);
+        for (buffer, state) in &self.ring {
+            match state.load(Ordering::Acquire) {
+                WRITTEN => {
+                    state.store(MAPPING, Ordering::Release);
+                    let state = state.clone();
+                    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                        state.store(if r.is_ok() { MAPPED } else { FREE }, Ordering::Release);
+                    });
+                }
+                MAPPED => {
+                    let (mut listed, mut traced, mut masked) = (0u32, 0u64, 0u64);
+                    if let Ok(data) = buffer.slice(..).get_mapped_range() {
+                        let words: &[u32] = bytemuck::cast_slice(&data[..Self::BYTES as usize]);
+                        listed = words[0];
+                        for pair in words[(SunList::TALLY - SunList::COUNT) as usize..].as_chunks::<2>().0 {
+                            traced += u64::from(pair[0]);
+                            masked += u64::from(pair[1]);
+                        }
+                    }
+                    buffer.unmap();
+                    state.store(FREE, Ordering::Release);
+                    // (cannot be, by what `sun_more_count` lets go: pixels
+                    // went without their rays that frame)
+                    if room > 0 && listed > room && self.rest == 0 {
+                        log::warn!("rt lights: {listed} further rays to the sun for a list of {room}: the reuse traces them for a while");
+                        self.rest = Self::REST;
+                    }
+                    if let Some(share) = self.share.add(traced, masked)
+                        && self.since >= Self::HOLD
+                        && sun_more_own(self.own, share) != self.own
+                    {
+                        self.own = !self.own;
+                        self.since = 0;
+                        log::info!(
+                            "rt lights: the sun's further rays now go in {} ({:.0} % of those counted tested an alpha-masked face)",
+                            if self.own { "a pass of their own" } else { "the reuse" },
+                            100.0 * share
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (readback, state) = &self.ring[self.next];
+        if state.load(Ordering::Acquire) == FREE {
+            encoder.copy_buffer_to_buffer(sun_asks, Self::AT, readback, 0, Self::BYTES);
+            state.store(WRITTEN, Ordering::Release);
+            self.next = (self.next + 1) % self.ring.len();
+        }
+        encoder.clear_buffer(sun_asks, SunList::TALLY * 4, Some(2 * SunList::TALLY_SLOTS * 4));
+        let own = self.rest == 0
+            && match self.forced {
+                SunMoreForced::Chosen => self.own,
+                SunMoreForced::Reuse => false,
+                SunMoreForced::Own => true,
+                SunMoreForced::Alternate => !alt_even() && self.own,
+            };
+        if self.forced == SunMoreForced::Alternate && self.last != Some(alt_even()) {
+            self.last = Some(alt_even());
+            log::info!(
+                "rt lights: sun more pass alternation: now {}",
+                if alt_even() { "the reuse (as before)" } else { "the choice" }
+            );
+        }
+        own
+    }
+}
+
+/// Whether the clock's seconds, divided by `AURORA_ALT_SECONDS` (five
+/// unless a whole number from 1 to 3600), are even: the half of
+/// `AURORA_RT_SUN_MORE_PASS=alt` and of `AURORA_RT_GLASS=alt` that draws as
+/// before.
+fn alt_even() -> bool {
+    static SECONDS: OnceLock<u64> = OnceLock::new();
+    let seconds = *SECONDS.get_or_init(|| {
+        std::env::var("AURORA_ALT_SECONDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|s| (1..=3600).contains(s))
+            .unwrap_or(5)
+    });
+    (std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+        / seconds)
+        .is_multiple_of(2)
 }
 
 /// `AURORA_RT_SUN_MORE=<count>` (docs/TESTING.md): the further rays to the
@@ -6295,6 +6899,7 @@ impl Gi {
                 storage_entry(20, true),
                 texture_entry(21, wgpu::TextureSampleType::Depth),
                 texture_entry(25, unfiltered),
+                texture_entry(30, unfiltered),
             ]),
         });
         let reuse_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6378,6 +6983,19 @@ impl Gi {
             ],
             "cs_gi",
         );
+        let snow_trace = {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rt gi trace, snow"),
+                bind_group_layouts: &[
+                    Some(&trace_layout),
+                    Some(scene_layout),
+                    Some(textures),
+                    Some(&probes.volume.sample_layout),
+                ],
+                immediate_size: 0,
+            });
+            crate::rt_hit_light::SnowPipeline::new(device, "rt gi trace, snow", &layout, &module, "cs_gi")
+        };
         // (the reuse's shadow ray reads the scene's tables and textures too)
         let reuse = pipeline(
             "rt gi reuse",
@@ -6411,6 +7029,7 @@ impl Gi {
             filter_layout,
             sky_layout,
             trace,
+            snow_trace,
             reuse,
             filter,
             sky,
@@ -6449,6 +7068,7 @@ fn reflect_source() -> String {
         RT_LIGHT,
         RT_PROBES,
         RT_HISTORY,
+        RT_SNOW,
         &crate::gi::bound_sample_source(),
         include_str!("shaders/rt_reflect.wgsl"),
     ])
@@ -6462,7 +7082,7 @@ fn gi_source(counted: bool) -> String {
     } else {
         crate::gi::bound_sample_source()
     };
-    source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, &read, include_str!("shaders/rt_gi.wgsl")])
+    source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, RT_SNOW, &read, include_str!("shaders/rt_gi.wgsl")])
 }
 
 impl Lights {
@@ -6490,6 +7110,7 @@ impl Lights {
                 tlas_entry(6),
                 texture_entry(12, unfiltered),
                 storage_texture_entry(15, MID_FORMAT),
+                storage_entry(30, false),
             ],
         });
         let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6502,6 +7123,7 @@ impl Lights {
                 tlas_entry(6),
                 texture_entry(27, unfiltered),
                 storage_texture_entry(28, MID_FORMAT),
+                storage_entry(30, false),
             ],
         });
         let mut reuse_entries = vec![
@@ -6523,6 +7145,7 @@ impl Lights {
             texture_entry(21, unfiltered),
             storage_texture_entry(22, SHARE_FORMAT),
             storage_entry(25, false),
+            storage_entry(30, false),
         ];
         if noted {
             reuse_entries.push(storage_texture_entry(29, NOTE_FORMAT));
@@ -6579,6 +7202,21 @@ impl Lights {
             &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
             "cs_lights_reuse",
         );
+        let ask = pipeline(
+            "rt lights ask",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_ask",
+        );
+        let more = pipeline(
+            "rt lights sun more",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_sun_more_trace",
+        );
+        let reuse_list = pipeline(
+            "rt lights reuse list",
+            &[Some(&reuse_layout), Some(scene_layout), Some(textures)],
+            "cs_lights_reuse_list",
+        );
         let filter = pipeline("rt lights filter", &[Some(&filter_layout)], "cs_lights_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt lights"),
@@ -6586,12 +7224,8 @@ impl Lights {
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let sun_asks = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("rt lights sun asks"),
-            size: 2 * u64::from(SUN_ASK_SLOTS) * 4,
-            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let sun_list = SunList::default();
+        let sun_asks = sun_list.buffer(device);
         Lights {
             points,
             noted,
@@ -6602,9 +7236,15 @@ impl Lights {
             filter_layout,
             trace,
             reuse,
+            ask,
+            more,
+            reuse_list,
+            sun_pass: SunMorePass::new(device),
+            own_pass: false,
             filter,
             buffer,
             sun_asks,
+            sun_list,
             denoise: Denoise {
                 kept_under_rr: Some(&KEEP_LIGHTS),
                 ..Denoise::new(device, "rt lights denoise", SHARE_NOISE_FLOOR, true)
@@ -6969,7 +7609,12 @@ impl RtShadows {
                 if valid { 1.0 } else { 0.0 },
             ],
             changed: changed.places,
-            changes: [changed.count as f32, 0.0, changed.flags()[2], 0.0],
+            changes: [
+                changed.count as f32,
+                0.0,
+                changed.flags()[2],
+                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart())),
+            ],
             sets: [
                 light.light_sets.forward[0],
                 light.light_sets.forward[1],
@@ -6998,6 +7643,25 @@ impl RtShadows {
         // (rt_lights.wgsl `sun_more_count`): the other half is last frame's
         let half = u64::from(SUN_ASK_SLOTS) * 4;
         encoder.clear_buffer(&l.sun_asks, u64::from(l.frame & 1) * half, Some(half));
+        // the sun's further rays in a pass of their own, where that is the
+        // faster (`SunMorePass`) and the view has a list for them
+        if round.first() {
+            l.own_pass = l.sun_pass.own(encoder, &l.sun_asks, l.sun_list.room);
+        }
+        let list = SunList::of(t.size, u.tuning[1]).filter(|_| l.own_pass);
+        if let Some(list) = list.filter(|list| !l.sun_list.holds(*list)) {
+            // a longer list: the counts go with it, the rest starts empty
+            let grown = SunList {
+                room: list.room.max(l.sun_list.room),
+                pixels: list.pixels.max(l.sun_list.pixels),
+            };
+            let buffer = grown.buffer(device);
+            encoder.copy_buffer_to_buffer(&l.sun_asks, 0, &buffer, 0, 2 * half);
+            queue.write_buffer(&buffer, SunList::ROOM * 4, bytemuck::bytes_of(&grown.room));
+            l.sun_asks = buffer;
+            l.sun_list = grown;
+        }
+        encoder.clear_buffer(&l.sun_asks, SunList::COUNT * 4, Some(4));
         let timer = l.timer.as_ref().filter(|_| round.first());
         let uniform = wgpu::BindGroupEntry {
             binding: 0,
@@ -7024,6 +7688,10 @@ impl RtShadows {
                     },
                     view(27, &t.layer.surface),
                     view(28, &t.layer.direct),
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: self.glass.counts.as_entire_binding(),
+                    },
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -7057,6 +7725,10 @@ impl RtShadows {
                 },
                 view(12, motion),
                 view(15, &lt.mid),
+                wgpu::BindGroupEntry {
+                    binding: 30,
+                    resource: self.glass.counts.as_entire_binding(),
+                },
             ],
         });
         let mut reuse_entries = vec![
@@ -7089,6 +7761,10 @@ impl RtShadows {
             wgpu::BindGroupEntry {
                 binding: 25,
                 resource: l.sun_asks.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 30,
+                resource: self.glass.counts.as_entire_binding(),
             },
         ];
         if let Some(note) = lt.note.as_ref().filter(|_| l.noted) {
@@ -7127,7 +7803,34 @@ impl RtShadows {
                     end_of_pass_write_index: None,
                 }),
             });
-            pass.set_pipeline(&l.reuse);
+            pass.set_bind_group(0, &reuse_group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            if list.is_some() {
+                pass.set_pipeline(&l.ask);
+            } else {
+                pass.set_pipeline(&l.reuse);
+            }
+            pass.dispatch_workgroups(groups.0, groups.1, 1);
+        }
+        // (a pass each: what one writes in `sun_asks` the next one reads)
+        if list.is_some() {
+            {
+                let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                    label: Some("rt lights sun more"),
+                    timestamp_writes: None,
+                });
+                pass.set_pipeline(&l.more);
+                pass.set_bind_group(0, &reuse_group, &[]);
+                pass.set_bind_group(1, &scene_group, &[]);
+                pass.set_bind_group(2, &scene.textures, &[]);
+                pass.dispatch_workgroups(l.sun_list.room / 64, 1, 1);
+            }
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt lights reuse list"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&l.reuse_list);
             pass.set_bind_group(0, &reuse_group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -7426,6 +8129,8 @@ impl RtShadows {
                 scene_tlas: tlas,
                 posed_tlas: self.poser.traced().filter(|_| self.posed_live),
                 lights: &self.lamps,
+                snow_memory: light.snow_memory,
+                snowing: crate::rt_hit_light::snowing(&light.snow),
                 scene_group: &scene_group,
                 textures: &scene.textures,
                 counts: g.counts.as_ref().map(|c| &c.buffer),
@@ -7464,6 +8169,7 @@ impl RtShadows {
                 view(8, screen),
                 view(21, screen_depth.unwrap_or(opaque_depth)),
                 view(25, receivers.layer.unwrap_or(receivers.black)),
+                view(30, light.snow_memory),
                 view(12, motion),
                 view(14, &gt.pick_hit[read]),
                 view(15, &gt.pick_light[read]),
@@ -7506,7 +8212,8 @@ impl RtShadows {
         });
         // the trace, then the reuse, each its own pass so that the profile
         // times each (timestamps 0 and 1)
-        for (step, pipeline, group) in [(0, &g.trace, &trace_group), (1, &g.reuse, &reuse_group)] {
+        let trace = g.snow_trace.pick(&g.trace, crate::rt_hit_light::snowing(&light.snow));
+        for (step, pipeline, group) in [(0, trace, &trace_group), (1, &g.reuse, &reuse_group)] {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(if step == 0 { "rt gi trace" } else { "rt gi reuse" }),
                 timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
@@ -7862,6 +8569,7 @@ impl RtShadows {
                 probe_cubes.clone(),
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
+                view(25, light.snow_memory),
             ],
         });
         let gloss_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -7887,9 +8595,11 @@ impl RtShadows {
                 probe_cubes.clone(),
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
+                view(25, light.snow_memory),
             ],
         });
         let timer = r.timer.as_ref();
+        let snowing = crate::rt_hit_light::snowing(&light.snow);
         {
             // the mirror rays then the glossy ones: the timestamp between
             // the two is the second pass's first
@@ -7901,7 +8611,7 @@ impl RtShadows {
                     end_of_pass_write_index: None,
                 }),
             });
-            pass.set_pipeline(&r.pipeline);
+            pass.set_pipeline(r.snow.pick(&r.pipeline, snowing));
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -7917,7 +8627,7 @@ impl RtShadows {
                     end_of_pass_write_index: None,
                 }),
             });
-            pass.set_pipeline(&r.gloss);
+            pass.set_pipeline(r.snow_gloss.pick(&r.gloss, snowing));
             pass.set_bind_group(0, &gloss_group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -8729,28 +9439,43 @@ mod tests {
                 }
             }
             for entry in &module.entry_points {
-                let options = crate::spirv_fix::writer_options(&facts, map.clone(), None);
-                let pipeline = naga::back::spv::PipelineOptions {
-                    shader_stage: entry.stage,
-                    entry_point: entry.name.clone(),
-                };
-                let words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
+                // as the device compiles it: without the snow and with it
+                // (rt_snow.wgsl `RT_SNOW`, rt_hit_light.rs `SnowPipeline`)
+                for snow in [0.0, 1.0] {
+                    let constants: naga::back::PipelineConstants = [("RT_SNOW".to_owned(), snow)]
+                        .into_iter()
+                        .filter(|_| src.contains("override RT_SNOW"))
+                        .collect();
+                    let (module, info) = naga::back::pipeline_constants::process_overrides(
+                        &module,
+                        &info,
+                        Some((entry.stage, entry.name.as_str())),
+                        &constants,
+                    )
                     .unwrap_or_else(|e| panic!("{name} {}: {e}", entry.name));
-                // the instructions after the 5-word header: word count in the
-                // high half of their first word, opcode in the low half
-                let (mut ray_query, mut at) = (None, 5);
-                while at < words.len() {
-                    let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
-                    assert!(count > 0, "{name} {}: a broken instruction", entry.name);
-                    if op == OP_TYPE_RAY_QUERY {
-                        ray_query = Some(words[at + 1]);
+                    let options = crate::spirv_fix::writer_options(&facts, map.clone(), None);
+                    let pipeline = naga::back::spv::PipelineOptions {
+                        shader_stage: entry.stage,
+                        entry_point: entry.name.clone(),
+                    };
+                    let words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
+                        .unwrap_or_else(|e| panic!("{name} {}: {e}", entry.name));
+                    // the instructions after the 5-word header: word count in the
+                    // high half of their first word, opcode in the low half
+                    let (mut ray_query, mut at) = (None, 5);
+                    while at < words.len() {
+                        let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
+                        assert!(count > 0, "{name} {}: a broken instruction", entry.name);
+                        if op == OP_TYPE_RAY_QUERY {
+                            ray_query = Some(words[at + 1]);
+                        }
+                        assert!(
+                            !(op == OP_CONSTANT_NULL && Some(words[at + 1]) == ray_query),
+                            "{name} {}: a null ray query (a `var` of type ray_query in a loop's body)",
+                            entry.name
+                        );
+                        at += count;
                     }
-                    assert!(
-                        !(op == OP_CONSTANT_NULL && Some(words[at + 1]) == ray_query),
-                        "{name} {}: a null ray query (a `var` of type ray_query in a loop's body)",
-                        entry.name
-                    );
-                    at += count;
                 }
             }
         }
@@ -10071,7 +10796,12 @@ mod tests {
         let opaque = list[head];
         let masked = geometry == 1 || opaque == 0;
         let base = head + 2 + if masked { 2 * opaque as usize } else { 0 };
-        let (mut lo, mut hi) = (0, if masked { list[head + 1] } else { opaque } as usize);
+        if masked {
+            let triangles = base + 2 * list[head + 1] as usize;
+            let face = (list[triangles + primitive as usize / 2] >> (16 * (primitive & 1)) & 0xFFFF) as usize;
+            return (list[base + 2 * face + 1], primitive - list[base + 2 * face]);
+        }
+        let (mut lo, mut hi) = (0, opaque as usize);
         while hi > lo + 1 {
             let mid = (lo + hi) / 2;
             if list[base + 2 * mid] <= primitive {
@@ -10108,7 +10838,9 @@ mod tests {
         // the opaque ones' geometry, then the masked ones'
         assert_eq!(cell_geometries(faces).collect::<Vec<_>>(), [(27, true), (18, false)]);
         let table = cell_table(faces);
-        assert_eq!(table, [3, 2, 0, 3, 5, 8, 8, 9, 0, 4, 4, 7]);
+        // (then the masked geometry's six triangles: four of face 0, two
+        // of face 1)
+        assert_eq!(table, [3, 2, 0, 3, 5, 8, 8, 9, 0, 4, 4, 7, 0, 0, 0x0001_0001]);
         // every triangle finds its face, behind another cell's table
         let mut list = vec![1, 0, 0, 99];
         let head = list.len();
@@ -10416,6 +11148,86 @@ mod tests {
         let masked = instance_of(2, &solid, &masked);
         assert!(!masked.glass && !masked.opaque);
         assert_eq!(mask_of(&masked), SOLID as u8);
+    }
+
+    /// The glass has a traversal of its own where the rays weigh many
+    /// panes for each of them that passes (`GlassRays`), each kind of rays
+    /// by its own counts.
+    #[test]
+    fn rt_shadows_glass_has_a_traversal_of_its_own_where_rays_weigh_much_of_it() {
+        // between the two thresholds the choice stays where it is
+        assert!(!glass_apart(false, 0.0, 0.0) && !glass_apart(true, 0.0, 0.0));
+        assert!(!glass_apart(false, 100.0, 100.0) && glass_apart(false, 101.0, 100.0));
+        assert!(glass_apart(true, 41.0, 100.0) && !glass_apart(true, 40.0, 100.0));
+        // (every ray stopped behind glass: nothing to pay for)
+        assert!(glass_apart(false, 1.0, 0.0));
+        let reading = |rays: u32, passed: u32, weighed: u32| {
+            let mut words = [0u32; GlassRays::WORDS as usize];
+            words[..3].copy_from_slice(&[rays, passed, weighed]);
+            // (the slots add up)
+            words[21..].copy_from_slice(&[rays, passed, weighed]);
+            words
+        };
+        // too few rays say nothing
+        let mut met = GlassMet::NEW;
+        assert!(!met.add(&reading(400, 0, 1600)) && !met.apart);
+        // enough of them, stopped behind glass: apart, and held
+        assert!(met.add(&reading(1000, 100, 4000)) && met.apart && met.since == 0);
+        for _ in 0..GlassMet::HOLD - 1 {
+            met.since += 1;
+            assert!(!met.add(&reading(1000, 1000, 0)) && met.apart);
+        }
+        // (by then the panes of the first readings weigh little)
+        assert!(met.weighed < GLASS_ALONG_UNDER * met.passed);
+        met.since += 1;
+        assert!(met.add(&reading(1000, 1000, 0)) && !met.apart);
+        // no glass met: it rides along for good
+        let mut met = GlassMet::NEW;
+        for _ in 0..200 {
+            met.since += 1;
+            assert!(!met.add(&reading(4000, 1000, 0)));
+        }
+        assert!(met.rays.is_finite() && met.rays < 50.0 * 8000.0 + 1.0);
+        assert_eq!(glass_named(None), GlassForced::Chosen);
+        assert_eq!(glass_named(Some(" along ")), GlassForced::Along);
+        assert_eq!(glass_named(Some("apart")), GlassForced::Apart);
+        assert_eq!(glass_named(Some("sun")), GlassForced::Sun);
+        assert_eq!(glass_named(Some("lamps")), GlassForced::Lamps);
+        assert_eq!(glass_named(Some("alt")), GlassForced::Alternate);
+        assert_eq!(glass_named(Some("on")), GlassForced::Chosen);
+        // the shaders count in the words the read back takes, the lamps'
+        // after the sun's
+        let sun = include_str!("shaders/rt_sun_ray.wgsl");
+        let shadows = include_str!("shaders/rt_shadows.wgsl");
+        let lamps = include_str!("shaders/rt_lights.wgsl");
+        for shader in [shadows, lamps] {
+            assert!(shader.contains(&format!("const GLASS_SLOTS: u32 = {}u;", GlassRays::SLOTS)));
+        }
+        assert!(lamps.contains(&format!("const GLASS_LAMPS_AT: u32 = {}u;", GlassRays::WORDS)));
+        assert!(lamps.contains(&format!("const GLASS_MORE_AT: u32 = {}u;", 2 * GlassRays::WORDS)));
+        assert_eq!(GlassRays::BYTES, 3 * GlassRays::WORDS * 4);
+        // both take the choice but on a counted pixel, and trace the
+        // glass's own ray only where nothing stopped the first
+        assert!(sun.contains("let own_ray = curved || apart;"));
+        assert!(sun.contains("select(SOLID | GLASS, SOLID, own_ray)"));
+        assert!(sun.contains("if (shadow < 0.5 && own_ray) {"));
+        assert!(shadows.contains("params.soft.z > 0.5 && !counted, &far, &shift)"));
+        assert!(shadows.contains("let counted = glass_tile_counts(id.xy, u32(params.soft.w));"));
+        assert!(lamps.contains("glass_counts = glass_tile_counts(id, u32(params.mode.z));"));
+        assert!(lamps.contains("let own_ray = curved || (glass_apart_lamps() && !glass_counts);"));
+        assert!(lamps.contains("if (own_ray && far > 0.0) {"));
+        assert_eq!(
+            lamps
+                .matches("params.mode.y > 0.5, glass_apart_sun() && !glass_counts, &far, &shift)")
+                .count(),
+            2
+        );
+        assert!(lamps.contains("let apart = glass_apart_sun() && !glass_counts;"));
+        assert!(lamps.contains("params.mode.y > 0.5, apart, &far, &shift);"));
+        assert_eq!(lamps.matches("glass_tally_sun(").count(), 4);
+        // every way out of a lamp's ray counts it: the two stops, the end
+        assert_eq!(lamps.matches("glass_tally(false);").count(), 2);
+        assert_eq!(lamps.matches("glass_tally(true);").count(), 1);
     }
 
     #[test]
@@ -11227,7 +12039,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         assert!(lights.contains("let nth = f32(atomicAdd(&sun_asks[half + slot], asks));"));
         assert!(lights.contains("let share = min(rays / max(asked, 1.0), f32(SHARP_RAYS)) * f32(asks);"));
         assert!(lights.contains("return min(u32(share + turn), most);"));
-        assert!(lights.contains("let count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));"));
+        assert!(lights.contains("count = sun_uncovered_count(id.xy, min(uncovered_asked(), UNCOVERED_RAYS));"));
         // what a share's pixels send over many frames, `asked` of them
         // having asked last frame and `now` asking this one
         let sent = |rays: f32, asked: u32, now: u32| {
@@ -11284,6 +12096,77 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         for none in ["", "high", "-1", "1.5"] {
             assert_eq!(sun_more_named(Some(none)), None, "{none}");
         }
+    }
+
+    /// The sun's further rays go in a pass of their own where they test
+    /// alpha-masked faces (`SunMorePass`): the choice holds between four
+    /// and six tenths, a few counted rays say nothing, the list has room
+    /// for twice the frame's rays, and the shader reads the buffer as
+    /// `SunList` lays it out.
+    #[test]
+    fn rt_lights_sun_more_rays_have_a_pass_of_their_own_where_they_meet_masks() {
+        assert!(!sun_more_own(false, 0.5) && sun_more_own(true, 0.5));
+        assert!(sun_more_own(false, 0.61) && !sun_more_own(true, 0.39));
+        assert!(!sun_more_own(false, 0.6) && sun_more_own(true, 0.41));
+        // a share over the last readings, once enough rays are counted
+        let mut share = MaskedShare::default();
+        assert_eq!(share.add(100, 100), None);
+        assert_eq!(share.add(0, 0), None);
+        let all = share.add(200, 200).expect("enough rays");
+        assert!((all - 1.0).abs() < 1e-9);
+        // one reading the other way does not swing it past the middle
+        let after = share.add(100, 0).expect("enough rays");
+        assert!(after > 0.6 && after < 1.0, "{after}");
+        let mut later = after;
+        for _ in 0..40 {
+            later = share.add(100, 0).expect("enough rays");
+        }
+        assert!(later < 0.05, "{later}");
+        // the list: twice the frame's rays and a margin, a word a pixel
+        let rays = sun_more_budget((2560, 1440), 64);
+        let list = SunList::of((2560, 1440), rays).expect("a list");
+        assert_eq!(list.pixels, 2560 * 1440);
+        assert_eq!(list.room % 64, 0);
+        let frame = (rays * SUN_ASK_SLOTS as f32) as u32;
+        assert!(list.room >= 2 * frame + 4096 && list.room < 2 * frame + 4096 + 64, "{}", list.room);
+        assert_eq!(list.bytes(), (256 + 7 * u64::from(list.room) + list.pixels) * 4);
+        assert_eq!(SunList::default().bytes(), 1024);
+        assert!(list.holds(SunList::of((1280, 720), sun_more_budget((1280, 720), 64)).expect("a list")));
+        assert!(!SunList::default().holds(list));
+        // none for no ray, for every pixel's three (too many to list) or
+        // for a view wider than a ray's word says
+        assert_eq!(SunList::of((2560, 1440), 0.0), None);
+        assert_eq!(SunList::of((2560, 1440), sun_more_budget((2560, 1440), SUN_MORE_MOST)), None);
+        assert_eq!(SunList::of((8192, 100), 1.0), None);
+        assert!(SunList::of((3840, 2160), sun_more_budget((3840, 2160), 64)).is_some());
+        // AURORA_RT_SUN_MORE_PASS
+        assert_eq!(sun_more_pass_named(None), SunMoreForced::Chosen);
+        assert_eq!(sun_more_pass_named(Some(" reuse ")), SunMoreForced::Reuse);
+        assert_eq!(sun_more_pass_named(Some("own")), SunMoreForced::Own);
+        assert_eq!(sun_more_pass_named(Some("alt")), SunMoreForced::Alternate);
+        assert_eq!(sun_more_pass_named(Some("on")), SunMoreForced::Chosen);
+        // the shader's side of the layout, and of the choice
+        let lights = include_str!("shaders/rt_lights.wgsl");
+        assert!(lights.contains(&format!("const MORE_COUNT: u32 = {}u;", SunList::COUNT)));
+        assert!(lights.contains(&format!("const MORE_ROOM: u32 = {}u;", SunList::ROOM)));
+        assert!(lights.contains(&format!("const TALLY_AT: u32 = {}u;", SunList::TALLY)));
+        assert!(lights.contains(&format!("const TALLY_SLOTS: u32 = {}u;", SunList::TALLY_SLOTS)));
+        assert!(lights.contains(&format!("const MORE_LIST_AT: u32 = {}u;", SunList::HEAD)));
+        assert!(2 * u64::from(SUN_ASK_SLOTS) <= SunList::COUNT && SunList::TALLY + 2 * SunList::TALLY_SLOTS <= SunList::HEAD);
+        assert!(lights.contains("atomicStore(&sun_asks[MORE_LIST_AT + first + k], id.x | (id.y << 13u) | (k << 26u));"));
+        assert!(
+            lights.contains("atomicStore(&sun_asks[MORE_LIST_AT + 7u * room + id.y * u32(params.screen.x) + id.x], (first << 3u) | n);")
+        );
+        // (a pixel's count on three bits, a ray's pixel on thirteen each way)
+        assert!(UNCOVERED_RAYS.max(SHARP_RAYS) < 8 && SunList::WIDEST < 1 << 13);
+        // the three phases of the one reuse: only the full one sends rays
+        // (line by line: a checkout may end the shader's lines otherwise)
+        assert!(lights.contains("fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {"));
+        assert!(lights.contains("    lights_reuse(id, PHASE_FULL);"));
+        assert!(lights.contains("fn cs_lights_reuse_list(@builtin(global_invocation_id) id: vec3<u32>) {"));
+        assert!(lights.contains("    lights_reuse(id, PHASE_LIST);"));
+        assert!(lights.contains("    lights_reuse(id, PHASE_ASK);"));
+        assert!(include_str!("shaders/rt_sun_ray.wgsl").contains("        sun_met_mask = true;"));
     }
 
     /// A lamp's sample says how many frames the share may average of the
