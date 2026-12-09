@@ -107,7 +107,9 @@ impl App {
             && let Some(login) = &self.world.login
         {
             let url = crate::grids::map_server(self.world.opensim_extras(), login.raw["map-server-url"].as_str());
-            far.map_server(url, self.net.runtime(), || self.net.caps_http());
+            // a web host (the map server), not a capability: like the world
+            // map's tiles, never the extra authorities of proxy.extra_ca_pem
+            far.map_server(url, self.net.runtime(), || self.net.web_http());
         }
         let mark = self.scene.land_mark();
         if far.land_changed(mark) {
