@@ -3404,10 +3404,10 @@ Transaction windows, with the same variable:
   field and hidden buttons, maximum amount.
 - `pay-vendor`, `pay-vendor-short` (#1869): a vendor with one L$ 180 price
   and no free amount, like CasperVend. With Contactless payment off
-  (Preferences › Aurora › Pay window), the price button pays at once (no
+  (Preferences › Just for fun, the default), the price button pays at once (no
   Pay button below it); `-short` starts with L$ 100: the button stays
   enabled and opens Buy L$ for the missing L$ 80, the window staying open.
-  With Contactless payment on (the default), the price is chosen already
+  With Contactless payment on, the price is chosen already
   and the terminal's card, or the Pay button, pays it at the end of its
   hold; short of L$, the same hold opens Buy L$. The window then says
   "Payment accepted" and closes by itself after 1.5 s.
@@ -8242,14 +8242,15 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   L$ 500, the confirmation asked above the threshold (Preferences ›
   Payments). `sent`: the end of a payment, with its message. `group`: the
   Northern Wolves group as the payee (its insignia on the card), without a
-  message field. With Preferences › Aurora › Pay window › Contactless
-  payment (on by default) the Aurora look shows its terminal in every mode:
-  hold the click on the card until the four lights are on, or press Pay,
-  which holds it; let go sooner and nothing is paid. `hold`: the terminal
-  drawn most of the way through a hold (the card on the reader, three
-  lights on), for a capture. `button`: the Pay button alone for this run,
-  as with the setting off; `classic`: the Legacy look for this run (the
-  shared settings are not changed by either). An object's payment is
+  message field. With Preferences › Just for fun › Contactless payment
+  (off by default) the Aurora look shows its terminal in every mode: hold
+  the click on the card until the four lights are on, or press Pay, which
+  holds it; let go sooner and nothing is paid. `terminal`: the terminal for
+  this run, as with the setting on. `hold`: the terminal drawn most of the
+  way through a hold (the card on the reader, three lights on), for a
+  capture. `button`: the Pay button alone for this run, as with the setting
+  off; `classic`: the Legacy look for this run (the shared settings are not
+  changed by any of them). An object's payment is
   `AURORA_DEMO_ACTIONS=pay`.
 - **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money tracker on twelve
   made-up transactions of the last 75 minutes (tips through an object,
