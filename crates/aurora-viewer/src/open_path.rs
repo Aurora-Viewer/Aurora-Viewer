@@ -156,6 +156,27 @@ mod url_tests {
         assert!(super::take_open_urls(&mut commands).is_empty());
     }
 
+    /// The viewer's frame takes the links out last, just before egui-winit
+    /// handles what is left: a link queued after it (Open media's) would
+    /// reach egui-winit's `webbrowser` again.
+    #[test]
+    fn the_frame_takes_the_links_after_every_one_it_queues() {
+        let app = include_str!("app.rs");
+        let app = app.split("\n#[cfg(test)]").next().unwrap_or(app);
+        let take = app
+            .find("take_open_urls(&mut full.platform_output.commands)")
+            .expect("the frame takes its links");
+        let handle = app
+            .find("handle_platform_output_with_event_loop(&gfx.window")
+            .expect("the frame hands its output to egui-winit");
+        assert!(take < handle);
+        assert!(
+            !app[take..handle].contains("OutputCommand::OpenUrl("),
+            "a link queued after the take"
+        );
+        assert!(!app[take..handle].contains("ctx.open_url("), "a link queued after the take");
+    }
+
     /// Nothing but a web page reaches the system: a file path, a program's
     /// scheme or a script never start anything (the launcher is not run).
     #[test]
