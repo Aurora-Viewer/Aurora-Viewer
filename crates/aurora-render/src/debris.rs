@@ -19,7 +19,7 @@
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::{DebrisKind, DebrisLook};
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec2, Vec3};
+use glam::{DVec2, Vec2, Vec3};
 
 /// A particle's bytes: four vec4 (debris_sim.wgsl's layout).
 pub const STRIDE: u64 = 64;
@@ -32,6 +32,25 @@ pub const VERTICES: u32 = 12;
 pub const REACH: f32 = 38.0;
 /// The canopy map's texels a side (`Canopy`): 80 m at about 31 cm.
 pub const CANOPY_PX: u32 = 256;
+
+/// The eddies' noise lattice repeats every this many cells along each axis
+/// (debris_sim.wgsl `ds_noise`), so their drift is sent wrapped to it.
+const EDDY_CELLS: f64 = 256.0;
+/// The eddies' lattice cells a metre (debris_sim.wgsl `ds_air` and the
+/// motes' swirl): the air's, then the dust motes' finer one.
+const EDDY_SCALE: [f64; 2] = [0.18, 0.35];
+
+/// How far the eddy fields have drifted with the wind (`run`: the wind
+/// integrated over time, m), in each field's lattice cells, wrapped to the
+/// lattice's period (exact, so seamless) to keep f32 precision: xy the
+/// air's (`ds_air`), zw the motes'. The eddies once sat at the wind now
+/// times the clock, so every gust moved the whole field by the change times
+/// thousands of seconds: the debris swept one way and swung back.
+pub fn eddy_drift(run: DVec2) -> [f32; 4] {
+    let at = |scale: f64| (run * scale).map(|v| v.rem_euclid(EDDY_CELLS)).as_vec2();
+    let (air, motes) = (at(EDDY_SCALE[0]), at(EDDY_SCALE[1]));
+    [air.x, air.y, motes.x, motes.y]
+}
 
 /// debris_sim.wgsl `FLAG_*`.
 const FLAG_STREAM: u32 = 1;
@@ -106,6 +125,7 @@ struct DebrisU {
     wind: [f32; 4],
     look: [u32; 4],
     rates: [f32; 4],
+    drift: [f32; 4],
 }
 
 pub struct Debris {
@@ -124,6 +144,9 @@ pub struct Debris {
     pool: u32,
     frame: u32,
     kind: Option<DebrisKind>,
+    /// The wind integrated over the steps run (m; f64, never wrapped): how
+    /// far the eddies have drifted (`eddy_drift`).
+    run: DVec2,
 }
 
 impl Debris {
@@ -293,6 +316,7 @@ impl Debris {
             pool,
             frame: 0,
             kind: None,
+            run: DVec2::ZERO,
         }
     }
 
@@ -325,7 +349,8 @@ impl Debris {
 
     /// One step of the simulation: spawn into free slots, move the rest.
     /// `wind` the weather's wind now (m/s), `gust` where it stands between
-    /// its lulls and gusts, `clock` seconds, `dt` this frame's step.
+    /// its lulls and gusts, `clock` seconds (the eddies' churn), `dt` this
+    /// frame's step (the eddies drift by the wind over it).
     #[allow(clippy::too_many_arguments)]
     pub fn encode(
         &mut self,
@@ -349,6 +374,9 @@ impl Debris {
         }
         self.frame = self.frame.wrapping_add(1);
         let dt = dt.clamp(0.0, 0.1);
+        if wind.is_finite() {
+            self.run += wind.as_dvec2() * f64::from(dt);
+        }
         let share = wanted_share(look, wind, gust);
         let mut flags = 0;
         if look.stream {
@@ -365,6 +393,7 @@ impl Debris {
                 let (near, far) = spawn_ring(look.kind);
                 [spawn_chance(share, mean_life(look.kind), dt), near, far, look.size.clamp(0.5, 2.0)]
             },
+            drift: eddy_drift(self.run),
         };
         queue.write_buffer(&self.params, 0, bytemuck::bytes_of(&u));
         let frame_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -424,6 +453,31 @@ pub const FLOOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_eddies_drift_by_the_wind_run_wrapped_seamlessly() {
+        // a whole period of either lattice later, the same field
+        let run = DVec2::new(123.4, -56.7);
+        // (25.6 km: 18 periods of the air's lattice, 256 / 0.18 m, and 35
+        // of the motes', 256 / 0.35 m)
+        let period = 25_600.0;
+        let later = eddy_drift(run + DVec2::new(period, -2.0 * period));
+        let now = eddy_drift(run);
+        for (a, b) in now.iter().zip(later) {
+            let d = (a - b).abs();
+            assert!(d < 1e-3 || (d - EDDY_CELLS as f32).abs() < 1e-3, "{now:?} {later:?}");
+        }
+        // in range, and the air's field at 0.18 of a cell a metre
+        assert!(now.iter().all(|v| (0.0..EDDY_CELLS as f32).contains(v)));
+        assert!((now[0] - 123.4 * 0.18).abs() < 1e-4);
+        assert!((now[1] - (256.0 - 56.7 * 0.18)).abs() < 1e-3);
+        // after hours of a gale the drift keeps its precision: a step of a
+        // frame moves it by the wind's step, not by noise
+        let far = DVec2::new(20.0 * 36_000.0, 0.0);
+        let step = DVec2::new(20.0 / 60.0, 0.0);
+        let moved = (eddy_drift(far + step)[0] - eddy_drift(far)[0]).rem_euclid(EDDY_CELLS as f32);
+        assert!((moved - (20.0 / 60.0 * 0.18) as f32).abs() < 1e-4, "{moved}");
+    }
 
     #[test]
     fn spawning_keeps_the_wanted_share_alive() {
