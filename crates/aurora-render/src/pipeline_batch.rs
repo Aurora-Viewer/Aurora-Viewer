@@ -1,7 +1,7 @@
 //! The scene's pipelines compiled together on worker threads
-//! (`Backend::make_pipelines`). A new build's first start finds no pipeline
-//! of its own in the cache (its identity names the build,
-//! `pipeline_cache.rs`): one after another on the making thread, the driver
+//! (`Backend::make_pipelines`). A first start, or that of a build whose
+//! shaders all changed, finds no pipeline of its own in the cache
+//! (`pipeline_cache.rs`): one after another on the making thread, the driver
 //! took 11 s for them on a fast PC, and over the 90 s an update's helper
 //! waits for the first frame on slower ones, which then rolled the update
 //! back. Drivers compile pipelines on several threads at once.
