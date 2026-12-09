@@ -214,6 +214,7 @@ impl EnvironmentUi {
         sea: &mut crate::weather::sea::SeaSettings,
         water: &mut crate::settings::WaterEffectsSettings,
         sea_now: &aurora_render::water_sea::Sea,
+        auto: &crate::weather::auto::AutoWeather,
     ) -> Vec<EnvAction> {
         let mut out = Vec::new();
         let screen = ctx.content_rect();
@@ -255,7 +256,7 @@ impl EnvironmentUi {
             }
         }
         let mut weather_open = self.weather_open;
-        self.show_weather(ctx, p, weather, sea, water, sea_now, &mut weather_open);
+        self.show_weather(ctx, p, weather, sea, water, sea_now, auto, &mut weather_open);
         self.weather_open = weather_open;
         out
     }
@@ -275,6 +276,7 @@ impl EnvironmentUi {
         sea: &mut crate::weather::sea::SeaSettings,
         water: &mut crate::settings::WaterEffectsSettings,
         sea_now: &aurora_render::water_sea::Sea,
+        auto: &crate::weather::auto::AutoWeather,
         open: &mut bool,
     ) {
         if !*open {
@@ -313,7 +315,7 @@ impl EnvironmentUi {
                 });
                 return None;
             }
-            Some(super::weather_window::body(ui, p, weather))
+            Some(super::weather_window::body(ui, p, weather, auto))
         });
         if let Some(actions) = actions.flatten() {
             self.weather_clean |= actions.clean;

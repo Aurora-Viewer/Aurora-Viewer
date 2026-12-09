@@ -1,6 +1,7 @@
 //! The weather of this viewer: what the Environment window's "Weather"
 //! section sets, kept in the settings. It is drawn for your view only.
 
+pub mod auto;
 pub mod sea;
 use glam::Vec2;
 use serde::{Deserialize, Serialize};
@@ -220,6 +221,9 @@ pub struct WeatherSettings {
     pub debris_pictures_leaves: Vec<std::path::PathBuf>,
     pub debris_pictures_paper: Vec<std::path::PathBuf>,
     pub quality: WeatherQuality,
+    /// "Let Aurora decide the weather for you" (weather/auto): the Auto
+    /// card's switch, what it decides and its limits.
+    pub auto: auto::AutoSettings,
     /// The user's own presets (weather/presets.rs).
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub saved: Vec<SavedWeather>,
@@ -293,6 +297,7 @@ impl Default for WeatherSettings {
             debris_pictures_leaves: Vec::new(),
             debris_pictures_paper: Vec::new(),
             quality: WeatherQuality::High,
+            auto: auto::AutoSettings::default(),
             saved: Vec::new(),
             touched: false,
             former_region_weather: None,
@@ -345,6 +350,10 @@ impl WeatherSettings {
         }
         if !w.touched && env_northern_lights().is_some_and(|l| l.on) {
             w.enabled = true;
+        }
+        if !w.touched && auto::env_on() {
+            w.enabled = true;
+            w.auto.on = true;
         }
         if !w.touched && fog::env_fog().is_some() {
             w.enabled = true;

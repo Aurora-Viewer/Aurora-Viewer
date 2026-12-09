@@ -1209,6 +1209,11 @@ pub struct TextureStreamer {
     foliage_excluded: std::collections::HashSet<Uuid>,
     /// Textures always taken as foliage: the Linden trees'.
     foliage_forced: std::collections::HashSet<Uuid>,
+    /// The auto weather's ground (`weather::auto::measure`): the textures
+    /// whose mean colour is wanted (the ground's layers), and those
+    /// measured, kept for the session.
+    colour_wanted: std::collections::HashSet<Uuid>,
+    colour_by_id: HashMap<Uuid, [f32; 3]>,
     pub(super) pick_masks: HashMap<Uuid, PickMask>,
     /// Per slot: the decoded image has an alpha channel (LL sends such
     /// faces to the alpha pool when rigged or glowing, even if opaque).
@@ -1713,6 +1718,8 @@ impl TextureStreamer {
             foliage_by_id: HashMap::new(),
             foliage_excluded: std::collections::HashSet::new(),
             foliage_forced: std::collections::HashSet::new(),
+            colour_wanted: std::collections::HashSet::new(),
+            colour_by_id: HashMap::new(),
             alpha_channel_by_slot: Vec::new(),
             cache_dir,
             local_slots: HashMap::new(),
@@ -2626,6 +2633,20 @@ impl TextureStreamer {
                 self.alpha_changes.push(slot);
             }
         }
+    }
+
+    /// The auto weather: measure `id`'s mean colour when it is decoded (a
+    /// ground layer's texture; `colour_of`).
+    pub fn want_colour(&mut self, id: Uuid) {
+        if !id.is_nil() {
+            self.colour_wanted.insert(id);
+        }
+    }
+
+    /// The mean colour (sRGB, 0..1) of a texture `want_colour` asked for,
+    /// once decoded.
+    pub fn colour_of(&self, id: &Uuid) -> Option<[f32; 3]> {
+        self.colour_by_id.get(id).copied()
     }
 
     /// Aurora Weather: `id` (in `slot`) is foliage whatever the classifier
@@ -4231,6 +4252,16 @@ impl TextureStreamer {
                             leafy
                         }),
                     };
+            // the ground's mean colour, from a level of 16 px or more (a
+            // finer one comes later otherwise)
+            if self.colour_wanted.contains(&u.id)
+                && !self.colour_by_id.contains_key(&u.id)
+                && let Some((px, w, h)) = super::jobs::foliage_level(&u.mips)
+                && w.max(h) >= 16
+                && let Some(colour) = super::jobs::mean_colour(&px)
+            {
+                self.colour_by_id.insert(u.id, colour);
+            }
             let slot = e.slot as usize;
             if slot >= self.foliage_by_slot.len() {
                 self.foliage_by_slot.resize(slot + 1024, false);

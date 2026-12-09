@@ -785,6 +785,16 @@ impl EnvSelector {
         self.region.as_ref().map(|r| (r.length, r.offset))
     }
 
+    /// Length and offset (s) of the day where the agent stands: the
+    /// parcel's day, else the region's, else the default day's (the auto
+    /// weather's sky day, `weather::auto`).
+    pub fn day_timing(&self) -> (f64, f64) {
+        self.parcel
+            .as_ref()
+            .or(self.region.as_ref())
+            .map_or((eep::DEFAULT_DAY_LENGTH, eep::DEFAULT_DAY_OFFSET), |s| (s.length, s.offset))
+    }
+
     /// Where sky tracks 1..=4 start (LLEnvironment::getRegionAltitudes).
     pub fn altitudes(&self) -> [f32; 4] {
         self.altitudes

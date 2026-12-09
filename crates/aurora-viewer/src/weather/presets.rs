@@ -29,8 +29,10 @@ pub enum CurrentPreset {
 impl WeatherSettings {
     /// What a preset never changes, taken from `own`: how well and how far
     /// the weather is drawn (this computer's choice, not the weather's),
-    /// the textures that are not foliage, and the saved presets.
+    /// the textures that are not foliage, the auto mode and its limits, and
+    /// the saved presets.
     fn keep_own(&mut self, own: &WeatherSettings) {
+        self.auto.clone_from(&own.auto);
         self.quality = own.quality;
         self.puddle_distance = own.puddle_distance;
         self.snow_distance = own.snow_distance;
