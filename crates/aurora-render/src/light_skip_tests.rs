@@ -191,7 +191,8 @@ fn rule(v: vec4<f32>) -> f32 {
     return f32(out);
 }";
     assert!(
-        object.contains("if (!(black || (plain && dot(m.n, frame.sun_dir.xyz) <= 0.0))) {"),
+        object.contains("let away = dot(m.n, frame.sun_dir.xyz) <= 0.0;")
+            && object.contains("if (!(black || (plain && away) || lean_away)) {"),
         "shade_material asks the question the rule above answers"
     );
     let faces = faces(&[0.0, 0.4, 1.0, 1.4]);
