@@ -2501,6 +2501,28 @@ impl GpuTimer {
                                 times[1 + e.len()..].copy_from_slice(&d);
                                 self.compare.add(self.slot_prepass[slot].get(), times);
                             }
+                        } else {
+                            let span = |a: u32, b: u32| {
+                                let v = if ts[a as usize] > 0 && ts[b as usize] > ts[a as usize] { ms(a, b) } else { 0.0 };
+                                if v.is_finite() && v >= 0.0 && v < 500.0 { v } else { 0.0 }
+                            };
+                            let sh = span(MARK_SHADOW_BEGIN, MARK_SHADOWS_END) + span(MARK_SHADOWS_END, MARK_DEPTH_END);
+                            let ssao = span(MARK_DEPTH_END, MARK_SSAO_END);
+                            let obj = span(MARK_TERRAIN_END, MARK_OBJECTS_END);
+                            let tr = span(MARK_GLOW_END, MARK_BLEND_END);
+                            let used = sh + ssao + obj + tr;
+                            let post = if all.is_finite() && all >= used && all < 500.0 { all - used } else { 0.0 };
+                            if !(all.is_finite() && all >= 0.0 && all < 500.0) {
+                                self.last_ms = Some(used);
+                            }
+                            let mut e = [0.0; GpuElement::ALL.len()];
+                            e[GpuElement::ShadowsDepth as usize] = sh;
+                            e[GpuElement::Effects as usize] = ssao;
+                            e[GpuElement::Objects as usize] = obj;
+                            e[GpuElement::Transparent as usize] = tr;
+                            e[GpuElement::Post as usize] = post;
+                            self.last_elements = Some(e);
+                            self.last_ssao = Some(ssao);
                         }
                     }
                 }
@@ -2858,6 +2880,15 @@ fn ts_begin(t: &Option<GpuTimer>) -> Option<wgpu::RenderPassTimestampWrites<'_>>
         query_set: &t.query_set,
         beginning_of_pass_write_index: Some(0),
         end_of_pass_write_index: None,
+    })
+}
+
+fn ts_span(t: &Option<GpuTimer>, a: Option<u32>, b: Option<u32>) -> Option<wgpu::RenderPassTimestampWrites<'_>> {
+    if a.is_none() && b.is_none() { return None; }
+    t.as_ref().filter(|t| !t.marks).map(|t| wgpu::RenderPassTimestampWrites {
+        query_set: &t.query_set,
+        beginning_of_pass_write_index: a,
+        end_of_pass_write_index: b,
     })
 }
 
@@ -4132,6 +4163,7 @@ fn begin_scene_b<'a>(
         last,
         write_depth.then_some(wgpu::StoreOp::Store),
         t.depth_msaa.as_ref().unwrap_or(&t.depth_ss),
+        None,
     )
 }
 
@@ -4143,6 +4175,7 @@ fn begin_scene_b_into<'a>(
     label: &'static str,
     last: bool,
     into: Option<&'a wgpu::TextureView>,
+    ts: Option<wgpu::RenderPassTimestampWrites<'a>>,
 ) -> wgpu::RenderPass<'a> {
     match (&t.color_msaa, into) {
         (Some(msaa), Some(into)) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -4161,7 +4194,7 @@ fn begin_scene_b_into<'a>(
                 depth_ops: None,
                 stencil_ops: None,
             }),
-            timestamp_writes: None,
+            timestamp_writes: ts,
             occlusion_query_set: None,
             multiview_mask: None,
         }),
@@ -4179,6 +4212,7 @@ fn begin_scene_b_on<'a>(
     last: bool,
     depth_store: Option<wgpu::StoreOp>,
     depth: &wgpu::TextureView,
+    ts: Option<wgpu::RenderPassTimestampWrites<'a>>,
 ) -> wgpu::RenderPass<'a> {
     let (view, resolve) = match &t.color_msaa {
         Some(msaa) => (msaa, Some(&t.color)),
@@ -4208,7 +4242,7 @@ fn begin_scene_b_on<'a>(
             }),
             stencil_ops: None,
         }),
-        timestamp_writes: None,
+        timestamp_writes: ts,
         occlusion_query_set: None,
         multiview_mask: None,
     })
@@ -17524,8 +17558,9 @@ impl Backend {
             } else {
                 ONE_PASS
             };
+            let n_sh = passes.len();
             for (i, steps) in passes.iter().enumerate() {
-                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { None };
+                let ts = if i == 0 && take_first() { ts_begin(&self.timer) } else { ts_span(&self.timer, (i == 0).then_some(MARK_SHADOW_BEGIN), (i + 1 == n_sh).then_some(MARK_SHADOWS_END)) };
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("shadow"),
                     color_attachments: &[],
@@ -18004,7 +18039,7 @@ impl Backend {
             self.occlusion.encode_prepare(&self.device, &mut encoder, &self.indirect);
         }
         {
-            let ts = if take_first() { ts_begin(&self.timer) } else { None };
+            let ts = if take_first() { ts_begin(&self.timer) } else { ts_span(&self.timer, Some(MARK_SHADOWS_END), Some(MARK_DEPTH_END)) };
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("depth prepass"),
                 color_attachments: normal_target(wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT)).as_slice(),
@@ -20276,7 +20311,7 @@ impl Backend {
                 .filter(|_| water_over_wet && rain_wet && rg.water.1 > 0);
             // (multisampled, that part resolves straight into the copy)
             let into = water_copy.map(|(_, (_, copy))| copy);
-            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && water_copy.is_none(), into);
+            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && water_copy.is_none(), into, ts_span(&self.timer, Some(MARK_GLOW_END), (!split && !st_on).then_some(MARK_BLEND_END)));
             bind_mesh(&mut pass, &self.groups.b);
             let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
             if let (true, Some(ssr), Some(gbg)) = (self.settings.ssr, ssr_pipe, &self.gbuf_group) {
@@ -20439,7 +20474,7 @@ impl Backend {
                 };
                 draw_covered(&mut pass, pipe, rigged, 0, min);
             }
-            let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b blend", true, false);
+            let mut pass = begin_scene_b_on(&mut encoder, &self.targets, "scene b blend", true, None, self.targets.depth_msaa.as_ref().unwrap_or(&self.targets.depth_ss), ts_span(&self.timer, None, Some(MARK_BLEND_END)));
             bind_mesh(&mut pass, &self.groups.b);
             rest(&mut pass);
         }
@@ -20541,7 +20576,7 @@ impl Backend {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
                         let mut pass =
-                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
+                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers, None);
                         bind_mesh(&mut pass, &self.groups.blend);
                         blended(&mut pass, &self.pipelines.blend_depth, 0, n_depth, Coverage::All);
                     }
@@ -20577,7 +20612,7 @@ impl Backend {
                         let scene_depth = t.depth_msaa_tex.as_ref().unwrap_or(&t.depth_ss_tex);
                         encoder.copy_texture_to_texture(scene_depth.as_image_copy(), layers_tex.as_image_copy(), scene_depth.size());
                         let mut pass =
-                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers);
+                            begin_scene_b_on(&mut encoder, t, "scene b rigged blend", false, Some(wgpu::StoreOp::Discard), layers, None);
                         bind_mesh(&mut pass, &self.groups.blend);
                         let mut from = 0;
                         for end in lists.blend_depth_runs.iter().map(|&e| e.min(n_depth)).chain([n_depth]) {
@@ -20639,7 +20674,7 @@ impl Backend {
             }
         }
         if split {
-            let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b blend", true, false);
+            let mut pass = begin_scene_b_on(&mut encoder, &self.targets, "scene b blend", true, false, self.targets.depth_msaa.as_ref().unwrap_or(&self.targets.depth_ss), ts_span(&self.timer, None, Some(MARK_BLEND_END)));
             bind_mesh(&mut pass, &self.groups.b);
             if let Some(order) = exact {
                 // the fronts sorted and laid over what is drawn

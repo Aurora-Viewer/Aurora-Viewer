@@ -308,7 +308,8 @@ impl PerfData {
                 smooth(&mut avg, &now, k);
                 Some(avg)
             }
-            (now, _) => now,
+            (Some(now), None) => Some(now),
+            (None, prev) => prev,
         };
         self.gpu_by_pass = render.gpu_by_pass;
         self.gpu_total = match (render.gpu_ms, self.gpu_total) {
