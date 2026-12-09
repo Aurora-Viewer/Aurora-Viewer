@@ -5879,13 +5879,13 @@ impl World {
         if heard_from(kind, self.status.dnd) {
             self.last_speaker = Some(c.source_id);
         }
-        // the bubble above the speaker's head: residents only, ourselves
-        // included, never while we are in do not disturb
-        // (process_chat_from_simulator, LLVOAvatar::addChat). An object's
-        // said, whispered or shouted line goes to the bubbles above objects
-        // by the same rules: neither Firestorm nor the Second Life viewer
-        // has them (only an avatar gets addChat there). Its owner's
-        // llOwnerSay, llRegionSayTo and the debug channel stay in the chat.
+        // the bubbles: a resident's line (ourselves included) above their
+        // head, never while we are in do not disturb
+        // (process_chat_from_simulator, LLVOAvatar::addChat); an object's
+        // said, whispered or shouted line above it, by the same rules, in a
+        // store of its own (the reference viewers have no such bubbles: only
+        // an avatar gets addChat there). llOwnerSay, llRegionSayTo and the
+        // debug channel stay in the chat.
         let dnd = self.status.dnd;
         let store = match kind {
             ChatKind::Local(_) | ChatKind::Own(_) => Some(&mut self.bubble_chat),

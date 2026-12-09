@@ -20636,8 +20636,12 @@ impl App {
                     self.settings.immersive_name_tags,
                     self.settings.show_name_tags,
                 );
-                // under the name tags and the floating texts; immersive mode
-                // without name tags hides them with the residents' bubbles
+                // our own tag, and our own attachments' bubbles: not in
+                // mouselook nor the animation editor
+                let show_own = !self.camera.mouselook() && !(self.avatar_studio.active && self.avatar_studio.animation_editor);
+                // the bubbles above objects, under the name tags and the
+                // floating texts; immersive mode without name tags hides them
+                // with the residents' bubbles
                 if !bare && avatar_tags != ui::hud::AvatarTags::Hidden && self.object_chat_bubbles() {
                     ui::hud::object_bubbles(
                         &ctx,
@@ -20646,6 +20650,7 @@ impl App {
                         projector,
                         self.camera.position,
                         &self.settings,
+                        show_own,
                         !classic_tags,
                     );
                 }
@@ -20661,7 +20666,7 @@ impl App {
                         &self.scene,
                         projector,
                         self.camera.position,
-                        !self.camera.mouselook() && !(self.avatar_studio.active && self.avatar_studio.animation_editor),
+                        show_own,
                         avatar_tags,
                         &self.settings,
                         &mut self.name_tag_visibility,

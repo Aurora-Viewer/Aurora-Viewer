@@ -497,10 +497,14 @@ fn text_anchor(pos: Vec3, scale: Vec3, eye: Vec3) -> Vec3 {
 /// The chat bubbles above the objects that speak (Preferences › Chat,
 /// `object_chat_bubbles`, off; `chat_bubbles::object_layout`), an Aurora
 /// option: where the object's floating text stands, above that text while
-/// it shows, far first. `plate`: in glass, as under the name plates; else
-/// the classic tags' flat card. Painted before `draw`, so that the name
-/// tags and the floating texts stay over them; the scene hides what it has
-/// in front of them, as it does a name tag.
+/// it shows, far first. A child prim without a text of its own speaks from
+/// under its root's (the vendor's script in a child, the text on the root:
+/// the root's anchor and text, as `text_highlighted` takes them together).
+/// `show_own`: our own attachments' bubbles too (not in mouselook nor the
+/// animation editor, as our own tag). `plate`: in glass, as under the name
+/// plates; else the classic tags' flat card. Painted before `draw`, so that
+/// the name tags and the floating texts stay over them; the scene hides
+/// what it has in front of them, as it does a name tag.
 #[allow(clippy::too_many_arguments)]
 pub fn object_bubbles(
     ctx: &egui::Context,
@@ -509,29 +513,48 @@ pub fn object_bubbles(
     proj: &Projector,
     eye: Vec3,
     settings: &crate::settings::Settings,
+    show_own: bool,
     plate: bool,
 ) {
     let chat = &world.object_bubble_chat;
     let now = Instant::now();
     let painter = world_painter(ctx);
+    let objects = &world.objects;
     let mut bubbles = Vec::new();
     for id in chat.speakers(now) {
-        let Some(idx) = world.objects.index_of_uuid(&id) else {
+        let Some(idx) = objects.index_of_uuid(&id) else {
             continue;
         };
-        let Some(o) = world.objects.get(idx) else {
+        let Some(o) = objects.get(idx) else {
             continue;
         };
         if !world.parcel_object_visible(idx) || !crate::snapshot::isolate::object_visible(world, idx) || world.is_local_copy(&id) {
             continue;
         }
-        let Some((pos, _, hud)) = Scene::object_transform(world, idx, now, 0) else {
+        let root = objects.linkset_root(idx);
+        let ours = objects
+            .get(root)
+            .and_then(|r| objects.parent_of(r))
+            .and_then(|a| objects.get(a))
+            .is_some_and(|a| a.is_avatar() && a.full_id == world.agent_id);
+        if ours && !show_own {
+            continue;
+        }
+        // the prim whose floating text the bubble rises over, and from
+        let text_idx = match objects.get(root) {
+            Some(r) if o.text.is_empty() && !r.text.is_empty() => root,
+            _ => idx,
+        };
+        let Some(t) = objects.get(text_idx) else {
+            continue;
+        };
+        let Some((pos, _, hud)) = Scene::object_transform(world, text_idx, now, 0) else {
             continue;
         };
         if hud {
             continue;
         }
-        let at = text_anchor(pos, o.scale, eye);
+        let at = text_anchor(pos, t.scale, eye);
         let d = at.distance(eye);
         let Some(bubble) = super::chat_bubbles::object_layout(&painter, p, world, chat, now, id, d) else {
             continue;
@@ -539,12 +562,17 @@ pub fn object_bubbles(
         let Some((sp, _)) = proj.project(at) else {
             continue;
         };
-        // over the object's floating text, while `draw` shows it
-        let shown = o.text_color[3] != 0
-            && d <= settings.floating_text_fade_distance + settings.floating_text_fade_range
-            && world.rlva.hover_visible(id, false);
-        let text = if shown && !o.text.is_empty() {
-            super::floating_text::height(ctx, hover_text(world, id, false, &o.text), 12.0)
+        // over the floating text while `draw` paints it: its fade, and
+        // nothing once too faint for `floating_text::paint` (alpha under 3)
+        let (fade_distance, fade_range) = (settings.floating_text_fade_distance, settings.floating_text_fade_range);
+        let fade = if d > fade_distance {
+            (1.0 - (d - fade_distance) / fade_range).max(0.0)
+        } else {
+            1.0
+        };
+        let shown = !t.text.is_empty() && f32::from(t.text_color[3]) * fade >= 3.0 && world.rlva.hover_visible(t.full_id, false);
+        let text = if shown {
+            super::floating_text::height(ctx, hover_text(world, t.full_id, false, &t.text), 12.0)
         } else {
             0.0
         };
