@@ -103,6 +103,8 @@ mod lsl_keywords;
 #[cfg(target_os = "macos")]
 mod mac_quit;
 #[cfg(target_os = "macos")]
+mod mac_start_cover;
+#[cfg(target_os = "macos")]
 mod mac_window_menu;
 mod machine_id;
 mod media;

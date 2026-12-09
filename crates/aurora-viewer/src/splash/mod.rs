@@ -35,8 +35,11 @@
 //!
 //! Not on macOS: the main window is visible from its creation there (Metal
 //! presents into a visible layer), and a second process would add a second
-//! icon to the Dock. `AURORA_SPLASH=0` turns it off; automated captures
-//! (`AURORA_CAPTURE`) have none unless `AURORA_SPLASH_CAPTURE` asks for it.
+//! icon to the Dock. The window itself shows the start's step there, on a
+//! cover laid over it until its first frame (`mac_start_cover.rs`).
+//! `AURORA_SPLASH=0` turns either off; automated captures
+//! (`AURORA_CAPTURE`) have no splash unless `AURORA_SPLASH_CAPTURE` asks
+//! for it.
 
 pub mod progress;
 mod window;
@@ -261,6 +264,8 @@ pub fn settings() {
 /// The viewer's window showed its first frame: the splash closes.
 pub fn shown() {
     VIEWER.store(ViewerPhase::Shown as u8, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    crate::mac_start_cover::hide();
     let started = STARTED.get().copied();
     match (SHOWN_MS.load(Ordering::Relaxed), started) {
         (0, Some(t)) => log::info!(
@@ -279,6 +284,8 @@ pub fn shown() {
 /// message that says so.
 pub fn close() {
     CLOSE.store(true, Ordering::Relaxed);
+    #[cfg(target_os = "macos")]
+    crate::mac_start_cover::hide();
 }
 
 /// The splash process, then its steps until the viewer shows.

@@ -34,6 +34,8 @@ impl App {
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
+        #[cfg(target_os = "macos")]
+        crate::mac_start_cover::show(&window);
         Ok(window)
     }
 
