@@ -7950,7 +7950,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_SLURLS=1\|offer` | Place links with their region rating badges, one region looked up |
 | `AURORA_DEMO_APPLINKS=1\|actions\|preview\|<command>[:restore]` | URI examples, visible action markers, their previews or a minimize/reopen scenario |
 | `AURORA_DEMO_EXPERIENCE=1\|auto\|profile\|blocked\|walk\|arrive\|edit\|scenes\|leave` | Experiences asking: a door to click, a pad to walk into, a parcel greeter on arrival; `scenes`: an experience's environment pushes, then its clear; `leave`: a parcel that refuses it ends its environment; also fills Me › Experiences; `edit` opens the club experience's Edit tab |
-| `AURORA_DEMO_CONTACTS=<tab>` | Contacts tab of Conversations (`lost`: the dead end a restart used to leave) |
+| `AURORA_DEMO_CONTACTS=<tab>` | Contacts tab of Conversations (`lost`: the dead end a restart used to leave; `online-menu`: the menu of several selected friends) |
 | `AURORA_DEMO_RIGHTS_DELAY_MS=<ms>\|lost` | How late the demo server answers a friend rights change (800 by default) |
 | `AURORA_DEMO_CONTACTS_FILTER=<query>` | Prefills the groups filter of Contacts (with `AURORA_DEMO_CONTACTS=groups`) |
 | `AURORA_DEMO_SET_NOTICES=config\|config-responses\|config-bottom\|chat` | A contact set's own online notices and automatic responses |
@@ -11896,7 +11896,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   1536 the position too, with `rights` the forbidden rights are named at
   1536 and all of them at 1920. With `AURORA_DEMO_NOTIFS=1`, frame 1160:
   the bell's red counter.
-- **`AURORA_DEMO_CONTACTS=friends|groups|sets|detached|add|hidden|empty|conference|map|invite|lost|sheet|collapsed|groups-sheet|groups-collapsed`**: Contacts
+- **`AURORA_DEMO_CONTACTS=friends|groups|sets|detached|add|hidden|empty|conference|map|invite|lost|sheet|collapsed|groups-sheet|groups-collapsed|online-menu`**: Contacts
   tab of Conversations on Friends, Groups or Contact sets (demo contact
   sets and nicknames), the detached Contacts window, or the resident
   picker of "Add…". `sheet` opens Friends in a Conversations window
@@ -11919,7 +11919,13 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   conference), `map` one friend who shares their location (Map enabled), `invite`
   the first group where we may invite, on the Groups tab (Invite enabled; add
   `AURORA_DEMO_GROUP_PROFILE=officer`, a plain member may not invite), at frame 600;
-  add `AURORA_DEMO_PEOPLE=legacy` to see the classic buttons. The saved preference defaults to off
+  add `AURORA_DEMO_PEOPLE=legacy` to see the classic buttons. `online-menu`, with
+  `AURORA_DEMO_PEOPLE=legacy`, selects the online friends as `conference`
+  does and right-clicks the first of them at frame 701 (capture at 780): the
+  menu ends with "Online status visible to the selected friends" (all of
+  them at once) and "Invisible to all friends" (the Invisible status,
+  #2846). A right box clicked on a selected row then sets every
+  selected friend. The saved preference defaults to off
   (Preferences > Chat > Show the Contacts tab).
 - **`AURORA_DEMO_RIGHTS_DELAY_MS=<ms>|lost`**: how late the demo server
   answers a change of the rights given to a friend (ChangeUserRights), 800

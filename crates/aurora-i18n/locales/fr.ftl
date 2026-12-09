@@ -2664,6 +2664,8 @@ ui-context-multi-add-friends = Ajouter en amis
 ui-context-multi-remove-friends = Retirer des amis
 ui-context-multi-im = Conversation de groupe
 ui-context-multi-render-settings = Réglages d'affichage
+ui-context-online-status-visible-to-selected-friends = Statut connecté visible pour les amis sélectionnés
+ui-context-invisible-to-all-friends = Invisible pour tous les amis
 ui-call-in-progress = Appel en cours
 ui-call-ringing = Appel entrant : répondez dans la bande sous l'en-tête
 ui-call-volume-of = Volume de { $name }
@@ -9362,6 +9364,8 @@ ui-display-name-your-display-name-must-contain-characters-other-than-punctuation
 ui-display-name-your-name-is-not-yet-known = Votre nom n'est pas encore connu…
 ui-contacts-do-you-want-to-revoke-s-edit-permissions = { "Voulez-vous retirer les droits de modification à " }{ $value0 }{ " ?" }
 ui-contacts-do-you-want-to-remove-multiple-residents-from-your = Voulez-vous supprimer plusieurs résidents de votre liste d'amis ?
+ui-contacts-grant-modify-rights-selected = Lorsque vous accordez des droits de modification à d’autres résidents, vous leur permettez de changer, supprimer ou prendre n’importe lequel de vos objets dans Second Life. Réfléchissez bien avant d’accorder ces droits.{ "\u000A" }Voulez-vous vraiment accorder des droits de modification aux résidents sélectionnés ?
+ui-contacts-revoke-modify-rights-selected = Voulez-vous retirer les droits de modification aux résidents sélectionnés ?
 ui-contacts-do-you-want-to-remove-from-your-friends-list = { "Voulez-vous supprimer " }{ $value0 }{ " de votre liste d'amis ?" }
 ui-places-do-you-really-want-to-clear-your-teleport-history = Voulez-vous vraiment supprimer votre historique des téléportations ?
 ui-context-do-you-really-want-to-teleport-to = { "Voulez-vous vraiment vous téléporter jusqu'à " }{ $region }{ " ?" }

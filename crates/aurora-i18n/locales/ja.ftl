@@ -2592,6 +2592,8 @@ ui-context-multi-add-friends = フレンドに追加
 ui-context-multi-remove-friends = フレンドから削除
 ui-context-multi-im = グループ会話
 ui-context-multi-render-settings = 描画設定
+ui-context-online-status-visible-to-selected-friends = 選択したフレンドにオンライン状況を表示
+ui-context-invisible-to-all-friends = すべてのフレンドに非表示
 ui-call-in-progress = 通話中
 ui-call-ringing = 着信：頭の下の帯で応答してください
 ui-call-volume-of = { $name }の音量
@@ -9240,6 +9242,8 @@ ui-display-name-your-display-name-must-contain-characters-other-than-punctuation
 ui-display-name-your-name-is-not-yet-known = 名前はまだわかりません…
 ui-contacts-do-you-want-to-revoke-s-edit-permissions = { $value0 }{ "の編集権限を取り消してもよろしいですか？" }
 ui-contacts-do-you-want-to-remove-multiple-residents-from-your = 複数の住人をフレンドリストから削除してもよろしいですか？
+ui-contacts-grant-modify-rights-selected = 修正の権限を与えると、他の住人があなたのSecond Lifeのオブジェクトを変更、削除、または取得できるようになります。権限を与える前によく考えてください。{ "\u000A" }本当に選択した住人に修正の権限を与えますか？
+ui-contacts-revoke-modify-rights-selected = 選択した住人の修正の権限を取り消してもよろしいですか？
 ui-contacts-do-you-want-to-remove-from-your-friends-list = { $value0 }{ "をフレンドリストから削除しますか？" }
 ui-places-do-you-really-want-to-clear-your-teleport-history = 本当にテレポートの履歴を消去しますか？
 ui-context-do-you-really-want-to-teleport-to = { "本当に" }{ $region }{ "にテレポートしてもよろしいですか？" }

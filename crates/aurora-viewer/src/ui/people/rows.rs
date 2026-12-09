@@ -582,6 +582,14 @@ pub(super) fn list_menu(resp: &egui::Response, p: &Palette, world: &World, scope
     menu::context_menu(resp, p, |ui| {
         if several {
             context::avatars_menu(ui, p, world, sel);
+            // several friends of the friend list: their online status, and
+            // the Invisible status, as in the Contacts list's menu
+            if scope == NameScope::Roster && sel.iter().all(|id| world.social.is_friend(id)) {
+                menu::separator(ui, p);
+                for (friend, rights) in context::online_status_items(ui, p, world, sel) {
+                    context::request(ui.ctx(), context::CtxAction::GrantRights { friend, rights });
+                }
+            }
         } else if scope == NameScope::Roster {
             context::avatar_roster_menu(ui, p, world, id, kind);
         } else {

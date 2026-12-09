@@ -2658,6 +2658,8 @@ ui-context-multi-add-friends = Add friends
 ui-context-multi-remove-friends = Remove friends
 ui-context-multi-im = Group conversation
 ui-context-multi-render-settings = Render settings
+ui-context-online-status-visible-to-selected-friends = Online status visible to the selected friends
+ui-context-invisible-to-all-friends = Invisible to all friends
 ui-call-in-progress = Call in progress
 ui-call-ringing = Incoming call: answer in the strip under the head
 ui-call-volume-of = { $name }’s volume
@@ -9351,6 +9353,8 @@ ui-display-name-your-display-name-must-contain-characters-other-than-punctuation
 ui-display-name-your-name-is-not-yet-known = Your name is not yet known…
 ui-contacts-do-you-want-to-revoke-s-edit-permissions = { "Revoke " }{ $value0 }’s edit permissions?
 ui-contacts-do-you-want-to-remove-multiple-residents-from-your = Remove multiple residents from your friends list?
+ui-contacts-grant-modify-rights-selected = Granting modify permissions lets other residents change, delete or take any of your Second Life objects. Think carefully before granting these permissions.{ "\u000A" }Grant modify permissions to the selected residents?
+ui-contacts-revoke-modify-rights-selected = Revoke the selected residents’ modify permissions?
 ui-contacts-do-you-want-to-remove-from-your-friends-list = { "Remove " }{ $value0 }{ " from your friends list?" }
 ui-places-do-you-really-want-to-clear-your-teleport-history = Clear your teleport history?
 ui-context-do-you-really-want-to-teleport-to = { "Teleport to " }{ $region }?
