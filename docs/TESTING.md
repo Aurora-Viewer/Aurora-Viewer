@@ -13860,8 +13860,13 @@ separate searches enabled and disabled; that preference controls only the text.
 - `animation-open`, `animation-properties`, `image`, `image-photo`,
   `image-picker`: the five reference panels. In the Image editor (#5719),
   drag one copy/transfer texture onto the preview: only release assigns it;
-  restricted textures, non-textures and busy targets refuse the drop. Copy
-  a confirmed snapshot thumbnail while the system clipboard holds unrelated
+  restricted textures, non-textures and busy targets refuse the drop. Demo
+  covers drag and drop and Copy/Paste through the system clipboard: demo
+  assets always expose their IDs. In both inventory styles, copy an ordinary
+  inventory item, then copy a thumbnail; Inventory Paste must be disabled,
+  including in additional inventory windows. Repeat with a cut item and
+  confirm that its faded state is cleared. On the grid, copy a confirmed
+  non-exportable snapshot thumbnail while the system clipboard holds unrelated
   text, switch to another item or folder, and Paste repeatedly, including
   after closing and reopening the editor or removing the original picture.
   A private thumbnail copy must not expose its UUID to the system clipboard.

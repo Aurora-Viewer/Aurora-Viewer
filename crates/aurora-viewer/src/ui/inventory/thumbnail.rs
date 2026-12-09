@@ -118,6 +118,8 @@ impl ThumbnailUi {
                 let rect = picture(ui, p, asset, 256.0, images, wanted);
                 let drop_ready = ready && !self.photo_open && !self.picker_open && self.choices.is_empty();
                 if let Some(source) = dropped_texture(ui, p, &world.inventory, rect, drop_ready) {
+                    // Pass the inventory item id so fetch_inventory_image checks
+                    // the dropped row's rights before resolving its asset id.
                     self.request(
                         item,
                         Input::Texture {
@@ -182,14 +184,16 @@ impl ThumbnailUi {
                     aurora_i18n::tr!("ui-inventory-thumbnail-copy-to-clipboard"),
                     !asset.is_nil()
                         && (private_copy_allowed(&world.inventory, item, asset)
-                            || crate::world::inventory::asset_ids::AssetIds::of(world).shown(&asset)),
+                            || crate::world::inventory::asset_ids::AssetIds::per_frame(world).shown(&asset)),
                     &mut caption,
                 ) {
                     let clipboard = crate::world::inventory::asset_ids::AssetIds::of(world).shown(&asset);
                     if clipboard {
                         ctx.copy_text(asset.to_string());
                     }
-                    actions.push(InvAction::ThumbnailCopied { item, asset, clipboard });
+                    if clipboard || private_copy_allowed(&world.inventory, item, asset) {
+                        actions.push(InvAction::ThumbnailCopied { item, asset, clipboard });
+                    }
                 }
                 if toolbar_button(
                     ui,
@@ -582,7 +586,9 @@ pub(super) fn picture(
 
 /// LLFloaterChangeItemThumbnail::handleDragAndDrop / assignAndValidateTexture
 /// (indra/newview/llfloaterchangeitemthumbnail.cpp, LGPL 2.1 only). Use the
-/// shared resource target, with the same copy/transfer rule as our picker.
+/// shared resource target. Stricter than Firestorm's handleDragAndDrop, which
+/// takes any non-null texture: the drop applies onPasteFromClipboard's copy
+/// and transfer rule (usable), like our picker.
 fn dropped_texture(ui: &egui::Ui, p: &Palette, inv: &Inventory, rect: egui::Rect, ready: bool) -> Option<Uuid> {
     let target = crate::ui::resource_drop::Target::hovered(ui, rect, false, ready)?;
     target
@@ -593,7 +599,9 @@ fn dropped_texture(ui: &egui::Ui, p: &Palette, inv: &Inventory, rect: egui::Rect
 /// Firestorm's onCopyToClipboard stores an existing thumbnail as AT_NONE,
 /// not as an inventory texture. Aurora keeps non-exportable ids private and
 /// restricts that route to an actual thumbnail of an editable inventory entry.
-/// The rights of the underlying item's asset are not the thumbnail's rights.
+/// Library exclusion follows Firestorm's Image menu; excluding Current Outfit
+/// and Received Items is stricter. The underlying item's asset rights are not
+/// the thumbnail's rights.
 pub(crate) fn private_copy_allowed(inv: &Inventory, item: Uuid, asset: Uuid) -> bool {
     !asset.is_nil() && rules::mutable(inv, item) && image(inv, item) == asset
 }
@@ -1021,6 +1029,48 @@ mod tests {
         assert!(!private_copy_allowed(&inv, item, Uuid::from_u128(0x5720)));
         assert!(!private_copy_allowed(&inv, item, Uuid::nil()));
         assert!(!private_copy_allowed(&inv, Uuid::from_u128(0x99), snapshot));
+        // Agent inventory has no group-owned or other residents' items.
+        for mask in [
+            rules::FULL,
+            rules::FULL & !rules::COPY,
+            rules::FULL & !rules::TRANSFER,
+            rules::FULL & !rules::MODIFY,
+        ] {
+            inv.items.get_mut(&item).unwrap().owner_mask = mask;
+            assert!(private_copy_allowed(&inv, item, snapshot), "owner mask {mask:#x}");
+        }
+        crate::world::inventory::demo::seed_received(&mut inv, Uuid::from_u128(2));
+        let library_item = Uuid::from_u128(0x5721);
+        let cof_item = Uuid::from_u128(0x5722);
+        let received_item = Uuid::from_u128(8_300_002);
+        let library = inv.lib_root;
+        let library_owner = inv.lib_owner;
+        let cof = rules::system(&inv, 46).unwrap();
+        let owner = inv.owner;
+        inv.add_items(vec![
+            aurora_net::inventory::InvItem {
+                id: library_item,
+                parent: library,
+                owner: library_owner,
+                owner_mask: rules::FULL,
+                everyone_mask: rules::FULL,
+                thumbnail: snapshot,
+                ..Default::default()
+            },
+            aurora_net::inventory::InvItem {
+                id: cof_item,
+                parent: cof,
+                owner,
+                owner_mask: rules::FULL,
+                thumbnail: snapshot,
+                ..Default::default()
+            },
+        ]);
+        inv.items.get_mut(&received_item).unwrap().thumbnail = snapshot;
+        for restricted in [library_item, cof_item, received_item] {
+            assert_eq!(image(&inv, restricted), snapshot);
+            assert!(!private_copy_allowed(&inv, restricted, snapshot));
+        }
         inv.folders.get_mut(&folder).unwrap().library = true;
         assert!(!private_copy_allowed(&inv, folder, snapshot));
     }

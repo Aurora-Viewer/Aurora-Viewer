@@ -937,8 +937,8 @@ impl App {
                     .request_action(asset, crate::world::landmarks::Action::ShowOnMap, Instant::now());
             }
             InvAction::ThumbnailCopied { item, asset, clipboard } => {
-                self.inventory_ui.cancel_cut();
-                self.dual_inventory_ui.cancel_cut();
+                self.inventory_ui.clear_clipboard();
+                self.dual_inventory_ui.clear_clipboard();
                 self.thumbnail_copied(item, asset, clipboard);
             }
             InvAction::Thumbnail { request, item, input } => self.inventory_image_action(request, item, input),
