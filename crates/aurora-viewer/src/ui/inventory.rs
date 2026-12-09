@@ -343,6 +343,7 @@ pub enum InvAction {
     /// clipboard too (the asset id rule allows it), else the copy stays in
     /// the viewer (LLFloaterChangeItemThumbnail::onCopyToClipboard).
     ThumbnailCopied {
+        item: Uuid,
         asset: Uuid,
         clipboard: bool,
     },

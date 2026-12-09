@@ -259,6 +259,10 @@ pub mod link;
 /// forth between them (AURORA_DEMO_LOD_FADE).
 #[path = "demo_lod_fade.rs"]
 pub mod lod_fade;
+/// Meshes with poorly made levels of detail, as uploaded and repaired
+/// (AURORA_DEMO_LOD_REPAIR).
+#[path = "demo_lod_repair.rs"]
+pub mod lod_repair;
 /// A market for Area Search and Inspect (`market` of AURORA_DEMO_AREA_SEARCH
 /// and AURORA_DEMO_INSPECT).
 #[path = "demo_market.rs"]
@@ -406,6 +410,10 @@ pub mod snow_roof;
 /// AURORA_DEMO_SNOW_SPIN: turning boxes in lying snow (#3642).
 #[path = "demo_snow_spin.rs"]
 pub mod snow_spin;
+/// The lying snow on what the traced rays hit: a mirror, a shed and a wall
+/// in the snow (AURORA_DEMO_SNOW_TRACED).
+#[path = "demo_snow_traced.rs"]
+pub mod snow_traced;
 /// A resident's "Invite to group", "Add to contact set" and "Block
 /// particles" (AURORA_DEMO_SOCIAL_MENU).
 #[path = "demo_social_menu.rs"]
@@ -2733,6 +2741,18 @@ pub fn slurls_scene() -> bool {
 /// How late the demo server answers a region lookup in `slurls_scene`, so
 /// the unknown region's badge is seen to arrive.
 pub const SLURLS_LOOKUP_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How late the demo server answers a grant of rights to a friend with
+/// ChangeUserRights, as the grid does after a round trip:
+/// AURORA_DEMO_RIGHTS_DELAY_MS (800 by default), `lost` for no answer at
+/// all (the viewer's timeout then lets the newest choice leave).
+pub fn rights_answer_delay() -> Option<std::time::Duration> {
+    match std::env::var("AURORA_DEMO_RIGHTS_DELAY_MS") {
+        Ok(v) if v.trim() == "lost" => None,
+        Ok(v) => Some(std::time::Duration::from_millis(v.trim().parse().unwrap_or(800))),
+        Err(_) => Some(std::time::Duration::from_millis(800)),
+    }
+}
 
 /// The text of `slurls_scene`, its links in each SLURL form.
 pub fn slurls_text() -> String {
@@ -7551,6 +7571,7 @@ pub fn events() -> Vec<NetEvent> {
     ev.extend(soft_shadows::events());
     ev.extend(lamp_rows::events());
     ev.extend(reflect_edge::events());
+    ev.extend(snow_traced::events());
     ev.extend(thin_shadows::events());
     ev.extend(lamp_walk::events());
     ev.extend(veils::events());

@@ -54,7 +54,8 @@ fn shadow_haste(shift: f32, penumbra: f32, pixel: f32) -> f32 {
 // (`penumbra_pixels`). `shift`: raised to how far what stopped it moved
 // since last frame where the ray met it (m, rt_common.wgsl `caster_shift`),
 // where it is one of the posed level's (an avatar, what it wears, a part
-// that moves); left as it is otherwise.
+// that moves); left as it is otherwise. `apart`: the glass has a traversal
+// of its own (rt_shadows.rs `GlassRays`).
 fn sun_ray(
     origin: vec3<f32>,
     n: vec3<f32>,
@@ -62,6 +63,7 @@ fn sun_ray(
     dist: f32,
     reach: f32,
     posed: bool,
+    apart: bool,
     stopped_at: ptr<function, f32>,
     shift: ptr<function, f32>,
 ) -> vec4<f32> {
@@ -77,8 +79,14 @@ fn sun_ray(
     // every pane on its way. One traversal of each level instead of two.
     // Not for a curved pixel, whose ray meets the faces from both sides
     // where the panes are met from their front (`SHADOW_CULL`): its glass
-    // keeps a ray of its own.
-    let ray = RayDesc(flags, select(SOLID | GLASS, SOLID, curved), 0.0, reach, origin, dir);
+    // keeps a ray of its own. Nor where the rays weigh many panes on their
+    // way (`apart`, chosen from what the counted rays met: rt_shadows.rs
+    // `GlassRays`): a pane costs less to a ray that meets nothing else, so
+    // the glass's own ray is traced where nothing stopped the first, and
+    // meets the same panes.
+    let own_ray = curved || apart;
+    glass_rode = !own_ray;
+    let ray = RayDesc(flags, select(SOLID | GLASS, SOLID, own_ray), 0.0, reach, origin, dir);
     // the masked and blended layers lying on the pixel's surface cast
     // nothing on it, as in the shadow maps (rt_view.wgsl `lies_on`); none
     // for a curved pixel, turned from the sun
@@ -111,9 +119,9 @@ fn sun_ray(
             *shift = max(*shift, caster_shift(worn.instance_custom_data, origin + dir * worn.t));
         }
     }
-    // a curved pixel's glass, where nothing stopped its ray: every pane is
-    // a candidate, none is committed
-    if (shadow < 0.5 && curved) {
+    // the glass's own ray (a curved pixel, `apart`), where nothing stopped
+    // the first: every pane is a candidate, none is committed
+    if (shadow < 0.5 && own_ray) {
         let pane = RayDesc(SHADOW_CULL, GLASS, 0.0, reach, origin, dir);
         rayQueryInitialize(&rq, scene_tlas, pane);
         while (rayQueryProceed(&rq)) {
@@ -142,6 +150,28 @@ fn sun_ray(
 // (`lies_on`). A pane of glass (a blended face: the `GLASS` instances,
 // none of them posed or merged, rt_shadows.rs `look`) never does: what it
 // leaves of the light multiplies `glass`, as the ray of its own did.
+// Whether `sun_meets` tested an alpha-masked candidate since this was last
+// set false: what the sun's further rays count to choose the pass that
+// traces them (rt_lights.wgsl `sun_more_tally`).
+var<private> sun_met_mask: bool;
+
+// How many panes of glass the sun's or a lamp's ray weighed since this was
+// last set to 0 (`sun_meets`, rt_lights.wgsl `lamp_meets`), and whether
+// the glass rode along with that ray's opaque faces: what the counted rays
+// tell rt_shadows.rs `GlassRays`, which chooses between the two ways.
+var<private> glass_weighed: u32;
+var<private> glass_rode: bool;
+
+// Whether the tile of 8 pixels that holds `id` counts what its rays meet
+// this frame: one in sixty-four, others each frame, so that the counts
+// are of the whole view within a few frames. Whole tiles: the threads of a
+// group wait for the slowest, and a counted pixel among others would slow
+// them all.
+fn glass_tile_counts(id: vec2<u32>, frame: u32) -> bool {
+    let tile = id / 8u;
+    return (((tile.x * 0x9E3779B1u) ^ (tile.y * 0x85EBCA77u) ^ (frame * 0xC2B2AE3Du)) >> 26u) == 0u;
+}
+
 fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32, curved: bool, glass: ptr<function, vec3<f32>>) -> bool {
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || lies_on(c, posed, dir, flat, lying)) {
         return false;
@@ -149,7 +179,11 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u) {
         *glass *= glass_passes(c, posed, dir);
+        glass_weighed += 1u;
         return false;
     }
-    return shadows(c, posed, dir, curved);
+    if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u) {
+        sun_met_mask = true;
+    }
+    return shadows_at(c, h, dir, curved, 0.0);
 }

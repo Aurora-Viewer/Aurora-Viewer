@@ -435,7 +435,7 @@ mod tests {
     /// difference would only show when the pipeline is made.
     #[test]
     fn the_shader_takes_what_it_is_given() {
-        let source = crate::far_terrain::shader_source(wgpu::Features::empty(), crate::renderer::ShaderPaths::NONE);
+        let source = crate::far_terrain::shader_source(wgpu::Features::empty(), crate::shader_paths::ShaderPaths::NONE);
         let module = naga::front::wgsl::parse_str(&source).expect("parsed");
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)

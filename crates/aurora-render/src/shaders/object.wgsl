@@ -2777,7 +2777,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let screen = frame_misc().x > 0.5;
         let contact = SHADOW_PATH && frame_contact().x > 0.5 && frame_contact().y > 0.5;
         var on = 0.0;
-        if (in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
+        if (SCREEN_PATH && in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
             on = on_occlusion_surface(in.clip.xy, in.world_pos);
         }
         screen_share = select(0.0, max(share, on), in_depth);
@@ -2957,7 +2957,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         alpha = max(alpha, legacy_glare_alpha(m.unlit) * rec.base_color.a);
     }
     s.color = vec4<f32>(finite_hdr(light_tiles_checked(col, in.world_pos, in.clip.xy)), alpha);
-    if ((frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
+    if (DEBUG_PATH && (frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
         // magenta: a legacy term caught by legacy_finite; cyan: the colour
         // is still not a number, from a source the guard does not cover
         if (not_finite(col.x) || not_finite(col.y) || not_finite(col.z)) {

@@ -1296,7 +1296,10 @@ pub fn prepare_local_line(
 
 fn color_for(kind: ChatKind, p: &Palette) -> Color32 {
     match kind {
-        ChatKind::Own(_) => p.violet_pale,
+        // Preferences › Messages › My messages, as in the Classic style
+        // (`colors::chat_color`; Firestorm's UserChatColor), not the
+        // interface accent, which a red one turned into an error's (#6124)
+        ChatKind::Own(_) => super::colors::own_chat_color(),
         ChatKind::Local(_) => p.ink,
         // a script error in red in the cards and the islands too (#1263)
         ChatKind::Object(ChatType::Debug) => super::colors::script_error_color(),
@@ -7560,6 +7563,24 @@ mod tests {
         let pill = job(&online, Some(&family));
         assert!(pill.sections.iter().all(|s| s.format.italics));
         assert!(!job(&online, None).sections.iter().any(|s| s.format.italics));
+    }
+
+    /// #6124: our own lines took the interface accent, a red one making them
+    /// look like script errors; they take "My messages", as the Classic style.
+    #[test]
+    fn our_lines_keep_my_messages_whatever_the_accent() {
+        let skin = crate::theme::Theme::default().skin_palette();
+        let (red, _) = crate::interface_colors::derive(
+            skin,
+            &crate::interface_colors::InterfaceColors {
+                accent: Some([255, 6, 6, 255]),
+                ..Default::default()
+            },
+        );
+        assert_ne!(red.violet_pale, skin.violet_pale, "the accent family moved");
+        let mine = crate::ui::colors::text(crate::ui::colors::get().chat_mine);
+        assert_eq!(color_for(ChatKind::OWN, &red), mine);
+        assert_eq!(color_for(ChatKind::OWN, &skin), mine);
     }
 
     /// An emote is in its sender's message colour, ours ("My messages") and
