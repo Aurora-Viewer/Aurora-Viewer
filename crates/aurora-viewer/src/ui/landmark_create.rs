@@ -102,7 +102,7 @@ pub struct CreateLandmarkUi {
     title: String,
     notes: String,
     folder: Uuid,
-    /// "Create new folder" (notification CreateLandmarkFolder): the name typed.
+    /// "New folder…" (notification CreateLandmarkFolder): the name typed.
     new_folder: Option<String>,
     /// Inventory changes sent by the window: their replies update the
     /// inventory like any other.
