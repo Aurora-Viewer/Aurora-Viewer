@@ -92,6 +92,14 @@ jobs:
       - name: Issue lure guard rules
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: ./scripts/test-issue-lure-guard.ps1
+      # which jobs the self-hosted Windows runner's job hook lets through
+      - name: Runner job hook rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-runner-job-hook.ps1
+      # which pull requests build-release.ps1 -Pr builds on a maintainer's PC
+      - name: Release build of a PR rules
+        if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
+        run: ./scripts/test-build-release.ps1
       - name: Formatting
         if: steps.changes.outputs.code == 'true' && github.event_name != 'push'
         run: cargo fmt --all -- --check
@@ -201,7 +209,9 @@ jobs:
     # team's self-hosted runner (label aurora-mini, 10 cores, its build
     # folder kept between runs) when it is online and idle, GitHub's
     # otherwise, so that the queue never waits for a machine that is off.
-    # Never on pull requests: they could run anyone's code on it. Listing
+    # Never on pull requests: they could run anyone's code on it, and a pull
+    # request runs its own copy of this file, so the runner also refuses
+    # them itself, with a job hook (scripts/runner-job-hook.ps1). Listing
     # the runners needs the Administration permission, which GITHUB_TOKEN
     # cannot have: RUNNERS_TOKEN is a fine-grained token with Administration
     # read on this repository only. Without it, GitHub's runner.

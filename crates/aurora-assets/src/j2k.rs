@@ -1,8 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer and Firestorm sources (indra/), and from the Alchemy
+// viewer's (https://github.com/AlchemyViewer/Alchemy, indra/):
 //   llimage/llimage.h, llimage/llimagej2c.cpp, llimage/llimagej2c.h,
 //   llimagej2coj/llimagej2coj.cpp, llimagej2coj/llimagej2coj.h
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llimagej2crs/alimagej2crs.cpp (Alchemy viewer)
+//     Copyright (C) 2026, Rye
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -12,11 +16,45 @@
 
 //! JPEG2000 texture decoding.
 //!
-//! Textures are decoded by `aurora-j2k`, the Rust decoder of this workspace
-//! (a port of neo-j2k, with OpenJPEG's pixels). OpenJPEG stays behind it:
-//! whatever `aurora-j2k` refuses is handed to OpenJPEG as before, and
-//! `AURORA_J2K=openjpeg` decodes everything with OpenJPEG (docs/TESTING.md).
-//! Encoding (`encode.rs`) is OpenJPEG's.
+//! Textures are decoded by pnj2k, the JPEG 2000 codec of the Alchemy viewer:
+//! about 1.8 times faster than `aurora-j2k` on one thread, its lossy samples
+//! one value off OpenJPEG's in a fraction of a percent of them (invisible:
+//! TASKS.md, task `pnj2k-trial`). OpenJPEG stays behind it: whatever pnj2k
+//! refuses is handed to OpenJPEG as before. `AURORA_J2K=openjpeg` decodes
+//! everything with OpenJPEG, and `AURORA_J2K=aurora-j2k` with the Rust
+//! decoder of this workspace that came before pnj2k (docs/TESTING.md).
+//! Encoding (`encode.rs`) is pnj2k's too.
+//!
+//! pnj2k is used as the Alchemy viewer uses it, through its C API, in
+//! `ALImageJ2CRS` (`indra/llimagej2crs/alimagej2crs.cpp`):
+//! - a decoder per thread, kept warm between decodes (`ThreadDecoder`,
+//!   `threadDecoder`): `PNJ2K` here, which also keeps the thread's parsed
+//!   codestream and parses each texture into it again
+//!   (`Codestream::parse_again`), so that its tile storage, and the main
+//!   header of a longer prefix of the same texture, serve again;
+//! - an encoder per thread, kept the same way (`ThreadEncoder`,
+//!   `threadEncoder`; `encode.rs`), its parameters set for each encode;
+//! - one thread pool shared by every decode and encode, each taking a share
+//!   of it (`sharedPool`, `poolForCall`, `PoolShare`; `pool.rs`);
+//! - the limits of `ALImageJ2CRS::decodeImpl`: 32 MiB of tile layout where
+//!   pnj2k allows 256, and the samples held to what the viewer holds (here
+//!   [`DECODE_BUDGET`]), behind sizes refused from the header as its
+//!   `tooLarge` refuses them (here Aurora's own bounds, unchanged:
+//!   [`MAX_DIMENSION`], [`MAX_PIXELS`], [`MAX_HEADER_COMPONENTS`]);
+//! - lenient parsing, and the first `min(components, 4)` components
+//!   decoded into 8-bit pixels (`FORMATS`).
+//!
+//! The discard level is capped at the main header's levels
+//! (`discard.min(levels)`), as before pnj2k; Alchemy caps it at pnj2k's
+//! `max_reduce`, which also counts a tile with fewer levels.
+//!
+//! Where Aurora differs from it: rows stay top to bottom (no
+//! `PNJ2K_FLIP_ROWS`, the renderer takes them so); components that are not
+//! 8-bit unsigned at the image's size go through [`planes_to_image`], the
+//! conversion an OpenJPEG decode has here, where Alchemy asks pnj2k to
+//! upsample and interpolate them (`PNJ2K_UPSAMPLE | PNJ2K_INTERPOLATE`);
+//! the codestream's comment is not read (nothing shows it); and what pnj2k
+//! refuses still goes to OpenJPEG.
 //!
 //! Ported from the Second Life / Firestorm viewer sources (originally LGPL 2.1):
 //! - `indra/llimage/llimagej2c.cpp` (`LLImageJ2C::calcDataSizeJ2C`, `calcHeaderSizeJ2C`)
@@ -44,7 +82,9 @@ use openjpeg_sys as opj;
 
 use crate::AssetError;
 mod encode;
-pub use encode::{encode_texture_j2k, encode_thumbnail_j2k};
+mod pool;
+pub use encode::{TextureContent, encode_texture_j2k, encode_texture_j2k_as, encode_thumbnail_j2k};
+pub use pool::set_thread_start as set_pool_thread_start;
 
 /// `MAX_DISCARD_LEVEL` from `llimage.h`.
 pub const MAX_DISCARD_LEVEL: u8 = 5;
@@ -755,17 +795,35 @@ pub fn decode_j2k(data: &[u8], discard: u8) -> Result<DecodedImage, AssetError> 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct DecodeTimings {
     /// The decoder: header, entropy decoding, inverse wavelet and colour
-    /// transforms (`aurora-j2k` writes the 8-bit pixels in the same pass).
+    /// transforms (pnj2k and `aurora-j2k` write the 8-bit pixels in the same
+    /// pass).
     pub codec: Duration,
     /// OpenJPEG only: planar 32-bit samples to interleaved 8-bit pixels.
     pub convert: Duration,
 }
 
-/// `AURORA_J2K=openjpeg`: every texture decoded by OpenJPEG, as before
-/// `aurora-j2k` (to compare the two on the grid).
-fn openjpeg_forced() -> bool {
-    static FORCED: OnceLock<bool> = OnceLock::new();
-    *FORCED.get_or_init(|| std::env::var("AURORA_J2K").is_ok_and(|v| v.eq_ignore_ascii_case("openjpeg")))
+/// The decoder that takes the textures (`AURORA_J2K`): pnj2k, `openjpeg`
+/// for every texture by OpenJPEG, or `aurora-j2k` for the Rust decoder the
+/// viewer had before pnj2k, to compare them on the grid. Whatever pnj2k or
+/// `aurora-j2k` refuses goes to OpenJPEG.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Backend {
+    Pnj2k,
+    AuroraJ2k,
+    OpenJpeg,
+}
+
+fn backend() -> Backend {
+    static BACKEND: OnceLock<Backend> = OnceLock::new();
+    *BACKEND.get_or_init(|| backend_named(std::env::var("AURORA_J2K").ok().as_deref()))
+}
+
+fn backend_named(name: Option<&str>) -> Backend {
+    match name.map(str::to_ascii_lowercase).as_deref() {
+        Some("openjpeg") => Backend::OpenJpeg,
+        Some("aurora-j2k") => Backend::AuroraJ2k,
+        _ => Backend::Pnj2k,
+    }
 }
 
 /// What `aurora-j2k` may take of the machine for one texture. The headers
@@ -779,6 +837,34 @@ const NATIVE_LIMITS: aurora_j2k::Limits = aurora_j2k::Limits {
     max_decoded_side: MAX_DIMENSION,
     max_memory: DECODE_BUDGET,
 };
+
+/// The memory pnj2k may give the layout of one tile (its code-blocks,
+/// precincts and tag trees): a texture takes under 1 MiB, and pnj2k's own
+/// bound, 256 MiB, is what a hostile header could make each decoding thread
+/// hold. The bound `ALImageJ2CRS::decodeImpl` sets (`max_layout_bytes`,
+/// alimagej2crs.cpp).
+const PNJ2K_LAYOUT_BYTES: u64 = 32 << 20;
+
+/// pnj2k's bounds, checked from the headers before it allocates: those of
+/// [`decode_j2k_timed`] and [`check_decode_memory`], the image's sides and
+/// area left to a local import (which decodes reduced, `import_discard`).
+/// As `ALImageJ2CRS::decodeImpl` (alimagej2crs.cpp): the tile layout held
+/// to [`PNJ2K_LAYOUT_BYTES`] and the samples to what the viewer holds
+/// (`max_decoded_bytes`, there `MAX_IMAGE_DATA_SIZE`, here
+/// [`DECODE_BUDGET`]); its `tooLarge` sides and components are this
+/// file's [`MAX_DIMENSION`] and [`MAX_HEADER_COMPONENTS`].
+fn pnj2k_limits(local_import: bool) -> pnj2k::Limits {
+    let limits = pnj2k::Limits::default()
+        .max_components(MAX_HEADER_COMPONENTS)
+        .max_tiles(MAX_TILES as u32)
+        .max_layout_bytes(PNJ2K_LAYOUT_BYTES)
+        .max_decoded_bytes(DECODE_BUDGET);
+    if local_import {
+        limits
+    } else {
+        limits.max_width(MAX_DIMENSION).max_height(MAX_DIMENSION).max_area(MAX_PIXELS)
+    }
+}
 
 /// Threads one texture's decode is shared between at most (`AURORA_J2K_THREADS`
 /// sets another number; 1 for none).
@@ -798,11 +884,12 @@ thread_local! {
 
 /// To call on each thread of a pool that decodes textures, when the thread
 /// starts: `jobs` is the pool's count of jobs, queued and running. A large
-/// texture decoded on this thread then shares its decode with the pool's
-/// other threads, while the pool has fewer jobs than threads
-/// ([`lent_count`]). A thread that did not say so decodes alone: the pool
-/// must be one whose threads may take such work (its jobs counted, a panic
-/// handler), which the frame's own pool is not.
+/// texture that `aurora-j2k` decodes on this thread (`AURORA_J2K=aurora-j2k`)
+/// then shares its decode with the pool's idle threads ([`lent_count`]);
+/// pnj2k spreads over a pool of its own, shared by every decode (`pool.rs`). A
+/// thread that did not say so decodes alone: the pool must be one whose
+/// threads may take such work (its jobs counted, a panic handler), which the
+/// frame's own pool is not.
 pub fn pool_thread(jobs: Arc<AtomicUsize>) {
     POOL_JOBS.set(Some(jobs));
 }
@@ -810,25 +897,17 @@ pub fn pool_thread(jobs: Arc<AtomicUsize>) {
 /// Threads a decode is shared between, the calling one included: `max` at
 /// most, and no more than the pool has idle (`threads` in the pool, `jobs`
 /// queued or running on it, this decode among them). With jobs waiting for
-/// a thread, one: a pool's thread that ends a job takes an offer of help
-/// before a job that waits (rayon looks at the other threads' queues first),
-/// so offers made then would put the pool's threads on the textures being
-/// decoded while the others wait, for the price of handing code-blocks
-/// from a thread to another.
+/// a thread, one: the cores are then busy with the other textures, which
+/// a decode spread over more threads would only slow.
 fn lent_count(max: usize, threads: usize, jobs: usize) -> usize {
     let idle = threads.saturating_sub(jobs);
     max.min(idle + 1).min(threads).max(1)
 }
 
-/// The threads lent to a decode: the idle ones of the pool the decode runs
-/// on (the viewer's background jobs, scene/jobs.rs), which `aurora-j2k`
-/// asks for a large texture only. A thread of that pool with nothing to do
-/// takes the offer at once: a texture decoded alone gets the idle cores,
-/// textures decoded together a core each. The decoder waits for the
-/// threads that came on a condition variable, not on the pool, so it never
-/// takes another job of the pool onto its stack (the loop that did,
-/// #1689). Off such a pool, the calling thread alone.
-fn lent_threads() -> aurora_j2k::Threads {
+/// How many threads this thread's decode may be shared between: the idle
+/// ones of the pool the decode runs on (the viewer's background jobs,
+/// scene/jobs.rs), with this one. Off such a pool, one.
+fn lent_thread_count() -> usize {
     static COUNT: OnceLock<usize> = OnceLock::new();
     let max = *COUNT.get_or_init(|| {
         std::env::var("AURORA_J2K_THREADS")
@@ -837,12 +916,22 @@ fn lent_threads() -> aurora_j2k::Threads {
             .unwrap_or(LENT_THREADS)
     });
     if max < 2 || rayon::current_thread_index().is_none() {
-        return aurora_j2k::Threads::default();
+        return 1;
     }
     let Some(jobs) = POOL_JOBS.with_borrow(|jobs| jobs.as_ref().map(|jobs| jobs.load(Ordering::Relaxed))) else {
-        return aurora_j2k::Threads::default();
+        return 1;
     };
-    let count = lent_count(max, rayon::current_num_threads(), jobs);
+    lent_count(max, rayon::current_num_threads(), jobs)
+}
+
+/// The threads lent to an `aurora-j2k` decode: the idle ones of the pool,
+/// which it asks for a large texture only. A thread of that pool with
+/// nothing to do takes the offer at once. The decoder waits for the
+/// threads that came on a condition variable, not on the pool, so it never
+/// takes another job of the pool onto its stack (the loop that did,
+/// #1689).
+fn lent_threads() -> aurora_j2k::Threads {
+    let count = lent_thread_count();
     if count < 2 {
         return aurora_j2k::Threads::default();
     }
@@ -860,14 +949,16 @@ thread_local! {
 
 /// Decode a codestream with `aurora-j2k`: the first four components, as
 /// [`convert_image`] keeps them of an OpenJPEG decode.
-fn decode_native(cs: &[u8], reduce: u8, local_import: bool) -> Result<DecodedImage, aurora_j2k::Error> {
+fn decode_native(cs: &[u8], reduce: u8, local_import: bool) -> Result<DecodedImage, String> {
     let options = aurora_j2k::Options {
         reduce,
         components: 4,
         limits: NATIVE_LIMITS,
         threads: lent_threads(),
     };
-    let image = NATIVE.with_borrow_mut(|decoder| decoder.decode(cs, &options))?;
+    let image = NATIVE
+        .with_borrow_mut(|decoder| decoder.decode(cs, &options))
+        .map_err(|e| format!("aurora-j2k: {e}"))?;
     match image.samples {
         // 8-bit components of one size: the pixels as the viewer wants them
         aurora_j2k::Samples::Packed(data) => Ok(DecodedImage {
@@ -889,15 +980,133 @@ fn decode_native(cs: &[u8], reduce: u8, local_import: bool) -> Result<DecodedIma
                     data: &p.data,
                 })
                 .collect();
-            planes_to_image(&views, reduce, local_import).map_err(|_| aurora_j2k::Error::Data("decoded components"))
+            planes_to_image(&views, reduce, local_import).map_err(|e| format!("aurora-j2k: {e}"))
         }
     }
+}
+
+/// A thread's pnj2k decoder and the codestream it parses textures into,
+/// kept warm between decodes as `ALImageJ2CRS` keeps one decoder a thread
+/// (`ThreadDecoder`, `threadDecoder`, alimagej2crs.cpp): a decode reuses
+/// the decoder's working memory, and a parse the codestream's tile storage
+/// (`Codestream::parse_again`), with the main header too when the bytes
+/// begin as the last texture's did (a longer prefix of the same download).
+struct Warm {
+    decoder: pnj2k::Decoder,
+    /// Parsed with [`pnj2k_limits`] for the textures of the network and
+    /// the cache; a local import, of other limits, parses afresh.
+    codestream: Option<pnj2k::Codestream>,
+}
+
+thread_local! {
+    static PNJ2K: std::cell::RefCell<Warm> = std::cell::RefCell::new(Warm {
+        decoder: pnj2k::Decoder::new(),
+        codestream: None,
+    });
+}
+
+/// Decode a codestream with pnj2k: the first four components. 8-bit
+/// unsigned components of the image's size (every Second Life texture) are
+/// decoded straight into the viewer's pixels (`decode_into`, as
+/// `ALImageJ2CRS::decodeImpl` decodes into the `LLImageRaw`); others are
+/// decoded as planes and converted by [`planes_to_image`], the rules an
+/// OpenJPEG decode follows ([`convert_image`]). Truncated data decodes to
+/// what arrived (lenient mode, as OpenJPEG's non-strict mode in
+/// `LLImageJ2COJ` and as `ALImageJ2CRS`). The decode takes a share of the
+/// shared pool (`pool.rs`, Alchemy's `PoolShare`) for the time it runs.
+fn decode_pnj2k(cs: &[u8], reduce: u8, local_import: bool) -> Result<DecodedImage, pnj2k::Error> {
+    PNJ2K.with_borrow_mut(|Warm { decoder, codestream }| {
+        if local_import {
+            let parsed = pnj2k::Codestream::parse_with_limits(cs, pnj2k::Mode::Lenient, pnj2k_limits(true))?;
+            return decode_parsed(decoder, &parsed, cs, reduce, local_import);
+        }
+        let parsed = match codestream.take() {
+            Some(mut kept) => {
+                // (a parse that fails leaves the codestream as it was)
+                let again = kept.parse_again(cs);
+                let kept = codestream.insert(kept);
+                again?;
+                kept
+            }
+            None => codestream.insert(pnj2k::Codestream::parse_with_limits(cs, pnj2k::Mode::Lenient, pnj2k_limits(false))?),
+        };
+        decode_parsed(decoder, parsed, cs, reduce, local_import)
+    })
+}
+
+fn decode_parsed(
+    decoder: &mut pnj2k::Decoder,
+    parsed: &pnj2k::Codestream,
+    cs: &[u8],
+    reduce: u8,
+    local_import: bool,
+) -> Result<DecodedImage, pnj2k::Error> {
+    let kept = parsed.components().len().min(4);
+    let plain = parsed.components()[..kept]
+        .iter()
+        .all(|c| c.precision == 8 && !c.signed && c.dx == 1 && c.dy == 1);
+    let share = pool::Share::take();
+    let mut req = pnj2k::DecodeRequest::new().reduce(reduce).components(0..kept as u16);
+    if let Some(share) = &share {
+        req = req.executor(share);
+    }
+    if !plain {
+        let planes = decoder.decode_planes(parsed, cs, &req)?;
+        let mut views = Vec::with_capacity(kept);
+        for p in planes.planes() {
+            let data = p.as_i32().ok_or(pnj2k::Error::Unsupported("components deeper than 31 bits"))?;
+            views.push(PlaneView {
+                w: p.width(),
+                h: p.height(),
+                prec: u32::from(p.precision()),
+                signed: p.signed(),
+                data,
+            });
+        }
+        return planes_to_image(&views, reduce, local_import).map_err(|_| pnj2k::Error::Unsupported("decoded components"));
+    }
+    // the 8-bit format of one to four channels (Alchemy's `FORMATS`)
+    let format = match kept {
+        1 => pnj2k::decode::PixelFormat::Gray8,
+        2 => pnj2k::decode::PixelFormat::GrayAlpha8,
+        3 => pnj2k::decode::PixelFormat::Rgb8,
+        _ => pnj2k::decode::PixelFormat::Rgba8,
+    };
+    let req = req.format(format);
+    let shape = parsed.decoded_shape(&req)?;
+    let stride = shape.width as usize * kept;
+    let len = stride * shape.height as usize;
+    let mut data = Vec::new();
+    data.try_reserve_exact(len).map_err(|_| pnj2k::Error::OutOfMemory)?;
+    data.resize(len, 0);
+    decoder.decode_into(
+        parsed,
+        cs,
+        &req,
+        pnj2k::decode::ImageMut::new(&mut data, shape.width, shape.height, stride),
+    )?;
+    Ok(DecodedImage {
+        width: shape.width,
+        height: shape.height,
+        components: kept as u8,
+        data,
+        discard: reduce,
+    })
 }
 
 /// [`decode_j2k`], with the time spent in each of its two stages
 /// (measurements: `examples/j2k_bench.rs`).
 pub fn decode_j2k_timed(data: &[u8], discard: u8) -> Result<(DecodedImage, DecodeTimings), AssetError> {
-    decode_j2k_inner(data, discard, false)
+    decode_j2k_inner(data, discard, false, false)
+}
+
+/// [`decode_j2k`] by OpenJPEG alone, as it decodes what `aurora-j2k`
+/// refuses and everything under `AURORA_J2K=openjpeg`: behind the same
+/// checks (dimensions, memory, tile-part lengths, the TLM index disabled).
+/// For the `openjpeg` fuzz target (`fuzz/`), whose inputs would otherwise
+/// reach OpenJPEG only when the Rust decoder refuses them.
+pub fn decode_j2k_openjpeg(data: &[u8], discard: u8) -> Result<DecodedImage, AssetError> {
+    decode_j2k_inner(data, discard, false, true).map(|(img, _)| img)
 }
 
 /// Local import sources may be larger than network textures. Decode only
@@ -906,14 +1115,16 @@ pub fn decode_j2k_timed(data: &[u8], discard: u8) -> Result<(DecodedImage, Decod
 /// upload. The same tile, coding-layout and memory checks still apply.
 pub(crate) fn decode_j2k_for_import(data: &[u8]) -> Result<DecodedImage, AssetError> {
     let info = j2k_info(data).ok_or(AssetError::J2k("JPEG2000 main header"))?;
-    decode_j2k_inner(data, import_discard(info), true).map(|(image, _)| image)
+    decode_j2k_inner(data, import_discard(info), true, false).map(|(image, _)| image)
 }
 
 fn import_discard(info: J2kInfo) -> u8 {
     ((info.width.max(info.height) / 2048).max(1).ilog2() as u8).min(info.levels)
 }
 
-fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool) -> Result<(DecodedImage, DecodeTimings), AssetError> {
+/// `openjpeg`: OpenJPEG decodes, never `aurora-j2k` first
+/// ([`decode_j2k_openjpeg`]).
+fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool, openjpeg: bool) -> Result<(DecodedImage, DecodeTimings), AssetError> {
     let start = Instant::now();
     let cs = locate_codestream(data).ok_or(AssetError::J2k("not a JPEG2000 codestream"))?;
     let info = parse_main_header(cs).ok_or(AssetError::Truncated("JPEG2000 main header"))?;
@@ -925,20 +1136,24 @@ fn decode_j2k_inner(data: &[u8], discard: u8, local_import: bool) -> Result<(Dec
     }
     let reduce = discard.min(info.levels);
     let siz = check_decode_memory(cs, reduce)?;
-    if !openjpeg_forced() {
-        match decode_native(cs, reduce, local_import) {
-            Ok(out) => {
-                return Ok((
-                    out,
-                    DecodeTimings {
-                        codec: start.elapsed(),
-                        convert: Duration::ZERO,
-                    },
-                ));
-            }
-            // what the Rust decoder does not take is OpenJPEG's, as everything was before it
-            Err(e) => log::debug!(target: "aurora_assets::j2k", "aurora-j2k: {e}; decoding with OpenJPEG"),
+    let rust = match (openjpeg, backend()) {
+        (true, _) | (_, Backend::OpenJpeg) => None,
+        (false, Backend::Pnj2k) => Some(decode_pnj2k(cs, reduce, local_import).map_err(|e| format!("pnj2k: {e}"))),
+        (false, Backend::AuroraJ2k) => Some(decode_native(cs, reduce, local_import)),
+    };
+    match rust {
+        Some(Ok(out)) => {
+            return Ok((
+                out,
+                DecodeTimings {
+                    codec: start.elapsed(),
+                    convert: Duration::ZERO,
+                },
+            ));
         }
+        // what the Rust decoder does not take is OpenJPEG's, as everything was before it
+        Some(Err(e)) => log::debug!(target: "aurora_assets::j2k", "{e}; decoding with OpenJPEG"),
+        None => {}
     }
     // (a tile-part can never need more than about twice the raw pixels)
     let plausible = (info.width as usize)
@@ -1401,6 +1616,28 @@ mod tests {
         let img = decode_j2k(&enc, 0).expect("rgba");
         assert_eq!(img.components, 4);
         assert_eq!(img.data[(7 * 32 + 9) * 4 + 3], pattern(9, 7, 3));
+    }
+
+    /// The fuzz target's path: OpenJPEG alone gives the pixels of the usual
+    /// decode, and the checks before it still refuse what they refuse.
+    #[test]
+    fn openjpeg_alone_decodes_like_the_usual_path() {
+        let enc = encode(64, 48, 3, pattern);
+        for discard in [0u8, 1, 9] {
+            let usual = decode_j2k(&enc, discard).expect("usual decode");
+            let alone = decode_j2k_openjpeg(&enc, discard).expect("OpenJPEG decode");
+            assert_eq!(
+                (alone.width, alone.height, alone.components, alone.discard),
+                (usual.width, usual.height, usual.components, usual.discard)
+            );
+            assert_eq!(alone.data, usual.data);
+        }
+        assert!(decode_j2k_openjpeg(&[], 0).is_err());
+        assert!(decode_j2k_openjpeg(b"definitely not a jpeg2000 file", 0).is_err());
+        // (the codestream of `many_large_components_are_refused`)
+        let mut l = Layout::texture(8192, 8192, 16);
+        l.levels = 0;
+        assert!(matches!(decode_j2k_openjpeg(&codestream(&l, &[]), 0), Err(AssetError::TooLarge(_))));
     }
 
     #[test]
@@ -1932,5 +2169,72 @@ mod tests {
         twice.extend_from_slice(&cs[cod..]);
         assert_eq!((parse_main_header(&twice).expect("info").width), 64);
         assert_eq!(parse_layout(&twice).expect("layout").0.x1, 64);
+    }
+
+    #[test]
+    fn aurora_j2k_names_the_decoder() {
+        assert_eq!(backend_named(None), Backend::Pnj2k);
+        assert_eq!(backend_named(Some("OpenJPEG")), Backend::OpenJpeg);
+        assert_eq!(backend_named(Some("aurora-j2k")), Backend::AuroraJ2k);
+        assert_eq!(backend_named(Some("kakadu")), Backend::Pnj2k);
+    }
+
+    /// The thread's warm codestream (`Codestream::parse_again`) serves
+    /// texture after texture, a refused one and a prefix among them, each
+    /// decoded as a thread that decodes it first decodes it.
+    #[test]
+    fn the_warm_codestream_serves_texture_after_texture() {
+        let a = encode(64, 48, 3, pattern);
+        let b = encode(32, 32, 4, |x, y, c| (x * 5 + y * 3 + c * 70) as u8);
+        let broken = b"\xff\x4f\xff\x51 definitely not a codestream".to_vec();
+        let half = a[..a.len() / 2].to_vec();
+        for data in [&a, &b, &broken, &half, &a, &b, &half, &b] {
+            let warm = decode_j2k(data, 0);
+            let data = data.clone();
+            let fresh = std::thread::spawn(move || decode_j2k(&data, 0)).join().expect("decode thread");
+            match (warm, fresh) {
+                (Ok(w), Ok(f)) => assert_eq!(w, f),
+                (Err(_), Err(_)) => {}
+                (w, f) => panic!("warm {:?} against fresh {:?}", w.map(|i| i.width), f.map(|i| i.width)),
+            }
+        }
+    }
+
+    /// Components pnj2k does not decode straight into pixels (sub-sampled,
+    /// 16-bit, signed) go through `planes_to_image`, the conversion of an
+    /// OpenJPEG decode: the same pixels as OpenJPEG's, at every level.
+    #[test]
+    fn components_off_the_plain_path_decode_as_openjpeg_does() {
+        use pnj2k::encode::{ComponentRef, Components};
+        let (w, h) = (64u32, 64u32);
+        let n = (w * h) as usize;
+        let luma: Vec<u8> = (0..n).map(|i| ((i * 7) % 256) as u8).collect();
+        let chroma: Vec<u8> = (0..n / 4).map(|i| ((i * 13) % 256) as u8).collect();
+        let deep: Vec<u16> = (0..n).map(|i| ((i * 977) % 65536) as u16).collect();
+        let signed: Vec<i32> = (0..n).map(|i| (i % 256) as i32 - 128).collect();
+        let images: [Vec<ComponentRef<'_>>; 3] = [
+            vec![
+                ComponentRef::new(&luma[..], w, h, w as usize),
+                ComponentRef::new(&chroma[..], w / 2, h / 2, (w / 2) as usize).subsampling(2, 2),
+                ComponentRef::new(&chroma[..], w / 2, h / 2, (w / 2) as usize).subsampling(2, 2),
+            ],
+            vec![ComponentRef::new(&deep[..], w, h, w as usize).precision(16, false)],
+            vec![ComponentRef::new(&signed[..], w, h, w as usize).precision(8, true)],
+        ];
+        let params = pnj2k::EncodeParams::builder().reversible(true).build().expect("parameters");
+        for comps in &images {
+            let cs = pnj2k::Encoder::new(params.clone())
+                .encode_components(&Components::new(w, h, comps))
+                .expect("encode");
+            for discard in [0u8, 1, 3] {
+                let ours = decode_j2k(&cs, discard).expect("pnj2k");
+                let openjpeg = decode_j2k_openjpeg(&cs, discard).expect("OpenJPEG");
+                assert_eq!(
+                    (ours.width, ours.height, ours.components, ours.discard),
+                    (openjpeg.width, openjpeg.height, openjpeg.components, openjpeg.discard)
+                );
+                assert_eq!(ours.data, openjpeg.data, "{} components, discard {discard}", comps.len());
+            }
+        }
     }
 }

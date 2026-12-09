@@ -185,6 +185,9 @@ impl World {
         if !crate::keywords::matches(from, text, local) || self.mutes.is_muted_id(&sender) {
             return;
         }
+        // matched on the complete name, shown as chat names the sender
+        let shown = self.chat_name(&sender, from);
+        let from = &*shown;
         let body = emote_line(from, text).unwrap_or_else(|| format!("{from}: {text}"));
         let notice = Notice {
             title: aurora_i18n::tr!("world-keyword-alert").to_owned(),

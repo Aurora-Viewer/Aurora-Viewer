@@ -1422,6 +1422,12 @@ impl Camera {
 
     /// handle_reset_view (Escape, "Reset camera").
     pub fn handle_reset_view(&mut self, agent: &mut AgentState, s: &CameraSettings) {
+        // The photo free camera draws in place of the follow camera. Leaving
+        // it up made Escape a no-op, and ending it without this reset
+        // glided back to the last shot (#5098).
+        if self.free.take().is_some() {
+            self.smoothing_stop = true;
+        }
         self.clear_avatar_pan();
         let vr_heading = (self.vr_mode == Some(VrView::Avatar)).then(|| self.vr_view(0.0).inverse().transform_vector3(Vec3::NEG_Z));
         if !s.reset_view_turns_avatar {
@@ -1685,6 +1691,26 @@ impl Camera {
     /// indra/newview/llagentcamera.cpp, originally LGPL 2.1).
     pub fn sit_camera_active(&self) -> bool {
         self.sit_camera.is_some()
+    }
+
+    /// A vehicle's sit camera or a scripted follow camera holds the view
+    /// (#5098). The photo mode must not replace it with the last shot:
+    /// that unlocks the vehicle's camera.
+    pub fn photo_camera_locked(&self, scripted: bool) -> bool {
+        scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
+    }
+
+    /// The user has left the ordinary camera behind the avatar (an orbit,
+    /// a pitch, a zoom, a pan, the free camera, the flycam or mouselook).
+    /// Opening the photo mode keeps that view (#5098).
+    pub fn photo_camera_moved(&self) -> bool {
+        self.free.is_some()
+            || self.flycam.is_some()
+            || self.mouselook()
+            || !self.focus_on_avatar
+            || self.orbit_yaw.abs() > 1.0e-3
+            || self.pitch.abs() > 1.0e-3
+            || (self.zoom_fraction - 1.0).abs() > 1.0e-3
     }
 
     /// CameraConstraint: the plane the simulator keeps the camera in front of.
@@ -2066,8 +2092,9 @@ impl Camera {
     }
 
     /// One frame of a drag's zoom toward the distance it asked: two
-    /// smoothing stages, so that its speed changes smoothly too.
-    fn follow_drag_zoom(&mut self, dt: f32) {
+    /// smoothing stages, so that its speed changes smoothly too. A
+    /// `half_life` of 0 lands on the goal at once.
+    fn follow_drag_zoom(&mut self, half_life: f32, dt: f32) {
         let Some(zoom) = self.drag_zoom else {
             return;
         };
@@ -2077,7 +2104,7 @@ impl Camera {
             self.drag_zoom = None;
             return;
         }
-        let k = interpolant(DRAG_ZOOM_HALF_LIFE, dt);
+        let k = interpolant(half_life, dt);
         let mid = zoom.mid + (zoom.goal - zoom.mid) * k;
         let mut next = now + (mid - now) * k;
         let reached = (zoom.goal - next).abs() < 1e-4 && (zoom.goal - mid).abs() < 1e-4;
@@ -2655,7 +2682,9 @@ impl Camera {
             f.now,
             self.gamepad_follow_avatar || (s.track_focus_object && f.edit_tracking != Some(false)),
         );
-        self.follow_drag_zoom(dt);
+        // Camera Smoothing at 0 turns the glide off too (#5074)
+        let zoom_half_life = if s.smoothing > 0.0 { DRAG_ZOOM_HALF_LIFE } else { 0.0 };
+        self.follow_drag_zoom(zoom_half_life, dt);
         let offset_changed = self.focus_offset != self.focus_offset_target;
         // CAMERA_FOCUS_HALF_LIFE is 0: the offset follows at once
         self.focus_offset = self.focus_offset_target;
@@ -3679,7 +3708,7 @@ fn avatar_frame(world: &World, s: &CameraSettings, now: Instant) -> AvatarFrame 
     let shape = world.avatar_shape_dz.get(&id).copied().unwrap_or(0.0);
     let hover = if s.hover_affects_camera { world.appearance_hover(&id) } else { 0.0 };
     let axis = if seat.is_some() { rotation * Vec3::Z } else { Vec3::Z };
-    let position = position + Vec3::Z * world.water_visual_dz(&id);
+    let position = position + world.water_visual_shift(&id);
     let root = position + axis * (shape + hover);
     AvatarFrame {
         root,
@@ -4717,6 +4746,46 @@ mod tests {
         assert!(!cam.frame_poser_joint(joint, PoserFraming::Joint, &mut w.agent, &s));
         assert!(cam.mouselook());
         assert_eq!((cam.focus_target, cam.focus_offset_target), before);
+    }
+
+    /// #5098: Escape after a photo left the free camera on the last shot.
+    /// The reset has to drop it and come back behind the avatar.
+    #[test]
+    fn issue_5098_escape_drops_a_photo_free_camera() {
+        let s = CameraSettings {
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        let mut cam = Camera::default();
+        assert!(cam.photo_camera_locked(true), "a scripted camera is locked");
+        assert!(!cam.photo_camera_locked(false));
+        cam.mode = CameraMode::Follow;
+        assert!(cam.photo_camera_locked(false), "a follow camera is locked");
+        cam.on_sit_response(Uuid::nil(), Vec3::new(1.0, 0.0, 2.0), Vec3::new(6.0, 0.0, 2.0), false);
+        assert!(cam.sit_camera_active());
+        assert!(cam.photo_camera_locked(false), "a vehicle sit camera is locked");
+
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        let home = cam.position;
+        assert!(!cam.photo_camera_moved(), "the ordinary camera is not a moved one");
+        cam.set_view(Vec3::new(150.0, 140.0, 40.0), Vec3::new(128.0, 128.0, 26.0), &mut w.agent, &s);
+        assert!(cam.photo_camera_moved(), "leaving the avatar counts as moved");
+        cam.start_free(&mut w.agent, &s);
+        let shot = Vec3::new(160.0, 150.0, 45.0);
+        *cam.free_mut().expect("free") = FreeCamera::from_view(shot, Vec3::new(128.0, 128.0, 26.0));
+        cam.update(&mut w, &s, &frame(1.0 / 60.0));
+        assert!(cam.position.distance(shot) < 0.05, "the free camera draws the last shot");
+        cam.handle_reset_view(&mut w.agent, &s);
+        settle(&mut cam, &mut w, &s);
+        assert!(cam.free().is_none(), "Escape ends the free camera");
+        assert!(cam.focus_on_avatar());
+        assert!(
+            cam.position.distance(home) < 0.05,
+            "Escape is the camera behind the avatar, at {:?} not {home:?}",
+            cam.position
+        );
     }
 
     #[test]
@@ -6302,6 +6371,33 @@ mod tests {
             let asked = start * 0.99f32.powf(-total);
             let got = cam.focus_offset_target.length();
             assert!((got - asked).abs() < asked * 1e-3, "{high}/{low}: {got} for {asked}");
+        }
+    }
+
+    /// Camera Smoothing at 0 turns the zoom drag's glide off too (#5074):
+    /// each frame lands where the mouse asked, as LLToolCamera's direct
+    /// cameraZoomIn does.
+    #[test]
+    fn a_zoom_drag_without_smoothing_follows_at_once() {
+        let s = CameraSettings {
+            smoothing: 0.0,
+            ..Default::default()
+        };
+        let f = frame(1.0 / 60.0);
+        let (mut cam, mut w) = alt_focused(10.0, &s);
+        for _ in 0..60 {
+            cam.update(&mut w, &s, &f);
+        }
+
+        // e.g. 12 px up, then 5 px down: each update reaches its distance
+        let mut asked = cam.focus_offset_target.length();
+        for dy in [12.0, -5.0] {
+            asked *= 0.99f32.powf(-dy);
+            cam.drag(ToolMode::Zoom, 0.0, dy, 1280.0, &mut w.agent);
+            cam.update(&mut w, &s, &f);
+            let got = cam.focus_offset_target.length();
+            assert!((got - asked).abs() < asked * 1e-4, "{dy}: {got} for {asked}");
+            assert!(cam.drag_zoom.is_none());
         }
     }
 
