@@ -119,7 +119,9 @@ pub struct Settings {
     pub lines: bool,
     /// PrivateLookAtTarget: the others get a dull target instead of ours.
     pub private: bool,
-    /// PrivateLocalLookAtTarget: no target at all, our head stays straight.
+    /// PrivateLocalLookAtTarget: no target at all, even for us: our head
+    /// stops following (an animation's pose shows again), our eyes look
+    /// straight ahead.
     pub private_local: bool,
     /// PrivatePointAtTarget: suppress selection hints and the editing arm.
     pub private_point_at: bool,
@@ -449,8 +451,9 @@ pub struct LookAts {
     pub requests: Vec<(u8, Option<Uuid>, DVec3)>,
     /// Last avatar heard in local chat (LLAgent::mLastChatterID).
     pub last_chatter: Option<Uuid>,
-    /// Our avatar looks straight ahead, head and eyes: no target at all
-    /// (PrivateLocalLookAtTarget), set by the app each frame (`gaze`).
+    /// Our avatar's head stops following and its eyes look straight ahead:
+    /// no target at all (PrivateLocalLookAtTarget), set by the app each
+    /// frame (`gaze`).
     pub own_ahead: bool,
     /// The photo window's look at the camera, drawn on our viewer only
     /// (`PhotoLook`), set by the app each frame.
@@ -509,17 +512,26 @@ pub enum Gaze {
     /// "None" (clearLookAtTarget): the head stops following (HEAD_ROT
     /// stops), the eyes keep the last point (LookAtPoint stays set).
     Cleared,
-    /// Straight ahead, head and eyes.
+    /// The head motion stops (the pose shows again), the eyes straight
+    /// ahead: our own avatar with PrivateLocalLookAtTarget.
     Ahead,
 }
 
 /// The gaze of an avatar from its look-at target (`None`: none received).
-/// `ahead`: our own avatar with PrivateLocalLookAtTarget. The Legacy Viewer
-/// only turns our target into "none" there, so the head stops and the eyes
-/// stay on the last point until a restart; Aurora brings both back straight
-/// ahead, as the setting says (the head eases back, the random eye
-/// movements go on). Deliberate difference, the human's report of
-/// 2026-10-24.
+/// `ahead`: our own avatar with PrivateLocalLookAtTarget. Firestorm (and
+/// the Second Life viewer) only turn our target into "none" there
+/// (`LLAgentCamera::setLookAt` rewrites PrivateLocalLookAtTarget to
+/// `LOOKAT_TARGET_NONE`, indra/newview/llagentcamera.cpp;
+/// `LLHUDEffectLookAt::clearLookAtTarget` then stops HEAD_ROT with
+/// `stopMotion(ANIM_AGENT_HEAD_ROT)`, and `LLHUDEffectLookAt::update`
+/// restarts it only while the target is not "none",
+/// indra/newview/llhudeffectlookat.cpp), so the head stops and the eyes
+/// stay on the last point until a restart. Aurora keeps the head stopping
+/// (a low-priority neck bend of a pose or a sit shows again instead of
+/// being flattened by HEAD_ROT holding the head straight ahead, #2390);
+/// only the eyes come back straight ahead, the human's report of
+/// 2026-10-24 (the random eye movements go on). Deliberate difference for
+/// the eyes only.
 pub fn gaze(target: Option<Target>, ahead: bool) -> Gaze {
     match target {
         _ if ahead => Gaze::Ahead,
