@@ -435,11 +435,12 @@ pub(crate) fn hide_empty_groups(resolved: &mut Resolved) {
 
 /// An entry the saved order does not rank (a command added by a later
 /// version, one available only for this selection) goes after the ranked
-/// ones, but above the bottom icon bar while that bar still closes the menu:
-/// an order saved before such a command existed ends with the bar, and the
-/// command must not appear under it. A bottom bar the user moved up keeps the
-/// new commands after it, at the end.
-fn order_key(ranks: &BTreeMap<&str, usize>, id: &str) -> usize {
+/// ones, but above the bottom icon bar while that bar still closes the menu
+/// (`closing`, from `Layout::closing_bar`): an order saved before such a
+/// command existed ends with the bar, and the command must not appear under
+/// it. A bottom bar the user moved up keeps the new commands after it, at the
+/// end.
+fn order_key(ranks: &BTreeMap<&str, usize>, closing: Option<usize>, id: &str) -> usize {
     if let Some(&rank) = ranks.get(id) {
         return rank.saturating_add(1).saturating_mul(2);
     }
@@ -447,9 +448,9 @@ fn order_key(ranks: &BTreeMap<&str, usize>, id: &str) -> usize {
     if id == "bar:top" {
         return 0;
     }
-    match ranks.get("bar:bottom") {
-        Some(&bottom) if ranks.values().all(|&rank| rank <= bottom) => bottom.saturating_add(1).saturating_mul(2) - 1,
-        _ => usize::MAX,
+    match closing {
+        Some(bottom) => bottom.saturating_add(1).saturating_mul(2) - 1,
+        None => usize::MAX,
     }
 }
 pub(crate) fn hidden_zone(resolved: &Resolved, zone: &str) -> bool {
@@ -601,7 +602,8 @@ impl Layout {
         for (zone, list) in &mut result {
             if let Some(order) = self.orders.get(zone) {
                 let ranks: BTreeMap<_, _> = order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
-                list.sort_by_key(|e| order_key(&ranks, &e.id));
+                let closing = self.closing_bar(order, zone, &BTreeSet::new());
+                list.sort_by_key(|e| order_key(&ranks, closing, &e.id));
             }
         }
         // Old/corrupt arrangements must never hide a ninth action.
@@ -650,6 +652,18 @@ impl Layout {
             }
         }
         cells
+    }
+
+    /// The rank of the bottom icon bar in `zone`'s saved `order` while it
+    /// closes that part of the menu: it stays in the zone and every entry
+    /// saved after it was hidden, moved to another zone or removed. The saved
+    /// order keeps those (`order`), after the bar; an entry merely not offered
+    /// for this selection still counts, so a bar the user moved up stays up.
+    /// `gone` holds what a removal is taking away, which counts as gone already.
+    fn closing_bar(&self, order: &[String], zone: &str, gone: &BTreeSet<String>) -> Option<usize> {
+        let stays = |id: &str| !gone.contains(id) && !self.removed.contains(id) && self.placements.get(id).is_none_or(|z| z == zone);
+        let bottom = order.iter().position(|id| id == "bar:bottom")?;
+        (stays("bar:bottom") && !order[bottom + 1..].iter().any(|id| stays(id))).then_some(bottom)
     }
 
     fn order(&mut self, zone: &str, visible: Vec<String>) {
@@ -817,6 +831,9 @@ impl Layout {
                 all.push(member.clone());
             }
         }
+        // Read before the members come back to the root, after the bar.
+        let gone = self.removed_with(&current, id);
+        let closing = self.orders.get(TEXT).and_then(|order| self.closing_bar(order, TEXT, &gone));
         for member in &all {
             self.placements.insert(member.clone(), TEXT.into());
         }
@@ -834,7 +851,7 @@ impl Layout {
                 }
             }
             let ranks: BTreeMap<_, _> = order.iter().enumerate().map(|(i, id)| (id.as_str(), i)).collect();
-            root.sort_by_key(|id| order_key(&ranks, id));
+            root.sort_by_key(|id| order_key(&ranks, closing, id));
         }
         root.extend(all);
         self.forget(id);
@@ -846,6 +863,49 @@ impl Layout {
         self.order(TEXT, root);
         self.prune(available, &current);
         true
+    }
+
+    /// `id` and what `prune` removes once it is gone: the groups and the
+    /// shown icon bars that held nothing else, in turn. `current` is the
+    /// menu before the removal.
+    fn removed_with(&self, current: &Resolved, id: &str) -> BTreeSet<String> {
+        let mut gone = BTreeSet::from([id.to_owned()]);
+        loop {
+            let groups = self.groups.keys().filter(|group| {
+                let zone = children(group);
+                let mut held = self
+                    .placements
+                    .iter()
+                    .filter(|(member, z)| **z == zone && !member.starts_with("separator:"))
+                    .peekable();
+                held.peek().is_some() && held.all(|(member, _)| gone.contains(member))
+            });
+            // As `prune`: a bar it showed populated, with nothing shown or
+            // stored in it but what is gone.
+            let bars = current.values().flatten().filter(|e| e.is_icon_bar()).map(|e| &e.id).filter(|bar| {
+                let zone = icon_zone(bar);
+                let shown = current.get(&zone).into_iter().flatten().map(|e| &e.id);
+                let stored = self
+                    .placements
+                    .iter()
+                    .filter(|(id, z)| **z == zone || (*id == "delete" && *z == "footer" && zone == "bottom"))
+                    .map(|(id, _)| id)
+                    .chain(
+                        self.orders
+                            .get(&zone)
+                            .into_iter()
+                            .flatten()
+                            .chain(self.slots.get(&zone).into_iter().flat_map(|slots| slots.keys()))
+                            .filter(|id| self.placements.get(*id).is_none_or(|z| *z == zone)),
+                    );
+                current.get(&zone).is_some_and(|e| !e.is_empty()) && shown.chain(stored).all(|id| gone.contains(id))
+            });
+            let emptied: Vec<_> = groups.chain(bars).filter(|id| !gone.contains(*id)).cloned().collect();
+            if emptied.is_empty() {
+                return gone;
+            }
+            gone.extend(emptied);
+        }
     }
 
     pub fn add_icon_bar(&mut self, available: &[Entry]) -> bool {
@@ -1382,6 +1442,79 @@ mod tests {
         // A bottom bar moved up by the user stays where it was put.
         let layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","bar:bottom","b","a"]}}"#).unwrap();
         assert_eq!(text(&layout.resolve(&entries)), ["bar:top", "bar:bottom", "b", "a", "new"]);
+        // ...also while the commands after it are not offered for this selection.
+        assert_eq!(
+            text(&layout.resolve(&[lock(), action("new", TEXT)])),
+            ["bar:top", "bar:bottom", "new"]
+        );
+        // A command hidden from the menu stays in the saved order, after the
+        // bar that still closes the menu.
+        let mut layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","a","b","bar:bottom"]}}"#).unwrap();
+        let before = [lock(), action("a", TEXT), action("b", TEXT)];
+        assert!(layout.move_entry(&before, "a", HIDDEN, None, None));
+        assert_eq!(layout.orders[TEXT].last().map(String::as_str), Some("a"));
+        assert_eq!(text(&layout.resolve(&entries)), ["bar:top", "b", "new", "bar:bottom"]);
+        // Removing a group rewrites the saved order with the new command above
+        // the bar (its members go at the end, as before).
+        let group = [lock(), action("b", TEXT), action("new", TEXT)];
+        let mut layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","a","b","bar:bottom"]}}"#).unwrap();
+        assert!(layout.move_entry(&before, "a", HIDDEN, None, None));
+        assert!(layout.create_group(&before, "g", Direction::Vertical, Some("b")));
+        let id = layout.groups.keys().next().cloned().unwrap();
+        assert!(layout.remove_container(&group, &id));
+        let saved = &layout.orders[TEXT];
+        assert!(saved.iter().position(|id| id == "new") < saved.iter().position(|id| id == "bar:bottom"));
+        // A new icon bar or empty group goes after the bottom bar; removing it
+        // leaves the bottom bar closing the menu again.
+        let mut layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","a","bar:bottom"]}}"#).unwrap();
+        assert!(layout.add_icon_bar(&before[..2]));
+        let added = layout.icon_bars.iter().next().cloned().unwrap();
+        assert_eq!(layout.orders[TEXT].last(), Some(&added));
+        let with_new = [lock(), action("a", TEXT), action("new", TEXT)];
+        assert!(layout.remove_container(&with_new, &added));
+        assert_eq!(text(&layout.resolve(&with_new)), ["bar:top", "a", "new", "bar:bottom"]);
+        // ...also when the icon bar was the only thing in a group after the
+        // bottom bar, which goes with it.
+        let mut layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","a","bar:bottom"]}}"#).unwrap();
+        assert!(layout.create_group(&before[..2], "g", Direction::Vertical, None));
+        let outer = layout.groups.keys().next().cloned().unwrap();
+        assert!(layout.add_icon_bar(&before[..2]));
+        let inner = layout.icon_bars.iter().next().cloned().unwrap();
+        assert!(layout.move_entry(&before[..2], &inner, &children(&outer), None, None));
+        assert!(layout.remove_container(&with_new, &inner));
+        assert!(layout.groups.is_empty());
+        assert_eq!(text(&layout.resolve(&with_new)), ["bar:top", "a", "new", "bar:bottom"]);
+        // ...and when a group was all an icon bar there held, inside a group
+        // there: the icon bar and that group go with it.
+        let mut layout: Layout = serde_json::from_str(r#"{"orders":{"text":["bar:top","a","bar:bottom"]}}"#).unwrap();
+        assert!(layout.create_group(&before[..2], "outer", Direction::Vertical, None));
+        let outer = layout.groups.keys().next().cloned().unwrap();
+        assert!(layout.add_icon_bar(&before[..2]));
+        let icons = layout.icon_bars.iter().next().cloned().unwrap();
+        assert!(layout.move_entry(&before[..2], &icons, &children(&outer), None, None));
+        assert!(layout.create_group(&before[..2], "inner", Direction::Vertical, None));
+        let inner = layout.groups.keys().find(|g| **g != outer).cloned().unwrap();
+        assert!(layout.move_entry(&before[..2], &inner, &icon_zone(&icons), None, Some(5)));
+        let saved = &layout.orders[TEXT];
+        assert!(saved.iter().position(|id| *id == outer) > saved.iter().position(|id| id == "bar:bottom"));
+        assert!(layout.remove_container(&with_new, &inner));
+        assert!(layout.groups.is_empty() && layout.icon_bars.is_empty());
+        assert_eq!(text(&layout.resolve(&with_new)), ["bar:top", "a", "new", "bar:bottom"]);
+        // A bottom bar that keeps an older viewer's Delete, not offered here,
+        // stays when its group goes: the new command stays above it.
+        let mut layout: Layout =
+            serde_json::from_str(r#"{"orders":{"text":["bar:top","a","bar:bottom"]},"placements":{"delete":"footer","lock":"text"}}"#)
+                .unwrap();
+        assert!(layout.create_group(&before[..2], "g", Direction::Vertical, None));
+        let group = layout.groups.keys().next().cloned().unwrap();
+        assert!(layout.move_entry(&before[..2], &group, "bottom", None, Some(5)));
+        assert!(layout.remove_container(&with_new, &group));
+        let resolved = layout.resolve(&with_new);
+        let shown = text(&resolved);
+        assert!(
+            shown.iter().position(|id| *id == "new") < shown.iter().position(|id| *id == "bar:bottom"),
+            "{shown:?}"
+        );
     }
 
     #[test]
