@@ -118,6 +118,8 @@ pub enum RowState<'a> {
     },
     /// Every item worn: the textures and the layers are still coming.
     LoadingLook,
+    /// Time reserved for the user to adjust alpha or pose.
+    Adjusting,
     Framing,
     Shooting,
     Saving,
@@ -255,6 +257,28 @@ fn body(ui: &mut egui::Ui, p: &Palette, settings: &mut PortraitSettings, view: &
                     |ui| {
                         ui.spacing_mut().item_spacing.y = 6.0;
                         portrait::choices_ui(ui, p, settings);
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new(aurora_i18n::tr!("ui-appearance-portrait-wait"))
+                                .size(12.0)
+                                .family(fonts::semibold(ui.ctx()))
+                                .color(p.muted),
+                        );
+                        ui.add(
+                            egui::Slider::new(&mut settings.wait_seconds, 0.0..=60.0)
+                                .custom_parser(aurora_i18n::parse_number)
+                                .step_by(0.5)
+                                .suffix(" s")
+                                .trailing_fill(true),
+                        );
+                        ui.add(
+                            egui::Label::new(
+                                RichText::new(aurora_i18n::tr!("ui-appearance-portrait-wait-help"))
+                                    .size(12.0)
+                                    .color(p.muted),
+                            )
+                            .wrap(),
+                        );
                     },
                 );
                 hd_total_ui(ui, p, settings, &view.hd);
@@ -456,6 +480,7 @@ fn state_text(p: &Palette, state: RowState) -> (String, egui::Color32, Mark) {
         RowState::Wearing => busy(aurora_i18n::tr!("ui-appearance-batch-wearing")),
         RowState::Loading { worn, total } => busy(&aurora_i18n::tr!("ui-appearance-batch-loading", worn = worn, total = total)),
         RowState::LoadingLook => busy(aurora_i18n::tr!("ui-appearance-batch-loading-look")),
+        RowState::Adjusting => busy(aurora_i18n::tr!("ui-appearance-batch-adjusting")),
         RowState::Framing => busy(aurora_i18n::tr!("ui-appearance-batch-framing")),
         RowState::Shooting => busy(aurora_i18n::tr!("ui-appearance-batch-shooting")),
         RowState::Saving => busy(aurora_i18n::tr!("ui-appearance-batch-saving")),

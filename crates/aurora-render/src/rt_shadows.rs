@@ -3406,6 +3406,8 @@ struct Gi {
     filter_layout: wgpu::BindGroupLayout,
     sky_layout: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    /// `trace` with the lying snow, once it shows.
+    snow_trace: crate::rt_hit_light::SnowPipeline,
     reuse: wgpu::ComputePipeline,
     filter: wgpu::ComputePipeline,
     /// The probes' sight of the sky at half resolution (`cs_gi_sky`).
@@ -3678,7 +3680,7 @@ pub(crate) fn uncovered_rays(reproj: glam::Mat4) -> u32 {
 
 /// The frame's view and light, as the reflections and the GI shade what
 /// the view does not see.
-pub(crate) struct TraceLight {
+pub(crate) struct TraceLight<'a> {
     /// The main view's lights by screen tile and depth, of the frame's
     /// list in its order (the whole list where the frame has none).
     pub light_sets: crate::light_tiles::LightSets,
@@ -3706,9 +3708,13 @@ pub(crate) struct TraceLight {
     /// reflected face the view does not show takes the volume's light
     /// times it too.
     pub indirect_strength: f32,
+    /// Where the hits find the lying snow (rt_hit_light.rs `snow_rows`),
+    /// and the weather's memory they read it from (shaders/rt_snow.wgsl).
+    pub snow: crate::rt_hit_light::SnowRows,
+    pub snow_memory: &'a wgpu::TextureView,
 }
 
-impl TraceLight {
+impl TraceLight<'_> {
     /// rt_light.wgsl's `HitLight`.
     fn lit(&self) -> crate::rt_hit_light::HitLightU {
         let mut lit = [[0.0; 4]; crate::rt_hit_light::ROWS];
@@ -3722,7 +3728,9 @@ impl TraceLight {
             self.sky_horizon,
             self.ground_color,
         ]);
-        lit[5..].copy_from_slice(&self.sky_rows);
+        let sky_end = 5 + crate::rt_hit_light::SKY_ROWS;
+        lit[5..sky_end].copy_from_slice(&self.sky_rows);
+        lit[sky_end..].copy_from_slice(&self.snow);
         lit
     }
 
@@ -3748,6 +3756,9 @@ struct Reflect {
     filter_layout: wgpu::BindGroupLayout,
     pipeline: wgpu::ComputePipeline,
     gloss: wgpu::ComputePipeline,
+    /// `pipeline` and `gloss` with the lying snow, once it shows.
+    snow: crate::rt_hit_light::SnowPipeline,
+    snow_gloss: crate::rt_hit_light::SnowPipeline,
     filter: wgpu::ComputePipeline,
     buffer: wgpu::Buffer,
     denoise: Denoise,
@@ -4646,6 +4657,7 @@ pub(crate) fn source(parts: &[&str]) -> String {
 
 const RT_SUN: &str = include_str!("shaders/rt_sun_ray.wgsl");
 const RT_VIEW: &str = include_str!("shaders/rt_view.wgsl");
+pub(crate) const RT_SNOW: &str = include_str!("shaders/rt_snow.wgsl");
 pub(crate) const RT_LIGHT: &str = include_str!("shaders/rt_light.wgsl");
 const RT_HISTORY: &str = include_str!("shaders/rt_history.wgsl");
 const RT_PROBES: &str = include_str!("shaders/rt_probes.wgsl");
@@ -5700,7 +5712,7 @@ impl RtShadows {
     }
 }
 
-fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
+pub(crate) fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
         binding,
         visibility: wgpu::ShaderStages::COMPUTE,
@@ -5746,6 +5758,7 @@ impl Reflect {
                 probe_cubes_entry(22),
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
+                texture_entry(25, unfiltered),
             ],
         });
         let gloss_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5770,6 +5783,7 @@ impl Reflect {
                 probe_cubes_entry(22),
                 probe_sampler_entry(23),
                 probe_cubes_entry(24),
+                texture_entry(25, unfiltered),
             ],
         });
         let filter_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -5813,6 +5827,24 @@ impl Reflect {
             &[Some(&gloss_layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
             "cs_gloss",
         );
+        let snow_pipeline = |label: &'static str, layouts: &[Option<&wgpu::BindGroupLayout>], entry: &'static str| {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some(label),
+                bind_group_layouts: layouts,
+                immediate_size: 0,
+            });
+            crate::rt_hit_light::SnowPipeline::new(device, label, &layout, &module, entry)
+        };
+        let snow = snow_pipeline(
+            "rt reflections, snow",
+            &[Some(&layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
+            "cs_reflect",
+        );
+        let snow_gloss = snow_pipeline(
+            "rt reflections glossy, snow",
+            &[Some(&gloss_layout), Some(scene_layout), Some(textures), Some(&gi_layout)],
+            "cs_gloss",
+        );
         let filter = pipeline("rt reflections filter", &[Some(&filter_layout)], "cs_gloss_filter");
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("rt reflections"),
@@ -5828,6 +5860,8 @@ impl Reflect {
             filter_layout,
             pipeline: trace,
             gloss,
+            snow,
+            snow_gloss,
             filter,
             buffer,
             denoise: Denoise {
@@ -6577,6 +6611,7 @@ impl Gi {
                 storage_entry(20, true),
                 texture_entry(21, wgpu::TextureSampleType::Depth),
                 texture_entry(25, unfiltered),
+                texture_entry(30, unfiltered),
             ]),
         });
         let reuse_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6660,6 +6695,19 @@ impl Gi {
             ],
             "cs_gi",
         );
+        let snow_trace = {
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rt gi trace, snow"),
+                bind_group_layouts: &[
+                    Some(&trace_layout),
+                    Some(scene_layout),
+                    Some(textures),
+                    Some(&probes.volume.sample_layout),
+                ],
+                immediate_size: 0,
+            });
+            crate::rt_hit_light::SnowPipeline::new(device, "rt gi trace, snow", &layout, &module, "cs_gi")
+        };
         // (the reuse's shadow ray reads the scene's tables and textures too)
         let reuse = pipeline(
             "rt gi reuse",
@@ -6693,6 +6741,7 @@ impl Gi {
             filter_layout,
             sky_layout,
             trace,
+            snow_trace,
             reuse,
             filter,
             sky,
@@ -6731,6 +6780,7 @@ fn reflect_source() -> String {
         RT_LIGHT,
         RT_PROBES,
         RT_HISTORY,
+        RT_SNOW,
         &crate::gi::bound_sample_source(),
         include_str!("shaders/rt_reflect.wgsl"),
     ])
@@ -6744,7 +6794,7 @@ fn gi_source(counted: bool) -> String {
     } else {
         crate::gi::bound_sample_source()
     };
-    source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, &read, include_str!("shaders/rt_gi.wgsl")])
+    source(&[RT_VIEW, RT_LIGHT, RT_HISTORY, RT_SNOW, &read, include_str!("shaders/rt_gi.wgsl")])
 }
 
 impl Lights {
@@ -7771,6 +7821,8 @@ impl RtShadows {
                 scene_tlas: tlas,
                 posed_tlas: self.poser.traced().filter(|_| self.posed_live),
                 lights: &self.lamps,
+                snow_memory: light.snow_memory,
+                snowing: crate::rt_hit_light::snowing(&light.snow),
                 scene_group: &scene_group,
                 textures: &scene.textures,
                 counts: g.counts.as_ref().map(|c| &c.buffer),
@@ -7809,6 +7861,7 @@ impl RtShadows {
                 view(8, screen),
                 view(21, screen_depth.unwrap_or(opaque_depth)),
                 view(25, receivers.layer.unwrap_or(receivers.black)),
+                view(30, light.snow_memory),
                 view(12, motion),
                 view(14, &gt.pick_hit[read]),
                 view(15, &gt.pick_light[read]),
@@ -7851,7 +7904,8 @@ impl RtShadows {
         });
         // the trace, then the reuse, each its own pass so that the profile
         // times each (timestamps 0 and 1)
-        for (step, pipeline, group) in [(0, &g.trace, &trace_group), (1, &g.reuse, &reuse_group)] {
+        let trace = g.snow_trace.pick(&g.trace, crate::rt_hit_light::snowing(&light.snow));
+        for (step, pipeline, group) in [(0, trace, &trace_group), (1, &g.reuse, &reuse_group)] {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some(if step == 0 { "rt gi trace" } else { "rt gi reuse" }),
                 timestamp_writes: timer.map(|timer| wgpu::ComputePassTimestampWrites {
@@ -8207,6 +8261,7 @@ impl RtShadows {
                 probe_cubes.clone(),
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
+                view(25, light.snow_memory),
             ],
         });
         let gloss_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -8232,9 +8287,11 @@ impl RtShadows {
                 probe_cubes.clone(),
                 probe_sampler.clone(),
                 probe_irradiance.clone(),
+                view(25, light.snow_memory),
             ],
         });
         let timer = r.timer.as_ref();
+        let snowing = crate::rt_hit_light::snowing(&light.snow);
         {
             // the mirror rays then the glossy ones: the timestamp between
             // the two is the second pass's first
@@ -8246,7 +8303,7 @@ impl RtShadows {
                     end_of_pass_write_index: None,
                 }),
             });
-            pass.set_pipeline(&r.pipeline);
+            pass.set_pipeline(r.snow.pick(&r.pipeline, snowing));
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -8262,7 +8319,7 @@ impl RtShadows {
                     end_of_pass_write_index: None,
                 }),
             });
-            pass.set_pipeline(&r.gloss);
+            pass.set_pipeline(r.snow_gloss.pick(&r.gloss, snowing));
             pass.set_bind_group(0, &gloss_group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
@@ -9074,28 +9131,43 @@ mod tests {
                 }
             }
             for entry in &module.entry_points {
-                let options = crate::spirv_fix::writer_options(&facts, map.clone(), None);
-                let pipeline = naga::back::spv::PipelineOptions {
-                    shader_stage: entry.stage,
-                    entry_point: entry.name.clone(),
-                };
-                let words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
+                // as the device compiles it: without the snow and with it
+                // (rt_snow.wgsl `RT_SNOW`, rt_hit_light.rs `SnowPipeline`)
+                for snow in [0.0, 1.0] {
+                    let constants: naga::back::PipelineConstants = [("RT_SNOW".to_owned(), snow)]
+                        .into_iter()
+                        .filter(|_| src.contains("override RT_SNOW"))
+                        .collect();
+                    let (module, info) = naga::back::pipeline_constants::process_overrides(
+                        &module,
+                        &info,
+                        Some((entry.stage, entry.name.as_str())),
+                        &constants,
+                    )
                     .unwrap_or_else(|e| panic!("{name} {}: {e}", entry.name));
-                // the instructions after the 5-word header: word count in the
-                // high half of their first word, opcode in the low half
-                let (mut ray_query, mut at) = (None, 5);
-                while at < words.len() {
-                    let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
-                    assert!(count > 0, "{name} {}: a broken instruction", entry.name);
-                    if op == OP_TYPE_RAY_QUERY {
-                        ray_query = Some(words[at + 1]);
+                    let options = crate::spirv_fix::writer_options(&facts, map.clone(), None);
+                    let pipeline = naga::back::spv::PipelineOptions {
+                        shader_stage: entry.stage,
+                        entry_point: entry.name.clone(),
+                    };
+                    let words = naga::back::spv::write_vec(&module, &info, &options, Some(&pipeline))
+                        .unwrap_or_else(|e| panic!("{name} {}: {e}", entry.name));
+                    // the instructions after the 5-word header: word count in the
+                    // high half of their first word, opcode in the low half
+                    let (mut ray_query, mut at) = (None, 5);
+                    while at < words.len() {
+                        let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
+                        assert!(count > 0, "{name} {}: a broken instruction", entry.name);
+                        if op == OP_TYPE_RAY_QUERY {
+                            ray_query = Some(words[at + 1]);
+                        }
+                        assert!(
+                            !(op == OP_CONSTANT_NULL && Some(words[at + 1]) == ray_query),
+                            "{name} {}: a null ray query (a `var` of type ray_query in a loop's body)",
+                            entry.name
+                        );
+                        at += count;
                     }
-                    assert!(
-                        !(op == OP_CONSTANT_NULL && Some(words[at + 1]) == ray_query),
-                        "{name} {}: a null ray query (a `var` of type ray_query in a loop's body)",
-                        entry.name
-                    );
-                    at += count;
                 }
             }
         }

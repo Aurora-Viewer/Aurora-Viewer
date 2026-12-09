@@ -4193,6 +4193,10 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
     var wet_h = 1e9;
     var amount = 0.0;
     var snow_depth = 0.0;
+    // the topmost surface the shelter map last showed here (-1e9: never),
+    // for the traced rays, which meet places off the shelter map's square
+    // (rt_snow.wgsl)
+    var topmost = -1e9;
     var known = false;
     if (step.z >= 0.0) {
         let uv = (xy - step.xy) / extent;
@@ -4201,6 +4205,7 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
             wet_h = s.x;
             amount = s.y;
             snow_depth = s.z;
+            topmost = s.w;
             known = true;
         }
     }
@@ -4268,7 +4273,8 @@ fn fs_rain_wet_update(in: RainWetOut) -> @location(0) vec4<f32> {
     } else {
         snow_depth *= exp(-dt / select(900.0, 120.0, snow_melting()));
     }
-    return vec4<f32>(wet_h, amount, snow_depth, 1.0);
+    if (surface > -1e8) { topmost = surface; }
+    return vec4<f32>(wet_h, amount, snow_depth, topmost);
 }
 
 // How wet the surface at `world` is from the memory (0..1, blended between
@@ -5112,7 +5118,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     if (rough_slot > 0u && frame.snow_trail.z > 0.0 && dist < 45.0) {
         let tuv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;
         if (all(tuv >= vec2<f32>(0.0)) && all(tuv <= vec2<f32>(1.0))) {
-            let pushed = textureSampleLevel(snow_trail, lin_clamp, tuv, 0.0).g;
+            let pushed = textureSampleLevel(snow_trail, lin_clamp, tuv, 0.0).g * frame.snow_trail_base.y;
             let much = clamp(max(pushed * 2.2, pressed * 1.8), 0.0, 1.0) * min(lying, 1.0) * (1.0 - smoothstep(25.0, 45.0, dist));
             if (much > 0.01) {
                 let rough_lod = max(log2(footprint / (SNOW_ROUGH_TILE / 512.0)), 0.0);
@@ -5331,6 +5337,10 @@ fn snow_print_push(xy: vec2<f32>, stamp: vec4<f32>, oval: f32) -> f32 {
             wide = SNOW_PUSH_WIDE * (0.75 + 0.25 * ahead);
         }
     }
+    // none under the print nor past the farthest crumbs (`reach` below is
+    // at most 1.1 times SNOW_PUSH_WIDE): the noise left out there, most of
+    // a print's quad
+    if (r <= -0.03 || r >= SNOW_PUSH_WIDE * 1.1) { return 0.0; }
     // (its border ragged: crumbs thrown farther here and there)
     let reach = wide * (0.65 + 0.35 * snow_noise(xy * 7.0) + 0.2 * (snow_noise(xy * 19.0) - 0.5));
     return much * smoothstep(-0.03, 0.03, r) * (1.0 - smoothstep(0.05, max(reach, 0.1), r));
@@ -5362,7 +5372,11 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     out.stamp = a;
     out.oval = b.w;
     out.sole = b.x;
-    out.depth = exp(-max(frame.snow_trail.w - b.y, 0.0) / 240.0) * clamp(b.z, 0.0, 1.0);
+    // kept as deep as at the map's base (frame.snow_trail_base.x): the snow
+    // fallen since fills every print in alike, its readers scale them all
+    // (times frame.snow_trail_base.y), and a print is drawn once
+    let kept = exp((min(b.y, frame.snow_trail.w) - frame.snow_trail_base.x) / 240.0);
+    out.depth = kept * clamp(b.z, 0.0, 1.0);
     let surface = rain_surface_height(a.xy, b.x + 1.0);
     // how far above the surface the sole or the underside may be: a foot
     // (its sole's height from its collision volume) or a body part (its
@@ -5379,7 +5393,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
         let stands = snow_memory_depth(a.xy) * SNOW_DEEP_TOP * 0.8;
         if (stands > 0.01) {
             let down = clamp((surface + stands - b.x) / stands, 0.0, 1.0);
-            out.depth = max(out.depth, down * exp(-max(frame.snow_trail.w - b.y, 0.0) / 240.0));
+            out.depth = max(out.depth, down * kept);
         }
     }
     let corners = array<vec2<f32>, 6>(
@@ -5401,7 +5415,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
     let xy = a.xy + along * c.x * reach + side * c.y * half_wide;
     out.world = xy;
     let uv = (xy - frame.snow_trail.xy) / frame.snow_trail.z;
-    out.clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, select(1.0, 0.0, out.depth < 0.02));
+    out.clip = vec4<f32>(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, 0.0, select(1.0, 0.0, out.depth * frame.snow_trail_base.y < 0.02));
     return out;
 }
 
@@ -5409,6 +5423,7 @@ fn vs_snow_print(@builtin(vertex_index) vertex: u32, @location(0) a: vec4<f32>, 
 fn fs_snow_print(in: PrintOut) -> @location(0) vec4<f32> {
     var d = snow_trail_stamp(in.world, in.stamp, in.oval) * in.depth;
     var pushed = snow_print_push(in.world, in.stamp, in.oval) * in.depth;
+    if (d == 0.0 && pushed == 0.0) { return vec4<f32>(d, pushed, 0.0, 1.0); }
     // The map has no height: every surface over a print read it, and a
     // trail along the ground under a roof's eave showed on the roof above
     // it. Pressed only where nothing stands half a metre over the foot (the
@@ -5419,6 +5434,25 @@ fn fs_snow_print(in: PrintOut) -> @location(0) vec4<f32> {
         if (top > -1e8 && top - in.sole > 0.5) { d = 0.0; pushed = 0.0; }
     }
     return vec4<f32>(d, pushed, 0.0, 1.0);
+}
+
+// The footprints' map carried over as it moves on, or as its depths are
+// kept at a later base (renderer.rs `SnowTrail::plan`): each texel what the
+// map held at the same ground (frame.snow_trail_carry.xy texels on), its
+// depths scaled by frame.snow_trail_carry.z; none where it held nothing.
+@fragment
+fn fs_snow_trail_carry(in: RainWetOut) -> @location(0) vec4<f32> {
+    let p = vec2<i32>(floor(in.clip.xy)) + vec2<i32>(frame.snow_trail_carry.xy);
+    let size = vec2<i32>(textureDimensions(snow_trail));
+    if (any(p < vec2<i32>(0)) || any(p >= size)) { return vec4<f32>(0.0, 0.0, 0.0, 1.0); }
+    return vec4<f32>(textureLoad(snow_trail, p, 0).rg * frame.snow_trail_carry.z, 0.0, 1.0);
+}
+
+// A part of the footprints' map cleared before its prints are drawn there
+// again (a band of rows, renderer.rs `SnowTrail::plan`).
+@fragment
+fn fs_snow_trail_clear(in: RainWetOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0);
 }
 
 // How deep the snow is pressed at `xy` (0..1), and its slope there (the
@@ -5441,7 +5475,7 @@ fn snow_pressed(xy: vec2<f32>) -> vec3<f32> {
     // (the taps 1.5 texels apart; the slope the rise over 3.1 cm, whatever
     // the map's texel: by the texel, the walls' facing changed with its reach)
     let per = 0.03125 * f32(textureDimensions(snow_trail).x) / extent / 3.0;
-    return vec3<f32>((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) * per, (lh + rh - ll - rl) * per);
+    return vec3<f32>((ll + rl + lh + rh) * 0.25, (rl + rh - ll - lh) * per, (lh + rh - ll - rl) * per) * frame.snow_trail_base.y;
 }
 
 // Snow over what the wet pass drew there (premultiplied, over).
@@ -6361,7 +6395,7 @@ fn snow_pressed_smooth(xy: vec2<f32>) -> f32 {
     let b = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h1.x, h0.y), 0.0).r;
     let c = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h0.x, h1.y), 0.0).r;
     let d = textureSampleLevel(snow_trail, lin_clamp, vec2<f32>(h1.x, h1.y), 0.0).r;
-    return g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d);
+    return (g0.y * (g0.x * a + g1.x * b) + g1.y * (g0.x * c + g1.x * d)) * frame.snow_trail_base.y;
 }
 
 // The snow a trail pushed aside, at `xy`: x how much of it lies there
@@ -6382,7 +6416,7 @@ fn snow_bank(xy: vec2<f32>, gap: f32) -> vec3<f32> {
             let o = vec2<f32>(f32(i - 2), f32(j - 2)) * gap;
             let uv = (xy + o - frame.snow_trail.xy) / extent;
             if (any(uv < vec2<f32>(0.0)) || any(uv > vec2<f32>(1.0))) { continue; }
-            let t = weight[i] * weight[j] * textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).rg;
+            let t = weight[i] * weight[j] * textureSampleLevel(snow_trail, lin_clamp, uv, 0.0).rg * frame.snow_trail_base.y;
             let p = t.x;
             push += t.y;
             push_slope += t.y * o;

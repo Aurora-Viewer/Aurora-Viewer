@@ -3404,10 +3404,10 @@ Transaction windows, with the same variable:
   field and hidden buttons, maximum amount.
 - `pay-vendor`, `pay-vendor-short` (#1869): a vendor with one L$ 180 price
   and no free amount, like CasperVend. With Contactless payment off
-  (Preferences › Aurora › Pay window), the price button pays at once (no
+  (Preferences › Just for fun, the default), the price button pays at once (no
   Pay button below it); `-short` starts with L$ 100: the button stays
   enabled and opens Buy L$ for the missing L$ 80, the window staying open.
-  With Contactless payment on (the default), the price is chosen already
+  With Contactless payment on, the price is chosen already
   and the terminal's card, or the Pay button, pays it at the end of its
   hold; short of L$, the same hold opens Buy L$. The window then says
   "Payment accepted" and closes by itself after 1.5 s.
@@ -5130,6 +5130,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_FOOTPRINTS_REACH=<m>` | The footprints' distance (32 to 64 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_DEPTH=0\|alt` | Deep snow left out of the depth prepass, as it was drawn before (`alt`: in and out every two seconds) |
+| `AURORA_SNOW_TRAIL_FULL=1\|alt` | The footprints' map drawn afresh whenever its prints change, as before #6118 (`alt`: ten seconds each way) |
+| `AURORA_RT_SNOW=0\|alt` | The lying snow left off what the traced reflections and bounced light hit, as before (`alt`: ten seconds each way) |
 | `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
 | `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |
@@ -5138,6 +5140,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_FOOTPRINTS_OFF=<frame>` | A trail of footprints in the snow, then Footprints turned off at this frame, for the run only |
 | `AURORA_DEMO_WEATHER_OFF=<frame>` | The same trail, then the weather's main switch turned off at this frame, for the run only |
 | `AURORA_DEMO_FALLING_OFF=<frame>` | The same trail, then only the Falling card turned off at this frame, for the run only |
+| `AURORA_DEMO_SNOW_WALKERS=<n>[,<laid>[,wide]]` | n walkers circling in the snow about the arrival, after older prints: the footprints of a busy place |
 | `AURORA_WEATHER_QUALITY=low\|medium\|high` | The weather's quality until the Aurora Weather window is used |
 | `AURORA_DEMO_STEEP_HILL=1` | A 10 m mound north-east of the plaza, its sides past 45° |
 | `AURORA_RAIN_DEBUG=1` | Rain's wetness memory drawn in colours over the ground (`=snow`: why the snow lies or not; `=deep`: deep snow tinted) |
@@ -5357,7 +5360,29 @@ both open states and the selection count. Capture at frame 620.
   them in place; neither is saved. With `AURORA_PROFILE=1`,
   `g_deep_snow` is the GPU time of its two passes (the depth and the
   colour); it reads 0 with `AURORA_SNOW_DEPTH=0`, whose single pass is
-  counted with the scene. `AURORA_THUNDER_AT=<s>` makes one strike
+  counted with the scene. `AURORA_DEMO_SNOW_WALKERS=<n>[,<laid>[,wide]]`
+  (with `AURORA_SNOW` and `AURORA_SNOW_LYING`) lays `laid` prints (8,000
+  by default) along the circles of n walkers about the arrival at frame
+  300, then the walkers step on at walking pace, each on frames of its own
+  (frame-timed: run it with `AURORA_FPS_LIMIT=60`); `wide` makes every
+  print a moving prim's widest, 2 m round, as moving linksets near the
+  ground press. `40,16000,wide` is the load of #6118: with
+  `AURORA_PROFILE=1`, `g_weather_memory` was 16 ms on an RTX 5090 when
+  every print was drawn again each frame, about 0.13 ms since each is
+  drawn once. `AURORA_SNOW_TRAIL_FULL=1` draws the footprints' map afresh
+  whenever its prints, its square or the shelter map change and every
+  half second, as before #6118 (the picture is the same, the cost is
+  not); `alt` switches every ten seconds in one session and logs each
+  switch (`snow footprints: drawn afresh on every change on|off`), to
+  compare the two's `g_weather_memory` in place. Neither is saved.
+  `AURORA_RT_SNOW=0` leaves the lying snow off what the traced rays hit
+  (rt_snow.wgsl): a mirror shows the snow it sees bare, and the bounced
+  light takes none of its light, as before; `alt` switches every ten
+  seconds and logs each switch (`traced snow: on|off`). The snow's code is
+  in a pipeline of its own, compiled the first frame with snow (the plain
+  one draws until then): without snow the rays cost what they did before
+  it (`g_traced`, `AURORA_PROFILE=1`). `AURORA_DEMO_SNOW_TRACED` is its
+  scene. `AURORA_THUNDER_AT=<s>` makes one strike
   1 km away, `s` seconds after the start, whether Thunder is on or not: its
   flash at once and, for most strikes, a bolt in the sky in its direction,
   then its thunder as sound travels, about 3 s later (heard only with
@@ -6124,6 +6149,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
 | `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low` or `slats` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
+| `AURORA_DEMO_SNOW_TRACED=1` | A tilted mirror, a shed and a pale wall on a plate in the lying snow: the snow in a traced reflection and the light it bounces, on and off the screen, and none under a roof |
 | `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit\|shade\|bars[,turn]` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin; `shade` and `bars`: a roof of slats, for the shade little of the sun reaches |
 | `AURORA_DEMO_SKIRT=1[,plain\|solid\|worn\|pale\|onesided\|sway\|clearance=<m>\|strand=<m>]` | Two long skirts with fringed hems on a pale floor, for the traced indirect light on the ground under a hem |
 | `AURORA_DEMO_PROBES=1` | Two manual reflection probes on the plaza: a box and a sphere |
@@ -6883,6 +6909,22 @@ both open states and the selection count. Capture at frame 620.
   - `up`: the view is level, the mirror under the screen. The pillar's own
     colour must be the one of `1`: its indirect light comes from the
     mirror and the plate, which the view shows in `1` and not here.
+- **`AURORA_DEMO_SNOW_TRACED=1`** (`demo_snow_traced.rs`): 11 m along the
+  start view from 80,100 (`AURORA_DEMO_POS="x,y"` moves it), seen looking
+  back, the low sun behind the camera: a pale plate level whatever the
+  terrain, on it a mirror of polished metal 4 m by 2.8 m tilted 10° down,
+  so that its upper half shows the plate behind the camera (off the
+  screen) and its lower half the plate before it (on the screen); behind
+  the camera a shed (a roof 2.6 m high on a back wall); beside the mirror a
+  pale wall. The camera is held until the capture (`AURORA_DEMO_CAM`
+  replaces it). With `AURORA_SNOW=0.2 AURORA_SNOW_LYING=1
+  AURORA_RT_SHADOWS=1 AURORA_RT_GI=1 AURORA_RT_REFLECTIONS=1`: the mirror
+  is white all over, with no seam between its halves, the shed's floor in
+  it stays bare (as dark as its back wall), and the wall is lit from the
+  snow below it. `AURORA_RT_SNOW=0` is the picture before: the mirror and
+  the wall as without snow. The traced rays do not meet the demo's own
+  terrain yet, hence the plate; deep snow lies on terrain only, so this
+  scene cannot show it.
 - **`AURORA_DEMO_THIN_SHADOWS=1|turn|slit|shade|bars[,turn]`** (`demo_thin_shadows.rs`): 7 m
   ahead of the start view, a pale slab of 9 × 12 m level whatever the
   terrain, with dark parts over it: four rods 12 cm up, 2, 4, 8 and 16 mm
@@ -7846,6 +7888,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_APPLINKS=1\|actions\|preview\|<command>[:restore]` | URI examples, visible action markers, their previews or a minimize/reopen scenario |
 | `AURORA_DEMO_EXPERIENCE=1\|auto\|profile\|blocked\|walk\|arrive\|edit\|scenes\|leave` | Experiences asking: a door to click, a pad to walk into, a parcel greeter on arrival; `scenes`: an experience's environment pushes, then its clear; `leave`: a parcel that refuses it ends its environment; also fills Me › Experiences; `edit` opens the club experience's Edit tab |
 | `AURORA_DEMO_CONTACTS=<tab>` | Contacts tab of Conversations (`lost`: the dead end a restart used to leave) |
+| `AURORA_DEMO_RIGHTS_DELAY_MS=<ms>\|lost` | How late the demo server answers a friend rights change (800 by default) |
 | `AURORA_DEMO_CONTACTS_FILTER=<query>` | Prefills the groups filter of Contacts (with `AURORA_DEMO_CONTACTS=groups`) |
 | `AURORA_DEMO_SET_NOTICES=config\|config-responses\|config-bottom\|chat` | A contact set's own online notices and automatic responses |
 | `AURORA_DEMO_CHATLOG=<mode>` | Conversation history, offline IMs, the Chat Service's direct history (`service`) and saved private/group conversation restoration |
@@ -8199,14 +8242,15 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   L$ 500, the confirmation asked above the threshold (Preferences ›
   Payments). `sent`: the end of a payment, with its message. `group`: the
   Northern Wolves group as the payee (its insignia on the card), without a
-  message field. With Preferences › Aurora › Pay window › Contactless
-  payment (on by default) the Aurora look shows its terminal in every mode:
-  hold the click on the card until the four lights are on, or press Pay,
-  which holds it; let go sooner and nothing is paid. `hold`: the terminal
-  drawn most of the way through a hold (the card on the reader, three
-  lights on), for a capture. `button`: the Pay button alone for this run,
-  as with the setting off; `classic`: the Legacy look for this run (the
-  shared settings are not changed by either). An object's payment is
+  message field. With Preferences › Just for fun › Contactless payment
+  (off by default) the Aurora look shows its terminal in every mode: hold
+  the click on the card until the four lights are on, or press Pay, which
+  holds it; let go sooner and nothing is paid. `terminal`: the terminal for
+  this run, as with the setting on. `hold`: the terminal drawn most of the
+  way through a hold (the card on the reader, three lights on), for a
+  capture. `button`: the Pay button alone for this run, as with the setting
+  off; `classic`: the Legacy look for this run (the shared settings are not
+  changed by any of them). An object's payment is
   `AURORA_DEMO_ACTIONS=pay`.
 - **`AURORA_DEMO_MONEY_TRACKER=<mode>`**: opens Me › Money tracker on twelve
   made-up transactions of the last 75 minutes (tips through an object,
@@ -9867,7 +9911,12 @@ failure. Grid validation and any paid upload are performed by the human.
   What to look for: the accent on the main buttons, switches, sliders,
   selection and the 3D selection outline; the bars, fields and button
   faces in the background's hue; the secondary text in the text's hue;
-  text that still reads on its background. `AURORA_DEMO_CONTRAST=1`
+  text that still reads on its background. What must not follow them
+  (#6124): the General badge stays violet and Moderate's letter navy,
+  the tracking beacon's lower beam mauve, Particle sources periwinkle in
+  Beacons, auctions in the land overlay, the owner's share of About
+  Land's prim bar and the group Officer chip violet, and your own chat
+  lines the "My messages" colour. `AURORA_DEMO_CONTRAST=1`
   ignores them. Combine with `AURORA_DEMO_OPTIONS=appearance/2` (the page).
 - **`AURORA_DEMO_COLORPICK=1`**: at frame 300, opens the compact colour
   picker (`widgets::color_button`) of the first colour swatch
@@ -11356,8 +11405,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `beacon` shows a nearby destination without the world-map window: the
   bright upper column stays visible up to the screen edge, with a pin and a
   readable location / distance label. A second column descends from the
-  destination to altitude zero, as in Firestorm; with the default skin it
-  is mauve (`violet_light`), while the upper column is red. Both use the same
+  destination to altitude zero, as in Firestorm; it is the skin's mauve
+  (`Palette::marks`, kept whatever the interface accent: add
+  `AURORA_DEMO_COLORS=accent:#FF0606` to check), while the upper column is
+  red. Both use the same
   glow and viewport clipping. The pin has no extra circle; its information
   card shows the frosted scene under the theme's tint, border and shadow,
   including beside the off-screen arrow. Opaque skins keep an opaque card.
@@ -11807,6 +11858,14 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `AURORA_DEMO_GROUP_PROFILE=officer`, a plain member may not invite), at frame 600;
   add `AURORA_DEMO_PEOPLE=legacy` to see the classic buttons. The saved preference defaults to off
   (Preferences > Chat > Show the Contacts tab).
+- **`AURORA_DEMO_RIGHTS_DELAY_MS=<ms>|lost`**: how late the demo server
+  answers a change of the rights given to a friend (ChangeUserRights), 800
+  ms by default as a grid round trip. With a long delay (3000), click
+  several right boxes of one friend in Contacts › Friends quickly: every
+  box keeps the last click, and the log's `demo rights:` lines show one
+  grant per friend at a time, the newest choice leaving after each answer.
+  `lost` never answers: the newest choice leaves after the viewer's 15 s
+  timeout.
 - **`AURORA_DEMO_SET_NOTICES=config|config-responses|config-bottom|chat`**: at frame 60 the
   set Family (the demo friend Nova in it, in memory only) gets "Show
   notifications" and its own Do Not Disturb response, and the friends'
@@ -13244,7 +13303,7 @@ In `showcase-hd`, the selected outfit has a 1024 px striped portrait loaded from
 texture disk cache, as after login. Reopen the showcase or select the outfit again:
 the card keeps its thumbnail and the large pane shows the striped portrait.
 
-**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|folders-deep|folders-deep-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|json-import|json-partial|xml|xml-unavailable`**
+**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-run-wait|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|folders-deep|folders-deep-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|json-import|json-partial|xml|xml-unavailable`**
 — opens Appearance with four synthetic outfits:
 
 - `xml`: opens Appearance’s gear menu at frame 650, showing Export my
@@ -13337,7 +13396,7 @@ gallery's double-click continues to open the outfit's contents.
 - `batch-settings`: the batch window with Portrait settings expanded. At
   `AURORA_TEXT_SIZE=1.5`, scroll to both final checkboxes and the outfits;
   Cancel / Start stay visible below the scrolling content (#3907).
-- `batch`, `batch-run`: the showcase, then at frame 600 the batch
+- `batch`, `batch-run`, `batch-run-wait`: the showcase, then at frame 600 the batch
   portraits' window (Fider #447, the banner's Take portraits…) over the
   demo's outfits: those without a picture ticked, those with one to tick to
   redo, the portrait settings folded, the note on what happens, Cancel /
@@ -13348,7 +13407,11 @@ gallery's double-click continues to open the outfit's contents.
   the outfit… worn / total items, Framing, Taking the portrait, Saving),
   the others Waiting or Done with their photo, Pause / Resume and Stop and
   wear starting outfit. Two outfit changes are at least 5 s apart; the worn
-  outfit is taken first, without a change. At the end the starting outfit
+  outfit is taken first, without a change. `batch-run-wait` sets the launch-only
+  wait to six seconds: during Adjusting the normal scene remains visible and
+  the previous studio session is closed; after the wait, the row loads and
+  settles again before Framing starts. This demo value is never saved. At the
+  end the starting outfit
   is worn again and the window says how many portraits were taken and
   skipped. The log says `outfit batch: …` at each step.
 - `batch-hd`, `batch-hd-poor`: the batch window with the paid HD images
@@ -13956,7 +14019,20 @@ separate searches enabled and disabled; that preference controls only the text.
   only the rows in sight were laid out) and no slow frame when it opens; an
   update costs one frame of about 6 ms.
 - `animation-open`, `animation-properties`, `image`, `image-photo`,
-  `image-picker`: the five reference panels.
+  `image-picker`: the five reference panels. In the Image editor (#5719),
+  drag one copy/transfer texture onto the preview: only release assigns it;
+  restricted textures, non-textures and busy targets refuse the drop. Demo
+  covers drag and drop and Copy/Paste through the system clipboard: demo
+  assets always expose their IDs. In both inventory styles, copy an ordinary
+  inventory item, then copy a thumbnail; Inventory Paste must be disabled,
+  including in additional inventory windows. Repeat with a cut item and
+  confirm that its faded state is cleared. On the grid, copy a confirmed
+  non-exportable snapshot thumbnail while the system clipboard holds unrelated
+  text, switch to another item or folder, and Paste repeatedly, including
+  after closing and reopening the editor or removing the original picture.
+  A private thumbnail copy must not expose its UUID to the system clipboard.
+  Replacing the clipboard with an eligible texture UUID must paste that
+  texture instead. Test both inventory styles and confirm grid read-back.
 - `animation-play-local`, `animation-play-world`: open an animation through
   the ordinary inventory action, then start local or public playback. Exactly
   one animation preview must remain, with Stop in the selected mode and the
@@ -14245,6 +14321,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_TAGS=voice`, `status`, `cycle`, `wall`, `height` or `render` | Name plates in all their states, at the three distances; occlusion, stable height and manual rendering limits |
 | `AURORA_DEMO_CONTACT_MARKERS=region`, `parcel`, `fade` or `body` | Contact-set markers in the world, on loaded and coarse residents |
 | `AURORA_DEMO_CHAT_BUBBLES=1`, `typing` or `talk` | With `AURORA_DEMO_TAGS`: the residents talk, chat bubbles above the heads for this run; `typing`: the typing dots too; `talk`: as Preferences say |
+| `AURORA_DEMO_OBJECT_BUBBLES=1` or `talk` | With `AURORA_DEMO_TAGS`: two boxes talk, chat bubbles above objects for this run; `talk`: as Preferences say |
 | `AURORA_DEMO_STAFF=1` | A few demo residents count as Aurora team members or Linden Lab employees: their plate's light and their tag |
 | `AURORA_DEMO_VOICE_MENU=1`, `louder` or `muted` | The world menu of a resident in our voice channel, with their voice volume row first |
 | `AURORA_DEMO_VOICE_MODERATION=1` or `self` | Nearby voice moderation: the estate manager's entries, or a moderator muting us |
@@ -14437,9 +14514,24 @@ What the inventory must show with these scenarios:
     Brume, blocked, gets no bubble, Nova adds a line, and a third at 14 s.
     Each tag rises above its bubble; at 60 fps frame 780 shows the first
     lines greyed (older than 8 s), frame 900 Nova's third line. Iris types:
-    with `typing`, three dots in her bubble. The lines above the chat bar
+    with `typing`, three dots in her bubble. The newest line of each bubble
+    takes Preferences › Messages' colour by relation (#6124, as Firestorm):
+    ours My messages, Orion's (a friend) Friends, the others Others; older
+    lines fade to grey. The lines above the chat bar
     keep only the notices ("Not above the chat bar"). Use
     `AURORA_NAME_TAGS=classic` for the classic tags' look.
+  - `AURORA_DEMO_OBJECT_BUBBLES=1|talk` turns the bubbles above objects
+    on for the run (nothing saved; `talk` forces nothing, to try
+    Preferences › Chat's "Chat in bubbles above objects") and adds two
+    purple boxes floating 3 m up, 6 m ahead, over the residents' rows: the
+    left one under a "Welcome card" floating text, the right one bare. Every 30 s, 2.3 s
+    after the start, the card says a line, the right box shouts (bold),
+    sends its owner an llOwnerSay (in the chat, no bubble), the card
+    whispers (italics), then the right box says a long line that wraps.
+    The lines are in the Objects color of Appearance › Messages; the
+    card's bubble stands above its floating text. With
+    `AURORA_DEMO_CHAT_BUBBLES` the residents talk too. Use
+    `AURORA_NAME_TAGS=classic` for the classic tags' flat card.
   - `height`: Nova and Lune have a torso translation deformer (+0.8 m),
     animated head pitch and pelvis bobbing. Their tags stay above the taller
     bodies, horizontally centred on their projected roots at a constant
