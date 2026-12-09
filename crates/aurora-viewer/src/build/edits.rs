@@ -755,6 +755,20 @@ impl BuildTool {
                 });
             }
         }
+        // LLPanelPermissions::onCommitName and onCommitDesc
+        // (indra/newview/llpanelpermissions.cpp, the same in the Second Life
+        // viewer, Firestorm and Alchemy): a worn attachment selected alone
+        // (one node) also renames or describes its inventory item, or the
+        // item keeps its old text once the attachment is taken off (#6072).
+        // An empty name leaves the item as it is. The app checks the item.
+        let renamed = if description { &description_targets } else { &name_targets };
+        if let [idx] = self.sel_prims(world)[..]
+            && renamed.contains(&idx)
+            && (description || !name.is_empty())
+            && let Some(item) = world.objects.get(idx).and_then(|o| o.attachment_item_id())
+        {
+            self.worn_item_edits.push((item, description, name.to_owned()));
+        }
     }
 
     /// The selection's linksets, whole (for "Copy UUID", link

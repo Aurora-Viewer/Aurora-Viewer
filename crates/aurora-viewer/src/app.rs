@@ -9300,6 +9300,23 @@ impl App {
             }
             self.send(c);
         }
+        // A worn attachment's new name or description: its inventory item
+        // takes it too (LLPanelPermissions::onCommitName / onCommitDesc).
+        for (item, description, text) in std::mem::take(&mut self.build.worn_item_edits) {
+            let inv = &self.world.inventory;
+            if !inv.items.contains_key(&item) || !crate::world::inventory::actions::renameable(inv, item) {
+                continue;
+            }
+            let body = if description {
+                aurora_llsd::llsd_map! { "desc" => text.as_str() }
+            } else {
+                aurora_llsd::llsd_map! { "name" => text.as_str() }
+            };
+            match crate::world::inventory::actions::patch(inv, item, body) {
+                Ok(change) => self.apply_inventory_action(crate::ui::inventory::InvAction::Edit(change)),
+                Err(e) => log::warn!("worn attachment's item not updated: {e}"),
+            }
+        }
     }
 
     fn demo_action_steps(&mut self) {

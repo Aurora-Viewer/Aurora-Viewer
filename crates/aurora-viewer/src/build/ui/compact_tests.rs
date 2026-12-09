@@ -1339,6 +1339,34 @@ fn general_name_edit_renames_root_and_child_when_linked_parts_are_on() {
         "linked editing off renames the root: {:?}",
         tool.out
     );
+    assert!(tool.worn_item_edits.is_empty(), "no attachment, no inventory item to follow");
+}
+
+/// #6072, LLPanelPermissions::onCommitName / onCommitDesc: a worn attachment
+/// selected alone gives its new name and description to its inventory item;
+/// a selection of several prims, or an empty name, does not.
+#[test]
+fn a_worn_attachment_renamed_alone_renames_its_inventory_item() {
+    let (mut world, mut tool, _) = fixture();
+    let item = uuid::Uuid::from_u128(6072);
+    let idx = world.objects.index_of_uuid(&crate::demo::action_id(118)).unwrap();
+    world.objects.get_mut(idx).unwrap().name_values = format!("AttachItemID STRING RW SV {item}");
+    assert_eq!(tool.sel_prims(&world), vec![idx], "one node selected");
+
+    tool.set_name(&world, "Worn name", false);
+    tool.set_name(&world, "Worn notes", true);
+    tool.set_name(&world, "", false);
+    assert_eq!(
+        tool.worn_item_edits,
+        vec![(item, false, "Worn name".to_owned()), (item, true, "Worn notes".to_owned())]
+    );
+
+    tool.worn_item_edits.clear();
+    let other = world.objects.index_of_uuid(&crate::demo::action_id(151)).unwrap();
+    world.objects.get_mut(other).unwrap().update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+    tool.selection.push(world.objects.get(other).unwrap().key);
+    tool.set_name(&world, "Two objects", false);
+    assert!(tool.worn_item_edits.is_empty(), "two nodes: the item keeps its name");
 }
 
 #[test]
