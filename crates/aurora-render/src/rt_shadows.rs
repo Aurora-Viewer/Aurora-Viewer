@@ -2429,6 +2429,23 @@ pub(crate) struct ParamsU {
     pub soft: [f32; 4],
 }
 
+impl ParamsU {
+    /// Where `mode` says the avatars' top level is traced (`mode.w`).
+    const POSED: usize = 3;
+
+    /// Whether the posed top level is traced this frame: when it holds a
+    /// skeleton or a moving face. Kept in the constants, which a photo's
+    /// later rounds write again whole (`RtShadows::retrace`): left out of
+    /// them, the avatars cast their shadow in the first round of 32 alone,
+    /// and a photo showed next to none of it (#5864).
+    fn trace_posed(&mut self, skeletons: usize, moving: usize) -> bool {
+        let traced = skeletons > 0 || moving > 0;
+        self.mode[Self::POSED] = if traced { 1.0 } else { 0.0 };
+
+        traced
+    }
+}
+
 /// The tangent of the radius of the sun's or the moon's disc as the traced
 /// shadows take it: half a degree, about twice the real one, so a
 /// penumbra is a centimetre wide per 60 cm from what casts it (the Legacy
@@ -5554,12 +5571,12 @@ impl RtShadows {
         let moving = movers.len();
         drop(movers);
         part(3);
-        self.posed_live = skeletons > 0 || moving > 0;
+        self.posed_live = self.sun.trace_posed(skeletons, moving);
         // the trace reads the posed top level only when it holds a face
         queue.write_buffer(
             &self.buffer,
-            (std::mem::offset_of!(ParamsU, mode) + 12) as u64,
-            bytemuck::bytes_of(&if self.posed_live { 1.0f32 } else { 0.0 }),
+            (std::mem::offset_of!(ParamsU, mode) + ParamsU::POSED * std::mem::size_of::<f32>()) as u64,
+            bytemuck::bytes_of(&self.sun.mode[ParamsU::POSED]),
         );
         self.stats = RtStats {
             instances: self.scene_instances + self.merged_faces + moving,
@@ -8325,6 +8342,25 @@ mod tests {
         assert!(Round::Live.first() && Round::Still(0).first());
         assert!(!Round::Still(1).first());
         assert!(Round::Still(0).still() && Round::Still(1).still() && !Round::Live.still());
+    }
+
+    /// A photo's later rounds write the sun's constants again from the copy
+    /// kept (`retrace`): it must say that the avatars' top level is traced,
+    /// or their shadows are cast in the first round alone and averaged away
+    /// (#5864).
+    #[test]
+    fn a_photos_later_rounds_still_trace_the_avatars() {
+        let mut sun: ParamsU = Zeroable::zeroed();
+
+        // one skeleton, or one moving face, is enough
+        assert!(sun.trace_posed(1, 0));
+        assert_eq!(sun.mode[ParamsU::POSED], 1.0);
+        assert!(sun.trace_posed(0, 1));
+        assert_eq!(sun.mode[ParamsU::POSED], 1.0);
+
+        // nothing posed: the level is not read
+        assert!(!sun.trace_posed(0, 0));
+        assert_eq!(sun.mode[ParamsU::POSED], 0.0);
     }
 
     /// A photo is planned by the rounds the view's frame did not run.
