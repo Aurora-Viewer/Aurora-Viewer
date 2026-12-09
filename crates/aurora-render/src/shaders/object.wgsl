@@ -2934,8 +2934,9 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         col = water_scene_lit(col, own, in.world_pos);
     }
     col = rez_apply(rec, in, m.n, col);
-    if (!hazed || water_fogs_source(in.world_pos)) {
-        col = apply_fog(col, in.world_pos);
+    let in_water = water_fogs_source(in.world_pos);
+    if (!hazed || in_water) {
+        col = apply_fog_known(col, in.world_pos, in_water);
     } else {
         // a classic sky's haze is ll_haze's: the weather's fog over it
         col = weather_fog(col, in.world_pos);
@@ -5193,10 +5194,11 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     // particles within centimetres of the body and the ground, where the
     // old 0.5 m fade left them almost invisible.
     let additive = (in.flags & PART_ADDITIVE) != 0u;
+    let in_water = water_fogs_source(in.world_pos);
     if (additive) {
-        col = apply_fog_additive(col, in.world_pos);
+        col = apply_fog_additive(col, in.world_pos, in_water);
     } else {
-        col = apply_fog(col, in.world_pos);
+        col = apply_fog_known(col, in.world_pos, in_water);
     }
     if (alpha < 0.002) {
         discard;
@@ -5293,7 +5295,8 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     // (the picture's own local lights cannot be told from its sunlight:
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);
-    if(!is_classic_sky() || water_fogs_source(in.world_pos)){col=apply_fog(col,in.world_pos);}
+    let in_water=water_fogs_source(in.world_pos);
+    if(!is_classic_sky() || in_water){col=apply_fog_known(col,in.world_pos,in_water);}
     else{col=weather_fog(col,in.world_pos);}
     return vec4<f32>(col, 1.0);
 }
