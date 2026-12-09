@@ -549,7 +549,12 @@ fn build_params(req: &LoginRequest, uri: &str) -> Llsd {
     p.insert("last_exec_session_id".into(), req.last_exec.session_id.to_string().into());
     p.insert("extended_errors".into(), true.into());
     p.insert("host_id".into(), "".into());
-    p.insert("token".into(), req.mfa_token.clone().into());
+    // Every whitespace is stripped from the token, as the Second Life viewer,
+    // Firestorm and Alchemy do in handleMFAChallenge (lllogininstance.cpp,
+    // SL-17034): authenticator apps display the code in two groups of three
+    // digits, and the login server refuses the spaced form (`reason: key`).
+    let token: String = req.mfa_token.chars().filter(|c| !c.is_whitespace()).collect();
+    p.insert("token".into(), token.into());
     p.insert("mfa_hash".into(), req.mfa_hash.clone().into());
     let options: Vec<Llsd> = [
         "inventory-root",
@@ -777,6 +782,39 @@ mod tests {
         assert_eq!(hash_password("test", true), "$1$098f6bcd4621d373cade4e832627b4f6");
         // truncated to 16 chars on SL
         assert_eq!(hash_password("0123456789abcdefXYZ", true), hash_password("0123456789abcdef", true));
+    }
+
+    #[test]
+    fn the_second_factor_token_is_sent_without_whitespace() {
+        // Authenticator apps display the code as two groups of three digits
+        // ("123 456"); the login server refuses that form, as the reference
+        // viewers strip every whitespace before sending (SL-17034).
+        let req = |mfa_token: &str| LoginRequest {
+            login_uri: SL_MAIN_GRID.into(),
+            username: "synthetic".into(),
+            password: "x".into(),
+            start: StartLocation::Last,
+            agree_to_tos: false,
+            read_critical: false,
+            mfa_token: mfa_token.into(),
+            mfa_hash: String::new(),
+            mac: String::new(),
+            id0: String::new(),
+            last_exec: LastExec::default(),
+            platform: Platform::default(),
+            accepted_next_servers: Vec::new(),
+            accepted_unencrypted: Vec::new(),
+        };
+        for (entered, sent) in [
+            ("123456", "123456"),
+            ("123 456", "123456"),
+            (" 123\t456\n", "123456"),
+            ("", ""),
+            ("   ", ""),
+        ] {
+            let p = build_params(&req(entered), SL_MAIN_GRID);
+            assert_eq!(p["token"].as_str(), sent, "{entered:?}");
+        }
     }
 
     #[test]
