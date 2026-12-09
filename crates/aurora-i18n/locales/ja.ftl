@@ -4160,6 +4160,7 @@ ui-options-system-notifications = システム通知
 ui-options-system-notifications-hint = Auroraがバックグラウンドにあるときに、デスクトップ通知を表示します。インスタントメッセージ、メンション、申請、通知、警告が対象です。通知をクリックすると該当の画面に戻ります。
 ui-options-system-notifications-when-active = 前面にあるときも通知
 system-notification-open = 開く
+keep-awake-reason = 仮想世界を表示中
 ui-options-keywords = キーワード通知
 ui-options-keywords-on = キーワード通知を有効にする
 ui-options-keywords-on-hint = 指定した単語を含むメッセージに色を付け、受信時に音を鳴らします。

@@ -1064,6 +1064,8 @@ pub struct App {
     screen_rate: crate::screen_rate::ScreenRate,
     /// The window has the keyboard focus (background frame cap).
     focused: bool,
+    /// The display kept awake while a viewer window is in front (#5698).
+    keep_awake: crate::keep_awake::KeepAwake,
     /// Autotune while it runs or holds its values (app/autotune.rs).
     autotune: autotune::State,
     /// Loading / teleport screen background (last view, blurred).
@@ -2557,6 +2559,7 @@ impl App {
             named_teleport: Default::default(),
             screen_rate: Default::default(),
             focused: true,
+            keep_awake: Default::default(),
             autotune: Default::default(),
             backdrop,
             want_scene_capture: false,
@@ -28608,6 +28611,7 @@ impl ApplicationHandler for App {
         }
         self.record_window_geometry(event_loop);
         self.attention_window();
+        self.keep_awake.update(self.in_front());
         self.external_links();
         self.game_control_dispatch(event_loop);
         if self.gfx.as_ref().is_some_and(|g| !g.shown) {
