@@ -16926,6 +16926,18 @@ lod-repair-bar-shut-count = { $count ->
     [one] 1 object drawn without them
    *[other] { $count } objects drawn without them
     }
+lod-repair-bar-cover = Measure what outfits hide
+lod-repair-bar-cover-hint = Counts, on the { $avatars } nearest avatars within { $metres } m, the triangles of what they wear that no eye outside can reach: a body under opaque clothes. Nothing is drawn differently, and the details go to the log.
+lod-repair-bar-cover-running = { $avatars ->
+    [one] Measuring 1 avatar…
+   *[other] Measuring { $avatars } avatars…
+    }
+lod-repair-bar-cover-none = No avatar wearing rigged meshes within { $metres } m
+lod-repair-bar-cover-failed = The measure of the outfits failed
+lod-repair-bar-cover-result = { $avatars ->
+    [one] Outfit of 1 avatar: { $hidden } of { $triangles } triangles out of every eye's reach ({ $percent } %), { $deep } % more than 5 mm under their cover
+   *[other] Outfits of { $avatars } avatars: { $hidden } of { $triangles } triangles out of every eye's reach ({ $percent } %), { $deep } % more than 5 mm under their cover
+    }
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Reset the view

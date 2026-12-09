@@ -12177,6 +12177,9 @@ impl App {
             if let Some(lightened) = crate::demo::lod_repair::reveals(self.frame_count) {
                 self.lod_repair_bar.reveal(Instant::now(), lightened);
             }
+            if crate::demo::lod_repair::covers(self.frame_count) {
+                self.measure_worn_cover();
+            }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }

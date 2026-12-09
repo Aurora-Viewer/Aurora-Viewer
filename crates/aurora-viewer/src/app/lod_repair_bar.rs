@@ -17,6 +17,10 @@
 //! - a switch for the triangles no eye can see, left out of the lighter
 //!   versions or not (`Scene::lod_shut`, for this run only: it is not a
 //!   setting), with the objects drawn without them now;
+//! - a button that measures what the outfits of the nearest avatars hide
+//!   of what they wear (scene/worn_cover.rs): the triangles no eye outside
+//!   reaches, a body under opaque clothes. It draws nothing differently,
+//!   and its details go to the log;
 //! - the frame rate, the time of the graphics card and the triangles drawn,
 //!   measured for each combination of the two switches while it is the one
 //!   shown;
@@ -30,8 +34,10 @@
 //! fixed, so that a control stays under the pointer.
 
 use super::App;
+use crate::scene::worn_cover;
 use crate::theme::Palette;
 use crate::ui::widgets::{self, ActionKind};
+use aurora_assets::mesh_lod::cover::Hidden;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
@@ -116,6 +122,19 @@ pub struct Recently {
     pub worst: f32,
 }
 
+/// The last answer of the measure of what outfits hide.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Covered {
+    /// No avatar in reach wears a rigged mesh.
+    Nobody,
+    /// Its thread ended without a report.
+    Failed,
+    Found {
+        avatars: usize,
+        cover: Hidden,
+    },
+}
+
 /// A combination of the two settings, as an index of `State::costs`: the
 /// repair is 1, the lighter high levels 2.
 pub fn mode(repair: bool, lighten: bool) -> usize {
@@ -141,6 +160,10 @@ pub struct State {
     recent: VecDeque<Sample>,
     /// When the bar last wrote its measures to the log.
     logged_at: Option<Instant>,
+    /// The measure of what outfits hide, while it runs, and its last
+    /// answer.
+    cover: Option<worn_cover::Measure>,
+    covered: Option<Covered>,
 }
 
 impl Default for State {
@@ -154,6 +177,8 @@ impl Default for State {
             factors: None,
             recent: VecDeque::new(),
             logged_at: None,
+            cover: None,
+            covered: None,
         }
     }
 }
@@ -286,6 +311,25 @@ fn factor_text(factor: f32) -> String {
     aurora_i18n::number(f64::from(factor), decimals as usize)
 }
 
+/// The line of the measure of what outfits hide: its last answer.
+fn covered_text(covered: &Covered) -> String {
+    match *covered {
+        Covered::Nobody => aurora_i18n::tr!("lod-repair-bar-cover-none", metres = worn_cover::REACH as i64),
+        Covered::Failed => aurora_i18n::tr!("lod-repair-bar-cover-failed").to_owned(),
+        Covered::Found { avatars, cover } => {
+            let share = |n: u32| aurora_i18n::number(100.0 * f64::from(n) / f64::from(cover.triangles.max(1)), 1);
+            aurora_i18n::tr!(
+                "lod-repair-bar-cover-result",
+                avatars = avatars,
+                hidden = short_count(cover.hidden[0] as f32),
+                triangles = short_count(cover.triangles as f32),
+                percent = share(cover.hidden[0]),
+                deep = share(cover.hidden[1])
+            )
+        }
+    }
+}
+
 fn cost_text(cost: &Cost) -> (String, String) {
     if !cost.measured() {
         return ("–".to_owned(), "–".to_owned());
@@ -312,6 +356,8 @@ enum Action {
     WornDistance(f32, bool),
     /// The lighter versions without their enclosed triangles, or with.
     Shut,
+    /// Measure what the outfits of the nearest avatars hide.
+    Cover,
 }
 
 /// What the scene draws now: the two settings, the level of detail
@@ -380,6 +426,9 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                     );
                     let color = if r.slow > 0 { p.ink } else { p.muted };
                     ui.label(egui::RichText::new(text).size(12.0).color(color));
+                }
+                if let Some(covered) = &state.covered {
+                    ui.label(egui::RichText::new(covered_text(covered)).size(12.0).color(p.ink));
                 }
                 ui.add_space(4.0);
                 // the controls last: the lines above come and go over them
@@ -453,6 +502,22 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                         let text = aurora_i18n::tr!("lod-repair-bar-shut-count", count = now.shut_objects);
                         ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
                         ui.end_row();
+                        let label = aurora_i18n::tr!("lod-repair-bar-cover");
+                        let hint = aurora_i18n::tr!(
+                            "lod-repair-bar-cover-hint",
+                            avatars = worn_cover::AVATARS,
+                            metres = worn_cover::REACH as i64
+                        );
+                        let idle = state.cover.is_none();
+                        let button = widgets::action_button_if(ui, p, "ruler", label, ActionKind::Flat, egui::vec2(0.0, 28.0), idle);
+                        if button.on_hover_text(hint).clicked() {
+                            action = Some(Action::Cover);
+                        }
+                        if let Some(measure) = &state.cover {
+                            let text = aurora_i18n::tr!("lod-repair-bar-cover-running", avatars = measure.avatars);
+                            ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
+                        }
+                        ui.end_row();
                     });
             });
         });
@@ -496,6 +561,22 @@ impl App {
     pub(super) fn show_lod_repair_bar(&mut self, ctx: &egui::Context, palette: &Palette) {
         if !self.lod_repair_bar.shown {
             return;
+        }
+        if let Some(answer) = self.lod_repair_bar.cover.as_ref().and_then(worn_cover::Measure::poll) {
+            self.lod_repair_bar.cover = None;
+            self.lod_repair_bar.covered = Some(match answer {
+                Some(report) => {
+                    report.log();
+                    Covered::Found {
+                        avatars: report.avatars.len(),
+                        cover: report.total(),
+                    }
+                }
+                None => {
+                    log::warn!("worn cover: the measure ended without a report");
+                    Covered::Failed
+                }
+            });
         }
         let now = Shown {
             repair: self.settings.lod_repair,
@@ -560,6 +641,10 @@ impl App {
                 self.lod_repair_bar.remeasure();
                 save = false;
             }
+            Some(Action::Cover) => {
+                self.measure_worn_cover();
+                save = false;
+            }
             None => save = false,
         }
         if save {
@@ -567,6 +652,26 @@ impl App {
         }
         if self.lod_repair_bar.revealing(Instant::now()).is_some() {
             ctx.request_repaint();
+        }
+    }
+
+    /// The bar's button: starts measuring what the outfits of the avatars
+    /// nearest to the camera hide (`Scene::measure_worn_cover`), unless a
+    /// measure is under way. Its answer is shown and logged when it comes
+    /// (`show_lod_repair_bar`).
+    pub(super) fn measure_worn_cover(&mut self) {
+        if self.lod_repair_bar.cover.is_some() {
+            return;
+        }
+        match self.scene.measure_worn_cover(&self.world, self.camera.position) {
+            Some(measure) => {
+                log::info!("worn cover: measuring the outfits of {} avatars", measure.avatars);
+                self.lod_repair_bar.cover = Some(measure);
+            }
+            None => {
+                log::info!("worn cover: no avatar within {} m wears a rigged mesh", worn_cover::REACH);
+                self.lod_repair_bar.covered = Some(Covered::Nobody);
+            }
         }
     }
 

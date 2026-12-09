@@ -15043,8 +15043,9 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
 | `AURORA_DEMO_LOD_SHUT=<frame>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: the triangles no eye can see are drawn again at that frame and left out again 120 frames later, as the switch of the bar does |
+| `AURORA_DEMO_LOD_COVER=<frame>` | With `AURORA_DEMO_LOD_REPAIR=worn` and `AURORA_LOD_REPAIR_BAR=1`: the bar's measure of what the outfits of the nearest avatars hide starts at that frame, as its button does |
 | `AURORA_LOD_SHUT=off` or `all` | `off`: what avatars wear and rigged meshes draw a dense high level and its lighter versions with the triangles enclosed in the closed shells of their opaque faces (`mesh_lod::enclosed`, `meshes::SHUT`), to compare; the bar of `AURORA_LOD_REPAIR_BAR=1` has a switch that starts from it. `all`: the objects rezzed in the world leave them out too (they draw every triangle by default), to measure |
-| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, the close-up of avatars (as uploaded or not, and its distance), and a switch for the triangles no eye can see (left out or drawn) |
+| `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, the close-up of avatars (as uploaded or not, and its distance), a switch for the triangles no eye can see (left out or drawn), and a button that measures what the outfits of the nearest avatars hide |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
@@ -16533,7 +16534,22 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_LOD_SHUT=<frame>` flips it in the demo (off at that frame,
   on again 120 frames later): the log counts the objects drawn without
   their enclosed triangles 1, 2, 3, 5, 10 and 30 frames after each (none
-  two frames after it goes off, all of them again once it is back). The
+  two frames after it goes off, all of them again once it is back). A
+  fifth row has the button "Measure what outfits hide": for the 6 avatars
+  nearest to the camera within 30 m, the rigged meshes they wear are posed
+  on the processor as their skeletons pose them now (their high levels as
+  uploaded, their faces as drawn now), looked at from 256 directions, and
+  their triangles no eye outside reaches are counted
+  (`scene/worn_cover.rs`, `mesh_lod::cover`): a body under opaque clothes.
+  Nothing is drawn differently: it tells what leaving them out would save.
+  A line then comes above the controls with the triangles more than 1 mm
+  under an opaque cover and the share more than 5 mm under it; the log
+  (the `worn cover:` lines) has each avatar, its attachments by what they
+  hide (ours by their inventory names, the others' by their attachment
+  point) and the counts at 1, 5 and 20 mm. It runs on a thread of its own
+  and takes the processor for a few seconds. What is not rigged and the
+  system body neither cover nor count. `AURORA_DEMO_LOD_COVER=<frame>`
+  presses it in the demo. The
   lines at
   the top of the bar give the level of detail factor, the frame rate and
   the triangles drawn for each combination of the two switches shown so

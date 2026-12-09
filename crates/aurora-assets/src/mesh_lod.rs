@@ -58,6 +58,7 @@
 
 use crate::MeshFace;
 
+pub mod cover;
 pub mod deviation;
 pub mod enclosed;
 pub mod repair;

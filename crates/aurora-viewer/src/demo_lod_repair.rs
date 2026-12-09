@@ -491,6 +491,13 @@ fn shut_switch() -> Option<u64> {
 
 const SHUT_BACK: u64 = 120;
 
+/// `AURORA_DEMO_LOD_COVER=<frame>`: the bar's measure of what the outfits
+/// of the nearest avatars hide starts at this frame, as its button does
+/// (`App::measure_worn_cover`; the bar has to be shown).
+pub fn covers(frame: u64) -> bool {
+    on() && std::env::var("AURORA_DEMO_LOD_COVER").ok().and_then(|v| v.trim().parse().ok()) == Some(frame)
+}
+
 /// The objects at the high level, by version, in the log.
 fn log_high_counts(scene: &crate::scene::Scene, frame: u64) {
     log::info!(

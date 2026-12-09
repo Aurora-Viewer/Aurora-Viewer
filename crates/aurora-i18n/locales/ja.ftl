@@ -16720,6 +16720,12 @@ lod-repair-bar-shut-count = { $count ->
     [0] 該当するオブジェクトはありません
    *[other] 見えない三角形を省いたオブジェクト{ $count }個
     }
+lod-repair-bar-cover = アウトフィットで隠れる部分を計測
+lod-repair-bar-cover-hint = { $metres }ｍ以内の近いアバター{ $avatars }人までについて、装着しているメッシュのうち、外側のどこから見ても見えない三角形（不透明な服の下の体など）を数えます。描画は変わりません。詳細はログに記録されます。
+lod-repair-bar-cover-running = アバター{ $avatars }人を計測中…
+lod-repair-bar-cover-none = { $metres }ｍ以内にリグ付きメッシュを装着したアバターはいません
+lod-repair-bar-cover-failed = アウトフィットの計測に失敗しました
+lod-repair-bar-cover-result = アバター{ $avatars }人のアウトフィット：三角形{ $triangles }のうち{ $hidden }がどこからも見えません（{ $percent }％）。覆いの下５ｍｍより深いものは{ $deep }％
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット

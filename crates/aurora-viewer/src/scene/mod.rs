@@ -139,6 +139,7 @@ pub mod water;
 mod water_contacts;
 mod water_effects;
 pub mod wind_sound;
+pub mod worn_cover;
 
 use crate::far_terrain::objects as far_objects;
 use crate::fast_hash::{FastMap, FastSet};
