@@ -46,6 +46,7 @@ its authors:
 - Second Life viewer — <https://github.com/secondlife/viewer>
 - Firestorm — <https://github.com/FirestormViewer/phoenix-firestorm>
 - Alchemy — <https://github.com/AlchemyViewer/Alchemy>
+- Megapahit — <https://github.com/megapahit/viewer>
 
 The Second Life message template (`crates/aurora-msg/message_template.msg`) and
 the avatar definition files (`crates/aurora-viewer/assets/character/`) come from
@@ -196,6 +197,7 @@ above.
 | Irradiance filtering, `newview/app_settings/shaders/class2/interface/irradianceGenF.glsl`, derived there from the Khronos glTF Sample Viewer's `ibl_filtering.frag` (The Khronos Group), with the Hammersley points by Holger Dammertz | `aurora-render/src/shaders/probe_filter.wgsl` | Originally LGPL 2.1; the Sample Viewer's code Apache-2.0 (section "Apache License 2.0 code" below), the Hammersley points CC BY 3.0 (section "Hammersley points" below) |
 | Khronos PBR Neutral tone mapper (The Khronos Group, KhronosGroup/ToneMapping), as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl`, `shaders/preview.wgsl` | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation (section "Apache License 2.0 code" below) |
 | ACES tone curve fitted by Stephen Hill, from `ACES.hlsl` of BakingLab (TheRealMJP/BakingLab, by MJP and David Neubelt) — Copyright © 2016 MJP, as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "MIT notices" below) |
+| Over-the-shoulder camera (`CAMERA_MODE_OTS`, `OTSEnabled` and its offsets), Megapahit viewer `newview/llagentcamera.cpp`, `llagent.cpp`, `skins/default/xui/en/panel_preferences_move.xml` ([megapahit/viewer#23](https://github.com/megapahit/viewer/pull/23)) — by HadetTheUndying | `aurora-viewer/src/camera/mod.rs`, `camera/settings.rs`, `ui/options/pages/camera.rs` | Originally LGPL 2.1 |
 
 ## Ideas from other viewers and projects
 
