@@ -294,6 +294,53 @@ fn partial_inventory_updates_preserve_favorites_until_an_authoritative_removal()
     assert!(!is_favorite(&inv, id(8001)));
 }
 
+/// #5775: the BulkUpdateInventory record of a move carries no thumbnail; the
+/// item keeps its picture until a record that can say it is gone.
+#[test]
+fn a_moved_item_keeps_its_picture_until_an_authoritative_removal() {
+    let mut inv = fixture();
+    let picture = id(9500);
+    inv.items.insert(
+        id(9000),
+        InvItem {
+            id: id(9000),
+            parent: id(8000),
+            thumbnail: picture,
+            thumbnail_known: true,
+            ..Default::default()
+        },
+    );
+    inv.server_updated(
+        Vec::new(),
+        vec![InvItem {
+            id: id(9000),
+            parent: id(8001),
+            name: "Moved".into(),
+            ..Default::default()
+        }],
+    );
+    assert_eq!(inv.items[&id(9000)].parent, id(8001));
+    assert_eq!(inv.items[&id(9000)].thumbnail, picture, "a UDP record does not clear the picture");
+    // a fetch record without the thumbnail says nothing of it either
+    let legacy = aurora_net::inventory::parse_fetch_response(&aurora_llsd::llsd_map! {
+        "folders" => Llsd::Array(vec![aurora_llsd::llsd_map! {
+            "folder_id" => id(8001), "version" => 20,
+            "items" => Llsd::Array(vec![aurora_llsd::llsd_map! { "item_id" => id(9000), "parent_id" => id(8001), "name" => "Moved" }]),
+            "categories" => Llsd::Array(Vec::new())
+        }])
+    });
+    inv.apply(legacy);
+    assert_eq!(inv.items[&id(9000)].thumbnail, picture);
+    // a complete AIS record without a thumbnail is an explicit removal
+    inv.add_items(vec![InvItem {
+        id: id(9000),
+        parent: id(8001),
+        thumbnail_known: true,
+        ..Default::default()
+    }]);
+    assert!(inv.items[&id(9000)].thumbnail.is_nil());
+}
+
 #[test]
 fn inventory_favorites_toggle_originals_through_item_and_folder_links() {
     for kind in [1, 3, 5, 6, 10] {
