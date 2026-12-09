@@ -162,7 +162,6 @@ mod url_tests {
     #[test]
     fn the_frame_takes_the_links_after_every_one_it_queues() {
         let app = include_str!("app.rs");
-        let app = app.split("\n#[cfg(test)]").next().unwrap_or(app);
         let take = app
             .find("take_open_urls(&mut full.platform_output.commands)")
             .expect("the frame takes its links");
