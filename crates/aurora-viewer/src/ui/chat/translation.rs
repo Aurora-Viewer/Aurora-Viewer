@@ -17,6 +17,7 @@ pub(crate) struct Controls {
     pub(super) enabled: bool,
     automatic: bool,
     use_deepl: bool,
+    offline: bool,
     target: String,
 }
 
@@ -26,6 +27,7 @@ impl Controls {
         self.enabled = settings.enabled;
         self.automatic = settings.automatic_nearby();
         self.use_deepl = settings.use_deepl;
+        self.offline = false;
         self.target.clear();
         self.target.push_str(settings.target_language());
     }
@@ -35,6 +37,7 @@ impl Controls {
         self.enabled = true;
         self.automatic = false;
         self.use_deepl = use_deepl;
+        self.offline = true;
         self.target.clear();
         self.target.push_str("en");
     }
@@ -44,9 +47,9 @@ impl Controls {
     }
 }
 
-pub(super) fn toolbar(ui: &mut egui::Ui, p: &Palette, icons: &Icons, controls: &Controls, usage: &Nearby) {
+pub(super) fn toolbar(ui: &mut egui::Ui, p: &Palette, icons: &Icons, controls: &Controls, usage: &Nearby, nearby: bool) {
     let button = super::tool_resp(ui, p, icons, "language", controls.enabled).on_hover_text(tr!("ui-chat-translation-menu"));
-    toolbar_menu(&button, p, controls, usage);
+    toolbar_menu(&button, p, controls, usage, nearby);
 }
 
 fn quota_colour(p: &Palette, status: Status) -> egui::Color32 {
@@ -116,12 +119,22 @@ fn usage_row(ui: &mut egui::Ui, p: &Palette, label: &str, reading: Reading) {
     ui.add_space(4.0);
 }
 
-pub(super) fn toolbar_menu(button: &egui::Response, p: &Palette, controls: &Controls, usage: &Nearby) {
+pub(super) fn toolbar_menu(button: &egui::Response, p: &Palette, controls: &Controls, usage: &Nearby, nearby: bool) {
     quota_mark(button, p, usage);
     menu::dropdown(button, p, PopupCloseBehavior::CloseOnClick, |ui| {
         ui.set_max_width(330.0);
         if menu::check(ui, p, "language", tr!("ui-options-chat-translation-on"), controls.enabled, true) {
             request(ui.ctx(), CtxAction::EnableChatTranslation(!controls.enabled));
+        }
+        if nearby {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                ui.label(tr!("ui-options-chat-translation-provider"));
+                let mut selected = usize::from(!controls.use_deepl);
+                if widgets::segmented(ui, p, &mut selected, &[("DeepL", true), ("Azure", true)]) {
+                    request(ui.ctx(), CtxAction::SelectChatTranslationProvider { use_deepl: selected == 0 });
+                }
+            });
         }
         if !controls.use_deepl
             && menu::check(
@@ -162,7 +175,7 @@ pub(super) fn toolbar_menu(button: &egui::Response, p: &Palette, controls: &Cont
                 };
                 ui.label(RichText::new(hint).small().color(p.muted));
             }
-        } else if controls.use_deepl && controls.ready {
+        } else if controls.use_deepl && controls.ready && !controls.offline {
             let hint = if usage.usage_stale() {
                 tr!("ui-chat-quota-unavailable")
             } else {

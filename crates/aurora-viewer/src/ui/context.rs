@@ -412,6 +412,10 @@ pub enum CtxAction {
     #[cfg(feature = "chat-translation")]
     EnableChatTranslation(bool),
     #[cfg(feature = "chat-translation")]
+    SelectChatTranslationProvider {
+        use_deepl: bool,
+    },
+    #[cfg(feature = "chat-translation")]
     AutoTranslateNearby(bool),
     #[cfg(feature = "chat-translation")]
     TranslateChatLine {

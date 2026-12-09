@@ -35,6 +35,9 @@ their icon, which makes it possible to try with a synthetic line and one
 account. DeepL only offers manual Nearby translation.
 Switching providers preserves the main switch and turns automatic Nearby off.
 Turning the main switch off hides translation controls from the chat UI.
+The Nearby composer's translation menu also offers DeepL and Azure directly.
+Use Preferences for keys and setup. Switching to an unconfigured provider
+leaves its menu available so you can open settings or switch back.
 Leave the target language blank to follow the viewer language, or enter a
 provider language code to override it. Each provider has its own key, and
 the settings apply as you type or paste. DeepL's key is held in memory for this run

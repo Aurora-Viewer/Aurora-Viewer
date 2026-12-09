@@ -700,6 +700,22 @@ impl App {
                 self.settings.save();
             }
             #[cfg(feature = "chat-translation")]
+            CtxAction::SelectChatTranslationProvider { use_deepl } => {
+                let settings = &mut self.settings.chat_translation;
+                if !settings.enabled && !self.demo {
+                    return;
+                }
+                let previous = std::mem::replace(&mut settings.use_deepl, use_deepl);
+                if settings.provider_changed(previous) {
+                    if self.demo {
+                        self.world.chat_translation = crate::chat_translation::Nearby::default();
+                    } else {
+                        self.world.chat_translation.configure(Some(settings), self.net.runtime());
+                        self.settings.save();
+                    }
+                }
+            }
+            #[cfg(feature = "chat-translation")]
             CtxAction::AutoTranslateNearby(automatic) => {
                 self.settings.chat_translation.automatic_nearby = automatic;
                 self.settings.save();

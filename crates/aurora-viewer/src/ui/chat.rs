@@ -5025,7 +5025,7 @@ fn classic_pane(
             }
             #[cfg(feature = "chat-translation")]
             if st.translation.visible_in(st.selected) && world.can_translate_conversation(st.selected) {
-                translation::toolbar(ui, p, icons, &st.translation, &world.chat_translation);
+                translation::toolbar(ui, p, icons, &st.translation, &world.chat_translation, st.selected.is_none());
             }
             // leave exactly the send button + spacing (else the row overflows
             // and the resizable window grows every frame)

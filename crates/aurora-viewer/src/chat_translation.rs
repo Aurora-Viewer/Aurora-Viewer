@@ -51,6 +51,15 @@ impl std::fmt::Debug for Settings {
 
 #[cfg(feature = "chat-translation")]
 impl Settings {
+    /// Both Preferences and the chat menu share this opt-in boundary.
+    pub fn provider_changed(&mut self, previous_deepl: bool) -> bool {
+        let changed = previous_deepl != self.use_deepl;
+        if changed {
+            self.automatic_nearby = false;
+        }
+        changed
+    }
+
     /// An empty override follows the active interface language, which already
     /// follows the system language when the viewer language is set to default.
     pub fn default_target(&self) -> &'static str {
@@ -92,6 +101,35 @@ impl Settings {
     pub fn automatic_nearby(&self) -> bool {
         !self.use_deepl && self.automatic_nearby
     }
+}
+
+#[cfg(all(test, feature = "chat-translation"))]
+#[test]
+fn changing_provider_disables_automatic_translation_and_keeps_setup() {
+    let mut settings = Settings {
+        enabled: true,
+        automatic_nearby: true,
+        target: "ja".into(),
+        azure_key: "azure-fixture".into(),
+        azure_region: "westus2".into(),
+        use_deepl: false,
+        deepl_key: "deepl-fixture".into(),
+    };
+    assert!(!settings.provider_changed(false));
+    assert!(settings.automatic_nearby());
+
+    settings.use_deepl = true;
+    assert!(settings.provider_changed(false));
+    assert!(settings.enabled);
+    assert!(!settings.automatic_nearby);
+    assert_eq!(settings.active_key(), "deepl-fixture");
+    assert_eq!(settings.target_language(), "ja");
+
+    settings.use_deepl = false;
+    assert!(settings.provider_changed(true));
+    assert!(!settings.automatic_nearby());
+    assert_eq!(settings.active_key(), "azure-fixture");
+    assert_eq!(settings.azure_region, "westus2");
 }
 
 #[cfg(feature = "chat-translation")]

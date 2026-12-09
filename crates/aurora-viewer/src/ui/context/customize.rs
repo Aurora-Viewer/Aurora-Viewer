@@ -273,6 +273,8 @@ fn action_key(action: &CtxAction) -> String {
         #[cfg(feature = "chat-translation")]
         CtxAction::EnableChatTranslation(_) => "EnableChatTranslation",
         #[cfg(feature = "chat-translation")]
+        CtxAction::SelectChatTranslationProvider { .. } => "SelectChatTranslationProvider",
+        #[cfg(feature = "chat-translation")]
         CtxAction::AutoTranslateNearby(_) => "AutoTranslateNearby",
         #[cfg(feature = "chat-translation")]
         CtxAction::TranslateChatLine { .. } => "TranslateChatLine",

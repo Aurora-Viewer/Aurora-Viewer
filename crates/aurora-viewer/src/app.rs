@@ -22042,10 +22042,8 @@ impl App {
                 #[cfg(feature = "chat-translation")]
                 {
                     self.chat_ui.translation.update(&self.settings.chat_translation);
-                    if self.demo
-                        && let Ok(mode) = std::env::var("AURORA_DEMO_CHAT_TRANSLATION")
-                    {
-                        self.chat_ui.translation.offline_demo(mode.starts_with("deepl"));
+                    if self.demo && std::env::var_os("AURORA_DEMO_CHAT_TRANSLATION").is_some() {
+                        self.chat_ui.translation.offline_demo(self.settings.chat_translation.use_deepl);
                     }
                 }
                 self.chat_ui.gifs.demo = self.demo && crate::demo::gifs_scenario().is_some_and(crate::demo::Gifs::made_here);

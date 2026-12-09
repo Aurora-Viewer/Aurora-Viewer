@@ -870,10 +870,8 @@ fn chat_translation(cx: &mut Cx) {
             &field!(chat_translation.use_deepl),
             &[(true, "DeepL", true), (false, "Azure", true)],
         );
+        cx.s.chat_translation.provider_changed(previous_provider);
         let use_deepl = cx.s.chat_translation.use_deepl;
-        if previous_provider != use_deepl {
-            cx.s.chat_translation.automatic_nearby = false;
-        }
         cx.note(if use_deepl {
             tr!("ui-options-chat-translation-deepl-disclosure")
         } else {

@@ -225,7 +225,7 @@ pub(super) fn show(
                                 aurora_i18n::tr!("ui-chat-translation-menu"),
                                 st.translation.enabled,
                             );
-                            super::translation::toolbar_menu(&button, p, &st.translation, &world.chat_translation);
+                            super::translation::toolbar_menu(&button, p, &st.translation, &world.chat_translation, st.selected.is_none());
                         }
                         // narrow, only its icon. An IM has no attach button:
                         // inventory is given by dropping it on the
