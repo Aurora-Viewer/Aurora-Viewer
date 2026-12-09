@@ -6230,10 +6230,10 @@ both open states and the selection count. Capture at frame 620.
 - **`AURORA_DEMO_EDGE_FADE=<seconds>[,<near m>,<far m>]`** (48 and 120 m
   by default): boxes, cylinders, panes of glass and glowing lamps across the
   region, and a draw distance that goes from near to far and back, `seconds`
-  each way, so that they keep coming and going where they stand. Without
-  `AURORA_OBJECT_FADE=1` they appear and vanish at once: the before. With it
-  each takes 0.4 s: look for a smooth fade under TAA and FSR and a still
-  stipple under the others, no hole in a solid object that stays, no glow left
+  each way, so that they keep coming and going where they stand. With
+  `AURORA_OBJECT_FADE=0` they appear and vanish at once: the before. With
+  the fade (the default) each takes 0.4 s: look for a smooth fade under TAA
+  and FSR and a still stipple under the others, no hole in a solid object that stays, no glow left
   behind by a lamp, and nothing from beyond the draw distance that flashes up.
 - **Crowded avatar impostor capacity (#1579)**: Use `AURORA_DEMO_CROWD=120`, `AURORA_DEMO_ANIMESH=1` and
   `AURORA_DEMO_IMPOSTOR_FLIP=3`. Keep Fully rendered avatars at 16. Turn the
@@ -16967,7 +16967,7 @@ What the inventory must show with these scenarios:
   `perf summary` line.
 - **`AURORA_OBJECT_FADE=1`** or **`=0`**: objects that come within the draw
   distance or go past it fade over 0.4 s, or do not, whatever Preferences ›
-  Graphics "Fade objects in and out" says (off by default). An object that
+  Graphics "Fade objects in and out" says (on by default). An object that
   arrives (streaming in while exploring, rezzed) fades in over 0.4 s from the
   frame its first faces are there; one whose shape takes more than 30 s
   appears at once. The GPU
