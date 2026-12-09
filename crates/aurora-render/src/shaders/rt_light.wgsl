@@ -76,8 +76,6 @@ struct HitLight {
     snow_eye: vec4<f32>,
     // rgb: the snow's tint (white by default).
     snow_tint: vec4<f32>,
-    // Deep snow, where it is drawn: xy its centre, z its reach (m; 0: none).
-    snow_deep: vec4<f32>,
 };
 
 // A light of the frame's list (the frame uniform's `lights`, in order).

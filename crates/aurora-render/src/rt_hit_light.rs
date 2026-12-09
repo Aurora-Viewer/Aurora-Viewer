@@ -46,7 +46,7 @@ use glam::Vec3;
 /// [`SNOW_ROWS`].
 pub(crate) const ROWS: usize = 5 + SKY_ROWS + SNOW_ROWS;
 pub(crate) const SKY_ROWS: usize = 11;
-pub(crate) const SNOW_ROWS: usize = 4;
+pub(crate) const SNOW_ROWS: usize = 3;
 pub(crate) type HitLightU = [[f32; 4]; ROWS];
 pub(crate) type SkyRows = [[f32; 4]; SKY_ROWS];
 pub(crate) type SnowRows = [[f32; 4]; SNOW_ROWS];
@@ -68,11 +68,6 @@ pub(crate) struct SnowFrame {
     /// (common.wgsl `snow_tint`).
     pub tint: [[f32; 4]; 4],
     pub eye: Vec3,
-    /// Deep snow's centre (xy) and reach (z, m) when it is on: where the
-    /// snow lies whole within it, deep snow's colour is in the scene copy
-    /// the hits the view shows read (renderer.rs, scene pass A); the flat
-    /// snow's never is (rt_snow.wgsl `snow_over_seen`).
-    pub deep: Option<[f32; 3]>,
 }
 
 /// A traced pass's pipeline with the lying snow compiled in (rt_snow.wgsl
@@ -147,8 +142,7 @@ pub(crate) fn snowing(rows: &SnowRows) -> bool {
 }
 
 /// `HitLight`'s snow rows (shaders/rt_snow.wgsl): the memory's corner,
-/// side and the snow's distance, the eye, the snow's tint, deep snow's
-/// centre and reach (0: none). All zero (no
+/// side and the snow's distance, the eye, the snow's tint. All zero (no
 /// snow, nothing read by the hits) where no snow may show: none falls nor
 /// lies (env.wgsl `snow_about`), "Snow settles" is off, there is no
 /// memory, or `on` is false (`AURORA_RT_SNOW`).
@@ -163,7 +157,6 @@ pub(crate) fn snow_rows(s: &SnowFrame, on: bool) -> SnowRows {
         [s.memory[0], s.memory[1], s.memory[2], s.far],
         s.eye.extend(0.0).to_array(),
         [tint[0], tint[1], tint[2], 0.0],
-        s.deep.map_or([0.0; 4], |[x, y, reach]| [x, y, reach, 0.0]),
     ]
 }
 
@@ -233,7 +226,6 @@ mod tests {
             far: 96.0,
             tint: [[0.0; 4]; 4],
             eye: Vec3::new(128.0, 136.0, 25.0),
-            deep: None,
         }
     }
 
@@ -244,13 +236,6 @@ mod tests {
         assert_eq!(rows[1], [128.0, 136.0, 25.0, 0.0]);
         // untinted: white
         assert_eq!(rows[2], [1.0, 1.0, 1.0, 0.0]);
-        // no deep snow
-        assert_eq!(rows[3], [0.0; 4]);
-        let deep = SnowFrame {
-            deep: Some([130.0, 134.0, 15.0]),
-            ..snowy()
-        };
-        assert_eq!(snow_rows(&deep, true)[3], [130.0, 134.0, 15.0, 0.0]);
         // lying after the fall stopped
         let lying = SnowFrame { falling: 0.0, ..snowy() };
         assert_eq!(snow_rows(&lying, true), rows);

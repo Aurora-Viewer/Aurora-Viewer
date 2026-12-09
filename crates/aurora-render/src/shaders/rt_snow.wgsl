@@ -32,12 +32,6 @@ fn snow_hit_gate(at: f32, rise: f32) -> f32 {
     return smoothstep(-0.3 - e, -0.05 - e, at) * (1.0 - smoothstep(0.06 + e, 0.16 + e, at));
 }
 
-// Deep snow lies where the snow is this deep within its reach (env.wgsl
-// `SNOW_MESH_SOLID`, `SNOW_MESH_EDGE_FROM`, `SNOW_MESH_EDGE_END`).
-const SNOW_HIT_DEEP_SOLID: f32 = 0.65;
-const SNOW_HIT_DEEP_FROM: f32 = 0.85;
-const SNOW_HIT_DEEP_END: f32 = 0.98;
-
 // How deep the snow lies on the hit at `p`, facing `n` (its geometric
 // facing), as the memory keeps it (0..1, 1 a full cover).
 fn snow_lying_on_hit(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> f32 {
@@ -94,35 +88,4 @@ fn snow_on_hit(lit: HitLight, p: vec3<f32>, n: vec3<f32>) -> f32 {
 // The snow's colour on a hit (its tint).
 fn snow_hit_albedo(lit: HitLight) -> vec3<f32> {
     return vec3<f32>(SNOW_HIT_ALBEDO) * lit.snow_tint.rgb;
-}
-
-// What the view shows at a hit with snow on it (`seen`: the scene copy's
-// colour, `bare`: the surface's own colour there, `n` its facing). The copy
-// is taken before the flat snow is drawn over the view (renderer.rs, scene
-// pass B): a mirror showed the snow it sees bare where the view shows it
-// and white where it does not, in two halves. The snow takes the light the
-// surface has there, by its own colour. Deep snow is drawn before the copy,
-// where the snow lies whole within its reach (env.wgsl `vs_snow_mesh`,
-// `snow_mesh_edge`): there the copy has it already.
-fn snow_over_seen(lit: HitLight, at: vec3<f32>, n: vec3<f32>, seen: vec3<f32>, bare: vec3<f32>, snow: f32) -> vec3<f32> {
-    if (snow <= 0.0) {
-        return seen;
-    }
-    var flat = snow;
-    let reach = lit.snow_deep.z;
-    if (reach > 0.0) {
-        let d = abs(at.xy - lit.snow_deep.xy);
-        let edge = 1.0 - smoothstep(SNOW_HIT_DEEP_FROM, SNOW_HIT_DEEP_END, max(d.x, d.y) / reach);
-        if (edge > 0.0) {
-            let lying = snow_lying_on_hit(lit, at, n) * edge;
-            flat *= 1.0 - smoothstep(SNOW_HIT_DEEP_SOLID - 0.05, SNOW_HIT_DEEP_SOLID + 0.05, lying);
-        }
-    }
-    if (flat <= 0.0) {
-        return seen;
-    }
-    // (a dark surface's light is read through little colour: at most 12
-    // times it, past which its noise would show)
-    let ratio = min(snow_hit_albedo(lit) / max(bare, vec3<f32>(0.04)), vec3<f32>(12.0));
-    return mix(seen, seen * ratio, flat);
 }

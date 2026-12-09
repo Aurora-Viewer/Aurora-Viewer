@@ -14798,11 +14798,6 @@ impl Backend {
                     far: main.snow_far[0],
                     tint: main.weather_tint,
                     eye: fu.camera_pos,
-                    // (its grid: renderer `DeepSnowMesh`, `snow_trail_step`)
-                    deep: f
-                        .rain_look
-                        .deep_snow
-                        .then_some([main.snow_trail_step[0], main.snow_trail_step[1], main.snow_trail_step[2]]),
                 },
                 on,
             )

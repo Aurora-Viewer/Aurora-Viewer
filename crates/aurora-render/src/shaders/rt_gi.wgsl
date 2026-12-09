@@ -1080,16 +1080,16 @@ fn gi_trace_pixel(id: vec3<u32>) {
         let hit = origin + dir * t;
         var one = vec3<f32>(0.0);
         var facing = vec3<f32>(0.0);
-        let before = seen_before(hit, dir);
+        var before = seen_before(hit, dir);
+        // a hit the lying snow covers is lit here, on the screen or not
+        // (rt_snow.wgsl): the screen's colour has the snow in part only, the
+        // flat snow drawn after it, the snow on objects and deep snow before
+        if (before.seen && snow_on_hit(params.lit, hit, before.normal) > 0.0) {
+            before.seen = false;
+        }
         if (before.seen && params.scene.w < 0.5) {
             one = before.light;
             facing = before.normal;
-            // (the flat snow is not in the screen's colour: rt_snow.wgsl)
-            let snow = snow_on_hit(params.lit, hit, before.normal);
-            if (snow > 0.0) {
-                let s = surface_at(record, primitive, bary, dir);
-                one = snow_over_seen(params.lit, hit, before.normal, one, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow);
-            }
         } else {
             if (behind && !two_sided(record) && part(PART_TWIN)) {
                 let other = other_side(moving, origin, dir, t);
@@ -1103,7 +1103,7 @@ fn gi_trace_pixel(id: vec3<u32>) {
             }
             let s = surface_at(record, primitive, bary, dir);
             if (before.seen) {
-                one = snow_over_seen(params.lit, hit, s.normal, before.light, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow_on_hit(params.lit, hit, s.normal));
+                one = before.light;
             } else {
                 // (the diagnosis with no shadow ray: no lamp's, and a reach
                 // of 0 for the sun's)
