@@ -1035,12 +1035,7 @@ impl App {
             CtxAction::ReloadAvatar(id) => self.reload_avatar(id),
             CtxAction::Take(id) | CtxAction::TakeCopy(id) => {
                 let copy = matches!(act, CtxAction::TakeCopy(_));
-                if let Some(idx) = self.world.objects.index_of_uuid(&id)
-                    && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
-                {
-                    self.build.take(&mut self.world, copy);
-                    self.release_action_selection();
-                }
+                self.take_object(id, copy, false);
             }
             CtxAction::Delete(id) => {
                 if let Some(source) = self.blender_live.source_for_object(id) {
@@ -1094,7 +1089,7 @@ impl App {
                 self.flush_build();
             }
             CtxAction::Link(id) => self.menu_link(id),
-            CtxAction::TakeSeparate { id, copy } => self.take_separate(id, copy),
+            CtxAction::TakeSeparate { id, copy } => self.take_object(id, copy, true),
             CtxAction::Return(id) => self.ask_return(id),
             CtxAction::Wear { id, point, add } => self.wear_object(id, point, add),
             CtxAction::Scripts { id, action } => self.ask_scripts(id, action),

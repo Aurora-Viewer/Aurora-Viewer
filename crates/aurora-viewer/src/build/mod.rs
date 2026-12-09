@@ -800,6 +800,16 @@ pub(crate) fn take_folder(inv: &crate::world::inventory::Inventory, folders: imp
     (known && !trashed).then_some(folder)
 }
 
+/// A Take that is waiting for the user's answer. Keep the original roots
+/// rather than the temporary menu selection (handle_take, MAINT-290).
+pub struct PendingTake {
+    roots: Vec<(ObjKey, Uuid)>,
+    region: Option<RegionHandle>,
+    destination: Uuid,
+    separate: bool,
+    pub warning: crate::ui::context::TakeWarning,
+}
+
 #[cfg(test)]
 mod prim_limit_tests {
     use super::PrimLimits;
@@ -2485,10 +2495,95 @@ impl BuildTool {
         self.deselect_all(world);
     }
 
+    /// handle_take: Take (including separate items) asks about locked or
+    /// non-owned roots. Take Copy never asks. No DeRez is queued until OK.
+    pub fn request_take(&mut self, world: &mut World, copy: bool, separate: bool) -> Option<PendingTake> {
+        if !copy && !self.attachment_selected(world) {
+            let roots = self.roots(world);
+            if !roots.is_empty() && self.group_by_region(world, &roots).len() == 1 {
+                let objects: Vec<_> = roots.iter().filter_map(|&r| world.objects.get(r)).collect();
+                if let Some(warning) = crate::ui::context::TakeWarning::from_flags(objects.iter().map(|o| o.update_flags)) {
+                    return Some(PendingTake {
+                        roots: objects.iter().map(|o| (o.key, o.full_id)).collect(),
+                        region: world.main_region,
+                        destination: self.take_destination(world, &roots, false),
+                        separate,
+                        warning,
+                    });
+                }
+            }
+        }
+        if separate {
+            self.take_separate(world, copy);
+        } else {
+            self.take(world, copy);
+        }
+        None
+    }
+
+    /// confirm_take / confirm_take_separate. Do not redirect a delayed
+    /// answer to a new selection, a reused local ID or a changed region.
+    /// Refuse the whole saved selection if a root is no longer takeable;
+    /// unlike the legacy viewers we do not silently take a partial selection.
+    pub fn confirm_take(&mut self, world: &mut World, pending: PendingTake) {
+        if world.main_region != pending.region {
+            return;
+        }
+        let seat = world
+            .objects
+            .index_of_uuid(&world.agent_id)
+            .and_then(|a| world.objects.get(a))
+            .and_then(|a| world.objects.parent_of(a))
+            .map(|i| root_of(world, i));
+        let Some(roots) = pending
+            .roots
+            .iter()
+            .map(|(key, id)| {
+                let i = world.objects.index_of(key)?;
+                let o = world.objects.get(i)?;
+                let f = o.update_flags;
+                (o.full_id == *id
+                    && !o.is_avatar()
+                    && !o.is_attachment()
+                    && root_of(world, i) == i
+                    && select_type(world, i) == SelectType::World
+                    && !linking::permanent(world, i)
+                    && crate::ui::context::ObjectFacts::from_flags(f, 0, f, &[], seat == Some(i), false).take
+                    && world.rlva_can_delete_or_return(i)
+                    && pending.warning.covers(f))
+                .then_some(i)
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        // The original destination was chosen by handle_take. Do not send
+        // into a folder that became unavailable, trashed or a library folder.
+        if !pending.destination.is_nil()
+            && take_folder(&world.inventory, [pending.destination], Self::folder_of_type(world, 14)) != Some(pending.destination)
+        {
+            return;
+        }
+        let deselect = self.roots(world) == roots;
+        self.send_take(world, &roots, false, pending.separate, pending.destination);
+        if deselect {
+            self.deselect_all(world);
+        }
+    }
+
     /// Take into the folder the objects were rezzed from (handle_take), take
     /// a copy into the Objects folder (handle_take_copy; derez_objects).
     /// DeRezObject uses the active group (indra/newview/llviewermenu.cpp).
     pub fn take(&mut self, world: &mut World, copy: bool) {
+        self.take_selection(world, copy, false);
+    }
+
+    /// One DeRezObject per root (derez_objects_separate).
+    pub fn take_separate(&mut self, world: &mut World, copy: bool) {
+        self.take_selection(world, copy, true);
+    }
+
+    fn take_selection(&mut self, world: &mut World, copy: bool, separate: bool) {
         if self.attachment_selected(world) {
             return;
         }
@@ -2496,68 +2591,47 @@ impl BuildTool {
         if roots.is_empty() {
             return;
         }
-        let objects = self.take_destination(world, &roots, copy);
-        let dest = if copy {
-            derez::ACQUIRE_TO_AGENT_INVENTORY
-        } else {
-            derez::TAKE_INTO_AGENT_INVENTORY
-        };
-        // all in one region (AcquireErrorObjectSpan otherwise): the first one's
-        let by_region = self.group_by_region(world, &roots);
-        if by_region.len() > 1 {
-            self.status = aurora_i18n::tr!("build-mod-cannot-take-objects-from-multiple-regions-at-once").into();
-            return;
-        }
-        for (handle, ids) in by_region {
-            self.send(BuildCmd::DeRez {
-                handle,
-                local_ids: ids,
-                destination: dest,
-                destination_id: objects,
-                group_id: world.groups.active,
-            });
-        }
-        // derez_objects
-        world.ui_sounds.push(crate::ui_sound::UiSound::ObjectRezOut);
-        if !copy {
-            self.deselect_all(world);
-        }
-    }
-
-    /// "Take as separate items" / "Take copies as separate items"
-    /// (derez_objects_separate): one DeRezObject per root, each its own
-    /// transaction and inventory item, with the active group
-    /// (derez_objects, indra/newview/llviewermenu.cpp).
-    pub fn take_separate(&mut self, world: &mut World, copy: bool) {
-        if self.attachment_selected(world) {
-            return;
-        }
-        let roots = self.roots(world);
         if self.group_by_region(world, &roots).len() > 1 {
             self.status = aurora_i18n::tr!("build-mod-cannot-take-objects-from-multiple-regions-at-once").into();
             return;
         }
         let objects = self.take_destination(world, &roots, copy);
+        self.send_take(world, &roots, copy, separate, objects);
+        if !copy {
+            self.deselect_all(world);
+        }
+    }
+
+    fn send_take(&mut self, world: &mut World, roots: &[usize], copy: bool, separate: bool, objects: Uuid) {
         let destination = if copy {
             derez::ACQUIRE_TO_AGENT_INVENTORY
         } else {
             derez::TAKE_INTO_AGENT_INVENTORY
         };
-        for r in &roots {
-            if let Some(o) = world.objects.get(*r) {
-                let (handle, local_id) = (o.key.region, o.key.local_id);
+        if separate {
+            for &r in roots {
+                if let Some(o) = world.objects.get(r) {
+                    self.send(BuildCmd::DeRez {
+                        handle: o.key.region,
+                        local_ids: vec![o.key.local_id],
+                        destination,
+                        destination_id: objects,
+                        group_id: world.groups.active,
+                    });
+                    world.ui_sounds.push(crate::ui_sound::UiSound::ObjectRezOut);
+                }
+            }
+        } else {
+            for (handle, local_ids) in self.group_by_region(world, roots) {
                 self.send(BuildCmd::DeRez {
                     handle,
-                    local_ids: vec![local_id],
+                    local_ids,
                     destination,
                     destination_id: objects,
                     group_id: world.groups.active,
                 });
-                world.ui_sounds.push(crate::ui_sound::UiSound::ObjectRezOut);
             }
-        }
-        if !copy {
-            self.deselect_all(world);
+            world.ui_sounds.push(crate::ui_sound::UiSound::ObjectRezOut);
         }
     }
 
