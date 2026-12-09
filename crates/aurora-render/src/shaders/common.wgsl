@@ -235,6 +235,13 @@ struct Frame {
     // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
     // leaves', [2..4] the paper's (debris.wgsl)
     debris_pictures: array<vec4<u32>, 4>,
+    // The footprints' map's depths (renderer.rs SnowTrail::base_uniform): x
+    // the snow fallen they are kept at, y the factor the snow fallen since
+    // scales them by (env.wgsl `snow_pressed`, `snow_bank`…); zw unused
+    snow_trail_base: vec4<f32>,
+    // The map carried over (env.wgsl `fs_snow_trail_carry`): xy the texel
+    // offset to the map before, z the factor its depths are scaled by
+    snow_trail_carry: vec4<f32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
