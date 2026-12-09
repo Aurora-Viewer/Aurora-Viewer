@@ -370,6 +370,7 @@ const BEFORE: &[&str] = &[
     "chat_bubbles",
     "chat_bubbles_hide_console",
     "typing_bubbles",
+    "object_chat_bubbles",
     "chat_bubble_opacity",
     "window_opacity_active",
     "window_opacity_inactive",

@@ -1885,7 +1885,12 @@ pub fn draw_beacon(ctx: &egui::Context, p: &Palette, world: &World, proj: &super
     // LLTracker::renderBeacon draws two colours: above the destination and
     // below it down to altitude zero. Clip each column before perspective
     // division so a summit or a foot outside the viewport keeps its beam.
-    for (end, color) in [(base + Vec3::Z * 200.0, p.danger), (Vec3::new(base.x, base.y, 0.0), p.violet_light)] {
+    // The lower beam keeps the skin's violet (`Palette::marks`): with the
+    // interface accent, a red accent drew both beams red (#6124).
+    for (end, color) in [
+        (base + Vec3::Z * 200.0, p.danger),
+        (Vec3::new(base.x, base.y, 0.0), p.marks.violet_light),
+    ] {
         if end != base
             && let Some([a, b]) = beacon_segment(clip, proj.view_proj * end.extend(1.0), proj)
         {
