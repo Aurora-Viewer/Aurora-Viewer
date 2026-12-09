@@ -77,6 +77,13 @@ fn the_accent_and_background_leave_the_marks() {
         assert_eq!(fill(general), Some(skin.violet), "{case}: General keeps the skin's violet");
         assert_ne!(fill(general), fill(adult), "{case}: General is not Adult");
         assert_eq!(moderate.map(|(_, _, ink)| ink), Some(skin.navy), "{case}: Moderate's letter");
+        let particles = crate::ui::beacons::color(&p, crate::world::beacons::Kind::Particle);
+        assert_eq!(particles, skin.indigo_light, "{case}: particle beacons");
+        assert_ne!(
+            particles,
+            crate::ui::beacons::color(&p, crate::world::beacons::Kind::Script),
+            "{case}"
+        );
     }
 }
 

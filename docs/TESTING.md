@@ -9867,7 +9867,12 @@ failure. Grid validation and any paid upload are performed by the human.
   What to look for: the accent on the main buttons, switches, sliders,
   selection and the 3D selection outline; the bars, fields and button
   faces in the background's hue; the secondary text in the text's hue;
-  text that still reads on its background. `AURORA_DEMO_CONTRAST=1`
+  text that still reads on its background. What must not follow them
+  (#6124): the General badge stays violet and Moderate's letter navy,
+  the tracking beacon's lower beam mauve, Particle sources periwinkle in
+  Beacons, auctions in the land overlay, the owner's share of About
+  Land's prim bar and the group Officer chip violet, and your own chat
+  lines the "My messages" colour. `AURORA_DEMO_CONTRAST=1`
   ignores them. Combine with `AURORA_DEMO_OPTIONS=appearance/2` (the page).
 - **`AURORA_DEMO_COLORPICK=1`**: at frame 300, opens the compact colour
   picker (`widgets::color_button`) of the first colour swatch
