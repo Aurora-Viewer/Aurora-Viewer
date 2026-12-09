@@ -864,9 +864,13 @@ fn glass_passes(c: RayIntersection, posed: bool, dir: vec3<f32>) -> vec3<f32> {
 // blended faces (object.wgsl `fs_shadow`, as LLPipeline::renderAlphaObjects
 // draws them with shadowAlphaMaskF.glsl, indra/newview/pipeline.cpp,
 // LGPL 2.1): a legacy face whose texture is under ALPHA_BLEND_CUTOFF
-// (0.598) casts nothing, and no face under 0.05. A mostly transparent
-// face, the sea's waves and foam, a veil, cast a shadow of their whole
-// surface before (2026-11-22, grid report of beta6: a grid of dark squares
+// (0.598) casts nothing, and no face under 0.05. A rigged legacy face is
+// no exception: the Second Life viewer and Firestorm draw it in the same
+// pass, with the same program and cutoff (renderAlphaObjects, `rigged`), so
+// the see-through pieces of a rigged hair cast nothing where their texture
+// is nearly clear (#5883: each piece shaded its whole polygon). A mostly
+// transparent face, the sea's waves and foam, a veil, cast a shadow of
+// their whole surface before (2026-11-22, grid report of beta6: a grid of dark squares
 // on the sand under the waves). Over the cutoff the pane keeps its
 // coloured light (#3821) where the maps dither it to half: what it lets
 // through, (1 - a) times its tint, is a little less than their half from
@@ -876,7 +880,7 @@ fn glass_casts(record: u32, alpha: f32) -> bool {
         return false;
     }
     let flags = record_vec(record, RECORD_FLAGS).x;
-    if ((flags & (FLAG_PBR | FLAG_SKINNED)) != 0u) {
+    if ((flags & FLAG_PBR) != 0u) {
         return true;
     }
     // the texture's own opacity, the colour's taken out of the texel's
