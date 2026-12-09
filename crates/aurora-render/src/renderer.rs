@@ -2629,6 +2629,8 @@ pub(crate) struct Backend {
     /// frame's `SceneGpu::records_key` differs from `records_key`.
     records_bind_group: wgpu::BindGroup,
     records_key: (u64, u64),
+    /// The culling's masks it was made with (`GpuCull::masks`).
+    masks_made: u64,
     /// Shadow atlas: one tile per cascade (see `make_shadow_atlas`).
     shadow_view: wgpu::TextureView,
     /// The shadow map of the probe being captured, its matrix for the shaders
@@ -2681,6 +2683,8 @@ pub(crate) struct Backend {
     rlva_spheres: Option<crate::rlva::Spheres>,
     /// The motion vectors' view (AURORA_DEBUG_MOTION).
     motion_debug: Option<crate::motion_debug::MotionDebug>,
+    /// The traced shadows' history in colours (AURORA_RT_LIGHTS_DIAG).
+    lights_debug: Option<crate::rt_lights_debug::LightsDebug>,
     /// Frame generation (frame_gen.rs): Preferences › Graphics, or the
     /// test modes of AURORA_FG_PROTO.
     frame_gen: Option<crate::frame_gen::FrameGen>,
@@ -5920,6 +5924,17 @@ impl Backend {
                 },
                 count: None,
             },
+            // each face's fade at the draw distance (the culling's masks)
+            wgpu::BindGroupLayoutEntry {
+                binding: 6,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Storage { read_only: true },
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            },
         ];
         let records_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("records"),
@@ -6018,7 +6033,8 @@ impl Backend {
         });
         let probe_shadow_group = shadow_bind_group(&device, &shadow_layout, &probe_shadow_buffer, &lin_clamp);
         let water_shore = crate::water_shore::ShoreMaps::new(&device, &shadow_layout, &lin_clamp, std::mem::size_of::<ShadowU>() as u64);
-        let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene);
+        let cull = GpuCull::new(&device);
+        let records_bind_group = Self::make_records_bg(&device, &records_layout, &scene, cull.masks().0);
 
         let post_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("post"),
@@ -6314,9 +6330,10 @@ impl Backend {
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
-        let cull = GpuCull::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
         let motion_debug = crate::motion_debug::asked().then(|| crate::motion_debug::MotionDebug::new(&device, config.format));
+        let lights_debug = crate::rt_shadows::lights_diag()
+            .map(|(view, blink)| crate::rt_lights_debug::LightsDebug::new(&device, config.format, view, blink));
         // (the test modes from the start; the setting's when it is first on)
         let frame_gen =
             crate::frame_gen::mode().map(|mode| crate::frame_gen::FrameGen::new(&device, &queue, mode, crate::frame_gen::presents()));
@@ -6456,6 +6473,7 @@ impl Backend {
             lin_clamp,
             records_bind_group,
             records_key: scene.records_key,
+            masks_made: cull.masks().1,
             shadow_view,
             shadow_buffers,
             probe_shadow_view,
@@ -6484,6 +6502,7 @@ impl Backend {
             look_thumbs: None,
             rlva_spheres: None,
             motion_debug,
+            lights_debug,
             frame_gen,
             frame_gen_refused: false,
             frame_gen_resized: None,
@@ -6618,7 +6637,7 @@ impl Backend {
         tex.create_view(&wgpu::TextureViewDescriptor::default())
     }
 
-    fn make_records_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene: &SceneGpu) -> wgpu::BindGroup {
+    fn make_records_bg(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, scene: &SceneGpu, masks: &wgpu::Buffer) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("records"),
             layout,
@@ -6646,6 +6665,10 @@ impl Backend {
                 wgpu::BindGroupEntry {
                     binding: 5,
                     resource: scene.avatar_wet.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: masks.as_entire_binding(),
                 },
             ],
         })
@@ -13577,9 +13600,13 @@ impl Backend {
         }
 
         // ---- resources: the scene's buffers as they are for this frame
-        if scene.records_key != self.records_key {
-            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene);
+        // (the culling's masks may grow later in the frame: the next one
+        // binds the new ones, this one's faces then fade as they did)
+        let (masks, masks_made) = self.cull.masks();
+        if scene.records_key != self.records_key || masks_made != self.masks_made {
+            self.records_bind_group = Self::make_records_bg(&self.device, &self.records_layout, &scene, masks);
             self.records_key = scene.records_key;
+            self.masks_made = masks_made;
         }
         prof.mark("resources");
 
@@ -13813,6 +13840,11 @@ impl Backend {
         }
         if self.taa.as_ref().is_some_and(|t| t.fsr.is_some()) {
             main.tex_lod[0] = crate::fsr::mip_bias(world_size.0, post_size.0);
+        }
+        // the objects fade at the edge of the draw distance: only where the
+        // GPU culls them, which says how much of each goes
+        if lists.gpu.is_some_and(|g| g.edge[0] > 0.0) {
+            main.tex_lod[1] = 1.0;
         }
         {
             // after the scene moved as a whole or the camera jumped
@@ -14222,6 +14254,8 @@ impl Backend {
             // (its group binds no soft shadow mask)
             u.soft[0] = 0.0;
             u.soft[3] = u8::from(mode.through_ignored()) as f32;
+            // (what fades is still there to be clicked on)
+            u.tex_lod[1] = 0.0;
             u.view_proj = (narrow * main_vp).to_cols_array_2d();
             u.eye_view_proj = (narrow * Mat4::from_cols_array_2d(&main.eye_view_proj)).to_cols_array_2d();
             self.queue.write_buffer(&self.refl_buffers[6], 0, bytemuck::bytes_of(&u));
@@ -14237,6 +14271,8 @@ impl Backend {
             // nor a planet under it: the curvature would lower every HUD face
             // by the drop at the camera's place in the region
             hud.curvature = [0.0; 4];
+            // (nothing of a HUD fades at the draw distance)
+            hud.tex_lod[1] = 0.0;
             hud.screen = [
                 self.config.width as f32,
                 self.config.height as f32,
@@ -18679,6 +18715,18 @@ impl Backend {
                 Mat4::from_cols_array_2d(&main.motion_reproj),
                 world_size,
                 scene_target,
+            );
+            calls.set(calls.get() + 1);
+        }
+
+        if let (Some(debug), Some(notes)) = (&self.lights_debug, self.targets.rt.as_ref().and_then(|t| t.lights_note())) {
+            debug.encode(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                notes,
+                scene_target,
+                crate::rt_shadows::ab_marker(),
             );
             calls.set(calls.get() + 1);
         }
