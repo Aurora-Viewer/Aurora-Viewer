@@ -126,19 +126,19 @@ pub fn layout(painter: &egui::Painter, p: &Palette, world: &World, frame: &Frame
     if alpha <= 0.0 {
         return None;
     }
-    let own = id == world.agent_id;
     let typing = typing(world, frame, id);
     let lines: Vec<_> = frame.chat.lines(&id, frame.now).collect();
     if lines.is_empty() && !typing {
         return None;
     }
-    // UserChatColor / AgentChatColor, then the contact set's chat colour
-    // (none for a resident whose name RLVa hides)
+    // My messages, or the resident's message colour by relation (Friends,
+    // Linden Lab, Ignored, Others), then the contact set's chat colour (none
+    // for a resident whose name RLVa hides), as Firestorm colours its bubbles
     let new = world
         .rlva_contact_appearance(&id)
         .chat_text
         .map(|c| crate::interface_colors::on_panel(super::colors::set_color(c)))
-        .unwrap_or(if own { super::chat::own_chat_color() } else { p.ink });
+        .unwrap_or_else(|| super::colors::bubble_text_color(world, &id));
     let semibold = super::fonts::semibold(painter.ctx());
     // the newest lines first, while they fit in the rows (the typing dots
     // take one)

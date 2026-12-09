@@ -212,17 +212,43 @@ pub fn chat_color(line: &ChatLine, world: &World) -> Color32 {
         },
         ChatKind::Local(_) | ChatKind::Im => {
             let linden = is_linden_avatar(world, &line.source, &line.from);
-            let r = relation_of(world, &line.source, line.speaker, linden, line.kind == ChatKind::Im);
-            if r.linden {
-                k.chat_linden
-            } else if r.friend {
-                k.chat_friends
-            } else if r.blocked {
-                k.chat_muted
-            } else {
-                k.chat_others
-            }
+            resident_message(
+                &k,
+                &relation_of(world, &line.source, line.speaker, linden, line.kind == ChatKind::Im),
+            )
         }
+    };
+    text(v)
+}
+
+/// A resident's message colour by who they are to us (Preferences ›
+/// Messages: Linden Lab, Friends, Ignored, else Others).
+fn resident_message(k: &ColorSettings, r: &Relation) -> Rgba {
+    if r.linden {
+        k.chat_linden
+    } else if r.friend {
+        k.chat_friends
+    } else if r.blocked {
+        k.chat_muted
+    } else {
+        k.chat_others
+    }
+}
+
+/// The text of the bubble above the head of the resident `id`, before its
+/// contact set's colour: ours in My messages, another's in their message
+/// colour by relation, as their lines in the chat (`chat_color`).
+/// LLVOAvatar::idleUpdateNameTagText (indra/newview/llvoavatar.cpp) takes
+/// UserChatColor or AgentChatColor, then LGGContactSets::colorize
+/// (lggcontactsets.cpp) the friends', the ignored residents' and the
+/// Lindens' colours for ContactSetType::CHAT, none of them while RLVa hides
+/// the name (`relation`).
+pub fn bubble_text_color(world: &World, id: &Uuid) -> Color32 {
+    let k = get();
+    let v = if *id == world.agent_id {
+        k.chat_mine
+    } else {
+        resident_message(&k, &relation(world, id, is_linden_avatar(world, id, ""), false))
     };
     text(v)
 }
@@ -621,5 +647,37 @@ pub(crate) mod tests {
         world.avatar_marks.clear(&[FRIEND]);
         assert_eq!(tag_color(&world, &FRIEND, "Teagan Linden", false), unmarked);
         assert!(!relation_tag(&world, &FRIEND, "Teagan Linden"));
+    }
+
+    /// The bubbles above heads take each resident's message colour by
+    /// relation, as Firestorm's (LGGContactSets::colorize for
+    /// ContactSetType::CHAT): they showed ours in the accent and everyone
+    /// else's in the interface's text, whatever Preferences › Messages said.
+    #[test]
+    fn bubbles_take_the_message_colour_of_each_relation() {
+        let mut world = world();
+        let stranger = Uuid::from_u128(99);
+        let ignored = Uuid::from_u128(98);
+        world
+            .mutes
+            .add(
+                crate::world::mutes::Mute {
+                    id: ignored,
+                    name: "Pest Example".into(),
+                    kind: crate::world::mutes::MuteType::Agent,
+                    flags: 0,
+                },
+                0,
+            )
+            .expect("a resident can be ignored");
+        let k = get();
+        assert_eq!(bubble_text_color(&world, &ME), text(k.chat_mine));
+        assert_eq!(bubble_text_color(&world, &FRIEND), text(k.chat_friends));
+        assert_eq!(bubble_text_color(&world, &ignored), text(k.chat_muted));
+        assert_eq!(bubble_text_color(&world, &stranger), text(k.chat_others));
+        // a name RLVa hides is nobody in particular, ours excepted
+        rlva(&mut world, "@shownames=n");
+        assert_eq!(bubble_text_color(&world, &FRIEND), text(k.chat_others));
+        assert_eq!(bubble_text_color(&world, &ME), text(k.chat_mine));
     }
 }
