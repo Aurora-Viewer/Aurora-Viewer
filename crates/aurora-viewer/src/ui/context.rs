@@ -708,6 +708,10 @@ pub enum CtxAction {
         friend: Uuid,
         rights: i32,
     },
+    /// Our online status shown to every friend or to none: Firestorm's
+    /// GlobalOnlineStatusToggle of the friend list's menus, which is the
+    /// Invisible status here (`World::set_invisible`).
+    FriendsSeeOnline(bool),
     /// Friendship: offer (with a message) / end, both confirmed first.
     AddFriend(Uuid),
     RemoveFriend(Uuid),
@@ -786,6 +790,50 @@ fn requests_id() -> egui::Id {
 }
 
 /// Hand a menu choice to the app (run after the interface pass).
+/// The online status entries of a friend list's menu, for the friends
+/// `ids` (one, or a selection of several):
+/// - whether they see us online: "visible to this friend" for one,
+///   "visible to the selected friends" for several, ticked when all of them
+///   do; a click gives the right to every one of them, or takes it from
+///   every one (with the map, which needs it: `contacts::rights_after`);
+/// - Firestorm's GlobalOnlineStatusToggle ("Online status for friends
+///   visible", menu_fs_contacts_friends.xml and its multiselect twin): every
+///   friend sees us online, or none does. It is the Invisible status here
+///   (`CtxAction::FriendsSeeOnline`), which gives the right back only to the
+///   friends who had it, so it is not asked for twice as Firestorm's
+///   ConfirmGlobalOnlineStatusToggle is.
+///
+/// Returns the rights to give, friend by friend (GrantUserRights).
+pub(crate) fn online_status_items(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &[Uuid]) -> Vec<(Uuid, i32)> {
+    use crate::world::social::rights;
+    let friends = &world.social.friends;
+    let chosen: Vec<_> = ids.iter().filter_map(|id| friends.iter().find(|f| f.id == *id)).collect();
+    let mut changes = Vec::new();
+    if let Some(first) = chosen.first() {
+        let on = chosen.iter().all(|f| f.rights_given & rights::ONLINE_STATUS != 0);
+        let label = if chosen.len() > 1 {
+            aurora_i18n::tr!("ui-context-online-status-visible-to-selected-friends")
+        } else {
+            aurora_i18n::tr!("common-online-status-visible-to-this-friend")
+        };
+        if menu::check(ui, p, "eye-filled", label, on, true) {
+            changes = crate::ui::contacts::rights_for_selection(friends, ids, first.id, rights::ONLINE_STATUS, !on);
+        }
+    }
+    let visible = !world.status.invisible.on;
+    if menu::check(
+        ui,
+        p,
+        "users-group",
+        aurora_i18n::tr!("ui-context-online-status-visible-to-all-friends"),
+        visible,
+        true,
+    ) {
+        request(ui.ctx(), CtxAction::FriendsSeeOnline(!visible));
+    }
+    changes
+}
+
 pub fn request(ctx: &egui::Context, a: CtxAction) {
     ctx.data_mut(|d| d.get_temp_mut_or_default::<Vec<CtxAction>>(requests_id()).push(a));
 }
@@ -1417,22 +1465,10 @@ fn avatar_menu_reporting(
             remove_friend(ui);
             menu::separator(ui, p);
             copy(ui);
-            if let Some(f) = &friend {
+            if friend.is_some() {
                 menu::separator(ui, p);
-                // GlobalOnlineStatusToggle: the online status right we give
-                let on = f.rights_given & 1 != 0;
-                if menu::check(
-                    ui,
-                    p,
-                    "eye-filled",
-                    aurora_i18n::tr!("common-online-status-visible-to-this-friend"),
-                    on,
-                    true,
-                ) {
-                    act(CtxAction::GrantRights {
-                        friend: id,
-                        rights: f.rights_given ^ 1,
-                    });
+                for (friend, rights) in online_status_items(ui, p, world, &[id]) {
+                    act(CtxAction::GrantRights { friend, rights });
                 }
             }
         }
