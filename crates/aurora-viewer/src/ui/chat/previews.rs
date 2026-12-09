@@ -31,6 +31,7 @@ use crate::link_preview::video_save::{Command as SaveCommand, Outcome as SaveOut
 use crate::link_preview::{self as lp, Content, Failure, Place, Start, Target};
 use crate::theme::Palette;
 use crate::ui::web_view::WebView;
+use crate::ui::widgets;
 use crate::world::{ChatLine, Origin};
 use egui::{Color32, RichText, Vec2};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -223,7 +224,7 @@ struct Playing {
 }
 
 impl Playing {
-    fn tiktok_actions(&mut self, ui: &mut egui::Ui) {
+    fn tiktok_actions(&mut self, ui: &mut egui::Ui, p: &Palette) {
         if !self.tiktok || self.tiktok_original {
             return;
         }
@@ -237,7 +238,12 @@ impl Playing {
             });
         }
         ui.horizontal_wrapped(|ui| {
-            if ui.button(aurora_i18n::tr!("ui-chat-preview-tiktok-open-here")).clicked() {
+            let size = Vec2::splat(28.0);
+            let in_aurora = aurora_i18n::tr!("ui-chat-preview-tiktok-open-here");
+            if widgets::glass_action_icon(ui, p, "app-window-filled", in_aurora, size, p.ink)
+                .on_hover_text(in_aurora)
+                .clicked()
+            {
                 // Start a fresh top-level document so the old iframe cannot
                 // remain in the player while the publisher page loads.
                 self.web = WebView::default();
@@ -248,8 +254,7 @@ impl Playing {
                 let work = crate::ui::layout::work_area(ui.ctx());
                 crate::ui::widgets::size_floater(ui.ctx(), PLAYER_WINDOW, tiktok_post_window_size(work.size()));
             }
-            if ui
-                .button(aurora_i18n::tr!("ui-chat-preview-open"))
+            if widgets::glass_action_icon(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open"), size, p.ink)
                 .on_hover_text(link_tip(&post, false))
                 .clicked()
             {
@@ -891,7 +896,7 @@ impl Previews {
                     dock = ui.small_button(aurora_i18n::tr!("ui-chat-preview-dock")).clicked();
                 });
             }
-            v.tiktok_actions(ui);
+            v.tiktok_actions(ui, p);
             let mut size = ui.available_size();
             if v.native_video {
                 size.y -= ui.spacing().interact_size.y;
@@ -1800,7 +1805,7 @@ fn video_card(ui: &mut egui::Ui, p: &Palette, pv: &mut Previews, k: u64, url: &s
                     if here == Some(false)
                         && let Some(player) = pv.playing.as_mut().filter(|v| v.key == k)
                     {
-                        player.tiktok_actions(ui);
+                        player.tiktok_actions(ui, p);
                     }
                     ui.horizontal(|ui| {
                         // room kept for the buttons while it plays here, so
