@@ -2298,6 +2298,9 @@ fn eval_material(in: VsOut, front: bool) -> Material {
     if ((records[in.record].flags.x & FLAG_ALPHA_BLEND) != 0u) {
         return base;
     }
+    if (in.snow <= 0.001 && in.rest_wet.w <= 0.002 && in.waterline.w <= 0.0) {
+        return base;
+    }
     return avatar_snow_on(avatar_wet_on(base, in), in, front, d);
 }
 
