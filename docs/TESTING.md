@@ -10503,6 +10503,15 @@ failure. Grid validation and any paid upload are performed by the human.
   is not sent), Escape closes the list until the letters change. Typing the
   closing `:` of a known code (`:smile:`) turns it into its emoji; a time
   (`12:30:`), a word before the colon or a link stay as typed.
+  For #6122, start with `AURORA_DEMO_EMOJI_CODES=🔥:hea` and capture
+  the heart suggestion after the emoji. Press Tab or Enter to pick it;
+  type `:fire:` directly after it and check that the caret follows the
+  new emoji. Clear the field, type `:fire::fire::100:` and expect 🔥🔥💯;
+  type `:ribbon::heart::horse::christmas_tree:` and expect 🎀❤️🐴🎄.
+  Check the same behavior in the chat bar and both conversation styles.
+  On the grid, send the message and a pasted chain of literal shortcodes;
+  both should arrive converted. Unknown codes, words, times and URLs
+  (including URLs containing emoji) must remain unchanged.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng
