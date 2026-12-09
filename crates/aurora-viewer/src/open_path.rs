@@ -1,8 +1,29 @@
-//! Files and folders handed to the system's programs: the file manager,
-//! the photo viewer, the external script editor. The program (`xdg-open`,
-//! `open`, `explorer`, the editor) is waited for on a thread of its own: a
-//! child nobody waits for stays a zombie process on Unix until the viewer
-//! exits, one per click.
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llwindow/llwindow.cpp, llwindow/llwindowwin32.cpp,
+//   llwindow/llwindowsdl.cpp, llwindow/llwindowmacosx.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
+//! Files, folders and web links handed to the system's programs: the file
+//! manager, the photo viewer, the external script editor, the web browser.
+//! The program (`xdg-open`, `open`, `explorer`, the editor) is waited for on
+//! a thread of its own: a child nobody waits for stays a zombie process on
+//! Unix until the viewer exits, one per click.
+//!
+//! Web links (`open_url`) go to the system the way LLWindow::spawnWebBrowser
+//! hands them over in the Second Life viewer, Firestorm and Alchemy alike:
+//! ShellExecuteEx "open" on Windows (llwindowwin32.cpp), the URL handler of
+//! LaunchServices on macOS (llwindowmacosx.cpp), `xdg-open` elsewhere
+//! (SDL_OpenURL, llwindowsdl.cpp). egui's own path (the `webbrowser` crate)
+//! runs the browser's command line read from the registry itself, the link
+//! only in place of a `%0` or `%1`: a browser registered otherwise (DuckDuckGo
+//! in issues #2885 and #5558) opened an empty tab. ShellExecuteEx lets
+//! Windows start the handler, a packaged one included.
 
 use std::path::Path;
 use std::process::Command;
@@ -36,6 +57,125 @@ pub fn open(path: &Path) -> std::io::Result<()> {
         "xdg-open"
     };
     spawn(Command::new(program).arg(path))
+}
+
+/// Hands a web link to the system's browser, without waiting for it. Only
+/// an http(s) link leaves (LLWindow's gURLProtocolWhitelist, narrowed as
+/// `link_trust::refused_scheme`): anything else could start a local program.
+pub fn open_url(url: &str) {
+    let url = url.trim();
+    if let Some(scheme) = crate::link_trust::refused_scheme(url) {
+        log::warn!("open: link not handed to the system, the {scheme} scheme is not a web page");
+        return;
+    }
+    if let Err(e) = launch_url(url) {
+        log::warn!("open: the system browser could not be started ({e})");
+    }
+}
+
+/// ShellExecuteEx "open" (LLWindowWin32::spawnWebBrowser): Windows chooses
+/// the program, a packaged browser included. On a thread of its own, which
+/// initialises COM as ShellExecuteEx asks, and waits for the hand-over to
+/// finish before it exits (SEE_MASK_NOASYNC): the frame never waits for it.
+#[cfg(windows)]
+fn launch_url(url: &str) -> std::io::Result<()> {
+    let wide: Vec<u16> = url.encode_utf16().chain(std::iter::once(0)).collect();
+    std::thread::Builder::new().name("aurora-open-url".into()).spawn(move || {
+        use windows_sys::Win32::System::Com::{COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize};
+        use windows_sys::Win32::UI::Shell::{SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+
+        let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+        // SAFETY: COM is initialised on this thread, which owns no other
+        // COM state; the matching CoUninitialize follows a success only.
+        let com = unsafe { CoInitializeEx(std::ptr::null(), (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32) };
+        let mut info = SHELLEXECUTEINFOW {
+            cbSize: std::mem::size_of::<SHELLEXECUTEINFOW>() as u32,
+            fMask: SEE_MASK_NOASYNC,
+            lpVerb: verb.as_ptr(),
+            lpFile: wide.as_ptr(),
+            nShow: SW_SHOWNORMAL,
+            ..Default::default()
+        };
+        // SAFETY: `info` is a SHELLEXECUTEINFOW of the size it declares; its
+        // verb and file are NUL-terminated UTF-16 strings alive for the call.
+        let ok = unsafe { ShellExecuteExW(&mut info) };
+        if ok == 0 {
+            log::warn!(
+                "open: the system browser could not be started ({})",
+                std::io::Error::last_os_error()
+            );
+        }
+        if com >= 0 {
+            // SAFETY: pairs the successful CoInitializeEx above.
+            unsafe { CoUninitialize() };
+        }
+    })?;
+    Ok(())
+}
+
+/// The URL handler of LaunchServices (LLWindowMacOSX::spawnWebBrowser's
+/// LSOpenCFURLRef), through `open`.
+#[cfg(target_os = "macos")]
+fn launch_url(url: &str) -> std::io::Result<()> {
+    spawn(Command::new("open").arg(url))
+}
+
+/// `xdg-open`, as SDL_OpenURL (LLWindowSDL::spawnWebBrowser).
+#[cfg(all(unix, not(target_os = "macos")))]
+fn launch_url(url: &str) -> std::io::Result<()> {
+    spawn(Command::new("xdg-open").arg(url))
+}
+
+/// Takes the links egui asks the system to open out of a frame's commands
+/// and hands each to [`open_url`], instead of egui-winit's `webbrowser`.
+pub fn take_open_urls(commands: &mut Vec<egui::OutputCommand>) -> Vec<String> {
+    let mut urls = Vec::new();
+    commands.retain(|command| match command {
+        egui::OutputCommand::OpenUrl(open) => {
+            urls.push(open.url.clone());
+            false
+        }
+        _ => true,
+    });
+    urls
+}
+
+#[cfg(test)]
+mod url_tests {
+    #[test]
+    fn the_links_leave_the_frame_and_the_rest_stays() {
+        let mut commands = vec![
+            egui::OutputCommand::CopyText("kept".into()),
+            egui::OutputCommand::OpenUrl(egui::OpenUrl::new_tab("https://example.org/a?b=1&c=2")),
+            egui::OutputCommand::OpenUrl(egui::OpenUrl::same_tab("http://example.org/")),
+        ];
+        let urls = super::take_open_urls(&mut commands);
+        assert_eq!(urls, ["https://example.org/a?b=1&c=2", "http://example.org/"]);
+        assert!(matches!(commands.as_slice(), [egui::OutputCommand::CopyText(text)] if text == "kept"));
+        assert!(super::take_open_urls(&mut commands).is_empty());
+    }
+
+    /// Nothing but a web page reaches the system: a file path, a program's
+    /// scheme or a script never start anything (the launcher is not run).
+    #[test]
+    fn only_web_links_are_handed_to_the_system() {
+        for url in [
+            "file:///C:/Windows/System32/calc.exe",
+            "C:\\Windows\\System32\\calc.exe",
+            "javascript:alert(1)",
+            "ms-settings:",
+            "secondlife:///app/agent/00000000-0000-0000-0000-000000000000/about",
+            "",
+        ] {
+            assert!(crate::link_trust::refused_scheme(url.trim()).is_some(), "{url}");
+            // (refused before any launcher: nothing to observe but the log)
+            super::open_url(url);
+        }
+        for url in ["https://example.org/", "HTTP://example.org/x", " https://example.org/ "] {
+            assert!(crate::link_trust::refused_scheme(url.trim()).is_none(), "{url}");
+        }
+    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
