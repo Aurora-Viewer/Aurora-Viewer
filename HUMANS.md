@@ -93,7 +93,11 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the
   template (`.github/pull_request_template.md`): the issue line, and text
-  under What it is for, Legacy Viewer origin, What changes and Tests. When
+  under What it is for, Legacy Viewer origin, What changes and Tests; and,
+  on a PR that closes or refers to an issue, How to test: numbered steps
+  for the testers, each with an `Expect:` line (or "Not applicable."),
+  which Aurora Hub shows to the QA on its Test bench (PRs opened before
+  2026-12-09, UTC, are not asked for it). When
   one is missing, the PR description workflow posts a comment listing what
   is missing (the PR panel shows `■ CHANGES ASKED`) and adds the
   `needs-description` label; both go away as soon as the author edits the
@@ -389,7 +393,7 @@ see the news item in the viewer **before** merging, launch it with
      Windows permission prompts may open;
    - they clone the reference viewers' sources next to the repository
      ([AGENTS.md](AGENTS.md), section 2): `secondlife-viewer\` (the Second Life
-     viewer at its latest release: protocol and rendering), `phoenix-firestorm\`
+     viewer at its Default release: protocol and rendering), `phoenix-firestorm\`
      and `alchemy-viewer\` (Firestorm's latest commit and Alchemy's newest
      release: features);
    - they download the Rust toolchain and all the crates;

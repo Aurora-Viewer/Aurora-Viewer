@@ -26,6 +26,10 @@ struct DrawRecord {{params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
     @location(1) @interpolate(flat) record:u32}};
+fn mask_cutoff(r:DrawRecord)->f32 {{return r.params.w;}}
+fn lod_fade_opaque(r:DrawRecord)->bool {{return false;}}
+// (no fade of either kind here: the shapes compared are the alpha test's)
+fn mask_faded_out(r:DrawRecord,record:u32,pixel:vec2<f32>)->bool {{return false;}}
 struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 // (object.wgsl's third output, the base colour, has no target here: dropped)

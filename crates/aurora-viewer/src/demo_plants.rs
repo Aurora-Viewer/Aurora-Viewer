@@ -25,7 +25,7 @@ use uuid::Uuid;
 const FIRST_ID: u32 = 82_000;
 /// Object scale of the demo trees: a mesh scale of 0.05 × |(6, 6, 6)| =
 /// 0.52 (an oak about 4.6 m tall, the tallest pine 19 m).
-const TREE_SCALE: f32 = 6.0;
+pub(super) const TREE_SCALE: f32 = 6.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Mode {
@@ -43,7 +43,7 @@ fn mode() -> Option<Mode> {
     }
 }
 
-fn plant(id: u32, pcode: u8, species: u8, pos: Vec3, rot: Quat, scale: Vec3) -> ObjectUpdate {
+pub(super) fn plant(id: u32, pcode: u8, species: u8, pos: Vec3, rot: Quat, scale: Vec3) -> ObjectUpdate {
     let mut o = prim(
         id,
         pos,
@@ -216,10 +216,11 @@ fn stand_in(id: &Uuid) -> Option<(Look, [u8; 3], [u8; 3])> {
 }
 
 /// The stand-ins replace the species textures only in the offline demo
-/// with this scenario: they are real asset ids on a grid.
+/// with this scenario, or with AURORA_DEMO_LOD_FADE's two trees: they are
+/// real asset ids on a grid.
 fn active() -> bool {
     static ACTIVE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *ACTIVE.get_or_init(|| std::env::var_os("AURORA_DEMO").is_some() && mode().is_some())
+    *ACTIVE.get_or_init(|| std::env::var_os("AURORA_DEMO").is_some() && (mode().is_some() || super::lod_fade::enabled()))
 }
 
 /// Whether `id` is a stand-in species texture (they get mips).

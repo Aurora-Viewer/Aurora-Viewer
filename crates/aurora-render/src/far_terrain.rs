@@ -121,6 +121,11 @@ pub struct FarFrame {
     pub band: f32,
     /// Where the real objects end (the draw distance): the blocks start.
     pub objects: f32,
+    /// How much nearer than `objects` the light objects already show, drawn
+    /// a little behind the real ones (m): while the scene's objects fade at
+    /// the draw distance, a copy is there before its object fades out and
+    /// until it has faded in, so one dissolves into the other. 0: none.
+    pub objects_lead: f32,
     /// How far it goes (m), and the last part it fades out over.
     pub reach: f32,
     pub fade: f32,
@@ -434,7 +439,7 @@ pub(crate) fn shader_source(features: wgpu::Features, paths: crate::renderer::Sh
         "{}\n{}\n{}\n{}",
         crate::renderer::common_shader_for(paths),
         crate::object_shader_source(features),
-        crate::water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl")),
+        crate::env_shader_source(features),
         include_str!("shaders/far_terrain.wgsl"),
     )
 }
@@ -931,7 +936,8 @@ impl FarTerrain {
             queue,
             &self.params,
             &far.models,
-            far.objects,
+            far.objects - far.objects_lead,
+            far.objects_lead > 0.0,
             &Camera {
                 eye,
                 planes,
@@ -1184,6 +1190,7 @@ mod tests {
             model_pixels: crate::far_objects::PIXELS,
             start: 600.0,
             objects: 400.0,
+            objects_lead: 0.0,
             band: 60.0,
             reach: 4000.0,
             fade: 400.0,

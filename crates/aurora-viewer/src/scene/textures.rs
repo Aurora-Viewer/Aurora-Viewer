@@ -1000,6 +1000,9 @@ pub struct TextureStats {
     pub target_bytes: u64,
     pub pressure: u8,
     pub reduced: u64,
+    /// The highest step held because the window stepped back (gaming mode,
+    /// minimised, behind), not because the memory is short.
+    pub stepped_back: Option<texture_budget::SteppedBack>,
 }
 
 /// Demo textures without a file to decode (AURORA_DEMO_STREAM under a
@@ -2822,6 +2825,18 @@ impl TextureStreamer {
     /// lowered then loaded again as the camera sways). Those loaded finer
     /// than the maximum resolution are listed too, pressure or not.
     pub fn recompute_wants(&mut self) {
+        self.recompute_wants_with(true);
+    }
+
+    /// `recompute_wants` while the 3D drawing is paused: nothing notes the
+    /// sizes on screen then, so they are not halved either; the wants
+    /// follow the budget and the pause (`drops_all`) from the sizes as the
+    /// last drawn frames left them.
+    pub fn recompute_wants_frozen(&mut self) {
+        self.recompute_wants_with(false);
+    }
+
+    fn recompute_wants_with(&mut self, decay: bool) {
         let step = self.pressure.step();
         // (the 3D drawing paused behind, or gaming mode: nothing is drawn,
         // every texture down to its last level at once rather than as its
@@ -2948,9 +2963,11 @@ impl TextureStreamer {
                 }
             }
             // decay so textures that shrank on screen can be lowered later
-            e.need_px *= 0.5;
-            e.away_px *= 0.5;
-            e.fixed_px *= 0.5;
+            if decay {
+                e.need_px *= 0.5;
+                e.away_px *= 0.5;
+                e.fixed_px *= 0.5;
+            }
             // (a preview closed: what it noted is capped from now on)
             e.boosted = false;
             // (a finer level wanted: `update` hears of it)
@@ -4302,6 +4319,10 @@ impl TextureStreamer {
         }
         self.stats.target_bytes = target;
         self.stats.pressure = step;
+        // (the memory short now, not `Background::paused`: that stays set
+        // until the window is in front, and a game starting under gaming
+        // mode can push the viewer past the budget for a moment)
+        self.stats.stepped_back = texture_budget::stepped_back(self.pressure.held(), crowded, self.stepped_back, self.minimized);
     }
 }
 
@@ -5907,6 +5928,29 @@ mod tests {
         assert!(s.bytes_below > 0);
         // the sizes decay for the next pass
         assert_eq!(s.entries[&Uuid::from_u128(1)].need_px, 100.0);
+    }
+
+    /// While the 3D drawing is paused nothing notes the sizes on screen:
+    /// the paused pass keeps them as they were, and gaming mode still drops
+    /// every texture, bakes included, from there (#4155).
+    #[test]
+    fn the_paused_pass_keeps_the_sizes_and_still_gives_gaming_modes_memory_back() {
+        let bake = Entry {
+            source: TexSource::Bake { url: String::new() },
+            ..entry(Some(0), 200.0)
+        };
+        let mut s = pressed(texture_budget::MAX_PRESSURE, vec![(1, entry(Some(0), 200.0)), (2, bake)]);
+        let t0 = Instant::now();
+        s.background.update(t0, true, true, false);
+        s.background.update(t0 + texture_budget::MINIMIZED_AFTER, true, true, false);
+        s.stepped_back = true;
+        s.recompute_wants_frozen();
+        s.recompute_wants_frozen();
+        assert_eq!(s.entries[&Uuid::from_u128(1)].need_px, 200.0, "not halved while paused");
+        assert!(s.wants_dropped());
+        let lowered = |id: u128| s.reductions.iter().find(|r| r.0 == Uuid::from_u128(id)).map(|r| r.1);
+        assert!(lowered(1).is_some(), "the object's texture is lowered");
+        assert_eq!(lowered(2), lowered(1), "the bake to the same last level");
     }
 
     /// Gaming mode lowers the avatars' bakes with the rest, which a window
