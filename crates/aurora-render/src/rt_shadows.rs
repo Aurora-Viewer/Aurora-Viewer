@@ -11149,12 +11149,11 @@ mod tests {
         assert_eq!(mask_of(&masked), SOLID as u8);
     }
 
-    /// The glass has a traversal of its own where the stopped rays weigh
-    /// more panes for nothing than the rays that pass would pay for a
-    /// second traversal (`GlassRays`), the sun's rays and the lamps' each
-    /// by their own counts.
+    /// The glass has a traversal of its own where the rays weigh many
+    /// panes for each of them that passes (`GlassRays`), each kind of rays
+    /// by its own counts.
     #[test]
-    fn rt_shadows_glass_has_a_traversal_of_its_own_where_stopped_rays_weigh_it() {
+    fn rt_shadows_glass_has_a_traversal_of_its_own_where_rays_weigh_much_of_it() {
         // between the two thresholds the choice stays where it is
         assert!(!glass_apart(false, 0.0, 0.0) && !glass_apart(true, 0.0, 0.0));
         assert!(!glass_apart(false, 100.0, 100.0) && glass_apart(false, 101.0, 100.0));
