@@ -583,7 +583,7 @@ pub(super) fn list_menu(resp: &egui::Response, p: &Palette, world: &World, scope
         if several {
             context::avatars_menu(ui, p, world, sel);
             // several friends of the friend list: their online status, and
-            // everyone's (menu_fs_contacts_friends_multiselect.xml)
+            // the Invisible status, as in the Contacts list's menu
             if scope == NameScope::Roster && sel.iter().all(|id| world.social.is_friend(id)) {
                 menu::separator(ui, p);
                 for (friend, rights) in context::online_status_items(ui, p, world, sel) {

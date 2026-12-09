@@ -1204,7 +1204,7 @@ impl App {
                 self.world.profile_command(&cmd);
                 self.send(cmd);
             }
-            CtxAction::FriendsSeeOnline(visible) => self.world.set_invisible(!visible),
+            CtxAction::SetInvisible(on) => self.world.set_invisible(on),
             CtxAction::AddFriend(id) => self.contacts_ui.ask_friendship(id),
             CtxAction::RemoveFriend(id) => self.contacts_ui.ask_remove_friend(id),
             CtxAction::RemoveFriends(ids) => self.contacts_ui.ask_remove_friends(ids),

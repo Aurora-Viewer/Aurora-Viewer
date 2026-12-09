@@ -11860,8 +11860,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `AURORA_DEMO_PEOPLE=legacy`, selects the online friends as `conference`
   does and right-clicks the first of them at frame 701 (capture at 780): the
   menu ends with "Online status visible to the selected friends" (all of
-  them at once) and "Online status visible to all friends" (the Invisible
-  status, #2846). A right box clicked on a selected row then sets every
+  them at once) and "Invisible to all friends" (the Invisible status,
+  #2846). A right box clicked on a selected row then sets every
   selected friend. The saved preference defaults to off
   (Preferences > Chat > Show the Contacts tab).
 - **`AURORA_DEMO_RIGHTS_DELAY_MS=<ms>|lost`**: how late the demo server

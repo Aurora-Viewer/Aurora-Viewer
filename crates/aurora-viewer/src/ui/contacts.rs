@@ -649,8 +649,8 @@ pub(crate) fn click_select(sel: &mut Vec<Uuid>, anchor: &mut Option<Uuid>, order
 /// LLScrollListCtrl::handleClick gives the clicked cell's value to the
 /// cells of the other selected rows and FSFloaterContacts::
 /// applyRightsToFriends sends them all; a box of a row outside it sets
-/// that friend alone. Each friend gets its own GrantUserRights, as the
-/// Second Life viewer's LLAvatarPropertiesProcessor::sendFriendRights sends.
+/// that friend alone. Each friend then gets its own GrantUserRights, as a
+/// single friend's change already did.
 pub(crate) fn rights_for_selection(
     friends: &[crate::world::social::Friend],
     selection: &[Uuid],
@@ -2751,7 +2751,7 @@ mod tests {
         // several: both see us, so the box is ticked and hides us from both
         let (texts, _) = menu(&mut frames, &world, &[id(1), id(2)], None);
         let selected = rect(&texts, "ui-context-online-status-visible-to-selected-friends");
-        let everyone = rect(&texts, "ui-context-online-status-visible-to-all-friends");
+        let everyone = rect(&texts, "ui-context-invisible-to-all-friends");
         assert!(
             texts
                 .iter()
@@ -2768,16 +2768,10 @@ mod tests {
         // every friend: the Invisible status, on, then off again
         let (_, changes) = menu(&mut frames, &world, &[id(1), id(2)], Some(everyone.center()));
         assert!(changes.is_empty());
-        assert!(matches!(
-            &context::take_requests(&frames.ctx)[..],
-            [CtxAction::FriendsSeeOnline(false)]
-        ));
+        assert!(matches!(&context::take_requests(&frames.ctx)[..], [CtxAction::SetInvisible(true)]));
         world.status.invisible.on = true;
         let (_, _) = menu(&mut frames, &world, &[id(1), id(2)], Some(everyone.center()));
-        assert!(matches!(
-            &context::take_requests(&frames.ctx)[..],
-            [CtxAction::FriendsSeeOnline(true)]
-        ));
+        assert!(matches!(&context::take_requests(&frames.ctx)[..], [CtxAction::SetInvisible(false)]));
     }
 
     /// Clicks the friend Map button (`friend_buttons`, main's rule from
