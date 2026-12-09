@@ -1173,6 +1173,48 @@ pub fn parse_channel(text: &str) -> (i32, String) {
     (0, text.to_owned())
 }
 
+/// The nearby chat's chat-type triggers (sChatTypeTriggers), in the
+/// Second Life viewer's and Firestorm's order.
+const CHAT_TYPE_TRIGGERS: [(&str, ChatType); 2] = [("/whisper", ChatType::Whisper), ("/shout", ChatType::Shout)];
+
+/// "/whisper" or "/shout" at the start of a nearby chat line: the trigger
+/// (and one space after it) leaves the line, and the line takes its volume
+/// when it was going out at normal volume; a whisper or a shout chosen
+/// otherwise (the volume menu, a send key) keeps its volume. Matched without
+/// case and as a plain prefix, like the source: "/SHOUT hi" shouts "hi".
+/// Port of FSNearbyChat::processChatTypeTriggers (Firestorm,
+/// indra/newview/fsnearbychathub.cpp, originally LGPL 2.1); Firestorm's
+/// copy of LLFloaterIMNearbyChat::processChatTypeTriggers
+/// (indra/newview/llfloaterimnearbychat.cpp, from the Second Life viewer)
+/// has the same rule.
+pub fn chat_type_trigger(text: &mut String, chat_type: ChatType) -> ChatType {
+    let start = text.len() - text.trim_start().len();
+    for (trigger, volume) in CHAT_TYPE_TRIGGERS {
+        let end = start + trigger.len();
+        if !text.get(start..end).is_some_and(|head| head.eq_ignore_ascii_case(trigger)) {
+            continue;
+        }
+        let cut = end + usize::from(text[end..].starts_with(' '));
+        text.replace_range(..cut, "");
+        return if chat_type == ChatType::Normal { volume } else { chat_type };
+    }
+    chat_type
+}
+
+/// The chat-type trigger a "/" line typed in the nearby chat completes to,
+/// when no gesture completes it: the whole trigger and a space, the caret
+/// after it (FSNearbyChat::handleChatBarKeystroke and
+/// LLFloaterIMNearbyChat::onChatBoxKeystroke, matchChatTypeTrigger).
+pub fn complete_chat_type_trigger(prefix: &str) -> Option<&'static str> {
+    if prefix.len() < 2 {
+        return None;
+    }
+    CHAT_TYPE_TRIGGERS
+        .iter()
+        .map(|(trigger, _)| *trigger)
+        .find(|trigger| trigger.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)))
+}
+
 /// A MU* pose as an emote, when ":" stands for "/me" (AllowMUpose):
 /// ":waves" becomes "/me waves" and ":'s here" "/me's here". A line of three
 /// bytes or less, or a colon followed by a digit, a punctuation mark or a
@@ -1234,19 +1276,30 @@ impl LineRewrite {
 /// llgesturemgr.cpp), then the channel is read from the text really sent
 /// (FSNearbyChat::sendChatFromViewer → stripChannelNumber, fsnearbychathub.cpp,
 /// llfloaterimnearbychat.cpp). A replacement opening with "/1" therefore speaks
-/// on channel 1 (#1916). The gesture id is returned to be played, as
-/// triggerAndReviseString does.
-pub fn prepare_local_line(manager: &mut crate::gestures::Manager, text: &str, rewrite: LineRewrite) -> (i32, String, Option<uuid::Uuid>) {
+/// on channel 1 (#1916). The "/whisper" and "/shout" triggers are read
+/// between the two ([`chat_type_trigger`], FSNearbyChat::sendChat), so a
+/// gesture may say them and "/shout /5 hi" shouts on channel 5. The gesture
+/// id is returned to be played, as triggerAndReviseString does.
+pub fn prepare_local_line(
+    manager: &mut crate::gestures::Manager,
+    text: &str,
+    rewrite: LineRewrite,
+    chat_type: ChatType,
+) -> (i32, String, ChatType, Option<uuid::Uuid>) {
     let mut text = text.to_owned();
     rewrite.apply(&mut text);
-    let (revised, gesture) = manager.revise(&text);
+    let (mut revised, gesture) = manager.revise(&text);
+    let chat_type = chat_type_trigger(&mut revised, chat_type);
     let (channel, message) = parse_channel(&revised);
-    (channel, message, gesture)
+    (channel, message, chat_type, gesture)
 }
 
 fn color_for(kind: ChatKind, p: &Palette) -> Color32 {
     match kind {
-        ChatKind::Own(_) => p.violet_pale,
+        // Preferences › Messages › My messages, as in the Classic style
+        // (`colors::chat_color`; Firestorm's UserChatColor), not the
+        // interface accent, which a red one turned into an error's (#6124)
+        ChatKind::Own(_) => super::colors::own_chat_color(),
         ChatKind::Local(_) => p.ink,
         // a script error in red in the cards and the islands too (#1263)
         ChatKind::Object(ChatType::Debug) => super::colors::script_error_color(),
@@ -1516,12 +1569,32 @@ pub(crate) fn text_with_links(
     size: f32,
     color: Color32,
 ) {
+    text_with_links_emoji(ui, p, world, scope, text, names, size, color, None);
+}
+
+/// The same link dispatch, with color emoji in the script's ordinary text.
+pub(crate) fn text_with_links_emoji(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    world: &World,
+    scope: TextScope,
+    text: &str,
+    names: &[crate::world::notifications::NameLink],
+    size: f32,
+    color: Color32,
+    mut emoji: Option<&mut super::emoji::Emoji>,
+) {
     // the names of its links, and what is rewritten of its labels
     let (scope, wording) = (scope.names, scope);
     let segs = segments(text);
-    let plain = |ui: &mut egui::Ui, t: &str| {
+    let color_emoji = emoji.is_some();
+    let mut plain = |ui: &mut egui::Ui, t: &str| {
         if !t.is_empty() {
-            super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
+            if let Some(emoji) = emoji.as_deref_mut() {
+                super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
+            } else {
+                super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
+            }
         }
     };
     if segs.iter().all(|s| matches!(s, Seg::Text(_))) {
@@ -1530,7 +1603,7 @@ pub(crate) fn text_with_links(
     }
     let k = super::colors::get();
     let mut wanted = HashSet::new();
-    super::emoji::text_rows(ui, size, |ui| {
+    let draw = |ui: &mut egui::Ui| {
         for s in segs {
             match s {
                 Seg::Text(t) => plain(ui, t),
@@ -1609,7 +1682,12 @@ pub(crate) fn text_with_links(
                 }
             }
         }
-    });
+    };
+    if color_emoji {
+        super::emoji::text_rows_continued(ui, size, draw);
+    } else {
+        super::emoji::text_rows(ui, size, draw);
+    }
     app_links::want_agents(wanted);
 }
 
@@ -3305,9 +3383,10 @@ fn shown_text(world: &World, scope: NameScope, line: &crate::world::ChatLine, na
         .collect()
 }
 
-/// What a copied line starts with when it is taken from its start, as
-/// Firestorm's transcript lines: "[12:34] Name: " ("[12:34] " for an emote
-/// or a notice, whose text says who).
+/// What a line starts with in a transcript copy (Ctrl+A, or "Copy the
+/// message" with nothing selected), as Firestorm's transcript lines:
+/// "[12:34] Name: " ("[12:34] " for an emote or a notice, whose text says
+/// who). A drag never takes it (#5416).
 fn copy_prefix(line: &crate::world::ChatLine, name: &str) -> String {
     let time = if line.time == std::time::UNIX_EPOCH {
         String::new()
@@ -3518,7 +3597,7 @@ fn select_lines(
     // triple-click block of LLTextBase::handleMouseDown
     // (indra/llui/lltextbase.cpp) selects the logical line in the Legacy
     // Viewer's transcript (FSChatHistory, an LLTextEditor); it is copied as a
-    // drag over it, the first paragraph with the "[time] Name: " prefix
+    // drag over it: its text alone, never the "[time] Name: " prefix (#5416)
     if content.triple_clicked()
         && let Some(pos) = content.interact_pointer_pos().filter(|p| area.contains(*p))
         && let Some((seq, range, text)) = select::paragraph_at(drawn, pos)
@@ -5113,12 +5192,8 @@ fn classic_pane(
             st.input_history.entry(st.selected).or_default().record(conv_input, &draft);
             match st.selected {
                 None => {
-                    let (channel, message) = channel::resolve(&text, st.selector_channel());
-                    actions.push(ConvAction::Local(OutgoingChat {
-                        message,
-                        channel,
-                        chat_type: send.chat_type(ChatType::Normal),
-                    }));
+                    let chat_type = send.chat_type(ChatType::Normal);
+                    actions.push(ConvAction::Local(channel::resolve(&text, st.selector_channel(), chat_type)));
                 }
                 Some(to) => actions.push(ConvAction::Im { to, text }),
             }
@@ -5967,9 +6042,9 @@ fn object_menu(ui: &mut egui::Ui, p: &Palette, world: &World, line: &crate::worl
         super::context::request(ui.ctx(), object_inspect(world, line));
     }
     let (icon, label) = if world.object_block_entry(&id).is_some() {
-        ("circle-check-filled", aurora_i18n::tr!("common-stop-ignoring"))
+        ("circle-check-filled", aurora_i18n::tr!("common-unblock"))
     } else {
-        ("ban", aurora_i18n::tr!("common-ignore"))
+        ("ban", aurora_i18n::tr!("common-block"))
     };
     if super::menu::item(ui, p, icon, label) {
         super::context::request(
@@ -6247,12 +6322,7 @@ pub(crate) fn bar_input(
             if key == SendKey::Ooc {
                 text = ooc(&text);
             }
-            let (channel, message) = channel::resolve(&text, st.selector_channel());
-            out = Some(OutgoingChat {
-                message,
-                channel,
-                chat_type: key.chat_type(ChatType::Normal),
-            });
+            out = Some(channel::resolve(&text, st.selector_channel(), key.chat_type(ChatType::Normal)));
             // CloseChatOnReturn off keeps the keyboard. A second Enter in
             // this pass is start-chat even when that preference is off
             // (the bar was let go by the first Enter).
@@ -7495,6 +7565,24 @@ mod tests {
         assert!(!job(&online, None).sections.iter().any(|s| s.format.italics));
     }
 
+    /// #6124: our own lines took the interface accent, a red one making them
+    /// look like script errors; they take "My messages", as the Classic style.
+    #[test]
+    fn our_lines_keep_my_messages_whatever_the_accent() {
+        let skin = crate::theme::Theme::default().skin_palette();
+        let (red, _) = crate::interface_colors::derive(
+            skin,
+            &crate::interface_colors::InterfaceColors {
+                accent: Some([255, 6, 6, 255]),
+                ..Default::default()
+            },
+        );
+        assert_ne!(red.violet_pale, skin.violet_pale, "the accent family moved");
+        let mine = crate::ui::colors::text(crate::ui::colors::get().chat_mine);
+        assert_eq!(color_for(ChatKind::OWN, &red), mine);
+        assert_eq!(color_for(ChatKind::OWN, &skin), mine);
+    }
+
     /// An emote is in its sender's message colour, ours ("My messages") and
     /// another resident's ("Others") alike, as LLViewerChat::getChatColor.
     #[test]
@@ -7713,7 +7801,7 @@ mod tests {
             },
         );
         manager.active.insert(id);
-        let (channel, message, gesture) = prepare_local_line(&mut manager, "/wave", LineRewrite::default());
+        let (channel, message, _, gesture) = prepare_local_line(&mut manager, "/wave", LineRewrite::default(), ChatType::Normal);
         assert_eq!((channel, message.as_str(), gesture), (0, "", Some(id)));
         assert!(!sends_local_line(channel, &message));
     }
@@ -7760,28 +7848,28 @@ mod tests {
         );
         manager.active.insert(id);
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (1, "capture".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (1, "capture".into(), ChatType::Normal, Some(id))
         );
         // only a leading channel is read: further in the line it stays text
         assert_eq!(
-            prepare_local_line(&mut manager, "say /cap", LineRewrite::default()),
-            (0, "say /1capture".into(), Some(id))
+            prepare_local_line(&mut manager, "say /cap", LineRewrite::default(), ChatType::Normal),
+            (0, "say /1capture".into(), ChatType::Normal, Some(id))
         );
         // the same channel forms as parse_channel
         if let Some(entry) = manager.entries.get_mut(&id) {
             entry.definition.replacement = "/-4242 ping".into();
         }
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (-4242, "ping".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (-4242, "ping".into(), ChatType::Normal, Some(id))
         );
         if let Some(entry) = manager.entries.get_mut(&id) {
             entry.definition.replacement = "/5 test".into();
         }
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (5, "test".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (5, "test".into(), ChatType::Normal, Some(id))
         );
         // no gesture: the MU* pose alone, and only when asked for
         assert_eq!(
@@ -7791,20 +7879,87 @@ mod tests {
                 LineRewrite {
                     colon_emote: true,
                     ..Default::default()
-                }
+                },
+                ChatType::Normal
             ),
-            (0, "/me waves".into(), None)
+            (0, "/me waves".into(), ChatType::Normal, None)
         );
         assert_eq!(
-            prepare_local_line(&mut manager, ":waves", LineRewrite::default()),
-            (0, ":waves".into(), None)
+            prepare_local_line(&mut manager, ":waves", LineRewrite::default(), ChatType::Normal),
+            (0, ":waves".into(), ChatType::Normal, None)
         );
         // disabled gestures leave the line untouched
         manager.enabled = false;
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (0, "/cap".into(), None)
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (0, "/cap".into(), ChatType::Normal, None)
         );
+    }
+
+    /// processChatTypeTriggers (Second Life viewer and Firestorm): the
+    /// trigger and one space leave the line, which takes the trigger's
+    /// volume only when it was going out at normal volume.
+    #[test]
+    fn whisper_and_shout_triggers_set_the_volume_of_a_normal_line() {
+        let trigger = |text: &str, volume: ChatType| {
+            let mut text = text.to_owned();
+            let volume = chat_type_trigger(&mut text, volume);
+            (text, volume)
+        };
+        assert_eq!(trigger("/shout hello", ChatType::Normal), ("hello".into(), ChatType::Shout));
+        assert_eq!(trigger("/whisper psst", ChatType::Normal), ("psst".into(), ChatType::Whisper));
+        // without case, one space taken, the trigger alone leaves nothing
+        assert_eq!(trigger("/SHOUT hi", ChatType::Normal), ("hi".into(), ChatType::Shout));
+        assert_eq!(trigger("/shout  two", ChatType::Normal), (" two".into(), ChatType::Shout));
+        assert_eq!(trigger("/whisper", ChatType::Normal), (String::new(), ChatType::Whisper));
+        // a plain prefix, as in the source
+        assert_eq!(trigger("/shouted", ChatType::Normal), ("ed".into(), ChatType::Shout));
+        // a volume chosen otherwise is kept, the trigger still leaves
+        assert_eq!(trigger("/shout hi", ChatType::Whisper), ("hi".into(), ChatType::Whisper));
+        assert_eq!(trigger("/whisper hi", ChatType::Shout), ("hi".into(), ChatType::Shout));
+        // only at the start of the line
+        assert_eq!(trigger("say /shout", ChatType::Normal), ("say /shout".into(), ChatType::Normal));
+        assert_eq!(trigger("/sho", ChatType::Normal), ("/sho".into(), ChatType::Normal));
+        assert_eq!(trigger("/é", ChatType::Normal), ("/é".into(), ChatType::Normal));
+
+        // in the nearby chat line: after the gesture, before the channel
+        let mut manager = crate::gestures::Manager::default();
+        assert_eq!(
+            prepare_local_line(&mut manager, "/shout /5 open", LineRewrite::default(), ChatType::Normal),
+            (5, "open".into(), ChatType::Shout, None)
+        );
+        assert_eq!(
+            prepare_local_line(&mut manager, "/5 /shout open", LineRewrite::default(), ChatType::Normal),
+            (5, "/shout open".into(), ChatType::Normal, None)
+        );
+        let id = uuid::Uuid::from_u128(3);
+        manager.entries.insert(
+            id,
+            crate::gestures::Entry {
+                asset: uuid::Uuid::nil(),
+                definition: aurora_assets::gesture::Gesture {
+                    trigger: "/yell".into(),
+                    replacement: "/shout HEY".into(),
+                    ..Default::default()
+                },
+            },
+        );
+        manager.active.insert(id);
+        assert_eq!(
+            prepare_local_line(&mut manager, "/yell", LineRewrite::default(), ChatType::Normal),
+            (0, "HEY".into(), ChatType::Shout, Some(id))
+        );
+    }
+
+    #[test]
+    fn chat_type_triggers_complete_from_two_letters() {
+        assert_eq!(complete_chat_type_trigger("/s"), Some("/shout"));
+        assert_eq!(complete_chat_type_trigger("/WH"), Some("/whisper"));
+        assert_eq!(complete_chat_type_trigger("/shout"), Some("/shout"));
+        assert_eq!(complete_chat_type_trigger("/"), None);
+        assert_eq!(complete_chat_type_trigger("/shout "), None);
+        assert_eq!(complete_chat_type_trigger("/x"), None);
+        assert_eq!(complete_chat_type_trigger("/é"), None);
     }
 
     /// ":" as "/me" (FSCommon::applyMuPose): poses and possessives become
@@ -8470,9 +8625,9 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        assert!(lines[0].starts_with('[') && lines[0].ends_with("] Jane: hello there"), "{text:?}");
-        assert!(lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
-        // Ctrl+A: the whole conversation
+        // a drag copies the texts, never the times and names (#5416)
+        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,
             physical_key: None,

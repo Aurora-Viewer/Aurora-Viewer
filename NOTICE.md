@@ -14,23 +14,24 @@ The licence covers the code and the assets; it grants no right to the name
 do with them is in [TRADEMARKS.md](TRADEMARKS.md).
 
 Aurora Viewer is not provided, endorsed or supported by Linden Research, Inc.
-("Linden Lab") or The Phoenix Firestorm Project, Inc. Second Life® is a
-trademark of Linden Research, Inc.
+("Linden Lab"), The Phoenix Firestorm Project, Inc. or the Alchemy Viewer
+Project. Second Life® is a trademark of Linden Research, Inc.
 
-## Code derived from the Second Life viewer and Firestorm
+## Code derived from the Second Life viewer, Firestorm and Alchemy
 
 Many parts of this program are Rust ports of the Second Life viewer
-(Copyright © Linden Research, Inc.) and of the Firestorm viewer
-(Copyright © The Phoenix Firestorm Project, Inc.), both distributed under the
-GNU Lesser General Public License, version 2.1 only. Each ported file opens
-with the copyright notices and licences of the original sources it ports or
-follows. The exceptions, code under another licence, are named with their
-licence in the Licence column of "Authors of the ported code" below, and
-their notices are kept in sections of their own further down (the pose
-stand, the desktop notifications, the stream title display, the chat bar's
-command line and the LSL preprocessor, the contact set windows, the currency
-symbol of OpenSim grids, and the third-party code that some of the sources
-carry).
+(Copyright © Linden Research, Inc.), of the Firestorm viewer
+(Copyright © The Phoenix Firestorm Project, Inc.) and of the Alchemy viewer
+(Copyright © Alchemy Viewer Project and the authors its files name), mostly
+distributed under the GNU Lesser General Public License, version 2.1 only.
+Each ported file opens with the copyright notices and licences of the
+original sources it ports or follows. The exceptions, code under another
+licence, are named with their licence in the Licence column of "Authors of
+the ported code" below, and their notices are kept in sections of their own
+further down (the pose stand, the desktop notifications, the stream title
+display, the chat bar's command line and the LSL preprocessor, the contact
+set windows, the currency symbol of OpenSim grids, and the third-party code
+that some of the sources carry).
 
 These ports are modified versions of that code: the Aurora Viewer
 contributors translated it from C++ to Rust and changed it, from October 2026
@@ -44,6 +45,7 @@ its authors:
 
 - Second Life viewer — <https://github.com/secondlife/viewer>
 - Firestorm — <https://github.com/FirestormViewer/phoenix-firestorm>
+- Alchemy — <https://github.com/AlchemyViewer/Alchemy>
 
 The Second Life message template (`crates/aurora-msg/message_template.msg`) and
 the avatar definition files (`crates/aurora-viewer/assets/character/`) come from
@@ -123,7 +125,7 @@ your work.
 
 ## Authors of the ported code
 
-The Second Life viewer and Firestorm sources hold code written by other
+The Second Life viewer, Firestorm and Alchemy sources hold code written by other
 viewer projects and by individual residents, who keep the copyright on it.
 The ported parts of Aurora Viewer that follow their files are listed below
 (the main files: every ported file names at its top each source it follows),
@@ -136,6 +138,7 @@ above.
 | Original code (`indra/`) and its authors | Ported in (`crates/`) | Licence |
 |---|---|---|
 | Region tracker, `newview/alfloaterregiontracker.cpp` — Copyright © 2014 Alchemy Viewer Project | `aurora-viewer/src/world/region_tracker.rs`, `ui/region_tracker.rs` | Originally LGPL 2.1 |
+| JPEG 2000 codec use (pnj2k: a decoder and an encoder a thread kept warm, one thread pool shared by every decode, the decode limits, uploads resized by content), `llimagej2crs/alimagej2crs.cpp` of the Alchemy viewer (https://github.com/AlchemyViewer/Alchemy) — Copyright © 2026 Rye | `aurora-assets/src/j2k.rs`, `j2k/encode.rs`, `j2k/pool.rs`, `import_texture.rs` | Originally LGPL 2.1 |
 | Alchemy's pose files, `newview/bdfloaterposer.cpp`, `bdanimator.cpp` (Alchemy Viewer) — Copyright © 2018 NiranV Dean | `aurora-viewer/src/ik_edit/poser/legacy_pose.rs` | Originally LGPL 2.1 |
 | Animation overrider, `newview/aoengine.cpp`, `aoengine.h`, `aoset.cpp`, `ao.cpp` — Copyright © 2011 Zi Ree | `aurora-viewer/src/ao/`, `ui/ao/`, `movement.rs`, `movement/water_walk.rs`, `world/friend_join.rs` | Originally LGPL 2.1 |
 | Animation explorer, `newview/animationexplorer.cpp` — Copyright © 2013 Zi Ree | `aurora-viewer/src/app/animation_explorer.rs`, `ui/animation_explorer.rs`, `world/animation_log.rs` | Originally LGPL 2.1 |
@@ -182,6 +185,7 @@ above.
 | Script recovery, `newview/llfloaterscriptrecover.cpp` — Copyright © 2011-2012 Kitty Barnett | `aurora-net/src/session/asset_imports.rs`; `aurora-viewer/src/app/script_recovery.rs`, `ui/scripts/recovery.rs` | Originally LGPL 2.1 |
 | RLVa visual effects, `newview/rlveffects.cpp`, `llvisualeffect.cpp`, `app_settings/shaders/class1/deferred/rlvF.glsl` — Copyright © 2018-2021 Kitty Barnett | `aurora-render/src/rlva.rs`, `rlva/overlay.rs`, `shaders/rlva.wgsl`; `aurora-viewer/src/world/rlva/effects.rs` | Originally LGPL 2.1 |
 | Minimap world map overlay (Catznip, `[SL:KB] - Patch: World-MinimapOverlay`): the region's map tiles, `LLViewerRegion::getWorldMapTiles` in `newview/llviewerregion.cpp` and the tile overlay of `LLNetMap` in `newview/llnetmap.cpp` — by Kitty Barnett | `aurora-viewer/src/ui/map_tiles.rs`, `ui/minimap.rs` | Originally LGPL 2.1 |
+| Wet look, drips and avatar splashes, `newview/rdwetlook.cpp`, `newview/rdwetdrip.cpp`, `newview/rdwatercontact.cpp`, `newview/rdwatersplash.cpp`, `app_settings/shaders/class1/deferred/rdWetLookF.glsl` (PyKat Resident's Radiance Viewer, ported with the author's permission) — Copyright © 2026 PyKat Resident | `aurora-viewer/src/scene/avatar_wet.rs`, `scene/avatar_drip.rs`, `scene/water_contacts.rs`; `aurora-render/src/shaders/object.wgsl`, `shaders/env.wgsl` | Originally LGPL 2.1 |
 | Pose stand, `newview/fsfloaterposestand.cpp`, `fsfloaterposestand.h`, `fspose.cpp`, `fspose.h` — by Cinder Roxley | `aurora-viewer/src/pose_stand.rs`, `ui/pose_stand.rs`, `app/pose_stand.rs` | Beer-Ware Licence (Revision 42) |
 | Area search menu and block list menu, `newview/fsareasearchmenu.cpp`, `fsblocklistmenu.cpp` — Copyright © 2014 Ansariel Hiller; radar window and console helpers, `newview/fsfloaterradar.cpp`, `fsconsoleutils.cpp` — Copyright © 2013 Ansariel Hiller | `aurora-viewer/src/ui/area_search.rs`, `ui/area_search/tests.rs`, `ui/people.rs`, `ui/people/blocked.rs`, `app.rs` | Originally LGPL 2.1 |
 | Group chat blocks and snoozes, `newview/exogroupmutelist.cpp`, `exogroupmutelist.h` — Copyright © 2012 Katharine Berry | `aurora-viewer/src/world/groups.rs`, `world/mutes.rs`, `ui/context.rs`, `ui/group_profile/home.rs` | Originally LGPL 2.1 |
@@ -193,14 +197,17 @@ above.
 | Khronos PBR Neutral tone mapper (The Khronos Group, KhronosGroup/ToneMapping), as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl`, `shaders/preview.wgsl` | Apache-2.0, retained alongside this GPL-3.0-or-later adaptation (section "Apache License 2.0 code" below) |
 | ACES tone curve fitted by Stephen Hill, from `ACES.hlsl` of BakingLab (TheRealMJP/BakingLab, by MJP and David Neubelt) — Copyright © 2016 MJP, as `newview/app_settings/shaders/class1/deferred/tonemapUtilF.glsl` ships it | `aurora-render/src/shaders/post.wgsl` | MIT, retained alongside this GPL-3.0-or-later adaptation (section "MIT notices" below) |
 
-## Ideas from other viewers
+## Ideas from other viewers and projects
 
-Some features of Aurora Viewer follow an idea first shown by another viewer,
-written anew for Aurora, without its code. Their authors are thanked here.
+Some features of Aurora Viewer follow an idea first shown by another viewer
+or project, written anew for Aurora, without its code. Their authors are
+thanked here.
 
 | The idea and its author | In Aurora (`crates/`) |
 |---|---|
 | Second camera, a small window that keeps one's own avatar in view (face or whole body) while the main camera looks elsewhere: SnowPastel's [multi-view-viewer](https://github.com/snowpastel/multi-view-viewer) | `aurora-viewer/src/camera/second.rs`, `ui/second_camera.rs`, `app/second_camera.rs`; `aurora-render/src/second_view.rs` |
+| Sea spray kept on the water, hopping off it, widening and flattening, and breaking up into drops as it fades: Ethan Truong's [GodotOceanWaves](https://github.com/2Retr0/GodotOceanWaves) (MIT) | `aurora-render/src/shaders/env.wgsl` (`water_spindrift_particle`, `vs_water_crest_mist`, kind 13 of `water_crash_color`) |
+| Spray thrown the way a crest folds over, the eigenvector of the surface's Jacobian's smaller eigenvalue: the spray map of [Blender](https://www.blender.org)'s ocean modifier (`blenkernel/intern/ocean.cc`, from the Houdini Ocean Toolkit; GPL-2.0-or-later) | `aurora-viewer/src/scene/water_spindrift.rs` (`squeeze`) |
 
 ## Bundled assets
 
@@ -241,6 +248,8 @@ written anew for Aurora, without its code. Their authors are thanked here.
 | "Light Rain" by Jeffreys2 (https://freesound.org/people/Jeffreys2/sounds/137022/) and "Rain Indoor Cabin (loop)" by PhilllChabbb (https://freesound.org/people/PhilllChabbb/sounds/232731/), cut, levelled and looped (built into the executable; changes in [README.md](assets/rain/README.md)) | `assets/rain/rain-light.ogg`, `assets/rain/rain-roof.ogg` | CC0 1.0 |
 | "Three mighty thunders in row" by Nimlos (https://freesound.org/people/Nimlos/sounds/522025/), cut into five clips and cleaned (built into the executable; changes in [README.md](assets/rain/README.md)) | `assets/rain/thunder-*.ogg` | CC0 1.0 |
 | "Snow 004" from ambientCG (https://ambientcg.com/view?id=Snow004), downscaled and packed (built into the executable; changes in [README.md](assets/snow/README.md)) | `assets/snow/snow-normal-height.png`, `assets/snow/snow-color-roughness.png` | CC0 1.0 |
+| "Foam 003" from ambientCG (https://ambientcg.com/view?id=Foam003), downscaled and packed (built into the executable; changes in [README.md](assets/water/README.md)) | `assets/water/foam-lace-height.png` | CC0 1.0 |
+| "Rough Snow Surface" by Lucas Anton Gomez, 3DTexel (https://3dtexel.com/product/rough-snow-pbr-material/), downscaled and packed (built into the executable; changes in [README.md](assets/snow/README.md)) | `assets/snow/snow-rough-normal-height.png` | CC0 1.0 |
 | "Oiiaioooooiai Cat" by Zhuier (https://sketchfab.com/3d-models/oiiaioooooiai-cat-30d27bf7fb224849b76e208a6eccdb36); changed: texture reduced to 1024 x 1024 and packed with the model into one GLB (built into the executable; changes in [README.md](assets/models/README.md)) | `assets/models/spinning-cat.glb` | CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/) |
 
 Fonts keep their own license (the OFL allows bundling them with software under
@@ -301,7 +310,8 @@ Open Font License 1.1).
 
 ## JPEG 2000 decoder (neo-j2k and OpenJPEG)
 
-The texture decoder, `crates/aurora-j2k/`, is a Rust port of neo-j2k by Anne
+The texture decoder before pnj2k, `crates/aurora-j2k/` (kept behind
+`AURORA_J2K=aurora-j2k` until the grid has validated pnj2k), is a Rust port of neo-j2k by Anne
 Skydancer (https://github.com/anne-skydancer/neo-j2k, revision `16eb836d`),
 a C++ decoder derived from OpenJPEG 2.5.4
 (https://github.com/uclouvain/openjpeg). Each ported file names the files it
