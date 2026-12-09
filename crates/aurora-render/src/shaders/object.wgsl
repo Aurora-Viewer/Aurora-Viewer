@@ -2307,7 +2307,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // draw's: the four fragments that share their derivatives take the same
     // branches, here and around `perturb_normal`.
     let lean = read_skip();
-    let skip_maps = (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && ((rec.flags.x & FLAG_SKINNED) == 0u)) || in.view_depth > 48.0;
+    let skip_maps = (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (((rec.flags.x & FLAG_SKINNED) == 0u) || in.view_depth > 6.0)) || in.view_depth > 48.0;
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
     var mr_s = vec4<f32>(1.0, 1.0, 0.0, 1.0);
     var em_s = vec4<f32>(1.0);
@@ -4019,7 +4019,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
                 let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
                 let surface = portal_surface(rec, in.uv, portal_aa);
                 light = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos) * surface.alpha;
-            } else if ((rec.flags.x & FLAG_SKINNED) != 0u) {
+            } else if (((rec.flags.x & FLAG_SKINNED) != 0u) && in.view_depth < 6.0) {
                 let c = shade_material(in, m).color;
                 let lit = clamp(c.a * rez, 0.0, 1.0);
                 light = c.rgb * lit;
