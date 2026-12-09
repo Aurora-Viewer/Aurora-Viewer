@@ -474,7 +474,7 @@ const CHAT_START: f64 = 2.0;
 /// `last`.
 pub fn chat_events(time: f64, last: &mut f64) -> Vec<NetEvent> {
     use aurora_net::{ChatMessage, ChatSourceType, ChatType};
-    if mode().is_none() {
+    if mode().is_none() || (chat_bubbles_mode().is_none() && object_bubbles_mode().is_none()) {
         return Vec::new();
     }
     use aurora_i18n::tr;
@@ -504,9 +504,6 @@ pub fn chat_events(time: f64, last: &mut f64) -> Vec<NetEvent> {
     }
     if object_bubbles_mode().is_some() {
         script.extend(boxes_talk);
-    }
-    if script.is_empty() {
-        return Vec::new();
     }
     let mut events = Vec::new();
     let first = ((*last - CHAT_START) / CHAT_ROUND).floor().max(0.0) as u64;

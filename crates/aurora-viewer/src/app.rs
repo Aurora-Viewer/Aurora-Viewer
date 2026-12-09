@@ -20651,6 +20651,7 @@ impl App {
                         self.camera.position,
                         &self.settings,
                         show_own,
+                        self.look_hover.and_then(|(idx, _)| idx),
                         !classic_tags,
                     );
                 }

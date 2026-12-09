@@ -20,6 +20,8 @@ use std::sync::Arc;
 
 const MAX_WIDTH: f32 = 1000.0;
 const VERTICAL_PADDING: f32 = 12.0;
+/// The text size of a world object's floating text (a HUD's is scaled).
+pub(super) const WORLD_SIZE: f32 = 12.0;
 
 fn normalize(text: String) -> String {
     if text.contains('\r') || text.contains("\n\n") || text.starts_with('\n') || text.ends_with('\n') {
