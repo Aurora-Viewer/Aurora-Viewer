@@ -190,10 +190,6 @@ impl Session {
         self.undo.push(self.pose.clone());
         self.redo.clear();
     }
-    pub fn toggle_joint(&mut self, bone: usize, counterpart: Option<usize>) {
-        let Some(&on) = self.pose.enabled.get(bone) else { return };
-        self.set_joints_enabled(std::iter::once(bone).chain(counterpart), !on);
-    }
     /// Switch these joints on or off in one undo step; their pins go. The
     /// values they keep come back when they are switched on again
     /// (FSPosingMotion::removeJointFromState keeps the joint's state).

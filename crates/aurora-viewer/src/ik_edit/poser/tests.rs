@@ -140,7 +140,7 @@ fn poser_joint_toggle_falls_back_tracks_undo_and_survives_saved_pose_loads() {
     let mut positions = rig.local_pos.clone();
     rotations[bone] = animated_rotation;
     positions[bone] = animated_position;
-    session.toggle_joint(bone, None);
+    session.set_joints_enabled([bone], false);
     assert!(!session.pose.enabled[bone]);
     let actual = session
         .pose
@@ -225,7 +225,7 @@ fn poser_joint_rework_selective_load_reenables_an_already_off_edited_joint() {
     let document = document::Document::capture(rig, &source, "Selective disabled joint".into(), 4);
     for mode in [document::LoadMode::Selective, document::LoadMode::SelectiveRotations] {
         let mut destination = data::Session::new(SubjectPose::capture(rig, &frame).unwrap());
-        destination.toggle_joint(head, None);
+        destination.set_joints_enabled([head], false);
         let pose = Arc::make_mut(&mut destination.pose);
         pose.rotations[head] = (rig.local_rot[head] * Quat::from_rotation_x(-0.5)).normalize();
         pose.rotations[neck] = (rig.local_rot[neck] * Quat::from_rotation_y(0.2)).normalize();
