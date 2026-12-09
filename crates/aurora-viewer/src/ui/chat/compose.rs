@@ -21,7 +21,7 @@
 //! Each conversation keeps its draft, and its field takes the keyboard as
 //! in the other styles (#422, #425).
 
-use super::{ChatUi, ConvAction, OutgoingChat, SendKey, ooc, send_enter, sidebar, suggest, typing};
+use super::{ChatUi, ConvAction, SendKey, ooc, send_enter, sidebar, suggest, typing};
 use crate::theme::Palette;
 use crate::ui::menu;
 use crate::world::World;
@@ -373,13 +373,8 @@ pub(super) fn show(
                     st.input_history.entry(st.selected).or_default().record(conv_input, &draft);
                     match st.selected {
                         None => {
-                            let (channel, message) = super::channel::resolve(&text, st.selector_channel());
-                            let volume = st.volume.chat_type();
-                            actions.push(ConvAction::Local(OutgoingChat {
-                                message,
-                                channel,
-                                chat_type: send.chat_type(volume),
-                            }));
+                            let chat_type = send.chat_type(st.volume.chat_type());
+                            actions.push(ConvAction::Local(super::channel::resolve(&text, st.selector_channel(), chat_type)));
                         }
                         Some(to) => actions.push(ConvAction::Im { to, text }),
                     }

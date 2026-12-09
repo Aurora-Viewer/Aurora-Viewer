@@ -4972,6 +4972,8 @@ ui-appearance-portrait-studio = Studio
 ui-appearance-portrait-region = Celle de la région
 ui-appearance-portrait-hide-others = Masquer les autres avatars pendant la photo
 ui-appearance-portrait-keep = Garder ces réglages pour les prochains portraits
+ui-appearance-portrait-wait = Attendre avant la photo automatique du lot
+ui-appearance-portrait-wait-help = Délai supplémentaire après le chargement de chaque tenue, pour ajuster l’alpha ou la pose des pieds avant la photo du lot. Pour les poses des pieds, choisissez Pose actuelle.
 ui-appearance-portrait-take = Prendre la photo
 ui-appearance-portrait-taking = Photo en cours…
 ui-appearance-portrait-use = Utiliser cette photo
@@ -5044,6 +5046,7 @@ ui-appearance-batch-wearing = Enfilage de la tenue…
 ui-appearance-batch-loading = Chargement de la tenue… { $worn } / { $total } objets
 ui-appearance-batch-loading-look = Chargement de la tenue… textures et calques
 ui-appearance-batch-framing = Cadrage…
+ui-appearance-batch-adjusting = Réglage de l’alpha ou de la pose…
 ui-appearance-batch-shooting = Prise du portrait…
 ui-appearance-batch-saving = Enregistrement de la photo…
 ui-appearance-batch-done = Fait
@@ -16935,6 +16938,8 @@ ui-options-trees = Arbres
 ui-options-trees-hint = Détail des arbres Linden à distance (0,5 par défaut). À 0, les arbres et l'herbe ne sont pas affichés.
 ui-options-smooth-lod = Changements de détail en douceur
 ui-options-smooth-lod-hint = Quand un objet change de niveau de détail, les deux niveaux se fondent en un quart de seconde au lieu de changer d'un coup, et un objet à la limite ne passe plus sans cesse de l'un à l'autre.
+ui-options-object-fade = Fondu d’apparition des objets
+ui-options-object-fade-help = Les objets qui entrent dans la distance d’affichage, ou en sortent, et ceux qui se chargent devant vous apparaissent et disparaissent progressivement au lieu d’un seul coup. Les avatars et ce qu’ils portent ne sont pas concernés. Plus doux avec TAA ou FSR. Diffère de Firestorm
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = Ce que devient un prim créé avec l'outil Créer.
