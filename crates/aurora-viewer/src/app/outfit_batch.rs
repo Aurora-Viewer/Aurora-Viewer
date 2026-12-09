@@ -1099,6 +1099,7 @@ mod tests {
     fn two_outfit_changes_are_at_least_the_gap_apart() {
         let now = Instant::now();
         assert!(wear_due(None, now));
+        assert!(!wear_due(Some(now), now));
         assert!(!wear_due(Some(now), now + MIN_GAP - Duration::from_millis(1)));
         assert!(wear_due(Some(now), now + MIN_GAP));
         // a clock read before the last change never sends early
