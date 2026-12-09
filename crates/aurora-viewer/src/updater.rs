@@ -156,6 +156,9 @@ pub struct Updater {
     /// (`install::failed_update`); none from an older helper.
     pub rollback_reason: Option<aurora_updater::install::FailedUpdate>,
     policy_pending: bool,
+    /// When that check started: the login waits for it [`LOGIN_WAIT`] at
+    /// most, while the check itself goes on up to [`CHECK_TIMEOUT`].
+    policy_since: Option<Instant>,
     cancel: Cancel,
     prepared: Option<Workspace>,
     /// The number of the last check started (`Event::Checked`).
@@ -215,6 +218,7 @@ impl Updater {
             rollback_notice: rollback,
             rollback_reason,
             policy_pending: false,
+            policy_since: None,
             cancel: Cancel::default(),
             prepared: None,
             generation: 0,
@@ -296,13 +300,24 @@ impl Updater {
     }
 
     pub fn blocks_login(&self) -> bool {
-        self.required() || self.policy_pending || matches!(self.state, State::Handoff)
+        self.required() || self.policy_waits(Instant::now()) || matches!(self.state, State::Handoff)
+    }
+
+    /// The login still waits for the check under way: for [`LOGIN_WAIT`] at
+    /// most, as long as it waited before the check had more time (#4168). A
+    /// result that comes later still applies: a required update found then
+    /// blocks a login not started yet.
+    fn policy_waits(&self, now: Instant) -> bool {
+        self.policy_pending
+            && self
+                .policy_since
+                .is_none_or(|since| now.saturating_duration_since(since) < LOGIN_WAIT)
     }
 
     pub fn login_block_reason(&self) -> Option<&'static str> {
         if self.required() {
             Some(aurora_i18n::tr!("update-login-required"))
-        } else if self.policy_pending {
+        } else if self.policy_waits(Instant::now()) {
             Some(aurora_i18n::tr!("update-login-checking"))
         } else if matches!(self.state, State::Handoff) {
             Some(aurora_i18n::tr!("update-restarting"))
@@ -322,6 +337,7 @@ impl Updater {
         }
         self.manual = manual;
         self.policy_pending = true;
+        self.policy_since = Some(Instant::now());
         if manual {
             self.rollback_notice = false;
         }
@@ -341,13 +357,12 @@ impl Updater {
         let tx = self.tx.clone();
         let packaged = self.packaged;
         runtime.spawn(async move {
-            let result =
-                async { tokio::time::timeout(std::time::Duration::from_secs(8), source.check(aurora_version::version(), channel)).await? }
-                    .await
-                    .map_err(|e: anyhow::Error| {
-                        log::warn!("release check: {e:#}");
-                        Failure::Network
-                    });
+            let result = async { tokio::time::timeout(CHECK_TIMEOUT, source.check(aurora_version::version(), channel)).await? }
+                .await
+                .map_err(|e: anyhow::Error| {
+                    log::warn!("release check: {e:#}");
+                    Failure::Network
+                });
             // Only a release found needs the answer, and only Linux can
             // answer Protected: the probe writes beside the installation. A
             // package manager's viewer, or a system with no package to
@@ -692,6 +707,19 @@ pub const PACKAGED_ENV: &str = "AURORA_PACKAGED";
 /// Update anyway.
 const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// How long a check may take in all: the release list (about 170 KB on the
+/// wire, 1.2 MB unpacked, in December 2026), then the signature files
+/// of the newest release, each from a server of its own. It gave up after 8
+/// seconds, which a slow link, or an antivirus that reads HTTPS, often
+/// passes: every check then failed (#4168). The client's own limits still
+/// end a connection that does not open (8 s) or stops sending (20 s).
+const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// How long the login waits for the check at launch (or one asked for on
+/// the login screen) before it may go on without its answer: the 8 seconds
+/// the whole check had before.
+const LOGIN_WAIT: Duration = Duration::from_secs(8);
+
 /// `AURORA_PACKAGED`, or `--packaged` (the link entry of a packaged
 /// viewer, `url_scheme.rs`). A test sees neither the shell's variable nor
 /// its arguments.
@@ -924,6 +952,25 @@ mod tests {
         updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.3.0"), rt.handle());
         assert!(!updater.blocks_login());
         assert!(updater.login_block_reason().is_none());
+    }
+
+    /// #4168: the check goes on past the login's wait, and its answer still
+    /// counts when it comes.
+    #[test]
+    fn a_slow_check_stops_blocking_login_after_the_wait_but_still_counts() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        let start = Instant::now();
+        updater.policy_pending = true;
+        updater.policy_since = Some(start);
+        assert!(updater.policy_waits(start + LOGIN_WAIT - Duration::from_millis(1)));
+        assert!(!updater.policy_waits(start + LOGIN_WAIT));
+        assert!(!updater.policy_waits(start + CHECK_TIMEOUT));
+        updater.policy_since = Some(Instant::now() - LOGIN_WAIT);
+        assert!(!updater.blocks_login() && updater.login_block_reason().is_none());
+        checked(&updater, Ok(Some(release("v0.3.0", true))));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(updater.required() && updater.blocks_login(), "a late required update still blocks");
     }
 
     #[test]

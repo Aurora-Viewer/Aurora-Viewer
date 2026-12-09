@@ -13,7 +13,9 @@ aurora-version = { version = "0.1.0", path = "../aurora-version" }
 directories = "6.0.0"
 flate2 = "1.1.10"
 log = "0.4.34"
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls"] }
+# gzip: the release list comes compressed, about 170 KB instead of 1.2 MB
+# (#4168); aurora-net already turns the feature on in the viewer's build.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "gzip"] }
 ring = "0.17.14"
 semver = "1.0.28"
 serde = { version = "1.0.229", features = ["derive"] }
