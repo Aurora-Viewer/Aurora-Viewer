@@ -2144,15 +2144,12 @@ fn item_row(
         let worn = facts.worn_label(inv, *id);
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
-        let mut label = super::widgets::name_with_suffix(shown, "", font_id.clone(), p.ink);
+        let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
         if worn.is_some()
             && let Some(section) = label.sections.first_mut()
         {
             super::widgets::embolden(ui, &mut section.format);
         }
-        let name = worn
-            .filter(|_| super::widgets::faux_bold_offset(ui).is_some())
-            .map(|_| ui.painter().layout_no_wrap(shown.to_owned(), font_id, p.ink));
         // The same worn tag as Aurora's rows and Appearance, before the rights.
         let tag = worn.map(|worn| (p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
@@ -2163,7 +2160,14 @@ fn item_row(
         }
         let r = ui
             .push_id(("inv_item", it.id), |ui| {
-                super::widgets::inventory_item_label_tagged(ui, label, st.selection.contains(id), egui::Sense::click_and_drag(), name, tag)
+                super::widgets::inventory_item_label_tagged(
+                    ui,
+                    label,
+                    st.selection.contains(id),
+                    egui::Sense::click_and_drag(),
+                    worn.is_some(),
+                    tag,
+                )
             })
             .inner;
         ui.set_opacity(opacity);
@@ -2282,7 +2286,7 @@ fn folder_row(
             let text = aurora_i18n::tr!("inventory-pill-protected");
             (p, text, super::widgets::reserve_row_tag(ui, &mut job, text, p), false)
         });
-        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, None, tag);
+        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag);
         ui.set_opacity(opacity);
         if folder_response(ui, p, inv, id, r, Some(lead), open, state, prefs, facts, actions).double_clicked() && (branches || flat) {
             *open = !*open;
