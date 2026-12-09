@@ -45,7 +45,10 @@ fn editor_item(mut item: InvItem, agent: Uuid, member: bool, manipulate: bool, o
         mask &= !rules::MODIFY;
     }
     let read = if god_level > 0 { rules::COPY } else { 0 };
-    held_as(&mut item, mask | read | (rules::with_god(0, god_level) & (rules::COPY | rules::MODIFY)));
+    held_as(
+        &mut item,
+        mask | read | (rules::with_god(0, god_level) & (rules::COPY | rules::MODIFY)),
+    );
     item
 }
 
