@@ -12415,7 +12415,8 @@ impl Backend {
         // reflections darken their shadows as the view does
         u.soft[1] = 1.0 - f.shadow_intensity.clamp(0.0, 1.0);
         let pixel_splits = self.shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0;
-        // the whole list for every fragment; the main view narrows it (render)
+        // the whole list for every fragment; the main view and the
+        // impostor pictures narrow it (render)
         u.light_sets = LightSets::whole();
         u.cascade_splits = [splits[0], splits[1], splits[2], if pixel_splits { 1.0 } else { 0.0 }];
         u.screen = [
@@ -15101,6 +15102,15 @@ impl Backend {
             u.curvature = [0.0; 4];
             let r = IMPOSTOR_TILE as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
+            // the picture's own light sets: of a crowd's lights, a few
+            // reach one avatar (the same image, light_tiles.rs)
+            if light_tiles_on {
+                let lights = &f.lights[..f.lights.len().min(MAX_LIGHTS)];
+                // (the eye the shaders measure depths from: the picture's)
+                let eye = Vec3::from_slice(&u.camera_pos[..3]);
+                u.light_sets = light_tiles::bin(c.view, cf.proj, eye, [IMPOSTOR_TILE; 2], lights);
+                u.light_sets.mode[1] = u32::from(light_culling == LightCulling::Check || f.debug.check_light_sets);
+            }
             paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[3 + i], 0, bytemuck::bytes_of(&u));
         }

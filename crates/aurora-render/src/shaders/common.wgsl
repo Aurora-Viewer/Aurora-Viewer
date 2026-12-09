@@ -717,10 +717,10 @@ fn texture_page_index(loc: u32) -> u32 {
     return select(page, 0u, page > last_bound_page);
 }
 
-// Local lights of a fragment (light_tiles.rs). In the main view, the lights
-// that cover its screen column, its screen row and its slice of depth at
-// once (bit i for `frame.lights[i]`); in the others (reflections, probe
-// faces, impostor pictures), the whole list.
+// Local lights of a fragment (light_tiles.rs). In the main view and in an
+// impostor picture, the lights that cover its screen column, its screen row
+// and its slice of depth at once (bit i for `frame.lights[i]`); in the
+// others (reflections, probe faces), the whole list.
 const LIGHT_TILES: u32 = 32u;
 const LIGHT_SLICE_NEAR: f32 = 0.25;
 const LIGHT_SLICES_PER_OCTAVE: f32 = 3.0;

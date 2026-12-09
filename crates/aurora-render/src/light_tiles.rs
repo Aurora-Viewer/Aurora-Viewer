@@ -13,8 +13,10 @@
 //! (the shaders add nothing for a light whose radius the fragment is out
 //! of), and the lights that stay are added in the same order.
 //!
-//! The other views of a frame (reflections, probe faces, impostor pictures)
-//! keep the whole list ([`LightSets::whole`]).
+//! An impostor picture has sets of its own, cut the same way in its
+//! orthographic view: of the lights of a crowd, a few reach the one avatar
+//! it frames. The other views of a frame (reflections, probe faces) keep
+//! the whole list ([`LightSets::whole`]).
 //!
 //! The reflection probes of a fragment are found the same way, in sets of
 //! their own of up to 256 members (`probes::tiles`, with [`reach`]).
@@ -231,9 +233,10 @@ pub(crate) fn reach(view: Mat4, proj: Mat4, eye: Vec3, forward: Vec3, size: [f32
     })
 }
 
-/// The light sets of the main view: `lights` in the order of the frame's
-/// list (its first [`LIGHTS`]), the screen `size` in pixels, the camera at
-/// `eye` (the position the shaders measure depths from).
+/// The light sets of a view (the main one, an impostor picture): `lights`
+/// in the order of the frame's list (its first [`LIGHTS`]), the view's
+/// `size` in pixels, the camera at `eye` (the position the shaders measure
+/// depths from).
 pub fn bin(view: Mat4, proj: Mat4, eye: Vec3, size: [u32; 2], lights: &[PointLight]) -> LightSets {
     let size = [size[0].max(1) as f32, size[1].max(1) as f32];
     let forward = view_forward(view);
@@ -426,6 +429,68 @@ mod tests {
             assert_eq!(set_at(&sets, x, y, 12.0), 0, "pixel {x},{y}");
         }
         assert_eq!(set_at(&sets, 1.0, h / 2.0, 1.0), 0b0011);
+    }
+
+    /// The same in an impostor picture: the orthographic view of one
+    /// avatar from a few metres (`scene/impostors.rs`), among the lights of
+    /// a crowd. Checked through the centre of every pixel, from the
+    /// picture's near plane to its far one.
+    #[test]
+    fn a_fragment_of_an_impostor_picture_finds_every_light_that_reaches_it() {
+        const TILE: u32 = 256;
+        let (half, near, far) = (1.4_f32, 0.05_f32, 4.8_f32);
+        // (the renderer's `ortho_reverse_z`)
+        let d = far - near;
+        let proj = Mat4::from_cols(
+            Vec4::new(1.0 / half, 0.0, 0.0, 0.0),
+            Vec4::new(0.0, 1.0 / half, 0.0, 0.0),
+            Vec4::new(0.0, 0.0, 1.0 / d, 0.0),
+            Vec4::new(0.0, 0.0, far / d, 1.0),
+        );
+        for (seed, centre, from) in [
+            (4242, Vec3::new(12.0, 3.0, 1.0), Vec3::new(-20.0, -8.0, 4.0)),
+            (99, Vec3::new(140.0, 97.0, 3001.0), Vec3::new(140.0, 97.5, 3040.0)),
+        ] {
+            let dir = (centre - from).normalize();
+            let world_up = if dir.z.abs() > 0.95 { Vec3::Y } else { Vec3::Z };
+            let right = dir.cross(world_up).normalize();
+            let up = right.cross(dir);
+            let eye = centre - dir * (half + 1.0);
+            let view = glam::camera::rh::view::look_at_mat4(eye, centre, up);
+            // the lights of a crowd: all around the avatar, most of them small
+            let lights: Vec<PointLight> = random_lights(seed)
+                .into_iter()
+                .map(|l| light(centre + (l.position - Vec3::new(15.0, 0.0, 0.0)) * 0.25, l.radius * 0.4))
+                .collect();
+            let sets = bin(view, proj, eye, [TILE; 2], &lights);
+            assert_eq!(sets.mode, [1, 0, 0, 0]);
+            let forward = Vec3::from_slice(&sets.forward[..3]);
+            assert!(forward.distance(dir) < 1e-4);
+            let (mut reached, mut walked, mut fragments) = (0u32, 0u32, 0u32);
+            for y in 0..TILE {
+                for x in 0..TILE {
+                    let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
+                    let across = right * ((fx / TILE as f32 * 2.0 - 1.0) * half) + up * ((1.0 - fy / TILE as f32 * 2.0) * half);
+                    let mut depth = near;
+                    while depth < far {
+                        let p = eye + across + dir * depth;
+                        let found = set_at(&sets, fx, fy, forward.dot(p - eye));
+                        fragments += 1;
+                        walked += found.count_ones();
+                        for (i, l) in lights.iter().enumerate() {
+                            if p.distance(l.position) < l.radius {
+                                reached += 1;
+                                assert!(found & (1 << i) != 0, "light {i} ({l:?}) missing at pixel {x},{y}, depth {depth}");
+                            }
+                        }
+                        depth += 0.19;
+                    }
+                }
+            }
+            // and the sets do narrow the list
+            let mean = walked as f32 / fragments as f32;
+            assert!(reached > 1000 && mean < 16.0, "{reached} reached, {mean} lights walked a fragment");
+        }
     }
 
     #[test]

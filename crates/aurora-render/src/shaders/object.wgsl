@@ -5345,10 +5345,17 @@ fn fs_impostor_capture(in: VsOut, @builtin(front_facing) front: bool) -> @locati
     return vec4<f32>(s.color.rgb, 1.0);
 }
 
-// Blended faces (hair, lace): kept where mostly opaque.
+// Blended faces (hair, lace): kept where mostly opaque. The rest leaves
+// before the lighting, unless the lighting can raise its alpha (the rule of
+// fs_blend's invisible fragments): the empty texels of a hair cost their
+// texture samples only.
 @fragment
 fn fs_impostor_capture_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    let s = shade(in, front);
+    let m = eval_material(in, front);
+    if (m.color.a < 0.5 && !legacy_may_glare(records[in.record], m, in.world_pos, in.clip.xy)) {
+        discard;
+    }
+    let s = shade_material(in, m);
     if (s.color.a < 0.5) {
         discard;
     }
