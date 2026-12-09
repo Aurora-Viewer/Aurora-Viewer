@@ -1837,6 +1837,273 @@ fn mask_of(i: &Instance) -> u8 {
     (if i.glass { GLASS } else { SOLID }) as u8
 }
 
+/// `AURORA_RT_GLASS` (docs/TESTING.md): how the sun's and the lamps' rays
+/// trace the glass, for measurements. `Sun` and `Lamps` give it a
+/// traversal of its own on those rays alone; `Alternate` rides along (as
+/// before) and follows the choice by turns ([`alt_even`]).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum GlassForced {
+    Chosen,
+    Along,
+    Apart,
+    Sun,
+    Lamps,
+    Alternate,
+}
+
+fn glass_named(value: Option<&str>) -> GlassForced {
+    match value.map(str::trim) {
+        Some("along") => GlassForced::Along,
+        Some("apart") => GlassForced::Apart,
+        Some("sun") => GlassForced::Sun,
+        Some("lamps") => GlassForced::Lamps,
+        Some("alt") => GlassForced::Alternate,
+        _ => GlassForced::Chosen,
+    }
+}
+
+/// Whether the glass has a traversal of its own, from what the counted rays
+/// met and from how it is traced now. A pane costs a ray more among the
+/// opaque faces' candidates than in a traversal of the glass alone, and
+/// that traversal is one more for each ray that nothing stops (`passed`):
+/// apart from [`GLASS_APART_FROM`] panes weighed (`weighed`) a ray that
+/// passes, along again under [`GLASS_ALONG_UNDER`]. The light is the same
+/// either way. Measured on the traced passes (RTX 3090, 2026-12-09, a
+/// scene of glass balls): the sun's further rays weigh 0.9 pane each with
+/// 1,140 triangles of glass, and either way costs the same; 2 with 4,380,
+/// and the glass's own traversal is faster by 15 %; 7 with 37,860, by
+/// 14 %. The threads of a group wait for the slowest, so a few rays among
+/// many panes cost their whole group.
+fn glass_apart(apart: bool, weighed: f64, passed: f64) -> bool {
+    weighed > passed * if apart { GLASS_ALONG_UNDER } else { GLASS_APART_FROM }
+}
+
+const GLASS_APART_FROM: f64 = 1.0;
+const GLASS_ALONG_UNDER: f64 = 0.4;
+
+/// What the counted rays of one kind (the view's rays to the sun, the lamps',
+/// the sun's further rays) met over the
+/// last readings, each weighing 49 fiftieths of the one after it (the
+/// counted tiles change each frame, and few of them hold most of the
+/// panes), and the choice they led to.
+#[derive(Clone, Copy, Debug)]
+struct GlassMet {
+    rays: f64,
+    passed: f64,
+    weighed: f64,
+    apart: bool,
+    /// Frames since the choice last changed: it holds for `HOLD` at least.
+    since: u32,
+}
+
+impl GlassMet {
+    /// Fewer counted rays than this say nothing.
+    const ENOUGH: f64 = 1024.0;
+    const HOLD: u32 = 120;
+    const KEPT: f64 = 0.98;
+
+    const NEW: GlassMet = GlassMet {
+        rays: 0.0,
+        passed: 0.0,
+        weighed: 0.0,
+        apart: false,
+        since: Self::HOLD,
+    };
+
+    /// A reading's counts (rt_shadows.wgsl `glass_tally`: the rays, those
+    /// that passed, the panes they weighed, `GLASS_SLOTS` times).
+    /// Whether the choice changed.
+    fn add(&mut self, words: &[u32]) -> bool {
+        let mut sums = [0u64; 3];
+        for slot in words.as_chunks::<3>().0 {
+            for (sum, word) in sums.iter_mut().zip(slot) {
+                *sum += u64::from(*word);
+            }
+        }
+        self.rays = Self::KEPT * self.rays + sums[0] as f64;
+        self.passed = Self::KEPT * self.passed + sums[1] as f64;
+        self.weighed = Self::KEPT * self.weighed + sums[2] as f64;
+        let changes =
+            self.rays >= Self::ENOUGH && self.since >= Self::HOLD && glass_apart(self.apart, self.weighed, self.passed) != self.apart;
+        if changes {
+            self.apart = !self.apart;
+            self.since = 0;
+        }
+        changes
+    }
+}
+
+/// How the sun's and the lamps' rays trace the glass: along with the opaque
+/// faces, one traversal for both (rt_sun_ray.wgsl `sun_ray`, rt_lights.wgsl
+/// `lamp_trace`), or in a traversal of its own where nothing stopped the
+/// ray, whichever is the faster for what the rays meet ([`glass_apart`]),
+/// chosen for each of three kinds of rays: the view's to the sun
+/// (rt_shadows.wgsl), the lamps', and the further rays to the sun at sharp
+/// shadows' edges and from translucent surfaces (rt_lights.wgsl), which
+/// cross many more panes than the view's. The shaders count the rays of one
+/// tile of 8 pixels in sixty-four, others each frame (rt_sun_ray.wgsl
+/// `glass_tile_counts`), which always trace the glass along; the counts come
+/// back a few frames late, without waiting on the GPU. Both ways meet the
+/// same panes: the choice never changes the image.
+struct GlassRays {
+    /// The counts (rt_shadows.wgsl `glass_tally`): the sun's rays', then
+    /// the lamps' and the sun's further rays' (rt_lights.wgsl
+    /// `GLASS_LAMPS_AT`, `GLASS_MORE_AT`).
+    counts: wgpu::Buffer,
+    ring: Vec<(wgpu::Buffer, Arc<std::sync::atomic::AtomicU8>)>,
+    next: usize,
+    forced: GlassForced,
+    sun: GlassMet,
+    lamps: GlassMet,
+    more: GlassMet,
+    frame: u32,
+    last: Option<bool>,
+}
+
+impl GlassRays {
+    /// rt_shadows.wgsl and rt_lights.wgsl `GLASS_SLOTS`, three words each.
+    const SLOTS: u64 = 8;
+    const WORDS: u64 = 3 * Self::SLOTS;
+    const BYTES: u64 = 3 * Self::WORDS * 4;
+
+    fn new(device: &wgpu::Device) -> Self {
+        let counts = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("rt glass counts"),
+            size: Self::BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let ring = (0..3)
+            .map(|_| {
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("rt glass counts read back"),
+                    size: crate::readback::readback_size(Self::BYTES),
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (buffer, Arc::new(std::sync::atomic::AtomicU8::new(FREE)))
+            })
+            .collect();
+        static FORCED: OnceLock<GlassForced> = OnceLock::new();
+        let forced = *FORCED.get_or_init(|| glass_named(std::env::var("AURORA_RT_GLASS").ok().as_deref()));
+        if forced != GlassForced::Chosen {
+            log::info!("rt shadows: the glass's traversal is forced: {forced:?} (AURORA_RT_GLASS)");
+        }
+        GlassRays {
+            counts,
+            ring,
+            next: 0,
+            forced,
+            sun: GlassMet::NEW,
+            lamps: GlassMet::NEW,
+            more: GlassMet::NEW,
+            frame: 0,
+            last: None,
+        }
+    }
+
+    /// Once a frame, before its passes: takes the counts that came back,
+    /// sends last frame's to a free read back and empties them.
+    fn frame(&mut self, encoder: &mut wgpu::CommandEncoder) {
+        use std::sync::atomic::Ordering;
+        self.frame = self.frame.wrapping_add(1);
+        self.sun.since = self.sun.since.saturating_add(1);
+        self.lamps.since = self.lamps.since.saturating_add(1);
+        self.more.since = self.more.since.saturating_add(1);
+        for (buffer, state) in &self.ring {
+            match state.load(Ordering::Acquire) {
+                WRITTEN => {
+                    state.store(MAPPING, Ordering::Release);
+                    let state = state.clone();
+                    buffer.slice(..).map_async(wgpu::MapMode::Read, move |r| {
+                        state.store(if r.is_ok() { MAPPED } else { FREE }, Ordering::Release);
+                    });
+                }
+                MAPPED => {
+                    let mut words = [0u32; 3 * Self::WORDS as usize];
+                    if let Ok(data) = buffer.slice(..).get_mapped_range() {
+                        words.copy_from_slice(bytemuck::cast_slice(&data[..Self::BYTES as usize]));
+                    }
+                    buffer.unmap();
+                    state.store(FREE, Ordering::Release);
+                    let (sun, rest) = words.split_at(Self::WORDS as usize);
+                    let (lamps, more) = rest.split_at(Self::WORDS as usize);
+                    for (met, words, whose) in [
+                        (&mut self.sun, sun, "sun's"),
+                        (&mut self.lamps, lamps, "lamps'"),
+                        (&mut self.more, more, "sun's further"),
+                    ] {
+                        if met.add(words) {
+                            log::info!(
+                                "rt shadows: the glass on the {whose} rays now {} ({:.0} panes weighed and {:.0} rays that passed, of {:.0} counted)",
+                                if met.apart { "has a traversal of its own" } else { "rides along" },
+                                met.weighed,
+                                met.passed,
+                                met.rays
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        let (readback, state) = &self.ring[self.next];
+        if state.load(Ordering::Acquire) == FREE {
+            encoder.copy_buffer_to_buffer(&self.counts, 0, readback, 0, Self::BYTES);
+            state.store(WRITTEN, Ordering::Release);
+            self.next = (self.next + 1) % self.ring.len();
+        }
+        encoder.clear_buffer(&self.counts, 0, None);
+        if self.forced == GlassForced::Alternate && self.last != Some(alt_even()) {
+            self.last = Some(alt_even());
+            log::info!(
+                "rt shadows: glass alternation: now {}",
+                if alt_even() { "along (as before)" } else { "the choice" }
+            );
+        }
+        // (a forced way says what its rays meet, to compare the two)
+        if self.forced != GlassForced::Chosen && self.frame.is_multiple_of(300) {
+            for (met, whose) in [(&self.sun, "sun's"), (&self.lamps, "lamps'"), (&self.more, "sun's further")] {
+                log::info!(
+                    "rt shadows: glass counts, the {whose} rays: {:.0} counted, {:.0} passed, {:.0} panes weighed, the choice would be {}",
+                    met.rays,
+                    met.passed,
+                    met.weighed,
+                    if met.apart { "apart" } else { "along" }
+                );
+            }
+        }
+    }
+
+    fn sun_way(&self, chosen: bool) -> bool {
+        match self.forced {
+            GlassForced::Chosen => chosen,
+            GlassForced::Along | GlassForced::Lamps => false,
+            GlassForced::Apart | GlassForced::Sun => true,
+            GlassForced::Alternate => !alt_even() && chosen,
+        }
+    }
+
+    /// Whether the glass has a traversal of its own on the view's rays to
+    /// the sun, on the sun's further rays, and on the lamps'.
+    fn sun_apart(&self) -> bool {
+        self.sun_way(self.sun.apart)
+    }
+
+    fn more_apart(&self) -> bool {
+        self.sun_way(self.more.apart)
+    }
+
+    fn lamps_apart(&self) -> bool {
+        match self.forced {
+            GlassForced::Chosen => self.lamps.apart,
+            GlassForced::Along | GlassForced::Sun => false,
+            GlassForced::Apart | GlassForced::Lamps => true,
+            GlassForced::Alternate => !alt_even() && self.lamps.apart,
+        }
+    }
+}
+
 /// The instance flags that make a ray see a face's sides as the rasterizer
 /// does, for the shadow rays' culling ([`Cull`]): a face drawn on both sides
 /// is met from both, and a mirrored one keeps its front. A ray decides the
@@ -3835,6 +4102,8 @@ pub(crate) struct RtShadows {
     /// their set's number: it stands, with no build, until another comes.
     still: Arc<Vec<Instance>>,
     set: Option<u64>,
+    /// How the rays trace the glass, from what they meet.
+    glass: GlassRays,
     /// The merged cells of the set (`Faces::cells`), their levels by key,
     /// those of `cells` whose level is to make (the next one last), and
     /// the records of the levels the top level places, one after the
@@ -4137,6 +4406,7 @@ impl RtShadows {
                     },
                     count: None,
                 },
+                storage_entry(7, false),
             ],
         });
         let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -4170,6 +4440,7 @@ impl RtShadows {
             tlas: None,
             still: Arc::default(),
             set: None,
+            glass: GlassRays::new(device),
             cells: Arc::default(),
             merged: HashMap::new(),
             cell_queue: Vec::new(),
@@ -5017,10 +5288,19 @@ impl RtShadows {
             screen: [w, h, 1.0 / w, 1.0 / h],
             mode: [0.0, if contact { 1.0 } else { 0.0 }, REACH, 0.0],
             // soft where the lights' passes average and filter it, as
-            // Preferences set it (0: sharp, its ray to the sun's centre)
-            soft: match (&self.lights, &t.lights) {
-                (Some(l), Some(_)) => [SUN_DISC_TAN * sun_softness.max(0.0), (l.frame % (1 << 20)) as f32, 0.0, 0.0],
-                _ => [0.0; 4],
+            // Preferences set it (0: sharp, its ray to the sun's centre);
+            // then how the glass is traced and which tiles count it
+            soft: {
+                let [soft, frame] = match (&self.lights, &t.lights) {
+                    (Some(l), Some(_)) => [SUN_DISC_TAN * sun_softness.max(0.0), (l.frame % (1 << 20)) as f32],
+                    _ => [0.0; 2],
+                };
+                [
+                    soft,
+                    frame,
+                    f32::from(self.glass.sun_apart()),
+                    (self.glass.frame % (1 << 20)) as f32,
+                ]
             },
         };
         queue.write_buffer(&self.buffer, 0, bytemuck::bytes_of(&u));
@@ -5685,8 +5965,15 @@ impl RtShadows {
                     // with the traced lights, their passes average it
                     resource: wgpu::BindingResource::TextureView(t.lights.as_ref().map_or(&t.glass, |l| &l.sun_glass)),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 7,
+                    resource: self.glass.counts.as_entire_binding(),
+                },
             ],
         });
+        if round.first() {
+            self.glass.frame(encoder);
+        }
         {
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
                 label: Some("rt shadows"),
@@ -6303,7 +6590,8 @@ impl SunMorePass {
 
 /// Whether the clock's seconds, divided by `AURORA_ALT_SECONDS` (five
 /// unless a whole number from 1 to 3600), are even: the half of
-/// `AURORA_RT_SUN_MORE_PASS=alt` that draws as before.
+/// `AURORA_RT_SUN_MORE_PASS=alt` and of `AURORA_RT_GLASS=alt` that draws as
+/// before.
 fn alt_even() -> bool {
     static SECONDS: OnceLock<u64> = OnceLock::new();
     let seconds = *SECONDS.get_or_init(|| {
@@ -6822,6 +7110,7 @@ impl Lights {
                 tlas_entry(6),
                 texture_entry(12, unfiltered),
                 storage_texture_entry(15, MID_FORMAT),
+                storage_entry(30, false),
             ],
         });
         let layer_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -6834,6 +7123,7 @@ impl Lights {
                 tlas_entry(6),
                 texture_entry(27, unfiltered),
                 storage_texture_entry(28, MID_FORMAT),
+                storage_entry(30, false),
             ],
         });
         let mut reuse_entries = vec![
@@ -6855,6 +7145,7 @@ impl Lights {
             texture_entry(21, unfiltered),
             storage_texture_entry(22, SHARE_FORMAT),
             storage_entry(25, false),
+            storage_entry(30, false),
         ];
         if noted {
             reuse_entries.push(storage_texture_entry(29, NOTE_FORMAT));
@@ -7318,7 +7609,12 @@ impl RtShadows {
                 if valid { 1.0 } else { 0.0 },
             ],
             changed: changed.places,
-            changes: [changed.count as f32, 0.0, changed.flags()[2], 0.0],
+            changes: [
+                changed.count as f32,
+                0.0,
+                changed.flags()[2],
+                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart())),
+            ],
             sets: [
                 light.light_sets.forward[0],
                 light.light_sets.forward[1],
@@ -7392,6 +7688,10 @@ impl RtShadows {
                     },
                     view(27, &t.layer.surface),
                     view(28, &t.layer.direct),
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: self.glass.counts.as_entire_binding(),
+                    },
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -7425,6 +7725,10 @@ impl RtShadows {
                 },
                 view(12, motion),
                 view(15, &lt.mid),
+                wgpu::BindGroupEntry {
+                    binding: 30,
+                    resource: self.glass.counts.as_entire_binding(),
+                },
             ],
         });
         let mut reuse_entries = vec![
@@ -7457,6 +7761,10 @@ impl RtShadows {
             wgpu::BindGroupEntry {
                 binding: 25,
                 resource: l.sun_asks.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 30,
+                resource: self.glass.counts.as_entire_binding(),
             },
         ];
         if let Some(note) = lt.note.as_ref().filter(|_| l.noted) {
@@ -10839,6 +11147,86 @@ mod tests {
         let masked = instance_of(2, &solid, &masked);
         assert!(!masked.glass && !masked.opaque);
         assert_eq!(mask_of(&masked), SOLID as u8);
+    }
+
+    /// The glass has a traversal of its own where the rays weigh many
+    /// panes for each of them that passes (`GlassRays`), each kind of rays
+    /// by its own counts.
+    #[test]
+    fn rt_shadows_glass_has_a_traversal_of_its_own_where_rays_weigh_much_of_it() {
+        // between the two thresholds the choice stays where it is
+        assert!(!glass_apart(false, 0.0, 0.0) && !glass_apart(true, 0.0, 0.0));
+        assert!(!glass_apart(false, 100.0, 100.0) && glass_apart(false, 101.0, 100.0));
+        assert!(glass_apart(true, 41.0, 100.0) && !glass_apart(true, 40.0, 100.0));
+        // (every ray stopped behind glass: nothing to pay for)
+        assert!(glass_apart(false, 1.0, 0.0));
+        let reading = |rays: u32, passed: u32, weighed: u32| {
+            let mut words = [0u32; GlassRays::WORDS as usize];
+            words[..3].copy_from_slice(&[rays, passed, weighed]);
+            // (the slots add up)
+            words[21..].copy_from_slice(&[rays, passed, weighed]);
+            words
+        };
+        // too few rays say nothing
+        let mut met = GlassMet::NEW;
+        assert!(!met.add(&reading(400, 0, 1600)) && !met.apart);
+        // enough of them, stopped behind glass: apart, and held
+        assert!(met.add(&reading(1000, 100, 4000)) && met.apart && met.since == 0);
+        for _ in 0..GlassMet::HOLD - 1 {
+            met.since += 1;
+            assert!(!met.add(&reading(1000, 1000, 0)) && met.apart);
+        }
+        // (by then the panes of the first readings weigh little)
+        assert!(met.weighed < GLASS_ALONG_UNDER * met.passed);
+        met.since += 1;
+        assert!(met.add(&reading(1000, 1000, 0)) && !met.apart);
+        // no glass met: it rides along for good
+        let mut met = GlassMet::NEW;
+        for _ in 0..200 {
+            met.since += 1;
+            assert!(!met.add(&reading(4000, 1000, 0)));
+        }
+        assert!(met.rays.is_finite() && met.rays < 50.0 * 8000.0 + 1.0);
+        assert_eq!(glass_named(None), GlassForced::Chosen);
+        assert_eq!(glass_named(Some(" along ")), GlassForced::Along);
+        assert_eq!(glass_named(Some("apart")), GlassForced::Apart);
+        assert_eq!(glass_named(Some("sun")), GlassForced::Sun);
+        assert_eq!(glass_named(Some("lamps")), GlassForced::Lamps);
+        assert_eq!(glass_named(Some("alt")), GlassForced::Alternate);
+        assert_eq!(glass_named(Some("on")), GlassForced::Chosen);
+        // the shaders count in the words the read back takes, the lamps'
+        // after the sun's
+        let sun = include_str!("shaders/rt_sun_ray.wgsl");
+        let shadows = include_str!("shaders/rt_shadows.wgsl");
+        let lamps = include_str!("shaders/rt_lights.wgsl");
+        for shader in [shadows, lamps] {
+            assert!(shader.contains(&format!("const GLASS_SLOTS: u32 = {}u;", GlassRays::SLOTS)));
+        }
+        assert!(lamps.contains(&format!("const GLASS_LAMPS_AT: u32 = {}u;", GlassRays::WORDS)));
+        assert!(lamps.contains(&format!("const GLASS_MORE_AT: u32 = {}u;", 2 * GlassRays::WORDS)));
+        assert_eq!(GlassRays::BYTES, 3 * GlassRays::WORDS * 4);
+        // both take the choice but on a counted pixel, and trace the
+        // glass's own ray only where nothing stopped the first
+        assert!(sun.contains("let own_ray = curved || apart;"));
+        assert!(sun.contains("select(SOLID | GLASS, SOLID, own_ray)"));
+        assert!(sun.contains("if (shadow < 0.5 && own_ray) {"));
+        assert!(shadows.contains("params.soft.z > 0.5 && !counted, &far, &shift)"));
+        assert!(shadows.contains("let counted = glass_tile_counts(id.xy, u32(params.soft.w));"));
+        assert!(lamps.contains("glass_counts = glass_tile_counts(id, u32(params.mode.z));"));
+        assert!(lamps.contains("let own_ray = curved || (glass_apart_lamps() && !glass_counts);"));
+        assert!(lamps.contains("if (own_ray && far > 0.0) {"));
+        assert_eq!(
+            lamps
+                .matches("params.mode.y > 0.5, glass_apart_sun() && !glass_counts, &far, &shift)")
+                .count(),
+            2
+        );
+        assert!(lamps.contains("let apart = glass_apart_sun() && !glass_counts;"));
+        assert!(lamps.contains("params.mode.y > 0.5, apart, &far, &shift);"));
+        assert_eq!(lamps.matches("glass_tally_sun(").count(), 4);
+        // every way out of a lamp's ray counts it: the two stops, the end
+        assert_eq!(lamps.matches("glass_tally(false);").count(), 2);
+        assert_eq!(lamps.matches("glass_tally(true);").count(), 1);
     }
 
     #[test]

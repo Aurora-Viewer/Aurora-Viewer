@@ -1424,7 +1424,7 @@ mod tests {
     /// the drivers are no longer given.
     #[test]
     fn the_scene_module_is_pruned_of_its_compiled_out_paths() {
-        use crate::renderer::ShaderPaths;
+        use crate::shader_paths::ShaderPaths;
         let mut results = Vec::new();
         for (name, paths) in [("all paths", ShaderPaths::ALL), ("no path", ShaderPaths::NONE)] {
             let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), paths);
@@ -1469,13 +1469,16 @@ mod tests {
     /// entry point translated.
     #[test]
     fn every_set_of_paths_is_still_translated_once_pruned() {
-        use crate::renderer::ShaderPaths;
+        use crate::shader_paths::ShaderPaths;
         for bits in 0..8u32 {
-            let paths = ShaderPaths {
-                soft: bits & 1 != 0,
-                traced: bits & 2 != 0,
-                shadows: bits & 4 != 0,
-            };
+            // (the settings' three paths as the bits say, the frames' all in)
+            let paths = ShaderPaths::ALL
+                .without(ShaderPaths::SOFT)
+                .without(ShaderPaths::TRACED)
+                .without(ShaderPaths::SHADOW)
+                .with(ShaderPaths::SOFT, bits & 1 != 0)
+                .with(ShaderPaths::TRACED, bits & 2 != 0)
+                .with(ShaderPaths::SHADOW, bits & 4 != 0);
             let reflections = format!(
                 "{}\n{}",
                 crate::renderer::common_shader_for(paths),
