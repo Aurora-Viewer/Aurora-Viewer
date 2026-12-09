@@ -455,8 +455,9 @@ fn traced(start: vec3<f32>, toward: vec3<f32>, dist: f32, bounces: u32) -> vec4<
         let s = surface_at(near.record, near.primitive, near.bary, dir);
         var on_screen = seen(hit, s.normal);
         // the snow lying there (rt_snow.wgsl): lit here, on the screen or
-        // not. The screen's colour has it in part only: the flat snow is
-        // drawn after the copy, the snow on objects and deep snow before.
+        // not. The screen's colour lacks the flat snow (drawn after the
+        // copy) and holds deep snow; brightening it by the snow's share
+        // over the hit's texture went up to 12 times on a dark texture.
         let snow = snow_on_hit(params.lit, hit, s.normal);
         if (snow > 0.0) {
             on_screen = vec4<f32>(0.0);

@@ -1082,8 +1082,9 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var facing = vec3<f32>(0.0);
         var before = seen_before(hit, dir);
         // a hit the lying snow covers is lit here, on the screen or not
-        // (rt_snow.wgsl): the screen's colour has the snow in part only, the
-        // flat snow drawn after it, the snow on objects and deep snow before
+        // (rt_snow.wgsl): the screen's colour lacks the flat snow (drawn
+        // after the copy) and holds deep snow, and brightening it by the
+        // snow's share over the hit's texture went up to 12 times
         if (before.seen && snow_on_hit(params.lit, hit, before.normal) > 0.0) {
             before.seen = false;
         }
