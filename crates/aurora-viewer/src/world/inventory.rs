@@ -556,6 +556,7 @@ impl Inventory {
             self.gave_up_at.remove(&it.id);
             self.give_up_rounds.remove(&it.id);
             self.preserve_favorite(&mut it);
+            self.preserve_thumbnail(&mut it);
             calling_card_target(&mut it);
             if !it.parent.is_nil() && self.repaired_parents.get(&it.id).is_some_and(|parent| *parent != it.parent) {
                 self.repaired_parents.remove(&it.id);
@@ -610,6 +611,7 @@ impl Inventory {
         items.retain(|item| !item.id.is_nil());
         for item in &mut items {
             self.preserve_favorite(item);
+            self.preserve_thumbnail(item);
             // before the comparison below: a card's record is otherwise
             // always "changed"
             calling_card_target(item);
@@ -681,6 +683,23 @@ impl Inventory {
         {
             item.favorite = old.favorite;
             item.favorite_known = old.favorite_known;
+        }
+    }
+
+    /// Nor can a UDP record say an item's thumbnail is gone: the message
+    /// system does not carry it. The Second Life viewer lets the
+    /// BulkUpdateInventory record clear it, then fetches the item again over
+    /// AIS for the missing fields (LLInventoryModel::processBulkUpdateInventory,
+    /// indra/newview/llinventorymodel.cpp); Aurora keeps the picture it
+    /// knows, as it does for folders, so a moved item keeps showing its
+    /// picture (#5775).
+    fn preserve_thumbnail(&self, item: &mut InvItem) {
+        if !item.thumbnail_known
+            && item.thumbnail.is_nil()
+            && let Some(old) = self.items.get(&item.id)
+        {
+            item.thumbnail = old.thumbnail;
+            item.thumbnail_known = old.thumbnail_known;
         }
     }
 
@@ -1262,6 +1281,7 @@ fn read_cache_with_timeout(path: &std::path::Path, timeout: std::time::Duration)
             everyone_mask: v["everyone_mask"].as_i32() as u32,
             next_owner_mask: v["next_owner_mask"].as_i32() as u32,
             thumbnail: v["thumbnail"].as_uuid(),
+            thumbnail_known: true,
             base_mask: v["base_mask"].as_u32(),
             owner_mask: v["owner_mask"].as_u32(),
             last_owner: v["last_owner"].as_uuid(),

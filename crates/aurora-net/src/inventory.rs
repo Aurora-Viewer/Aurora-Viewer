@@ -64,6 +64,9 @@ pub struct InvItem {
     /// UDP and older fetch responses may omit this metadata entirely.
     pub favorite_known: bool,
     pub thumbnail: Uuid,
+    /// A complete AIS record, or explicit metadata, can clear the thumbnail.
+    /// A UDP update (BulkUpdateInventory after a move) says nothing of it.
+    pub thumbnail_known: bool,
     pub base_mask: u32,
     pub owner_mask: u32,
     pub last_owner: Uuid,
@@ -229,13 +232,11 @@ pub fn item_from_llsd(v: &Llsd) -> Option<InvItem> {
     // LLInventoryItem::fromLLSD: a server record outside AIS can wrap the
     // thumbnail and the favorite in "metadata".
     let metadata = &v["metadata"];
-    let thumbnail = thumbnail_of(v)
-        .or_else(|| {
-            metadata["thumbnail"]
-                .has("asset_id")
-                .then(|| metadata["thumbnail"]["asset_id"].as_uuid())
-        })
-        .unwrap_or_default();
+    let thumbnail = thumbnail_of(v).or_else(|| {
+        metadata["thumbnail"]
+            .has("asset_id")
+            .then(|| metadata["thumbnail"]["asset_id"].as_uuid())
+    });
     let favorite = if v.has("favorite") { &v["favorite"] } else { &metadata["favorite"] };
     Some(InvItem {
         id,
@@ -248,7 +249,8 @@ pub fn item_from_llsd(v: &Llsd) -> Option<InvItem> {
         flags: v["flags"].as_u32(),
         favorite: favorite["toggled"].as_bool(),
         favorite_known: v.has("favorite") || metadata.has("favorite"),
-        thumbnail,
+        thumbnail: thumbnail.unwrap_or_default(),
+        thumbnail_known: thumbnail.is_some(),
         base_mask: v["permissions"]["base_mask"].as_u32(),
         owner_mask: v["permissions"]["owner_mask"].as_u32(),
         last_owner: v["permissions"]["last_owner_id"].as_uuid(),
