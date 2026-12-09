@@ -3611,6 +3611,57 @@ mod tests {
         );
     }
 
+    /// A pose that keys the neck and head at LOW_PRIORITY (0) bends them
+    /// under HEAD_ROT (MEDIUM_PRIORITY, holding the head toward the
+    /// look-at target ahead), which reads as a stiff neck (#2390: the
+    /// same pose bends in Firestorm, where a cleared look-at stops
+    /// HEAD_ROT). With the head motion stopped (cleared, eyes ahead),
+    /// the bend shows again; at MEDIUM_PRIORITY and above the bend holds
+    /// against HEAD_ROT either way.
+    #[test]
+    fn a_low_priority_neck_bend_shows_again_when_the_head_motion_stops() {
+        let rig = rig();
+        let run = |priority: i32, look: Option<Vec3>, cleared: bool| {
+            let mut animation = swing(&rig).anim.clone();
+            animation.looping = true;
+            animation.base_priority = priority;
+            animation.joints = [("mTorso", 0.30f32), ("mNeck", 0.30), ("mHead", 0.20)]
+                .into_iter()
+                .map(|(name, pitch)| aurora_assets::JointMotion {
+                    joint_name: name.into(),
+                    priority,
+                    rot_keys: vec![aurora_assets::anim::RotKey {
+                        time: 0.0,
+                        rotation: Quat::from_rotation_y(pitch),
+                    }],
+                    pos_keys: Vec::new(),
+                })
+                .collect();
+            let animation = Arc::new(BoundAnim::bind(animation, &rig));
+            let t0 = Instant::now();
+            let mut controller = synchronized_controller();
+            controller.sync(&[signal(Uuid::from_u128(7), 1, t0)], t0, |_| Some(animation.clone()));
+            controller.look = look;
+            controller.look_cleared = cleared;
+            let mut pose = vec![Mat4::IDENTITY.to_cols_array_2d(); PALETTE_JOINTS];
+            for i in 0..=60 {
+                controller.evaluate(&rig, t0 + Duration::from_secs_f32(i as f32 * 0.05), None, &mut pose);
+            }
+            let rot = |name: &str| Mat4::from_cols_array_2d(&pose[rig.names[name]]).to_scale_rotation_translation().1;
+            let f = (rot("mChest").inverse() * rot("mHead")) * Vec3::X;
+            (-f.z).atan2((f.x * f.x + f.y * f.y).sqrt())
+        };
+        let ahead = Some(Vec3::new(2.0, 0.0, 0.0));
+        let flattened = run(0, ahead, false);
+        assert!(flattened.abs() < 0.05, "HEAD_ROT flattens a LOW_PRIORITY neck bend: {flattened}");
+        let shown = run(0, None, true);
+        assert!(shown > 0.35, "the bend shows again with the head motion stopped: {shown}");
+        for priority in [1, 4] {
+            let held = run(priority, ahead, false);
+            assert!(held > 0.35, "priority {priority} holds its bend against HEAD_ROT: {held}");
+        }
+    }
+
     /// An animation that turns the body round (a walk in circles) with
     /// the camera behind it: over the animations, the head keeps a natural
     /// reach from the chest instead of staring backwards, and gives the
