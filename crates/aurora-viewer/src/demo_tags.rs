@@ -344,8 +344,8 @@ pub fn events() -> Vec<NetEvent> {
             ));
         }
     }
-    // AURORA_DEMO_OBJECT_BUBBLES: two boxes that talk between the residents'
-    // rows, one under a floating text and one without
+    // AURORA_DEMO_OBJECT_BUBBLES: two floating boxes that talk, one under a
+    // floating text and one without
     if object_bubbles_mode().is_some() {
         for (k, text) in [aurora_i18n::tr!("demo-welcome-card"), ""].into_iter().enumerate() {
             objects.push(prim(
@@ -451,13 +451,14 @@ fn speaking_box(k: usize) -> Uuid {
     Uuid::from_u128(0xA0E0_0000_0000_0000_0000_0000_0000_0000 | SPEAKING_BOXES[k] as u128)
 }
 
-/// Where a talking box stands: 6 m ahead of the start, one on each side.
+/// Where a talking box floats: 6 m ahead of the start, 3 m up, over the
+/// residents' rows (the plaza's own objects stand in front lower down).
 fn speaking_box_at(k: usize) -> Vec3 {
     let (sx, sy) = start();
     let ahead = glam::Vec2::new(0.8, 0.4).normalize();
     let left = glam::Vec2::new(-ahead.y, ahead.x);
-    let at = glam::Vec2::new(sx, sy) + ahead * 6.0 + left * if k == 0 { 1.6 } else { -1.4 };
-    Vec3::new(at.x, at.y, floor_at(at.x, at.y) + 0.3)
+    let at = glam::Vec2::new(sx, sy) + ahead * 6.0 + left * if k == 0 { 2.8 } else { -2.6 };
+    Vec3::new(at.x, at.y, floor_at(at.x, at.y) + 3.0)
 }
 
 /// Seconds between two rounds of the scenario's chat, which starts

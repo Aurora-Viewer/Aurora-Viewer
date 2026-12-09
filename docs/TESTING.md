@@ -14467,8 +14467,8 @@ What the inventory must show with these scenarios:
   - `AURORA_DEMO_OBJECT_BUBBLES=1|talk` turns the bubbles above objects
     on for the run (nothing saved; `talk` forces nothing, to try
     Preferences › Chat's "Chat in bubbles above objects") and adds two
-    purple boxes 6 m ahead, between the residents' rows: the left one under
-    a "Welcome card" floating text, the right one bare. Every 30 s, 2.3 s
+    purple boxes floating 3 m up, 6 m ahead, over the residents' rows: the
+    left one under a "Welcome card" floating text, the right one bare. Every 30 s, 2.3 s
     after the start, the card says a line, the right box shouts (bold),
     sends its owner an llOwnerSay (in the chat, no bubble), the card
     whispers (italics), then the right box says a long line that wraps.
