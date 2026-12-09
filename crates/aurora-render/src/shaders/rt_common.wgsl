@@ -353,7 +353,10 @@ struct Hit {
 // (rt_shadows.rs `cell_table`). The cell's geometries are its opaque faces
 // together, then its masked ones (one alone when it has one kind): the
 // face is the last that starts at or before the triangle. A cell part has
-// 4,096 faces at most (`PART_FACES`): twelve steps.
+// 4,096 faces at most (`PART_FACES`): twelve steps. The masked geometry's
+// triangles are the ones the rays test one by one (never committed by the
+// traversal), so the table ends with the face of each of them, among the
+// masked ones, two a word: one read instead of the steps.
 fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit {
     if (posed) {
         return Hit(posed_records[custom + geometry], primitive);
@@ -365,8 +368,14 @@ fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit {
     let opaque = merged_records[head];
     let masked = geometry == 1u || opaque == 0u;
     let base = head + 2u + select(0u, 2u * opaque, masked);
+    if (masked) {
+        let triangles = base + 2u * merged_records[head + 1u];
+        let face = (merged_records[triangles + primitive / 2u] >> (16u * (primitive & 1u))) & 0xFFFFu;
+        let at = base + 2u * face;
+        return Hit(merged_records[at + 1u], primitive - merged_records[at]);
+    }
     var lo = 0u;
-    var hi = select(opaque, merged_records[head + 1u], masked);
+    var hi = opaque;
     for (var step = 0u; step < 16u && hi > lo + 1u; step++) {
         let mid = (lo + hi) / 2u;
         if (merged_records[base + 2u * mid] <= primitive) {
@@ -796,7 +805,14 @@ fn shadows_but(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, ow
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
         return false;
     }
-    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    return shadows_at(c, hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index), dir, curved, own);
+}
+
+// `shadows_but` for a triangle candidate whose face the caller already
+// found (`h`, `hit_of`): finding it costs a merged cell's candidate several
+// reads, and the sun's and the lamps' rays need it first to tell a pane of
+// glass.
+fn shadows_at(c: RayIntersection, h: Hit, dir: vec3<f32>, curved: bool, own: f32) -> bool {
     if (own > 0.5 && f32(cull_face(h.record).object + 1u) == own) {
         return false;
     }
