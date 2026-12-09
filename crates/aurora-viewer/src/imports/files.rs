@@ -24,9 +24,11 @@ use aurora_assets::{
 use sha2::{Digest, Sha256};
 use std::{fs::File, io::Read, path::Path};
 
+mod dropped;
 mod folder;
 mod lods;
 pub(super) mod texture_names;
+pub use dropped::Dropped;
 pub(super) use folder::load as load_folder;
 
 enum Selection {
@@ -943,6 +945,8 @@ impl Imports {
         self.pending_files = Some(request);
         self.picker_files = false;
         self.pending_file_choice = Some(if local { Choice::Local } else { choice });
+        // the last upload's payment is not the price of the files coming
+        self.spent = 0;
         let native = !matches!(selection, Selection::Paths(_));
         let cancellation = file_picker::Cancellation::default();
         if native {
@@ -981,7 +985,7 @@ impl Imports {
             if paths.len() == 1 && paths[0].is_dir() {
                 return load_folder(&paths[0], &prefs, options, sound_limit);
             }
-            load_paths(paths, choice, options, sound_limit, &prefs, local, filters)
+            load_mixed(paths, choice, options, sound_limit, &prefs, local, filters)
         };
         if native {
             file_picker::spawn(request, tx, wake, work);
@@ -989,6 +993,25 @@ impl Imports {
             jobs.execute(move || file_picker::complete(request, tx, wake, work));
         }
     }
+}
+
+/// Files and folders dragged from the system together: the files load as
+/// the picker's would, each folder as a folder import under its own name.
+fn load_mixed(
+    paths: Vec<PathBuf>,
+    choice: Choice,
+    options: import_texture::Options,
+    sound_limit: u32,
+    prefs: &Preferences,
+    local: bool,
+    filters: [bool; 5],
+) -> Vec<Entry> {
+    let (folders, paths): (Vec<_>, Vec<_>) = paths.into_iter().partition(|path| path.is_dir());
+    let mut entries = load_paths(paths, choice, options, sound_limit, prefs, local, filters);
+    for folder in &folders {
+        entries.extend(load_folder(folder, prefs, options, sound_limit));
+    }
+    entries
 }
 
 /// do_bulk_upload / LLMaterialEditor::loadMaterial: accept all materials in
@@ -1332,6 +1355,23 @@ mod tests {
             let _ = std::fs::remove_dir_all(&self.0);
         }
     }
+    #[test]
+    fn files_and_folders_dropped_together_each_load() {
+        let files = Files::new();
+        let folder = files.0.join("dropped-folder");
+        std::fs::create_dir(&folder).expect("folder");
+        std::fs::copy(files.0.join("sound-demo.wav"), folder.join("inner.wav")).expect("copy");
+        let prefs = Preferences::default();
+        let paths = vec![files.0.join("texture-demo.png"), folder.clone(), files.0.join("notes.txt")];
+        let entries = load_mixed(paths, Choice::Bulk, Default::default(), 30, &prefs, false, [true; 5]);
+        assert!(matches!(entries[0].source, Some(Source::Texture(_))));
+        // a file the importer cannot read shows its error in the queue
+        assert!(entries[1].source.is_none());
+        let inner = entries.iter().find(|e| e.path == folder.join("inner.wav")).expect("folder file");
+        assert!(matches!(inner.source, Some(Source::Sound(_))));
+        assert_eq!(inner.source_folders, ["dropped-folder"]);
+    }
+
     #[test]
     fn local_picker_detects_textures_materials_collada_and_gltf_meshes_together() {
         let files = Files::new();

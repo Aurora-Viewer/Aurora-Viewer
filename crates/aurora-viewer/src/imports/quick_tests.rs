@@ -576,3 +576,21 @@ fn the_image_preview_can_be_dragged_around() {
     let back = frame(&mut f, Vec::new());
     assert!((back.min - after.min).length() < 1.0, "back under the cursor: {back:?} {after:?}");
 }
+
+#[test]
+fn an_unreadable_file_leaves_the_queue_with_the_batch_it_came_in() {
+    let mut f = fixture(0);
+    let uploaded = Entry::new("a.png".into(), Ok(Source::Texture(image(16, 16))), Default::default());
+    let mut kept = Entry::new("b.png".into(), Ok(Source::Texture(image(16, 16))), Default::default());
+    kept.selected = false;
+    let unreadable = Entry::new("notes.txt".into(), Err("unsupported".into()), Default::default());
+    let kept_id = kept.id;
+    f.imports.entries = vec![uploaded, kept, unreadable];
+    // nothing uploaded yet: the unreadable file stays to say why
+    f.frame();
+    assert_eq!(f.imports.entries.len(), 3);
+    f.imports.entries[0].status = Status::Done(Uuid::new_v4());
+    f.frame();
+    // the unchecked draft stays for a later upload; the unreadable file can never upload
+    assert_eq!(f.imports.entries.iter().map(|entry| entry.id).collect::<Vec<_>>(), [kept_id]);
+}

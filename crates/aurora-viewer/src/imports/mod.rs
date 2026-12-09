@@ -678,6 +678,8 @@ pub struct Imports {
     pub local_rez: Option<local::Rez>,
     pub persistence: persistence::State,
     pub local_status: ui::local_status::State,
+    /// Files dragged onto a window from the system (`files::Dropped`).
+    dropped: files::Dropped,
 }
 impl Default for Imports {
     fn default() -> Self {
@@ -741,6 +743,7 @@ impl Default for Imports {
             local_rez: None,
             persistence: Default::default(),
             local_status: Default::default(),
+            dropped: Default::default(),
         }
     }
 }
@@ -1312,9 +1315,20 @@ impl Imports {
         }
         // Retire only acknowledged uploads. Local previews and drafts that
         // failed, were cancelled or were not selected remain available.
+        let mut retired = false;
         for index in (0..self.entries.len()).rev() {
             if !self.entries[index].local && matches!(self.entries[index].status, Status::Done(_)) {
                 jobs.discard(self.entries.remove(index));
+                retired = true;
+            }
+        }
+        // a file that could not be read (an unsupported type dropped with the
+        // others) can never upload: it goes with the batch it came in
+        if retired {
+            for index in (0..self.entries.len()).rev() {
+                if self.entries[index].source.is_none() && !self.entries[index].local {
+                    jobs.discard(self.entries.remove(index));
+                }
             }
         }
         if self.active.is_some_and(|id| self.entries.iter().all(|entry| entry.id != id)) {
