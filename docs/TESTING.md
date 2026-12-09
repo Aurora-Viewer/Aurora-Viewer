@@ -11009,7 +11009,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   name, the picture and the links clickable, the world clickable around.
   `volumes` shows the same normal, whispered and shouted messages from us
   and an object in both the cards and Conversations, visible together to
-  compare their colours, whisper italics and shout weight. These demo cards
+  compare their colours, whisper italics and shout weight: a sender's three
+  lines share its colour (the object's in the Objects colour of
+  Preferences), never a grey whisper (#6040). These demo cards
   remain visible for an hour without changing the saved timeout. `stagger`
   (cards) and `legacy:stagger` (one-line look) say the same lines one at a
   time, every 2 s from 3 s after the arrival, so that each leaves on its

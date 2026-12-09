@@ -1742,15 +1742,15 @@ fn line_job(
     let body_only = matches!(look, JobLook::Body);
     let compact = matches!(look, JobLook::Compact);
     // a line that holds a keyword takes its colour, name included unless
-    // its contact set colours names (`contact_sender_color` below)
+    // its contact set colours names (`contact_sender_color` below); a
+    // whisper keeps its sender's colour here too, only italic
+    // (`message_color`, #6040)
     let col = if body_only {
         message_color(line, p, world)
     } else {
         super::colors::keyword_or_contact_color(line, world).unwrap_or_else(|| {
             if compact {
                 object_row::text_color(line, p)
-            } else if line.kind.volume() == Some(ChatType::Whisper) {
-                p.muted
             } else {
                 color_for(line.kind, p)
             }
