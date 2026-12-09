@@ -11771,14 +11771,11 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
         // (a pixel's count on three bits, a ray's pixel on thirteen each way)
         assert!(UNCOVERED_RAYS.max(SHARP_RAYS) < 8 && SunList::WIDEST < 1 << 13);
         // the three phases of the one reuse: only the full one sends rays
-        assert!(lights.contains(
-            "fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {
-    lights_reuse(id, PHASE_FULL);"
-        ));
-        assert!(lights.contains(
-            "fn cs_lights_reuse_list(@builtin(global_invocation_id) id: vec3<u32>) {
-    lights_reuse(id, PHASE_LIST);"
-        ));
+        // (line by line: a checkout may end the shader's lines otherwise)
+        assert!(lights.contains("fn cs_lights_reuse(@builtin(global_invocation_id) id: vec3<u32>) {"));
+        assert!(lights.contains("    lights_reuse(id, PHASE_FULL);"));
+        assert!(lights.contains("fn cs_lights_reuse_list(@builtin(global_invocation_id) id: vec3<u32>) {"));
+        assert!(lights.contains("    lights_reuse(id, PHASE_LIST);"));
         assert!(lights.contains("    lights_reuse(id, PHASE_ASK);"));
         assert!(include_str!("shaders/rt_sun_ray.wgsl").contains("        sun_met_mask = true;"));
     }
