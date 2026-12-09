@@ -59,6 +59,9 @@ pub mod water;
 #[path = "demo_horizon.rs"]
 pub mod horizon;
 
+/// Objects at the edge of the draw distance (AURORA_DEMO_EDGE_FADE).
+#[path = "demo_edge_fade.rs"]
+pub mod edge_fade;
 /// Land past the draw distance (AURORA_DEMO_FAR_TERRAIN).
 #[path = "demo_far_terrain.rs"]
 pub mod far_terrain;
@@ -159,6 +162,9 @@ pub mod delivery;
 /// The Destination Guide made up offline (AURORA_DEMO_DESTINATIONS).
 #[path = "demo_destinations.rs"]
 pub mod destinations;
+/// An inside-out dome around the plaza (AURORA_DEMO_DOME).
+#[path = "demo_dome.rs"]
+pub mod dome;
 #[path = "demo_eep.rs"]
 pub mod eep;
 /// A facial expression and a hand pose (AURORA_DEMO_EMOTE).
@@ -400,6 +406,10 @@ pub mod snow_roof;
 /// AURORA_DEMO_SNOW_SPIN: turning boxes in lying snow (#3642).
 #[path = "demo_snow_spin.rs"]
 pub mod snow_spin;
+/// The lying snow on what the traced rays hit: a mirror, a shed and a wall
+/// in the snow (AURORA_DEMO_SNOW_TRACED).
+#[path = "demo_snow_traced.rs"]
+pub mod snow_traced;
 /// A resident's "Invite to group", "Add to contact set" and "Block
 /// particles" (AURORA_DEMO_SOCIAL_MENU).
 #[path = "demo_social_menu.rs"]
@@ -2727,6 +2737,18 @@ pub fn slurls_scene() -> bool {
 /// How late the demo server answers a region lookup in `slurls_scene`, so
 /// the unknown region's badge is seen to arrive.
 pub const SLURLS_LOOKUP_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// How late the demo server answers a grant of rights to a friend with
+/// ChangeUserRights, as the grid does after a round trip:
+/// AURORA_DEMO_RIGHTS_DELAY_MS (800 by default), `lost` for no answer at
+/// all (the viewer's timeout then lets the newest choice leave).
+pub fn rights_answer_delay() -> Option<std::time::Duration> {
+    match std::env::var("AURORA_DEMO_RIGHTS_DELAY_MS") {
+        Ok(v) if v.trim() == "lost" => None,
+        Ok(v) => Some(std::time::Duration::from_millis(v.trim().parse().unwrap_or(800))),
+        Err(_) => Some(std::time::Duration::from_millis(800)),
+    }
+}
 
 /// The text of `slurls_scene`, its links in each SLURL form.
 pub fn slurls_text() -> String {
@@ -5902,6 +5924,17 @@ pub fn events() -> Vec<NetEvent> {
             }
         }
     }
+    // AURORA_DEMO_EDGE_FADE: objects of every kind from near to far
+    for (pos, scale, kind) in edge_fade::objects(height) {
+        let (volume, look) = match kind {
+            edge_fade::Kind::Box => (boxp, te([0.75, 0.5, 0.3, 1.0], 0, false, 0.0)),
+            edge_fade::Kind::Round => (cyl, te([0.35, 0.6, 0.4, 1.0], 1, false, 0.0)),
+            edge_fade::Kind::Glass => (boxp, te([0.4, 0.6, 0.9, 0.45], 0, false, 0.0)),
+            edge_fade::Kind::Lamp => (sphere, te([1.0, 0.9, 0.6, 1.0], 0, true, 0.3)),
+        };
+        add(prim(id, pos, Quat::IDENTITY, scale, volume, look, ExtraParams::default(), ""));
+        id += 1;
+    }
     // AURORA_DEMO_OVERDRAW=<n>: overdraw test, n rows of opaque walls (12
     // if the value is not a number) one behind another east of the plaza,
     // each taller than the one in front, sent from the farthest to the
@@ -7527,12 +7560,14 @@ pub fn events() -> Vec<NetEvent> {
         ev.extend(lure_events(scene, agent));
     }
     ev.extend(sculpt::events());
+    ev.extend(dome::events());
     ev.extend(plants::events());
     ev.extend(blend_shadows::events());
     ev.extend(soft_blend::events());
     ev.extend(soft_shadows::events());
     ev.extend(lamp_rows::events());
     ev.extend(reflect_edge::events());
+    ev.extend(snow_traced::events());
     ev.extend(thin_shadows::events());
     ev.extend(lamp_walk::events());
     ev.extend(veils::events());

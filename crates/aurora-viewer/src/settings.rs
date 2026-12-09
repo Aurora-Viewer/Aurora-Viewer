@@ -225,7 +225,7 @@ pub enum FavoritesAccess {
     Dock,
 }
 
-/// What the system island shows (its right click, "Show in the island"),
+/// What the system island shows (its right click, "Show in island"),
 /// as Firestorm's status bar menu shows or hides its parts
 /// (menu_hide_navbar.xml); all shown by default.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -980,6 +980,12 @@ pub struct Settings {
     /// "Trees", 0 to 1 (the Legacy slider starts at 0.125); the levels set
     /// 0 (Potato), 0.5 or 1 (Deluxe), as its featuretable.
     pub tree_lod_factor: f32,
+    /// Objects fade at the edge of the draw distance instead of popping
+    /// (scene/edge_fade.rs, Aurora's own: the Second Life viewer, Firestorm
+    /// and Alchemy have no such fade). On by default since version 50 (a
+    /// founder's decision, 2026-12-08); no graphics level sets it, as
+    /// `smooth_lod`.
+    pub object_fade: bool,
     /// Texture memory sized from the detected video memory (else `texture_budget_mb`).
     pub texture_budget_auto: bool,
     pub texture_budget_mb: u32,
@@ -1334,6 +1340,10 @@ pub struct Settings {
     /// Three dots in the bubble of a resident who types
     /// (UseTypingBubbles, off).
     pub typing_bubbles: bool,
+    /// Nearby chat in bubbles above the objects that speak, in the Objects
+    /// colour (Appearance › Messages). Off; an Aurora option: neither
+    /// Firestorm nor the Second Life viewer draws a bubble over an object.
+    pub object_chat_bubbles: bool,
     /// Opacity of the bubbles' background (ChatBubbleOpacity, 0.5).
     pub chat_bubble_opacity: f32,
     /// The objects' floating texts (llSetText) fade from this far from the
@@ -2451,7 +2461,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 49;
+const SETTINGS_VERSION: u32 = 50;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2934,6 +2944,7 @@ impl Default for Settings {
             lod_factor: 2.0,
             smooth_lod: true,
             tree_lod_factor: 0.5,
+            object_fade: true,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
@@ -3067,6 +3078,7 @@ impl Default for Settings {
             chat_bubbles: false,
             chat_bubbles_hide_console: true,
             typing_bubbles: false,
+            object_chat_bubbles: false,
             chat_bubble_opacity: 0.5,
             floating_text_fade_distance: 8.0,
             floating_text_fade_range: 4.0,
@@ -3822,7 +3834,7 @@ impl Settings {
             }
         }
         // the shutter's switch of the interface sounds became the photos'
-        // own ("Quiet snapshots"): a shutter turned off there stays off
+        // own ("Quiet photos"): a shutter turned off there stays off
         if self.audio.ui.play.remove("Snapshot") == Some(false) {
             self.snapshot.sound = false;
         }
@@ -4160,6 +4172,13 @@ impl Settings {
             // the one interface scale became two: the bars start where the
             // windows are, so nothing moves until one of them is changed
             self.bar_scale = self.ui_scale;
+        }
+        if self.settings_version < 50 {
+            // the objects' fade came off by default and experimental, then
+            // was turned on by default the same week (edge_fade.rs): an
+            // earlier file takes the new default once, a choice made since
+            // stays
+            self.object_fade = true;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -6720,6 +6739,20 @@ mod tests {
         since["enabled"] = serde_json::json!(true);
         let kept = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "weather": since }));
         assert!(kept.weather.enabled && kept.weather.former_region_weather.is_none());
+    }
+
+    /// The objects' fade is on by default since version 50: an earlier file
+    /// takes it once, one saved since keeps its choice.
+    #[test]
+    fn the_object_fade_comes_on_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().object_fade);
+        for version in [0, 48, 49] {
+            let former = read(serde_json::json!({ "settings_version": version, "object_fade": false }));
+            assert!(former.object_fade, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "object_fade": false }));
+        assert!(!chosen.object_fade);
     }
 
     /// The one interface scale became two (version 49): the bars start at
