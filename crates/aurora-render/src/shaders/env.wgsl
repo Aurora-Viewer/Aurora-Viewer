@@ -561,7 +561,12 @@ fn fs_cloud_weather(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
     if (frame.tex_slots.x == 0u) {
         return vec4<f32>(0.0);
     }
-    let uv = pos.xy / CLOUD_WEATHER_SIZE;
+    // The map's v runs north over the layer (clouds.wgsl `weather_at`); the
+    // Legacy layer's v runs south (`sky_clouds`, from the dome's texture
+    // coordinates of LLVOWLSky::buildStripsBuffer and cloudsV.glsl), so the
+    // texture is read at -v: the volumetric clouds lie the way the Legacy
+    // layer does.
+    let uv = pos.xy / CLOUD_WEATHER_SIZE * vec2<f32>(1.0, -1.0);
     let pd2 = frame.sky_cloud_pd2.xyz;
     let density = 2.0 * (frame.sky_sunlight.w - 0.25);
     let n1 = cloud_noise(uv) - 0.5;

@@ -1553,8 +1553,14 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
     return srgb_to_linear(c) * frame.sky_cloud_pd2.w;
 }
 
+// The cloud texture at a Second Life texture coordinate. The Second Life
+// viewer decodes its textures bottom row first (LLImageJ2COJ::decodeImpl), so
+// its v = 0 is the bottom of the image; ours are stored top row first, so v
+// is turned over here, as for the rainbow and the projectors. Without it every
+// cloud texture lay mirrored north to south over the sky, and a pattern with a
+// direction (streaks) seemed to scroll the wrong way on Y (#6068).
 fn cloud_noise(uv: vec2<f32>) -> f32 {
-    return sample_tex_level(frame.tex_slots.x, uv, 0.0).x;
+    return sample_tex_level(frame.tex_slots.x, vec2<f32>(uv.x, 1.0 - uv.y), 0.0).x;
 }
 
 /// Cloud layer over the sky (cloudsV/F.glsl), in the sky's sRGB-like space.
