@@ -222,35 +222,46 @@ pub fn chat_color(line: &ChatLine, world: &World) -> Color32 {
 }
 
 /// A resident's message colour by who they are to us (Preferences ›
-/// Messages: Linden Lab, Friends, Ignored, else Others).
+/// Messages), in LGGContactSets::colorize's order for ContactSetType::CHAT
+/// (lggcontactsets.cpp): a friend first, then an ignored resident, then a
+/// Linden, else Others. A Linden on our friends list is a friend there.
 fn resident_message(k: &ColorSettings, r: &Relation) -> Rgba {
-    if r.linden {
-        k.chat_linden
-    } else if r.friend {
+    if r.friend {
         k.chat_friends
     } else if r.blocked {
         k.chat_muted
+    } else if r.linden {
+        k.chat_linden
     } else {
         k.chat_others
     }
 }
 
+/// The text of our own lines and bubble: Preferences › Messages › My
+/// messages (`ColorSettings::chat_mine`, Firestorm's UserChatColor), readable
+/// on the window's background.
+pub fn own_chat_color() -> Color32 {
+    text(get().chat_mine)
+}
+
 /// The text of the bubble above the head of the resident `id`, before its
 /// contact set's colour: ours in My messages, another's in their message
-/// colour by relation, as their lines in the chat (`chat_color`).
+/// colour by relation, as their lines in the chat (`chat_color`). `name`
+/// is what the nearby chat calls them, for a Linden whose name the cache
+/// does not hold yet (as `chat_color` takes the line's).
 /// LLVOAvatar::idleUpdateNameTagText (indra/newview/llvoavatar.cpp) takes
 /// UserChatColor or AgentChatColor, then LGGContactSets::colorize
 /// (lggcontactsets.cpp) the friends', the ignored residents' and the
 /// Lindens' colours for ContactSetType::CHAT, none of them while RLVa hides
 /// the name (`relation`).
-pub fn bubble_text_color(world: &World, id: &Uuid) -> Color32 {
-    let k = get();
-    let v = if *id == world.agent_id {
-        k.chat_mine
-    } else {
-        resident_message(&k, &relation(world, id, is_linden_avatar(world, id, ""), false))
-    };
-    text(v)
+pub fn bubble_text_color(world: &World, id: &Uuid, name: &str) -> Color32 {
+    if *id == world.agent_id {
+        return own_chat_color();
+    }
+    text(resident_message(
+        &get(),
+        &relation(world, id, is_linden_avatar(world, id, name), false),
+    ))
 }
 
 /// How opaque a nearby line is drawn: Preferences › Chat's factor for a
@@ -671,13 +682,17 @@ pub(crate) mod tests {
             )
             .expect("a resident can be ignored");
         let k = get();
-        assert_eq!(bubble_text_color(&world, &ME), text(k.chat_mine));
-        assert_eq!(bubble_text_color(&world, &FRIEND), text(k.chat_friends));
-        assert_eq!(bubble_text_color(&world, &ignored), text(k.chat_muted));
-        assert_eq!(bubble_text_color(&world, &stranger), text(k.chat_others));
+        assert_eq!(bubble_text_color(&world, &ME, "Me"), text(k.chat_mine));
+        assert_eq!(bubble_text_color(&world, &FRIEND, "Nova Example"), text(k.chat_friends));
+        assert_eq!(bubble_text_color(&world, &ignored, "Pest Example"), text(k.chat_muted));
+        assert_eq!(bubble_text_color(&world, &stranger, "Jane Doe"), text(k.chat_others));
+        // a Linden by the name the chat has, before the name cache answers;
+        // a Linden friend is a friend first, as in Firestorm
+        assert_eq!(bubble_text_color(&world, &stranger, "Teagan Linden"), text(k.chat_linden));
+        assert_eq!(bubble_text_color(&world, &FRIEND, "Teagan Linden"), text(k.chat_friends));
         // a name RLVa hides is nobody in particular, ours excepted
         rlva(&mut world, "@shownames=n");
-        assert_eq!(bubble_text_color(&world, &FRIEND), text(k.chat_others));
-        assert_eq!(bubble_text_color(&world, &ME), text(k.chat_mine));
+        assert_eq!(bubble_text_color(&world, &FRIEND, "Teagan Linden"), text(k.chat_others));
+        assert_eq!(bubble_text_color(&world, &ME, "Me"), text(k.chat_mine));
     }
 }

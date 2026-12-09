@@ -138,7 +138,10 @@ pub fn layout(painter: &egui::Painter, p: &Palette, world: &World, frame: &Frame
         .rlva_contact_appearance(&id)
         .chat_text
         .map(|c| crate::interface_colors::on_panel(super::colors::set_color(c)))
-        .unwrap_or_else(|| super::colors::bubble_text_color(world, &id));
+        .unwrap_or_else(|| {
+            let name = lines.last().map_or("", |(line, _)| line.from.as_str());
+            super::colors::bubble_text_color(world, &id, name)
+        });
     let semibold = super::fonts::semibold(painter.ctx());
     // the newest lines first, while they fit in the rows (the typing dots
     // take one)

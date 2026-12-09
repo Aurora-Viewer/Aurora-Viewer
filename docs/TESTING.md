@@ -14448,7 +14448,10 @@ What the inventory must show with these scenarios:
     Brume, blocked, gets no bubble, Nova adds a line, and a third at 14 s.
     Each tag rises above its bubble; at 60 fps frame 780 shows the first
     lines greyed (older than 8 s), frame 900 Nova's third line. Iris types:
-    with `typing`, three dots in her bubble. The lines above the chat bar
+    with `typing`, three dots in her bubble. The newest line of each bubble
+    takes Preferences › Messages' colour by relation (#6124, as Firestorm):
+    ours My messages, Orion's (a friend) Friends, the others Others; older
+    lines fade to grey. The lines above the chat bar
     keep only the notices ("Not above the chat bar"). Use
     `AURORA_NAME_TAGS=classic` for the classic tags' look.
   - `height`: Nova and Lune have a torso translation deformer (+0.8 m),

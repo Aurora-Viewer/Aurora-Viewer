@@ -1294,19 +1294,12 @@ pub fn prepare_local_line(
     (channel, message, chat_type, gesture)
 }
 
-/// The text of our own lines: Preferences › Messages › My messages
-/// (`ColorSettings::chat_mine`, Firestorm's UserChatColor), readable on the
-/// window's background.
-pub(crate) fn own_chat_color() -> Color32 {
-    super::colors::text(super::colors::get().chat_mine)
-}
-
 fn color_for(kind: ChatKind, p: &Palette) -> Color32 {
     match kind {
         // Preferences › Messages › My messages, as in the Classic style
         // (`colors::chat_color`; Firestorm's UserChatColor), not the
         // interface accent, which a red one turned into an error's (#6124)
-        ChatKind::Own(_) => own_chat_color(),
+        ChatKind::Own(_) => super::colors::own_chat_color(),
         ChatKind::Local(_) => p.ink,
         // a script error in red in the cards and the islands too (#1263)
         ChatKind::Object(ChatType::Debug) => super::colors::script_error_color(),
