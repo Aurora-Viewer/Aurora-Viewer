@@ -399,7 +399,19 @@ impl AreaSearchUi {
         let mut ui = Self::default();
         ui.table.filters = saved.filters;
         ui.visible_columns = Some(saved.columns);
+        ui.table.sort = Column::ALL[usize::from(saved.sort)];
+        ui.table.descending = saved.descending;
         ui
+    }
+
+    /// What "Save as default" writes: the filters, the columns and the order.
+    pub(crate) fn defaults(&self) -> AreaSearch {
+        AreaSearch {
+            filters: self.table.filters.for_defaults(),
+            columns: self.saved_columns(),
+            sort: u8::try_from(self.table.sort.index()).unwrap_or(0),
+            descending: self.table.descending,
+        }
     }
 
     pub(crate) fn saved_columns(&self) -> [bool; 10] {
