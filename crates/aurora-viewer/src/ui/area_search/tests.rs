@@ -456,6 +456,12 @@ fn area_search_saved_defaults_keep_the_order_and_the_field_texts() {
     // a settings file from before keeps the nearest first
     let old = AreaSearchUi::from_saved(&serde_json::from_str("{}").unwrap());
     assert_eq!((old.table.sort, old.table.descending), (Column::Distance, false));
+    // "Reset everything" then "Save as default" saves the usual order again
+    let mut reset = restored;
+    reset.reset_section(Section::All);
+    let saved = reset.defaults();
+    assert_eq!((saved.sort, saved.descending), (0, false));
+    assert!(saved.filters.owner.is_empty() && saved.filters.creator.is_empty());
 }
 
 #[test]

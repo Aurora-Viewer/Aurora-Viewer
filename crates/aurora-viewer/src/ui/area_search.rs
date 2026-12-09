@@ -437,6 +437,10 @@ impl AreaSearchUi {
             Section::All => {
                 *f = defaults;
                 self.table.owner = None;
+                // the order too: "Save as default" keeps it (#6095)
+                self.table.sort = Column::default();
+                self.table.descending = false;
+                self.table.dirty = true;
             }
             Section::Search => *f = f.without_search(),
             // everything but the search texts and the ranges

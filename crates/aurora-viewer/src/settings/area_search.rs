@@ -1,7 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsareasearch.cpp, newview/fsareasearch.h
+//   [Firestorm] newview/fsareasearch.cpp, newview/fsareasearch.h
 //     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/llscrolllistctrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
