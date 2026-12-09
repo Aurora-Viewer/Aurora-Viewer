@@ -16732,6 +16732,15 @@ lod-repair-bar-layers-running = アバター{ $avatars }人のレイヤーを集
 lod-repair-bar-layers-none = リグ付きメッシュを装着したアバターはいません
 lod-repair-bar-layers-failed = レイヤーの集計に失敗しました
 lod-repair-bar-layers-result = アバター{ $avatars }人のレイヤー：{ $layers }面、三角形{ $triangles }（装着物の{ $percent }％）。空{ $empty }、統合可能{ $merging }、その他{ $others }
+lod-repair-bar-trial = 統合可能なレイヤーなしで試す
+lod-repair-bar-trial-stop = 試行を止める
+lod-repair-bar-trial-hint = 集計で空または統合可能と分かったレイヤーを交互に隠して表示し（{ $seconds }秒を{ $turns }回）、各回を計測します。隠して得られる差が、統合で得られる最大の効果です。隠している間は表示が正しくありません。詳細はログに書き出されます。
+lod-repair-bar-trial-faces = 隠す面：{ $count }
+lod-repair-bar-trial-hidden = { $turns }回中{ $turn }回目：レイヤー非表示
+lod-repair-bar-trial-shown = { $turns }回中{ $turn }回目：レイヤー表示
+lod-repair-bar-trial-result = レイヤーなし：グラフィックカード { $hidden } ms（あり { $shown } ms、{ $percent }％）、毎秒 { $fps_hidden } フレーム（あり { $fps_shown }）
+lod-repair-bar-trial-result-frames = レイヤーなし：毎秒 { $fps_hidden } フレーム（あり { $fps_shown }、フレーム時間 { $percent }％、グラフィックカードの時間なし）
+lod-repair-bar-trial-none = 試行では何も計測できませんでした
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット

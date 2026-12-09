@@ -1394,6 +1394,10 @@ pub struct Scene {
     /// (`AURORA_LOD_SHUT=all`, to measure). By default only what an avatar
     /// wears and rigged meshes do (`shut_allowed`).
     pub lod_shut_rezzed: bool,
+    /// The faces a trial of the layers avatars wear hides
+    /// (worn_layers.rs, the bar of AURORA_LOD_REPAIR_BAR): none hidden
+    /// unless a trial runs.
+    pub layers_off: worn_layers::Off,
     pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
@@ -2431,6 +2435,7 @@ impl Scene {
             worn_near: Some(WORN_NEAR),
             lod_shut: shut_versions(),
             lod_shut_rezzed: shut_rezzed(),
+            layers_off: worn_layers::Off::default(),
             screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
@@ -4229,6 +4234,9 @@ impl Scene {
         }
         changed.clear();
         self.textures.take_alpha_changes(&mut changed);
+        // (a trial of the layers avatars wear hid them or shows them
+        // again: worn_layers.rs)
+        changed.append(&mut self.layers_off.slots);
         if !changed.is_empty() {
             self.reclassify_slots(renderer, &changed);
             changed.clear();
@@ -4319,6 +4327,12 @@ impl Scene {
                         continue;
                     }
                     let (pass, pool) = face_mode(f, alpha, channel, neither_rigged_nor_hud);
+                    // (a layer a trial hides: worn_layers.rs)
+                    let pass = if self.layers_off.hides(idx, f.te_index) {
+                        Pass::Hidden
+                    } else {
+                        pass
+                    };
                     // Aurora Weather's foliage, set or cleared with the slot's
                     // verdict (a reused slot's new texture may not be leaves)
                     let leafy = leafy_slot(foliage, alpha, slot);
@@ -4392,7 +4406,12 @@ impl Scene {
                 self.slot_users.insert((f.base_slot, idx as u32));
             }
             let (pass, pool) = face_mode(f, alpha, channel, neither_rigged_nor_hud);
-            f.pass = pass;
+            // (a layer a trial hides: worn_layers.rs)
+            f.pass = if self.layers_off.hides(idx, f.te_index) {
+                Pass::Hidden
+            } else {
+                pass
+            };
             f.glow_pool = pool;
             let mode = f.record_flags();
             // (a new record has rank 0: only another one is written)

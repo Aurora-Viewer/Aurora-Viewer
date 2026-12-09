@@ -17,6 +17,11 @@
 //! most opaque texel. What is not rigged and the system body neither
 //! count nor carry layers, and a layer over a face that is not drawn is
 //! not one.
+//!
+//! A trial (app/lod_layers_trial.rs) can then hide the layers found empty
+//! or able to merge (`Off`, `Scene::hide_layers`), to measure what
+//! drawing them costs: the picture is wrong meanwhile, a skin without
+//! its layers.
 
 use super::meshes::MeshView;
 use super::textures::{self, PreviewSource};
@@ -25,7 +30,7 @@ use super::{GeomKey, Pass, Scene, texture_cache};
 use crate::world::World;
 use glam::{Mat4, Vec2, Vec3};
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Instant;
@@ -557,6 +562,10 @@ pub struct Report {
     /// Textures of layers read, and those that could not be.
     pub textures: (u32, u32),
     pub seconds: f32,
+    /// The faces of the layers that are empty or merge, as an object of
+    /// the scene and the number of its face: what a trial hides
+    /// (`Scene::set_layers_off`).
+    pub off: Vec<(u32, u8)>,
 }
 
 impl Report {
@@ -638,6 +647,8 @@ struct Drawn {
 
 /// A rigged mesh an avatar wears, as drawn now.
 struct Worn {
+    /// Its object in the scene.
+    object: u32,
     mesh: MeshView,
     faces: Vec<Drawn>,
     /// Its attachment, in `Wearer::attachments`.
@@ -656,6 +667,8 @@ struct Wearer {
 
 /// A face of a wearer once posed and looked at: what the count keeps.
 struct Seen {
+    /// Its object in the scene and the number of the face.
+    face: (u32, u8),
     look: Look,
     tex: Uuid,
     alpha: f32,
@@ -697,7 +710,7 @@ fn seen(wearer: &Wearer, rig: &super::anim::Rig) -> (Vec<Seen>, u32) {
                 indices: face.indices.iter().map(|&i| u32::from(i)).collect(),
                 pass: d.look.pass,
             });
-            drawn.push((d, worn.attachment));
+            drawn.push((d, worn));
         }
         if faces.len() == before {
             left_out += 1;
@@ -708,11 +721,12 @@ fn seen(wearer: &Wearer, rig: &super::anim::Rig) -> (Vec<Seen>, u32) {
         .iter()
         .zip(drawn)
         .zip(found)
-        .map(|((face, (d, attachment)), lying)| Seen {
+        .map(|((face, (d, worn)), lying)| Seen {
+            face: (worn.object, d.te as u8),
             look: d.look,
             tex: d.tex,
             alpha: d.alpha,
-            attachment,
+            attachment: worn.attachment,
             size: Tally::of(face),
             lying,
         })
@@ -752,6 +766,7 @@ fn count(wearers: &[Wearer], sources: &HashMap<Uuid, PreviewSource>, cache_dir: 
         })
         .collect();
     let read = opacity.values().filter(|o| o.is_some()).count() as u32;
+    let mut off = Vec::new();
     let avatars = wearers
         .iter()
         .zip(&seen)
@@ -767,6 +782,9 @@ fn count(wearers: &[Wearer], sources: &HashMap<Uuid, PreviewSource>, cache_dir: 
                     };
                     Some((kind(&look, &base.look, lying.same_uv), base.look.pass, lying.gap))
                 });
+                if matches!(layer, Some((Kind::Empty | Kind::Maps | Kind::Plain, ..))) {
+                    off.push(face.face);
+                }
                 total.count(&face.size, face.look.pass, layer);
                 if let Some(part) = parts.get_mut(face.attachment) {
                     part.count(&face.size, face.look.pass, layer);
@@ -796,6 +814,36 @@ fn count(wearers: &[Wearer], sources: &HashMap<Uuid, PreviewSource>, cache_dir: 
         avatars,
         textures: (read, wanted.len() as u32 - read),
         seconds: start.elapsed().as_secs_f32(),
+        off,
+    }
+}
+
+/// The faces a trial hides: those of the layers the last count found
+/// empty or able to merge, and whether they are hidden now. A face is
+/// named by its object's place in the scene, which another object may
+/// take once it is gone: a trial is short, and a new count names them
+/// again.
+#[derive(Default)]
+pub struct Off {
+    faces: HashSet<(u32, u8)>,
+    hidden: bool,
+    /// Texture slots whose faces are to be classed again, for the next
+    /// sync: those of the faces that were just hidden or shown.
+    pub(super) slots: Vec<u32>,
+}
+
+impl Off {
+    /// Face `te` of object `idx` is not drawn now.
+    pub(super) fn hides(&self, idx: usize, te: u8) -> bool {
+        self.hidden && u32::try_from(idx).is_ok_and(|idx| self.faces.contains(&(idx, te)))
+    }
+
+    pub fn len(&self) -> usize {
+        self.faces.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.faces.is_empty()
     }
 }
 
@@ -855,7 +903,12 @@ impl Scene {
                 attachments.push(attachment_name(world, root));
                 roots.len() - 1
             });
-            worn.push(Worn { mesh, faces, attachment });
+            worn.push(Worn {
+                object: idx as u32,
+                mesh,
+                faces,
+                attachment,
+            });
         }
         (!worn.is_empty()).then_some(Wearer {
             distance,
@@ -897,6 +950,55 @@ impl Scene {
             })
             .ok()?;
         Some(Count { rx, avatars })
+    }
+
+    /// The texture slots of the faces a trial hides, as they are drawn
+    /// now, for `Off::slots`.
+    fn layers_off_slots(&self) -> Vec<u32> {
+        let mut slots: Vec<u32> = self
+            .layers_off
+            .faces
+            .iter()
+            .filter_map(|&(idx, te)| self.gpu.get(idx as usize)?.faces.iter().find(|f| f.te_index == te))
+            .map(|f| f.base_slot)
+            .collect();
+        slots.sort_unstable();
+        slots.dedup();
+        slots
+    }
+
+    /// Of the faces a trial hides, those that are not drawn now, and those
+    /// still in the scene: all of them in a turn that hides them, none in
+    /// the others, which the trial writes to the log to be checked.
+    pub fn layers_hidden_now(&self) -> (usize, usize) {
+        let faces = self
+            .layers_off
+            .faces
+            .iter()
+            .filter_map(|&(idx, te)| self.gpu.get(idx as usize)?.faces.iter().find(|f| f.te_index == te));
+        faces.fold((0, 0), |(hidden, found), f| {
+            (hidden + usize::from(f.pass == Pass::Hidden), found + 1)
+        })
+    }
+
+    /// The faces a trial may hide from now on (`Report::off`), shown
+    /// until `hide_layers`: those of the count before are shown again.
+    pub fn set_layers_off(&mut self, faces: &[(u32, u8)]) {
+        self.hide_layers(false);
+        self.layers_off.faces = faces.iter().copied().collect();
+    }
+
+    /// Hide the layers the last count found empty or able to merge, or
+    /// show them again: their faces are classed again at the next sync
+    /// (`reclassify_slots`), and those built meanwhile follow
+    /// (`finish_faces`).
+    pub fn hide_layers(&mut self, hidden: bool) {
+        if self.layers_off.hidden == hidden {
+            return;
+        }
+        self.layers_off.hidden = hidden;
+        let mut slots = self.layers_off_slots();
+        self.layers_off.slots.append(&mut slots);
     }
 }
 

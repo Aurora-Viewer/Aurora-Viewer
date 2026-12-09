@@ -269,6 +269,7 @@ mod gestures;
 mod give_demo;
 mod gpu_recovery;
 mod gpu_stall;
+mod lod_layers_trial;
 mod lod_repair_bar;
 mod parcel_music;
 mod photo_gaze;
@@ -12182,6 +12183,9 @@ impl App {
             }
             if crate::demo::lod_repair::counts_layers(self.frame_count) {
                 self.count_worn_layers();
+            }
+            if crate::demo::lod_repair::tries_layers(self.frame_count) {
+                self.try_worn_layers();
             }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);

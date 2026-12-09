@@ -15044,7 +15044,9 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
 | `AURORA_DEMO_LOD_SHUT=<frame>` | With `AURORA_DEMO_LOD_REPAIR=field` or `worn`: the triangles no eye can see are drawn again at that frame and left out again 120 frames later, as the switch of the bar does |
 | `AURORA_DEMO_LOD_COVER=<frame>` | With `AURORA_DEMO_LOD_REPAIR=worn` and `AURORA_LOD_REPAIR_BAR=1`: the bar's measure of what the outfits of the nearest avatars hide starts at that frame, as its button does |
-| `AURORA_DEMO_LOD_LAYERS=<frame>` | With `AURORA_DEMO_LOD_REPAIR=worn` and `AURORA_LOD_REPAIR_BAR=1`: the bar's count of the layers of what every avatar present wears starts at that frame, as its button does |
+| `AURORA_DEMO_LOD_LAYERS=<frame>` | With `AURORA_DEMO_LOD_REPAIR=worn` and `AURORA_LOD_REPAIR_BAR=1`: the bar's count of the layers of what every avatar present wears starts at that frame, as its button does, and the knot they wear has a second face a millimetre over the first |
+| `AURORA_DEMO_LOD_LAYERS_TRIAL=<frame>` | After that count: the bar's trial without the layers it found starts at that frame, as its button does |
+| `AURORA_LOD_LAYERS_HALF=<seconds>` | How long each turn of that trial lasts (30 s; 0.5 to 600) |
 | `AURORA_LOD_SHUT=off` or `all` | `off`: what avatars wear and rigged meshes draw a dense high level and its lighter versions with the triangles enclosed in the closed shells of their opaque faces (`mesh_lod::enclosed`, `meshes::SHUT`), to compare; the bar of `AURORA_LOD_REPAIR_BAR=1` has a switch that starts from it. `all`: the objects rezzed in the world leave them out too (they draw every triangle by default), to measure |
 | `AURORA_LOD_REPAIR_BAR=1` | A bar at the bottom of the screen for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, a global switch that changes the level of detail factor too, the close-up of avatars (as uploaded or not, and its distance), a switch for the triangles no eye can see (left out or drawn), and a button that measures what the outfits of the nearest avatars hide |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
@@ -16562,7 +16564,24 @@ What the inventory must show with these scenarios:
   layers by what merging them would take (colour alone, with their maps,
   a glow, other texture coordinates, another material system, an animated
   texture), what the merging ones lie on and their gaps. Nothing is drawn
-  differently. `AURORA_DEMO_LOD_LAYERS=<frame>` presses it in the demo.
+  differently. `AURORA_DEMO_LOD_LAYERS=<frame>` presses it in the demo,
+  where the knot of `worn`, coarser then, has a second face a millimetre over the
+  first, with its texture coordinates: a layer that merges by colour once
+  it is of glass (`AURORA_DEMO_LOD_GLASS=1`), none while it is opaque.
+  A seventh row has the button "Try without the layers that merge",
+  once a count found some: the layers found empty or able to merge are
+  hidden and shown by turns, eight turns of 30 s
+  (`AURORA_LOD_LAYERS_HALF=<seconds>`), shown first, and the frames of
+  each turn are kept past its first third. The picture is wrong while
+  they are hidden (a skin without its layers): it is a measure of what
+  drawing them costs, the most that merging them could save. Keep the
+  camera still meanwhile. The line above the controls gives the time of
+  the graphics card and the frame rate without and with them; the log
+  (the `worn layers trial:` lines) has each turn and both sides, with
+  the graphics card's time by kind of element and the triangles, all
+  and blended. The button stops a trial under way, and a count cannot
+  start during one. `AURORA_DEMO_LOD_LAYERS_TRIAL=<frame>` presses it in
+  the demo.
   The
   lines at
   the top of the bar give the level of detail factor, the frame rate and

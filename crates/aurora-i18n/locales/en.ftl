@@ -16950,6 +16950,18 @@ lod-repair-bar-layers-result = { $avatars ->
     [one] Layers of 1 avatar: { $layers } faces, { $triangles } triangles ({ $percent } % of what it wears): { $empty } empty, { $merging } to merge, { $others } others
    *[other] Layers of { $avatars } avatars: { $layers } faces, { $triangles } triangles ({ $percent } % of what they wear): { $empty } empty, { $merging } to merge, { $others } others
     }
+lod-repair-bar-trial = Try without the layers that merge
+lod-repair-bar-trial-stop = Stop the trial
+lod-repair-bar-trial-hint = Hides and shows by turns the layers the count found empty or able to merge, { $turns } turns of { $seconds } s, and measures each turn: what hiding them saves is the most that merging them could. The picture is wrong while they are hidden, and the details go to the log.
+lod-repair-bar-trial-faces = { $count ->
+    [one] 1 face to hide
+   *[other] { $count } faces to hide
+    }
+lod-repair-bar-trial-hidden = Turn { $turn } of { $turns }: layers hidden
+lod-repair-bar-trial-shown = Turn { $turn } of { $turns }: layers shown
+lod-repair-bar-trial-result = Without the layers: graphics card { $hidden } ms against { $shown } ms ({ $percent } %), { $fps_hidden } against { $fps_shown } frames a second
+lod-repair-bar-trial-result-frames = Without the layers: { $fps_hidden } against { $fps_shown } frames a second ({ $percent } % of frame time; no time of the graphics card)
+lod-repair-bar-trial-none = The trial measured nothing
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Reset the view

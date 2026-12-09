@@ -16962,6 +16962,18 @@ lod-repair-bar-layers-result = { $avatars ->
     [one] Couches de 1 avatar : { $layers } faces, { $triangles } triangles ({ $percent } % de ce qu'il porte) : { $empty } vides, { $merging } à fondre, { $others } autres
    *[other] Couches de { $avatars } avatars : { $layers } faces, { $triangles } triangles ({ $percent } % de ce qu'ils portent) : { $empty } vides, { $merging } à fondre, { $others } autres
     }
+lod-repair-bar-trial = Essayer sans les couches à fondre
+lod-repair-bar-trial-stop = Arrêter l'essai
+lod-repair-bar-trial-hint = Masque et affiche tour à tour les couches que le comptage a trouvées vides ou à fondre, { $turns } tours de { $seconds } s, et mesure chaque tour : ce que les masquer fait gagner est le plus que les fondre pourrait rapporter. L'image est fausse tant qu'elles sont masquées, et le détail va dans le journal.
+lod-repair-bar-trial-faces = { $count ->
+    [one] 1 face à masquer
+   *[other] { $count } faces à masquer
+    }
+lod-repair-bar-trial-hidden = Tour { $turn } sur { $turns } : couches masquées
+lod-repair-bar-trial-shown = Tour { $turn } sur { $turns } : couches affichées
+lod-repair-bar-trial-result = Sans les couches : carte graphique { $hidden } ms contre { $shown } ms ({ $percent } %), { $fps_hidden } contre { $fps_shown } images par seconde
+lod-repair-bar-trial-result-frames = Sans les couches : { $fps_hidden } contre { $fps_shown } images par seconde ({ $percent } % du temps d'image ; pas de temps de la carte graphique)
+lod-repair-bar-trial-none = L'essai n'a rien mesuré
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Réinitialiser la vue

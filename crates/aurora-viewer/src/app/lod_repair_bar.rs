@@ -26,6 +26,9 @@
 //!   tattoo layers of a mesh body on its skin, the empty ones and those
 //!   that could be merged into the face under them. It draws nothing
 //!   differently either, and its details go to the log;
+//! - a button that tries the scene without the layers that count found
+//!   empty or able to merge (lod_layers_trial.rs): hidden and shown by
+//!   turns, each turn measured, to know what drawing them costs;
 //! - the frame rate, the time of the graphics card and the triangles drawn,
 //!   measured for each combination of the two switches while it is the one
 //!   shown;
@@ -39,6 +42,7 @@
 //! fixed, so that a control stays under the pointer.
 
 use super::App;
+use super::lod_layers_trial::{self, HALVES, Step, Trial, Tried};
 use crate::scene::worn_cover;
 use crate::scene::worn_layers;
 use crate::theme::Palette;
@@ -187,6 +191,10 @@ pub struct State {
     /// answer.
     layers: Option<worn_layers::Count>,
     layered: Option<Layered>,
+    /// The trial without the layers that count found, while it runs, and
+    /// its last answer.
+    trial: Option<Trial>,
+    tried: Option<Tried>,
 }
 
 impl Default for State {
@@ -204,6 +212,8 @@ impl Default for State {
             covered: None,
             layers: None,
             layered: None,
+            trial: None,
+            tried: None,
         }
     }
 }
@@ -359,6 +369,32 @@ fn layered_text(layered: &Layered) -> String {
     }
 }
 
+/// The line of the trial without the layers: its last answer.
+fn tried_text(tried: &Tried) -> String {
+    let fps = |sum: &lod_layers_trial::Sum| match sum.ms() {
+        Some(ms) => aurora_i18n::number(1000.0 / ms.max(0.01), 1),
+        None => "–".to_owned(),
+    };
+    let signed = |percent: f64| format!("{}{}", if percent > 0.0 { "+" } else { "" }, aurora_i18n::number(percent, 1));
+    match (tried.change(), tried.hidden.gpu_ms(), tried.shown.gpu_ms()) {
+        (Some((percent, true)), Some(hidden), Some(shown)) => aurora_i18n::tr!(
+            "lod-repair-bar-trial-result",
+            hidden = aurora_i18n::number(hidden, 2),
+            shown = aurora_i18n::number(shown, 2),
+            percent = signed(percent),
+            fps_hidden = fps(&tried.hidden),
+            fps_shown = fps(&tried.shown)
+        ),
+        (Some((percent, _)), ..) => aurora_i18n::tr!(
+            "lod-repair-bar-trial-result-frames",
+            percent = signed(percent),
+            fps_hidden = fps(&tried.hidden),
+            fps_shown = fps(&tried.shown)
+        ),
+        (None, ..) => aurora_i18n::tr!("lod-repair-bar-trial-none").to_owned(),
+    }
+}
+
 /// The line of the measure of what outfits hide: its last answer.
 fn covered_text(covered: &Covered) -> String {
     match *covered {
@@ -408,6 +444,8 @@ enum Action {
     Cover,
     /// Count the layers of what every avatar present wears.
     Layers,
+    /// Start the trial without the layers that count found, or stop it.
+    Trial,
 }
 
 /// What the scene draws now: the two settings, the level of detail
@@ -425,6 +463,8 @@ struct Shown {
     /// triangles.
     shut: bool,
     shut_objects: usize,
+    /// The faces a trial hides (`Scene::layers_off`).
+    off: usize,
 }
 
 fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<Action> {
@@ -482,6 +522,9 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                 }
                 if let Some(layered) = &state.layered {
                     ui.label(egui::RichText::new(layered_text(layered)).size(12.0).color(p.ink));
+                }
+                if let Some(tried) = &state.tried {
+                    ui.label(egui::RichText::new(tried_text(tried)).size(12.0).color(p.ink));
                 }
                 ui.add_space(4.0);
                 // the controls last: the lines above come and go over them
@@ -573,7 +616,7 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                         ui.end_row();
                         let label = aurora_i18n::tr!("lod-repair-bar-layers");
                         let hint = aurora_i18n::tr!("lod-repair-bar-layers-hint");
-                        let idle = state.layers.is_none();
+                        let idle = state.layers.is_none() && state.trial.is_none();
                         let button =
                             widgets::action_button_if(ui, p, "stack-2-filled", label, ActionKind::Flat, egui::vec2(0.0, 28.0), idle);
                         if button.on_hover_text(hint).clicked() {
@@ -583,6 +626,30 @@ fn show(ctx: &egui::Context, p: &Palette, state: &State, now: &Shown) -> Option<
                             let text = aurora_i18n::tr!("lod-repair-bar-layers-running", avatars = count.avatars);
                             ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
                         }
+                        ui.end_row();
+                        let (icon, label) = if state.trial.is_some() {
+                            ("player-stop-filled", aurora_i18n::tr!("lod-repair-bar-trial-stop"))
+                        } else {
+                            ("player-play-filled", aurora_i18n::tr!("lod-repair-bar-trial"))
+                        };
+                        let hint = aurora_i18n::tr!(
+                            "lod-repair-bar-trial-hint",
+                            turns = HALVES,
+                            seconds = lod_layers_trial::half().as_secs_f32().round() as i64
+                        );
+                        let ready = state.trial.is_some() || (now.off > 0 && state.layers.is_none());
+                        let button = widgets::action_button_if(ui, p, icon, label, ActionKind::Flat, egui::vec2(0.0, 28.0), ready);
+                        if button.on_hover_text(hint).clicked() {
+                            action = Some(Action::Trial);
+                        }
+                        let text = match &state.trial {
+                            Some(trial) if Trial::hides(trial.turn()) => {
+                                aurora_i18n::tr!("lod-repair-bar-trial-hidden", turn = trial.turn() + 1, turns = HALVES)
+                            }
+                            Some(trial) => aurora_i18n::tr!("lod-repair-bar-trial-shown", turn = trial.turn() + 1, turns = HALVES),
+                            None => aurora_i18n::tr!("lod-repair-bar-trial-faces", count = now.off),
+                        };
+                        ui.label(egui::RichText::new(text).size(12.0).color(p.muted));
                         ui.end_row();
                     });
             });
@@ -649,6 +716,8 @@ impl App {
             self.lod_repair_bar.layered = Some(match answer {
                 Some(report) => {
                     report.log();
+                    // (what a trial may hide from now on)
+                    self.scene.set_layers_off(&report.off);
                     Layered::Found {
                         avatars: report.avatars.len(),
                         layers: report.total(),
@@ -670,6 +739,7 @@ impl App {
             worn_distance: self.settings.lod_worn_distance,
             shut: self.scene.lod_shut,
             shut_objects: self.scene.lod_shut_objects(),
+            off: self.scene.layers_off.len(),
         };
         let (factor_on, factor_off) = *self
             .lod_repair_bar
@@ -683,6 +753,32 @@ impl App {
             let levels = r.rebuilt + r.reshaped + r.retextured + r.lightened + r.kept + r.high_lightened + r.high_kept;
             let at = Instant::now();
             self.lod_repair_bar.note(at, ms, r.ms + r.high_ms, levels);
+            if let Some(trial) = &mut self.lod_repair_bar.trial {
+                let frame = lod_layers_trial::Frame {
+                    ms,
+                    gpu_ms: gpu,
+                    elements: self.last_render.gpu_elements,
+                    triangles: self.last_render.triangles,
+                    blended: self.last_render.blend_triangles,
+                };
+                let step = trial.frame(at, &frame);
+                if step != Step::Same {
+                    // (the turn that just ended: all of them in a hidden one)
+                    let (hidden, found) = self.scene.layers_hidden_now();
+                    log::info!("worn layers trial: {hidden} of the {found} faces still worn were not drawn at the end of that turn");
+                }
+                match step {
+                    Step::Same => {}
+                    Step::Turn(hidden) => self.scene.hide_layers(hidden),
+                    Step::Done => {
+                        let tried = trial.result();
+                        tried.log(now.off);
+                        self.scene.hide_layers(false);
+                        self.lod_repair_bar.tried = Some(tried);
+                        self.lod_repair_bar.trial = None;
+                    }
+                }
+            }
             if self.lod_repair_bar.log_due(at) {
                 self.log_lod_repair_bar(&now);
             }
@@ -731,6 +827,10 @@ impl App {
                 self.count_worn_layers();
                 save = false;
             }
+            Some(Action::Trial) => {
+                self.try_worn_layers();
+                save = false;
+            }
             None => save = false,
         }
         if save {
@@ -763,10 +863,10 @@ impl App {
 
     /// The bar's button: starts counting the layers of what every avatar
     /// present wears (`Scene::count_worn_layers`), unless a count is under
-    /// way. Its answer is shown and logged when it comes
-    /// (`show_lod_repair_bar`).
+    /// way or a trial hides some of them. Its answer is shown and logged
+    /// when it comes (`show_lod_repair_bar`).
     pub(super) fn count_worn_layers(&mut self) {
-        if self.lod_repair_bar.layers.is_some() {
+        if self.lod_repair_bar.layers.is_some() || self.lod_repair_bar.trial.is_some() {
             return;
         }
         match self.scene.count_worn_layers(&self.world, self.camera.position) {
@@ -779,6 +879,29 @@ impl App {
                 self.lod_repair_bar.layered = Some(Layered::Nobody);
             }
         }
+    }
+
+    /// The bar's button: starts the trial without the layers the last
+    /// count found empty or able to merge (lod_layers_trial.rs), or stops
+    /// the one under way, the layers shown again. Its turns and its
+    /// answer are logged, and the answer shown (`show_lod_repair_bar`).
+    pub(super) fn try_worn_layers(&mut self) {
+        if self.lod_repair_bar.trial.take().is_some() {
+            self.scene.hide_layers(false);
+            log::info!("worn layers trial: stopped, the layers are shown again");
+            return;
+        }
+        if self.scene.layers_off.is_empty() || self.lod_repair_bar.layers.is_some() {
+            return;
+        }
+        let half = lod_layers_trial::half();
+        log::info!(
+            "worn layers trial: {} faces hidden and shown by turns, {HALVES} turns of {:.0} s, the first third of each left out",
+            self.scene.layers_off.len(),
+            half.as_secs_f32()
+        );
+        self.lod_repair_bar.tried = None;
+        self.lod_repair_bar.trial = Some(Trial::new(Instant::now(), half));
     }
 
     /// The bar's measures in the log, every `RECENT`: the mode shown, the

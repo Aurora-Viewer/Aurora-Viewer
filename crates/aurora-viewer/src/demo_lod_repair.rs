@@ -76,6 +76,15 @@
 //! show what it held from the next frames on, and the counts are written
 //! again 1, 2, 3, 5, 10, 30 and 120 frames later.
 //!
+//! `AURORA_DEMO_LOD_LAYERS=<frame>` gives the knot of `worn`, coarser
+//! then, a second face
+//! a millimetre over the first, with its texture coordinates, as a tattoo
+//! layer lies on the skin of a mesh body (a layer once it is of glass:
+//! `AURORA_DEMO_LOD_GLASS=1`; red, to tell at a glance whether it is
+//! drawn), and presses the bar's count of the layers
+//! at that frame; `AURORA_DEMO_LOD_LAYERS_TRIAL=<frame>` then presses its
+//! trial without them (app/lod_layers_trial.rs).
+//!
 //! `AURORA_DEMO_LOD_SHUT=<frame>` flips the switch of the enclosed
 //! triangles (`Scene::set_lod_shut`, the fourth row of the bar of
 //! AURORA_LOD_REPAIR_BAR) at that frame, and back 120 frames later: every
@@ -427,7 +436,24 @@ fn worn_asset(
             let (min, max) = points().fold((Vec3::MAX, Vec3::MIN), |(min, max), p| (min.min(p), max.max(p)));
             (faces, (min + max) * 0.5, 0.46 / (max - min).max_element().max(1e-6))
         }
-        None => (vec![knot()], Vec3::ZERO, 0.16),
+        None => {
+            // AURORA_DEMO_LOD_LAYERS: a second face a millimetre over the
+            // first (in metres once worn), with its texture coordinates.
+            // Both of a coarse knot: a blended face makes the whole
+            // object four times as complex, and an avatar over the
+            // complexity limit draws nothing of what it wears
+            let layered = std::env::var_os("AURORA_DEMO_LOD_LAYERS").is_some();
+            let mut faces = vec![if layered { knot_of(100, 16) } else { knot() }];
+            if layered {
+                let mut layer = knot_of(100, 16);
+                layer.material = 1;
+                for vertex in &mut layer.vertices {
+                    vertex.position = (Vec3::from(vertex.position) + Vec3::from(vertex.normal) * (0.001 / 0.16)).to_array();
+                }
+                faces.push(layer);
+            }
+            (faces, Vec3::ZERO, 0.16)
+        }
     };
     for vertex in faces.iter_mut().flat_map(|f| &mut f.vertices) {
         vertex.position = (chest + Vec3::X * 0.3 + turn((Vec3::from(vertex.position) - centre).to_array()) * scale).to_array();
@@ -505,6 +531,16 @@ pub fn counts_layers(frame: u64) -> bool {
     on() && std::env::var("AURORA_DEMO_LOD_LAYERS").ok().and_then(|v| v.trim().parse().ok()) == Some(frame)
 }
 
+/// `AURORA_DEMO_LOD_LAYERS_TRIAL=<frame>`: the bar's trial without the
+/// layers its count found starts at this frame, as its button does
+/// (`App::try_worn_layers`; after the count of `AURORA_DEMO_LOD_LAYERS`).
+pub fn tries_layers(frame: u64) -> bool {
+    on() && std::env::var("AURORA_DEMO_LOD_LAYERS_TRIAL")
+        .ok()
+        .and_then(|v| v.trim().parse().ok())
+        == Some(frame)
+}
+
 /// The objects at the high level, by version, in the log.
 fn log_high_counts(scene: &crate::scene::Scene, frame: u64) {
     log::info!(
@@ -524,6 +560,12 @@ fn dress(glazed: bool) -> Arc<TextureEntry> {
         if let Some(face) = entry.faces.get_mut(face) {
             face.color[3] = 0.5;
         }
+    }
+    // (the layer of AURORA_DEMO_LOD_LAYERS: red over the knot)
+    if std::env::var_os("AURORA_DEMO_LOD_LAYERS").is_some()
+        && let Some(face) = entry.faces.get_mut(1)
+    {
+        face.color[..3].copy_from_slice(&[0.85, 0.1, 0.1]);
     }
     Arc::new(entry)
 }
