@@ -5675,9 +5675,11 @@ impl App {
             // modifiers held now choose the drag (AltGr: Ctrl + Alt)
             let (_, ctrl) = self.mouse_alt_ctrl();
             let focus_tool = self.build.open && self.build.tool == crate::build::Tool::Focus && !ctrl && !self.shift;
-            let width = self.gfx.as_ref().map(|g| g.renderer.size().0 as f32).unwrap_or(1280.0);
+            // the width in UI points, as LLToolCamera's (camera::drag_width)
+            let physical = self.gfx.as_ref().map(|g| g.renderer.size().0 as f32).unwrap_or(1280.0);
+            let width = crate::camera::drag_width(physical, self.egui_ctx.pixels_per_point());
             if self.mouse_mode == MouseMode::AvatarKeepOrbit {
-                self.camera.avatar_keep_orbit_drag(dx, dy, width, &mut self.world.agent);
+                self.camera.avatar_keep_orbit_drag(dx, dy, width, s, &mut self.world.agent);
             } else {
                 let mode = match self.mouse_mode {
                     MouseMode::Steer => crate::camera::ToolMode::Zoom,
@@ -5688,7 +5690,7 @@ impl App {
                     },
                     _ => crate::camera::ToolMode::from_mods(ctrl, self.shift),
                 };
-                self.camera.drag(mode, dx, dy, width, &mut self.world.agent);
+                self.camera.drag(mode, dx, dy, width, s, &mut self.world.agent);
             }
         } else if self.right_drag {
             if !self.right_gesture.motion(dx, dy, self.egui_ctx.pixels_per_point()) {

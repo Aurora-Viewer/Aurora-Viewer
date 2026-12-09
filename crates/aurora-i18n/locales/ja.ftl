@@ -7406,6 +7406,7 @@ ui-options-commands-teleport-home = ホームにテレポート
 ui-options-commands-teleport-to-a-position-in-the-region = リージョン内の位置にテレポート
 ui-options-based-on-detected-video-memory = 検出されたビデオメモリに基づく
 ui-options-sensitivity = 感度
+ui-options-sensitivity-help = マウスで視点が回る速さ。マウスルック、右ドラッグ、そして Alt、オブジェクトビュー、またはアバター上でのドラッグでカメラを動かすときに適用されます。
 build-ui-floaters-server = サーバー
 ui-options-l-sound-threshold = L$ サウンドのしきい値
 ui-options-only-avatars-above-the-limit-shown-as-silhouettes = 上限を超えるアバターのみ（シルエットで表示）

@@ -20,7 +20,13 @@ use super::super::toggle;
 pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.group(tr!("ui-options-mouse"), |cx| {
-        cx.slider(tr!("ui-options-sensitivity"), "", &field!(mouse_sensitivity), 0.1..=5.0, "×");
+        cx.slider(
+            tr!("ui-options-sensitivity"),
+            tr!("ui-options-sensitivity-help"),
+            &field!(mouse_sensitivity),
+            0.1..=5.0,
+            "×",
+        );
         cx.toggle(tr!("ui-options-invert-vertical-axis"), "", &field!(invert_mouse));
         cx.toggle(
             tr!("ui-options-world-mouse-walk"),

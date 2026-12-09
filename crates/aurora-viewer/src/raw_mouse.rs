@@ -27,6 +27,12 @@
 //! `MouseMotion` winit then sends takes the motion computed here ([`motion`]).
 //! Unlike the Legacy Viewer, which measures the first position from the
 //! corner of the screen, the first position of a device moves nothing.
+//!
+//! A relative motion is scaled by the Windows pointer speed (Settings ›
+//! Mouse, `SPI_GETMOUSESPEED`), as Firestorm's LLWindowWin32 `WM_INPUT`
+//! does (Alchemy's code was checked: the same): raw counts ignore it, so with a high-DPI
+//! mouse slowed down in Windows every camera drag and mouselook ran faster
+//! than the pointer does everywhere else (issue #5096).
 
 /// The packet gives a position (`MOUSE_MOVE_ABSOLUTE`).
 const ABSOLUTE: u16 = 0x01;
@@ -87,14 +93,50 @@ thread_local! {
 }
 
 /// The motion to use for winit's `MouseMotion` of `delta`: its own for a
-/// relative device, the one computed from the position for an absolute
-/// one; None when it moves nothing.
+/// relative device, scaled by the system's pointer speed, the one computed
+/// from the position for an absolute one; None when it moves nothing.
 pub fn motion(delta: (f64, f64)) -> Option<(f64, f64)> {
     #[cfg(windows)]
     if let Some(motion) = PENDING.with(std::cell::Cell::take) {
         return (motion != (0.0, 0.0)).then_some(motion);
     }
-    Some(delta)
+    Some(relative(delta, pointer_speed()))
+}
+
+/// The pointer speed of Windows' mouse settings: 1 to 20, 10 by default.
+const DEFAULT_SPEED: i32 = 10;
+
+/// A relative motion scaled by the pointer speed `speed` (None: none to
+/// apply), as LLWindowWin32's `WM_INPUT`: `lLastX * speed / DEFAULT_SPEED`.
+/// Unlike it, the motion is not rounded to whole counts per packet, which
+/// lost the slow motions of a low speed.
+fn relative(delta: (f64, f64), speed: Option<i32>) -> (f64, f64) {
+    match speed {
+        Some(speed) if speed != DEFAULT_SPEED && (1..=20).contains(&speed) => {
+            let k = f64::from(speed) / f64::from(DEFAULT_SPEED);
+            (delta.0 * k, delta.1 * k)
+        }
+        _ => delta,
+    }
+}
+
+/// The pointer speed of Windows' mouse settings, read at each motion like
+/// LLWindowWin32 so that a change applies at once; None if the query fails.
+#[cfg(windows)]
+fn pointer_speed() -> Option<i32> {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{SPI_GETMOUSESPEED, SystemParametersInfoW};
+    let mut speed: i32 = 0;
+    // SAFETY: `speed` is a live four-byte integer, the size SPI_GETMOUSESPEED
+    // writes through the pointer; uiParam and fWinIni are unused for a query.
+    let read = unsafe { SystemParametersInfoW(SPI_GETMOUSESPEED, 0, (&mut speed as *mut i32).cast(), 0) };
+    (read != 0).then_some(speed)
+}
+
+/// Other systems hand over their motion as it is (LLWindowSDL and
+/// LLWindowMacOSX read no pointer speed).
+#[cfg(not(windows))]
+fn pointer_speed() -> Option<i32> {
+    None
 }
 
 /// Read each raw packet before winit does: winit's message hook runs on the
@@ -229,7 +271,22 @@ mod tests {
     }
 
     #[test]
-    fn without_a_hook_the_motion_is_winits() {
-        assert_eq!(motion((3.0, -2.0)), Some((3.0, -2.0)));
+    fn without_a_pointer_speed_the_motion_is_winits() {
+        assert_eq!(relative((3.0, -2.0), None), (3.0, -2.0));
+        assert_eq!(relative((3.0, -2.0), Some(DEFAULT_SPEED)), (3.0, -2.0));
+    }
+
+    #[test]
+    fn the_pointer_speed_scales_a_relative_motion_like_the_legacy_viewer() {
+        // a high-DPI mouse slowed down in Windows: 4 of 20
+        assert_eq!(relative((10.0, -5.0), Some(4)), (4.0, -2.0));
+        // the fastest setting doubles it
+        assert_eq!(relative((10.0, -5.0), Some(20)), (20.0, -10.0));
+        // a slow motion at a low speed is not rounded away
+        let (dx, _) = relative((1.0, 0.0), Some(3));
+        assert!((dx - 0.3).abs() < 1e-9, "{dx}");
+        // a value outside Windows' range is ignored
+        assert_eq!(relative((10.0, 0.0), Some(0)), (10.0, 0.0));
+        assert_eq!(relative((10.0, 0.0), Some(50)), (10.0, 0.0));
     }
 }
