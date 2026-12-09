@@ -9868,7 +9868,12 @@ failure. Grid validation and any paid upload are performed by the human.
   What to look for: the accent on the main buttons, switches, sliders,
   selection and the 3D selection outline; the bars, fields and button
   faces in the background's hue; the secondary text in the text's hue;
-  text that still reads on its background. `AURORA_DEMO_CONTRAST=1`
+  text that still reads on its background. What must not follow them
+  (#6124): the General badge stays violet and Moderate's letter navy,
+  the tracking beacon's lower beam mauve, Particle sources periwinkle in
+  Beacons, auctions in the land overlay, the owner's share of About
+  Land's prim bar and the group Officer chip violet, and your own chat
+  lines the "My messages" colour. `AURORA_DEMO_CONTRAST=1`
   ignores them. Combine with `AURORA_DEMO_OPTIONS=appearance/2` (the page).
 - **`AURORA_DEMO_COLORPICK=1`**: at frame 300, opens the compact colour
   picker (`widgets::color_button`) of the first colour swatch
@@ -11357,8 +11362,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `beacon` shows a nearby destination without the world-map window: the
   bright upper column stays visible up to the screen edge, with a pin and a
   readable location / distance label. A second column descends from the
-  destination to altitude zero, as in Firestorm; with the default skin it
-  is mauve (`violet_light`), while the upper column is red. Both use the same
+  destination to altitude zero, as in Firestorm; it is the skin's mauve
+  (`Palette::marks`, kept whatever the interface accent: add
+  `AURORA_DEMO_COLORS=accent:#FF0606` to check), while the upper column is
+  red. Both use the same
   glow and viewport clipping. The pin has no extra circle; its information
   card shows the frosted scene under the theme's tint, border and shadow,
   including beside the off-screen arrow. Opaque skins keep an opaque card.
@@ -14450,7 +14457,10 @@ What the inventory must show with these scenarios:
     Brume, blocked, gets no bubble, Nova adds a line, and a third at 14 s.
     Each tag rises above its bubble; at 60 fps frame 780 shows the first
     lines greyed (older than 8 s), frame 900 Nova's third line. Iris types:
-    with `typing`, three dots in her bubble. The lines above the chat bar
+    with `typing`, three dots in her bubble. The newest line of each bubble
+    takes Preferences › Messages' colour by relation (#6124, as Firestorm):
+    ours My messages, Orion's (a friend) Friends, the others Others; older
+    lines fade to grey. The lines above the chat bar
     keep only the notices ("Not above the chat bar"). Use
     `AURORA_NAME_TAGS=classic` for the classic tags' look.
   - `height`: Nova and Lune have a torso translation deformer (+0.8 m),
