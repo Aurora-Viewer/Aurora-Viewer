@@ -159,8 +159,9 @@ pub(crate) const DRAG_RATE: f32 = 0.0042;
 
 /// The width a camera drag turns 360° across (LLToolCamera::handleHover's
 /// `getWorldViewWidthScaled`, lltoolfocus.cpp): the window's width in UI
-/// points, not in physical pixels. Firestorm and Alchemy divide by the width
-/// scaled by the display and UI scale; the physical width made the drag
+/// points, not in physical pixels. Firestorm divides by the width scaled by
+/// the display and UI scale (Alchemy's code was checked: the same); the
+/// physical width made the drag
 /// twice as slow on a 200 % display (issue #4843).
 pub(crate) fn drag_width(physical_width: f32, pixels_per_point: f32) -> f32 {
     let scale = if pixels_per_point.is_finite() && pixels_per_point > 0.0 {
@@ -2138,7 +2139,8 @@ impl Camera {
     /// mouse counts (y down). `width` is the window's width in UI points
     /// ([`drag_width`]): a drag across it turns 360° at a `sensitivity` of 1.
     ///
-    /// Firestorm and Alchemy leave MouseSensitivity to mouselook; Aurora's
+    /// Firestorm leaves MouseSensitivity to mouselook (and
+    /// Alchemy's code was checked: the same); Aurora's
     /// Mouse › Sensitivity scales every mouse camera motion, this drag (Alt,
     /// object view, steering on our avatar) as the right drag and mouselook,
     /// so one setting answers "the mouse moves the view too fast or too
@@ -8582,8 +8584,8 @@ mod tests {
         // twice the sensitivity: half the motion for the same turn
         let fast = orbit_turn(240.0, width, 2.0);
         assert!((fast - quarter).abs() < 1e-3, "{fast} vs {quarter}");
-        // a tenth: ten times the motion
-        let slow = orbit_turn(48.0, width, 0.1);
+        // a tenth: a tenth of the turn for the same motion
+        let slow = orbit_turn(480.0, width, 0.1);
         assert!((slow.abs() - PI / 20.0).abs() < 1e-3, "{slow}");
     }
 

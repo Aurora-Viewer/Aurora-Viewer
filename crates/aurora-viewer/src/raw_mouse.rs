@@ -29,8 +29,8 @@
 //! corner of the screen, the first position of a device moves nothing.
 //!
 //! A relative motion is scaled by the Windows pointer speed (Settings ›
-//! Mouse, `SPI_GETMOUSESPEED`), as LLWindowWin32's `WM_INPUT` does in
-//! Firestorm and Alchemy alike: raw counts ignore it, so with a high-DPI
+//! Mouse, `SPI_GETMOUSESPEED`), as Firestorm's LLWindowWin32 `WM_INPUT`
+//! does (Alchemy's code was checked: the same): raw counts ignore it, so with a high-DPI
 //! mouse slowed down in Windows every camera drag and mouselook ran faster
 //! than the pointer does everywhere else (issue #5096).
 
