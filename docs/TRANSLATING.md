@@ -154,24 +154,90 @@ Japanese, beyond the plural:
   sentences, hints and errors use the polite です／ます form.
 - Japanese punctuation is full width (、。「」（）！？：); no space between
   Japanese text and a placeable, a number or a unit (`{ $seconds }秒`,
-  `{ $distance }ｍ`).
+  `{ $distance }ｍ`). One exception: an address (a URL, a SLurl, a link
+  scheme such as `secondlife://`, a domain, a server, an e-mail address,
+  written out or as a placeable) is set off by a half-width space on each
+  side where it touches Japanese text, full-width punctuation or brackets,
+  so that it does not run into the sentence and a link detector does not
+  take the text with it (`{ $server } のログインアドレスは https:// ではなく
+  http:// で始まる`, `secondlife:// 、hop:// 、x-grid-location-info:// の
+  リンクハンドラ`, `（ https://support.secondlife.com ）`,
+  `（ { $email } ）`). After a label's colon it needs none (`サイト：https://…`).
 - Abbreviations, units and digits written in the Japanese text are full
-  width (ＵＵＩＤ, ＬＳＬ, ＨＵＤ, ＵＲＬ, ３Ｄ, ｍ, ＭＢ, ％, １つ):
+  width (ＵＵＩＤ, ＬＳＬ, ＨＵＤ, ＵＲＬ, ３Ｄ, ｍ, ％, １つ):
   half-width capitals look squashed next to kana and kanji, and the Legacy
-  Viewer's Japanese interface writes them the same way. The value of a
+  Viewer's Japanese interface writes them the same way. A unit that has a
+  squared sign uses it (㎅, ㎆, ㎇, ㎳, ㎜, ㎡, ㎏); the others are full
+  width (ｐｘ, ＦＰＳ, ｋｂｐｓ, ＭｉＢ, ＬＩ), after a placeable too
+  (`{ $n }㎆`, `{ $size }ｐｘ`). A rate, never /s, is written as a unit
+  with ／秒 where it stands as one: a suffix, a column, a readout after a
+  label (`{ $speed }ｍ／秒`, `{ $value }㎆／秒`, `ｋｂ／秒`, 速度：
+  `{ $velocity }ｍ／秒`). Inside a sentence it reads 毎秒 before the number
+  (最大帯域幅を毎秒`{ $value }`ｋｂに設定しました, 視点を毎秒２０回). The
+  same goes for any other per-unit rate. The value of a
   placeable is formatted by the code and stays as it is, and so does what
   the user types or compares with another text: key names (Ctrl, WASD), chat
   commands, file names and extensions, the identifiers of the Dev Toolbox
   tools (J2, L1).
+  A number that sits beside a placeable's value stays half width too, so
+  that the two match: the month names a date is built with (`10月`, then
+  `{ $day }日`) and the limit of a count (`{ $bytes }／65,536バイト`). So do
+  numbers with a thousands comma (65,536, 1,000),
+  product names and versions (SOCKS 5, JPEG 2000, Blender 2.93), L$
+  amounts, channel numbers and negative values the user types.
 - Terms: アバター, インベントリ, フレンド, グループ, 区画 (parcel),
   リージョン, 不動産 (estate), オブジェクト, 装着 (attach), アウトフィット,
-  容姿 (appearance), 初期設定 (Preferences), 設定 (Aurora's own settings),
-  近くのチャット, テレポート, ランドマーク, スクリプト, テクスチャ, フォルダ,
-  ごみ箱; look an existing one up in `ja.ftl` before choosing a new one.
-  Second Life, L$ and product names (Blender) stay in Latin letters. The
+  外観 (an avatar's appearance), アピアランス (the Preferences page that
+  sets the viewer's own look), 初期設定 (Preferences), 設定 (Aurora's own
+  settings), 近くのチャット, テレポート, ランドマーク, スクリプト,
+  テクスチャ, フォルダ, フィルタ, セレクタ (no final ー), 会話 (a conference),
+  ごみ箱; look an existing one up in `ja.ftl` before choosing a new
+  one.
+  The copy permission and its states are 複製 (複製可, 複製不可, 複製可能,
+  複製権限, 「Ｃ‐複製」, the 複製 checkbox): the word names a right the item
+  has. Copying as an action is コピー (フォルダにコピー, Ctrl＋Cでコピー,
+  ＵＵＩＤをコピー, コピーを購入), even when it is the right that allows it
+  (「複製権限のあるアイテムを１つコピーしてください」). Duplicate (a new
+  object from a selected one) is 複製 too.
+  An avatar's movement states are verbs: 立つ, 歩く, 走る, 飛ぶ, しゃがむ
+  (しゃがみ歩き), and in the AO 泳ぐ and 浮かぶ; they stay verbs inside a
+  phrase (泳ぐアニメーション, 走るときの倍率, 水上を歩く, しゃがんでいるとき),
+  never 歩行, 走行, 水泳 or 浮遊. Flying or running as an action reads the
+  same way wherever it can: 飛ぶのをやめる (never 飛行を停止),
+  飛び始める, 飛んでいるとき, 飛べます, テレポート後に飛ぶ. A compound noun
+  that names a feature, a flag or a rule keeps 飛行: 飛行アシスト,
+  飛行オーバーライド, 飛行禁止, 飛行許可, 飛行カメラ, and the bridge's
+  movement assists (走行を強化, 飛行を強化, the 走行： status); so does an attribute
+  (歩行可能, a navmesh's Walkable). Floating text (an
+  object's hover text) is フローティングテキスト.
+  A change from one state to another is a 遷移 (遷移時間).
+  The northern lights are オーロラ; the viewer's name stays Aurora in Latin
+  letters, including Aurora's own colours and features (Auroraの青緑).
+  The active group is アクティブなグループ, never 有効: the tag アクティブ,
+  the action グループをアクティブにする, its reverse アクティブを解除.
+  A link label that ends with › in English ends with a full-width space
+  and ＞ (すべての通知　＞, プロフィール　＞).
+  A map is マップ, never 地図: the world map is ワールドマップ, the minimap
+  ミニマップ, and a map in general (マップタイル, the map's HTTP traffic) マップ.
+  The Me menu is 私, as in the official viewer and Alchemy (the Legacy
+  Viewer's Japanese interface says アバター there); a hint that names one of
+  its items writes 「私」＞「…」.
+  Second Life, L$ and product names (Blender) stay in Latin letters.
+  Company and brand names are proper nouns and stay as the English writes
+  them, half width, even where they are abbreviations: NVIDIA, AMD, Intel,
+  Aurora (never ＮＶＩＤＩＡ nor ＡＭＤ). A vendor's technology name is
+  written as the vendor's own Japanese site writes it: NVIDIA's Japanese
+  pages write DLSS, DLAA, Reflex and GeForce RTX in Latin letters, so
+  ja.ftl does too (neither ＤＬＳＳ, Ｒｅｆｌｅｘ nor リフレックス), with a
+  model number in half width (RTX 40). Ray Reconstruction is レイ再構築
+  and Frame Generation フレーム生成, as on those pages. Unlike them, no
+  space separates a Latin name from the Japanese around it
+  (DLSSフレーム生成, Auroraビューア). The
   viewers are Auroraビューア and レガシービューア: "Legacy" is レガシー, as in
   the option labels the Legacy Viewer's Japanese interface already
   translates (昼間（レガシー）).
+- Numbered steps use the circled digits ① ② ③ (U+2460…), not １． nor
+  1.: they are in Shift JIS (CP932), so the Windows UI fonts draw them.
 - A label quoted in a hint (「…」) is the exact text of that label in
   `ja.ftl`.
 - A continuation line of a multi-line message cannot start with `*`, `[`
