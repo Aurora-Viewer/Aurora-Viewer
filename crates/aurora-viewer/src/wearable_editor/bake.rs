@@ -428,6 +428,9 @@ pub fn compose(
                         pixel[3] = byte(alpha);
                     }
                     if !color_source {
+                        if layer.alpha_only {
+                            pixel[3] = byte((pixel[3] as f32 / 255.0) * alpha);
+                        }
                         continue;
                     }
                     let rgba = if layer.mask {

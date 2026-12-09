@@ -359,8 +359,9 @@ pub(crate) fn st_scene_source(device: &wgpu::Device) -> String {
         ),
         guards_on(),
     );
+    let f16_dir = if device.features().contains(wgpu::Features::SHADER_F16) { "enable f16;\n" } else { "" };
     format!(
-        "{}{}\n{}\n{}",
+        "{}{f16_dir}{}\n{}\n{}",
         enable_directive(device),
         crate::common_shader_source(),
         object,
