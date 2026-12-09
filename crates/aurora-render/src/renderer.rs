@@ -4338,6 +4338,19 @@ fn snow_trail_full(secs: u64) -> bool {
     }
 }
 
+/// AURORA_RT_SNOW: the lying snow on what the traced rays hit
+/// (shaders/rt_snow.wgsl) left out (`0`), or ten seconds each way (`alt`),
+/// to compare the indirect light and the mirrors with and without it in one
+/// session. On otherwise.
+fn rt_snow_on(secs: u64) -> bool {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    match MODE.get_or_init(|| std::env::var("AURORA_RT_SNOW").ok()).as_deref().map(str::trim) {
+        Some("0") => false,
+        Some("alt") => secs % 20 < 10,
+        _ => true,
+    }
+}
+
 impl RainWet {
     fn active(&self) -> bool {
         // a fresh start (`step.z` -1: every cell new) is drawn even while
@@ -14766,6 +14779,34 @@ impl Backend {
         let fu_sun_color = main.sun_color;
         let fu_sky = [main.sky_zenith, main.sky_horizon, main.ground_color];
         let fu_sky_rows = crate::rt_hit_light::sky_rows(&f.sky, main.soft[1]);
+        // the lying snow, where the traced rays land (rt_snow.wgsl): what
+        // the view's pixels take it from
+        let fu_snow = {
+            static START: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+            static WAS: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+            let on = rt_snow_on(START.get_or_init(Instant::now).elapsed().as_secs());
+            let now = if on { 2 } else { 1 };
+            let was = WAS.swap(now, std::sync::atomic::Ordering::Relaxed);
+            if was != 0 && was != now {
+                log::info!("traced snow: {}", if on { "on" } else { "off" });
+            }
+            crate::rt_hit_light::snow_rows(
+                &crate::rt_hit_light::SnowFrame {
+                    memory: main.rain_wet,
+                    falling: main.rain_look[3],
+                    cover: main.snow_cover,
+                    far: main.snow_far[0],
+                    tint: main.weather_tint,
+                    eye: fu.camera_pos,
+                    // (its grid: renderer `DeepSnowMesh`, `snow_trail_step`)
+                    deep: f
+                        .rain_look
+                        .deep_snow
+                        .then_some([main.snow_trail_step[0], main.snow_trail_step[1], main.snow_trail_step[2]]),
+                },
+                on,
+            )
+        };
         // a pixel whose drawn faces are asked: the same camera, narrowed to it
         let main_vp = Mat4::from_cols_array_2d(&main.view_proj);
         // (asked in window pixels: a photo frame answers none of them)
@@ -16902,6 +16943,8 @@ impl Backend {
                 pbr_occlusion: pbr_occlusion_now(),
                 sky_rows: fu_sky_rows,
                 indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                snow: fu_snow,
+                snow_memory: &self.water_effects.rain_wet_view,
             };
             for n in 0..rounds {
                 let round = if rt_still {
@@ -18126,6 +18169,8 @@ impl Backend {
                         pbr_occlusion: pbr_occlusion_now(),
                         sky_rows: fu_sky_rows,
                         indirect_strength: crate::gtao::intensity_override().unwrap_or(self.settings.screen_indirect_intensity),
+                        snow: fu_snow,
+                        snow_memory: &self.water_effects.rain_wet_view,
                     };
                     rt.encode_reflections(
                         &self.device,

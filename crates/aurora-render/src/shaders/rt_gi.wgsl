@@ -263,6 +263,8 @@ const WEIGHT_MAX: f32 = 1.0e4;
 // the depth `scene_tex` was drawn with, when it is kept beside it
 // (`params.scene.w`); this frame's opaque prepass otherwise
 @group(0) @binding(21) var scene_depth_tex: texture_depth_2d;
+// the weather's memory, for the snow lying where a ray lands (rt_snow.wgsl)
+@group(0) @binding(30) var snow_memory: texture_2d<f32>;
 // last frame's picks (`Pick`): xyz the hit, w its rays and normal
 // (`pack_tail`); rgb the hit's light, a the pick's weight
 @group(0) @binding(14) var prev_hit: texture_2d<f32>;
@@ -1082,6 +1084,12 @@ fn gi_trace_pixel(id: vec3<u32>) {
         if (before.seen && params.scene.w < 0.5) {
             one = before.light;
             facing = before.normal;
+            // (the flat snow is not in the screen's colour: rt_snow.wgsl)
+            let snow = snow_on_hit(params.lit, hit, before.normal);
+            if (snow > 0.0) {
+                let s = surface_at(record, primitive, bary, dir);
+                one = snow_over_seen(params.lit, hit, before.normal, one, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow);
+            }
         } else {
             if (behind && !two_sided(record) && part(PART_TWIN)) {
                 let other = other_side(moving, origin, dir, t);
@@ -1095,14 +1103,17 @@ fn gi_trace_pixel(id: vec3<u32>) {
             }
             let s = surface_at(record, primitive, bary, dir);
             if (before.seen) {
-                one = before.light;
+                one = snow_over_seen(params.lit, hit, s.normal, before.light, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow_on_hit(params.lit, hit, s.normal));
             } else {
                 // (the diagnosis with no shadow ray: no lamp's, and a reach
                 // of 0 for the sun's)
                 let shadows = diag() != DIAG_NO_HIT_SHADOWS;
                 let lamps = Lamps(u32(params.lamps.x), params.lamps.y > 0.5 && shadows, chance(id.xy, frame, 40u + ray).x);
                 let reach = select(0.0, params.mode.x, shadows);
-                one = gi_hit_radiance(params.lit, s, hit, dir * t, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, params.half.z, 0.01 + 0.002 * (dist + t), reach, posed, lamps);
+                // (the snow lying there, on screen or not: rt_snow.wgsl)
+                let snow = snow_on_hit(params.lit, hit, s.normal);
+                let base = mix(base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow_hit_albedo(params.lit), snow);
+                one = gi_hit_radiance(params.lit, s, hit, dir * t, base, snow, params.half.z, 0.01 + 0.002 * (dist + t), reach, posed, lamps);
             }
             facing = s.normal;
         }
