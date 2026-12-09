@@ -19,7 +19,7 @@ use bytemuck::{Pod, Zeroable};
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TraceU {
-    lit: [[f32; 4]; 5],
+    lit: crate::rt_hit_light::HitLightU,
     lamps: [f32; 4],
     frame: [u32; 4],
 }
@@ -28,7 +28,7 @@ struct TraceU {
 pub(crate) struct ProbeFrame<'a> {
     pub camera: glam::Vec3,
     /// rt_light.wgsl's `HitLight`.
-    pub lit: [[f32; 4]; 5],
+    pub lit: crate::rt_hit_light::HitLightU,
     pub lamps: u32,
     pub lamps_shadowed: bool,
     /// The rays' reach (m).

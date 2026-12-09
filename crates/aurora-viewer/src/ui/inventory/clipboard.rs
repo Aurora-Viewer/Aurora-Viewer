@@ -227,6 +227,14 @@ pub(super) fn list_focused_recently(ctx: &egui::Context) -> Option<bool> {
         .map(|(_, explorer)| explorer)
 }
 
+/// A list that had the keyboard in the frame just drawn, for the tests of
+/// the keys it keeps.
+#[cfg(test)]
+pub(super) fn focus_list_for_test(ctx: &egui::Context, explorer: bool) {
+    let now = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+    ctx.data_mut(|d| d.insert_temp(list_focused_id(), (now, explorer)));
+}
+
 pub(super) fn list_has_focus(ui: &egui::Ui, st: &InventoryUi) -> bool {
     ui.is_enabled()
         && st.dialog.is_none()
@@ -363,7 +371,7 @@ pub(super) fn list_focus(ui: &mut egui::Ui, st: &mut InventoryUi, height: f32) {
     }
 }
 
-pub(super) fn copy_allowed(inv: &Inventory, ids: &[Uuid]) -> bool {
+pub(crate) fn copy_allowed(inv: &Inventory, ids: &[Uuid]) -> bool {
     !ids.is_empty()
         && ids.iter().all(|id| {
             inv.folders.contains_key(id)
@@ -465,7 +473,7 @@ pub fn appearance_request(
 
 /// Whether Paste (not as link) into `to` would go through: the outfit rules
 /// for the outfit folders, the inventory's elsewhere.
-pub(super) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: &InventoryPreferences, facts: &Facts) -> bool {
+pub(crate) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: &InventoryPreferences, facts: &Facts) -> bool {
     if rules::received_purchase_folder(inv, to) {
         return !st.cut && rules::received_purchase_copy_allowed(inv, &st.clipboard, to);
     }
@@ -477,7 +485,7 @@ pub(super) fn paste_allowed(inv: &Inventory, st: &InventoryUi, to: Uuid, prefs: 
     }
 }
 
-pub(super) fn paste(
+pub(crate) fn paste(
     inv: &Inventory,
     to: Uuid,
     links: bool,
@@ -1246,6 +1254,8 @@ mod tests {
         output: egui::FullOutput,
         time: f64,
         classic: bool,
+        cues: crate::ui::sound_cues::SoundCues,
+        sounds: Vec<crate::ui_sound::UiSound>,
     }
 
     impl Harness {
@@ -1292,6 +1302,8 @@ mod tests {
                 output: Default::default(),
                 time: 0.0,
                 classic: true,
+                cues: Default::default(),
+                sounds: Vec::new(),
             };
             harness.st.show_original(&harness.world.inventory, id(8100));
             harness.st.expand_all = Some(true);
@@ -1315,32 +1327,34 @@ mod tests {
             self.st.clipboard_input(&events);
             self.time += 0.3;
             let mut actions = Vec::new();
-            self.output = headless_output(self.ctx.run_ui(
-                egui::RawInput {
-                    screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
-                    events,
-                    time: Some(self.time),
-                    ..Default::default()
-                },
-                |ui| {
-                    actions = show(
-                        ui.ctx(),
-                        &crate::theme::Theme::default().palette(),
-                        &Icons::default(),
-                        &mut self.world,
-                        &mut self.st,
-                        self.prefs.dual_panel.then_some(&mut self.dual),
-                        &mut self.prefs,
-                        &mut true,
-                        false,
-                        &Default::default(),
-                        &Default::default(),
-                        &Default::default(),
-                        &Default::default(),
-                        self.classic,
-                    );
-                },
-            ));
+            let raw = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(Pos2::ZERO, egui::vec2(1600.0, 1000.0))),
+                events,
+                time: Some(self.time),
+                ..Default::default()
+            };
+            self.cues.before(&self.ctx, &raw);
+            self.output = headless_output(self.ctx.run_ui(raw, |ui| {
+                self.cues.pass_start(ui.ctx());
+                actions = show(
+                    ui.ctx(),
+                    &crate::theme::Theme::default().palette(),
+                    &Icons::default(),
+                    &mut self.world,
+                    &mut self.st,
+                    self.prefs.dual_panel.then_some(&mut self.dual),
+                    &mut self.prefs,
+                    &mut true,
+                    false,
+                    &Default::default(),
+                    &Default::default(),
+                    &Default::default(),
+                    &Default::default(),
+                    self.classic,
+                );
+            }));
+            self.sounds
+                .extend(self.cues.after(&self.ctx, &self.output.platform_output.events, true));
             self.st.clipboard_output(&self.output.platform_output.commands);
             actions
         }
@@ -1562,6 +1576,62 @@ mod tests {
                     assert!(h.st.selection.is_empty(), "{classic}, {width}");
                     assert!(h.st.anchor.is_none(), "Shift must not extend a cleared selection");
                 }
+            }
+        }
+    }
+
+    /// The rows click like LLFolderViewItem::handleMouseDown /
+    /// handleRightMouseDown, once: UISndClick for a left click on a row not
+    /// selected yet, nothing for a left click on the selection, UISndClick
+    /// for a right click, and one UISndClick for a double-click. In both
+    /// styles: the Legacy style's rows are selectable buttons, which egui
+    /// reports clicked on their own.
+    #[test]
+    fn a_row_clicks_once_and_only_when_not_selected_yet() {
+        use crate::ui_sound::UiSound;
+        use egui::PointerButton::{Primary, Secondary};
+        let shown = |classic: bool, width: f32| {
+            let mut h = Harness::new();
+            h.classic = classic;
+            super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
+            for _ in 0..4 {
+                h.frame(Vec::new());
+            }
+            h
+        };
+        // `times` clicks of `button` in one frame; the click sounds they play
+        let clicks = |h: &mut Harness, at: Pos2, button, times| {
+            h.sounds.clear();
+            let press = |pressed| Event::PointerButton {
+                pos: at,
+                button,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            let mut events = vec![Event::PointerMoved(at)];
+            for _ in 0..times {
+                events.extend([press(true), press(false)]);
+            }
+            h.frame(events);
+            h.frame(Vec::new());
+            let clicks = h.sounds.iter().filter(|s| matches!(s, UiSound::Click | UiSound::ClickRelease));
+            clicks.copied().collect::<Vec<_>>()
+        };
+        for (classic, width) in [(true, 680.0), (false, 440.0)] {
+            for row in [id(8109), id(8001)] {
+                let mut h = shown(classic, width);
+                let at = h.row(row);
+                assert_eq!(clicks(&mut h, at, Primary, 1), vec![UiSound::Click], "{classic}, {row}");
+                assert!(h.st.selection.contains(&row), "{classic}, {row}");
+                assert_eq!(clicks(&mut h, at, Primary, 1), vec![], "selected: {classic}, {row}");
+                assert_eq!(clicks(&mut h, at, Secondary, 1), vec![UiSound::Click], "right: {classic}, {row}");
+                let mut h = shown(classic, width);
+                let at = h.row(row);
+                assert_eq!(
+                    clicks(&mut h, at, Primary, 2),
+                    vec![UiSound::Click],
+                    "double-click: {classic}, {row}"
+                );
             }
         }
     }
@@ -2242,7 +2312,7 @@ mod tests {
             h.frame(vec![release]);
             h.select(id(8100), false);
             assert!(h.frame(vec![delete_key(Default::default())]).is_empty());
-            assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if *ids == vec![id(8100)]));
+            assert!(matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if *ids == vec![id(8100)]));
         }
     }
 
@@ -2273,7 +2343,11 @@ mod tests {
         h.frame(vec![arrow(true, true)]);
         assert_eq!(h.st.windows[0].state.selection, HashSet::from([first, second]));
         assert_eq!(h.st.selection, main);
-        h.st.windows[0].state.dialog = Some(EditDialog::Delete(vec![first], false));
+        h.st.windows[0].state.dialog = Some(EditDialog::Delete {
+            ids: vec![first],
+            purge: false,
+            from_places: false,
+        });
         h.frame(vec![arrow(true, true)]);
         assert_eq!(h.st.windows[0].state.selection, HashSet::from([first, second]));
     }
@@ -2298,7 +2372,9 @@ mod tests {
                 h.frame(vec![delete_key(Default::default())])
             };
             assert!(actions.is_empty(), "confirmation must precede the move");
-            assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if *ids == vec![received_item]));
+            assert!(
+                matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if *ids == vec![received_item])
+            );
             h.frame(Vec::new());
             let actions = h.click(h.text(aurora_i18n::tr!("common-delete")).center(), Default::default());
             let [InvAction::Delete(deletion)] = &actions[..] else {
@@ -2326,7 +2402,7 @@ mod tests {
         h.select(id(8104), true);
         h.select(id(8109), true);
         assert!(h.frame(vec![delete_key(Default::default())]).is_empty());
-        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if ids.len() == 3));
+        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if ids.len() == 3));
         h.frame(Vec::new());
         let actions = h.click(h.text(aurora_i18n::tr!("common-delete")).center(), Default::default());
         let [InvAction::Delete(deletion)] = &actions[..] else {
@@ -2495,7 +2571,7 @@ mod tests {
         assert!(button.left() - count.right() < 18.0, "the count sits beside the trash button");
         assert!((button.center().y - count.center().y).abs() < 3.0);
         assert!(h.click(button.center(), Default::default()).is_empty());
-        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if *ids == vec![id(8100)]));
+        assert!(matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if *ids == vec![id(8100)]));
         h.frame(Vec::new());
         assert!(
             h.click(h.text(aurora_i18n::tr!("common-cancel")).center(), Default::default())
@@ -2623,7 +2699,9 @@ mod tests {
         h.click(h.row_in(id(8100), &format!("inventory_{window}")), Default::default());
         h.frame(vec![delete_key(Default::default())]);
         assert!(h.st.dialog.is_none());
-        assert!(matches!(&h.st.windows[0].state.dialog, Some(EditDialog::Delete(ids, true)) if *ids == vec![id(8100)]));
+        assert!(
+            matches!(&h.st.windows[0].state.dialog, Some(EditDialog::Delete { ids, purge: true, from_places: false }) if *ids == vec![id(8100)])
+        );
         h.frame(Vec::new());
         let actions = h.click(h.text(aurora_i18n::tr!("ui-inventory-dialogs-purge")).center(), Default::default());
         assert!(
@@ -3203,7 +3281,7 @@ mod tests {
                             if confirm {
                                 assert!(
                                     actions.is_empty()
-                                        && matches!(&h.st.dialog, Some(EditDialog::Delete(ids, false)) if *ids == vec![expected]),
+                                        && matches!(&h.st.dialog, Some(EditDialog::Delete { ids, purge: false, from_places: false }) if *ids == vec![expected]),
                                     "second Delete: {case}"
                                 );
                             } else {

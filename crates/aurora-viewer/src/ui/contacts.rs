@@ -327,13 +327,13 @@ impl ContactsUi {
         self.group_filter = text.to_owned();
     }
 
-    /// "Add..." of the friend list: the resident picker.
+    /// "Add…" of the friend list: the resident picker.
     pub fn pick_new_friend(&mut self) {
         self.pick_for = Some(PickFor::Friend);
         self.picker.open(PICKER_ID, false);
     }
 
-    /// "Become friends" of any menu (AddFriendWithMessage).
+    /// "Add friend" of any menu (AddFriendWithMessage).
     pub fn ask_friendship(&mut self, to: Uuid) {
         self.dialog = Some(Dialog::Friendship {
             to,
@@ -341,7 +341,7 @@ impl ContactsUi {
         });
     }
 
-    /// "Remove this friend" of any menu (RemoveFromFriends).
+    /// "Remove friend" of any menu (RemoveFromFriends).
     pub fn ask_remove_friend(&mut self, id: Uuid) {
         self.dialog = Some(Dialog::RemoveFriends(vec![id]));
     }
@@ -394,7 +394,7 @@ impl ContactsUi {
         self.dialog = Some(Dialog::ModifyRights { friend, rights, grant });
     }
 
-    /// "Add..." of a contact set: the resident picker, several at once.
+    /// "Add…" of a contact set: the resident picker, several at once.
     pub fn pick_for_set(&mut self, set: &str) {
         self.pick_for = Some(PickFor::Set(set.to_owned()));
         self.picker.open(PICKER_ID, true);
@@ -874,10 +874,10 @@ pub fn window(
 
 /// The resident picker of the contacts window: what it was opened for.
 enum PickFor {
-    /// "Add..." of the friend list (LLFloaterAvatarPicker with
+    /// "Add…" of the friend list (LLFloaterAvatarPicker with
     /// isItemsFreeOfFriends).
     Friend,
-    /// "Add..." of a contact set.
+    /// "Add…" of a contact set.
     Set(String),
 }
 
@@ -1344,7 +1344,7 @@ fn friend_menu(
     }
 }
 
-/// "Options..." of the friend list menu: columns, sort, name format,
+/// "Options…" of the friend list menu: columns, sort, name format,
 /// and Legacy list presentation (onColumnDisplayModeChanged keeps one name
 /// column). These options never affect Aurora's rich rows.
 fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut ContactsSettings) {
@@ -2397,34 +2397,22 @@ fn dialogs(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut Contact
             } else {
                 usize::MAX
             };
-            let message_field = matches!(
-                d,
-                Dialog::Friendship { .. } | Dialog::TeleportRequest { .. } | Dialog::OfferTeleport { .. }
-            );
-            let hint = if message_field {
-                aurora_i18n::tr!("ui-contacts-message-hint")
-            } else {
-                aurora_i18n::tr!("ui-contacts-enter-to-confirm")
-            };
-            let buf = match d {
+            // (a message may stay empty; a set's or an alias's name may not)
+            let (buf, optional) = match d {
                 Dialog::Friendship { message, .. } | Dialog::TeleportRequest { message, .. } | Dialog::OfferTeleport { message, .. } => {
-                    message
+                    (message, true)
                 }
-                Dialog::AddSet(s) => s,
-                Dialog::SetAlias { alias, .. } => alias,
+                Dialog::AddSet(s) => (s, false),
+                Dialog::SetAlias { alias, .. } => (alias, false),
                 _ => unreachable!("dialog without input"),
             };
-            let r = ui
-                .add(
-                    egui::TextEdit::singleline(buf)
-                        .char_limit(limit)
-                        .desired_width(f32::INFINITY)
-                        .hint_text(hint.to_owned()),
-                )
-                .on_hover_text(aurora_i18n::tr!("ui-contacts-enter-to-confirm"));
-            // Enter while the field has focus (or just gave it up) confirms —
-            // same pattern as script search. Relying on lost_focus alone missed
-            // presses that left the field focused, so Send never ran.
+            let mut field = egui::TextEdit::singleline(buf).char_limit(limit).desired_width(f32::INFINITY);
+            if optional {
+                field = field.hint_text(aurora_i18n::tr!("ui-contacts-message-optional-hint"));
+            }
+            let r = ui.add(field).on_hover_text(aurora_i18n::tr!("ui-contacts-enter-confirms-tip"));
+            // Enter in the field answers as the main button does, whether
+            // the field still holds the focus or has just given it up
             if (r.has_focus() || r.lost_focus()) && widgets::enter_pressed(ui) {
                 done = Some(true);
             }

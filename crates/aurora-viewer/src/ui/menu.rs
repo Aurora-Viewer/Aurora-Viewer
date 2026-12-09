@@ -357,6 +357,8 @@ pub fn context_menu_also(resp: &egui::Response, p: &Palette, also: bool, body: i
 /// A context menu owned by a containing view instead of a transient row.
 /// Its caller opens `id` in popup memory and retains the original position.
 pub fn context_menu_at(ui: &Ui, id: Id, pos: egui::Pos2, p: &Palette, body: impl FnOnce(&mut Ui)) -> bool {
+    // egui places a position on the screen: through `ui`'s scale (`bar_scale`)
+    let pos = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), egui::Rect::from_pos(pos)).min;
     context_menu_popup(
         Popup::new(id, ui.ctx().clone(), pos, ui.layer_id())
             .kind(PopupKind::Menu)
@@ -370,26 +372,52 @@ pub fn context_menu_at(ui: &Ui, id: Id, pos: egui::Pos2, p: &Palette, body: impl
 
 /// Moving or resizing any window dismisses menus at once, as the Legacy Viewer's
 /// LLMenuHolderGL::handleMouseDown does before LLDragHandle/LLResizeBar take
-/// capture (indra/llui/llmenugl.cpp, lldraghandle.cpp, llresizebar.cpp). Check
-/// before painting, including menus drawn before the window being moved or
-/// resized and menus with external state.
+/// capture (indra/llui/llmenugl.cpp, lldraghandle.cpp, llresizebar.cpp), and so
+/// does a command that closes them (`hide_menus`). Check before painting,
+/// including menus drawn before the window being moved or resized and menus
+/// with external state.
 pub(crate) fn dismiss_on_window_change(ctx: &egui::Context) -> bool {
-    let changed = ctx
-        .data(|d| d.get_temp::<u64>(Id::unique("menus_native_window_change")))
+    let hidden = ctx
+        .data(|d| d.get_temp::<u64>(hidden_through_id()))
         .is_some_and(|frame| ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) <= frame);
-    if !changed && !super::widgets::window_dragging(ctx) {
+    if !hidden && !super::widgets::window_dragging(ctx) {
         return false;
     }
     Popup::close_all(ctx);
     true
 }
 
+/// egui temp data: the last frame menus are dismissed in.
+fn hidden_through_id() -> Id {
+    Id::unique("menus_hidden_through")
+}
+
+/// Close every open menu, including externally owned ones, until the end of
+/// the frame `through` (all its layout passes).
+fn hide_menus_through(ctx: &egui::Context, through: u64) {
+    ctx.data_mut(|d| d.insert_temp(hidden_through_id(), through));
+    Popup::close_all(ctx);
+}
+
+/// The last frame `hide_menus` or a window change dismisses menus in.
+#[cfg(test)]
+pub(crate) fn hidden_through(ctx: &egui::Context) -> Option<u64> {
+    ctx.data(|d| d.get_temp::<u64>(hidden_through_id()))
+}
+
 /// Native move/resize events arrive between egui frames. Keep dismissal through
 /// the next frame and all its layout passes, including externally owned menus.
 pub(crate) fn window_geometry_changed(ctx: &egui::Context) {
-    let through = ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1;
-    ctx.data_mut(|d| d.insert_temp(Id::unique("menus_native_window_change"), through));
-    Popup::close_all(ctx);
+    hide_menus_through(ctx, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT) + 1);
+}
+
+/// Close every open menu, the world's pie and list menus included, for the
+/// rest of this frame: the Second Life viewer's and Firestorm's
+/// LLMenuHolderGL::hideMenus (indra/llui/llmenugl.cpp), called by a command
+/// run while a menu is open. Call it before the menus are drawn this frame; a
+/// menu opened in a later frame stays open.
+pub(crate) fn hide_menus(ctx: &egui::Context) {
+    hide_menus_through(ctx, ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT));
 }
 
 fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: impl FnOnce(&mut Ui)) -> bool {
@@ -523,8 +551,9 @@ pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p
         )
     });
     // top-left corner at the pointer, moved back into the window when it
-    // does not fit (LLMenuGL::showPopup), with last frame's size
-    let mut pos = pos;
+    // does not fit (LLMenuGL::showPopup), with last frame's size; on the
+    // screen, from the bars' own points (`bar_scale`)
+    let mut pos = crate::ui::bar_scale::to_screen_pos(ctx, pos);
     if let Some(r) = ctx.read_response(id) {
         let screen = ctx.content_rect();
         pos.x = pos.x.min(screen.right() - r.rect.width()).max(screen.left());
@@ -899,6 +928,7 @@ pub(crate) fn choice_panel(ui: &Ui, p: &Palette, id: Id, pos: egui::Pos2, open: 
     // Register the child in egui's menu hierarchy so a click in its name
     // field does not dismiss the menu being edited underneath it.
     egui::containers::menu::MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+    let pos = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), egui::Rect::from_pos(pos)).min;
     Popup::new(id, ui.ctx().clone(), PopupAnchor::Position(pos), ui.layer_id())
         .kind(PopupKind::Menu)
         .align(egui::RectAlign::BOTTOM_START)
@@ -919,7 +949,7 @@ pub(crate) fn settings_panel(ui: &Ui, p: &Palette, id: Id, body: impl FnOnce(&mu
             state.open_item = Some(id);
         }
     });
-    let anchor = ui.min_rect().expand(4.0);
+    let anchor = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), ui.min_rect().expand(4.0));
     let work = ui.ctx().content_rect();
     let left = anchor.left() - work.left() - 8.0;
     let right = work.right() - anchor.right() - 8.0;
@@ -1204,24 +1234,52 @@ pub fn check_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bo
     clicked && enabled
 }
 
+/// Check entry that closes the menu only when it turns on, and leaves it
+/// open, redrawn with the new state, when it turns off ("Lock interface":
+/// unlocking shows the rows the lock hid, human request, 2026-11-29).
+pub fn check_closes_on(ui: &mut Ui, p: &Palette, icon: &str, label: &str, checked: bool) -> bool {
+    let response = row(ui, p, icon, label, true, End::Check(checked), false);
+    if checked {
+        // a menu that closes on any click stays open for this row
+        let key = keep_open_id(ui.layer_id());
+        let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        ui.ctx().data_mut(|d| d.insert_temp(key, (frame, response.rect)));
+    }
+    let clicked = response.clicked();
+    if clicked && !checked && !super::toolbar::commands::scanning() {
+        ui.close();
+    }
+    clicked
+}
+
 /// Check entry that leaves the menu open (several options in a row, like
 /// the blocked properties of a block list entry).
 pub fn toggle(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool) -> bool {
     toggle_keys(ui, p, icon, label, on, "")
 }
 
+/// `toggle` with a tooltip.
+pub fn toggle_tip(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, tip: &str) -> bool {
+    toggle_row(ui, p, icon, label, on, "").on_hover_text(tip).clicked()
+}
+
 /// `toggle` with the keys of its shortcut (an empty `keys` shows none).
 pub fn toggle_keys(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, keys: &str) -> bool {
+    toggle_row(ui, p, icon, label, on, keys).clicked()
+}
+
+/// The row of `toggle_keys` and `toggle_tip`: flips `on` when clicked.
+fn toggle_row(ui: &mut Ui, p: &Palette, icon: &str, label: &str, on: &mut bool, keys: &str) -> egui::Response {
     let end = if keys.is_empty() {
         End::Check(*on)
     } else {
         End::CheckKeys(*on, keys)
     };
-    let clicked = row(ui, p, icon, label, true, end, false).clicked();
-    if clicked {
+    let resp = row(ui, p, icon, label, true, end, false);
+    if resp.clicked() {
         *on = !*on;
     }
-    clicked
+    resp
 }
 
 /// Entry that leaves the menu open (a step before the menu's own action,
