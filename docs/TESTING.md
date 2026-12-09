@@ -6096,6 +6096,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
+| `AURORA_DEMO_DOME=<radius>` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895) |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |
 | `AURORA_DEMO_LEGACY_BUMP=1` or `matrix` | Legacy bump presets and normal-map precedence; `matrix` covers all four Shininess levels |
@@ -6300,6 +6301,17 @@ both open states and the selection count. Capture at frame 620.
   is over the other on both sides; with the sorted one
   (`AURORA_BLEND_ORDER=0`) one side of each crossing is wrong. The strings behind several curtains glow less than
   those in front. `AURORA_DEMO_POS="x,y"` moves the hall.
+- **`AURORA_DEMO_DOME=<radius>`** (`demo_dome.rs`): a sculpted sphere of
+  64 by 64 faces around the plaza, opaque, its faces looking inwards, as
+  residents build sky domes and backdrops (#3895). With
+  `AURORA_DEMO_TOD=5`, `AURORA_DEMO_SUN=200,40`, `AURORA_DEMO_DOME=60`,
+  `AURORA_DEMO_TURN=40` and `AURORA_RT_SHADOWS=0`: the plaza is in the sun
+  and the dome's wall is evenly lit on the side away from the sun. With
+  `AURORA_SHADOW_LEGACY=sides` the whole plaza is in the dome's shade;
+  with `AURORA_RT_AB=beside,off` dark bands follow the edges of the
+  wall's facets near its edge of shade (the contact shadows; none with
+  `AURORA_CONTACT_SHADOWS=0`). A radius of a few hundred metres takes the
+  dome out of the shadow maps' range on the sun's side.
 - **`AURORA_DEMO_SHEER=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears two rigged shells around the torso, 1.5 cm apart: a
   white dress whose alpha wavers between 0.25 and 0.75 from one 4-texel
@@ -15118,6 +15130,12 @@ What the inventory must show with these scenarios:
     contact shadow of its own mesh as before: dark triangles in steps
     along the edge of shade of a rounded mesh, an avatar's chest or a
     dress (the demo under `AURORA_DEMO_SHEER`).
+  - `beside` (ray tracing or not): a surface the light skims takes no
+    contact shadow from the next face round its own hollow, one turned
+    from the light within 30 degrees of it (contact_shadows.wgsl
+    `on_rounding`), then that shadow as before: dark bands along the
+    edges of the facets of a sky dome's wall seen from inside (the demo
+    under `AURORA_DEMO_DOME`).
   - `own`: a ray from a face turned from the light goes through the faces
     of its own mesh that it meets from behind only within 2 of their
     longest sides (rt_common.wgsl `own_rounding`), then within 4 m as
@@ -15146,7 +15164,7 @@ What the inventory must show with these scenarios:
     each other along the crease between them (the demo under
     `AURORA_DEMO_NEON_ROOM`).
 
-  `AURORA_RT_AB=both+turned+own+glow+crease,8` alternates all of them. A
+  `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
   name in `ab` and keeps its old path behind it.
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
@@ -17290,7 +17308,7 @@ What the inventory must show with these scenarios:
   view. To be seen with `AURORA_DEMO_ALTITUDE=2085` and
   `AURORA_DEMO_CAMERA=drift,690,420,84` on consecutive screenshots (frames
   800 to 899): the edge of the panel drifts steadily, or jitters with `0`.
-- **`AURORA_SHADOW_LEGACY=1|splits|separate|ab|merge`**: to compare the
+- **`AURORA_SHADOW_LEGACY=1|splits|separate|ab|merge|sides|sides-ab`**: to compare the
   image and the measurements of the shadows. By default, each cascade only
   draws the objects whose shadow can fall on what the view reads in it
   (`aurora-render/src/shadow_cull.rs`), the opaque faces are drawn without
@@ -17314,6 +17332,14 @@ What the inventory must show with these scenarios:
     centre of each texel of the coarser one, where a draw would have
     sampled the object). The alpha-tested faces are drawn in every cascade
     as before, since a finer map cuts their texture out differently.
+  - `sides`: every face casts from both its sides, as before. By default
+    a one-sided face casts from its side turned to the light only, as the
+    Second Life viewer's shadow maps (`LLPipeline::renderShadow`) and as
+    the traced shadows: the sun comes in through a dome or a backdrop
+    whose faces look inwards (#3895, the demo under `AURORA_DEMO_DOME`).
+    `sides-ab`: with `AURORA_PROFILE=1`, two seconds of each
+    (`shadow_path=both-sides|new`). Expected image difference: none but
+    the shade of faces lit from behind.
   - `1`: the old path. All the objects of each cascade's square, all the
     faces with the alpha test, and the cascade chosen from the distance
     interpolated between the vertices of the triangle.
