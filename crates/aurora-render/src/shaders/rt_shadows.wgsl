@@ -43,8 +43,9 @@ struct Params {
     // reach (m), w: 1 when the avatars' top level is traced.
     mode: vec4<f32>,
     // x: the tangent of the disc's radius (0: sharp), y: the frame's number,
-    // z: 1 when the glass has a traversal of its own (rt_sun_ray.wgsl
-    // `sun_ray`).
+    // z: 1 when the glass has a traversal of its own on the sun's rays
+    // (rt_sun_ray.wgsl `sun_ray`), w: the frame's number for the tiles
+    // that count what their rays meet (`glass_tile_counts`).
     soft: vec4<f32>,
 };
 
@@ -56,6 +57,15 @@ struct Params {
 // The avatars and what they wear, posed (rt_pose.wgsl).
 @group(0) @binding(5) var posed_tlas: acceleration_structure;
 @group(0) @binding(6) var out_glass: texture_storage_2d<rgba16float, write>;
+// What the rays of the counted tiles met (rt_sun_ray.wgsl
+// `glass_tile_counts`), for rt_shadows.rs `GlassRays`
+// to choose how the glass is traced: `GLASS_SLOTS` times the rays whose
+// glass rode along, those of them that nothing stopped, and the panes
+// they weighed on their way. Over several words, so that the
+// threads that count do not all wait on the same ones. (The lamps' rays'
+// counts follow, then the sun's further rays': rt_lights.wgsl `glass_tally`.)
+@group(0) @binding(7) var<storage, read_write> glass_tally: array<atomic<u32>>;
+const GLASS_SLOTS: u32 = 8u;
 
 @compute @workgroup_size(8, 8)
 fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
@@ -100,7 +110,21 @@ fn cs_trace(@builtin(global_invocation_id) id: vec3<u32>) {
     let dir = sun_direction(params.light.xyz, params.soft.x, disc_point(id.xy, u32(params.soft.y)));
     var far = 0.0;
     var shift = 0.0;
-    let sun = sun_ray(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, params.soft.z > 0.5, &far, &shift);
+    // (a counted tile's glass rides along whatever the choice, to say what
+    // the rays meet: the light is the same either way)
+    let counted = glass_tile_counts(id.xy, u32(params.soft.w));
+    glass_weighed = 0u;
+    let sun = sun_ray(origin, n, dir, dist, params.mode.z, params.mode.w > 0.5, params.soft.z > 0.5 && !counted, &far, &shift);
+    if (counted && glass_rode) {
+        let slot = 3u * (((id.x / 8u) * 7u + (id.y / 8u) * 13u) % GLASS_SLOTS);
+        atomicAdd(&glass_tally[slot], 1u);
+        if (sun.w > 0.5) {
+            atomicAdd(&glass_tally[slot + 1u], 1u);
+        }
+        if (glass_weighed > 0u) {
+            atomicAdd(&glass_tally[slot + 2u], glass_weighed);
+        }
+    }
     let shadow = 1.0 - sun.w;
     // how wide the penumbra of what stopped the ray is here, for
     // rt_lights.wgsl to tell a sharp shadow from a soft one, and in alpha

@@ -55,7 +55,7 @@ fn shadow_haste(shift: f32, penumbra: f32, pixel: f32) -> f32 {
 // since last frame where the ray met it (m, rt_common.wgsl `caster_shift`),
 // where it is one of the posed level's (an avatar, what it wears, a part
 // that moves); left as it is otherwise. `apart`: the glass has a traversal
-// of its own (rt_shadows.rs `GLASS_APART_FROM`).
+// of its own (rt_shadows.rs `GlassRays`).
 fn sun_ray(
     origin: vec3<f32>,
     n: vec3<f32>,
@@ -79,12 +79,13 @@ fn sun_ray(
     // every pane on its way. One traversal of each level instead of two.
     // Not for a curved pixel, whose ray meets the faces from both sides
     // where the panes are met from their front (`SHADOW_CULL`): its glass
-    // keeps a ray of its own. Nor where the scene holds much glass
-    // (`apart`): there most rays are stopped by an opaque face, and the
-    // panes they met on the way were weighed for nothing; the glass's own
-    // ray is traced only where nothing stopped the first, and meets the
-    // same panes.
+    // keeps a ray of its own. Nor where the rays weigh many panes on their
+    // way (`apart`, chosen from what the counted rays met: rt_shadows.rs
+    // `GlassRays`): a pane costs less to a ray that meets nothing else, so
+    // the glass's own ray is traced where nothing stopped the first, and
+    // meets the same panes.
     let own_ray = curved || apart;
+    glass_rode = !own_ray;
     let ray = RayDesc(flags, select(SOLID | GLASS, SOLID, own_ray), 0.0, reach, origin, dir);
     // the masked and blended layers lying on the pixel's surface cast
     // nothing on it, as in the shadow maps (rt_view.wgsl `lies_on`); none
@@ -154,6 +155,23 @@ fn sun_ray(
 // traces them (rt_lights.wgsl `sun_more_tally`).
 var<private> sun_met_mask: bool;
 
+// How many panes of glass the sun's or a lamp's ray weighed since this was
+// last set to 0 (`sun_meets`, rt_lights.wgsl `lamp_meets`), and whether
+// the glass rode along with that ray's opaque faces: what the counted rays
+// tell rt_shadows.rs `GlassRays`, which chooses between the two ways.
+var<private> glass_weighed: u32;
+var<private> glass_rode: bool;
+
+// Whether the tile of 8 pixels that holds `id` counts what its rays meet
+// this frame: one in sixty-four, others each frame, so that the counts
+// are of the whole view within a few frames. Whole tiles: the threads of a
+// group wait for the slowest, and a counted pixel among others would slow
+// them all.
+fn glass_tile_counts(id: vec2<u32>, frame: u32) -> bool {
+    let tile = id / 8u;
+    return (((tile.x * 0x9E3779B1u) ^ (tile.y * 0x85EBCA77u) ^ (frame * 0xC2B2AE3Du)) >> 26u) == 0u;
+}
+
 fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32, curved: bool, glass: ptr<function, vec3<f32>>) -> bool {
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || lies_on(c, posed, dir, flat, lying)) {
         return false;
@@ -161,6 +179,7 @@ fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, l
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
     if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u) {
         *glass *= glass_passes(c, posed, dir);
+        glass_weighed += 1u;
         return false;
     }
     if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_MASK) != 0u) {
