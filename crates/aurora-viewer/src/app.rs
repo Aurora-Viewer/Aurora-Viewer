@@ -12020,6 +12020,7 @@ impl App {
                 _ => {}
             }
         }
+        self.updater.on_login_screen = matches!(self.screen, Screen::Login);
         if self.updater.poll(&mut self.settings, &mut self.login_info, self.net.runtime()) {
             self.shutdown(event_loop);
             return;

@@ -5,7 +5,8 @@ screen immediately. Its button stays disabled during the initial check
 (eight seconds at most), then if the update is required. The check itself
 may take up to a minute on a slow link ([#4168](https://github.com/Aurora-Viewer/Aurora-Viewer/issues/4168)):
 past the eight seconds the login is free, and a required update it finds
-later still disables the button. The release list is read compressed. The reason is
+later still disables the button; once in world, its answer comes as the
+periodic check's notice. The release list is read compressed. The reason is
 shown under the button and also applies to Enter and to accepting the terms.
 Only stable SemVer tags are considered, plus the betas on the Beta channel
 (below); drafts, other pre-releases and `assets-1` are ignored. The Git

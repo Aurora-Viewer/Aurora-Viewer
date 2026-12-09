@@ -159,6 +159,10 @@ pub struct Updater {
     /// When that check started: the login waits for it [`LOGIN_WAIT`] at
     /// most, while the check itself goes on up to [`CHECK_TIMEOUT`].
     policy_since: Option<Instant>,
+    /// The login screen is shown (the app sets it before each `poll`). A
+    /// check at launch that ends once the login has gone on answers like a
+    /// periodic one: a notice, never the update window over the world.
+    pub on_login_screen: bool,
     cancel: Cancel,
     prepared: Option<Workspace>,
     /// The number of the last check started (`Event::Checked`).
@@ -219,6 +223,7 @@ impl Updater {
             rollback_reason,
             policy_pending: false,
             policy_since: None,
+            on_login_screen: true,
             cancel: Cancel::default(),
             prepared: None,
             generation: 0,
@@ -450,6 +455,19 @@ impl Updater {
                 Event::Checked { result, blocked, .. } if self.quiet_check => {
                     self.quiet_check = false;
                     self.last_check = Some(Instant::now());
+                    self.quiet_result(result, blocked, settings, info, runtime);
+                }
+                // the check at launch ended after the login went on past its
+                // wait (#4168): no window over the world, a notice instead
+                Event::Checked { result, blocked, .. } if !self.manual && !self.rollback_notice && !self.on_login_screen => {
+                    self.last_check = Some(Instant::now());
+                    self.policy_pending = false;
+                    if matches!(self.state, State::Checking) {
+                        self.state = State::Idle;
+                    }
+                    if result.is_err() {
+                        info.version = VersionState::Failed;
+                    }
                     self.quiet_result(result, blocked, settings, info, runtime);
                 }
                 Event::Checked {
@@ -971,6 +989,29 @@ mod tests {
         checked(&updater, Ok(Some(release("v0.3.0", true))));
         updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
         assert!(updater.required() && updater.blocks_login(), "a late required update still blocks");
+    }
+
+    /// #4168: a check at launch that ends once the session has started
+    /// gives a notice, never the update window over the world.
+    #[test]
+    fn a_late_launch_check_in_world_gives_a_notice_not_the_window() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
+        let mut updater = Updater::new(rt.handle(), Channel::Stable);
+        updater.policy_pending = true;
+        updater.policy_since = Some(Instant::now() - LOGIN_WAIT);
+        updater.state = State::Checking;
+        updater.on_login_screen = false;
+        checked(&updater, Ok(Some(release("v0.3.0", true))));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(!updater.open, "no window over the world");
+        assert!(updater.take_notice().is_some(), "a notice instead");
+        assert!(!updater.policy_pending && matches!(updater.state, State::Offer));
+        // a failure in world says nothing
+        updater.state = State::Checking;
+        updater.policy_pending = true;
+        checked(&updater, Err(Failure::Network));
+        updater.poll(&mut Settings::default(), &mut LoginInfo::preview_release("0.2.0"), rt.handle());
+        assert!(!updater.open && !updater.policy_pending);
     }
 
     #[test]
