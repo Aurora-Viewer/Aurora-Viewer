@@ -1,10 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
-//   newview/llagent.cpp, newview/llagent.h, newview/llagentlanguage.cpp,
+//   [Firestorm] newview/llagent.cpp, newview/llagent.h,
+//   newview/llagentlanguage.cpp,
 //   newview/llagentlanguage.h, newview/llappearancemgr.cpp,
 //   newview/llappearancemgr.h, newview/llappviewer.cpp, newview/llappviewer.h,
 //   llmessage/llassetstorage.cpp, llmessage/llassetstorage.h,
@@ -61,7 +62,10 @@
 //   newview/llviewercamera.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//   [Second Life viewer] newview/llappviewer.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
 //     Copyright (C) 2013 Liru Færs
 //     originally LGPL 2.1 or later
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -848,15 +852,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
         sh.stats.loop_busy(woke);
     }
     s.object_cache.save();
-    // Close every circuit politely.
-    for (addr, sim) in s.sims.iter_mut() {
-        let m = CloseCircuit::default();
-        let _ = sim.circuit.send(&s.sock, &s.sh.stats, &m, false);
-        log::debug!("closed circuit {addr}");
-    }
-    sh.stats.sim_count.store(0, Ordering::Relaxed);
-    *sh.stats.simulator_motion.lock() = Default::default();
-    sh.stats.simulators.lock().clear();
+    s.end();
     // The next session reads the files this one leaves.
     s.object_cache.flush().await;
 }
@@ -942,6 +938,28 @@ impl Session<'_> {
         if let Some(a) = self.main {
             self.send(a, msg, reliable);
         }
+    }
+
+    /// Once the session's loop is over (logout, lost connection, login
+    /// abandoned, arrival timed out): the circuits end here. The Second Life
+    /// viewer never sends CloseCircuit (it only handles one, close_circuit
+    /// in llmessage/message.cpp): its quit relies on LogoutRequest and
+    /// LogoutReply (LLAppViewer::sendLogoutRequest, process_logout_reply's
+    /// forceQuit), and LLMessageSystem::disableCircuit forgets a circuit
+    /// locally. Aurora sent one on every circuit, which made a simulator
+    /// drop the agent or its child presence at once where it would have
+    /// timed them out (#5950). What it still sends is the last ack pass of
+    /// the frame that ended the session ([`Circuit::flush_collected_acks`]):
+    /// the acks that waited past the collection time, as PacketAck.
+    fn end(&mut self) {
+        let now = Instant::now();
+        for (addr, sim) in &mut self.sims {
+            let acked = sim.circuit.flush_collected_acks(now, &self.sock, &self.sh.stats);
+            log::debug!("circuit {addr} ended{}", if acked { " (its last acks sent)" } else { "" });
+        }
+        self.sh.stats.sim_count.store(0, Ordering::Relaxed);
+        *self.sh.stats.simulator_motion.lock() = Default::default();
+        self.sh.stats.simulators.lock().clear();
     }
 
     /// LLAppViewer::sendLogoutRequest: the region ends this session.
@@ -8683,6 +8701,80 @@ mod script_dialog_tests {
                 return packet.decode().expect("LogoutRequest");
             }
         }
+    }
+
+    /// #5950: a logout asks the agent's region with LogoutRequest; once its
+    /// LogoutReply ends the session, no region gets a CloseCircuit. The
+    /// last ack pass sends only the acks that waited past the collection
+    /// time (LLCircuit::sendAcks): the neighbour's old one goes out as a
+    /// PacketAck, the LogoutReply's own, just collected, does not.
+    #[tokio::test]
+    async fn the_end_of_a_session_sends_no_close_circuit() {
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = UdpSocket::bind("127.0.0.1:0").await.expect("main simulator");
+        let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+        let (main_addr, neighbour_addr) = (main.local_addr().expect("main"), neighbour.local_addr().expect("neighbour"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        sock.writable().await.expect("socket ready");
+        /// What a region receives within a short wait: each packet's message
+        /// and the ids a PacketAck acknowledges.
+        async fn received_by(sim: &UdpSocket) -> Vec<(aurora_msg::MsgId, Vec<u32>)> {
+            let mut packets = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(300), sim.recv_from(&mut datagram)).await {
+                let packet = parse_packet(&datagram[..size]).expect("datagram");
+                let acked = if packet.id == PacketAck::ID {
+                    packet
+                        .decode::<PacketAck>()
+                        .expect("PacketAck")
+                        .packets
+                        .iter()
+                        .map(|p| p.id)
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                packets.push((packet.id, acked));
+            }
+            packets
+        }
+        let sims = [(main_addr, Sim::new(main_addr, 10)), (neighbour_addr, Sim::new(neighbour_addr, 20))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        session.sh.stats.sim_count.store(2, Ordering::Relaxed);
+        // a reliable message from the neighbour, acked long ago by now
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&SimulatorViewerTimeMessage::default(), 41, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, neighbour_addr);
+        let neighbour_circuit = &mut session.sims.get_mut(&neighbour_addr).expect("neighbour").circuit;
+        assert_eq!(neighbour_circuit.pending_ack_count(), 1);
+        neighbour_circuit.date_acks(Instant::now().checked_sub(Duration::from_secs(1)).expect("uptime"));
+
+        session.on_command(NetCommand::Logout);
+        logout_request_from(&main).await;
+        let mut reply = LogoutReply::default();
+        reply.agent_data.agent_id = Uuid::from_u128(1);
+        reply.agent_data.session_id = Uuid::from_u128(2);
+        reply.inventory_data.push(Default::default());
+        let mut bytes = Vec::new();
+        aurora_msg::build_packet(&reply, 7, true, false, &[], &mut bytes);
+        session.on_datagram(&bytes, main_addr);
+        assert!(session.finished);
+        assert!(received.try_iter().any(|(_, event)| matches!(event, NetEvent::LoggedOut)));
+        assert_eq!(session.sims[&main_addr].circuit.pending_ack_count(), 1, "the reply's ack waits");
+        session.end();
+
+        let to_main = received_by(&main).await;
+        let to_neighbour = received_by(&neighbour).await;
+        for (name, packets) in [("main", &to_main), ("neighbour", &to_neighbour)] {
+            assert!(
+                packets.iter().all(|(id, _)| *id != CloseCircuit::ID && *id != LogoutRequest::ID),
+                "no CloseCircuit, no second LogoutRequest to the {name} region: {packets:?}"
+            );
+        }
+        assert!(to_main.is_empty(), "the LogoutReply's fresh ack goes with the circuit: {to_main:?}");
+        assert_eq!(to_neighbour, [(PacketAck::ID, vec![41])], "the neighbour's waited ack is sent");
+        assert_eq!(sh.stats.sim_count.load(Ordering::Relaxed), 0);
     }
 
     #[tokio::test]
