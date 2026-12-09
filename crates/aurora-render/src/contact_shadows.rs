@@ -477,9 +477,13 @@ fn without_shared(mut src: String) -> String {
         "    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n",
         "    let skip_pixel = sampling_depth[0] >= NEAR_DEPTH || sampling_depth[0] <= FAR_DEPTH;\n    if (skip_pixel) {\n        store_lit(write_xy);\n        return;\n    }\n    let wave = Wave(start_xy, end_xy, xy_delta, x_axis_major, reverse_direction, major_axis_start, ma_light_frac, direction, z_sign);\n",
     );
-    let reads = src.matches("depth_data[sample_index + i]").count();
-    assert_eq!(reads, 3, "contact shadows variant: the shared reads");
-    src = src.replace("depth_data[sample_index + i]", "stored_depth(wave, sample_index + i)");
+    let read = "depth_data[";
+    assert_eq!(src.matches(read).count(), 8, "contact shadows variant: the shared reads");
+    while let Some(at) = src.find(read) {
+        let end = at + src[at..].find(']').expect("contact shadows variant: a read's end");
+        let index = src[at + read.len()..end].to_owned();
+        src.replace_range(at..=end, &format!("stored_depth(wave, {index})"));
+    }
     src.push_str(&include_str!("shaders/contact_shadows_no_shared.wgsl").replace("\r\n", "\n"));
     src
 }
@@ -533,6 +537,21 @@ struct ParamsU {
     light: [f32; 4],
     wave_offset: [i32; 4],
     tuning: [f32; 4],
+    lens: [f32; 4],
+}
+
+/// The shader's `lens` for an image of `size` pixels drawn through `proj`
+/// (off its centre for a tiled photo, jittered under TAA): what a pixel is
+/// of the view's width and height a metre away, and the pixel the camera
+/// looks along (contact_shadows.wgsl `plane_normal`).
+pub(crate) fn lens(proj: Mat4, size: (u32, u32)) -> [f32; 4] {
+    let (w, h) = (size.0 as f32, size.1 as f32);
+    [
+        2.0 / (w * proj.x_axis.x),
+        2.0 / (h * proj.y_axis.y),
+        0.5 * w * (1.0 - proj.z_axis.x),
+        0.5 * h * (1.0 + proj.z_axis.y),
+    ]
 }
 
 /// The light of the frame as Bend takes it: the direction towards it (w =
@@ -905,8 +924,11 @@ impl ContactShadows {
     /// plane is `near` metres away, in an image `scale` times taller than
     /// the viewfinder's view of it (its pipeline, [`Self::prepare`]), before
     /// the encoder runs.
-    pub(crate) fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, t: &Targets, light: [f32; 4], near: f32, scale: f32) {
+    pub(crate) fn write(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, t: &Targets, light: [f32; 4], proj: Mat4, scale: f32) {
         self.prepare(device, scale);
+        // an infinite reversed projection keeps its near plane there
+        // (centred or not: tiled photos)
+        let near = proj.w_axis.z;
         let (w, h) = (t.size.0 as i32, t.size.1 as i32);
         self.list = build_dispatch_list(light, [w, h], [0, 0], [w, h], WAVE_SIZE);
         let occluder = occluder_units(Override::from_env().occluder_depth(), near);
@@ -914,10 +936,18 @@ impl ContactShadows {
         for (i, d) in self.list.dispatches().iter().enumerate() {
             let u = ParamsU {
                 light: self.list.light,
-                // z: 1 for the surfaces turned from the light shadowed as they
-                // were (`AURORA_RT_AB`'s `turned` taken out)
-                wave_offset: [d.wave_offset[0], d.wave_offset[1], i32::from(crate::rt_shadows::ab_turned_off()), 0],
+                // z: what `AURORA_RT_AB` takes out, 1 for the surfaces turned
+                // from the light shadowed as they were (`turned`), 2 for
+                // the faces of a pixel's own rounding casting on it
+                // (`beside`)
+                wave_offset: [
+                    d.wave_offset[0],
+                    d.wave_offset[1],
+                    i32::from(crate::rt_shadows::ab_turned_off()) | i32::from(crate::rt_shadows::ab_beside_off()) << 1,
+                    0,
+                ],
                 tuning: [SURFACE_THICKNESS, BILINEAR_THRESHOLD, SHADOW_CONTRAST, occluder],
+                lens: lens(proj, t.size),
             };
             let at = i * self.stride as usize;
             bytes[at..at + std::mem::size_of::<ParamsU>()].copy_from_slice(bytemuck::bytes_of(&u));
@@ -1280,7 +1310,7 @@ mod tests {
             assert!(!photo.contains(gone), "{gone}");
         }
         assert!(photo.contains(&format!("const SAMPLE_COUNT: i32 = {count};")));
-        assert_eq!(photo.matches("stored_depth(wave, sample_index + i)").count(), 3);
+        assert_eq!(photo.matches("stored_depth(wave, sample_index").count(), 8);
     }
 
     /// Each variant drops what it says and only that (the shaders' own
@@ -1296,7 +1326,7 @@ mod tests {
         for gone in ["var<workgroup>", "workgroupBarrier", "workgroupUniformLoad", "depth_data"] {
             assert!(!no_shared.contains(gone), "{gone}");
         }
-        assert_eq!(no_shared.matches("stored_depth(wave, sample_index + i)").count(), 3);
+        assert_eq!(no_shared.matches("stored_depth(wave, sample_index").count(), 8);
         assert!(variant_source(Variant::Short).contains("const SAMPLE_COUNT: i32 = 16;"));
     }
 
@@ -1312,6 +1342,12 @@ mod tests {
     }
 
     const RIG_DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+    /// The projection the rig's depths are read through: a view 90 degrees
+    /// high, its near plane 0.1 m away.
+    fn rig_proj(w: u32, h: u32) -> Mat4 {
+        glam::camera::rh::proj::directx::perspective_infinite_reverse(std::f32::consts::FRAC_PI_2, w as f32 / h as f32, 0.1)
+    }
 
     impl Rig {
         /// `None` without a GPU. `depth` is the body of a fragment shader
@@ -1468,7 +1504,7 @@ mod tests {
                 },
                 self.extent(),
             );
-            cs.write(&self.device, &self.queue, &t, light, 0.1, scale);
+            cs.write(&self.device, &self.queue, &t, light, rig_proj(w, h), scale);
             let mut encoder = self.device.create_command_encoder(&Default::default());
             cs.encode(&mut encoder, &t, false);
             self.queue.submit([encoder.finish()]);
@@ -1631,6 +1667,79 @@ mod tests {
                 lit,
                 (h as usize - 8) * 52,
                 "{variant:?}: the side that faces the light, away from the box, is lit"
+            );
+        }
+    }
+
+    /// The depth of a valley seen from in front, its crease down the middle
+    /// of a 320 by 192 image and 3 m away: the left side rises towards the
+    /// camera at `left` degrees, the right side at `right`, and a box stands
+    /// on the right side.
+    fn valley(left: f32, right: f32) -> String {
+        format!(
+            "let side = select(vec2<f32>(-sin({r}), cos({r})), vec2<f32>(sin({l}), cos({l})), pos.x < 160.0);
+            let away = -3.0 * side.y / (side.x * (pos.x / 160.0 - 1.0) * (320.0 / 192.0) - side.y);
+            let in_box = pos.x >= 220.0 && pos.x < 240.0 && pos.y >= 80.0 && pos.y < 112.0;
+            return select(0.1 / away, 0.102 / away, in_box);",
+            l = left.to_radians(),
+            r = right.to_radians(),
+        )
+    }
+
+    /// The inside of a rounded shape, as a sky dome's wall seen from its
+    /// platform: the light skims the right side of a shallow valley, 10
+    /// degrees over it, and comes through the back of the left side, whose
+    /// faces follow the right side round (25 degrees between them). The
+    /// right side takes no shadow from the left one (`on_rounding`), which
+    /// drew a dark band along every such crease, and keeps the shadow of the
+    /// box on it. A left side that stands 73 degrees from it is a wall, and
+    /// still shadows its foot.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn a_face_takes_no_shadow_of_the_next_face_round_a_hollow() {
+        let (w, h) = (320u32, 192u32);
+        // the light on the left, a little further from the camera than the
+        // crease's plane
+        let towards_light = Vec3::new(-3f32.to_radians().cos(), 0.0, -3f32.to_radians().sin());
+        let light = (rig_proj(w, h) * towards_light.extend(0.0)).to_array();
+        let at = |x: u32, y: u32| (y * w + x) as usize;
+        let beside = |raw: &[u8]| {
+            (4..h - 4)
+                .flat_map(|y| (162..172).map(move |x| (x, y)))
+                .filter(|&(x, y)| raw[at(x, y)] != 0)
+                .count()
+        };
+        let Some(hollow) = Rig::new(w, h, &valley(12.0, 13.0)) else {
+            return;
+        };
+        let wall = Rig::new(w, h, &valley(60.0, 13.0)).expect("the second depth");
+        for variant in [Variant::Bend, Variant::NoShared] {
+            let (raw, soft) = hollow.run(variant, 1.0, light, 0);
+            // the right side, from two pixels clear of the crease to the box
+            let lit: Vec<(u32, u32)> = (4..h - 4).flat_map(|y| (162..216).map(move |x| (x, y))).collect();
+            let dark = lit.iter().filter(|&&(x, y)| raw[at(x, y)] != 0).count();
+            assert_eq!(
+                dark,
+                0,
+                "{variant:?}: {dark} of {} pixels beside the crease are in contact shadow",
+                lit.len()
+            );
+            let dark = lit.iter().filter(|&&(x, y)| soft[at(x, y)] != 0).count();
+            assert_eq!(
+                dark, 0,
+                "{variant:?}: {dark} pixels beside the crease are in shadow after the filter"
+            );
+            // the box's shadow, right of it
+            let cast = (84..92)
+                .flat_map(|y| (241..246).map(move |x| (x, y)))
+                .filter(|&(x, y)| raw[at(x, y)] > 128)
+                .count();
+            assert!(cast >= 20, "{variant:?}: {cast} of 40 pixels behind the box are in its shadow");
+            let (raw, _) = wall.run(variant, 1.0, light, 0);
+            let foot = beside(&raw);
+            assert!(
+                foot >= 368,
+                "{variant:?}: {foot} of 1840 pixels at the wall's foot are in its shadow"
             );
         }
     }

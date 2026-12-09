@@ -2817,6 +2817,8 @@ struct Ab {
     turned: bool,
     /// `own`: how far a turned face's ray passes the faces of its own mesh.
     own: bool,
+    /// `beside`: the contact shadow of the faces of a pixel's own rounding.
+    beside: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
     /// light's parts (`PART_*`).
     parts: u32,
@@ -2836,6 +2838,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         lift: false,
         turned: false,
         own: false,
+        beside: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -2847,6 +2850,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "lift" => ab.lift = true,
             "turned" => ab.turned = true,
             "own" => ab.own = true,
+            "beside" => ab.beside = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
             "twin" => ab.parts |= PART_TWIN,
@@ -2922,6 +2926,13 @@ fn ab_lift() -> Option<bool> {
 /// (contact_shadows.wgsl `turned_from_light`).
 pub(crate) fn ab_turned_off() -> bool {
     ab_out().is_some_and(|ab| ab.turned)
+}
+
+/// Whether `beside` is taken out this frame: the faces of a pixel's own
+/// rounding, turned from the light, then cast a contact shadow on it as
+/// they did (contact_shadows.wgsl `on_rounding`).
+pub(crate) fn ab_beside_off() -> bool {
+    ab_out().is_some_and(|ab| ab.beside)
 }
 
 /// Whether `own` is taken out this frame: a ray from a face turned from the
@@ -8568,6 +8579,7 @@ mod tests {
             lift: false,
             turned: false,
             own: false,
+            beside: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -8584,14 +8596,16 @@ mod tests {
         assert_eq!(ab_of("lift"), Ok(Ab { lift: true, ..none }));
         assert_eq!(ab_of("turned"), Ok(Ab { turned: true, ..none }));
         assert_eq!(ab_of("own"), Ok(Ab { own: true, ..none }));
+        assert_eq!(ab_of("beside"), Ok(Ab { beside: true, ..none }));
         assert_eq!(
-            ab_of("both+turned+own+glow+crease,8"),
+            ab_of("both+turned+own+beside+glow+crease,8"),
             Ok(Ab {
                 height: true,
                 new: true,
                 lift: false,
                 turned: true,
                 own: true,
+                beside: true,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

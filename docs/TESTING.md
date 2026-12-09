@@ -5129,6 +5129,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_SNOW_DEEP=0\|1` | Deep snow off or on until the Aurora Weather window is used |
 | `AURORA_SNOW_FOOTPRINTS_REACH=<m>` | The footprints' distance (32 to 64 m) until the Aurora Weather window is used |
 | `AURORA_SNOW_DEEP_REACH=<m>` | Deep snow's reach (10 to 40 m) until the Aurora Weather window is used |
+| `AURORA_SNOW_DEPTH=0\|alt` | Deep snow left out of the depth prepass, as it was drawn before (`alt`: in and out every two seconds) |
 | `AURORA_AVATAR_SNOW_RATE=<x>` | Snow on avatars gathers, melts and slides off x times as fast |
 | `AURORA_DEMO_SNOW_ROOF=1` | Four canopies in the snow: plain, open at the top, glass, leaves |
 | `AURORA_DEMO_SNOW_DRIFTS=1\|above\|ridge\|ridge-high` | A pitched roof and a wall in a west wind, where the snow piles up |
@@ -5346,7 +5347,17 @@ both open states and the selection count. Capture at frame 620.
   yellow its upper surface's snow at that edge (cut pixel by pixel where
   the surface ends); white snow is the flat snow on an object's own
   surface. Yellow or green hanging in the air means deep snow took
-  something for ground that is not. `AURORA_THUNDER_AT=<s>` makes one strike
+  something for ground that is not. `AURORA_SNOW_DEPTH=0` draws deep
+  snow as it was before it entered the depth prepass: whole in one pass
+  after the scene copy, so that the occlusion, the contact shadows, the
+  traced sun, lamps and indirect light and the motion read the surface it
+  buries (feet and slabs under the snow show through it under traced
+  lamps; with MSAA the buried ground's flat snow lies over it). `alt`
+  switches between the two every two seconds in one session, to compare
+  them in place; neither is saved. With `AURORA_PROFILE=1`,
+  `g_deep_snow` is the GPU time of its two passes (the depth and the
+  colour); it reads 0 with `AURORA_SNOW_DEPTH=0`, whose single pass is
+  counted with the scene. `AURORA_THUNDER_AT=<s>` makes one strike
   1 km away, `s` seconds after the start, whether Thunder is on or not: its
   flash at once and, for most strikes, a bolt in the sky in its direction,
   then its thunder as sound travels, about 3 s later (heard only with
@@ -6091,6 +6102,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
 | `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
+| `AURORA_DEMO_DOME=<radius>` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895) |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
 | `AURORA_DEMO_BUMP=tall`, `wide` or `sphere` | The normal-mapped test panel stretched 4:1, its normal map denser across or along it; or a low-poly ball with a baked normal map (tangent frame) |
 | `AURORA_DEMO_LEGACY_BUMP=1` or `matrix` | Legacy bump presets and normal-map precedence; `matrix` covers all four Shininess levels |
@@ -6230,10 +6242,10 @@ both open states and the selection count. Capture at frame 620.
 - **`AURORA_DEMO_EDGE_FADE=<seconds>[,<near m>,<far m>]`** (48 and 120 m
   by default): boxes, cylinders, panes of glass and glowing lamps across the
   region, and a draw distance that goes from near to far and back, `seconds`
-  each way, so that they keep coming and going where they stand. Without
-  `AURORA_OBJECT_FADE=1` they appear and vanish at once: the before. With it
-  each takes 0.4 s: look for a smooth fade under TAA and FSR and a still
-  stipple under the others, no hole in a solid object that stays, no glow left
+  each way, so that they keep coming and going where they stand. With
+  `AURORA_OBJECT_FADE=0` they appear and vanish at once: the before. With
+  the fade (the default) each takes 0.4 s: look for a smooth fade under TAA
+  and FSR and a still stipple under the others, no hole in a solid object that stays, no glow left
   behind by a lamp, and nothing from beyond the draw distance that flashes up.
 - **Crowded avatar impostor capacity (#1579)**: Use `AURORA_DEMO_CROWD=120`, `AURORA_DEMO_ANIMESH=1` and
   `AURORA_DEMO_IMPOSTOR_FLIP=3`. Keep Fully rendered avatars at 16. Turn the
@@ -6303,6 +6315,17 @@ both open states and the selection count. Capture at frame 620.
   is over the other on both sides; with the sorted one
   (`AURORA_BLEND_ORDER=0`) one side of each crossing is wrong. The strings behind several curtains glow less than
   those in front. `AURORA_DEMO_POS="x,y"` moves the hall.
+- **`AURORA_DEMO_DOME=<radius>`** (`demo_dome.rs`): a sculpted sphere of
+  64 by 64 faces around the plaza, opaque, its faces looking inwards, as
+  residents build sky domes and backdrops (#3895). With
+  `AURORA_DEMO_TOD=5`, `AURORA_DEMO_SUN=200,40`, `AURORA_DEMO_DOME=60`,
+  `AURORA_DEMO_TURN=40` and `AURORA_RT_SHADOWS=0`: the plaza is in the sun
+  and the dome's wall is evenly lit on the side away from the sun. With
+  `AURORA_SHADOW_LEGACY=sides` the whole plaza is in the dome's shade;
+  with `AURORA_RT_AB=beside,off` dark bands follow the edges of the
+  wall's facets near its edge of shade (the contact shadows; none with
+  `AURORA_CONTACT_SHADOWS=0`). A radius of a few hundred metres takes the
+  dome out of the shadow maps' range on the sun's side.
 - **`AURORA_DEMO_SHEER=1`** (with or without `AURORA_DEMO_HAIR`): our
   avatar also wears two rigged shells around the torso, 1.5 cm apart: a
   white dress whose alpha wavers between 0.25 and 0.75 from one 4-texel
@@ -9527,7 +9550,7 @@ failure. Grid validation and any paid upload are performed by the human.
   textures load again once it ends (`textures load as before`).
   Weather: with `AURORA_SNOW=1` (or `AURORA_RAIN=1`), `AURORA_FOG=0.5`
   and `AURORA_DEBRIS=leaves`, `AURORA_PROFILE=1` shows the GPU time of
-  the weather (`g_weather`, `g_drops`, `g_weather_memory`), of the
+  the weather (`g_weather`, `g_drops`, `g_weather_memory`, `g_deep_snow`), of the
   shadows and of the fog near zero while gaming mode lasts (profiling
   leaves the frame cap off, so these are per frame at the full rate). Once
   it ends, the snow or the wet ground lies as it did when it started and
@@ -13221,7 +13244,7 @@ In `showcase-hd`, the selected outfit has a 1024 px striped portrait loaded from
 texture disk cache, as after login. Reopen the showcase or select the outfit again:
 the card keeps its thumbnail and the large pane shows the striped portrait.
 
-**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-three-quarter|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|folders-deep|folders-deep-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|json-import|json-partial|xml|xml-unavailable`**
+**`AURORA_DEMO_APPEARANCE=gallery|gallery-fit|gallery-fill|showcase|showcase-hd|portrait|portrait-not-worn|portrait-shot|portrait-three-quarter|portrait-bust|portrait-face|portrait-profile|photo-mode|portrait-hd|portrait-hd-poor|photo-mode-hd|batch|batch-run|batch-run-wait|batch-hd|batch-hd-poor|batch-folder|outfits|multi-gallery|multi-outfits|multi-items|multi-worn|clipboard|folders|folders-outfits|folders-many|folders-many-outfits|folders-deep|folders-deep-outfits|worn|save|edit|layers|layers-drag|layers-hold|wearables|wearables-outfits|wearables-edit|menu|duplicates|broken|take-off-folder|json-import|json-partial|xml|xml-unavailable`**
 — opens Appearance with four synthetic outfits:
 
 - `xml`: opens Appearance’s gear menu at frame 650, showing Export my
@@ -13316,7 +13339,7 @@ gallery's double-click continues to open the outfit's contents.
 - `batch-settings`: the batch window with Portrait settings expanded. At
   `AURORA_TEXT_SIZE=1.5`, scroll to both final checkboxes and the outfits;
   Cancel / Start stay visible below the scrolling content (#3907).
-- `batch`, `batch-run`: the showcase, then at frame 600 the batch
+- `batch`, `batch-run`, `batch-run-wait`: the showcase, then at frame 600 the batch
   portraits' window (Fider #447, the banner's Take portraits…) over the
   demo's outfits: those without a picture ticked, those with one to tick to
   redo, the portrait settings folded, the note on what happens, Cancel /
@@ -13327,7 +13350,11 @@ gallery's double-click continues to open the outfit's contents.
   the outfit… worn / total items, Framing, Taking the portrait, Saving),
   the others Waiting or Done with their photo, Pause / Resume and Stop and
   wear starting outfit. Two outfit changes are at least 5 s apart; the worn
-  outfit is taken first, without a change. At the end the starting outfit
+  outfit is taken first, without a change. `batch-run-wait` sets the launch-only
+  wait to six seconds: during Adjusting the normal scene remains visible and
+  the previous studio session is closed; after the wait, the row loads and
+  settles again before Framing starts. This demo value is never saved. At the
+  end the starting outfit
   is worn again and the window says how many portraits were taken and
   skipped. The log says `outfit batch: …` at each step.
 - `batch-hd`, `batch-hd-poor`: the batch window with the paid HD images
@@ -15124,6 +15151,12 @@ What the inventory must show with these scenarios:
     contact shadow of its own mesh as before: dark triangles in steps
     along the edge of shade of a rounded mesh, an avatar's chest or a
     dress (the demo under `AURORA_DEMO_SHEER`).
+  - `beside` (ray tracing or not): a surface the light skims takes no
+    contact shadow from the next face round its own hollow, one turned
+    from the light within 30 degrees of it (contact_shadows.wgsl
+    `on_rounding`), then that shadow as before: dark bands along the
+    edges of the facets of a sky dome's wall seen from inside (the demo
+    under `AURORA_DEMO_DOME`).
   - `own`: a ray from a face turned from the light goes through the faces
     of its own mesh that it meets from behind only within 2 of their
     longest sides (rt_common.wgsl `own_rounding`), then within 4 m as
@@ -15152,7 +15185,7 @@ What the inventory must show with these scenarios:
     each other along the crease between them (the demo under
     `AURORA_DEMO_NEON_ROOM`).
 
-  `AURORA_RT_AB=both+turned+own+glow+crease,8` alternates all of them. A
+  `AURORA_RT_AB=both+turned+beside+own+glow+crease,8` alternates all of them. A
   later change to these passes that needs the same comparison takes a
   name in `ab` and keeps its old path behind it.
 - **`AURORA_RT_NOISE=1`** (`rt_noise.rs`, `rt_noise.wgsl`): the image is
@@ -16969,7 +17002,7 @@ What the inventory must show with these scenarios:
   `perf summary` line.
 - **`AURORA_OBJECT_FADE=1`** or **`=0`**: objects that come within the draw
   distance or go past it fade over 0.4 s, or do not, whatever Preferences ›
-  Graphics "Fade objects in and out" says (off by default). An object that
+  Graphics "Fade objects in and out" says (on by default). An object that
   arrives (streaming in while exploring, rezzed) fades in over 0.4 s from the
   frame its first faces are there; one whose shape takes more than 30 s
   appears at once. The GPU
@@ -17308,7 +17341,7 @@ What the inventory must show with these scenarios:
   view. To be seen with `AURORA_DEMO_ALTITUDE=2085` and
   `AURORA_DEMO_CAMERA=drift,690,420,84` on consecutive screenshots (frames
   800 to 899): the edge of the panel drifts steadily, or jitters with `0`.
-- **`AURORA_SHADOW_LEGACY=1|splits|separate|ab|merge`**: to compare the
+- **`AURORA_SHADOW_LEGACY=1|splits|separate|ab|merge|sides|sides-ab`**: to compare the
   image and the measurements of the shadows. By default, each cascade only
   draws the objects whose shadow can fall on what the view reads in it
   (`aurora-render/src/shadow_cull.rs`), the opaque faces are drawn without
@@ -17332,6 +17365,14 @@ What the inventory must show with these scenarios:
     centre of each texel of the coarser one, where a draw would have
     sampled the object). The alpha-tested faces are drawn in every cascade
     as before, since a finer map cuts their texture out differently.
+  - `sides`: every face casts from both its sides, as before. By default
+    a one-sided face casts from its side turned to the light only, as the
+    Second Life viewer's shadow maps (`LLPipeline::renderShadow`) and as
+    the traced shadows: the sun comes in through a dome or a backdrop
+    whose faces look inwards (#3895, the demo under `AURORA_DEMO_DOME`).
+    `sides-ab`: with `AURORA_PROFILE=1`, two seconds of each
+    (`shadow_path=both-sides|new`). Expected image difference: none but
+    the shade of faces lit from behind.
   - `1`: the old path. All the objects of each cascade's square, all the
     faces with the alpha test, and the cascade chosen from the distance
     interpolated between the vertices of the triangle.
@@ -17692,12 +17733,13 @@ parts, against the scene without weather. `--scenes` picks some,
     reflection probe face with its filtering, the copy of the scene for
     refraction and SSR (the cut-out pass and the submerged water particles
     are counted with it), and SSR;
-  - `g_shelter`, `g_weather_memory`, `g_wet_ground`, `g_drops`: what
-    `g_weather` is made of: the shelter map (drawn with the shadows while
-    it rains or snows, or the ground is still wet), the wetness and
-    footprints memories, the wet ground with the snow lying (deep snow
-    included), and the drops or flakes with their splashes and the distant
-    layers;
+  - `g_shelter`, `g_weather_memory`, `g_wet_ground`, `g_drops`,
+    `g_deep_snow`: what `g_weather` is made of: the shelter map (drawn
+    with the shadows while it rains or snows, or the ground is still wet),
+    the wetness and footprints memories, the wet ground with the snow
+    lying, the drops or flakes with their splashes and the distant
+    layers, and deep snow's surface (its depth in the prepass and its
+    colour after the opaque scene);
   - `g_bloom`: the bloom levels alone (`AURORA_BLOOM`, 0 while off), also
     counted in `g_post`;
   - `g_fg`: DLSS frame generation's work, after the frame's and **not**
