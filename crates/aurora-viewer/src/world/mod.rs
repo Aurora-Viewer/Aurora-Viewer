@@ -1227,10 +1227,15 @@ impl World {
     /// At exit: the objects of the live store and of the regions parked
     /// after a far teleport (`Parked`, kept about 50 s until their
     /// simulator is removed) are let go without freeing them on the main
-    /// thread (`ObjectStore::leak_at_exit`). Nothing in them saves a file.
+    /// thread (`ObjectStore::leak_at_exit`), and so are the inventory's
+    /// records, for a quit that never went back to the login screen (the
+    /// logout timed out, an update, a lost graphics card): #6151's freeze
+    /// stood in freeing them. Nothing in them saves a file, and `shutdown`
+    /// saved the inventory cache before this.
     pub(crate) fn leak_at_exit(&mut self) {
         self.objects.leak_at_exit();
         std::mem::forget(std::mem::take(&mut self.parked));
+        self.inventory.take_records().leave_to_exit();
     }
 
     pub fn add_tracked_region(&mut self, name: &str, label: &str) {
@@ -11403,15 +11408,42 @@ mod motion_tests {
     #[test]
     fn a_reset_hands_back_the_inventory_records_and_starts_empty() {
         let (mut world, _) = teleport_fixture();
+        give_an_item_and_its_folder(&mut world);
+        let records = world.reset_keeping_records();
+        assert_eq!(records.counts(), (1, 1));
+        assert!(world.inventory.items.is_empty() && world.inventory.folders.is_empty());
+        records.free_in_background();
+    }
+
+    #[test]
+    fn the_exit_leak_lets_the_inventory_records_go_too() {
+        let (mut world, _) = teleport_fixture();
+        give_an_item_and_its_folder(&mut world);
+        world.leak_at_exit();
+        assert!(world.inventory.items.is_empty() && world.inventory.folders.is_empty());
+    }
+
+    fn give_an_item_and_its_folder(world: &mut World) {
+        let folder = Uuid::from_u128(8);
         world.inventory.add_items(vec![aurora_net::inventory::InvItem {
             id: Uuid::from_u128(7),
+            parent: folder,
             name: "Left with the session".into(),
             ..Default::default()
         }]);
-        let records = world.reset_keeping_records();
-        assert_eq!(records.counts().0, 1);
-        assert!(world.inventory.items.is_empty() && world.inventory.folders.is_empty());
-        records.free_in_background();
+        world.inventory.folders.insert(
+            folder,
+            inventory::Folder {
+                info: aurora_net::inventory::InvFolder {
+                    id: folder,
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: vec![Uuid::from_u128(7)],
+                state: inventory::FetchState::Fetched,
+                library: false,
+            },
+        );
     }
 
     #[test]
