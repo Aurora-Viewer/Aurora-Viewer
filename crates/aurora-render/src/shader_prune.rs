@@ -1502,7 +1502,7 @@ mod tests {
     /// GPU's compiler gave up on the cards.
     #[test]
     fn the_waves_code_is_in_a_fogged_fragment_once() {
-        let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), crate::renderer::ShaderPaths::ALL);
+        let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), crate::shader_paths::ShaderPaths::ALL);
         let module = parsed(&source);
         let named = |name: &str| {
             module
