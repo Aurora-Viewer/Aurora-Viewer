@@ -4810,6 +4810,11 @@ fn make_pipeline_folded(
         // the pipeline first: a tester's grep keeps the first line only)
         log::error!("wgpu error: pipeline '{label}' not made: {}", crate::main_thread::error_text(e));
     }
+    // (and to the scope this is made in, which these scopes hide it from: a
+    // folded set or a shader reload is refused for it, gpu_alloc.rs)
+    if let Some(e) = internal.iter().chain(&invalid).next() {
+        crate::gpu_alloc::note_caught_error(crate::main_thread::error_text(e));
+    }
     pipeline
 }
 
