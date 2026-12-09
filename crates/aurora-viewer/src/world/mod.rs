@@ -1542,10 +1542,20 @@ impl World {
         }
     }
 
+    /// [`World::reset_keeping_records`], its records freed here.
+    #[cfg(test)]
+    pub fn reset(&mut self) {
+        drop(self.reset_keeping_records());
+    }
+
     /// Back to the login screen. Nothing said to the account that leaves
     /// stays for the next one: the conversations and the nearby chat go, and
     /// the transcripts close (only their writer and settings are kept).
-    pub fn reset(&mut self) {
+    /// The old inventory's item and folder records are handed back instead
+    /// of freed here, for the logout to free off the frame thread (#6151);
+    /// everything else of the old session, its saves and their writers
+    /// included, still drops here, in the same order.
+    pub fn reset_keeping_records(&mut self) -> inventory::Records {
         self.flush_social_history();
         let lib = self.avatar_lib.clone();
         let cache_dir = self.cache_dir.take();
@@ -1563,6 +1573,8 @@ impl World {
         let omnifilter = std::mem::take(&mut self.omnifilter);
         // the avatar cache's store, which the next login reads
         let avatar_cache = self.avatar_cache.next_login();
+        // taken last, once nothing above can read them
+        let records = self.inventory.take_records();
         *self = World::new(lib);
         self.omnifilter = omnifilter;
         self.avatar_cache = avatar_cache;
@@ -1572,6 +1584,7 @@ impl World {
         self.quiet_automated_chat = quiet;
         self.blocked_chat = blocked_chat;
         self.fly_override = fly_override;
+        records
     }
 
     /// LLTeleportHistory::onTeleportFinished → LLTeleportHistoryStorage:
@@ -11385,6 +11398,20 @@ mod motion_tests {
         assert_eq!(world.agent.velocity, Vec3::new(-15.0, 0.0, 0.0));
         assert_eq!(world.agent.yaw, yaw);
         assert_eq!(world.take_origin_shift(), Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_reset_hands_back_the_inventory_records_and_starts_empty() {
+        let (mut world, _) = teleport_fixture();
+        world.inventory.add_items(vec![aurora_net::inventory::InvItem {
+            id: Uuid::from_u128(7),
+            name: "Left with the session".into(),
+            ..Default::default()
+        }]);
+        let records = world.reset_keeping_records();
+        assert_eq!(records.counts().0, 1);
+        assert!(world.inventory.items.is_empty() && world.inventory.folders.is_empty());
+        records.free_in_background();
     }
 
     #[test]

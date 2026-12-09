@@ -157,7 +157,59 @@ fn first_id(v: &Llsd, key: &str) -> Uuid {
     v.at(0)[key].as_uuid()
 }
 
+/// The item and folder records of an inventory the logout replaces: most of
+/// what it frees for a large inventory, and plain data, with no file to
+/// write and no thread or handle to close. On a PC paging the viewer out,
+/// freeing them reads every record back from the disk first: the frame
+/// thread of #6151's freeze stood in that free.
+pub struct Records {
+    // held only to be dropped where the caller chooses
+    _items: items::Items,
+    _folders: HashMap<Uuid, Folder>,
+}
+
+impl Records {
+    /// Freed on a thread of their own, so the window keeps answering.
+    pub fn free_in_background(self) {
+        free_on_thread("aurora-inventory-free", self);
+    }
+
+    /// Left to the end of the process, when the logout is a quit: the
+    /// system takes the memory back without reading it, and nothing competes
+    /// with the saves the exit waits for.
+    pub fn leave_to_exit(self) {
+        std::mem::forget(self);
+    }
+
+    /// The items and the folders held.
+    #[cfg(test)]
+    pub(crate) fn counts(&self) -> (usize, usize) {
+        (self._items.len(), self._folders.len())
+    }
+}
+
+/// Drops `value` on a new thread named `name`, which nothing waits for but
+/// a test. If the thread cannot start, `value` is dropped here, as before.
+fn free_on_thread<T: Send + 'static>(name: &str, value: T) -> Option<std::thread::JoinHandle<()>> {
+    match std::thread::Builder::new().name(name.into()).spawn(move || drop(value)) {
+        Ok(thread) => Some(thread),
+        Err(e) => {
+            log::warn!("{name}: no thread ({e}), freed on this one");
+            None
+        }
+    }
+}
+
 impl Inventory {
+    /// Takes the item and folder records out, leaving them empty
+    /// ([`Records`]).
+    pub fn take_records(&mut self) -> Records {
+        Records {
+            _items: std::mem::take(&mut self.items),
+            _folders: std::mem::take(&mut self.folders),
+        }
+    }
+
     pub fn can_preview(&self, asset_type: i32) -> bool {
         self.rlva_preview_mask
             & match asset_type {
@@ -1266,6 +1318,52 @@ pub fn read_cache_in_background(path: std::path::PathBuf) -> crossbeam_channel::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_are_freed_on_a_thread_of_their_own() {
+        struct Tell(std::sync::mpsc::Sender<std::thread::ThreadId>);
+        impl Drop for Tell {
+            fn drop(&mut self) {
+                let _ = self.0.send(std::thread::current().id());
+            }
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let thread = free_on_thread("test-free", Tell(tx)).expect("a thread");
+        thread.join().expect("freed");
+        let freed_on = rx.recv().expect("dropped once");
+        assert_ne!(freed_on, std::thread::current().id());
+    }
+
+    #[test]
+    fn taking_the_records_leaves_the_inventory_empty_and_the_rest_as_it_was() {
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        inv.add_items(vec![InvItem {
+            id: Uuid::from_u128(2),
+            name: "Kept until freed".into(),
+            ..Default::default()
+        }]);
+        inv.folders.insert(
+            Uuid::from_u128(3),
+            Folder {
+                info: InvFolder {
+                    id: Uuid::from_u128(3),
+                    ..Default::default()
+                },
+                children: Vec::new(),
+                items: vec![Uuid::from_u128(2)],
+                state: FetchState::Fetched,
+                library: false,
+            },
+        );
+        let records = inv.take_records();
+        assert_eq!(records.counts(), (1, 1));
+        assert!(inv.items.is_empty() && inv.folders.is_empty());
+        assert_eq!(inv.owner, Uuid::from_u128(1));
+        records.free_in_background();
+    }
 
     #[test]
     fn recovery_transient_item_failures_are_not_confirmation_of_a_broken_link() {

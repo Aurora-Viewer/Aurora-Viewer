@@ -4335,7 +4335,16 @@ impl App {
             self.scene.clear(&mut g.renderer);
         }
         self.scene.forget_login();
-        self.world.reset();
+        // the inventory's records are not freed on this thread (#6151): a
+        // quit leaves them to the process's end, which follows (a quit once
+        // asked waits for this logout and cannot be cancelled), and a logout
+        // to the login screen frees them on a thread of their own
+        let records = self.world.reset_keeping_records();
+        if self.exit_prompt.quitting() {
+            records.leave_to_exit();
+        } else {
+            records.free_in_background();
+        }
         // the next session's network starts with the neighbours allowed
         self.neighbours_refused = false;
         // the transcripts shown belong to the account that leaves
