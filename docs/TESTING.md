@@ -6138,6 +6138,8 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_COPLANAR_LAYERS=1` | A worn dark layer lying exactly on a worn skin, in eight strips behind our avatar; `aux`: a blended bake over an add-on's own opaque face |
 | `AURORA_DEMO_VEILS=<n>[,<strings>[,<gap cm>]]` | A hall hung with `n` lace curtains, some crossing the others, and glowing strings among them: order and cost of many blended layers |
 | `AURORA_DEMO_COPLANAR_DECAL=1`, `mask`, `blend` or `layers` | Two dirt strips blended over a grass face of the same static mesh, 9 m along the start view (#3059); `layers`: three blended faces on it and on one another |
+| `AURORA_DEMO_LOD_REPAIR=1`, `switch`, `field` or `worn` | A mesh with collapsed levels of detail, one with heavy levels and one whose levels have the wrong shape, as uploaded and repaired, in rows at 6.5, 10, 36 and 71 m along the start view; `switch`: the two settings go off, then on again; `field`: one dense mesh in rows from 2.5 to 14 m, through the lighter versions of its high level; `worn`: the avatars of `AURORA_DEMO_CROWD` wear a dense rigged knot, through the lighter versions of what an avatar wears |
+| `AURORA_DEMO_LOD_FILE=<path>` | With `AURORA_DEMO_LOD_REPAIR=field`: the mesh of the rows is this glTF or COLLADA file of the tester's, in place of the knot |
 | `AURORA_DEMO_FOLIAGE=1` | The same cut-out foliage panel at 5, 10, 20, 35 and 60 m along the start view (alpha coverage of the mips) |
 | `AURORA_DEMO_PLANTS=1`, `far` or `dense` | Linden trees and grass: every species near or far along the start view, or a forest |
 | `AURORA_DEMO_SOFT_SHADOWS=1`, `near` or `slope` | A pergola, a 14 m pole, a table, a thin post and a sphere on a pale receiving plate in a 35 degree sun, soft shadows on (`near`: at 0.4 of the distance) |
@@ -6494,6 +6496,67 @@ both open states and the selection count. Capture at frame 620.
   through it: a blended face, bake or not, lies over the opaque and masked
   faces under it (`rigged_layer_rank`). A dark strip means the blended
   bake ranks under the face it lies on again.
+- **`AURORA_DEMO_LOD_REPAIR=1`**: one shape, a knot of 51,200 triangles on
+  a round base (`demo_lod_repair.rs`), as three mesh assets with the faults
+  that "Repair poor levels of detail" (Preferences › Graphics,
+  "Mesh optimization") looks for:
+  **collapsed** (orange), whose medium, low and lowest levels are two
+  triangles a face, **heavy** (blue), whose four levels are the high one,
+  and **wrong shape** (green), whose medium, low and lowest levels are a
+  bumpy ball with a tenth of the triangles of the knot. Four rows stand at 6.5, 10, 36 and 71 m along the start view, where
+  the high, medium, low and lowest levels are drawn at a level of detail
+  factor of 2, a farther row higher in the view (`AURORA_DEMO_POS=100,100`
+  is clear of the plaza). In each row, from the left: collapsed as
+  uploaded, collapsed repaired, heavy as uploaded, heavy repaired, wrong
+  shape as uploaded, wrong shape repaired (labels over the first row). In
+  the three far rows the orange knot of the left is a flat sheet and the
+  one next to it keeps its shape; the two blue ones must look the same;
+  the green one of the left is a ball and the one next to it a knot. In
+  the near row the six knots must look the same: the second, the fourth
+  and the sixth are drawn from the lighter version of their high level
+  ("Lighten dense meshes seen from a distance"). The two settings are off
+  by default: the scenario draws with both on for its launch, whatever
+  Preferences say, and saves nothing; the switches of the test bar change
+  them for that launch, those of Preferences do nothing in it. The copies "as uploaded"
+  are meshes held in memory, which are never repaired nor lightened; with
+  the switches of `AURORA_LOD_REPAIR_BAR=1` off the
+  three repaired columns are drawn as uploaded too. `switch` does it by itself: off at frame 600, on again at
+  frame 780 (capture frames 700 and 900), and the bar's buttons pressed at
+  frame 620 (the repaired objects: the flash is strongest around frame
+  692) and at frame 960 (the lightened ones: frame 1032).
+  The log gives the counts at frames 420, 700 and 900 (`demo lod repair:`
+  each setting, the objects drawn with a level it replaces, the levels
+  rebuilt, rebuilt for their shape, rebuilt for their texture, lightened
+  and kept, the triangles
+  uploaded and drawn, the time of the jobs, then the same for the lighter
+  high levels, and the objects drawn at the high level as uploaded and
+  from each of its lighter versions).
+  `field` shows the lighter versions of a dense high level instead: one
+  mesh 1.5 m across, six in each of twelve rows from 2.5 to 14 m along the
+  start view, just under the eye, each row a little higher than the one
+  before. The nearest row draws the high level as uploaded, the next ones
+  its first lighter version (an object under about 1,500 pixels), then
+  each about 1.4 times farther the next one, the last rows the medium
+  level: the rows must all look the same as they would uploaded, with the
+  counts of the log moving to the lighter versions
+  (`[uploaded, first, second, third]`). A version that would keep more
+  than three quarters of the triangles is not made, and its rows draw the
+  next finer one. The mesh is the heavy knot, or the glTF or COLLADA file
+  `AURORA_DEMO_LOD_FILE` names (a file of the tester's, never one of the
+  repository nor of a capture), its models together as the file places
+  them and without their skin. With `AURORA_LOD_OBJECT_BANDS=2` the
+  objects have the two versions of before (under about 750 pixels), and
+  with `AURORA_LOD_HIGH_BANDS=1` as well, the single lighter version of
+  before that: the runs measure what the versions give
+  (`AURORA_PROFILE=1`; no other viewer running); `AURORA_LOD_HIGH_BANDS=0`
+  draws the high levels as uploaded.
+  `worn` dresses the avatars of `AURORA_DEMO_CROWD=<n>` instead (without
+  `AURORA_DEMO_ANIMESH`): each wears the knot rigged to its chest, a real
+  mesh asset with its skin, drawn from the versions of what an avatar
+  wears (from 2.5, 5 and 10 m). With `AURORA_DEMO_POS=135,134` the crowd
+  stands 3 to 18 m away: the knots must look the same with
+  `AURORA_LOD_HIGH_BANDS=0` and without, the counts of the log moving to
+  the lighter versions.
 - **`AURORA_DEMO_COPLANAR_DECAL=1`**: one static mesh, a 3 x 2.4 m panel
   9 m along the start view (`demo_coplanar_decal.rs`), made of two faces
   with the very same triangles, as a road section is a grass base with a
@@ -15157,6 +15220,10 @@ What the inventory must show with these scenarios:
 | `AURORA_SHADER_RELOAD=1` or `watch` | The scene and water shaders read from the source checkout from the start; `watch`: reloaded each time one is saved (Dev Toolbox T2 reloads them on demand); development builds only |
 | `AURORA_DEMO_SHADER_RELOAD=<frame>` | The demo presses T2 (shader reload) at that frame |
 | `AURORA_MESH_ORDER=asset` | Mesh faces keep the triangle order of the asset instead of the Legacy Viewer's vertex cache order |
+| `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
+| `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
+| `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
+| `AURORA_LOD_REPAIR_BAR=1` | For a launch, the bar of Preferences › Graphics, "Mesh optimization": "Show the optimizations test bar" (off by default): at the bottom of the screen, for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
 | `AURORA_LIGHT_SKIP=off` or `alt` | Lighting looked up in full where its result is multiplied by zero (black faces, the sun's shadow of faces turned away from the sun), as before, or five seconds in ten: same image, to compare the cost |
@@ -16727,6 +16794,48 @@ What the inventory must show with these scenarios:
   1600 × 900 and the frame is drawn again in the sorted order (the image
   stays the same as with `AURORA_OIT=0`). In `perf summary`, compare
   `g_transparent` with `AURORA_OIT=0` and `1`, `AURORA_AA=3` and `6`.
+- **`AURORA_LOD_REPAIR_BAR=1`** (`app/lod_repair_bar.rs`; the same bar as
+  Preferences › Graphics, "Mesh optimization": "Show the optimizations test
+  bar", for one launch and without touching the settings): on the grid or
+  in demo mode (with `AURORA_DEMO_LOD_REPAIR=1`), a bar above the bottom
+  bar. Its two switches are the settings "Repair poor levels of detail"
+  and "Lighten dense meshes seen from a distance" of Preferences ›
+  Graphics: what is drawn follows at once, so the two versions of a level
+  are compared with one click (the first switch builds the other version,
+  a few frames; the next ones are immediate). Next to each switch, a
+  button names the number of objects in the scene that the setting
+  changes and makes them flash for 2.4 s with the overlay of a selected
+  face: the objects drawn with a level the repair replaces, in either
+  mode, and the objects drawn now from the lighter version of their high
+  level (none while that setting is off, nor up close). Nothing in the bar
+  changes the level of detail factor of Preferences › Graphics: it stays
+  as the user set it. Under the two settings, a third row is for what avatars wear: the
+  switch "Avatars as uploaded closer than" and the distance in a field
+  (the settings "Keep what avatars wear as uploaded up close" and
+  "Close-up distance for avatars" of Preferences › Graphics; 2.5 m by
+  default, 0.5 to 20 m; greyed while "Lighten dense meshes" is off). With
+  the switch on, an avatar closer than the distance (as a zoom shows it)
+  is drawn with its meshes as uploaded, and from their lighter version
+  beyond; off, from the lighter version at any distance. What is drawn
+  follows at once: stand next to an avatar and flip the switch to compare
+  the two versions in a close-up. A change starts the means of the
+  combinations with the lighter high levels again. The switches, the
+  factor and the distance are saved like the settings they are: put the
+  factor back before leaving if the test changed it. The lines at
+  the top of the bar give the level of detail factor, the frame rate and
+  the triangles drawn for each combination of the two switches shown so
+  far, a mean of the last 240 frames shown that way (the 45 frames after a
+  switch or a change of factor are left out, and another factor starts the
+  mean of its combination again), and the time of the graphics card over
+  the same frames when it reports one (`GPU … ms`). Under them, a line
+  gives the processor time of the mesh jobs (repaired levels and lighter
+  versions) over the last 10 seconds, the levels they made, and the frames
+  longer than 50 ms then with the longest: what the jobs cost while a
+  region arrives, or the first time a switch builds the other versions.
+  The bar writes the same to the log every 10 seconds (`lod repair bar:`),
+  to read a test on the grid afterwards. The lines grow the bar upwards:
+  the controls under them do not move. With vertical sync the frame rate
+  is capped: compare the time of the graphics card and the triangles.
 - **`AURORA_MESH_ORDER=asset`**: the triangles of every mesh face are drawn
   in the order the Legacy Viewer draws them, reordered for the vertex cache
   when the mesh is loaded (`LLVolumeFace::cacheOptimize`,
@@ -18166,7 +18275,36 @@ While meshes download, a `mesh load:` line (`scene/meshes.rs`) gives every
 10 s the requests sent and the megabytes of mesh assets downloaded since
 the start of the session, and the meshes loaded, downloading and failed:
 beside the bytes of the `texture load:` line, what an arrival costs in
-meshes.
+meshes. It ends with the levels of detail that "Repair poor levels of
+detail" rebuilt for their few triangles, rebuilt for their shape (a level
+with enough triangles that stands away from the high level), rebuilt for
+their texture (the right shape under texture coordinates that point
+elsewhere), lightened and
+kept as uploaded among those it looked at, their triangles as uploaded and
+as drawn, and the time of the jobs that made them, the comparisons with
+the high level included (summed over the background tasks); then the same
+for the high levels that "Lighten dense meshes seen from a distance" gave
+a lighter version, or kept as uploaded for want of triangles to lose;
+then, among all of these, the generated levels of the meshes worn by
+avatars, with their triangles as uploaded and as drawn.
+
+What the simplifier behind it costs, and how far its levels are from the
+source, is measured outside the viewer, on generated meshes or on a folder
+of mesh assets, next to the meshoptimizer library at the same triangle
+counts:
+
+```powershell
+cargo run --release -p aurora-assets --example lod_bench
+```
+
+Options: `--runs <n>` (best of 5 by default), `--samples <n>` (points of
+the distance measure), `--only <name>`, `--uv <weight>`,
+`--border <weight>`, `--normal <weight>` (0: the normals do not count),
+`--detail <width>` (the width the normals are averaged over, a fraction
+of the mesh's size), then a folder. Per mesh and per level (1/4, 1/16 and
+1/64 of the triangles): the triangles reached, the time of the whole
+chain, and the distance between the two surfaces (root mean square and
+largest, as a fraction of the mesh's largest dimension).
 
 The cost of decoding alone is measured outside the viewer on a folder of
 cached textures (read-only), per size class, on one thread then on as many
