@@ -14265,6 +14265,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEMO_TAGS=voice`, `status`, `cycle`, `wall`, `height` or `render` | Name plates in all their states, at the three distances; occlusion, stable height and manual rendering limits |
 | `AURORA_DEMO_CONTACT_MARKERS=region`, `parcel`, `fade` or `body` | Contact-set markers in the world, on loaded and coarse residents |
 | `AURORA_DEMO_CHAT_BUBBLES=1`, `typing` or `talk` | With `AURORA_DEMO_TAGS`: the residents talk, chat bubbles above the heads for this run; `typing`: the typing dots too; `talk`: as Preferences say |
+| `AURORA_DEMO_OBJECT_BUBBLES=1` or `talk` | With `AURORA_DEMO_TAGS`: two boxes talk, chat bubbles above objects for this run; `talk`: as Preferences say |
 | `AURORA_DEMO_STAFF=1` | A few demo residents count as Aurora team members or Linden Lab employees: their plate's light and their tag |
 | `AURORA_DEMO_VOICE_MENU=1`, `louder` or `muted` | The world menu of a resident in our voice channel, with their voice volume row first |
 | `AURORA_DEMO_VOICE_MODERATION=1` or `self` | Nearby voice moderation: the estate manager's entries, or a moderator muting us |
@@ -14463,6 +14464,18 @@ What the inventory must show with these scenarios:
     lines fade to grey. The lines above the chat bar
     keep only the notices ("Not above the chat bar"). Use
     `AURORA_NAME_TAGS=classic` for the classic tags' look.
+  - `AURORA_DEMO_OBJECT_BUBBLES=1|talk` turns the bubbles above objects
+    on for the run (nothing saved; `talk` forces nothing, to try
+    Preferences › Chat's "Chat in bubbles above objects") and adds two
+    purple boxes 6 m ahead, between the residents' rows: the left one under
+    a "Welcome card" floating text, the right one bare. Every 30 s, 2.3 s
+    after the start, the card says a line, the right box shouts (bold),
+    sends its owner an llOwnerSay (in the chat, no bubble), the card
+    whispers (italics), then the right box says a long line that wraps.
+    The lines are in the Objects color of Appearance › Messages; the
+    card's bubble stands above its floating text. With
+    `AURORA_DEMO_CHAT_BUBBLES` the residents talk too. Use
+    `AURORA_NAME_TAGS=classic` for the classic tags' flat card.
   - `height`: Nova and Lune have a torso translation deformer (+0.8 m),
     animated head pitch and pelvis bobbing. Their tags stay above the taller
     bodies, horizontally centred on their projected roots at a constant

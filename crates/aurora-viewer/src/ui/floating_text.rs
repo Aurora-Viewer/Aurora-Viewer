@@ -34,6 +34,21 @@ fn normalize(text: String) -> String {
     }
 }
 
+/// How far above its anchor a world object's text reaches (`paint` at a
+/// projection scale of 1): its rows, the padding under the last and the
+/// background's margin. The bubbles above objects rise over it.
+pub(super) fn height(ctx: &egui::Context, text: String, size: f32) -> f32 {
+    let text = normalize(text);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let metrics = super::fonts::baseline_metrics(ctx, size);
+    let mut job = LayoutJob::simple(text, FontId::proportional(size), Color32::PLACEHOLDER, MAX_WIDTH);
+    job.halign = egui::Align::Center;
+    let rows = super::bidi::galley(ctx, job, super::bidi::Base::Auto).rows.len().max(1);
+    VERTICAL_PADDING + 1.0 + rows as f32 * metrics.advance + 2.0
+}
+
 /// `projection_scale` affects the positions of HUD text, not its glyphs:
 /// get_hud_matrices scales the model, then hud_render_text paints in 2D.
 /// `background`: a card of that color behind the lines

@@ -3892,6 +3892,12 @@ impl App {
         self.settings.chat_bubbles || (self.demo && crate::demo::tags::chat_bubbles().is_some())
     }
 
+    /// Nearby chat in bubbles above the objects that speak;
+    /// AURORA_DEMO_OBJECT_BUBBLES turns them on for the run, without saving it.
+    fn object_chat_bubbles(&self) -> bool {
+        self.settings.object_chat_bubbles || (self.demo && crate::demo::tags::object_bubbles())
+    }
+
     /// The avatar name tags are the classic ones, not the name plates: the
     /// setting, unless AURORA_NAME_TAGS forces a style.
     fn classic_name_tags(&self) -> bool {
@@ -20625,6 +20631,24 @@ impl App {
                 self.plates.probe = ui::nameplate::level_log().then_some(self.world.agent_id);
                 self.update_plate_hover(&ctx);
                 let chat_bubbles = self.chat_bubbles();
+                let avatar_tags = ui::hud::avatar_tags(
+                    self.interface.immersive,
+                    self.settings.immersive_name_tags,
+                    self.settings.show_name_tags,
+                );
+                // under the name tags and the floating texts; immersive mode
+                // without name tags hides them with the residents' bubbles
+                if !bare && avatar_tags != ui::hud::AvatarTags::Hidden && self.object_chat_bubbles() {
+                    ui::hud::object_bubbles(
+                        &ctx,
+                        &p,
+                        &self.world,
+                        projector,
+                        self.camera.position,
+                        &self.settings,
+                        !classic_tags,
+                    );
+                }
                 self.name_tags = if bare {
                     self.name_tag_visibility.clear();
                     Vec::new()
@@ -20638,11 +20662,7 @@ impl App {
                         projector,
                         self.camera.position,
                         !self.camera.mouselook() && !(self.avatar_studio.active && self.avatar_studio.animation_editor),
-                        ui::hud::avatar_tags(
-                            self.interface.immersive,
-                            self.settings.immersive_name_tags,
-                            self.settings.show_name_tags,
-                        ),
+                        avatar_tags,
                         &self.settings,
                         &mut self.name_tag_visibility,
                         &voice_levels,

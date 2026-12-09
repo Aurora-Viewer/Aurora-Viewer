@@ -481,6 +481,89 @@ pub fn avatar_tags(immersive: bool, immersive_name_tags: bool, show_name_tags: b
     }
 }
 
+/// Where an object's floating text stands (LLHUDText): 0.6 x its height
+/// above it, pulled towards the camera by its radius.
+fn text_anchor(pos: Vec3, scale: Vec3, eye: Vec3) -> Vec3 {
+    let top = pos + Vec3::new(0.0, 0.0, scale.z * 0.6);
+    let radius = (scale * 0.5).length();
+    let to = top - eye;
+    if to.length() > radius + 0.3 {
+        top - to.normalize() * radius
+    } else {
+        top
+    }
+}
+
+/// The chat bubbles above the objects that speak (Preferences › Chat,
+/// `object_chat_bubbles`, off; `chat_bubbles::object_layout`), an Aurora
+/// option: where the object's floating text stands, above that text while
+/// it shows, far first. `plate`: in glass, as under the name plates; else
+/// the classic tags' flat card. Painted before `draw`, so that the name
+/// tags and the floating texts stay over them; the scene hides what it has
+/// in front of them, as it does a name tag.
+#[allow(clippy::too_many_arguments)]
+pub fn object_bubbles(
+    ctx: &egui::Context,
+    p: &Palette,
+    world: &World,
+    proj: &Projector,
+    eye: Vec3,
+    settings: &crate::settings::Settings,
+    plate: bool,
+) {
+    let chat = &world.object_bubble_chat;
+    let now = Instant::now();
+    let painter = world_painter(ctx);
+    let mut bubbles = Vec::new();
+    for id in chat.speakers(now) {
+        let Some(idx) = world.objects.index_of_uuid(&id) else {
+            continue;
+        };
+        let Some(o) = world.objects.get(idx) else {
+            continue;
+        };
+        if !world.parcel_object_visible(idx) || !crate::snapshot::isolate::object_visible(world, idx) || world.is_local_copy(&id) {
+            continue;
+        }
+        let Some((pos, _, hud)) = Scene::object_transform(world, idx, now, 0) else {
+            continue;
+        };
+        if hud {
+            continue;
+        }
+        let at = text_anchor(pos, o.scale, eye);
+        let d = at.distance(eye);
+        let Some(bubble) = super::chat_bubbles::object_layout(&painter, p, world, chat, now, id, d) else {
+            continue;
+        };
+        let Some((sp, _)) = proj.project(at) else {
+            continue;
+        };
+        // over the object's floating text, while `draw` shows it
+        let shown = o.text_color[3] != 0
+            && d <= settings.floating_text_fade_distance + settings.floating_text_fade_range
+            && world.rlva.hover_visible(id, false);
+        let text = if shown && !o.text.is_empty() {
+            super::floating_text::height(ctx, hover_text(world, id, false, &o.text), 12.0)
+        } else {
+            0.0
+        };
+        bubbles.push((
+            d,
+            at,
+            Pos2::new(sp.x, sp.y - text - bubble.size.y - super::chat_bubbles::GAP),
+            bubble,
+        ));
+    }
+    bubbles.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let now_s = ctx.input(|i| i.time);
+    for (_, at, top, bubble) in &bubbles {
+        aurora_render::world_label_at(ctx, Some(*at));
+        super::chat_bubbles::paint(&painter, p, bubble, *top, 1.0, settings.chat_bubble_opacity, plate, now_s);
+    }
+    aurora_render::world_label_at(ctx, None);
+}
+
 /// `voice`: avatars in voice chat (level, speaking); absence means no voice.
 /// `plates`: the avatars get name plates instead of the classic tags.
 /// Each name tag and floating text is painted after the mark of where it
@@ -789,14 +872,7 @@ pub fn draw(
                 continue;
             }
             let highlighted = highlight_root.is_some_and(|root| text_highlighted(world, idx, root));
-            let top = pos + Vec3::new(0.0, 0.0, o.scale.z * 0.6);
-            let radius = (o.scale * 0.5).length();
-            let to = top - eye;
-            let anchor = if to.length() > radius + 0.3 {
-                top - to.normalize() * radius
-            } else {
-                top
-            };
+            let anchor = text_anchor(pos, o.scale, eye);
             let d = anchor.distance(eye);
             if !highlighted && d > fade_distance + fade_range {
                 continue;
