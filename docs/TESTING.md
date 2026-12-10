@@ -11112,14 +11112,16 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   left by a failed session whose folder held `photo-quality` (written while
   the boost is on) and consumed at start, when Preferences › Graphics ›
   "Disable photo quality after a crash" is on (default).
-- **`AURORA_DEMO_VR_START_CRASH=1`**, with `AURORA_DEMO=1`, `--vr` and
-  `AURORA_DEMO_CRASH_DIR=<folder>`: the start ends (abort) just after the
+- **`AURORA_DEMO_VR_START_CRASH=1`**, with `AURORA_DEMO=1`, `--vr`,
+  `AURORA_DEMO_LOGIN=cards` (to see the card) and
+  `AURORA_DEMO_CRASH_DIR=<empty folder>`: the start ends (abort) just after the
   session folder took its `vr-start` mark, where the first renderer opens
   the graphics card through the VR runtime (#6217: SteamVR's `amdlvr64`
   crashed there at every start). Launch the same command again: the crash
   root's `vr-start-crash` mark makes this start open without VR (the log
   says "this start opens without VR"), and the login screen shows the
-  "Started without VR" card. A demo run never turns "Set up VR at startup"
+  "Started without VR" card; the crash window of the first start may open
+  beside it. A demo run never turns "Set up VR at startup"
   off and its "Set up VR at startup" button saves nothing; a real one turns
   the setting off when it is on, and the button puts it back. `--vr` keeps the test away from the shared settings.
 - **Isolated real installation**: `scripts/test-update.ps1` prepares packages
