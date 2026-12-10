@@ -2805,10 +2805,12 @@ the demo HUDs without their touch scripts and set to the Disabled click
 action, makes a script take the left button and presses the top-left HUD
 (#6228): `demo hud-plain press: hud=Some(8240)`, the card linked in front
 of it (the press lands on the HUD, not on the ground, which sends the same
-bits), then `click bits 0x10000000` and `0x20000000`, and no `ObjectGrab`.
-`hud-plain-object-view` presses it in Object View: the same
-`hud=Some(8240)`, and no `click bits`
-(the camera owns the press). All scenarios
+bits), `demo world click UI: over_ui=false`, then `click bits 0x10000000`
+and `0x20000000`, and no `ObjectGrab`. The HUDs follow the saved Show HUDs
+setting, which the scenario leaves as it is: hidden HUDs give `hud=None`.
+`hud-plain-object-view` presses it in Object View (turned off again at the
+release): the same `hud=Some(8240)` and `over_ui=false`, and no `click
+bits`. All scenarios
 write `demo world click` / `demo world click result`; the camera's final
 focus can be compared with the visible cube/pane. Use the usual `blend-zero`,
 `mask-zero`, invisible build/menu and HUD scenarios for neighbouring behavior.

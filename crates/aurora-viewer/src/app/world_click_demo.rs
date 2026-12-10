@@ -221,7 +221,10 @@ impl App {
             if mode.starts_with("hud-plain") {
                 // the press must land on the HUD, not on the ground behind
                 // it, which sends the same bits (#6228)
-                self.object_view = mode.ends_with("-object-view");
+                if mode.ends_with("-object-view") {
+                    // turned off again at the release, below
+                    self.object_view = true;
+                }
                 let hud = self
                     .scene
                     .hud_click_pick(&self.world, self.cursor_pos)
@@ -251,6 +254,9 @@ impl App {
             // captured press must still choose the original gesture.
             self.ctrl = false;
             self.shift = false;
+            if mode == "hud-plain-object-view" {
+                self.object_view = false;
+            }
         }
         if self.frame_count == if drag || held { 820 } else { 740 } {
             self.alt = false;
@@ -486,8 +492,9 @@ impl App {
         if mode.starts_with("hud-plain") {
             // the demo HUDs without their touch scripts and set to Disabled,
             // as the vehicle HUD of the grid report, over a vehicle that
-            // took the left button (#6228): the press must reach it
-            self.settings.show_huds = true;
+            // took the left button (#6228): the press must reach it. The
+            // HUDs' visibility is the saved setting, left as it is: hidden
+            // HUDs show as `hud=None` at the press.
             for mut event in crate::demo::hud::events() {
                 if let NetEvent::ObjectUpdates { objects, .. } = &mut event {
                     for o in objects {
