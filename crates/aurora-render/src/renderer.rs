@@ -57,6 +57,7 @@ use crate::helpers::Helpers;
 use crate::light_tiles::{self, LightCulling, LightSets};
 use crate::packet::{Capture, FramePacket, FrameResult, SceneGpu, Spent, SurfaceState};
 use crate::pipeline_cache::CachedPipelines;
+use crate::shader_paths::{PathUse, ShaderPaths};
 use crate::types::*;
 use crate::ui_frame::EguiFrame;
 use crate::upload::FrameUploads;
@@ -2875,9 +2876,11 @@ pub(crate) struct Backend {
     finishers: Helpers<wgpu::CommandEncoder, wgpu::CommandBuffer>,
     msaa_samples: u32,
     /// The optional paths the scene's pipelines were compiled with
-    /// ([`ShaderPaths`]): the soft shadows' mask is drawn and read only while
-    /// they carry its path.
+    /// (shader_paths.rs): a feature is drawn only while its path is in (the
+    /// soft shadows' mask, the sun shadows' maps, the traced light).
     shader_paths: ShaderPaths,
+    /// When the frames last used each path (`paths_wanted`).
+    path_use: PathUse,
     /// The G-buffer the scene's pipelines were compiled for: its format,
     /// none without it (`gbuf_wanted`; with Ray Reconstruction alone asking
     /// for one, they draw its own, `gbuf_drawn`). The targets are made of
@@ -3139,6 +3142,10 @@ impl Drop for Backend {
             // is being dropped.
             unsafe { std::mem::ManuallyDrop::drop(&mut self.surface) };
         }
+        // the windows outside's surfaces too, before Streamline is shut
+        // down: destroying a surface and the wait before its swapchain goes
+        // still pass through its interposer on Windows
+        drop(std::mem::take(&mut self.outside));
         // the main renderer goes with its device (the viewer's exit, a
         // switch to or from VR): Streamline is shut down on it, bounded, and lets
         // go of it (an external renderer shares the main one's device)
@@ -3459,6 +3466,7 @@ use pipeline_batch::{Resolve as _, ResolveOr as _};
 
 #[path = "pipeline_fold.rs"]
 mod pipeline_fold;
+pub(crate) use pipeline_fold::note_gpu_error as note_fold_gpu_error;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ObjectHighlight {
@@ -3731,52 +3739,23 @@ fn soft_wanted(s: &RenderSettings) -> bool {
     soft_path(s) && s.shadow_resolution > 0
 }
 
-/// The optional paths of common.wgsl the scene's pipelines are compiled
-/// with ([`common_shader_for`]). A path a frame never takes still costs the
-/// object shaders registers when it is compiled in: on an integrated GPU,
-/// where they already spill, folding the ray tracer's and the sun shadows'
-/// paths at Medium took the frame from 28.9 to 34.8 fps (Intel Arrow Lake,
-/// 2026-12-03, TASKS.md "Integrated GPUs"). A change of any path builds the
-/// pipelines again on their worker, as a change of MSAA samples does: the
-/// frames keep the set of before until the new one is ready.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct ShaderPaths {
-    /// The soft shadows' mask and the projectors' filter (`SOFT_PATH`,
-    /// [`soft_path`]).
-    pub soft: bool,
-    /// What the ray tracer made (`TRACE_PATH`, [`traced_path`]).
-    pub traced: bool,
-    /// The sun's shadow maps, with the contact and projector shadows drawn
-    /// only with them (`SHADOW_PATH`): the settings draw sun shadows
-    /// (`shadow_resolution` above 0). The frame's own flag
-    /// (`FrameParams::shadows`) comes from the same shadow quality.
-    pub shadows: bool,
-}
-
-impl ShaderPaths {
-    /// Every path compiled in: the source as it stands.
-    #[cfg(test)]
-    pub(crate) const ALL: ShaderPaths = ShaderPaths {
-        soft: true,
-        traced: true,
-        shadows: true,
-    };
-    /// None of them.
-    #[cfg(test)]
-    pub(crate) const NONE: ShaderPaths = ShaderPaths {
-        soft: false,
-        traced: false,
-        shadows: false,
-    };
-
-    /// The paths the frames of settings `s` take on this device.
-    fn wanted(device: &wgpu::Device, external: bool, s: &RenderSettings) -> ShaderPaths {
-        ShaderPaths {
-            soft: soft_path(s),
-            traced: traced_path(device, external, s),
-            shadows: s.shadow_resolution > 0,
-        }
-    }
+/// The optional paths of common.wgsl that the settings `s` decide on this
+/// device (shader_paths.rs [`ShaderPaths::SETTINGS`]): the soft shadows'
+/// ([`soft_path`]), the ray tracer's ([`traced_path`]) and the sun shadows'
+/// (`shadow_resolution` above 0; the frame's own flag,
+/// `FrameParams::shadows`, comes from the same shadow quality). A path a
+/// frame never takes still costs the object shaders registers when it is
+/// compiled in: on an integrated GPU, where they already spill, folding the
+/// ray tracer's and the sun shadows' paths at Medium took the frame from
+/// 28.9 to 34.8 fps (Intel Arrow Lake, 2026-12-03, TASKS.md "Integrated
+/// GPUs"). A change of any path builds the pipelines again on their worker,
+/// as a change of MSAA samples does: the frames keep the set of before until
+/// the new one is ready.
+fn settings_paths(device: &wgpu::Device, external: bool, s: &RenderSettings) -> ShaderPaths {
+    ShaderPaths::NONE
+        .with(ShaderPaths::SOFT, soft_path(s))
+        .with(ShaderPaths::TRACED, traced_path(device, external, s))
+        .with(ShaderPaths::SHADOW, s.shadow_resolution > 0)
 }
 
 /// Whether the scene's pipelines carry the ray tracer's path for `s`: the
@@ -3789,31 +3768,32 @@ fn traced_path(device: &wgpu::Device, external: bool, s: &RenderSettings) -> boo
     crate::rt_shadows::traced(device, external, s.ray_tracing).shadows && s.shadow_resolution > 0
 }
 
-const SOFT_PATH_ON: &str = "const SOFT_PATH: bool = true;";
-const TRACE_PATH_ON: &str = "const TRACE_PATH: bool = true;";
-const SHADOW_PATH_ON: &str = "const SHADOW_PATH: bool = true;";
+/// The optional shader paths (shader_paths.rs) the frames use through a
+/// pass drawn with the frame uniform `u`: the runtime tests of common.wgsl
+/// and object.wgsl each path is ANDed into. The settings' paths (the soft
+/// and sun shadows, the ray tracer's) are not noted: the settings decide
+/// them (`settings_paths`). A reflection pass skips some of them; they
+/// count anyway, which only keeps a path compiled.
+fn paths_used(u: &FrameU) -> ShaderPaths {
+    let mode = u.light_sets.mode;
+    let mirror = u.mirror_plane[..3].iter().map(|v| v * v).sum::<f32>() >= 0.5;
+    ShaderPaths::NONE
+        // screen_ao and the blended faces' (misc.x), contact_visibility
+        // (contact.x), screen_indirect (SCREEN_INDIRECT)
+        .with(ShaderPaths::SCREEN, u.misc[0] > 0.5 || u.contact[0] > 0.5 || mode[2] & 0x400 != 0)
+        .with(ShaderPaths::MIRROR, mirror)
+        // fog_mode
+        .with(ShaderPaths::WEATHER, (u.fog_look[2][3] as u32) & 3 != 0)
+        // debug_view, light_tiles_checked, LEGACY_NAN_CHECK
+        .with(ShaderPaths::DEBUG, mode[2] & 0xff != 0 || mode[1] != 0 || mode[2] & 0x40_0000 != 0)
+}
 
 /// The common shader with the optional `paths` compiled in, the others'
-/// `const …_PATH` line set to `false`: their branches are folded away at
-/// compile time.
+/// `const …_PATH` line set to `false` (their branches are folded away at
+/// compile time) and the tests of those that are on taken out
+/// (`ShaderPaths::apply`).
 pub(crate) fn common_shader_for(paths: ShaderPaths) -> std::borrow::Cow<'static, str> {
-    let mut common = crate::common_shader_source();
-    for (on, line, name) in [
-        (paths.soft, SOFT_PATH_ON, "soft shadows'"),
-        (paths.traced, TRACE_PATH_ON, "ray tracer's"),
-        (paths.shadows, SHADOW_PATH_ON, "sun shadows'"),
-    ] {
-        if on {
-            continue;
-        }
-        if !common.contains(line) {
-            // (the tests fail on it; at run time the path is kept)
-            log::warn!("common.wgsl has no `{line}` line: the {name} path stays compiled in");
-            continue;
-        }
-        common = common.replace(line, &line.replace("true", "false")).into();
-    }
-    common
+    paths.apply(&crate::common_shader_text()).into()
 }
 
 /// The scene's module (`Backend::make_pipelines`): common, object and env
@@ -3824,7 +3804,7 @@ pub(crate) fn scene_shader_source(features: wgpu::Features, paths: ShaderPaths) 
     let src = format!(
         "{}\n{}\n{}\n{}",
         common_shader_for(paths),
-        crate::oit_stochastic::without_st(&crate::object_shader_source(features)),
+        crate::oit_stochastic::without_st(&paths.apply(&crate::object_shader_source(features))),
         crate::env_shader_source(features),
         include_str!("shaders/debris.wgsl")
     );
@@ -4807,7 +4787,16 @@ fn make_pipeline_folded(
         constants: &fragment_constants,
         ..Default::default()
     };
-    device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+    // a pipeline the driver cannot compile is counted for the set it
+    // belongs to (`pipelines_failed`), in scopes of its own on whichever
+    // thread makes it: it comes back invalid, and each pass that sets it
+    // voids the frame's whole command buffer. Metal's compiler failing
+    // (`new_render_pipeline_state`, the M5's XPC_ERROR_CONNECTION_INTERRUPTED)
+    // is an internal error to wgpu, not a validation one
+    let label = d.label;
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
+    let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
         label: Some(d.label),
         layout: Some(layout),
         vertex: wgpu::VertexState {
@@ -4856,7 +4845,44 @@ fn make_pipeline_folded(
         }),
         multiview_mask: None,
         cache: None,
-    })
+    });
+    let internal = pollster::block_on(internal.pop());
+    let invalid = pollster::block_on(invalid.pop());
+    if internal.is_some() || invalid.is_some() {
+        PIPELINES_FAILED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        FAILED_HERE.with(|n| n.set(n.get() + 1));
+    }
+    for e in internal.iter().chain(&invalid) {
+        // (as the device's handler writes the others, main_thread.rs, with
+        // the pipeline first: a tester's grep keeps the first line only)
+        log::error!("wgpu error: pipeline '{label}' not made: {}", crate::main_thread::error_text(e));
+    }
+    // (and to the scope this is made in, which these scopes hide it from: a
+    // folded set or a shader reload is refused for it, gpu_alloc.rs)
+    if let Some(e) = internal.iter().chain(&invalid).next() {
+        crate::gpu_alloc::note_caught_error(crate::main_thread::error_text(e));
+    }
+    pipeline
+}
+
+/// The render pipelines `make_pipeline` could not make since the start
+/// (each one said in the log).
+static PIPELINES_FAILED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn pipelines_failed() -> usize {
+    PIPELINES_FAILED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+thread_local! {
+    /// The pipelines `make_pipeline` could not make on this thread: its
+    /// error scopes hide the error from those around it, and
+    /// `pipeline_batch`'s check (`Job::make_checked`) reads this instead.
+    static FAILED_HERE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// [`FAILED_HERE`] of this thread.
+fn pipelines_failed_here() -> usize {
+    FAILED_HERE.with(std::cell::Cell::get)
 }
 
 fn premultiplied() -> wgpu::BlendState {
@@ -5222,7 +5248,8 @@ struct PipelineBuild {
     /// the loading screen when the settings are applied for the first time.
     noticed: bool,
     started: std::time::Instant,
-    done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines)>,
+    /// The pipelines, and whether one of them failed to compile.
+    done: std::sync::mpsc::Receiver<(Pipelines, ImpostorPipelines, bool)>,
 }
 
 /// What the lean pipelines are made for, as the pipelines in use: the MSAA
@@ -5495,7 +5522,7 @@ impl Impostors {
         format!(
             "{}\n{}\n{}",
             common_shader_for(paths),
-            crate::object_shader_source(features),
+            paths.apply(&crate::object_shader_source(features)),
             crate::env_shader_source(features)
         )
     }
@@ -6653,7 +6680,12 @@ impl Backend {
             .collect();
         let msaa_samples = if msaa_supported.contains(&4) { 4 } else { 1 };
         let settings = RenderSettings::default();
-        let shader_paths = ShaderPaths::wanted(&device, external, &settings);
+        // every path at the start, those of the settings too: the first
+        // frames draw whatever they use, and a set without some paths is
+        // compiled once the frames and the settings say which
+        // (`paths_wanted`). A device whose compiler refuses such a set
+        // (Apple's on an M5) keeps this one.
+        let shader_paths = ShaderPaths::ALL;
         let gbuf_wide: Vec<u32> = if device.features().contains(GBUF_WIDE) {
             let wide = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm).flags;
             [1u32, 2, 4, 8].into_iter().filter(|n| wide.sample_count_supported(*n)).collect()
@@ -7036,6 +7068,7 @@ impl Backend {
             rr_latched: false,
             settings_applied: false,
             shader_paths,
+            path_use: PathUse::new(Instant::now()),
             gbuf_pipelines,
             gbuf_wide,
             rr_compiled: rr,
@@ -10158,7 +10191,7 @@ impl Backend {
         let secs = START.get_or_init(Instant::now).elapsed().as_secs();
         shadows
             && softness > 0.0
-            && self.shader_paths.soft
+            && self.shader_paths.soft()
             && self.soft.is_some()
             && self.targets.soft.is_some()
             && self.shadow_path & crate::shadow_cull::path::PIXEL_SPLITS != 0
@@ -10823,9 +10856,13 @@ impl Backend {
             AntiAliasing::Msaa(n) => self.msaa_supported.iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
             _ => 1,
         };
-        let paths = ShaderPaths::wanted(&self.device, self.external, &s);
+        let paths = self.paths_wanted(&s);
         let albedo = self.rr_here(&s);
         let gbuf = gbuf_wanted(&self.device, self.external, &self.gbuf_wide, &s, samples);
+        // (the frames' paths alone change: the same targets draw with the
+        // new set, which is swapped in as it is)
+        let paths_alone = (samples, gbuf, albedo) == (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled)
+            && paths & ShaderPaths::SETTINGS == self.shader_paths & ShaderPaths::SETTINGS;
         if (samples, gbuf, albedo, paths) == (self.msaa_samples, self.gbuf_pipelines, self.rr_compiled, self.shader_paths) {
             // (a set still compiling for other samples is no longer wanted)
             self.pipeline_build = None;
@@ -10840,25 +10877,31 @@ impl Backend {
                 .as_ref()
                 .is_none_or(|b| (b.samples, b.gbuf, b.albedo, b.paths) != (samples, gbuf, albedo, paths))
         {
-            log::info!(
-                "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, soft shadows {}, traced {}, sun shadows {}",
-                if s.ssr { "on" } else { "off" },
-                gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
-                if albedo { "on" } else { "off" },
-                if paths.soft { "on" } else { "off" },
-                if paths.traced { "on" } else { "off" },
-                if paths.shadows { "on" } else { "off" }
-            );
-            if gbuf.is_some() && self.gbuf_pipelines.is_some() && gbuf != self.gbuf_pipelines {
-                // (what `gbuf_wanted` read, when the precision changes
-                // between two sets: which of them moved tells why)
+            if paths_alone {
                 log::info!(
-                    "G-buffer precision {:?}: sun shadows {} px, ray tracing asked {:?}, traced {:?}",
-                    s.normal_precision,
-                    s.shadow_resolution,
-                    s.ray_tracing,
-                    crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing)
+                    "compiling the scene's pipelines with the shader paths {} (were {})",
+                    paths.names(),
+                    self.shader_paths.names()
                 );
+            } else {
+                log::info!(
+                    "compiling the pipelines for {samples} sample(s), SSR {}, G-buffer {}, base colour {}, shader paths {}",
+                    if s.ssr { "on" } else { "off" },
+                    gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
+                    if albedo { "on" } else { "off" },
+                    paths.names()
+                );
+                if gbuf.is_some() && self.gbuf_pipelines.is_some() && gbuf != self.gbuf_pipelines {
+                    // (what `gbuf_wanted` read, when the precision changes
+                    // between two sets: which of them moved tells why)
+                    log::info!(
+                        "G-buffer precision {:?}: sun shadows {} px, ray tracing asked {:?}, traced {:?}",
+                        s.normal_precision,
+                        s.shadow_resolution,
+                        s.ray_tracing,
+                        crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing)
+                    );
+                }
             }
             let (build, worker) = self.start_pipeline_build(samples, gbuf, albedo, paths);
             self.pipeline_workers.retain(|w| !w.is_finished());
@@ -10876,14 +10919,35 @@ impl Backend {
             build.done.try_recv()
         };
         match done {
-            Ok((scene, impostors)) => {
+            Ok((_, _, true)) if paths != ShaderPaths::ALL => {
+                // a set without some paths that the driver could not
+                // compile: dropped, the frames keep the set they have and
+                // the next one takes every path, as at the start (Apple's
+                // compiler on an M5 crashed on such sets, which it took with
+                // every path, `ShaderPaths::apply`)
+                log::warn!(
+                    "pipelines with the shader paths {} failed to compile: dropped, every path kept from now on",
+                    paths.names()
+                );
+                self.path_use.keep_all();
+                self.pipeline_build = None;
+            }
+            Ok((scene, impostors, _)) => {
                 log::info!(
-                    "pipelines for {samples} sample(s) ready in {} ms{}",
+                    "pipelines for {samples} sample(s), shader paths {}, ready in {} ms{}",
+                    paths.names(),
                     build.started.elapsed().as_millis(),
                     if build.cached { ", from the pipeline cache" } else { "" }
                 );
                 crate::pipeline_cache::set_made(build.set);
                 self.pipeline_build = None;
+                self.shader_paths = paths;
+                if paths_alone {
+                    self.pipelines = scene;
+                    self.impostors.set_pipelines(impostors);
+                    self.apply_settings_with(s, None);
+                    return;
+                }
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
             }
@@ -10937,6 +11001,7 @@ impl Backend {
                     albedo,
                     paths,
                 );
+                self.shader_paths = paths;
                 self.rr_compiled = albedo;
                 self.apply_settings_with(s, Some((samples, gbuf, scene, impostors)));
             }
@@ -11096,6 +11161,21 @@ impl Backend {
         self.lean_build = None;
     }
 
+    /// The optional shader paths the scene's pipelines should have
+    /// (shader_paths.rs): those the frames used within the hold, those the
+    /// settings `s` decide (`settings_paths`), and those the settings turn
+    /// on, compiled before a frame draws with them (a photo's settings are
+    /// applied, and their pipelines waited for, before its frames:
+    /// `settings_applied`). Every path during the first hold and once a set
+    /// failed (`PathUse::keep_all`).
+    fn paths_wanted(&self, s: &RenderSettings) -> ShaderPaths {
+        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing) != RayTracing::default();
+        self.path_use.wanted(Instant::now())
+            | settings_paths(&self.device, self.external, s)
+                .with(ShaderPaths::SCREEN, s.ssao > 0 || s.contact_shadows || s.screen_indirect || traced)
+                .with(ShaderPaths::WATER_FX, s.water_effects.flags() != 0)
+    }
+
     /// Compile the pipelines for `samples`, the G-buffer `gbuf` (the
     /// settings', `gbuf_wanted`), Ray Reconstruction's base colour `albedo`
     /// and the optional shader `paths` on a worker thread.
@@ -11125,6 +11205,7 @@ impl Backend {
         let spawned = std::thread::Builder::new().name("aurora-pipelines".into()).spawn(move || {
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
+            let failed_before = pipelines_failed();
             let scene = Self::make_pipelines(
                 &device,
                 frame,
@@ -11154,7 +11235,7 @@ impl Backend {
                 paths,
             );
             // (refused when other settings came meanwhile: the set is dropped)
-            let _ = tx.send((scene, impostors));
+            let _ = tx.send((scene, impostors, pipelines_failed() != failed_before));
         });
         let worker = spawned
             .inspect_err(|e| {
@@ -11258,7 +11339,7 @@ impl Backend {
             },
             build.samples,
             build.gbuf.map_or_else(|| "off".to_owned(), |f| format!("{f:?}")),
-            if build.paths.soft { "on" } else { "off" },
+            if build.paths.soft() { "on" } else { "off" },
             if made.changed.is_empty() {
                 "nothing".to_string()
             } else {
@@ -11461,7 +11542,6 @@ impl Backend {
         if let Some((samples, gbuf, scene, impostors)) = rebuilt {
             self.msaa_samples = samples;
             self.gbuf_pipelines = gbuf;
-            self.shader_paths = ShaderPaths::wanted(&self.device, self.external, &s);
             self.pipelines = scene;
             self.impostors.set_pipelines(impostors);
         }
@@ -13888,7 +13968,13 @@ impl Backend {
             || matches!(&wanted, Some(Capture::Snapshot(s) | Capture::Film(_, Some(s), _)) if s.width > 0 && s.height > 0);
         let held = self.capturing || self.snapshot_window.is_some();
         self.rr_latched = (held && self.rr_latched) || crate::dlss::snapshot_rr_refused();
-        if settings != self.settings || self.pipeline_build.is_some() || self.rr_compiled != self.rr_here(&settings) {
+        // (and when a shader path is needed again or has gone unused,
+        // `paths_wanted`)
+        if settings != self.settings
+            || self.pipeline_build.is_some()
+            || self.rr_compiled != self.rr_here(&settings)
+            || self.paths_wanted(&settings) != self.shader_paths
+        {
             self.apply_frame_settings(settings);
         }
         // (at each frame until its worker is done, whatever else the
@@ -14328,7 +14414,7 @@ impl Backend {
         // set with `SHADOW_PATH` compiles, the frames stay as before (no
         // cascades, contact or projector maps drawn for shaders that ignore
         // them), `ShaderPaths`
-        params.shadows &= self.shader_paths.shadows;
+        params.shadows &= self.shader_paths.shadows();
         let (f, lists) = (&params, &draw_lists);
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
@@ -14627,7 +14713,7 @@ impl Backend {
         // (and the traced light for the pipelines that read it: while the
         // set with `TRACE_PATH` compiles, the soft shadows and the
         // projectors' maps stay, `ShaderPaths`)
-        self.rt_now = f.shadows && self.shader_paths.traced && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
+        self.rt_now = f.shadows && self.shader_paths.traced() && self.rt.is_some() && self.targets.rt.is_some() && rt_faces.is_some();
         // (the traced shadows take the soft ones' place)
         self.soft_now = !self.rt_now && self.soft_on(f.shadows, f.shadow_softness);
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
@@ -14795,6 +14881,9 @@ impl Backend {
         }
         let mut main = self.frame_uniforms(fu, fu.view, Some(fu.camera_pos), &cascades, &splits);
         main.cam_up[3] = camera_water_level;
+        // the optional shader paths the passes below take (`paths_used`);
+        // Aurora Weather's fog kept while it is on, under the water too
+        let mut paths = ShaderPaths::NONE.with(ShaderPaths::WEATHER, f.fog.is_some());
         if self.fog_volume_now {
             main.fog_look[2][3] = crate::fog::MODE_VOLUME;
             // the fog's flow grid, for the surfaces in closed rooms
@@ -14838,6 +14927,7 @@ impl Backend {
             let mut air = self.frame_uniforms(&rf, view, None, &cascades, &splits);
             air.misc = [0.0, 0.0, 0.0, 1.0];
             air.clip_plane = [0.0, 0.0, 1.0, -f.water_height];
+            paths |= paths_used(&air);
             self.queue.write_buffer(&self.refl_buffers[7], 0, bytemuck::bytes_of(&air));
         }
         if self.rt_now {
@@ -15180,6 +15270,7 @@ impl Backend {
             // (env.wgsl, features.w: the sky pass leaves the clouds to clouds.rs)
             main.features[3] = 1;
         }
+        paths |= paths_used(&main);
         self.queue.write_buffer(&self.frame_buffer, 0, bytemuck::bytes_of(&main));
         // what the scene pass's variant depends on, as the shaders read it
         let (scene_light_mode, scene_classic) = (main.light_sets.mode[2], main.sky_ll[0] > 0.5);
@@ -15343,6 +15434,7 @@ impl Backend {
             u.curvature[2] = -u.curvature[2];
             u.sky_star_pass = star_pass(&self.targets.water_refl);
             water_vp = Mat4::from_cols_array_2d(&u.view_proj);
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[0], 0, bytemuck::bytes_of(&u));
         }
         if let Some(m) = &mirror {
@@ -15358,10 +15450,12 @@ impl Backend {
             }
             mirror_vp = Mat4::from_cols_array_2d(&u.view_proj);
             mirror_eye = Vec3::from_slice(&u.camera_pos[..3]);
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[1], 0, bytemuck::bytes_of(&u));
         }
         // ---- reflection probes: list for the shaders, face capture uniforms
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
+        paths = paths.with(ShaderPaths::PROBE, f.probes.enabled && !probe_list.is_empty());
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
         // (nor while the 3D drawing is paused, `scene_paused`: its switches,
         // the shadows off among them, would compile a set no scene is drawn
@@ -15417,6 +15511,7 @@ impl Backend {
             }
             let r = crate::probes::CAPTURE_RES as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[2], 0, bytemuck::bytes_of(&u));
             if c.face == 0 {
                 self.probe_irr_faces = 0;
@@ -15426,6 +15521,7 @@ impl Backend {
                 u.light_sets.mode[2] |= irradiance_bits;
                 let r = crate::probes::IRR_CAPTURE_RES as f32;
                 u.screen = [r, r, 1.0 / r, 1.0 / r];
+                paths |= paths_used(&u);
                 self.queue.write_buffer(&self.refl_buffers[8], 0, bytemuck::bytes_of(&u));
                 self.probe_irr_faces |= 1 << c.face;
             }
@@ -15448,6 +15544,7 @@ impl Backend {
             u.curvature = [0.0; 4];
             let r = IMPOSTOR_TILE as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[3 + i], 0, bytemuck::bytes_of(&u));
         }
         // the far terrain's survey: straight down, without light nor haze
@@ -15478,8 +15575,10 @@ impl Backend {
             u.curvature = [0.0; 4];
             let r = crate::far_survey::PIXELS as f32;
             u.screen = [r, r, 1.0 / r, 1.0 / r];
+            paths |= paths_used(&u);
             self.queue.write_buffer(&self.refl_buffers[9], 0, bytemuck::bytes_of(&u));
         }
+        self.path_use.note(paths, Instant::now());
         let old_impostor_atlas = self.impostors.prepare(&self.device, lists);
         let n_sprites = lists.impostor_sprites.len();
         if n_sprites > 0 {
@@ -21449,33 +21548,54 @@ mod tests {
 
     #[test]
     fn the_scene_shader_without_an_optional_path_drops_it() {
+        let on = |name: &str| format!("const {name}: bool = true;");
+        let off = |name: &str| format!("const {name}: bool = false;");
         let with = common_shader_for(ShaderPaths::ALL);
-        assert!(with.contains(SOFT_PATH_ON), "common.wgsl has its SOFT_PATH line");
-        assert!(with.contains(TRACE_PATH_ON), "common.wgsl has its TRACE_PATH line");
-        assert!(with.contains(SHADOW_PATH_ON), "common.wgsl has its SHADOW_PATH line");
-        let unsoft = common_shader_for(ShaderPaths {
-            soft: false,
-            ..ShaderPaths::ALL
-        });
-        assert!(!unsoft.contains(SOFT_PATH_ON) && unsoft.contains("const SOFT_PATH: bool = false;"));
-        assert!(unsoft.contains(TRACE_PATH_ON));
-        assert_eq!(unsoft.len(), with.len() + 1);
-        let untraced = common_shader_for(ShaderPaths {
-            traced: false,
-            ..ShaderPaths::ALL
-        });
-        assert!(!untraced.contains(TRACE_PATH_ON) && untraced.contains("const TRACE_PATH: bool = false;"));
-        assert!(untraced.contains(SOFT_PATH_ON));
-        let unshadowed = common_shader_for(ShaderPaths {
-            shadows: false,
-            ..ShaderPaths::ALL
-        });
-        assert!(!unshadowed.contains(SHADOW_PATH_ON) && unshadowed.contains("const SHADOW_PATH: bool = false;"));
-        assert!(unshadowed.contains(SOFT_PATH_ON) && unshadowed.contains(TRACE_PATH_ON));
+        for name in ["SOFT_PATH", "TRACE_PATH", "SHADOW_PATH"] {
+            assert!(with.contains(&on(name)), "common.wgsl has its {name} line");
+        }
+        for (path, name, kept) in [
+            (ShaderPaths::SOFT, "SOFT_PATH", "TRACE_PATH"),
+            (ShaderPaths::TRACED, "TRACE_PATH", "SOFT_PATH"),
+            (ShaderPaths::SHADOW, "SHADOW_PATH", "TRACE_PATH"),
+        ] {
+            let without = common_shader_for(ShaderPaths::ALL.without(path));
+            assert!(!without.contains(&on(name)) && without.contains(&off(name)), "{name}");
+            assert!(without.contains(&on(kept)));
+            // (its tests stay in, the others' go)
+            assert!(without.contains(&format!("{name} && ")) || without.contains(&format!("!{name} || ")));
+            assert!(!without.contains(&format!("{kept} && ")) && !without.contains(&format!("!{kept} || ")));
+        }
         let none = common_shader_for(ShaderPaths::NONE);
-        assert!(none.contains("const SOFT_PATH: bool = false;") && none.contains("const TRACE_PATH: bool = false;"));
-        assert!(none.contains("const SHADOW_PATH: bool = false;"));
-        assert_eq!(none.len(), with.len() + 3);
+        for name in ["SOFT_PATH", "TRACE_PATH", "SHADOW_PATH"] {
+            assert!(none.contains(&off(name)));
+        }
+    }
+
+    #[test]
+    fn a_pass_takes_the_shader_paths_of_its_features_only() {
+        let none: FrameU = bytemuck::Zeroable::zeroed();
+        assert_eq!(paths_used(&none), ShaderPaths::NONE);
+        let with = |set: &dyn Fn(&mut FrameU)| {
+            let mut u = none;
+            set(&mut u);
+            paths_used(&u)
+        };
+        assert_eq!(with(&|u| u.misc[0] = 2.0), ShaderPaths::SCREEN);
+        assert_eq!(with(&|u| u.contact[0] = 1.0), ShaderPaths::SCREEN);
+        assert_eq!(with(&|u| u.light_sets.mode[2] = 0x400), ShaderPaths::SCREEN);
+        assert_eq!(with(&|u| u.mirror_plane = [0.0, 0.0, 1.0, -20.0]), ShaderPaths::MIRROR);
+        assert_eq!(with(&|u| u.fog_look[2][3] = crate::fog::MODE_VOLUME), ShaderPaths::WEATHER);
+        // the shelter alone is no fog
+        assert_eq!(with(&|u| u.fog_look[2][3] = crate::fog::MODE_SHELTER), ShaderPaths::NONE);
+        assert_eq!(with(&|u| u.light_sets.mode[2] = 3), ShaderPaths::DEBUG);
+        assert_eq!(with(&|u| u.light_sets.mode[1] = 1), ShaderPaths::DEBUG);
+        assert_eq!(with(&|u| u.light_sets.mode[2] = 0x40_0000), ShaderPaths::DEBUG);
+        // the settings' paths are the settings' (`settings_paths`)
+        assert_eq!(with(&|u| u.params[2] = 1.0), ShaderPaths::NONE);
+        assert_eq!(with(&|u| u.light_sets.mode[3] = 0x100), ShaderPaths::NONE);
+        // a reflection pass (misc.w) with nothing on takes none
+        assert_eq!(with(&|u| u.misc = [0.0, 0.0, 0.0, 1.0]), ShaderPaths::NONE);
     }
 
     /// The traced bits of the frame are read through the switch only: a

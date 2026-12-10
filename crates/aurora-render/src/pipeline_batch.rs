@@ -1,7 +1,7 @@
 //! The scene's pipelines compiled together on worker threads
-//! (`Backend::make_pipelines`). A new build's first start finds no pipeline
-//! of its own in the cache (its identity names the build,
-//! `pipeline_cache.rs`): one after another on the making thread, the driver
+//! (`Backend::make_pipelines`). A first start, or that of a build whose
+//! shaders all changed, finds no pipeline of its own in the cache
+//! (`pipeline_cache.rs`): one after another on the making thread, the driver
 //! took 11 s for them on a fast PC, and over the 90 s an update's helper
 //! waits for the first frame on slower ones, which then rolled the update
 //! back. Drivers compile pipelines on several threads at once.
@@ -65,6 +65,15 @@ impl Owned {
             },
         }
     }
+
+    /// This description with a fragment entry point no module has, which
+    /// every device refuses (`AURORA_PIPELINE_FOLD_BREAK`, pipeline_fold.rs).
+    pub(super) fn without_fragment_entry(&self) -> Self {
+        Self {
+            fs: Some("fs_absent_for_a_test".to_owned()),
+            ..self.clone()
+        }
+    }
 }
 
 struct Job<'a> {
@@ -101,23 +110,20 @@ impl Job<'_> {
 }
 
 impl Job<'_> {
-    /// [`Job::make`] in error scopes of its own, and whether wgpu refused
-    /// it (an internal error: the driver's compiler failed; or a validation
-    /// error): its label then noted in `check`, and said in the log.
+    /// [`Job::make`], and whether wgpu refused it (an internal error: the
+    /// driver's compiler failed; or a validation error): its label then
+    /// noted in `check`. `make_pipeline` catches the error in scopes of its
+    /// own and says it in the log; it counts it for this thread, read here
+    /// (the job is made on the thread that checks it).
     fn make_checked(&self, device: &wgpu::Device, check: &Check) -> (wgpu::RenderPipeline, bool) {
-        let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-        let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let before = super::pipelines_failed_here();
         let made = self.make(device);
-        let invalid = pollster::block_on(invalid.pop());
-        let internal = pollster::block_on(internal.pop());
-        for e in internal.iter().chain(&invalid) {
-            log::error!("pipeline '{}' refused: {}", self.desc.label, crate::main_thread::error_text(e));
-        }
+        let failed = super::pipelines_failed_here() != before;
         let tested = crate::scene_variant::refused_for_test(&self.desc.label);
         if tested {
             log::error!("pipeline '{}' refused: AURORA_SCENE_VARIANT=refuse", self.desc.label);
         }
-        let refused = internal.is_some() || invalid.is_some() || tested;
+        let refused = failed || tested;
         if refused && let Ok(mut labels) = check.refused.lock() {
             labels.push(self.desc.label.clone());
         }
@@ -187,6 +193,9 @@ impl<'a> Batch<'a> {
             fragment,
             layout,
             desc: Owned {
+                // (named apart from the generic one: pipeline_fold.rs
+                // `note_gpu_error`)
+                label: super::pipeline_fold::folded_label(&desc.label),
                 fold: fold.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
                 ..desc.clone()
             },
