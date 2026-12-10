@@ -239,15 +239,6 @@ impl Resolve for Slot {
     }
 }
 
-/// A pipeline made outside the batch (its layout or module lived only in
-/// the closure that made it).
-impl Resolve for wgpu::RenderPipeline {
-    type Out = Self;
-    fn resolve(self, _: &mut Done) -> Self {
-        self
-    }
-}
-
 impl<T: Resolve, const N: usize> Resolve for [T; N] {
     type Out = [T::Out; N];
     fn resolve(self, done: &mut Done) -> Self::Out {
