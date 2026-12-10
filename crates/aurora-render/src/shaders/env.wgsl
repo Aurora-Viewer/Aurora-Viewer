@@ -2654,7 +2654,7 @@ fn vs_water_particle(@builtin(vertex_index) vertex: u32,@builtin(instance_index)
     pos+=frame.cam_right.xyz*offset.x+frame.cam_up.xyz*offset.y;
     var out: WaterParticleOut; out.clip=world_clip(pos);out.world=pos;out.uv=corner;
     out.life=life;out.kind=select(select(select(0u,3u,entry),1u,bubble),6u,drip);out.level=event.params.z;out.normal=vec3<f32>(0.0,0.0,1.0);
-    // a drip is shaded as the rain's drops are (water_drip_color): its
+    // a drip is shaded as the rain's drops are (water_drip_lit): its
     // side across the streak, in the world
     if(drip){out.normal=normalize(frame.cam_right.xyz*across.x+frame.cam_up.xyz*across.y);}
     return out;
@@ -2662,7 +2662,7 @@ fn vs_water_particle(@builtin(vertex_index) vertex: u32,@builtin(instance_index)
 // A wave crashing on a wall or a rock (scene/water_crash.rs). Kind 9, the
 // burst, per event: three sheets of water fanned out from where the crest
 // hit (index 0 to 2: curved strips from the water to their rim, rising,
-// spreading and tearing apart, water_crash_sheet_color) and fine droplets
+// spreading and tearing apart, water_crash_sheet_lit) and fine droplets
 // torn off their rims (3 and up: sharp specks streaked by their speed).
 // Kind 10, the white water it leaves: a lace of foam spreading on the sea
 // at the foot of the face (index 0, laid on the waves) and the water
@@ -2728,7 +2728,7 @@ fn water_crash_particle(event: WaterFxEvent, index: u32, quad: vec2<f32>, segmen
         // the crest hit (one straight up, two leaning along the face), each
         // a curved strip from the water to its rim that rises, spreads and
         // bends out to sea as it goes, then tears apart and falls (drawn as
-        // water going white, water_crash_sheet_color).
+        // water going white, water_crash_sheet_lit).
         let k=f32(index);
         let fan=select(select(0.75,-0.75,index==1u),0.0,index==0u)+(h.x-0.5)*0.5;
         let t=age-k*0.04-h.y*0.06;let tt=max(t,0.0);
@@ -2799,7 +2799,7 @@ fn water_crash_particle(event: WaterFxEvent, index: u32, quad: vec2<f32>, segmen
 // The crests' own spray (`params.x` 2: a breaking crest's lip; 1: crests
 // meeting, thrown up higher) follows GodotOceanWaves' sea spray (MIT, Ethan
 // Truong): a splash kept on the water, breaking up into drops as it fades
-// (water_crash_color, kind 13): a burst of white water blooming out at its
+// (water_crash_lit, kind 13): a burst of white water blooming out at its
 // foot, and clusters of drops fanned out of it, each hopping off on a
 // flight of its own (`motion.z`) and falling back, streaked along the way
 // it flies. (One hop shared by all, popping up and flattening, read as a
@@ -2887,7 +2887,7 @@ fn water_spindrift_particle(event: WaterFxEvent, index: u32, quad: vec2<f32>, ag
 // (spray off its leading edge), the torso jumped in (a ring of bursts low
 // on the water, a core, a top, a crown of drops out and a jet up).
 // `motion.xyz` the part's velocity through the water, `motion.w` the
-// splash's size. Drawn as the crests' drops, water_crash_color kind 13.
+// splash's size. Drawn as the crests' drops, water_crash_lit kind 13.
 fn water_avatar_splash(event: WaterFxEvent, index: u32, quad: vec2<f32>, age: f32) -> WaterParticleOut {
     var o:WaterParticleOut;
     o.clip=vec4<f32>(0.0,0.0,-1.0,1.0);o.world=vec3<f32>(0.0);o.uv=quad;o.life=0.0;o.kind=13u;
@@ -3000,7 +3000,7 @@ fn water_avatar_splash(event: WaterFxEvent, index: u32, quad: vec2<f32>, age: f3
 // GodotOceanWaves' sea spray (MIT, Ethan Truong) does the same over a
 // fixed grid. (One band along each swell crest ignored the chop the crests
 // are drawn with, and read as a wall of fog.) Drawn as the spindrift's
-// mist, water_crash_color kind 12.
+// mist, water_crash_lit kind 12.
 @vertex
 fn vs_water_crest_mist(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> WaterParticleOut {
     var o:WaterParticleOut;
@@ -3089,7 +3089,7 @@ fn water_spray_billows(p: vec2<f32>, seed: f32) -> f32 {
     return a*0.52+b*0.31+c*0.17;
 }
 // The colour of a crash's particles (water_crash_particle): its sheets
-// (water_crash_sheet_color), droplets, and the white water it leaves, lit
+// (water_crash_sheet_lit), droplets, and the white water it leaves, lit
 // by the sun and greyed by the sky's light under. `foot`: how much of the
 // quad's uv a pixel spans (taken at the fragment's entry, where the
 // derivatives are allowed).
