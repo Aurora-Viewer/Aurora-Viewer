@@ -80,6 +80,7 @@ pub mod moderation;
 mod object_row;
 mod offer_card;
 mod payment_card;
+mod plain;
 mod popout;
 pub mod previews;
 mod reorder;
@@ -313,6 +314,10 @@ pub struct ChatUi {
     /// (Preferences › Chat's switch turned off), given every frame by the
     /// app; a conversation's top bar does not read it.
     pub hide_usernames: bool,
+    /// The Lines (Legacy) style writes each message as one line of plain
+    /// text (PlainTextChatHistory, `plain.rs`), given every frame by the
+    /// app; the other styles do not read it.
+    pub plain_text: bool,
     /// The nearby chat's field shows its channel selector (Preferences ›
     /// Chat, off by default), given every frame by the app.
     pub show_channel: bool,
@@ -2763,6 +2768,9 @@ pub(crate) struct EmoteName<'a> {
     pub names: NameScope,
     /// The conversation's menu of a line (`LineEnv::menu`).
     pub menu: Option<egui::Id>,
+    /// The name's own colour (a plain text line gives it the senders'
+    /// colour, `plain.rs`); None: the action's.
+    pub color: Option<Color32>,
 }
 
 /// An emote's action with its sender's name before it, a link like the
@@ -2842,7 +2850,7 @@ fn emote_name(
         if range.is_empty() {
             continue;
         }
-        let mut text = emphasis.rich_text(ui.ctx(), &emote.name[range], size, color);
+        let mut text = emphasis.rich_text(ui.ctx(), &emote.name[range], size, emote.color.unwrap_or(color));
         if let Some(wash) = wash {
             text = text.background_color(wash);
         }
@@ -3724,7 +3732,18 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     if st.selection.0 != st.selected {
         st.selection = (st.selected, select::Selection::default());
     }
+    // the Lines (Legacy) style's plain text lines (PlainTextChatHistory),
+    // with the times Preferences › Chat shows (FSShowTimestampsNearbyChat /
+    // FSShowTimestampsIM, the `show_time` FSChatHistory::appendMessage reads)
+    let plain = (st.plain_text && matches!(rows, Rows::Classic(None))).then_some(plain::Plain {
+        times: if st.selected.is_none() {
+            st.timestamps_nearby
+        } else {
+            st.timestamps_im
+        },
+    });
     let layout = match &rows {
+        Rows::Classic(None) if plain.is_some() => view::Layout::Plain,
         Rows::Classic(_) => view::Layout::Classic,
         Rows::Thread(th) if th.compact => view::Layout::Compact,
         Rows::Thread(_) => view::Layout::Aurora,
@@ -3765,6 +3784,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         compact_notices: object_row::compact_notices(st.compact_automated, st.compact_im_notices, st.selected.is_none()),
         usernames: !st.hide_usernames,
         menu: Some(menu),
+        plain,
         bubbles: match rows {
             Rows::Classic(style) => style,
             Rows::Thread(_) => None,
@@ -3969,6 +3989,9 @@ pub(crate) struct LineEnv<'a> {
     pub usernames: bool,
     /// A transcript-owned popup; None for nearby-chat toasts and fixtures.
     pub menu: Option<egui::Id>,
+    /// The classic lines as plain text (`plain.rs`), each message one line
+    /// "[12:34] Name: text", in place of the header strips; None elsewhere.
+    pub plain: Option<plain::Plain>,
     /// The lines as bubbles (`bubbles.rs`), with the sender's name opening
     /// each group when `Some(true)` (several people write); `None`: the
     /// classic lines with their header strips.
@@ -4025,6 +4048,11 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
         };
         // (the header strips always show the time)
         object_row::draw(ui, env, line, mark, place, true);
+        return;
+    }
+    if let Some(look) = env.plain {
+        // PlainTextChatHistory: "[12:34] Name: text" on one line
+        plain::draw(ui, env, line, look, tone, mark);
         return;
     }
     if line.kind == ChatKind::System {
@@ -4168,6 +4196,7 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                             line,
                             names: env.names,
                             menu: env.menu,
+                            color: None,
                         },
                         &action,
                         size,
@@ -8541,7 +8570,118 @@ mod tests {
         assert_eq!(text.lines().count(), 80, "{text:?}");
     }
 
+    /// The same in the Lines (Legacy) style, its messages as plain text
+    /// lines (PlainTextChatHistory, #6086) and under their header strips:
+    /// a drag still takes the texts alone, not the times and names written
+    /// before them on the line.
+    #[test]
+    fn the_plain_text_lines_select_and_copy_like_a_transcript() {
+        select_and_copy_in(crate::settings::ChatStyle::Legacy, true);
+        select_and_copy_in(crate::settings::ChatStyle::Legacy, false);
+    }
+
+    /// A plain text line is "[time] Name: text" on one row, the name a link
+    /// to the profile; off, the name and the time stand on a header strip
+    /// above the text.
+    #[test]
+    fn a_plain_text_line_is_its_time_name_and_text() {
+        let lines = |plain: bool| {
+            let mut frames = Frames::new();
+            let p = crate::theme::Theme::default().palette();
+            let icons = crate::ui::icons::Icons::load(&frames.ctx, None);
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let pics = HashMap::new();
+            let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            for (text, kind) in [
+                ("hello there", ChatKind::Local(ChatType::Normal)),
+                ("/me waves", ChatKind::Local(ChatType::Normal)),
+                ("Jane Doe is online.", ChatKind::System),
+            ] {
+                world.chat.push_back(crate::world::ChatLine {
+                    time: std::time::SystemTime::now(),
+                    from: "Jane".into(),
+                    text: text.into(),
+                    kind,
+                    source: uuid::Uuid::from_u128(0xA),
+                    origin: Origin::Live,
+                    blocked: false,
+                    beyond_range: false,
+                    speaker: Default::default(),
+                    private_history: false,
+                });
+                world.chat_clock.pushed_back();
+            }
+            let gestures = crate::gestures::Manager::default();
+            let mut st = ChatUi {
+                style: crate::settings::ChatStyle::Legacy,
+                plain_text: plain,
+                timestamps_nearby: true,
+                ..ChatUi::default()
+            };
+            let mut contacts = crate::ui::contacts::ContactsUi::default();
+            let mut contacts_settings = crate::ui::contacts::ContactsSettings::default();
+            let mut open = true;
+            let mut texts = Vec::new();
+            for _ in 0..3 {
+                texts = frames.run(Vec::new(), |ui| {
+                    show(
+                        ui.ctx(),
+                        &p,
+                        &icons,
+                        &mut emoji,
+                        &pics,
+                        &pics,
+                        &mut world,
+                        &gestures,
+                        &mut st,
+                        &mut contacts,
+                        &mut contacts_settings,
+                        false,
+                        None,
+                        &mut open,
+                    );
+                });
+            }
+            texts
+        };
+        let sources = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().map(|t| t.source.clone()).collect::<Vec<_>>();
+        let texts = lines(true);
+        let stamp = format!("[{}] ", hhmm(std::time::SystemTime::now()));
+        let row = |source: &str| painted(&texts, source).rect.center().y;
+        let text = row("hello there");
+        // the time, the name and its colon on the text's row, before it
+        assert!(
+            texts.iter().filter(|t| t.source == stamp).count() >= 3,
+            "a time on each line: {:?}",
+            sources(&texts)
+        );
+        let name = painted(&texts, "Jane");
+        assert!((name.rect.center().y - text).abs() < 2.0, "the name on the text's row");
+        assert!(name.rect.right() < painted(&texts, "hello there").rect.left());
+        assert!(texts.iter().any(|t| t.source == ":" && (t.rect.center().y - text).abs() < 2.0));
+        // an emote: the name and its action, no colon; a notice: its text
+        assert!(
+            texts.iter().any(|t| t.source == "Jane" && t.rect.center().y > text + 4.0),
+            "the emote's name"
+        );
+        assert!(row(" waves") > text && row("Jane Doe is online.") > row(" waves"));
+        // no header strip: the next line follows right under the first one
+        assert!(row(" waves") - text < 24.0, "{:?}", sources(&texts));
+        // the header strips: the name above its text
+        let texts = lines(false);
+        let name = painted(&texts, "Jane");
+        assert!(
+            name.rect.center().y < painted(&texts, "hello there").rect.top(),
+            "{:?}",
+            sources(&texts)
+        );
+    }
+
     fn select_and_copy_like_a_transcript(style: crate::settings::ChatStyle) {
+        select_and_copy_in(style, false);
+    }
+
+    fn select_and_copy_in(style: crate::settings::ChatStyle, plain_text: bool) {
         let mut frames = Frames::new();
         let p = crate::theme::Theme::default().palette();
         let icons = crate::ui::icons::Icons::load(&frames.ctx, None);
@@ -8566,6 +8706,8 @@ mod tests {
         let gestures = crate::gestures::Manager::default();
         let mut st = ChatUi {
             style,
+            plain_text,
+            timestamps_nearby: true,
             ..ChatUi::default()
         };
         let mut contacts = crate::ui::contacts::ContactsUi::default();
@@ -9129,6 +9271,7 @@ mod tests {
                         compact_notices: false,
                         usernames: true,
                         menu: None,
+                        plain: None,
                         bubbles: (renderer == 2).then_some(true),
                         previews: None,
                         moderators: None,

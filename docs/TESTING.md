@@ -7976,6 +7976,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_COMPACT_WRAP=1\|compact\|aurora\|bubbles\|legacy` | Long nearby chat lines from long names with tags, to see how the Compact style wraps them |
 | `AURORA_DEMO_EMOTES=aurora\|compact[:on]` | A resident's line, emote and line in the nearby chat of a workspace style; `on` groups the emotes with their sender's messages (Aurora style only) |
 | `AURORA_CHAT_USERNAMES=0\|1` | Preferences › Chat › "Show usernames in chat" for this launch, nothing saved |
+| `AURORA_CHAT_PLAIN_TEXT=0\|1` | Preferences › Chat › "Plain text messages" of the Lines (Legacy) style for this launch, nothing saved |
 | `AURORA_DEMO_TYPING=1` | We type in the nearby chat from our arrival on: typing animation, dots on our plate |
 | `AURORA_DEMO_CONV=bubbles[:busy\|group\|local\|legacy]` | Conversations as a messenger: bubbles, head with picture and status; or the legacy lines |
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
@@ -9568,7 +9569,9 @@ failure. Grid validation and any paid upload are performed by the human.
   private), "username (display name)" on private tabs, moderators' names
   bold and their text in italics, our own lines signed "(You)" (not the
   emote nor the transcript), the system line in brackets, transcript lines
-  at 0.4 and the window opening by itself on the offline messages. Without
+  at 0.4, the window opening by itself on the offline messages and, in
+  the Lines (Legacy) style, the plain text messages (on by default too;
+  `AURORA_CHAT_PLAIN_TEXT=0` shows the header strips). Without
   `on`, today's look: open the window from the chat bar and compare. Add
   `group` (`legacy:on:group`) or `nova` to open Aurora Builders' or Nova's
   conversation at frame 780.
@@ -11331,6 +11334,24 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   conversation and the mention and keyword alerts drop it too. A
   conversation's top bar and the name tags keep it. With Avatars › Names
   showing no username, the switch changes nothing.
+- **`AURORA_CHAT_PLAIN_TEXT=0|1`**: Preferences › Chat › Conversations ›
+  "Plain text messages" (Firestorm's PlainTextChatHistory, on by default)
+  for the run, in any build (nothing saved). It changes the Lines (Legacy)
+  style only, in the nearby chat and every conversation (#6086). `1`, the
+  default: each message is one line of text, "[12:34] Name: text" (the
+  name in the senders' colour, a link to the profile or an object's
+  inspector, underlined under the pointer), an emote "[12:34] Name waves",
+  a system line "[12:34] text"; a long message wraps under its time, with
+  no header strip, picture nor gap between senders. With Preferences ›
+  Chat › "Show time" off, the lines start with the name. `0`: the header
+  strips (picture, name, time) over the messages, as before. A drag still
+  selects the texts only; Ctrl+A then Ctrl+C copies "[12:34] Name: text"
+  lines either way. To compare:
+  `AURORA_DEMO_OBJECT_CHAT=legacy` (the nearby chat, residents, objects and
+  notices), `legacy:im` (the friend's conversation), and
+  `AURORA_DEMO_CONV_OPTIONS=legacy:nova` or `legacy:on:group` (greyed
+  history lines, our emote, a moderator, "(You)" and brackets with `on`),
+  each with `AURORA_CHAT_PLAIN_TEXT=0` and `1`.
 - **`AURORA_DEMO_CONV=bubbles[:busy|group|local|legacy]`**: the Conversations
   window as a messenger, placed at 700 x 560 px. Without a suffix, the
   conversation with an online friend over two days: their bubbles on the

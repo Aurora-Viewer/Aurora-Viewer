@@ -22124,6 +22124,9 @@ impl App {
                     crate::demo::conv_options::force(&mut conversation_options);
                 }
                 ui::chat::conversation_options::publish(conversation_options);
+                // PlainTextChatHistory, for the Lines style's lines
+                // (AURORA_CHAT_PLAIN_TEXT=0|1: for the run, nothing saved)
+                self.chat_ui.plain_text = ui::chat::conversation_options::plain_text_override().unwrap_or(conversation_options.plain_text);
                 // FSOpenIMContainerOnOfflineMessage
                 if std::mem::take(&mut self.world.social.offline_ims) && conversation_options.open_on_offline {
                     crate::ui::notifications::open_conversations(&ctx, &mut open);

@@ -90,20 +90,22 @@ pub struct Look {
 }
 
 /// How the rows of a conversation are drawn, for their grouping and their
-/// heights: the window of tabs (bubbles, Firestorm's lines), or Aurora's
+/// heights: the window of tabs (bubbles, Firestorm's lines with their
+/// header strips, or its plain text lines, `ui/chat/plain.rs`), or Aurora's
 /// workspace with its messages grouped by author (`ui/chat/thread.rs`),
 /// roomy or compact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Layout {
     #[default]
     Classic,
+    Plain,
     Aurora,
     Compact,
 }
 
 impl Layout {
     pub fn workspace(self) -> bool {
-        self != Layout::Classic
+        matches!(self, Layout::Aurora | Layout::Compact)
     }
 }
 
@@ -367,8 +369,15 @@ impl<'a> Grouping<'a> {
             self.prev = None;
             return look;
         }
+        if self.layout == Layout::Plain {
+            // every plain text line names its sender: none opens a group
+            // (FSChatHistory::appendMessage writes the name on each line
+            // with PlainTextChatHistory)
+            self.prev = Some(line);
+            return look;
+        }
         let (gap, emotes_alone) = match self.layout {
-            Layout::Classic => (GROUP_SECONDS, false),
+            Layout::Classic | Layout::Plain => (GROUP_SECONDS, false),
             // Compact names the sender on every row, so an emote there already
             // reads as part of the run: grouping it would only drop a 2 px gap.
             Layout::Aurora => (WORKSPACE_GROUP_SECONDS, !self.group_emotes),
@@ -1152,6 +1161,26 @@ mod tests {
         let mut g = Grouping::new(today);
         let classic: Vec<bool> = lines.iter().map(|l| g.look(l).header).collect();
         assert_eq!(classic, [true, true, false, false, true]);
+    }
+
+    /// The plain text lines (PlainTextChatHistory) name their sender on
+    /// each line: none opens a header, yet the day still changes.
+    #[test]
+    fn plain_text_lines_open_no_header() {
+        let lines = [
+            line("Jane", "one", 0),
+            line("Bob", "two", 10),
+            line("Bob", "/me waves", 20),
+            line("Bob", "much later", 20 + 3 * 86_400),
+        ];
+        let today = Slt::of(lines[3].time);
+        let mut g = Grouping::with(today, Layout::Plain);
+        let looks: Vec<Look> = lines.iter().map(|l| g.look(l)).collect();
+        assert!(looks.iter().all(|l| !l.header), "{looks:?}");
+        assert!(looks[0].marker.is_some() && looks[1].marker.is_none());
+        assert!(looks[3].marker.is_some(), "another day: its day line");
+        assert!(!Layout::Plain.workspace() && !Layout::Classic.workspace());
+        assert!(Layout::Aurora.workspace() && Layout::Compact.workspace());
     }
 
     /// With emotes grouped (Preferences > Chat), an emote joins its

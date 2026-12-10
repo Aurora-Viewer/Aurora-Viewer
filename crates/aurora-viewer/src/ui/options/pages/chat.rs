@@ -524,7 +524,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
 
 /// The Legacy Viewer's conversation options of its Chat panel
 /// (panel_preferences_chat.xml), `ui/chat/conversation_options.rs`: the
-/// tabs' order and names, the moderators' lines, "(You)", the brackets.
+/// tabs' order and names, the moderators' lines, the plain text lines,
+/// "(You)", the brackets.
 fn conversation_rows(cx: &mut Cx) {
     use crate::ui::chat::conversation_options::{FontStyle, TabNames, TabOrder};
     use aurora_i18n::tr;
@@ -586,6 +587,16 @@ fn conversation_rows(cx: &mut Cx) {
             "",
             &field!(conversation_options.moderator_text),
             &styles,
+        );
+    });
+    // PlainTextChatHistory (on, Firestorm's default, #6086): the Lines
+    // style's messages as one line of text each; the other styles have
+    // their own looks
+    cx.conditional(cx.s.chat_style == crate::settings::ChatStyle::Legacy, |cx| {
+        cx.toggle(
+            tr!("ui-options-plain-text-chat"),
+            tr!("ui-options-plain-text-chat-hint"),
+            &field!(conversation_options.plain_text),
         );
     });
     // FSChatHistoryShowYou
