@@ -35,7 +35,7 @@ impl App {
         let (confirm, threshold) = (self.settings.confirm_payments, self.settings.payment_confirm_threshold);
         let rules = ui::pay::Rules {
             classic,
-            contactless: self.settings.pay_contactless && !self.pay_ui.demo_button,
+            contactless: (self.settings.pay_contactless || self.pay_ui.demo_terminal) && !self.pay_ui.demo_button,
             confirm,
             threshold,
             reduce_motion: self.settings.reduce_motion,
@@ -85,7 +85,7 @@ impl App {
         }
     }
 
-    /// AURORA_DEMO_PAY=resident|short|confirm|sent|group|hold|button|classic
+    /// AURORA_DEMO_PAY=resident|short|confirm|sent|group|terminal|hold|button|classic
     /// (docs/TESTING.md): the Pay window in that state, Nova as the payee.
     /// An object's payment is AURORA_DEMO_ACTIONS=pay.
     pub(super) fn demo_pay(&mut self) {

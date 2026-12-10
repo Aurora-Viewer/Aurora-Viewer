@@ -105,6 +105,20 @@ fn due(held: Duration, stalled: Duration, stall: &GpuStall, now: Instant) -> Due
 }
 
 impl App {
+    /// The state at a loss that begins a run of losses, for the report: a
+    /// recovery notes its new renderer after it, the safe graphics level
+    /// included (#2968). With no state noted yet, an earlier run's goes, so
+    /// the report never names it for this loss.
+    pub(super) fn note_state_at_loss(&self, now: Instant) {
+        if !super::gpu_recovery::begins_run(&self.gpu_losses, now) {
+            return;
+        }
+        match self.crash_kept.state() {
+            Some(state) => crate::crash::note_state_at_loss(state),
+            None => crate::crash::forget_state_at_loss(),
+        }
+    }
+
     /// Each frame, after the renderer was asked for one.
     pub(super) fn gpu_stall_frame(&mut self, renderer: &aurora_render::Renderer) {
         let now = Instant::now();
@@ -113,6 +127,7 @@ impl App {
         // once per loss, whether it is recovered or closes the viewer
         if renderer.device_lost() && !self.gpu_stall.lost {
             crate::crash::open_files_at_loss();
+            self.note_state_at_loss(now);
         }
         if renderer.device_lost() && recovers && !self.gpu_stall.lost {
             crate::crash::gpu_loss_snapshot();

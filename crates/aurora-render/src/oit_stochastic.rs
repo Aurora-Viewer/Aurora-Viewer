@@ -352,7 +352,11 @@ pub(crate) fn enable_directive_with(prim: bool) -> &'static str {
 pub(crate) fn st_scene_source(device: &wgpu::Device) -> String {
     // (the passes of the exact blend order stay in the source, unused)
     let object = with_guards(
-        st_object_source(device, &crate::object_shader_source(device.features())),
+        // (every path, as `common_shader_source`)
+        st_object_source(
+            device,
+            &crate::shader_paths::ShaderPaths::ALL.apply(&crate::object_shader_source(device.features())),
+        ),
         guards_on(),
     );
     format!(

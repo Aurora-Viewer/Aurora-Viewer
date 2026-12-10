@@ -68,6 +68,14 @@ struct HitLight {
     air_horizon: vec4<f32>,
     // rgb: the blue density, w: the haze density.
     air_density: vec4<f32>,
+    // Aurora Weather's lying snow, for the hits (rt_snow.wgsl;
+    // rt_hit_light.rs `snow_rows`): xy the weather memory's corner, z its
+    // side (m; 0: no snow), w how far the snow is drawn (m).
+    snow: vec4<f32>,
+    // xyz: the eye the snow's distance is from.
+    snow_eye: vec4<f32>,
+    // rgb: the snow's tint (white by default).
+    snow_tint: vec4<f32>,
 };
 
 // A light of the frame's list (the frame uniform's `lights`, in order).

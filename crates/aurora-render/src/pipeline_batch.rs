@@ -1,7 +1,7 @@
 //! The scene's pipelines compiled together on worker threads
-//! (`Backend::make_pipelines`). A new build's first start finds no pipeline
-//! of its own in the cache (its identity names the build,
-//! `pipeline_cache.rs`): one after another on the making thread, the driver
+//! (`Backend::make_pipelines`). A first start, or that of a build whose
+//! shaders all changed, finds no pipeline of its own in the cache
+//! (`pipeline_cache.rs`): one after another on the making thread, the driver
 //! took 11 s for them on a fast PC, and over the 90 s an update's helper
 //! waits for the first frame on slower ones, which then rolled the update
 //! back. Drivers compile pipelines on several threads at once.
@@ -53,6 +53,15 @@ impl Owned {
                 constants: &[],
                 ..d
             },
+        }
+    }
+
+    /// This description with a fragment entry point no module has, which
+    /// every device refuses (`AURORA_PIPELINE_FOLD_BREAK`, pipeline_fold.rs).
+    pub(super) fn without_fragment_entry(&self) -> Self {
+        Self {
+            fs: Some("fs_absent_for_a_test".to_owned()),
+            ..self.clone()
         }
     }
 }
@@ -126,6 +135,9 @@ impl<'a> Batch<'a> {
             fragment,
             layout,
             desc: Owned {
+                // (named apart from the generic one: pipeline_fold.rs
+                // `note_gpu_error`)
+                label: super::pipeline_fold::folded_label(&desc.label),
                 fold: fold.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
                 ..desc.clone()
             },

@@ -42,6 +42,11 @@ const FLAG_TEX_ANIM: u32 = 1024u;
 const FLAG_SKINNED: u32 = 128u;
 const FLAG_ANCHORED: u32 = 4096u;
 const FLAG_LIP_SYNC: u32 = 8192u;
+const FLAG_DOUBLE_SIDED: u32 = 2048u;
+// (gpu_cull.rs `pass`: the low bits of `CullFace::bits`)
+const PASS_BITS: u32 = 7u;
+const PASS_OPAQUE_2S: u32 = 2u;
+const PASS_MASK_2S: u32 = 4u;
 const SKELETON_ANCHOR: u32 = 208u;
 const LIVE_MORPH_WEIGHTS: u32 = 256u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
@@ -117,11 +122,14 @@ fn cull_face(record: u32) -> CullFace {
 @group(1) @binding(9) var<storage, read> tex_clock: vec4<u32>;
 // The bit of the scene's custom index that says a merged cell.
 const MERGED: u32 = 0x800000u;
-// The instances' cull masks (rt_shadows.rs `SOLID`, `GLASS`): the opaque
+// The instances' cull masks (rt_shadows.rs): the opaque
 // and alpha-masked faces, which stop a ray, and the blended ones, which
 // only the shadow rays meet, to colour what passes (`glass_tint`).
 const SOLID: u32 = 1u;
 const GLASS: u32 = 2u;
+// (The blended faces an avatar wears: the rays to the sun and to the
+// projectors, which stop at them: `strand_stops`.)
+const STRANDS: u32 = 4u;
 
 @group(2) @binding(0) var tex_pages: binding_array<texture_2d_array<f32>>;
 @group(2) @binding(1) var tex_sampler: sampler;
@@ -237,6 +245,13 @@ fn live_delta(record: u32, v: u32) -> vec3<f32> {
     return delta;
 }
 
+// Whether the view draws a face of `record` from both sides: its pass, or
+// its glTF material (rt_shadows.rs `sides_of`).
+fn two_sided(record: u32) -> bool {
+    let drawn = cull_face(record).bits & PASS_BITS;
+    return drawn == PASS_OPAQUE_2S || drawn == PASS_MASK_2S || (record_vec(record, RECORD_FLAGS).x & FLAG_DOUBLE_SIDED) != 0u;
+}
+
 // The surface under a hit.
 struct Surface {
     record: u32,
@@ -341,7 +356,10 @@ struct Hit {
 // (rt_shadows.rs `cell_table`). The cell's geometries are its opaque faces
 // together, then its masked ones (one alone when it has one kind): the
 // face is the last that starts at or before the triangle. A cell part has
-// 4,096 faces at most (`PART_FACES`): twelve steps.
+// 4,096 faces at most (`PART_FACES`): twelve steps. The masked geometry's
+// triangles are the ones the rays test one by one (never committed by the
+// traversal), so the table ends with the face of each of them, among the
+// masked ones, two a word: one read instead of the steps.
 fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit {
     if (posed) {
         return Hit(posed_records[custom + geometry], primitive);
@@ -353,8 +371,14 @@ fn hit_of(posed: bool, custom: u32, geometry: u32, primitive: u32) -> Hit {
     let opaque = merged_records[head];
     let masked = geometry == 1u || opaque == 0u;
     let base = head + 2u + select(0u, 2u * opaque, masked);
+    if (masked) {
+        let triangles = base + 2u * merged_records[head + 1u];
+        let face = (merged_records[triangles + primitive / 2u] >> (16u * (primitive & 1u))) & 0xFFFFu;
+        let at = base + 2u * face;
+        return Hit(merged_records[at + 1u], primitive - merged_records[at]);
+    }
     var lo = 0u;
-    var hi = select(opaque, merged_records[head + 1u], masked);
+    var hi = opaque;
     for (var step = 0u; step < 16u && hi > lo + 1u; step++) {
         let mid = (lo + hi) / 2u;
         if (merged_records[base + 2u * mid] <= primitive) {
@@ -737,9 +761,11 @@ fn stops(c: RayIntersection, posed: bool, dir: vec3<f32>) -> bool {
     return !masked_out(h.record, uv_at(h.record, h.primitive, c.barycentrics));
 }
 
-// How far from a pixel of the view its own curved surface may still be met
-// from behind (m): `shadows`.
+// How far from a pixel of the view its own rounded surface may still be
+// met from behind: `OWN_FACES` times the longest side of the face met
+// (`face_span`), and never further than `OWN_REACH` (m): `shadows`.
 const OWN_REACH: f32 = 4.0;
+const OWN_FACES: f32 = 2.0;
 
 // Whether a candidate hit stops a shadow ray from a pixel of the view:
 // `stops`, but for the pixel's own curved surface. `curved` says the
@@ -747,11 +773,29 @@ const OWN_REACH: f32 = 4.0;
 // still catches it, the band along a low-poly mesh's terminator: the ray
 // then goes through the mesh as its triangles are, and each triangle of
 // the band would be dark whole beside lit ones (the shadow terminator
-// problem). What such a ray meets from behind by the smooth normals,
-// within `OWN_REACH`, is that rounded surface itself, which the shading's
-// own N·L already darkens: only what it meets from the front shadows it.
-// (Such a ray is traced with RAY_FLAG_FORCE_NO_OPAQUE, so the opaque faces
-// come here too.)
+// problem). What such a ray meets from behind by the smooth normals is
+// that rounded surface itself, which the shading's own N·L already
+// darkens: only what it meets from the front shadows it. (Such a ray is
+// traced with RAY_FLAG_FORCE_NO_OPAQUE, so the opaque faces come here
+// too.)
+//
+// Only as far as the faces beside the pixel's own, though (`own_rounding`).
+// On a rounding of faces `s` wide, a pixel its smooth normal still lights
+// lies in the half of its face nearer the light, and its ray dips under
+// that face by less than half the angle to the next: it comes out through
+// the next face within half of `s` (twice that with the light 60° along
+// the rounding). `OWN_FACES` longest sides of the face it comes out
+// through leave room for a mesh's uneven triangles, and a prim's large
+// faces their large reach. Further than that the ray has crossed the mesh
+// itself: the wall of a crease turned from the sun, the body between it
+// and the sun, whose far side's normals catch the light all the same. With
+// `OWN_REACH` alone those triangles came out sunlit, whole, in the body's
+// own shade: pale shapes with saw-toothed outlines in the small of an
+// avatar's back (2026-12-07, grid report), which the contact shadows had
+// hidden by darkening such triangles whole until they stopped
+// (contact_shadows.wgsl `turned_from_light`). In the demo (docs/TESTING.md,
+// `AURORA_RT_AB`'s `own`) 2 sides take the pale triangle and a second pale
+// spot, 3 leave the spot, 4 a part of the triangle.
 fn shadows(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool) -> bool {
     return shadows_but(c, posed, dir, curved, 0.0);
 }
@@ -764,15 +808,76 @@ fn shadows_but(c: RayIntersection, posed: bool, dir: vec3<f32>, curved: bool, ow
     if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
         return false;
     }
-    let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
+    return shadows_at(c, hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index), dir, curved, own);
+}
+
+// `shadows_but` for a triangle candidate whose face the caller already
+// found (`h`, `hit_of`): finding it costs a merged cell's candidate several
+// reads, and the sun's and the lamps' rays need it first to tell a pane of
+// glass.
+fn shadows_at(c: RayIntersection, h: Hit, dir: vec3<f32>, curved: bool, own: f32) -> bool {
     if (own > 0.5 && f32(cull_face(h.record).object + 1u) == own) {
         return false;
     }
     let s = surface_at(h.record, h.primitive, c.barycentrics, dir);
-    if (curved && s.back && c.t < OWN_REACH) {
+    if (curved && s.back && own_rounding(c.t, h.record, h.primitive)) {
         return false;
     }
     return !masked_out(h.record, s.uv);
+}
+
+// Whether triangle `primitive` of `record`, which a curved pixel's ray
+// meets from behind `t` along it (m), is that pixel's own rounding
+// (`shadows`): within `OWN_FACES` times its longest side, and `OWN_REACH`.
+fn own_rounding(t: f32, record: u32, primitive: u32) -> bool {
+    if (t >= OWN_REACH) {
+        return false;
+    }
+    // (`AURORA_RT_AB`'s `own` taken out: every face within OWN_REACH, as
+    // before; the low bit of the clock's last word, rt_shadows.rs `encode`)
+    if ((tex_clock.w & 1u) != 0u) {
+        return true;
+    }
+    return t < OWN_FACES * face_span(record, primitive);
+}
+
+// The longest side of triangle `primitive` of `record`, as placed (m; by
+// its first vertex's placement, which a face's three share but for the
+// little a skin bends within it).
+fn face_span(record: u32, primitive: u32) -> f32 {
+    let face = cull_face(record);
+    let first = face.first_index + primitive * 3u;
+    let base = u32(max(face.base_vertex, 0));
+    let v0 = base + index_at(first);
+    let a = vertex_pos(v0);
+    let m = placed_matrix(record, v0);
+    let ab = (m * vec4<f32>(vertex_pos(base + index_at(first + 1u)) - a, 0.0)).xyz;
+    let ac = (m * vec4<f32>(vertex_pos(base + index_at(first + 2u)) - a, 0.0)).xyz;
+    let bc = ac - ab;
+    return sqrt(max(dot(ab, ab), max(dot(ac, ac), dot(bc, bc))));
+}
+
+// Whether triangle hit `h` is of a blended face an avatar wears (hair, a
+// sheer top: the `STRANDS` instances).
+fn is_strand(h: Hit) -> bool {
+    return (record_vec(h.record, RECORD_FLAGS).x & (FLAG_SKINNED | FLAG_ANCHORED)) != 0u;
+}
+
+// Whether a strand stops a shadow ray: where its texture is over the
+// Second Life viewer's cutoff for those faces, as `glass_casts`. The first
+// dense strand ends the ray; weighed as glass, every strand on its way
+// was, for twice the time of all the traced effects, and the motion of
+// its shadow was not known (`caster_shift`). A strand that lies on the
+// pixel's surface casts nothing on it, as the layers do (rt_view.wgsl
+// `lies_on`, `lying` along the ray), but from closer, for hair hangs a few
+// centimetres off what it shades: from a quarter of that, denser texels
+// first, all from a half.
+fn strand_stops(c: RayIntersection, h: Hit, lying: f32) -> bool {
+    let off = smoothstep(0.25, 0.5, c.t / max(lying, 1e-4));
+    if (off <= 0.0) {
+        return false;
+    }
+    return base_color(h.record, uv_at(h.record, h.primitive, c.barycentrics), 0.0).a >= mix(1.0, ALPHA_BLEND_CUTOFF, off);
 }
 
 // What a pane of glass (a blended face, the `GLASS` instances) that a

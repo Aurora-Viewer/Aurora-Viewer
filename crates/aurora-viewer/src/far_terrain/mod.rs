@@ -123,6 +123,9 @@ pub struct Input<'a> {
     pub limits: objects::Limits,
     /// The last frame's length (s).
     pub dt: f32,
+    /// How much nearer than the draw distance the light objects show (m;
+    /// `FarFrame::objects_lead`).
+    pub objects_lead: f32,
     /// Whether to survey the land around, and nothing is left to build there.
     pub survey: bool,
     pub quiet: bool,
@@ -746,6 +749,7 @@ impl FarTerrain {
             model_pixels: input.limits.pixels,
             start,
             objects: input.draw_distance,
+            objects_lead: input.objects_lead,
             band,
             reach,
             fade: reach * 0.12,

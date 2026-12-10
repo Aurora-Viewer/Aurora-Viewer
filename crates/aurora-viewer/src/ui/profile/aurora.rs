@@ -328,7 +328,7 @@ enum Act {
     Done,
 }
 
-/// The header's buttons. A stranger's "Add as friend" takes the place of
+/// The header's buttons. A stranger's "Add friend" takes the place of
 /// "Call" in the compact row (the mock-up); it is in Info otherwise.
 fn header_acts(own: bool, editing: bool, friend: bool, compact: bool) -> Vec<Act> {
     use Act::*;

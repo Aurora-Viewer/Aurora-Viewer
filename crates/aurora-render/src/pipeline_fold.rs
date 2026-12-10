@@ -41,6 +41,7 @@ use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
@@ -436,11 +437,85 @@ pub(super) struct Set {
     pub blend_once: [wgpu::RenderPipeline; 2],
 }
 
+/// What ends the label of a folded pipeline (`Batch::add_folded`): an
+/// error wgpu reports for one names it apart from its generic pipeline
+/// ([`note_gpu_error`]).
+const LABEL_MARK: &str = " (folded)";
+
+/// The label of the folded copy of the pipeline labelled `label`.
+pub(super) fn folded_label(label: &str) -> String {
+    format!("{label}{LABEL_MARK}")
+}
+
+/// The folding is off for the rest of the session, in every renderer of
+/// the process: a set was refused or its worker could not start
+/// ([`Folder::frame`]), or a frame was rejected for a folded pipeline
+/// ([`note_gpu_error`]). A driver that could not compile one set fails the
+/// next ones too: on an M3 (2026-12-09) each change of graphics preset
+/// made new pipelines and a new folding, and Apple's compiler crashed
+/// again for each (26 crash reports in one session).
+static SESSION_REFUSED: AtomicBool = AtomicBool::new(false);
+
+fn refuse_for_session(why: &str) {
+    if !SESSION_REFUSED.swap(true, Ordering::Relaxed) {
+        log::warn!("pipeline fold: off for the rest of the session ({why}), the generic pipelines draw");
+    }
+}
+
+/// Called with the text of every error that reaches the device's handler
+/// (main_thread.rs). The safety net behind [`compile`]'s check: a set the
+/// check let through with a pipeline the device holds invalid voids every
+/// frame drawn with it ("RenderPipeline with 'opaque' label is invalid"
+/// once a frame, the screen black: an M3 before the check caught the
+/// internal errors). The frame after it draws with the generic pipelines.
+pub(crate) fn note_gpu_error(text: &str) {
+    if folded_pipeline_rejected(text) {
+        refuse_for_session("a frame was rejected for a folded pipeline");
+    }
+}
+
+/// Whether wgpu rejected a frame for an invalid folded pipeline.
+fn folded_pipeline_rejected(text: &str) -> bool {
+    let invalid = format!("{LABEL_MARK}' label is invalid");
+    text.lines()
+        .any(|l| l.contains("RenderPipeline with '") && l.trim_end().ends_with(&invalid))
+}
+
+/// `AURORA_PIPELINE_FOLD_BREAK`: every set's opaque pipeline made with a
+/// fragment entry point its module lacks, which any device refuses, to
+/// meet on any PC what a Mac whose compiler fails meets (docs/TESTING.md).
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Break {
+    None,
+    /// `refused`: the set is refused, the generic pipelines draw.
+    Refused,
+    /// `accepted`: the set is drawn anyway, as before the check caught
+    /// Metal's failures: the safety net ([`note_gpu_error`]) turns it off.
+    Accepted,
+}
+
+impl Break {
+    fn parse(value: Option<&str>) -> Self {
+        match value.map(str::trim) {
+            Some("refused") => Self::Refused,
+            Some("accepted") => Self::Accepted,
+            _ => Self::None,
+        }
+    }
+
+    fn from_env() -> Self {
+        static BREAK: std::sync::OnceLock<Break> = std::sync::OnceLock::new();
+        *BREAK.get_or_init(|| Self::parse(std::env::var("AURORA_PIPELINE_FOLD_BREAK").ok().as_deref()))
+    }
+}
+
 /// On a worker: the set of `switches`, or none when the device refused one
-/// of its pipelines.
+/// of its pipelines (a validation, memory or internal error: Metal's
+/// compiler failing is an internal one, `gpu_alloc::scoped_error`).
 /// `read`: the scene's module, to make the set's fragment module from.
 fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga::Module>, switches: Switches) -> Option<Set> {
     let constants = switches.constants();
+    let broken = Break::from_env();
     let (made, error) = crate::gpu_alloc::scoped_error(device, || {
         // the fragment stages' module, for the set's constants and no
         // others; none: the generic module
@@ -448,15 +523,26 @@ fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga:
             .filter(|_| switches.pruned)
             .and_then(|read| crate::shader_prune::folded_module(device, "scene folded", read, &constants));
         let batch = pipeline_batch::Batch::default();
-        let slots = sources
-            .each_ref()
-            .map(|s| batch.add_folded(&s.module, fragment.as_ref(), &s.layout, &s.desc, &constants));
+        let slots: [pipeline_batch::Slot; SLOTS] = std::array::from_fn(|i| {
+            let s = &sources[i];
+            let without;
+            let desc = if broken != Break::None && i == Slot::Opaque as usize {
+                without = s.desc.without_fragment_entry();
+                &without
+            } else {
+                &s.desc
+            };
+            batch.add_folded(&s.module, fragment.as_ref(), &s.layout, desc, &constants)
+        });
         let mut done = batch.run(device);
         slots.resolve(&mut done)
     });
     if let Some(error) = error {
-        log::warn!("pipeline fold: a folded pipeline was refused, the generic ones draw: {error}");
-        return None;
+        if broken != Break::Accepted {
+            log::warn!("pipeline fold: a folded pipeline was refused, the generic ones draw: {error}");
+            return None;
+        }
+        log::warn!("pipeline fold: a refused set drawn anyway (AURORA_PIPELINE_FOLD_BREAK=accepted): {error}");
     }
     let [sky, terrain, terrain_pbr, opaque, opaque_2s, mask, mask_2s, once, once_2s] = made;
     Some(Set {
@@ -541,6 +627,14 @@ impl<P> Fold<P> {
         Some(drawn)
     }
 
+    /// Every set dropped and none compiled any more: the generic pipelines
+    /// draw from now on.
+    fn refuse(&mut self) {
+        self.made.clear();
+        self.pending = None;
+        self.refused = true;
+    }
+
     /// Takes the set a worker finished.
     fn collect(&mut self) {
         let Some((switches, done)) = &self.pending else { return };
@@ -587,8 +681,28 @@ impl Folder {
     /// The set the frame of `words` draws with (none: the generic
     /// pipelines). A worker it starts joins `workers`, which the renderer
     /// waits for before it closes; none is started unless `settled`: the
-    /// pipelines are being made again, and this folding with them.
+    /// pipelines are being made again, and this folding with them. None
+    /// once the folding is off for the session ([`SESSION_REFUSED`]).
     pub(super) fn frame(
+        &mut self,
+        device: &wgpu::Device,
+        workers: &mut Vec<JoinHandle<()>>,
+        words: &Words,
+        settled: bool,
+    ) -> Option<Arc<Set>> {
+        if SESSION_REFUSED.load(Ordering::Relaxed) {
+            self.fold.refuse();
+            return None;
+        }
+        let drawn = self.frame_folding(device, workers, words, settled);
+        if self.fold.refused {
+            refuse_for_session("a set was refused");
+            return None;
+        }
+        drawn
+    }
+
+    fn frame_folding(
         &mut self,
         device: &wgpu::Device,
         workers: &mut Vec<JoinHandle<()>>,
@@ -1139,6 +1253,141 @@ mod tests {
         }
         assert!(fold.frame(Some(a), |_| panic!("gone once")).is_none());
         assert_eq!(fold.sets(), 0);
+    }
+
+    #[test]
+    fn a_refused_folding_drops_its_sets_and_compiles_no_more() {
+        let mut fold = Fold::<u32>::default();
+        let (a, b) = (switches(1), switches(2));
+        for _ in 0..HOLD_FRAMES {
+            fold.frame(Some(a), |_| made(7));
+        }
+        assert_eq!(fold.frame(Some(a), |_| panic!("made already")).as_deref(), Some(&7));
+        // (a set still compiling is dropped with the others)
+        let (_compiling, done) = sync_channel(1);
+        let mut done = Some(done);
+        for _ in 0..HOLD_FRAMES {
+            fold.frame(Some(b), |_| done.take());
+        }
+        assert!(done.is_none() && !fold.refused, "b compiling");
+        fold.refuse();
+        assert_eq!(fold.sets(), 0);
+        for s in [a, b, a] {
+            for _ in 0..2 * HOLD_FRAMES {
+                assert!(fold.frame(Some(s), |_| panic!("refused")).is_none());
+            }
+        }
+        assert!(fold.frame_idle(Some(a)).is_none());
+    }
+
+    #[test]
+    fn a_frame_rejected_for_a_folded_pipeline_is_told_from_the_others() {
+        assert_eq!(folded_label("opaque"), "opaque (folded)");
+        let rejected = |label: &str| {
+            folded_pipeline_rejected(&format!(
+                "Validation Error\n\nCaused by:\n  In a pass parameter\n    RenderPipeline with '{label}' label is invalid\n"
+            ))
+        };
+        assert!(rejected(&folded_label("opaque")));
+        assert!(rejected(&folded_label("blend once 2s")));
+        // the generic pipeline, another object, another error
+        assert!(!rejected("opaque"));
+        assert!(!folded_pipeline_rejected("Blas with 'rt mesh (folded)' label is invalid"));
+        assert!(!folded_pipeline_rejected(
+            "Error in Device::create_render_pipeline, label = 'opaque (folded)'"
+        ));
+    }
+
+    #[test]
+    fn the_break_reads_its_two_modes() {
+        assert_eq!(Break::parse(None), Break::None);
+        assert_eq!(Break::parse(Some(" refused ")), Break::Refused);
+        assert_eq!(Break::parse(Some("accepted")), Break::Accepted);
+        assert_eq!(Break::parse(Some("1")), Break::None);
+    }
+
+    /// wgpu's own words for a frame drawn with an invalid folded pipeline
+    /// are those [`folded_pipeline_rejected`] reads (on a GPU: skipped
+    /// without one).
+    #[test]
+    fn wgpu_names_an_invalid_folded_pipeline_as_the_net_reads_it() {
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&Default::default())) else {
+            return;
+        };
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("net check"),
+            source: wgpu::ShaderSource::Wgsl(
+                "@vertex fn vs() -> @builtin(position) vec4<f32> { return vec4<f32>(0.0); }
+                 @fragment fn fs() -> @location(0) vec4<f32> { return vec4<f32>(1.0); }"
+                    .into(),
+            ),
+        });
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let label = folded_label("opaque");
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        // (refused: an entry point the module lacks, as the break makes it)
+        use crate::pipeline_cache::CachedPipelines as _;
+        let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some(&label),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: None,
+            multisample: Default::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_absent_for_a_test"),
+                compilation_options: Default::default(),
+                targets: &[Some(format.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        assert!(pollster::block_on(scope.pop()).is_some(), "the pipeline is refused");
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("net check"),
+            size: wgpu::Extent3d {
+                width: 4,
+                height: 4,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.draw(0..3, 0..1);
+        }
+        drop(encoder.finish());
+        let error = pollster::block_on(scope.pop()).expect("the frame is rejected");
+        let text = crate::main_thread::error_text(&error);
+        assert!(folded_pipeline_rejected(&text), "{text}");
+        assert!(!folded_pipeline_rejected(&text.replace(LABEL_MARK, "")), "{text}");
     }
 
     /// A shader's code, without its comments.
