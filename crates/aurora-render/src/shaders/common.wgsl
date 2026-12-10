@@ -2413,9 +2413,18 @@ var<private> layer_sun: vec4<f32> = vec4<f32>(1.0);
 var<private> has_layer_direct: bool;
 var<private> layer_ao: f32 = 1.0;
 // A fiber that misses the foreground guide falls back to the sun's shadow
-// maps at its fragment and to unshadowed local lighting.
+// maps at its fragment (`layer_confidence`), and to the lamps' shadow of the
+// nearest strand in its pixel, then to unshadowed local lighting
+// (`layer_lamp_share`).
 var<private> fiber_direct: bool;
 var<private> layer_confidence: f32;
+var<private> layer_lamp_share: f32;
+
+// How far behind the strand the guide holds another one takes its lamps'
+// shadow whole, and where it takes none of it (m): a hair's depth. And how
+// little it counts beside a texel that is the fragment's own.
+const STRAND_REACH: vec2<f32> = vec2<f32>(0.2, 0.4);
+const STRAND_LEAST: f32 = 1e-3;
 
 fn read_layer_direct(frag: vec2<f32>, dist: f32) {
     let size = vec2<i32>(textureDimensions(layer_direct_tex));
@@ -2425,6 +2434,8 @@ fn read_layer_direct(frag: vec2<f32>, dist: f32) {
     var sun = vec4<f32>(0.0);
     var lamps = vec3<f32>(0.0);
     var weights = 0.0;
+    var lamp_weights = 0.0;
+    var lamp_share = 0.0;
     var ao = 0.0;
     var ao_weights = 0.0;
     // The legacy AO buffer is spatially filtered. Filter its samples on this
@@ -2435,8 +2446,9 @@ fn read_layer_direct(frag: vec2<f32>, dist: f32) {
             let pos = vec2<i32>(x,y);
             let q = clamp(base + pos, vec2<i32>(0), size - 1);
             let packed = textureLoad(layer_direct_tex, q, 0);
-            if (packed.x == 0u || (packed.w != 0u) != fiber_direct) { continue; }
-            let on = layer_on_surface(dist, bitcast<f32>(packed.x));
+            if (packed.x == 0u || ((packed.w & 1u) != 0u) != fiber_direct) { continue; }
+            let there = bitcast<f32>(packed.x);
+            let on = layer_on_surface(dist, there);
             let offset = abs(vec2<f32>(pos) - f);
             let local = unpack4x8unorm(packed.z);
             let wide = max(vec2<f32>(0.0), 2.0 - offset);
@@ -2446,15 +2458,26 @@ fn read_layer_direct(frag: vec2<f32>, dist: f32) {
             let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
             let w = bilinear.x * bilinear.y * on;
             sun += unpack4x8unorm(packed.y) * w;
-            lamps += local.rgb * w;
             weights += w;
+            // (the second bit: `AURORA_RT_AB`'s `strands` taken out)
+            var strand = 0.0;
+            if (fiber_direct && (packed.w & 2u) == 0u && bilinear.x * bilinear.y > 0.0) {
+                strand = 1.0 - smoothstep(STRAND_REACH.x, STRAND_REACH.y, abs(there - dist));
+                lamp_share = max(lamp_share, strand);
+            }
+            let lw = bilinear.x * bilinear.y * max(on, STRAND_LEAST * strand);
+            lamps += local.rgb * lw;
+            lamp_weights += lw;
         }
+    }
+    layer_lamp_share = max(lamp_share, min(weights, 1.0));
+    if (lamp_weights > 0.0) {
+        layer_lamps = lamps / lamp_weights;
     }
     if (weights > 1e-5) {
         // Transmission is conditional on the sun ray arriving, as it is
         // for the primary shadow history. Keep the shadow factor separate.
         layer_sun = vec4<f32>(sun.rgb / max(sun.w, 1e-6), sun.w / weights);
-        layer_lamps = lamps / weights;
         layer_ao = ao / max(ao_weights, 1e-5);
         has_layer_direct = true;
         layer_confidence = min(weights, 1.0);
@@ -2588,7 +2611,7 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
     if (fiber_direct) {
         // The solid-depth pixel can be the shirt or arm behind a curl. Its
         // lamp visibility stays with that surface even if their depths nearly match.
-        return mix(vec3<f32>(1.0), layer_lamps, layer_confidence);
+        return mix(vec3<f32>(1.0), layer_lamps, layer_lamp_share);
     }
     return mix(layer_lamps, textureLoad(contact_tex, p, 0).gba, traced_room_share);
 }

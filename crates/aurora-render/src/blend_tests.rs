@@ -627,6 +627,124 @@ fn sky_on_fading_fur_interpolates_only_its_own_receivers_gpu() {
     }
 }
 
+/// The strands behind the nearest one of their pixel (the cards of a hair,
+/// one some centimetres behind the next) take the lamps' shadow that one
+/// was traced: without any, they showed as bright patches with a comb's
+/// edge in a hair's shade. The sun has its shadow maps there instead.
+#[test]
+fn strands_behind_the_nearest_keep_the_lamps_shadow_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    // one texel of the guide on the left, lit by a quarter, and none on the
+    // right
+    let source = String::from(
+        "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
+var<private> has_layer_direct:bool;\nvar<private> layer_ao:f32;\nvar<private> fiber_direct:bool=true;\nvar<private> layer_confidence:f32;
+var<private> tag:u32;\nvar<private> traced_room_share:f32;
+fn frame_misc()->vec4<f32>{return vec4<f32>(0.0);}\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}\nfn local_traced(p:vec2<f32>)->bool{return true;}
+fn recorded(q:vec2<i32>)->vec4<u32>{return select(vec4<u32>(0u),vec4<u32>(bitcast<u32>(1.0),0xffffffffu,pack4x8unorm(vec4<f32>(0.25)),tag),q.x==0);}\n",
+    ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
+        + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
+            .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u)")
+        + &shader_function(&common, "local_share", &[])
+            .replace("textureDimensions(contact_tex)", "vec2<u32>(4u)")
+            .replace("textureLoad(contact_tex, p, 0)", "vec4<f32>(0.0)")
+        + "fn rule(v:vec4<f32>)->f32 {tag=u32(v.z); read_layer_direct(vec2<f32>(v.x,1.0),v.y); if (v.w>0.0) {return layer_confidence;} return local_share(vec2<f32>(v.x,1.0)).r;}";
+    let inputs = [
+        // on it, and 10 cm behind it
+        [1.0, 1.0, 1.0, 0.0],
+        [1.0, 1.1, 1.0, 0.0],
+        // beside it, where the next texel has none
+        [2.5, 1.0, 1.0, 0.0],
+        // another avatar's, far behind
+        [1.0, 1.6, 1.0, 0.0],
+        // 10 cm behind, as it was (`AURORA_RT_AB=strands,off`)
+        [1.0, 1.1, 3.0, 0.0],
+        // what the sun's shadow takes of the guide
+        [1.0, 1.0, 1.0, 1.0],
+        [1.0, 1.1, 1.0, 1.0],
+    ];
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for (value, expected) in values.iter().zip([0.25, 0.25, 0.25, 1.0, 1.0, 1.0, 0.0]) {
+        assert!((value - expected).abs() < 0.005, "{values:?}");
+    }
+}
+
+/// The lamps' rays from the blended layers: those of four by four
+/// neighbours fill the lamps' shares evenly between them, so that a lamp
+/// picked by few pixels leaves no band where it stops being picked.
+#[test]
+fn a_blended_layers_lamps_are_picked_evenly_between_neighbours_gpu() {
+    let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+    let source = shader_function(&lights, "layer_pick", &[])
+        + "fn rule(v:vec4<f32>)->f32 {return layer_pick(vec2<i32>(v.xy),u32(v.z),4u)[u32(v.w)];}";
+    for corner in [[0.0, 0.0], [3.0, 6.0], [101.0, 58.0]] {
+        let inputs: Vec<[f32; 4]> = (0..64)
+            .map(|k| [corner[0] + (k % 4) as f32, corner[1] + (k / 4 % 4) as f32, (k / 16) as f32, 0.0])
+            .collect();
+        let Some(mut picks) = evaluate(&source, &inputs) else { return };
+        for (input, pick) in inputs.iter().zip(&picks) {
+            assert_eq!((pick * 4.0) as u32, input[2] as u32, "one ray a quarter: {input:?}");
+        }
+        picks.sort_by(f32::total_cmp);
+        for (k, pick) in picks.iter().enumerate() {
+            assert!((pick - (k as f32 + 0.5) / 64.0).abs() < 1e-5, "{k}: {pick}");
+        }
+    }
+    let disc: Vec<[f32; 4]> = (0..128)
+        .map(|k| [(k % 4) as f32, (k / 4 % 4) as f32, (k / 16 % 4) as f32, 1.0 + (k / 64) as f32])
+        .collect();
+    let Some(disc) = evaluate(&source, &disc) else { return };
+    assert!(disc.iter().all(|u| (0.0..1.0).contains(u)));
+}
+
+/// The blended layers' lamps averaged over their neighbours: the pattern
+/// of the picks, which repeats every four pixels, leaves nothing, and the
+/// light of another surface or another kind of layer stays its own.
+#[test]
+fn a_blended_layers_lamps_are_smoothed_on_its_own_surface_gpu() {
+    let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+    let source = String::from(
+        "struct P {changes:vec4<f32>}\nvar<private> params:P;\nvar<private> scene:u32;\nconst LAYER_REACH:f32=0.03;
+fn direct_only_layer(code:f32)->bool{return abs(code)>1024.0;}
+fn lamps_at(q:vec2<i32>)->vec4<f32> {
+    let dither=f32((u32(q.x)&3u)*4u+(u32(q.y)&3u))/15.0;
+    if (scene==0u) {return vec4<f32>(vec3<f32>(dither),1.0);}
+    if (scene==1u||scene==2u) {return vec4<f32>(vec3<f32>(select(0.25,1.0,q.x>10)),1.0);}
+    return vec4<f32>(vec3<f32>(0.25),select(1.0,0.0,q.x>10));
+}
+fn surface_at(q:vec2<i32>)->vec4<f32> {
+    let far=q.x>10;
+    return vec4<f32>(0.0,0.0,select(2.0,3.0,far&&scene==1u),select(1025.0,1.0,far&&scene==2u));
+}\n",
+    ) + &shader_function(&lights, "layer_lamps_at", &[])
+        .replace("textureLoad(layer_lamps_tex, q, 0)", "lamps_at(q)")
+        .replace("textureLoad(layer_surface, q, 0)", "surface_at(q)")
+        + "fn rule(v:vec4<f32>)->f32 {scene=u32(v.z); params.changes.w=v.w; let hp=vec2<i32>(v.xy); return layer_lamps_at(hp,vec2<i32>(32,32),surface_at(hp)).r;}";
+    let mut inputs = Vec::new();
+    for y in 0..4 {
+        for x in 0..4 {
+            inputs.push([8.0 + x as f32, 9.0 + y as f32, 0.0, 0.0]);
+        }
+    }
+    // beside a further surface, another kind of layer, and no lamp at all
+    for scene in 1..4 {
+        inputs.push([10.0, 10.0, scene as f32, 0.0]);
+    }
+    // (no lamp reaches this one: its neighbours' light, or all of it)
+    inputs.push([11.0, 10.0, 3.0, 0.0]);
+    inputs.push([20.0, 10.0, 3.0, 0.0]);
+    // as it was (`AURORA_RT_AB=strands,off`): its own light alone
+    inputs.push([8.0, 9.0, 0.0, 4.0]);
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for value in &values[..16] {
+        assert!((value - 0.5).abs() < 1e-4, "{values:?}");
+    }
+    for (value, expected) in values[16..].iter().zip([0.25, 0.25, 0.25, 0.25, 1.0, 1.0 / 15.0]) {
+        assert!((value - expected).abs() < 1e-4, "{values:?}");
+    }
+}
+
 #[test]
 fn sparse_fibers_keep_the_solid_lighting_guide_on_the_background_gpu() {
     let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");

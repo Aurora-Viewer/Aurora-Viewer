@@ -3063,6 +3063,7 @@ pub(crate) struct LightTargets {
 }
 
 const MID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
+const LAYER_LAMPS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 
@@ -3095,6 +3096,8 @@ struct Ab {
     own: bool,
     /// `beside`: the contact shadow of the faces of a pixel's own rounding.
     beside: bool,
+    /// `strands`: the lamps' shadows on blended layers.
+    strands: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
     /// light's parts (`PART_*`).
     parts: u32,
@@ -3115,6 +3118,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         turned: false,
         own: false,
         beside: false,
+        strands: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3127,6 +3131,7 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "turned" => ab.turned = true,
             "own" => ab.own = true,
             "beside" => ab.beside = true,
+            "strands" => ab.strands = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
             "twin" => ab.parts |= PART_TWIN,
@@ -3216,6 +3221,13 @@ pub(crate) fn ab_beside_off() -> bool {
 /// (rt_common.wgsl `own_rounding`).
 fn ab_own_off() -> bool {
     ab_out().is_some_and(|ab| ab.own)
+}
+
+/// Whether `strands` is taken out this frame: the lamps' shadows on
+/// blended layers are then picked, read and left unsmoothed as they were
+/// (rt_lights.wgsl `cs_layer_lamps`, common.wgsl `read_layer_direct`).
+fn ab_strands_off() -> bool {
+    ab_out().is_some_and(|ab| ab.strands)
 }
 
 /// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
@@ -3379,6 +3391,10 @@ struct Lights {
     noted: bool,
     layer_layout: wgpu::BindGroupLayout,
     layer: wgpu::ComputePipeline,
+    /// The lamps' rays from the translucent layers, before `layer`
+    /// (rt_lights.wgsl `cs_layer_lamps`).
+    layer_lamps_layout: wgpu::BindGroupLayout,
+    layer_lamps: wgpu::ComputePipeline,
     trace_layout: wgpu::BindGroupLayout,
     reuse_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
@@ -3424,6 +3440,8 @@ pub(crate) struct LayerTargets {
     pub surface: wgpu::TextureView,
     pub depth: wgpu::TextureView,
     pub direct: wgpu::TextureView,
+    /// What arrives there of the lamps' light, before `direct` smooths it.
+    lamps: wgpu::TextureView,
 }
 
 /// The traced indirect light's history, at half resolution (two of each:
@@ -5044,6 +5062,16 @@ impl Targets {
                 half.0,
                 half.1,
                 MID_FORMAT,
+                1,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            )
+            .1,
+            lamps: crate::renderer::make_view(
+                device,
+                "rt alpha lamps",
+                half.0,
+                half.1,
+                LAYER_LAMPS_FORMAT,
                 1,
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             )
@@ -7124,6 +7152,20 @@ impl Lights {
                 texture_entry(27, unfiltered),
                 storage_texture_entry(28, MID_FORMAT),
                 storage_entry(30, false),
+                texture_entry(32, unfiltered),
+            ],
+        });
+        let layer_lamps_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt translucent lamps"),
+            entries: &[
+                uniform_entry::<LightsU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                lights_entry,
+                tlas_entry(5),
+                tlas_entry(6),
+                texture_entry(27, unfiltered),
+                storage_entry(30, false),
+                storage_texture_entry(31, LAYER_LAMPS_FORMAT),
             ],
         });
         let mut reuse_entries = vec![
@@ -7194,6 +7236,11 @@ impl Lights {
             &[Some(&layer_layout), Some(scene_layout), Some(textures)],
             "cs_layer_direct",
         );
+        let layer_lamps = pipeline(
+            "rt translucent lamps",
+            &[Some(&layer_lamps_layout), Some(scene_layout), Some(textures)],
+            "cs_layer_lamps",
+        );
         // the reuse traces the sun's further rays at a sharp shadow's edge
         // (rt_lights.wgsl `sun_more`), and counts the pixels that ask for
         // them in `sun_asks`: this frame's and last frame's, by share
@@ -7231,6 +7278,8 @@ impl Lights {
             noted,
             layer,
             layer_layout,
+            layer_lamps,
+            layer_lamps_layout,
             trace_layout,
             reuse_layout,
             filter_layout,
@@ -7613,7 +7662,7 @@ impl RtShadows {
                 changed.count as f32,
                 0.0,
                 changed.flags()[2],
-                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart())),
+                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off())),
             ],
             sets: [
                 light.light_sets.forward[0],
@@ -7667,6 +7716,43 @@ impl RtShadows {
             binding: 0,
             resource: l.buffer.as_entire_binding(),
         };
+        if layer_drawn && round.first() && !l.listed.is_empty() {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt translucent lamps"),
+                layout: &l.layer_lamps_layout,
+                entries: &[
+                    uniform.clone(),
+                    view(1, depth),
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.lamps.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+                    },
+                    view(27, &t.layer.surface),
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: self.glass.counts.as_entire_binding(),
+                    },
+                    view(31, &t.layer.lamps),
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt translucent lamps"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&l.layer_lamps);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), t.layer.size.1.div_ceil(8), 1);
+        }
         if layer_drawn && round.first() {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt translucent direct light"),
@@ -7692,6 +7778,7 @@ impl RtShadows {
                         binding: 30,
                         resource: self.glass.counts.as_entire_binding(),
                     },
+                    view(32, &t.layer.lamps),
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -9290,6 +9377,7 @@ mod tests {
             turned: false,
             own: false,
             beside: false,
+            strands: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -9307,6 +9395,7 @@ mod tests {
         assert_eq!(ab_of("turned"), Ok(Ab { turned: true, ..none }));
         assert_eq!(ab_of("own"), Ok(Ab { own: true, ..none }));
         assert_eq!(ab_of("beside"), Ok(Ab { beside: true, ..none }));
+        assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease,8"),
             Ok(Ab {
@@ -9316,6 +9405,7 @@ mod tests {
                 turned: true,
                 own: true,
                 beside: true,
+                strands: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })

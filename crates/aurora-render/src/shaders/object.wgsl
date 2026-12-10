@@ -2770,6 +2770,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     layer_sun = vec4<f32>(1.0);
     fiber_direct = false;
     layer_confidence = 0.0;
+    layer_lamp_share = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);

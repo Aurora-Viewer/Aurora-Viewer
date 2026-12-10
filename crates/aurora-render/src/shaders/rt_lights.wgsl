@@ -672,7 +672,8 @@ fn lamp_trace(
 }
 
 // Whether the glass has a traversal of its own on the lamps' rays, and on
-// these passes' rays to the sun (`params.changes.w`).
+// these passes' rays to the sun (`params.changes.w`; its third bit:
+// `AURORA_RT_AB`'s `strands` taken out).
 fn glass_apart_lamps() -> bool {
     return (u32(params.changes.w) & 1u) != 0u;
 }
@@ -1253,6 +1254,10 @@ fn sun_more_one(id: vec2<u32>, k: u32) -> MoreRay {
 
 @group(0) @binding(27) var layer_surface: texture_2d<f32>;
 @group(0) @binding(28) var layer_lighting: texture_storage_2d<rgba32uint, write>;
+// What arrives of the lamps' light on the layers (`cs_layer_lamps`): rgb
+// that share, a 1 where a lamp reaches. Then as `cs_layer_direct` reads it.
+@group(0) @binding(31) var out_layer_lamps: texture_storage_2d<rgba8unorm, write>;
+@group(0) @binding(32) var layer_lamps_tex: texture_2d<f32>;
 
 // Firestorm's SSAO kernel (ssao.wgsl), evaluated at the secondary
 // receiver. Near-opaque fur in neighbouring pixels also occludes it.
@@ -1281,6 +1286,109 @@ fn layer_ambient(px: vec2<i32>, world: vec3<f32>, n: vec3<f32>) -> f32 {
     return select(1.0, 1.0 - min(hidden/max(valid,1.0), 1.0), valid > 0.0);
 }
 
+// A layer's ray `r` of `count` to the lamps, at pixel `hp` of the layers'
+// image: x where it falls in the lamps' shares (`weighted_light`), yz on
+// the lamp's disc. An ordered pattern of four by four pixels: each pixel
+// has one ray in each of the shares' `count` parts, and sixteen neighbours
+// fill the parts evenly between them. With the same few picks everywhere,
+// each lamp held whole areas, and left a hard band where the next took
+// over, or where one of its shadows fell.
+fn layer_pick(hp: vec2<i32>, r: u32, count: u32) -> vec3<f32> {
+    let p = vec2<u32>(hp) & vec2<u32>(3u);
+    let x = p.x ^ p.y;
+    let k = f32(16u * r + (((x & 1u) << 3u) | ((p.y & 1u) << 2u) | (x & 2u) | (p.y >> 1u))) + 0.5;
+    return vec3<f32>(k / f32(16u * count), fract(k * vec2<f32>(0.7548777, 0.5698403)));
+}
+
+// The lamps' light on the layer at `hp`, averaged over the pixels around
+// that lie on the same surface: the pattern of `layer_pick` repeats every
+// four pixels, and these weights leave nothing of it.
+fn layer_lamps_at(hp: vec2<i32>, size: vec2<i32>, layer: vec4<f32>) -> vec3<f32> {
+    var sum = vec3<f32>(0.0);
+    var weights = 0.0;
+    // (`AURORA_RT_AB`'s `strands` taken out: the pixel's own)
+    let reach = select(2, 0, (u32(params.changes.w) & 4u) != 0u);
+    let near_by = max(LAYER_REACH, 0.01 * layer.z);
+    for (var y = -reach; y <= reach; y++) {
+        for (var x = -reach; x <= reach; x++) {
+            let q = hp + vec2<i32>(x, y);
+            if (any(q < vec2<i32>(0)) || any(q >= size)) { continue; }
+            let lamps = textureLoad(layer_lamps_tex, q, 0);
+            if (lamps.a < 0.5) { continue; }
+            let other = textureLoad(layer_surface, q, 0);
+            if (direct_only_layer(other.w) != direct_only_layer(layer.w)) { continue; }
+            let w = (1.0 - smoothstep(near_by, 2.0 * near_by, abs(other.z - layer.z)))
+                * select(1.0, 0.5, abs(x) == 2) * select(1.0, 0.5, abs(y) == 2);
+            sum += lamps.rgb * w;
+            weights += w;
+        }
+    }
+    if (weights < 1e-3) { return vec3<f32>(1.0); }
+    return sum / weights;
+}
+
+// Whether the layer at pixel `hp` of the layers' image is seen: the view's
+// own pixel there may be a nearer solid surface.
+fn layer_seen(layer: vec4<f32>, px: vec2<i32>) -> bool {
+    if (layer.z <= 0.0) { return false; }
+    let depth = textureLoad(depth_tex, px, 0);
+    return depth <= 0.0 || length(from_eye(px, depth)) + max(0.03, 0.01 * layer.z) >= layer.z;
+}
+
+// The lamps' rays from the layers, for `cs_layer_direct`.
+@compute @workgroup_size(8, 8)
+fn cs_layer_lamps(@builtin(global_invocation_id) id: vec3<u32>) {
+    let hp = vec2<i32>(id.xy);
+    let size = vec2<i32>(textureDimensions(layer_surface));
+    if (any(hp >= size)) { return; }
+    let layer = textureLoad(layer_surface, hp, 0);
+    let uv = (vec2<f32>(hp) + 0.5) / vec2<f32>(size);
+    let px = min(vec2<i32>(uv * params.screen.xy), vec2<i32>(params.screen.xy) - 1);
+    if (!layer_seen(layer, px)) {
+        textureStore(out_layer_lamps, hp, vec4<f32>(0.0));
+        return;
+    }
+    let ndc = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
+    let world = params.camera.xyz + normalize(from_eye_ndc(ndc, 0.5)) * layer.z;
+    let n = mesh_normal(layer.xy);
+    var near = lights_near(px, world, min(u32(params.mode.x), MAX_LIGHTS));
+    var reaching = vec2<u32>(0u);
+    var total = 0.0;
+    for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
+        let weight = light_target(i, world, n);
+        if (weight > 0.0) { total += weight; reaching = with_light(reaching, i); }
+    }
+    if (total <= 0.0) {
+        textureStore(out_layer_lamps, hp, vec4<f32>(0.0));
+        return;
+    }
+    glass_counted(id.xy);
+    let flat = layer_flat(layer);
+    let origin = ray_origin(world, flat, layer.z);
+    var sent = vec3<f32>(0.0);
+    var arrived = vec3<f32>(0.0);
+    let count = select(1u, 4u, params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
+    let spread = (u32(params.changes.w) & 4u) == 0u;
+    for (var r = 0u; r < count; r++) {
+        let t = (f32(r)+0.5)/f32(count);
+        let pick = select(vec3<f32>(t, t, fract(f32(r)*0.618034)), layer_pick(hp, r, count), spread);
+        let i = weighted_light(pick.x, total, reaching, world, n);
+        let tint = light_tint(i);
+        var shift = 0.0;
+        let ray = light_ray(i, origin, flat, pick.yz, &shift);
+        sent += tint;
+        arrived += tint * ray.rgb;
+    }
+    let lamps = select(vec3<f32>(dot(arrived,LUMA)/max(dot(sent,LUMA),1e-6)), arrived/max(sent,vec3<f32>(1e-6)), sent > vec3<f32>(0.0));
+    textureStore(out_layer_lamps, hp, vec4<f32>(lamps, 1.0));
+}
+
+// The layer's own face, where its rays start (object.wgsl `fs_sky_layer`).
+fn layer_flat(layer: vec4<f32>) -> vec3<f32> {
+    let bits = u32(abs(layer.w)) - 1u;
+    return mesh_normal(vec2<f32>(f32(bits & 31u), f32((bits >> 5u) & 31u)) / 31.0);
+}
+
 // A fading surface and the background both contribute to the pixel. The
 // primary mask belongs to the background. Trace the same visibility at the
 // layer's own position, only where the raster pass found such a receiver.
@@ -1292,17 +1400,14 @@ fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
     let layer = textureLoad(layer_surface, hp, 0);
     let uv = (vec2<f32>(hp) + 0.5) / vec2<f32>(size);
     let px = min(vec2<i32>(uv * params.screen.xy), vec2<i32>(params.screen.xy) - 1);
-    let depth = textureLoad(depth_tex, px, 0);
-    if (layer.z <= 0.0 || (depth > 0.0 && length(from_eye(px, depth)) + max(0.03, 0.01 * layer.z) < layer.z)) {
+    if (!layer_seen(layer, px)) {
         textureStore(layer_lighting, hp, vec4<u32>(0u));
         return;
     }
     let ndc = uv * vec2<f32>(2.0, -2.0) + vec2<f32>(-1.0, 1.0);
     let world = params.camera.xyz + normalize(from_eye_ndc(ndc, 0.5)) * layer.z;
     glass_counted(id.xy);
-    let n = mesh_normal(layer.xy);
-    let bits = u32(abs(layer.w)) - 1u;
-    let flat = mesh_normal(vec2<f32>(f32(bits & 31u), f32((bits >> 5u) & 31u)) / 31.0);
+    let flat = layer_flat(layer);
     let origin = ray_origin(world, flat, layer.z);
     var sun = vec4<f32>(1.0);
     if (params.sun.w > 0.5) {
@@ -1325,32 +1430,11 @@ fn cs_layer_direct(@builtin(global_invocation_id) id: vec3<u32>) {
         }
         sun /= f32(samples);
     }
-    var near = lights_near(px, world, min(u32(params.mode.x), MAX_LIGHTS));
-    var reaching = vec2<u32>(0u);
-    var total = 0.0;
-    for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near)) {
-        let weight = light_target(i, world, n);
-        if (weight > 0.0) { total += weight; reaching = with_light(reaching, i); }
-    }
     var lamps = vec3<f32>(1.0);
-    if (total > 0.0) {
-        var sent = vec3<f32>(0.0);
-        var arrived = vec3<f32>(0.0);
-        let count = select(1u, 4u, params.tuning.x > 0.0 || countOneBits(reaching.x) + countOneBits(reaching.y) > 1u);
-        for (var r = 0u; r < count; r++) {
-            let t = (f32(r)+0.5)/f32(count);
-            let i = weighted_light(t, total, reaching, world, n);
-            let tint = light_tint(i);
-            var shift = 0.0;
-            let ray = light_ray(i, origin, flat, vec2<f32>(t, fract(f32(r)*0.618034)), &shift);
-            sent += tint;
-            arrived += tint * ray.rgb;
-        }
-        lamps = select(vec3<f32>(dot(arrived,LUMA)/max(dot(sent,LUMA),1e-6)), arrived/max(sent,vec3<f32>(1e-6)), sent > vec3<f32>(0.0));
-    }
+    if (params.mode.x > 0.0) { lamps = layer_lamps_at(hp, size, layer); }
     var ao = 1.0;
     if (!direct_only_layer(layer.w)) { ao = layer_ambient(px,world,flat); }
-    textureStore(layer_lighting, hp, vec4<u32>(bitcast<u32>(layer.z), pack4x8unorm(sun), pack4x8unorm(vec4<f32>(lamps,ao)), select(0u,1u,direct_only_layer(layer.w))));
+    textureStore(layer_lighting, hp, vec4<u32>(bitcast<u32>(layer.z), pack4x8unorm(sun), pack4x8unorm(vec4<f32>(lamps,ao)), select(0u,1u,direct_only_layer(layer.w)) | ((u32(params.changes.w) & 4u) >> 1u)));
 }
 
 @compute @workgroup_size(8, 8)
