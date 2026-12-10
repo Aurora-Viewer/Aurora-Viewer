@@ -19240,3 +19240,13 @@ divider to reset it. Shrinking the window fits both panes without discarding
 the preferred queue width.
 The human checks the same document in the online PBR importer and confirms
 the ordinary price/permission dialog before uploading.
+
+## Chat web hyperlink context menu (#6231)
+
+Send or receive a plain HTTPS link, a labeled web link and a `www.example.org`
+link in a conversation. Right-click the hyperlink itself, not its preview.
+Open follows the same trust policy as a left click. Copy link places the
+resolved URL on the clipboard, including the scheme for a scheme-less link.
+Repeat with previews enabled and disabled, in nearby chat, private IMs and
+group conversations, using the available chat styles. Ordinary left clicks,
+text selection and the surrounding message menu remain unchanged.

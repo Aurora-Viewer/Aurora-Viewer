@@ -3052,6 +3052,15 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
             .add(egui::epaint::TextShape::new(origin, galley.clone(), color).with_underline(underline));
     }
     select::atom_end_rows(ui, behind, text, select::row_rects(&galley, origin));
+    super::menu::context_menu(&r, p, |ui| {
+        if super::menu::item(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open")) {
+            open_web_link(ui.ctx(), url);
+        }
+        if super::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
+            ui.ctx().copy_text(web_target(url).into_owned());
+        }
+    });
+    line_menu::inline(&r);
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.on_hover_text(url).clicked() {
         open_web_link(ui.ctx(), url);
