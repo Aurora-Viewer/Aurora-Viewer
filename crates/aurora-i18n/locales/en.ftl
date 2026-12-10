@@ -4237,6 +4237,8 @@ ui-options-system-notifications = System notifications
 ui-options-system-notifications-hint = Show a notification on your desktop while Aurora is in the background: IMs, mentions, offers, notices and alerts. Click one to come back to it.
 ui-options-system-notifications-when-active = Even in front
 system-notification-open = Open
+# Why the display is kept awake, shown by the desktop beside the viewer (#5698).
+keep-awake-reason = Viewing a virtual world
 ui-options-keywords = Keyword alerts
 ui-options-keywords-on = Enable keyword alerts
 ui-options-keywords-on-hint = Colors the messages that hold one of your words and plays a sound when they arrive.

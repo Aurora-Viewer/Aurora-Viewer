@@ -4243,6 +4243,7 @@ ui-options-system-notifications = Notifications système
 ui-options-system-notifications-hint = Une notification sur votre bureau quand Aurora est en arrière-plan : messages instantanés, mentions, offres, avis et alertes. Un clic dessus vous y ramène.
 ui-options-system-notifications-when-active = Même au premier plan
 system-notification-open = Ouvrir
+keep-awake-reason = Visite d’un monde virtuel
 ui-options-keywords = Alertes par mots-clés
 ui-options-keywords-on = Activer les alertes par mots-clés
 ui-options-keywords-on-hint = Colore les messages qui contiennent l'un de vos mots et joue un son à leur arrivée
