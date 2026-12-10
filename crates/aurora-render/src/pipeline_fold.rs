@@ -27,8 +27,10 @@
 //! - **Every other view keeps the generic pipelines**: the reflections, the
 //!   probes' captures, the shadows, a photo's tiles.
 //!
-//! `AURORA_PIPELINE_FOLD=off` turns it off, `alt` five seconds in ten, to
-//! measure it in one session ([`Mode`]).
+//! The Preferences turn it off ("Shader optimization", on by default:
+//! `RenderSettings::shader_fold`). `AURORA_PIPELINE_FOLD=off` turns it off
+//! too, `alt` five seconds in ten, to measure it in one session ([`Mode`]);
+//! neither turns it on against the Preferences.
 //!
 //! The frame's other switches are folded too, in groups ([`more`]): the
 //! other mode words, the shadows on or off, the fog's mode, a mirror or
@@ -682,19 +684,23 @@ impl Folder {
     /// pipelines). A worker it starts joins `workers`, which the renderer
     /// waits for before it closes; none is started unless `settled`: the
     /// pipelines are being made again, and this folding with them. None
-    /// once the folding is off for the session ([`SESSION_REFUSED`]).
+    /// once the folding is off for the session ([`SESSION_REFUSED`]), and
+    /// while `on` is false: the Preferences' "Shader optimization" is off
+    /// (`RenderSettings::shader_fold`), the sets made are kept and nothing
+    /// more is compiled.
     pub(super) fn frame(
         &mut self,
         device: &wgpu::Device,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
+        on: bool,
     ) -> Option<Arc<Set>> {
         if SESSION_REFUSED.load(Ordering::Relaxed) {
             self.fold.refuse();
             return None;
         }
-        let drawn = self.frame_folding(device, workers, words, settled);
+        let drawn = self.frame_folding(device, workers, words, settled, on);
         if self.fold.refused {
             refuse_for_session("a set was refused");
             return None;
@@ -708,11 +714,12 @@ impl Folder {
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
+        on: bool,
     ) -> Option<Arc<Set>> {
         let sources = self.sources.as_ref()?;
         let clock = SystemTime::now();
         let even = even_five(clock);
-        let folds = self.mode.folds(clock) && self.prune.folds(even);
+        let folds = on && self.mode.folds(clock) && self.prune.folds(even);
         let pruned = self.read.is_some() && self.prune.sets(even);
         let now = Switches::of(words, self.more.groups(clock))
             .filter(|_| folds)

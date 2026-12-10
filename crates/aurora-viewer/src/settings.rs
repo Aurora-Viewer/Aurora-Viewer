@@ -996,6 +996,14 @@ pub struct Settings {
     /// human's request, 2026-12-09); `AURORA_LOD_REPAIR_BAR=1` shows it for
     /// a launch.
     pub lod_test_bar: bool,
+    /// The shader optimization (aurora-render pipeline_fold.rs): the scene's
+    /// heaviest shaders compiled again, in the background, for what the
+    /// frame draws, and swapped in once ready. Aurora's own; on by default
+    /// on every system (the human's choice, 2026-12-10: measured faster on
+    /// NVIDIA, −32 % on the blended faces' pass, and on an M5 Pro, 9–12 %
+    /// of the frame time). Off: the generic shaders draw, nothing more is
+    /// compiled for it.
+    pub shader_fold: bool,
     /// Smooth level-of-detail changes (scene/lod_fade.rs, Aurora's own): a
     /// short dithered cross-fade from an object's old level to its new one,
     /// and a margin before it takes a coarser one. The Second Life viewer,
@@ -2975,6 +2983,7 @@ impl Default for Settings {
             lod_worn_original: true,
             lod_worn_distance: crate::scene::WORN_NEAR,
             lod_test_bar: false,
+            shader_fold: true,
             smooth_lod: true,
             tree_lod_factor: 0.5,
             object_fade: true,
@@ -4880,6 +4889,7 @@ impl Settings {
             occlusion: self.occlusion_culling,
             // the stochastic choice of the order of the blended faces
             oit: self.blend_order == crate::graphics_presets::BLEND_ORDER_STOCHASTIC,
+            shader_fold: self.shader_fold,
         }
     }
 
@@ -7664,6 +7674,24 @@ mod tests {
             .render_settings()
             .oit
         }));
+    }
+
+    #[test]
+    fn the_shader_optimization_is_on_by_default_and_for_earlier_files() {
+        assert!(Settings::default().shader_fold);
+        let old: Settings = serde_json::from_str("{}").expect("older preferences");
+        assert!(old.shader_fold && old.render_settings().shader_fold);
+        let off = Settings {
+            shader_fold: false,
+            ..Settings::default()
+        };
+        assert!(!off.clone().sanitized().render_settings().shader_fold);
+        // no preset turns it on or off: it is not a level of quality
+        for preset in crate::graphics_presets::Preset::ALL {
+            let mut s = off.clone();
+            preset.apply(&mut s);
+            assert!(!s.shader_fold);
+        }
     }
 
     #[test]

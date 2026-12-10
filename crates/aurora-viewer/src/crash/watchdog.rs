@@ -231,6 +231,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "tex-mb",
     "aniso",
     "max-tex",
+    "shader-fold",
     "avatars",
     "complexity",
     "attach-area",
