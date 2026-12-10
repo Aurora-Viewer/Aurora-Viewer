@@ -569,7 +569,10 @@ Keep the flycam level gradually levels the camera when
 enabled and preserves free roll when disabled. The Flycam mapping list includes pressure-sensitive travel slowdown
 and speedup triggers;
 `axes` filters the axis mapping rows in preference search; `avatar` walks and turns;
-`flycam` starts at frame 630 and moves after 650;
+`flycam` starts at frame 630 and moves after 650; with
+`AURORA_DEMO_KEY=up` the key flies the flycam too and the avatar stays put,
+as in the Legacy Viewer (#4613; the log gives `demo flycam: frame=…
+flycam=… avatar=…` at 640 and 900, the avatar's position unchanged);
 `roll` also enables roll and disables auto-level. Capture after frame 900.
 `avatar-camera` (add `AURORA_DEMO_CROWD=6` for several targets) pans the player view down during frames 620–699, cycles to the
 nearest loaded avatar at 720, moves that avatar at 800, cycles forward at 900
@@ -1664,6 +1667,11 @@ when unfocused") is ignored during a screenshot.
   the camera must follow the animated eyes without orbiting around the head;
   returning to third person at 1060 restores the seat camera, then standing at
   1100 restores the normal rear view.
+  `sit-ml-periscope` is `sit-ml` with a seat animation that raises only the
+  left system eye (mEyeLeft) 1.5 m above the head, as a vehicle's periscope
+  does (#4606):
+  capture at 860, the camera looks from 1.5 m above the avatar's head (its
+  head and seat below), not from inside the head.
   `ml-body-on` / `ml-body-off` set the own-avatar preference for this demo,
   enter first person at 600, look down at 620–640 and leave at 700. Capture at
   650 and 740. The enabled body and yellow chest attachment stay visible below
@@ -3437,8 +3445,12 @@ llRequestPermissions question, an llLoadURL link and an object's
 llGiveInventory), then four pieces of information. The windows stay out
 until answered, in both notification styles: the newest three shown, the
 others behind "+ N more", the information folding away after its time;
-open and close the list, or go into mouselook and back, and they come out
-again. `repeat`: a fountain's menu sent three times on one channel, once on
+open and close the list and they come out again. In mouselook the windows
+stay drawn and the information does not (#4363): with
+`AURORA_DEMO_CAMERA=ml` and a capture at frame 650, the newest three at
+the top right, without the "+ N more" link;
+with `AURORA_DEMO_CAMERA=ml-alt` Alt frees the cursor from frame 620 to
+click them (`alt free=true` in the log). `repeat`: a fountain's menu sent three times on one channel, once on
 another, and a game table's menu on the first channel, as a HUD or vendor
 clicked several times. With Preferences › Chat › Notifications › "Script
 dialogs per object" on its default (one per channel) three stay: the
@@ -6125,7 +6137,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MIRROR=1` | A closed room with a mirror, our avatar facing it, lace, red glass and a black shiny ball between them (#3479) |
 | `AURORA_DEMO_MIRROR_METAL=1` | With `AURORA_DEMO_MIRROR`: the mirror's panel in polished PBR metal, 5 cm thin (its face 2.5 cm off the probe's plane); with SSR on, the mirror must still show our avatar's front, not SSR's copy of its back (#3375) |
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
-| `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
+| `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]][,long]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935); `long`: down to the waist |
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
 | `AURORA_DEMO_DOME=<radius>` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895) |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
@@ -6149,7 +6161,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
-| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low` or `slats` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease |
+| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_SNOW_TRACED=1` | A tilted mirror, a shed and a pale wall on a plate in the lying snow: the snow in a traced reflection and the light it bounces, on and off the screen, and none under a roof |
 | `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit\|shade\|bars[,turn]` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin; `shade` and `bars`: a roof of slats, for the shade little of the sun reaches |
@@ -6320,7 +6332,9 @@ both open states and the selection count. Capture at frame 620.
   looks the same with every `AURORA_RIGGED_BLEND`. `<n>,layered,outer`:
   listed from the outside in: with `AURORA_RIGGED_BLEND=runs` the inner
   cards show over the outer ones (the hair turns dark blue, #935), by
-  default and with `copy` they stay behind them.
+  default and with `copy` they stay behind them. `<n>,long` (with
+  `layered` or not): they hang to the waist, in front of what the avatar
+  wears on its back.
   - To read in `perf summary`: `g_transparent` + `g_post` (see
     [Profiling](#profiling)), `blend`, `blend_tris_k`. `32` with
     `AURORA_DEMO_CROWD=40` and `AURORA_DEMO_POS="129,134"` gives ~970
@@ -6951,6 +6965,29 @@ both open states and the selection count. Capture at frame 620.
   `slats`: the lamps' scene with bars
   3 cm thick, 15 cm apart, 3 m over the walk: a soft striped shade the
   avatar walks through, for the trails a moving limb leaves in the shade.
+  `ring`: twelve lamps and twelve bars in a ring about the avatar, which
+  stands still (no `AURORA_DEMO_RT_WALK`), and the view held close behind
+  its head, for the lamps' shadows on blended faces. With
+  `AURORA_DEMO_HAIR_CARDS=60,layered AURORA_DEMO_SHEER=skin
+  AURORA_LOCAL_LIGHTS=64 AURORA_CAPTURE_FRAMES=700`: the hair and the
+  shell around the torso are shaded smoothly, with no hard band nor patch
+  and no bright strand with a stepped edge (rt_lights.wgsl `layer_pick`,
+  common.wgsl `read_layer_direct`); `AURORA_RT_AB=strands,off` shows them.
+  The dark patches just under the hair are the moon's shadows of its
+  strands, the same on a solid shell (`skinsolid`).
+  `back` and `beam`: the same view, with one lamp (`beam`: one projector)
+  behind it, to the left, for the shadow of the hair on what hangs behind
+  it. With `AURORA_WINDOW_SIZE=1200,900
+  AURORA_DEMO_HAIR_CARDS=14,layered,long AURORA_DEMO_SHEER=skin
+  AURORA_CAPTURE_FRAMES=700`, in the sun alone
+  (`AURORA_DEMO_TOD=2 AURORA_DEMO_SUN=240,35 AURORA_LOCAL_LIGHTS=0`) and
+  under the projector (`AURORA_DEMO_TOD=1 AURORA_PROJECTOR_SHADOWS=1`,
+  `beam`): the strands' shadows
+  run unbroken down the blended shell, behind the strands as beside them,
+  as they do on a solid one (`AURORA_DEMO_SHEER=skinsolid`). With
+  `AURORA_RT_AB=strands,off` a strand wipes them off the shell behind it,
+  with `hair,off` the hair casts none. A point light (`back`) casts none
+  from the hair, as in the Second Life viewer.
 - **`AURORA_DEMO_REFLECT_EDGE=1|edge|turn|up`** (`demo_reflect_edge.rs`):
   11 m along the start view from 80,100 (`AURORA_DEMO_POS="x,y"` moves
   it), a pale matte plate level whatever the terrain, on it a slab of
@@ -11901,9 +11938,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   sets and nicknames), the detached Contacts window, or the resident
   picker of "Add…". `sheet` opens Friends in a Conversations window
   wide enough for the contact sheet (900 × 560), its collapse button at the
-  right of the sheet's head; `collapsed` opens the same window with the
-  sheet collapsed: the list takes the whole pane and the expand button ends
-  its toolbar, in the same place. `groups-sheet` and `groups-collapsed` do
+  right of the sheet's head, the list's head on two lines beside it (the
+  Friends and Groups pills with the sort, then the search and "Add");
+  `collapsed` opens the same window with the sheet collapsed: the list takes
+  the whole pane, its head on one line (pills, search, sort, "Add"), and the
+  expand button ends that line, in the same place. The contact sets are in
+  the sort's menu. `groups-sheet` and `groups-collapsed` do
   the same under the Groups pill, whose group sheet the same button
   collapses. Combine with `AURORA_DEMO_CONTACTS_FILTER=<query>` to prefill the groups filter when `AURORA_DEMO_CONTACTS=groups` (e.g. confirming that "None (no group tag)" stays visible while filtering groups; only the groups filter is filled). In Aurora's look of People, `groups` opens the Groups pill of the Contacts tab, and the filter fills its search. The detached window has the look of the tab it
   left (#961): People's friends tab in Aurora's look of People with the
@@ -15191,6 +15231,7 @@ What the inventory must show with these scenarios:
 | `AURORA_SOFT_SHADOWS=0`, `1` or `alt` | Soft sun shadows off, on or one second in two for this launch |
 | `AURORA_SHADOW_SOFTNESS=<0-2>`, `AURORA_SHADOW_INTENSITY=<0-1>` | Size of the light of the soft shadows (1 = 2.3 degrees across; the real sun, 0.53 degrees, is a softness of 0.23) and darkness of the sun's shadows (1 = as before) for this launch |
 | `AURORA_SOFT_PROJECTORS=0` | With the soft shadows, the projectors keep their 5-tap shadows (to measure their cost apart) |
+| `AURORA_SHADER_PATHS=all` or `<seconds>` | The scene's shaders keep every optional path compiled in (as before, the settings' too), or drop an unused one after that many seconds instead of 15 |
 | `AURORA_RT_RAW=1`, `spatial` or `0`, `AURORA_RT_GI_RAW=1` | The ray-traced passes' own denoisers skipped or kept for this launch, any build |
 | `AURORA_RT_POSE_BUDGET=<millions>` | The posed vertices the ray tracer builds again in a frame held at that count for this launch (`4`: the fixed count of before) |
 | `AURORA_RT_POSE_SHARE=<percent>` | The share of a frame's time those builds may take, for this launch (1 to 50; 15 by default) |
@@ -15231,6 +15272,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
+| `AURORA_PIPELINE_FOLD_BREAK=refused` or `accepted` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the folding off |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
@@ -15318,6 +15360,15 @@ What the inventory must show with these scenarios:
     before: pale triangles with saw-toothed outlines in a body's own
     shade, where the wall of a crease was lit through the body (the same
     demo, the bare avatar).
+  - `strands`: the traced lamps' shadows on an avatar's blended hair and
+    clothes smoothed, and given to the strands behind the nearest
+    (rt_lights.wgsl `cs_layer_lamps`, common.wgsl `read_layer_direct`),
+    and a blended top behind a strand shadowed for itself (object.wgsl
+    `fs_sky_layer`, `FAR_LAYER`), then as before: hard patches, and bright
+    ones with a comb's edge (the demo of `AURORA_DEMO_LAMP_WALK=ring`),
+    and no shadow on the top wherever a strand is seen before it (`back`).
+  - `hair`: the traced shadows that an avatar's blended hair and clothes
+    cast (rt_common.wgsl `strand_stops`), then none.
   - `lift`, the one name whose first state is not a launch's: a traced ray
     started at the skin whatever waits, then where the pose's wait puts it
     (`AURORA_RT_LIFT`).
@@ -15594,6 +15645,10 @@ What the inventory must show with these scenarios:
   for <n> pipelines`, `… not used (<reason>)` or `none yet`, then
   `pipelines at start: <n> made in <ms>` with the three slowest. Its file
   is `<cache>/pipelines/<wgpu key>.bin` (`cache\demo\pipelines` in demo).
+  It is kept from one build to the next, and the first line then ends with
+  `written by <the other build>`: only the pipelines whose shaders changed
+  are compiled. `not used (Identity)` is another GPU or driver, `(Grown)`
+  another build's file past 96 MB.
   Intel's Windows driver (or an Intel driver that gives no name) never
   gets this cache, whatever the variable: it crashed handing the cache back
   to be saved (#4502), and the log says `pipeline cache: off on this
@@ -16367,6 +16422,26 @@ What the inventory must show with these scenarios:
   line thinner than a pixel across the sheets' shade: a test scene for
   such a line, which the traced shadows draw in dashes today (lit where it
   passes a pixel's centre, from which each pixel's sun ray starts).
+- **`AURORA_SHADER_PATHS=all|<seconds>`**: the optional paths of the
+  scene's shaders (`shader_paths.rs`; `SOFT_PATH`, `SHADOW_PATH`,
+  `TRACE_PATH`, `SCREEN_PATH`, `PROBE_PATH`, `MIRROR_PATH`,
+  `WATER_FX_PATH`, `WEATHER_PATH` and `DEBUG_PATH` in
+  `shaders/common.wgsl`). The soft shadows', the sun shadows' and the ray
+  tracer's paths follow the settings; the pipelines are compiled without
+  the others once no frame has used them for 15 seconds (the screen-space
+  effects, reflection probes, a mirror, the water effects, Aurora
+  Weather's fog, the debug views). A path needed again, or turned on by a
+  setting, is compiled back at once on the pipeline worker, and its
+  feature shows once it is there (a second or a few). On Apple GPUs the
+  paths a frame never takes still made the compiler spill the registers
+  of every object, terrain and sky fragment: a skybox drew at 85 FPS with
+  them, 300 without. `all` keeps every path, those the settings turn off
+  too (the shaders from before the paths), to compare the frame rate and
+  the picture with the same scene (the two must look the same); a number
+  of seconds (1 at least) changes the
+  hold, for a demo capture that must draw with the lean shaders (the log
+  says `compiling the scene's pipelines with the shader paths …` and
+  `pipelines … shader paths …, ready in … ms`).
 - **`AURORA_SOFT_SHADOWS=0|1|alt`**: the soft sun shadows (Preferences ›
   Graphics › Soft shadows, experimental; `soft_shadows.rs`) for this
   launch, without changing the saved setting: `0` off, `1` on, `alt` off and
@@ -16961,6 +17036,21 @@ What the inventory must show with these scenarios:
   one state give both figures from one session, one place). Measure with
   a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
   comes and goes under both states.
+- **`AURORA_PIPELINE_FOLD_BREAK=refused|accepted`**: every folded set of
+  `AURORA_PIPELINE_FOLD` gets an opaque pipeline with a fragment entry
+  point its module lacks, which any device refuses: on any PC, what a Mac
+  meets when Apple's compiler fails on a folded pipeline (wgpu calls that
+  an internal error). `refused`: the set is refused (the log says
+  `pipeline fold: a folded pipeline was refused`, then `pipeline fold: off
+  for the rest of the session (a set was refused)`), nothing more is
+  compiled, the image stays as it is. `accepted`: the set is drawn
+  anyway, as before the refusal caught Metal's failures: about 15 frames
+  after the switches settle the frame with the set is rejected (`wgpu
+  error: ... RenderPipeline with 'opaque (folded)' label is invalid`), and
+  the device's error handler turns the folding off (`off for the rest of
+  the session (a frame was rejected for a folded pipeline)`): one frame
+  lost, the generic pipelines draw from the next. Without the safety net
+  every frame after it was black.
 - **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>`**: the folded
   pipelines of `AURORA_PIPELINE_FOLD` also take the frame's other
   switches as constants, in groups (`pipeline_fold.rs` `more`, common.wgsl
