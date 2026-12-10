@@ -12,7 +12,9 @@ param(
     [Parameter(Mandatory)][string]$Exe,
     [Parameter(Mandatory)][string]$Out,
     # repository whose files go in the bundle (default: this script's)
-    [string]$Source = (Split-Path $PSScriptRoot -Parent)
+    [string]$Source = (Split-Path $PSScriptRoot -Parent),
+    # Opt-in motion-capture builds can request camera access.
+    [switch]$MotionCapture
 )
 $ErrorActionPreference = 'Stop'
 
@@ -32,7 +34,12 @@ Move-Item -LiteralPath (Join-Path $resources (Split-Path $Exe -Leaf)) -Destinati
 $version = (Get-Content -LiteralPath (Join-Path $resources 'aurora-install.json') -Raw | ConvertFrom-Json).version
 if ($version -notmatch '^(\d+\.\d+\.\d+)') { throw "Invalid package version: $version" }
 $plist = Get-Content -LiteralPath (Join-Path $Source 'packaging/macos/Info.plist') -Raw
-Set-Content -LiteralPath (Join-Path $contents 'Info.plist') -Value $plist.Replace('@VERSION@', $Matches[1]) -Encoding utf8NoBOM -NoNewline
+$plist = $plist.Replace('@VERSION@', $Matches[1])
+if ($MotionCapture) {
+    $camera = "`t<key>NSCameraUsageDescription</key>`n`t<string>Aurora Viewer uses the camera for optional local avatar motion capture.</string>`n"
+    $plist = $plist.Replace('</dict>', "$camera</dict>")
+}
+Set-Content -LiteralPath (Join-Path $contents 'Info.plist') -Value $plist -Encoding utf8NoBOM -NoNewline
 Set-Content -LiteralPath (Join-Path $contents 'PkgInfo') -Value 'APPL????' -Encoding ascii -NoNewline
 
 Copy-Item -LiteralPath (Join-Path $Source 'assets/branding/aurora.icns') -Destination (Join-Path $resources 'Aurora.icns')

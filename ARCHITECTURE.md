@@ -1,5 +1,11 @@
 # Aurora Viewer architecture
 
+The default build omits motion capture. With `motion-capture`, the viewer starts
+the separately installed motion capture worker on demand and exchanges
+landmarks over private child-process pipes. The worker handles capture and
+inference. The viewer handles retargeting, local preview and animation export.
+See [motion capture setup](docs/WEBCAM_TRACKING.md).
+
 `ui/toolbar/native_context.rs` scopes native toolbar widgets while their context
 menus render. The shared menu popup appends one final Customize interface entry
 inside that scope; ordinary world/window menus do not acquire it. A queued target

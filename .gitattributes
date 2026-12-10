@@ -9,6 +9,7 @@ scripts/aurora-dlss-updater.bat -text whitespace=cr-at-eol
 # Shell scripts always get LF line endings: sh misreads a script with CRLF, and
 # a Windows checkout must not commit one that breaks the Linux launcher.
 *.sh text eol=lf
+scripts/motion-capture/Setup.command text eol=lf
 
 # Raw grayscale terrain texels must keep their exact bytes.
 *.r8 binary
