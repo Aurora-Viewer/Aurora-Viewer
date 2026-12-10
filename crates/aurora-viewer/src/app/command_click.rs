@@ -72,9 +72,9 @@ impl App {
     }
 
     /// Whether Command with the left button already has a use here: the
-    /// right button already orbits, the poser and the animation editor (their
-    /// parts and timeline), a window under the pointer, a HUD while Command
-    /// is the key that moves HUDs.
+    /// right button already held, the poser or the animation editor open
+    /// (anywhere on the world), a window under the pointer, a HUD while
+    /// Command is the key that moves HUDs.
     fn command_is_taken(&self) -> bool {
         self.right_drag
             || self.ik_editor.open
