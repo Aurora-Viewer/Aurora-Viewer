@@ -366,6 +366,7 @@ mod update_notice;
 mod vehicle_hud;
 mod viewer_stats;
 mod viewfinder;
+mod vr_start;
 mod wearable_editor;
 mod wearable_favorites;
 mod world_click_demo;
@@ -18176,6 +18177,7 @@ impl App {
             LoginAction::CopyVersion => self.copy_version(),
             LoginAction::SafeGraphics(choice) => self.safe_graphics_choice(choice),
             LoginAction::PhotoQualityOff(back_on) => self.photo_quality_off_answer(back_on),
+            LoginAction::VrStartOff(back_on) => self.vr_start_off_answer(back_on),
             LoginAction::CameraLimits(open) => {
                 self.login_form.camera_limits_restored = false;
                 if open {
@@ -24309,7 +24311,9 @@ impl ApplicationHandler for App {
             crate::mac_window_menu::install();
         }
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
-        let created = self.open_renderer(&window);
+        // without VR when the last start ended in its VR step (#6217)
+        self.vr_start_crash_at_start();
+        let created = self.open_first_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
             Err(e) => {
