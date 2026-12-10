@@ -1,11 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llfloaterprofile.cpp, newview/llfloaterprofile.h,
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
 //   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
-//   newview/llprofileimagectrl.cpp, newview/lltexturectrl.cpp
+//   newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llprofileimagectrl.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
@@ -14,7 +17,8 @@
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -683,7 +687,7 @@ fn photo_drop(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect) -> b
     });
     if !inside {
         w.photo_drop = None;
-    } else if let Some(carried) = &carried {
+    } else if carried.is_some() {
         // What the drag holds, and whether its press was seen (the inventory
         // can release its payload before a later window reads it).
         w.photo_drop = texture.map(|asset| (asset, down || w.photo_drop.is_some_and(|p| p.1)));
