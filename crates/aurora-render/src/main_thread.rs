@@ -468,11 +468,6 @@ impl Renderer {
             desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").is_some());
             desc
         };
-        // the card opened through the VR runtime, watched by the viewer
-        // (`start_progress::VrStep`): over once the device is open, or as
-        // soon as the start goes on without the runtime
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        let mut vr_step = xr.then(crate::start_progress::VrStep::begin);
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         #[allow(unused_mut)] // reassigned only by the Windows AMD-layer fallback below
         let mut xr_graphics = {
@@ -488,7 +483,6 @@ impl Renderer {
                         if demo_xr {
                             return Err(RenderError::Device(e.to_string()));
                         }
-                        vr_step = None;
                         None
                     }
                 }
@@ -559,7 +553,6 @@ impl Renderer {
                 // and cannot later open an adapter from a different one.
                 drop(instance);
                 xr_graphics = None;
-                vr_step = None;
                 instance = wgpu::Instance::new(desc());
                 // a device from the plain instance has no DLSS extensions
                 crate::dlss::forget_instance();
@@ -841,8 +834,6 @@ impl Renderer {
         // the compiled pipelines of the earlier starts (pipeline_cache.rs),
         // before the first one is made
         crate::pipeline_cache::open(&device, &ainfo);
-        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        drop(vr_step);
         crate::start_progress::enter(crate::start_progress::Phase::Pipelines);
         // AURORA_DEMO_GPU_HANG: a real hang needs the queue on this thread
         let demo_hang = crate::device_lost::demo_frame(

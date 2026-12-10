@@ -11115,8 +11115,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
 - **`AURORA_DEMO_VR_START_CRASH=1`**, with `AURORA_DEMO=1`, `--vr`,
   `AURORA_DEMO_LOGIN=cards` (to see the card) and
   `AURORA_DEMO_CRASH_DIR=<empty folder>`: the start ends (abort) just after the
-  session folder took its `vr-start` mark, where the renderer starts
-  opening the graphics card through the VR runtime (#6217: SteamVR's
+  session folder took its `vr-start` mark, where the first renderer
+  starts opening the graphics card through the VR runtime (#6217: SteamVR's
   `amdlvr64` crashed there at every start). Launch the same command again: the crash
   root's `vr-start-crash` mark makes this start open without VR (the log
   says "this start opens without VR"), and the login screen shows the
