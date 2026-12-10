@@ -138,7 +138,7 @@ impl App {
                     .find(|(_, o)| (o.full_id == self.world.agent_id) != mode.contains("other"))
                     .and_then(|(idx, _)| Scene::object_transform(&self.world, idx, Instant::now(), 0))
                     .and_then(|(pos, _, _)| self.build.cam.project_px(pos + Vec3::Z * 0.4))
-            } else if mode.starts_with("photo-hud") || mode == "hud-plain" {
+            } else if mode.starts_with("photo-hud") || mode.starts_with("hud-plain") {
                 self.scene.lists.hud_view.map(|view| view.pixel(Vec3::new(0.0, 0.18, 0.028)).into())
             } else if mode == "ground" {
                 // the plaza's floor, below the avatar
@@ -218,6 +218,17 @@ impl App {
             self.ctrl = mode.contains("-ctrl");
             self.shift = mode.contains("-shift");
             log::info!("demo world click: mode={mode}, cursor={:?}", self.cursor_pos);
+            if mode.starts_with("hud-plain") {
+                // the press must land on the HUD, not on the ground behind
+                // it, which sends the same bits (#6228)
+                self.object_view = mode.ends_with("-object-view");
+                let hud = self
+                    .scene
+                    .hud_click_pick(&self.world, self.cursor_pos)
+                    .and_then(|(idx, _, _)| self.world.objects.get(idx))
+                    .map(|o| o.key.local_id);
+                log::info!("demo hud-plain press: hud={hud:?}, object_view={}", self.object_view);
+            }
             self.world_click_camera_note("before", spec);
             let over_ui = self.ui_takes_pointer();
             log::info!("demo world click UI: over_ui={over_ui}");
@@ -472,7 +483,7 @@ impl App {
         if mode == "ground" {
             return;
         }
-        if mode == "hud-plain" {
+        if mode.starts_with("hud-plain") {
             // the demo HUDs without their touch scripts and set to Disabled,
             // as the vehicle HUD of the grid report, over a vehicle that
             // took the left button (#6228): the press must reach it
