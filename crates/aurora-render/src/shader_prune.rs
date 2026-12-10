@@ -1424,7 +1424,7 @@ mod tests {
     /// the drivers are no longer given.
     #[test]
     fn the_scene_module_is_pruned_of_its_compiled_out_paths() {
-        use crate::renderer::ShaderPaths;
+        use crate::shader_paths::ShaderPaths;
         let mut results = Vec::new();
         for (name, paths) in [("all paths", ShaderPaths::ALL), ("no path", ShaderPaths::NONE)] {
             let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), paths);
@@ -1464,18 +1464,95 @@ mod tests {
         assert!(none.2.1 < none.1.1, "{none:?}");
     }
 
+    /// How many times the code of `target` is in `function` once every call
+    /// is inlined, as the drivers' compilers have it.
+    fn copies(
+        module: &naga::Module,
+        function: &naga::Function,
+        target: naga::Handle<Function>,
+        known: &mut std::collections::HashMap<naga::Handle<Function>, u64>,
+    ) -> u64 {
+        let mut called = Vec::new();
+        statements(&function.body, &mut |statement| {
+            if let Statement::Call { function, .. } = statement {
+                called.push(*function);
+            }
+        });
+        let mut total = 0;
+        for callee in called {
+            total += if callee == target {
+                1
+            } else if let Some(&n) = known.get(&callee) {
+                n
+            } else {
+                let n = copies(module, &module.functions[callee], target, known);
+                known.insert(callee, n);
+                n
+            };
+        }
+        total
+    }
+
+    /// The wind's waves (`water_fx_wave`, some 1,900 lines once inlined) are
+    /// worked out where a fragment asks whether the water fogs it
+    /// (`water_fogs_source`). The test is asked once for a point and the wave
+    /// called from one place: each further call is the waves' code again in
+    /// the compiled shader. With four copies in a shaded fragment and in an
+    /// impostor's card (six in the terrain and in a particle), an Apple
+    /// GPU's compiler gave up on the cards.
+    #[test]
+    fn the_waves_code_is_in_a_fogged_fragment_once() {
+        let source = crate::renderer::scene_shader_source(wgpu::Features::empty(), crate::shader_paths::ShaderPaths::ALL);
+        let module = parsed(&source);
+        let named = |name: &str| {
+            module
+                .functions
+                .iter()
+                .find(|(_, f)| f.name.as_deref() == Some(name))
+                .unwrap_or_else(|| panic!("no `{name}` in the scene's module"))
+        };
+        let (wave, _) = named("water_fx_wave");
+        let mut known = std::collections::HashMap::new();
+        for name in [
+            "water_fx_under_waves",
+            "water_fogs_source",
+            "apply_fog",
+            "shade_material",
+            "impostor_color",
+            "terrain_color",
+            "terrain_pbr_shaded",
+        ] {
+            let n = copies(&module, named(name).1, wave, &mut known);
+            assert_eq!(n, 1, "`{name}` holds the waves' code {n} times");
+        }
+        // and so the fragments they shade: an opaque face, an impostor's
+        // card, the terrain, a particle
+        for name in ["fs_opaque", "fs_mask", "fs_impostor", "fs_terrain", "fs_terrain_pbr", "fs_particle"] {
+            let entry = module
+                .entry_points
+                .iter()
+                .find(|e| e.name == name)
+                .unwrap_or_else(|| panic!("no `{name}` in the scene's module"));
+            let n = copies(&module, &entry.function, wave, &mut known);
+            assert_eq!(n, 1, "`{name}` holds the waves' code {n} times");
+        }
+    }
+
     /// Each set of paths the settings can ask for, in the scene's module
     /// and in the screen-space reflections': valid once pruned, and every
     /// entry point translated.
     #[test]
     fn every_set_of_paths_is_still_translated_once_pruned() {
-        use crate::renderer::ShaderPaths;
+        use crate::shader_paths::ShaderPaths;
         for bits in 0..8u32 {
-            let paths = ShaderPaths {
-                soft: bits & 1 != 0,
-                traced: bits & 2 != 0,
-                shadows: bits & 4 != 0,
-            };
+            // (the settings' three paths as the bits say, the frames' all in)
+            let paths = ShaderPaths::ALL
+                .without(ShaderPaths::SOFT)
+                .without(ShaderPaths::TRACED)
+                .without(ShaderPaths::SHADOW)
+                .with(ShaderPaths::SOFT, bits & 1 != 0)
+                .with(ShaderPaths::TRACED, bits & 2 != 0)
+                .with(ShaderPaths::SHADOW, bits & 4 != 0);
             let reflections = format!(
                 "{}\n{}",
                 crate::renderer::common_shader_for(paths),

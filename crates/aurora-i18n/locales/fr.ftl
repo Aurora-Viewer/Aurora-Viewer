@@ -2209,6 +2209,9 @@ world-land-region-environment = (envt de la région)
 demo-history-from-a-blocked-resident = (historique d'un résident bloqué)
 demo-message-from-a-blocked-resident = (message d'un résident bloqué)
 ui-profile-updated-after-saving = (mise à jour après enregistrement)
+ui-profile-pick-saving = Enregistrement du favori…
+ui-profile-pick-location-pending = En attente de l'emplacement du favori
+ui-profile-pick-unconfirmed = L'emplacement du favori n'a pas été confirmé : il n'a peut-être pas été enregistré. Réessayer le redemande ; vos modifications pourront être enregistrées une fois l'emplacement connu.
 ui-land-general-group-owned = (propriété du groupe)
 world-status-auto-response = { "(réponse automatique) " }{ $value0 }
 common-unnamed = (sans nom)
@@ -6396,6 +6399,9 @@ ui-options-ray-traced-reflections-help = Les reflets de ce que l’écran ne mon
 ui-options-ray-tracing-unsupported = Cette carte graphique ou son pilote n’a pas de lancer de rayons
 ui-options-ray-tracing-vr = Indisponible dans une session démarrée pour la VR
 ui-options-tab-ray-tracing = Ray tracing
+ui-options-mesh-optimization = Optimisation des maillages
+ui-options-lod-test-bar = Afficher la barre d'essai des optimisations
+ui-options-lod-test-bar-hint = Une barre en bas de l'écran pour activer ou désactiver chaque optimisation d'un clic, faire clignoter les objets qu'elle change et lire ce que coûte chaque combinaison (images par seconde, temps de la carte graphique, triangles).
 ui-options-deluxe-rt-warning-title = Activer Deluxe (RT) ?
 ui-options-deluxe-rt-warning-text = Deluxe (RT), c’est High avec les ombres et la lumière indirecte calculées en lancer de rayons par la carte graphique. Il faut une carte avec le ray tracing matériel (NVIDIA RTX, AMD Radeon RX 6000 ou plus récente, Intel Arc) et un pilote à jour, et ça coûte bien plus cher que High : sur une carte milieu de gamme, les images par seconde peuvent beaucoup baisser dans les endroits chargés. Le ray tracing est encore en test : si l’image semble fausse ou si le viewer ralentit, revenez à High. Ses réglages sont dans l’onglet Ray tracing.
 ui-options-deluxe-rt-warning-turn-on = Activer
@@ -8143,6 +8149,7 @@ ui-options-section-extras = Extras
 ui-options-fun-plates = Plaques de nom
 ui-options-fun-classic-tags = Ces options jouent avec les plaques de nom : les étiquettes de nom classiques choisies sur la page Aurora restent telles quelles.
 ui-options-fun-reduced-motion = « Réduire les animations » est activé : les plaques ne gigotent pas, et le compteur s’affiche sans ses effets.
+ui-options-fun-classic-pay = Le terminal appartient à la fenêtre Payer d'Aurora : la fenêtre classique choisie sur la page Aurora paie dès le clic.
 ui-options-fun-jiggle = Plaques de nom en gelée
 ui-options-fun-jiggle-help = Une plaque tremble comme une gelée chaque fois que le pointeur l’atteint, sans attente : plus vous la titillez, plus elle gigote. Une plaque qui s’agrandit dépasse sa taille puis se pose.
 ui-options-fun-click-combo = Compteur de combo de clics
@@ -16976,6 +16983,37 @@ ui-options-attached-particles-hint = Affiche les particules de ce que portent le
 # Preferences › Graphics: progressive draw distance (FSRenderFarClipStepping)
 ui-options-draw-distance-stepping = Distance d'affichage progressive
 ui-options-draw-distance-stepping-hint = Après la connexion et après une téléportation vers une autre région, la distance d'affichage part de 32 m et double jusqu'à la vôtre, pour que ce qui est proche se charge d'abord.
+ui-options-lod-repair = Réparer les niveaux de détail mal faits
+ui-options-lod-repair-hint = Un mesh dont les versions éloignées sont presque vides (il s'effondre ou disparaît à quelques mètres), n'ont pas la forme de la version proche ou sont aussi lourdes qu'elle reçoit à la place des versions générées par Aurora, à un pixel près de l'original. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
+lod-repair-bar-show = { $count ->
+    [0] Aucun objet réparé en vue
+    [one] Montrer l'objet réparé
+   *[other] Montrer les { $count } objets réparés
+    }
+lod-repair-bar-show-hint = Fait clignoter un instant les objets dessinés avec un niveau de détail réparé.
+lod-repair-bar-repaired = Réparé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-uploaded = Tel qu'envoyé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+ui-options-lod-lighten = Alléger les meshes denses vus de loin
+ui-options-lod-lighten-hint = Un mesh qui a beaucoup de triangles et ne remplit pas l'écran, et ce que porte un avatar à partir de quelques mètres, est dessiné à partir d'une version plus légère générée par Aurora, à un pixel près de l'original. De près, il est dessiné tel qu'envoyé. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
+lod-repair-bar-show-light = { $count ->
+    [0] Aucun objet allégé en vue
+    [one] Montrer l'objet allégé
+   *[other] Montrer les { $count } objets allégés
+    }
+lod-repair-bar-show-light-hint = Fait clignoter un instant les objets dessinés à partir d'une version allégée de leur niveau de détail haut.
+lod-repair-bar-both = Réparé et allégé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-lightened = Allégé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-gpu = GPU { $ms } ms
+lod-repair-bar-jobs = { $seconds } dernières s : calculs des meshes { $ms } ms de processeur ({ $levels ->
+    [one] { $levels } niveau
+   *[other] { $levels } niveaux
+    }) · images de plus de { $slow } ms : { $count }, la plus lente { $worst } ms
+ui-options-lod-worn-original = Garder tel qu'envoyé ce que portent les avatars vus de près
+ui-options-lod-worn-original-hint = Avec « Alléger les meshes denses vus de loin », un avatar plus proche que la distance ci-dessous est dessiné avec ses meshes tels qu'envoyés. Désactivé, leur version allégée est dessinée à toute distance.
+ui-options-lod-worn-distance = Distance de vue de près pour les avatars
+ui-options-lod-worn-distance-hint = Distance en dessous de laquelle ce que porte un avatar est dessiné tel qu'envoyé (2,5 m par défaut). Un zoom compte comme un rapprochement.
+lod-repair-bar-worn-original = Avatars tels qu'envoyés à moins de
+lod-repair-bar-worn-original-hint = Désactivé, ce que portent les avatars est dessiné à partir de sa version allégée à toute distance.
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Réinitialiser la vue

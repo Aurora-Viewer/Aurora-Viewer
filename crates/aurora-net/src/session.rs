@@ -5183,6 +5183,12 @@ impl Session<'_> {
         } else if id == KillObject::ID {
             let m: KillObject = pkt.decode()?;
             crate::probe::objects(crate::probe::ObjectKind::Killed, m.object_data.len());
+            let local_ids: Vec<u32> = m.object_data.iter().map(|o| o.id).collect();
+            // gone from the region: out of its cache too, overrides included
+            // (LLViewerRegion::killCacheEntry, #4994)
+            if let Some(c) = self.object_cache.get_mut(from) {
+                c.kill(&local_ids);
+            }
             if crate::worn_trace::enabled() {
                 let handle = self.handle_of(from);
                 let ids = m.object_data.iter().map(|o| o.id);
@@ -5192,7 +5198,7 @@ impl Session<'_> {
                 self.sh,
                 NetEvent::ObjectsKilled {
                     handle: self.handle_of(from),
-                    local_ids: m.object_data.iter().map(|o| o.id).collect(),
+                    local_ids,
                 },
             );
         } else if id == LayerData::ID {
