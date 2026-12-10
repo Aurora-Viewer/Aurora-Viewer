@@ -136,7 +136,20 @@ pub fn geometry_styled(
     // centred-gap probe only: 0 when a lone "+N" should shove instead
     centred_gap: impl Fn(f32, f32, f32) -> f32,
 ) -> Geometry {
-    geometry_fixed(screen, chat_width, style, natural, thumbs, centred_gap, &[], &[], false, &[], true)
+    geometry_fixed(
+        screen,
+        chat_width,
+        style,
+        natural,
+        |_, _| {},
+        thumbs,
+        centred_gap,
+        &[],
+        &[],
+        false,
+        &[],
+        true,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -145,6 +158,7 @@ fn geometry_fixed(
     chat_width: f32,
     style: Style,
     natural: impl Fn(f32) -> Vec<f32>,
+    grow: impl Fn(&mut [f32], f32),
     thumbs: impl Fn(f32, f32, f32) -> f32,
     centred_gap: impl Fn(f32, f32, f32) -> f32,
     fixed: &[bool],
@@ -189,7 +203,10 @@ fn geometry_fixed(
         style.sizing
     };
     let row = |button: f32| {
-        let natural = natural(button);
+        let mut natural = natural(button);
+        // (the navigation block grown before stretch spaces share the
+        // rest: `sizing::grow_navigation`, #5338)
+        grow(&mut natural, room - PAD * 2.0);
         if scopes.is_empty() {
             sizing::fit_fixed(&natural, fixed, sizing, labelled, room - PAD * 2.0, GAP, MIN_BUTTON)
         } else {
@@ -292,6 +309,7 @@ pub fn bottom(
                 .map(|b| natural_width(&ctx, b, style.mode, square, BUTTON_ICON.min(square - 6.0), DOCK_MIC_W))
                 .collect()
         },
+        |natural, room| sizing::grow_navigation(&ctx, buttons, natural, room, GAP),
         |room, button, height| {
             // The row belongs to this island only. Once the chat field is a
             // toolbar block, that block reserves it beside the field, on
@@ -848,6 +866,47 @@ impl DockLayout {
 mod tests {
     use super::*;
 
+    /// #5338 on the bottom islands: the growth gets the room the dock
+    /// has once the chat island is placed, and the block it grows keeps
+    /// that width in the dock's layout.
+    #[test]
+    fn the_bottom_dock_grows_the_navigation_block_within_its_room() {
+        let screen = screen(1600.0);
+        let natural = |_| vec![120.0, 12.0, 34.0];
+        let fixed = [false, true, false];
+        let stretch = [false, true, false];
+        let plain = geometry_fixed(
+            screen,
+            0.0,
+            Style::default(),
+            natural,
+            |_, _| {},
+            |_, _, _| 0.0,
+            |_, _, _| 0.0,
+            &fixed,
+            &stretch,
+            false,
+            &[],
+            true,
+        );
+        let grown = geometry_fixed(
+            screen,
+            0.0,
+            Style::default(),
+            natural,
+            |natural, room| sizing::grow_within(natural, 0, 300.0, room, GAP),
+            |_, _, _| 0.0,
+            |_, _, _| 0.0,
+            &fixed,
+            &stretch,
+            false,
+            &[],
+            true,
+        );
+        assert!(grown.widths[0] > plain.widths[0], "{:?} against {:?}", grown.widths, plain.widths);
+        assert!(grown.widths[0] <= 300.0 + 0.5);
+    }
+
     #[test]
     fn elastic_separators_leave_the_conversation_thumbnails_their_room() {
         let screen = screen(1600.0);
@@ -856,6 +915,7 @@ mod tests {
             0.0,
             Style::default(),
             |_| vec![34.0, 12.0, 34.0],
+            |_, _| {},
             |room, _, _| room.clamp(0.0, 80.0),
             |_, _, _| 0.0,
             &[false, true, false],
@@ -887,6 +947,7 @@ mod tests {
             0.0,
             style,
             natural,
+            |_, _| {},
             thumbs,
             probe,
             &[false, true, false, false],
@@ -902,6 +963,7 @@ mod tests {
             0.0,
             style,
             natural,
+            |_, _| {},
             thumbs,
             probe,
             &[false, true, false, false],

@@ -156,6 +156,7 @@ pub const EFFECT_WORDS: &[&str] = &[
     "aa-dlss",
     "aa-dlaa",
     "aa-dlss-rr",
+    "aa-metalfx",
     "dlss-fg",
     "blend-exact",
     "bloom",
@@ -200,6 +201,8 @@ pub const OPTION_WORDS: &[&str] = &[
     // Anti-aliasing, graphics card, frames per second, parcels
     "aa",
     "dlss",
+    "metalfx",
+    "metalfx-reactive",
     "overlays",
     "scale-auto",
     "scale",
@@ -222,6 +225,8 @@ pub const OPTION_WORDS: &[&str] = &[
     "particles",
     "attached-particles",
     "occlusion",
+    "smooth-lod",
+    "object-fade",
     "tex-auto",
     "tex-mb",
     "aniso",
@@ -277,6 +282,11 @@ pub const OPTION_WORDS: &[&str] = &[
     "water-caustics",
     "water-splashes",
     "water-bubbles",
+    "wet-avatars",
+    "wet-beads",
+    "wet-line",
+    "wet-drips",
+    "wet-others",
     // Image
     "specular-aa",
     "blend",
@@ -316,7 +326,7 @@ pub const OPTION_WORDS: &[&str] = &[
 pub const WINDOW_STATES: &[&str] = &["focused", "background", "minimized", "occluded"];
 
 impl State {
-    fn lines(&self, out: &mut String) {
+    pub(super) fn lines(&self, out: &mut String) {
         use std::fmt::Write;
         let _ = writeln!(out, "screen={}", self.screen);
         let _ = writeln!(out, "fps={:.1}", self.fps);
@@ -568,14 +578,26 @@ fn save_freeze(dir: &Path, main: Option<&super::native::Thread>, seconds: u64) {
     save_stacks(dir, "freeze", &format!("Freeze: no answer for {seconds} s"), main);
 }
 
+/// `gpu-stall.txt`'s line when the renderer drawing at the stall was a
+/// software one: the CPU drew, no GPU hung (#3740). Written from the
+/// renderer of that moment, which a reset may have changed since the start.
+pub const STALL_SOFTWARE: &str = "Renderer: software (the CPU draws)";
+
 /// `gpu-stall.txt`'s header: the stall's length on the first line, the one
 /// the crash summary parses, then the render thread's setup inside it when
-/// there was some (`aurora_render::Renderer::stall_setup`).
-pub fn stall_header(seconds: u64, setup: Option<&str>) -> String {
-    match setup {
-        Some(setup) => format!("GPU stall: no frame for {seconds} s\nIn setup: {setup}"),
-        None => format!("GPU stall: no frame for {seconds} s"),
+/// there was some (`aurora_render::Renderer::stall_setup`), then
+/// [`STALL_SOFTWARE`] when the CPU was drawing.
+pub fn stall_header(seconds: u64, setup: Option<&str>, software: bool) -> String {
+    let mut header = format!("GPU stall: no frame for {seconds} s");
+    if let Some(setup) = setup {
+        header.push_str("\nIn setup: ");
+        header.push_str(setup);
     }
+    if software {
+        header.push('\n');
+        header.push_str(STALL_SOFTWARE);
+    }
+    header
 }
 
 /// The render thread kept a frame in the GPU (the window still answers,
@@ -672,7 +694,16 @@ fn write_stacks(dir: &Path, name: &str, out: Vec<u8>) {
 
 /// The values of `alive.txt`, by key.
 pub fn read_alive(dir: &Path) -> Vec<(String, String)> {
-    super::read_limited(&dir.join("alive.txt"), 4096)
+    read_values(&dir.join("alive.txt"))
+}
+
+/// The values of `state-at-loss.txt` (`super::note_state_at_loss`), by key.
+pub fn read_state_at_loss(dir: &Path) -> Vec<(String, String)> {
+    read_values(&dir.join(super::STATE_AT_LOSS))
+}
+
+fn read_values(path: &Path) -> Vec<(String, String)> {
+    super::read_limited(path, 4096)
         .map(|text| {
             text.lines()
                 .filter_map(|line| line.split_once('='))

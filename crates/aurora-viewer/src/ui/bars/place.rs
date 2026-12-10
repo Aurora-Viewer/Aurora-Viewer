@@ -252,6 +252,14 @@ pub(super) fn minimum_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
     measure(ui, st).fixed + 40.0
 }
 
+/// What the place island needs to show everything it can (the richest
+/// level the settings allow, the parcel's name whole): the width the
+/// navigation block grows to before stretch spaces share the rest (#5338).
+pub(super) fn natural_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
+    let widths = measure(ui, st);
+    widths.natural(choose(&widths, f32::INFINITY, st.islands.rights_text))
+}
+
 /// The place island at `rect`. Returns the action of a click.
 pub fn island(
     ui: &mut egui::Ui,

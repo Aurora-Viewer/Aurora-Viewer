@@ -554,7 +554,7 @@ impl App {
         true
     }
 
-    /// "Use this photo as your profile picture?" over the quick view, for a
+    /// "Use this photo as your profile image?" over the quick view, for a
     /// photo uploaded to the inventory: accepted, its texture becomes our
     /// profile's picture (LLPanelProfileSecondLife::onCommitProfileImage,
     /// sl_image_id); a refusal of the server is said by ProfileSaveFailed.
