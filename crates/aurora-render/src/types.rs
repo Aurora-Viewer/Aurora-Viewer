@@ -1952,6 +1952,13 @@ pub struct RenderSettings {
     /// (blend_exact.rs), in every anti-aliasing mode. Off (the default),
     /// nothing of the method is made, or kept.
     pub oit: bool,
+    /// The shader optimisation (pipeline_fold.rs): the scene's heaviest
+    /// pipelines compiled again, in the background, for the frame's own
+    /// switches, and drawn in the place of the generic ones once made.
+    /// Off: the generic pipelines draw, and nothing more is compiled; the
+    /// sets already made are kept for when it is turned on again. On by
+    /// default.
+    pub shader_fold: bool,
 }
 
 impl RenderSettings {
@@ -2033,6 +2040,7 @@ impl Default for RenderSettings {
             probe_slots: 32,
             occlusion: true,
             oit: false,
+            shader_fold: true,
         }
     }
 }

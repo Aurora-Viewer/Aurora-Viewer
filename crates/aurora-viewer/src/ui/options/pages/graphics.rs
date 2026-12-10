@@ -981,6 +981,16 @@ fn quality(cx: &mut Cx) {
             &field!(lod_test_bar),
         );
     });
+    // Aurora's own (aurora-render pipeline_fold.rs): the scene's heaviest
+    // shaders compiled again for what the frame draws. On by default on
+    // every system (the human's choice, 2026-12-10)
+    cx.group(tr!("ui-options-shader-optimization"), |cx| {
+        cx.keywords("shader optimization compile fold pipeline performance").toggle(
+            tr!("ui-options-shader-fold"),
+            tr!("ui-options-shader-fold-hint"),
+            &field!(shader_fold),
+        );
+    });
     cx.group(tr!("ui-options-avatars"), |cx| {
         cx.slider(
             tr!("ui-options-fully-rendered-avatars"),

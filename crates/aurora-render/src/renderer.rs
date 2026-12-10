@@ -15019,10 +15019,13 @@ impl Backend {
         // the shadows off among them, would compile a set no scene is drawn
         // with)
         let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none() && !f.scene_paused;
-        let folded = self
-            .pipelines
-            .fold
-            .frame(&self.device, &mut self.pipeline_workers, &fold_words, pipelines_settled);
+        let folded = self.pipelines.fold.frame(
+            &self.device,
+            &mut self.pipeline_workers,
+            &fold_words,
+            pipelines_settled,
+            self.settings.shader_fold,
+        );
         let folded = folded.as_deref();
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance

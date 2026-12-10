@@ -506,6 +506,7 @@ pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> S
     word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
     word(true, "aniso", Some(u32::from(s.anisotropy)));
     word(true, "max-tex", Some(s.max_texture_resolution));
+    word(s.shader_fold, "shader-fold", None);
     word(true, "avatars", Some(s.max_avatars));
     word(true, "complexity", Some(s.max_complexity));
     word(true, "attach-area", Some(whole(s.max_attachment_area)));
