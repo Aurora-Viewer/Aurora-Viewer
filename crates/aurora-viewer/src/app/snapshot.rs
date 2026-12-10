@@ -936,13 +936,10 @@ impl App {
         // photo is black where nothing is drawn: not checked.
         if !job.cutout
             && snapshot::blank(&pixels)
-            && self
-                .snapshots
-                .gpu_cost
-                .failed(
-                    u64::from(pass.draw.width) * u64::from(pass.draw.height),
-                    snapshot::world_frame(renderer.size(), self.settings.render_scale_percent),
-                )
+            && self.snapshots.gpu_cost.failed(
+                u64::from(pass.draw.width) * u64::from(pass.draw.height),
+                snapshot::world_frame(renderer.size(), self.settings.render_scale_percent),
+            )
         {
             let part = (job.next + 1, job.tiles.len());
             let size = job.size;
