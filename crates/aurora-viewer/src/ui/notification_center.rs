@@ -294,7 +294,7 @@ pub fn bell(
     } else {
         Vec2::new(26.0, 22.0)
     };
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (rect, resp) = super::notifications::bell_button(ui, size);
     if resp.hovered() || open {
         let radius = if island {
             ui.visuals().window_corner_radius
@@ -918,7 +918,7 @@ fn center_card(
         if matches!(n.data, Data::Message { .. }) {
             cards::person_card(ui, p, icons, world, env, wanted, n, false)
         } else {
-            cards::card(ui, p, icons, world, env.images, wanted_images, n, false, true)
+            cards::card(ui, p, icons, world, env.images, env.emoji, wanted_images, n, false, true)
         }
     });
     // a new version of Aurora: the aurora's edge, read or not

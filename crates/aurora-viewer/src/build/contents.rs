@@ -102,8 +102,14 @@ pub(crate) fn item_renameable(world: &World, item: &TaskItem) -> bool {
     if world.god_level > 0 {
         return true;
     }
-    let member = !item.group_id.is_nil() && world.groups.is_member(&item.group_id);
-    crate::world::inventory::actions::task_script_mask(item, world.agent_id, member) & perm::MODIFY != 0
+    let group = world.groups.group(&item.group_id).filter(|_| !item.group_id.is_nil());
+    crate::world::inventory::actions::task_script_mask(
+        item,
+        world.agent_id,
+        group.is_some(),
+        group.is_some_and(|g| g.powers & GP_OBJECT_MANIPULATE != 0),
+    ) & perm::MODIFY
+        != 0
 }
 
 impl BuildTool {
@@ -645,8 +651,14 @@ mod tests {
         item.group_mask = 0;
         assert!(!item_renameable(&world, &item));
 
-        // Group-owned contents use owner rights for a member.
+        // Group-owned contents use owner rights only for a member with the
+        // object-manipulation power (LLAgent::allowOperation with
+        // GP_OBJECT_MANIPULATE); a member without it keeps the group's.
         item.group_owned = true;
+        item.owner_id = group;
+        item.owner_mask = perm::MODIFY;
+        assert!(!item_renameable(&world, &item));
+        world.groups.groups[0].powers = GP_OBJECT_MANIPULATE;
         assert!(item_renameable(&world, &item));
         world.groups.groups.clear();
         assert!(!item_renameable(&world, &item));

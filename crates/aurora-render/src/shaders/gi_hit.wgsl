@@ -1,15 +1,67 @@
-// The light at a traced hit with the traced global illumination's volume
-// for its ambient (gi.rs `bound_sample_source`, after rt_light.wgsl and
-// gi_sample.wgsl): rt_light.wgsl `hit_light`, its sky hemisphere replaced
-// where the volume covers the hit. The volume's light has the sky as the
-// probes see it, so a hit in a closed room no longer takes the open sky's,
-// and the light the faces around bounced, so the indirect light that reads
-// it has more than one bounce.
-// `ray`: from the ray's origin to the hit.
-fn gi_hit_light(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
-    let g = gi_irradiance(hit, s.normal, -ray);
-    let ambient = mix(hemisphere(lit, s.normal), g.rgb, g.a);
-    return hit_light(lit, s, hit, offset, reach, posed, lamps, ambient);
+// The light a traced hit sends back, with the traced global illumination's
+// volume for the light around it (gi.rs `bound_sample_source`, after
+// rt_light.wgsl and gi_sample.wgsl): rt_light.wgsl `hit_diffuse` of its
+// base colour, plus its emission. Its sky ambient is the lighting model's
+// (the sky's hemisphere on a sky with a probe ambiance, a classic sky's
+// own), by the share of the sky the probes see there, so a hit in a closed
+// room does not take the open sky's; the light the faces around bounce is
+// the volume's (`gi_bounced`), so the indirect light that reads it has more
+// than one bounce. `energy`: what the hit takes of the volume's light: the
+// probes' own hits less than all of it, so that their bounces converge
+// (gi_trace.wgsl `GI_ENERGY`); the indirect light's the strength the view's
+// pixels take that light at (Indirect light intensity, rt_gi.wgsl
+// `half.z`), as the hits the view sees have it in the screen's colour.
+//
+// A face that mirrors sends what it mirrors too, without a ray: a metal has
+// no diffuse (rt_common.wgsl `pbr_packed`), and lit as a matte face of its
+// colour a polished floor in the sun lit the walls above it as a white one,
+// where the view shows the sky in it. The hits the view sees take the
+// screen's colour, which has the mirrored sky (rt_gi.wgsl `seen_before`):
+// one the view does not see must send as much, or the indirect light of a
+// wall changes as the floor before it leaves the screen. What it mirrors is
+// the sky along the mirrored ray (rt_light.wgsl `sky_mirrored`), by the
+// share of the sky the volume sees there, and the light the faces around
+// bounce: a PBR face by its Fresnel
+// share (common.wgsl `shade_pbr`), a legacy one by its glossy environment
+// (rt_common.wgsl `legacy_mirror`).
+// `ray`: from the ray's origin to the hit. `snow`: how much of it lying
+// snow covers (rt_snow.wgsl `snow_on_hit`; `base` has its colour already):
+// no mirror, no metal and no glow under it, as the view draws the snow over
+// them.
+fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, snow: f32, energy: f32, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
+    let r = gi_read(hit, s.normal, -ray, 0.0);
+    let open = gi_sky_share(r);
+    let ambient = hemisphere(lit, s.normal) * open;
+    let direct = hit_direct(lit, s, hit, offset, reach, posed, lamps);
+    let around = gi_bounced(r) * energy;
+    let flags = record_vec(s.record, RECORD_FLAGS).x;
+    let v = -normalize(ray);
+    let grazing = 1.0 - max(dot(s.normal, v), 0.0);
+    let along = reflect(-v, s.normal);
+    if ((flags & FLAG_PBR) != 0u) {
+        let packed = pbr_packed(s.record, s.uv, 2.0 + log2(1.0 + length(ray)));
+        let metallic = packed.z * (1.0 - snow);
+        let mirrored = sky_mirrored(lit, along, packed.y) * open + around;
+        let f0 = mix(vec3<f32>(0.04), base, metallic);
+        let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * (1.0 - snow);
+        return hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, open, around)
+            + fresnel * mirrored + emissive_color(s.record) * (1.0 - snow);
+    }
+    var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, open, around);
+    if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
+        let m = legacy_mirror(s.record, grazing, diffuse);
+        diffuse = diffuse * mix(m.w, 1.0, snow) + m.xyz * (1.0 - snow) * (sky_along(lit, along) * open + around);
+    }
+    return diffuse + emissive_color(s.record) * (1.0 - snow);
+}
+
+// The light the faces around bounce onto the face of the volume's read `r`
+// (irradiance over pi), nothing where the volume does not cover it. The
+// sky's own light is not in it (gi_trace.wgsl): the caller takes the sky's
+// ambient from its lighting model and scales it by `gi_sky_share`, as the
+// screen does (common.wgsl `screen_sky`, `screen_indirect`).
+fn gi_bounced(r: GiRead) -> vec3<f32> {
+    return r.light.rgb * r.weight;
 }
 
 // gi_sample.wgsl's visibility of a probe from a point: one shadow ray
@@ -31,11 +83,4 @@ fn gi_probe_seen(probe: vec3<f32>, point: vec3<f32>) -> bool {
         return true;
     }
     return gi_probe_ray(probe, d / r, r);
-}
-
-// rt_light.wgsl `hit_radiance` with `gi_hit_light`: the hit's base colour
-// (from mip `lod`) under that light, plus its emission.
-fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, lod: f32, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
-    let base = base_color(s.record, s.uv, lod).rgb;
-    return base * gi_hit_light(lit, s, hit, ray, offset, reach, posed, lamps) + emissive_color(s.record);
 }

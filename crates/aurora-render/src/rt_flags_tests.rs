@@ -3,7 +3,14 @@
 //! queries: the TLAS instance flags (facing cull off for double-sided faces,
 //! flipped facing for mirrored instances, forced opacity) and the candidate
 //! loop of a non-opaque BLAS, where an alpha-masked face accepts or refuses
-//! a hit. Ignored by default, like the crate's other GPU tests: run with
+//! a hit, and where a ray keeps only the faces it meets from their front
+//! (rt_gi.wgsl `other_side`); a ray over a stretch of its line, which meets
+//! the face that stands in it and none before or past it (rt_gi.wgsl
+//! `follows`); a bottom level updated in place, as the
+//! skeletons' are (rt_levels.rs `blas_update`); and how far a ray from a
+//! face turned from the light goes through its own rounded mesh
+//! (rt_common.wgsl `own_rounding`). Ignored by default, like the
+//! crate's other GPU tests: run with
 //! `cargo test --workspace rt_flags -- --ignored --nocapture`.
 //!
 //! The scene: one triangle, counter-clockwise seen from +z, instanced eight
@@ -16,35 +23,38 @@ const SHADER: &str = r#"
 enable wgpu_ray_query;
 
 struct Case {
+    // (w: where the ray starts along its line, and `dir.w` where it ends)
     origin: vec4<f32>,
     dir: vec4<f32>,
     // x: ray flags, y: cull mask, z: 1 = alpha test in the candidate loop
-    // (accept the hit only where the first barycentric is over 0.5)
+    // (accept the hit only where the first barycentric is over 0.5), 2 =
+    // accept only a face met from its front
     params: vec4<u32>,
 }
 
 @group(0) @binding(0) var tlas: acceleration_structure;
 @group(0) @binding(1) var<storage, read> cases: array<Case>;
-// x: hit, y: front face, z: candidates seen, w: instance custom data
+// x: hit (1) and front face (2), y: how far along the ray (mm), z:
+// candidates seen, w: instance custom data
 @group(0) @binding(2) var<storage, read_write> results: array<vec4<u32>>;
 
 @compute @workgroup_size(1)
 fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     let c = cases[id.x];
     var rq: ray_query;
-    rayQueryInitialize(&rq, tlas, RayDesc(c.params.x, c.params.y, 0.001, 100.0, c.origin.xyz, c.dir.xyz));
+    rayQueryInitialize(&rq, tlas, RayDesc(c.params.x, c.params.y, c.origin.w, c.dir.w, c.origin.xyz, c.dir.xyz));
     var candidates = 0u;
     while (rayQueryProceed(&rq)) {
         let cand = rayQueryGetCandidateIntersection(&rq);
         candidates += 1u;
-        if (c.params.z == 0u || cand.barycentrics.x > 0.5) {
+        if (c.params.z == 0u || (c.params.z == 1u && cand.barycentrics.x > 0.5) || (c.params.z == 2u && cand.front_face)) {
             rayQueryConfirmIntersection(&rq);
         }
     }
     let hit = rayQueryGetCommittedIntersection(&rq);
     var out = vec4<u32>(0u, 0u, candidates, 0u);
     if (hit.kind != RAY_QUERY_INTERSECTION_NONE) {
-        out = vec4<u32>(1u, select(0u, 1u, hit.front_face), candidates, hit.instance_custom_data);
+        out = vec4<u32>(1u + select(0u, 2u, hit.front_face), u32(hit.t * 1000.0 + 0.5), candidates, hit.instance_custom_data);
     }
     results[id.x] = out;
 }
@@ -53,6 +63,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
 // RayDesc flags (naga's RAY_FLAG_*).
 const NONE: u32 = 0;
 const CULL_BACK: u32 = 0x10;
+const FORCE_NO_OPAQUE: u32 = 0x02;
+/// `Case::params.z`: the candidate loop accepts only a face met from its
+/// front.
+const FRONT_ONLY: u32 = 2;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -67,6 +81,8 @@ struct Case {
 struct Seen {
     hit: bool,
     front: bool,
+    /// How far along the ray, in millimetres.
+    at: u32,
     candidates: u32,
     custom: u32,
 }
@@ -83,9 +99,27 @@ const REFUSED: (f32, f32) = (-0.5, -0.8);
 fn case(instance: u32, front: bool, flags: u32, at: (f32, f32), alpha: bool) -> Case {
     let z = if front { 5.0 } else { -5.0 };
     Case {
-        origin: [instance as f32 * STEP + at.0, at.1, z, 0.0],
-        dir: [0.0, 0.0, -z.signum(), 0.0],
+        origin: [instance as f32 * STEP + at.0, at.1, z, 0.001],
+        dir: [0.0, 0.0, -z.signum(), 100.0],
         params: [flags, 1 << instance, alpha as u32, 0],
+    }
+}
+
+/// A ray from the front at `instance`, 5 m from it, over the stretch of its
+/// line from `from` to `to` (m) alone.
+fn stretch(instance: u32, from: f32, to: f32) -> Case {
+    let mut ray = case(instance, true, NONE, (0.0, -0.5), false);
+    ray.origin[3] = from;
+    ray.dir[3] = to;
+    ray
+}
+
+/// A ray at `instance`'s place that meets the instances of `mask`, every
+/// face a candidate, and keeps only one met from its front.
+fn front_only(instance: u32, mask: u32, front: bool) -> Case {
+    Case {
+        params: [FORCE_NO_OPAQUE, mask, FRONT_ONLY, 0],
+        ..case(instance, front, NONE, (0.0, -0.5), false)
     }
 }
 
@@ -121,8 +155,9 @@ struct Scene {
 }
 
 /// The triangle as an opaque BLAS and as a non-opaque one, and a TLAS of
-/// the eight instances (`instances`: BLAS non-opaque?, mirrored?, flags).
-fn scene(device: &wgpu::Device, queue: &wgpu::Queue, instances: &[(bool, bool, wgpu::TlasInstanceFlags)]) -> Scene {
+/// the instances (`instances`: BLAS non-opaque?, mirrored?, flags), `step`
+/// apart along x: 0 puts them all in one place.
+fn scene(device: &wgpu::Device, queue: &wgpu::Queue, instances: &[(bool, bool, wgpu::TlasInstanceFlags)], step: f32) -> Scene {
     let positions: [[f32; 3]; 3] = [[-1.0, -1.0, 0.0], [1.0, -1.0, 0.0], [0.0, 1.0, 0.0]];
     let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
         label: Some("rt flags triangle"),
@@ -160,7 +195,7 @@ fn scene(device: &wgpu::Device, queue: &wgpu::Queue, instances: &[(bool, bool, w
     });
     for (i, &(non_opaque, mirrored, flags)) in instances.iter().enumerate() {
         let sx = if mirrored { -1.0 } else { 1.0 };
-        let transform = [sx, 0.0, 0.0, i as f32 * STEP, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+        let transform = [sx, 0.0, 0.0, i as f32 * step, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
         let blas = if non_opaque { &masked } else { &opaque };
         tlas[i] = Some(wgpu::TlasInstance::new(blas, transform, 100 + i as u32, 1 << i).with_flags(flags));
     }
@@ -188,8 +223,8 @@ fn scene(device: &wgpu::Device, queue: &wgpu::Queue, instances: &[(bool, bool, w
     }
 }
 
-/// Traces `cases` through `scene` and reads back what each ray met.
-fn trace(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, cases: &[Case]) -> Vec<Seen> {
+/// Traces `cases` through `tlas` and reads back what each ray met.
+fn trace(device: &wgpu::Device, queue: &wgpu::Queue, tlas: &wgpu::Tlas, cases: &[Case]) -> Vec<Seen> {
     let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: Some("rt flags shader"),
         source: wgpu::ShaderSource::Wgsl(SHADER.into()),
@@ -227,7 +262,7 @@ fn trace(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, cases: &[Cas
         entries: &[
             wgpu::BindGroupEntry {
                 binding: 0,
-                resource: wgpu::BindingResource::AccelerationStructure(&scene.tlas),
+                resource: wgpu::BindingResource::AccelerationStructure(tlas),
             },
             wgpu::BindGroupEntry {
                 binding: 1,
@@ -254,8 +289,9 @@ fn trace(device: &wgpu::Device, queue: &wgpu::Queue, scene: &Scene, cases: &[Cas
     bytemuck::cast_slice::<u8, [u32; 4]>(&data)
         .iter()
         .map(|r| Seen {
-            hit: r[0] == 1,
-            front: r[1] == 1,
+            hit: r[0] & 1 == 1,
+            front: r[0] & 2 == 2,
+            at: r[1],
             candidates: r[2],
             custom: r[3],
         })
@@ -283,6 +319,7 @@ fn check(backend: wgpu::Backends) -> Result<String, String> {
             (true, false, F::FORCE_OPAQUE),                  // 6 non-opaque, forced opaque
             (false, false, F::FORCE_NO_OPAQUE),              // 7 opaque, forced non-opaque
         ],
+        STEP,
     );
     let o = (0.0, -0.5);
     let cases = [
@@ -301,8 +338,30 @@ fn check(backend: wgpu::Backends) -> Result<String, String> {
         case(6, true, NONE, REFUSED, true),  // 12
         case(7, true, NONE, REFUSED, true),  // 13
         case(7, true, NONE, ACCEPTED, true), // 14
+        front_only(1, 1 << 1, true),         // 15
+        front_only(1, 1 << 1, false),        // 16
+        stretch(0, 4.5, 5.5),                // 17
+        stretch(0, 5.2, 6.2),                // 18
+        stretch(0, 3.8, 4.8),                // 19
     ];
-    let s = trace(&device, &queue, &built, &cases);
+    let s = trace(&device, &queue, &built.tlas, &cases);
+    // Two faces back to back in one place, as a skeleton's are met: from
+    // both sides, the second one's front turned the other way.
+    let pair = scene(
+        &device,
+        &queue,
+        &[
+            (false, false, F::TRIANGLE_FACING_CULL_DISABLE),
+            (false, false, F::TRIANGLE_FACING_CULL_DISABLE | F::TRIANGLE_FLIP_FACING),
+        ],
+        0.0,
+    );
+    let p = trace(
+        &device,
+        &queue,
+        &pair.tlas,
+        &[front_only(0, 0b11, true), front_only(0, 0b11, false)],
+    );
     if let Some(e) = pollster::block_on(scope.pop()) {
         return Err(format!("{name}: validation error: {e}"));
     }
@@ -347,9 +406,37 @@ fn check(backend: wgpu::Backends) -> Result<String, String> {
         return fail("FORCE_NO_OPAQUE");
     }
 
+    // Front faces only, where no cull flag sorts them (a double-sided
+    // instance): the candidate is seen from both sides and kept from one.
+    if s[15].hit != front_from_plus_z || s[16].hit == front_from_plus_z || s[15].candidates != 1 || s[16].candidates != 1 {
+        return fail("front-facing candidates only, on a double-sided instance");
+    }
+    if s[15..17].iter().any(|r| r.hit && !r.front) {
+        return fail("a candidate kept for its front is not front-facing");
+    }
+    // A stretch of the ray's line: the face that stands in it is met, at
+    // its distance from the ray's start, and none that stands before it or
+    // past it.
+    if !s[17].hit || !(4999..=5001).contains(&s[17].at) || s[18].hit || s[19].hit {
+        return fail("a ray over a stretch of its line");
+    }
+    // Back to back: each side of the pair keeps the face turned to it,
+    // whichever of the two the traversal offers first (the second is no
+    // candidate once the first is kept: it is no nearer).
+    let (plus, minus) = if front_from_plus_z { (100, 101) } else { (101, 100) };
+    let kept = |r: &Seen, custom: u32| r.hit && r.front && (1..=2).contains(&r.candidates) && r.custom == custom;
+    if !kept(&p[0], plus) || !kept(&p[1], minus) {
+        return Err(format!("{name}: two faces back to back, front-facing candidates only; seen {p:#?}"));
+    }
+
     // Both opacity overrides at once: refused when the TLAS is built.
     let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    drop(scene(&device, &queue, &[(false, false, F::FORCE_OPAQUE | F::FORCE_NO_OPAQUE)]));
+    drop(scene(
+        &device,
+        &queue,
+        &[(false, false, F::FORCE_OPAQUE | F::FORCE_NO_OPAQUE)],
+        STEP,
+    ));
     if pollster::block_on(scope.pop()).is_none() {
         return Err(format!("{name}: FORCE_OPAQUE | FORCE_NO_OPAQUE was not refused"));
     }
@@ -373,6 +460,524 @@ fn rt_flags_on_every_backend() {
     for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12, wgpu::Backends::METAL] {
         match check(backend) {
             Ok(report) => eprintln!("rt flags, {backend:?}: {report}"),
+            Err(failure) => failures.push(failure),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// How far along x the updated level's triangle is moved.
+const MOVED: f32 = 10.0;
+
+/// A bottom level made to be updated in place, as a skeleton's is
+/// (rt_levels.rs `blas_update`), built three times from the same geometry
+/// with its triangle moved in between: the second and third builds are
+/// updates (wgpu-core `updates_in_place`), and each time a ray must meet
+/// the triangle where it now is and none where it was. `Err` names the
+/// first check that failed.
+fn check_update(backend: wgpu::Backends) -> Result<String, String> {
+    let (device, queue, name) = match device(backend) {
+        Ok(d) => d,
+        Err(why) => return Ok(format!("skipped: {why}")),
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let triangle = |x: f32| -> [[f32; 3]; 3] { [[x - 1.0, -1.0, 0.0], [x + 1.0, -1.0, 0.0], [x, 1.0, 0.0]] };
+    let vertices = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("rt update triangle"),
+        contents: bytemuck::cast_slice(&triangle(0.0)),
+        usage: wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::COPY_DST,
+    });
+    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: 3,
+        index_format: None,
+        index_count: None,
+        flags: wgpu::AccelerationStructureGeometryFlags::OPAQUE,
+    };
+    let (flags, update_mode) = crate::rt_levels::blas_update(wgpu::AccelerationStructureFlags::PREFER_FAST_BUILD, true);
+    let blas = device.create_blas(
+        &wgpu::CreateBlasDescriptor {
+            label: Some("rt update level"),
+            flags,
+            update_mode,
+        },
+        wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size.clone()],
+        },
+    );
+    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("rt update tlas"),
+        max_instances: 1,
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    });
+    tlas[0] = Some(wgpu::TlasInstance::new(
+        &blas,
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        100,
+        1,
+    ));
+    // a ray at the triangle's first place, and one where it is moved to
+    let rays = [case(0, true, NONE, (0.0, -0.5), false), case(0, true, NONE, (MOVED, -0.5), false)];
+    let mut seen = Vec::new();
+    for x in [0.0, MOVED, 0.0] {
+        queue.write_buffer(&vertices, 0, bytemuck::cast_slice(&triangle(x)));
+        let entry = wgpu::BlasBuildEntry {
+            blas: &blas,
+            geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+                size: &size,
+                vertex_buffer: &vertices,
+                first_vertex: 0,
+                vertex_stride: std::mem::size_of::<[f32; 3]>() as wgpu::BufferAddress,
+                index_buffer: None,
+                first_index: None,
+                transform_buffer: None,
+                transform_buffer_offset: None,
+            }]),
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.build_acceleration_structures([&entry], [&tlas]);
+        queue.submit([encoder.finish()]);
+        let s = trace(&device, &queue, &tlas, &rays);
+        seen.push((s[0].hit, s[1].hit));
+    }
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(format!("{name}: validation error: {e}"));
+    }
+    // (met at its first place, at the place it moved to, at the first again)
+    if seen != [(true, false), (false, true), (true, false)] {
+        return Err(format!("{name}: an updated level does not follow its triangle; seen {seen:?}"));
+    }
+    Ok(format!("{name}: ok"))
+}
+
+#[test]
+#[ignore]
+fn rt_flags_a_level_is_updated_in_place_on_every_backend() {
+    let _gpu = crate::test_gpu::lock();
+    let mut failures = Vec::new();
+    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12, wgpu::Backends::METAL] {
+        match check_update(backend) {
+            Ok(report) => eprintln!("rt update, {backend:?}: {report}"),
+            Err(failure) => failures.push(failure),
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// What the test of `own_rounding` stands on, before the rule's own text
+/// (`own_shader`): the scene as rt_common.wgsl reads one, here a single
+/// record whose triangles are three corners each, in order, placed as they
+/// are. The ray is traced as a curved pixel's is (rt_sun_ray.wgsl
+/// `sun_ray`: every face a candidate, from either side), and a face is met
+/// from behind by its smooth normal, as rt_common.wgsl `shadows_but` has it.
+const OWN_SHADER: &str = r#"
+enable wgpu_ray_query;
+
+struct Ray {
+    origin: vec4<f32>,
+    // (w: how far the ray goes, m)
+    dir: vec4<f32>,
+}
+
+struct CullFace {
+    first_index: u32,
+    base_vertex: i32,
+}
+
+@group(0) @binding(0) var tlas: acceleration_structure;
+@group(0) @binding(1) var<storage, read> corners: array<vec4<f32>>;
+@group(0) @binding(2) var<storage, read> normals: array<vec4<f32>>;
+@group(0) @binding(3) var<storage, read> rays: array<Ray>;
+// x: 1 where a face stopped the ray, y: the faces it went through as its
+// own rounding
+@group(0) @binding(4) var<storage, read_write> results: array<vec4<f32>>;
+
+// (the rule as a launch has it: `AURORA_RT_AB`'s `own` not taken out)
+const tex_clock: vec4<u32> = vec4<u32>(0u, 0u, 0u, 0u);
+
+fn cull_face(record: u32) -> CullFace {
+    return CullFace(0u, 0);
+}
+fn index_at(i: u32) -> u32 {
+    return i;
+}
+fn vertex_pos(v: u32) -> vec3<f32> {
+    return corners[v].xyz;
+}
+fn placed_matrix(record: u32, v: u32) -> mat4x4<f32> {
+    return mat4x4<f32>(vec4<f32>(1.0, 0.0, 0.0, 0.0), vec4<f32>(0.0, 1.0, 0.0, 0.0), vec4<f32>(0.0, 0.0, 1.0, 0.0), vec4<f32>(0.0, 0.0, 0.0, 1.0));
+}
+
+@compute @workgroup_size(1)
+fn main(@builtin(global_invocation_id) id: vec3<u32>) {
+    let ray = rays[id.x];
+    let dir = ray.dir.xyz;
+    var rq: ray_query;
+    rayQueryInitialize(&rq, tlas, RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | RAY_FLAG_FORCE_NO_OPAQUE, 0xffu, 0.0, ray.dir.w, ray.origin.xyz, dir));
+    var own = 0.0;
+    while (rayQueryProceed(&rq)) {
+        let c = rayQueryGetCandidateIntersection(&rq);
+        let v = c.primitive_index * 3u;
+        let b = c.barycentrics;
+        let n = normals[v].xyz * (1.0 - b.x - b.y) + normals[v + 1u].xyz * b.x + normals[v + 2u].xyz * b.y;
+        if (dot(n, dir) > 0.0 && own_rounding(c.t, 0u, c.primitive_index)) {
+            own += 1.0;
+        } else {
+            rayQueryConfirmIntersection(&rq);
+        }
+    }
+    let stopped = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+    results[id.x] = vec4<f32>(select(0.0, 1.0, stopped), own, 0.0, 0.0);
+}
+"#;
+
+/// `OWN_SHADER` and the rule's own text: rt_common.wgsl's `OWN_REACH` and
+/// `OWN_FACES`, `own_rounding` and `face_span`.
+fn own_shader() -> String {
+    let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    let block = |from: &str, to: &str| {
+        let start = common.find(from).expect("the block's first line");
+        let end = start + common[start..].find(to).expect("the block's last line") + to.len();
+        &common[start..end]
+    };
+    format!(
+        "{OWN_SHADER}{}\n{}\n{}\n",
+        block("const OWN_REACH: f32 = ", "const OWN_FACES: f32 = 2.0;"),
+        block("fn own_rounding(", "\n}"),
+        block("fn face_span(", "\n}")
+    )
+}
+
+/// The traced shadows sort a curved pixel's own mesh by the rule the GPU
+/// test below runs, and the rule keeps the reach the demo and the grid
+/// report gave it (rt_common.wgsl `shadows`): 2 sides of the face met.
+#[test]
+fn a_curved_pixels_ray_passes_its_own_rounding_by_the_rule() {
+    let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    assert!(common.contains("    if (curved && s.back && own_rounding(c.t, h.record, h.primitive)) {\n        return false;\n    }\n"));
+    let shader = own_shader();
+    assert!(shader.contains("const OWN_REACH: f32 = 4.0;\nconst OWN_FACES: f32 = 2.0;"));
+    assert!(shader.contains("    return t < OWN_FACES * face_span(record, primitive);\n}"));
+    assert!(shader.contains("    return sqrt(max(dot(ab, ab), max(dot(ac, ac), dot(bc, bc))));\n}"));
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct OwnRay {
+    origin: [f32; 4],
+    dir: [f32; 4],
+}
+
+/// How far the test's rays go (m).
+const OWN_RAY: f32 = 100.0;
+
+/// A ray from `at` on a face whose own plane (`flat`) is turned from the
+/// light at `to_light`, while the smooth shape it stands for (`smooth`)
+/// still catches it: started `lift` off the face, as the traced passes'
+/// rays are (rt_view.wgsl `ray_origin`).
+fn own_ray(at: glam::Vec3, flat: glam::Vec3, smooth: glam::Vec3, to_light: glam::Vec3, lift: f32) -> OwnRay {
+    assert!(flat.dot(to_light) < 0.0 && smooth.dot(to_light) > 0.0, "not a curved pixel");
+    OwnRay {
+        origin: (at + flat * lift).extend(0.0).to_array(),
+        dir: to_light.extend(OWN_RAY).to_array(),
+    }
+}
+
+/// Triangles of three corners each, every corner with the normal of the
+/// smooth shape the triangles stand for.
+#[derive(Default)]
+struct Soup {
+    corners: Vec<[f32; 4]>,
+    normals: Vec<[f32; 4]>,
+}
+
+impl Soup {
+    fn quad(&mut self, corners: [glam::Vec3; 4], normals: [glam::Vec3; 4]) {
+        for i in [0, 1, 2, 0, 2, 3] {
+            self.corners.push(corners[i].extend(1.0).to_array());
+            self.normals.push(normals[i].extend(0.0).to_array());
+        }
+    }
+}
+
+/// The rows of a column, each as high as a face is wide.
+const COLUMN_ROWS: i32 = 7;
+
+/// A round column about z of `sides` flat faces, `radius` to their edges,
+/// in square rows, with the normals of the round shape; and how wide a face
+/// is.
+fn column(sides: u32, radius: f32) -> (Soup, f32) {
+    let step = std::f32::consts::TAU / sides as f32;
+    let width = 2.0 * radius * (step * 0.5).sin();
+    let mut soup = Soup::default();
+    for side in 0..sides {
+        let (a0, a1) = (side as f32 * step, (side + 1) as f32 * step);
+        let (n0, n1) = (glam::vec3(a0.cos(), a0.sin(), 0.0), glam::vec3(a1.cos(), a1.sin(), 0.0));
+        for row in 0..COLUMN_ROWS {
+            let (z0, z1) = (
+                (row as f32 - COLUMN_ROWS as f32 * 0.5) * width,
+                (row as f32 + 1.0 - COLUMN_ROWS as f32 * 0.5) * width,
+            );
+            let at = |n: glam::Vec3, z: f32| n * radius + glam::Vec3::Z * z;
+            soup.quad([at(n0, z0), at(n1, z0), at(n1, z1), at(n0, z1)], [n0, n1, n1, n0]);
+        }
+    }
+    (soup, width)
+}
+
+/// The rays of the pixels of a column's first face past its terminator:
+/// the face's own plane turned from the light by `turned` of the half
+/// angle between two faces (past that the smooth normals are dark too),
+/// the pixel `across` of the way from the lit edge to where its smooth
+/// normal turns away, and the light `tilt` (rad) along the column.
+fn column_rays(sides: u32, radius: f32, width: f32) -> Vec<OwnRay> {
+    let step = std::f32::consts::TAU / sides as f32;
+    let (n0, n1) = (glam::Vec3::X, glam::vec3(step.cos(), step.sin(), 0.0));
+    let flat = (n0 + n1).normalize();
+    let mut rays = Vec::new();
+    for turned in [0.2, 0.5, 0.9] {
+        let alpha = turned * step * 0.5;
+        let to = step * 0.5 - (std::f32::consts::FRAC_PI_2 + alpha);
+        let lit = (step * 0.5 - alpha).sin() / ((step * 0.5 - alpha).sin() + (step * 0.5 + alpha).sin());
+        for across in [0.2, 0.5, 0.9] {
+            let u = across * lit;
+            for tilt in [0.0f32, 30.0, 60.0] {
+                let tilt = tilt.to_radians();
+                let to_light = glam::vec3(to.cos() * tilt.cos(), to.sin() * tilt.cos(), tilt.sin());
+                let at = (n0 * radius).lerp(n1 * radius, u) + glam::Vec3::Z * (0.37 * width);
+                rays.push(own_ray(at, flat, n0.lerp(n1, u), to_light, 1e-4 * width));
+            }
+        }
+    }
+    rays
+}
+
+/// The wall of a crease and the lit side of the body it belongs to: two
+/// sheets of squares `side` wide, the wall facing down with normals that
+/// lean out to the light as a skin's do, the lit side `spans` longest
+/// sides of a triangle further along the ray; and the ray of a pixel of
+/// the wall.
+fn fold(side: f32, spans: f32) -> (Soup, OwnRay) {
+    let to_light = glam::vec3(0.2, 0.1, 1.0).normalize();
+    let lean = glam::vec3(1.0, 0.0, -0.1).normalize();
+    let lift = 1e-4 * side;
+    let apart = spans * side * std::f32::consts::SQRT_2 * to_light.z - lift;
+    let mut soup = Soup::default();
+    for (z, normal) in [(0.0, lean), (apart, glam::Vec3::Z)] {
+        for x in -8..8 {
+            for y in -8..8 {
+                let at = |x: i32, y: i32| glam::vec3(x as f32 * side, y as f32 * side, z);
+                soup.quad([at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1)], [normal; 4]);
+            }
+        }
+    }
+    let pixel = glam::vec3(0.37 * side, 0.21 * side, 0.0);
+    (soup, own_ray(pixel, glam::Vec3::NEG_Z, lean, to_light, lift))
+}
+
+/// Traces `rays` through `soup` with the rule's shader: for each, whether a
+/// face stopped it and how many it went through as its own rounding.
+fn own_trace(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    pipeline: &wgpu::ComputePipeline,
+    soup: &Soup,
+    rays: &[OwnRay],
+) -> Vec<(bool, u32)> {
+    let buffer = |label, contents: &[u8], usage| {
+        device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some(label),
+            contents,
+            usage,
+        })
+    };
+    let corners = buffer(
+        "rt own corners",
+        bytemuck::cast_slice(&soup.corners),
+        wgpu::BufferUsages::BLAS_INPUT | wgpu::BufferUsages::STORAGE,
+    );
+    let normals = buffer("rt own normals", bytemuck::cast_slice(&soup.normals), wgpu::BufferUsages::STORAGE);
+    let input = buffer("rt own rays", bytemuck::cast_slice(rays), wgpu::BufferUsages::STORAGE);
+    let size = wgpu::BlasTriangleGeometrySizeDescriptor {
+        vertex_format: wgpu::VertexFormat::Float32x3,
+        vertex_count: soup.corners.len() as u32,
+        index_format: None,
+        index_count: None,
+        flags: wgpu::AccelerationStructureGeometryFlags::empty(),
+    };
+    let blas = device.create_blas(
+        &wgpu::CreateBlasDescriptor {
+            label: Some("rt own level"),
+            flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+            update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+        },
+        wgpu::BlasGeometrySizeDescriptors::Triangles {
+            descriptors: vec![size.clone()],
+        },
+    );
+    let mut tlas = device.create_tlas(&wgpu::CreateTlasDescriptor {
+        label: Some("rt own tlas"),
+        max_instances: 1,
+        flags: wgpu::AccelerationStructureFlags::PREFER_FAST_TRACE,
+        update_mode: wgpu::AccelerationStructureUpdateMode::Build,
+    });
+    tlas[0] = Some(wgpu::TlasInstance::new(
+        &blas,
+        [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0],
+        0,
+        0xff,
+    ));
+    let entry = wgpu::BlasBuildEntry {
+        blas: &blas,
+        geometry: wgpu::BlasGeometries::TriangleGeometries(vec![wgpu::BlasTriangleGeometry {
+            size: &size,
+            vertex_buffer: &corners,
+            first_vertex: 0,
+            vertex_stride: std::mem::size_of::<[f32; 4]>() as wgpu::BufferAddress,
+            index_buffer: None,
+            first_index: None,
+            transform_buffer: None,
+            transform_buffer_offset: None,
+        }]),
+    };
+    let bytes = (rays.len() * 16) as u64;
+    let output = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rt own results"),
+        size: bytes,
+        usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+        mapped_at_creation: false,
+    });
+    let read = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("rt own read"),
+        size: crate::readback::readback_size(bytes),
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    encoder.build_acceleration_structures([&entry], [&tlas]);
+    queue.submit([encoder.finish()]);
+    let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("rt own bind"),
+        layout: &pipeline.get_bind_group_layout(0),
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::AccelerationStructure(&tlas),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: corners.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: normals.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 3,
+                resource: input.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 4,
+                resource: output.as_entire_binding(),
+            },
+        ],
+    });
+    let mut encoder = device.create_command_encoder(&Default::default());
+    {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(pipeline);
+        pass.set_bind_group(0, &bind, &[]);
+        pass.dispatch_workgroups(rays.len() as u32, 1, 1);
+    }
+    encoder.copy_buffer_to_buffer(&output, 0, &read, 0, bytes);
+    queue.submit([encoder.finish()]);
+    read.slice(..bytes).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+    device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+    let data = read.slice(..bytes).get_mapped_range().expect("mapped");
+    bytemuck::cast_slice::<u8, [f32; 4]>(&data)
+        .iter()
+        .map(|r| (r[0] > 0.5, r[1] as u32))
+        .collect()
+}
+
+/// The rule for a curved pixel's own mesh on one backend (rt_common.wgsl
+/// `own_rounding`); `Err` names the first check that failed.
+///
+/// A rounding's terminator stays lit: on round columns of 6 to 48 faces,
+/// from a finger's width to a megaprim's, the rays of the faces just past
+/// the terminator go through their own mesh and nothing stops them. And a
+/// ray that crosses the mesh itself is stopped: the pale shapes in the
+/// small of an avatar's back (2026-12-07, grid report) were the walls of a
+/// crease, lit through the body because the far side's normals catch the
+/// sun too. A part thinner than its own triangles keeps the light.
+fn check_own(backend: wgpu::Backends) -> Result<String, String> {
+    use crate::pipeline_cache::CachedPipelines;
+    let (device, queue, name) = match device(backend) {
+        Ok(d) => d,
+        Err(why) => return Ok(format!("skipped: {why}")),
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("rt own shader"),
+        source: wgpu::ShaderSource::Wgsl(own_shader().into()),
+    });
+    let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+        label: Some("rt own pipeline"),
+        layout: None,
+        module: &module,
+        entry_point: Some("main"),
+        compilation_options: Default::default(),
+        cache: None,
+    });
+    let checked = || -> Result<usize, String> {
+        let mut traced = 0;
+        for sides in [6, 8, 12, 24, 48] {
+            for radius in [0.05, 0.5, 4.0] {
+                let (soup, width) = column(sides, radius);
+                let rays = column_rays(sides, radius, width);
+                let came = own_trace(&device, &queue, &pipeline, &soup, &rays);
+                traced += rays.len();
+                if let Some(n) = came.iter().position(|&(stopped, own)| stopped || own == 0) {
+                    return Err(format!(
+                        "{name}: a column of {sides} faces, {radius} m: ray {n} of its terminator came to {:?} (stopped, faces passed as its own)",
+                        came[n]
+                    ));
+                }
+            }
+        }
+        for side in [0.005, 0.02, 0.05] {
+            for (spans, stops) in [(0.5, false), (2.5, true), (9.0, true)] {
+                let (soup, ray) = fold(side, spans);
+                let came = own_trace(&device, &queue, &pipeline, &soup, &[ray]);
+                traced += 1;
+                // (a ray that is stopped ends at the first face that stops
+                // it, whichever it met before)
+                if came[0].0 != stops || (!stops && came[0].1 == 0) {
+                    return Err(format!(
+                        "{name}: a fold of {side} m faces, its lit side {spans} sides away: the wall's ray came to {:?} (stopped, faces passed as its own)",
+                        came[0]
+                    ));
+                }
+            }
+        }
+        Ok(traced)
+    }();
+    // (a pass the device refused leaves its results empty: that first)
+    if let Some(e) = pollster::block_on(scope.pop()) {
+        return Err(format!("{name}: validation error: {e}"));
+    }
+    checked.map(|traced| format!("{name}: ok, {traced} rays"))
+}
+
+#[test]
+#[ignore]
+fn rt_flags_a_ray_passes_its_own_rounding_and_no_further_on_every_backend() {
+    let _gpu = crate::test_gpu::lock();
+    let mut failures = Vec::new();
+    for backend in [wgpu::Backends::VULKAN, wgpu::Backends::DX12, wgpu::Backends::METAL] {
+        match check_own(backend) {
+            Ok(report) => eprintln!("rt own rounding, {backend:?}: {report}"),
             Err(failure) => failures.push(failure),
         }
     }

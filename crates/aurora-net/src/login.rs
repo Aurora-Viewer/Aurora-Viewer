@@ -1,22 +1,29 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsgridhandler.cpp
+//   [Firestorm] newview/fsgridhandler.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook, Richard Nelson
 //     originally LGPL 2.1 only
-//   newview/fsgridhandler.h
+//   [Firestorm] newview/fsgridhandler.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook
 //     originally LGPL 2.1 only
-//   newview/llappviewer.cpp, newview/llappviewer.h,
+//   [Firestorm] newview/llappviewer.cpp, newview/llappviewer.h,
 //   viewer_components/login/lllogin.cpp, viewer_components/login/lllogin.h,
 //   newview/lllogininstance.cpp, newview/lllogininstance.h,
 //   newview/llmachineid.cpp, newview/llmachineid.h, llcommon/llsys.cpp,
 //   newview/llviewerregion.cpp, newview/llviewerregion.h,
 //   newview/llxmlrpctransaction.cpp, newview/llxmlrpctransaction.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llcorehttp/_httpoprequest.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] llxml/llxmlnode.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Author: Tom Yedwab
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -27,6 +34,7 @@
 //! XML-RPC login (`login_to_simulator`), modelled on
 //! `newview/lllogininstance.cpp`.
 
+use crate::http_body;
 use crate::xmlrpc;
 use aurora_llsd::{Llsd, Map};
 use glam::Vec3;
@@ -619,10 +627,37 @@ fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
     })
 }
 
+/// How large a login reply may be: its body, and the heap of its parse.
+#[derive(Debug, Clone, Copy)]
+struct ReplyLimits {
+    read: usize,
+    tree: usize,
+}
+
+/// The limits of a real login (#5999).
+const LOGIN_LIMITS: ReplyLimits = ReplyLimits {
+    read: http_body::LOGIN_REPLY,
+    tree: http_body::LOGIN_TREE_BYTES,
+};
+
+/// The log line of a login reply that could not be read. A reply over the
+/// limit names it: the login screen only says "reply too large" (#5999).
+fn read_failure(error: &http_body::BodyError, limit: usize) -> String {
+    match error {
+        http_body::BodyError::TooLarge => format!("login reply over {limit} bytes refused"),
+        http_body::BodyError::Transport(e) => format!("login reply could not be read ({e})"),
+    }
+}
+
 /// Perform the login exchange, following "indeterminate" redirects where
 /// `next_server` allows. `http` follows its HTTP redirects with
 /// `redirect_policy`.
 pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginResponse, LoginError> {
+    login_within(http, req, LOGIN_LIMITS).await
+}
+
+/// [`login`], with the reply held to `limits`.
+async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyLimits) -> Result<LoginResponse, LoginError> {
     let mut uri = req.login_uri.clone();
     let mut method = "login_to_simulator".to_owned();
     let accepted = &req.accepted_next_servers;
@@ -636,11 +671,9 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
             return Err(LoginError::Unencrypted(server));
         }
         let body = xmlrpc::build_call(&method, &build_params(req, &uri));
-        let resp = http
-            .post(&uri)
-            .header("Content-Type", "text/xml")
-            .body(body)
-            .send()
+        // (timed: the login server's reply tells the grid's clock too)
+        let req = http.post(&uri).header("Content-Type", "text/xml").body(body);
+        let resp = crate::caps::send_timed(req, crate::caps::GridReply::Login)
             .await
             .map_err(|e| LoginError::Http(e.without_url().to_string()))?;
         let status = resp.status();
@@ -658,14 +691,34 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
             uri = next.into();
             continue;
         }
-        let bytes = resp.bytes().await.map_err(|e| LoginError::Http(e.without_url().to_string()))?;
+        // The Second Life viewer keeps the whole body, without a limit
+        // (LLCore::HttpOpRequest::writeCallback, indra/llcorehttp/_httpoprequest.cpp,
+        // then LLXMLRPCTransaction::Handler::onCompleted), and hands it to
+        // expat in one call (LLXMLNode::parseBuffer, indra/llxml/llxmlnode.cpp);
+        // Firestorm does the same. Aurora stops at a limit far above real
+        // accounts instead, against an endless reply, and says why in the
+        // log (#5999).
+        let bytes = http_body::read(resp, limits.read).await.map_err(|e| {
+            log::warn!("{}", read_failure(&e, limits.read));
+            LoginError::Http(e.to_string())
+        })?;
         if !status.is_success() {
             return Err(LoginError::Server(status.as_u16()));
         }
-        let v = match xmlrpc::parse_response(&bytes) {
+        let v = match xmlrpc::parse_response_with_max_tree(&bytes, limits.tree) {
             Ok(v) => v,
             // a fault is the login server's own answer
             Err(fault @ xmlrpc::XmlRpcError::Fault { .. }) => return Err(fault.into()),
+            // too large to parse is too large to read: the same words on the
+            // login screen, not "not a login server"
+            Err(xmlrpc::XmlRpcError::Xml(e)) if e.msg == aurora_llsd::xml::TOO_LARGE => {
+                log::warn!(
+                    "login reply of {} bytes refused: its parsed tree would be over {} bytes",
+                    bytes.len(),
+                    limits.tree
+                );
+                return Err(LoginError::Http(http_body::BodyError::TooLarge.to_string()));
+            }
             Err(e) => {
                 log::warn!("the login address did not send a login reply ({e}; {} bytes)", bytes.len());
                 return Err(LoginError::NotALoginServer);
@@ -1206,6 +1259,209 @@ mod tests {
             matches!(failed, Err(LoginError::XmlRpc(xmlrpc::XmlRpcError::Fault { code: 4, .. }))),
             "{failed:?}"
         );
+    }
+
+    /// A successful login reply written as the login server writes it
+    /// (Python's xmlrpc.client: a newline after each tag pair), its
+    /// inventory skeleton holding `folders` folders under the root.
+    fn login_reply(folders: usize) -> String {
+        use std::fmt::Write as _;
+        let member = |s: &mut String, name: &str, value: &str| {
+            let _ = write!(
+                s,
+                "<member>\n<name>{name}</name>\n<value><string>{value}</string></value>\n</member>\n"
+            );
+        };
+        let root = Uuid::from_u128(1);
+        let mut s = String::from("<?xml version='1.0'?>\n<methodResponse>\n<params>\n<param>\n<value><struct>\n");
+        member(&mut s, "login", "true");
+        member(&mut s, "agent_id", &Uuid::from_u128(0xa9e7).to_string());
+        member(&mut s, "sim_ip", "127.0.0.1");
+        s.push_str("<member>\n<name>sim_port</name>\n<value><int>13000</int></value>\n</member>\n");
+        let _ = write!(
+            s,
+            "<member>\n<name>inventory-root</name>\n<value><array><data>\n<value><struct>\n\
+             <member>\n<name>folder_id</name>\n<value><string>{root}</string></value>\n</member>\n\
+             </struct></value>\n</data></array></value>\n</member>\n"
+        );
+        s.push_str("<member>\n<name>inventory-skeleton</name>\n<value><array><data>\n");
+        for i in 0..folders {
+            s.push_str("<value><struct>\n");
+            member(&mut s, "folder_id", &Uuid::from_u128(i as u128 + 2).to_string());
+            member(&mut s, "parent_id", &root.to_string());
+            member(&mut s, "name", &format!("Folder {i}"));
+            s.push_str("<member>\n<name>type_default</name>\n<value><int>-1</int></value>\n</member>\n");
+            let _ = write!(
+                s,
+                "<member>\n<name>version</name>\n<value><int>{}</int></value>\n</member>\n",
+                i % 50 + 1
+            );
+            s.push_str("</struct></value>\n");
+        }
+        s.push_str("</data></array></value>\n</member>\n</struct></value>\n</param>\n</params>\n</methodResponse>\n");
+        s
+    }
+
+    /// #5999: the 32 MiB this limit was at first refused an account of
+    /// 80,633 folders (a 38,770,590-byte reply). The parse of a skeleton
+    /// asks for about the same bytes per byte of XML whatever its size
+    /// (within 2 % from 2,000 to 100,000 folders), so a small reply tells
+    /// what one at the limit takes.
+    #[test]
+    fn a_login_reply_at_its_limit_fits_its_tree_budget() {
+        const { assert!(http_body::LOGIN_REPLY > 5 * 38_770_590) };
+        let folders = 2_000;
+        let reply = login_reply(folders);
+        // shaped like the measured reply: about 481 bytes per folder
+        let per_folder = reply.len() / folders;
+        assert!((460..=500).contains(&per_folder), "{per_folder} bytes per folder");
+        let cost = aurora_llsd::xml::tree_cost(reply.as_bytes()).expect("a login reply") as u128;
+        let at_limit = cost * http_body::LOGIN_REPLY as u128 / reply.len() as u128;
+        if cfg!(target_pointer_width = "64") {
+            // a tenth to spare for the growth steps of the largest lists
+            assert!(
+                at_limit * 10 / 9 <= http_body::LOGIN_TREE_BYTES as u128,
+                "{at_limit} bytes for a reply at the limit, {} allowed",
+                http_body::LOGIN_TREE_BYTES
+            );
+        } else {
+            // a 32-bit build stops well inside its address space instead
+            assert!(http_body::LOGIN_TREE_BYTES <= isize::MAX as usize / 2);
+        }
+        // the cap of every other document would refuse it: the login needs its own
+        assert!(at_limit > aurora_llsd::xml::MAX_TREE_BYTES as u128, "{at_limit}");
+        // and a real login is held to these two
+        assert_eq!(
+            (LOGIN_LIMITS.read, LOGIN_LIMITS.tree),
+            (http_body::LOGIN_REPLY, http_body::LOGIN_TREE_BYTES)
+        );
+    }
+
+    /// The warnings a test logs on its own thread (a `#[tokio::test]` runs
+    /// its tasks on it).
+    mod warnings {
+        use std::cell::RefCell;
+
+        struct Capture;
+
+        thread_local! {
+            static CAPTURED: RefCell<Option<Vec<String>>> = const { RefCell::new(None) };
+        }
+
+        impl log::Log for Capture {
+            fn enabled(&self, metadata: &log::Metadata) -> bool {
+                metadata.level() <= log::Level::Warn
+            }
+
+            fn log(&self, record: &log::Record) {
+                let _ = CAPTURED.try_with(|captured| {
+                    if let Some(lines) = captured.borrow_mut().as_mut() {
+                        lines.push(record.args().to_string());
+                    }
+                });
+            }
+
+            fn flush(&self) {}
+        }
+
+        static CAPTURE: Capture = Capture;
+
+        /// Start keeping this thread's warnings.
+        pub fn start() {
+            // (the first test installs it for the whole test binary)
+            let _ = log::set_logger(&CAPTURE);
+            log::set_max_level(log::LevelFilter::Warn);
+            CAPTURED.with(|captured| *captured.borrow_mut() = Some(Vec::new()));
+        }
+
+        /// The warnings since [`start`].
+        pub fn taken() -> Vec<String> {
+            CAPTURED.with(|captured| captured.borrow_mut().take().unwrap_or_default())
+        }
+    }
+
+    fn plain_client() -> reqwest::Client {
+        reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client")
+    }
+
+    /// The login path with small limits: a reply over the read limit, or under
+    /// it with a parse over the tree limit, fails as "reply too large" and
+    /// logs which limit; a reply under both logs in.
+    #[tokio::test]
+    async fn a_login_reply_over_either_limit_is_refused_and_logged_with_the_limit() {
+        let http = plain_client();
+        let folders = 200;
+        let reply = login_reply(folders);
+        let tree = aurora_llsd::xml::tree_cost(reply.as_bytes()).expect("a login reply");
+        let too_large = || LoginError::Http(http_body::BodyError::TooLarge.to_string()).to_string();
+
+        // over the read limit
+        warnings::start();
+        let read = reply.len() - 1;
+        let (grid, _) = login_server(vec![("200 OK", String::new(), reply.clone())]).await;
+        let failed = login_within(&http, &synthetic_request(&grid, &[]), ReplyLimits { read, tree }).await;
+        assert!(
+            matches!(&failed, Err(LoginError::Http(text)) if text == "reply too large"),
+            "{failed:?}"
+        );
+        assert_eq!(failed.expect_err("refused").to_string(), too_large());
+        assert_eq!(too_large(), "network error: reply too large");
+        let logged = warnings::taken();
+        assert!(
+            logged.iter().any(|l| l == &format!("login reply over {read} bytes refused")),
+            "{logged:?}"
+        );
+
+        // under the read limit, over the tree limit: not "not a login server"
+        warnings::start();
+        let (grid, _) = login_server(vec![("200 OK", String::new(), reply.clone())]).await;
+        let limits = ReplyLimits {
+            read: reply.len(),
+            tree: tree - 1,
+        };
+        let failed = login_within(&http, &synthetic_request(&grid, &[]), limits).await;
+        assert!(
+            matches!(&failed, Err(LoginError::Http(text)) if text == "reply too large"),
+            "{failed:?}"
+        );
+        let logged = warnings::taken();
+        let line = format!(
+            "login reply of {} bytes refused: its parsed tree would be over {} bytes",
+            reply.len(),
+            tree - 1
+        );
+        assert!(logged.contains(&line), "{logged:?}");
+
+        // under both
+        warnings::start();
+        let (grid, _) = login_server(vec![("200 OK", String::new(), reply.clone())]).await;
+        let limits = ReplyLimits { read: reply.len(), tree };
+        let login = login_within(&http, &synthetic_request(&grid, &[]), limits)
+            .await
+            .expect("logged in");
+        assert_eq!(crate::inventory::parse_skeleton(&login.raw["inventory-skeleton"]).len(), folders);
+        let logged = warnings::taken();
+        assert!(!logged.iter().any(|l| l.starts_with("login reply")), "{logged:?}");
+    }
+
+    #[tokio::test]
+    async fn a_large_inventory_s_login_reply_logs_in() {
+        let http = plain_client();
+        let folders = 2_000;
+        let (grid, _) = login_server(vec![("200 OK", String::new(), login_reply(folders))]).await;
+        let login = login(&http, &synthetic_request(&grid, &[])).await.expect("logged in");
+        assert_eq!(login.inventory_root, Uuid::from_u128(1));
+        assert_eq!(crate::inventory::parse_skeleton(&login.raw["inventory-skeleton"]).len(), folders);
+    }
+
+    #[test]
+    fn a_login_reply_that_cannot_be_read_is_logged_with_its_reason() {
+        let line = read_failure(&http_body::BodyError::Transport("connection reset".into()), 10);
+        assert_eq!(line, "login reply could not be read (connection reset)");
     }
 
     #[tokio::test]

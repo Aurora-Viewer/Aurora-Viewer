@@ -192,7 +192,23 @@ impl Installer {
         }
     }
 
-    pub fn scan(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
+    /// The installer's work waits on Blender (a probe up to 45 s, an
+    /// install up to 180 s) or on a file picker: a thread of its own rather
+    /// than the jobs pool, whose jobs the quit waits for
+    /// (`Jobs::finish_for_exit`). It holds nothing of the renderer.
+    fn off_frame(&self, ctx: egui::Context, work: impl FnOnce() + Send + 'static) {
+        let result = self.result.clone();
+        if let Err(error) = std::thread::Builder::new().name("aurora-blender-installer".into()).spawn(move || {
+            crate::scene::jobs::below_normal_priority();
+            work();
+        }) {
+            log::warn!("Blender installer could not start: {error}");
+            *result.lock() = Some(Completed::Error(error.to_string()));
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn scan(&mut self, ctx: &egui::Context) {
         if !self.begin(Phase::Scanning) {
             return;
         }
@@ -200,7 +216,7 @@ impl Installer {
         let result = self.result.clone();
         let ctx = ctx.clone();
         let mut manual = self.manual.clone();
-        jobs.execute(move || {
+        self.off_frame(ctx.clone(), move || {
             manual.extend(remembered());
             manual = unique_executables(manual);
             *result.lock() = Some(Completed::Scan {
@@ -211,14 +227,14 @@ impl Installer {
         });
     }
 
-    pub fn choose(&mut self, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
+    pub fn choose(&mut self, ctx: &egui::Context) {
         if !self.begin(Phase::Choosing) {
             return;
         }
         let result = self.result.clone();
         let phase = self.phase.clone();
         let ctx = ctx.clone();
-        jobs.execute(move || {
+        self.off_frame(ctx.clone(), move || {
             let completed = (|| {
                 let picker = rfd::FileDialog::new().set_title(aurora_i18n::tr!("blender-live-choose-executable"));
                 #[cfg(windows)]
@@ -242,7 +258,7 @@ impl Installer {
         });
     }
 
-    pub fn install(&mut self, executable: PathBuf, jobs: &crate::scene::jobs::Jobs, ctx: &egui::Context) {
+    pub fn install(&mut self, executable: PathBuf, ctx: &egui::Context) {
         if self.busy
             || !self.installations.iter().any(|i| {
                 i.executable == executable && matches!(i.action(), Action::Install | Action::Update | Action::Enable | Action::Reinstall)
@@ -254,7 +270,7 @@ impl Installer {
         let result = self.result.clone();
         let phase = self.phase.clone();
         let ctx = ctx.clone();
-        jobs.execute(move || {
+        self.off_frame(ctx.clone(), move || {
             let report = install_selected(&executable, run_bridge, |value| {
                 *phase.lock() = value;
                 ctx.request_repaint();

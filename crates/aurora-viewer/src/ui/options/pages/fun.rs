@@ -2,7 +2,10 @@
 //! things to play with, all off by default. The name plates wobble like a
 //! jelly under the pointer (`ui/nameplate/fidget.rs`), and a click combo
 //! counts the clicks on each plate (`ui/nameplate/combo.rs`). A sample
-//! plate under them tries both as they are set.
+//! plate under them tries both as they are set. The Aurora Pay window can
+//! pay with a contactless terminal (`ui/pay/terminal.rs`): it was on by
+//! default under Preferences › Aurora, and came here, off by default (the
+//! human's choice, 2026-12-09).
 
 use super::super::cx::{Cx, Nothing, field};
 
@@ -31,5 +34,15 @@ pub fn page(cx: &mut Cx) {
                 crate::ui::nameplate::playground::show(ui, &p, s.plates_jiggle, s.plates_click_combo, s.reduce_motion);
                 false
             });
+    });
+    cx.group(tr!("ui-options-aurora-pay-window"), |cx| {
+        if cx.s.classic_pay_window {
+            cx.note(tr!("ui-options-fun-classic-pay"));
+        }
+        cx.toggle(
+            tr!("ui-options-aurora-pay-contactless"),
+            tr!("ui-options-aurora-pay-contactless-help"),
+            &field!(pay_contactless),
+        );
     });
 }

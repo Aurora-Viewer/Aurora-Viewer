@@ -60,9 +60,26 @@ fn pick(new: Uuid, shown: Option<Uuid>, new_ready: bool, shown_ready: bool) -> U
     }
 }
 
+/// The bake a worn face shows for its channel, or `None` when the wearer has
+/// none there: no texture, the default avatar texture or `IMG_DEFAULT`
+/// (LLVOAvatar::isTextureDefined). A channel no worn layer fills (the skirt
+/// without a skirt, the left arm, left leg and aux channels without a
+/// Universal) comes as the default avatar texture, which has no pixels to
+/// draw.
+fn defined_bake(bake: Option<Uuid>) -> Option<Uuid> {
+    bake.filter(|t| !t.is_nil() && *t != avatar::IMG_DEFAULT_AVATAR && *t != aurora_prim::te::IMG_DEFAULT)
+}
+
 impl Scene {
     /// LLViewerObject::updateTEMaterialTextures resolves every PBR channel
     /// per wearer. Ground objects, HUDs and animesh keep the placeholder.
+    ///
+    /// A channel without a bake shows the flat grey `IMG_DEFAULT`, as
+    /// LLViewerObject::getBakedTextureForMagicId does (Second Life viewer,
+    /// indra/newview/llviewerobject.cpp): the face stays visible, so the
+    /// wearer sees a layer is missing, instead of vanishing. A bake that
+    /// never comes (a missing asset) turns to the same grey once it is
+    /// unavailable (`TextureStreamer::show_unavailable`).
     pub(super) fn face_texture(
         &mut self,
         renderer: &mut Renderer,
@@ -73,11 +90,10 @@ impl Scene {
         if let Some((slot, bake)) = avatar::bake_slot_for(&asset)
             && let Some((id, index)) = wearer
         {
-            return self
-                .shown_bake(renderer, world, index, slot)
-                .map_or((Uuid::nil(), TexSource::Asset), |texture| {
-                    (texture, world.bake_source(id, bake, texture))
-                });
+            return match defined_bake(self.shown_bake(renderer, world, index, slot)) {
+                Some(texture) => (texture, world.bake_source(id, bake, texture)),
+                None => (aurora_prim::te::IMG_DEFAULT, TexSource::Asset),
+            };
         }
         (asset, TexSource::Asset)
     }
@@ -187,5 +203,19 @@ mod tests {
         // from the default or invisible bake: the new one, as it comes
         assert_eq!(pick(new, Some(avatar::IMG_DEFAULT_AVATAR), false, true), new);
         assert_eq!(pick(new, Some(avatar::IMG_INVISIBLE), false, true), new);
+    }
+
+    #[test]
+    fn a_channel_without_a_bake_is_not_drawn_from_it() {
+        let bake = Uuid::from_u128(2);
+        assert_eq!(defined_bake(Some(bake)), Some(bake));
+        // what face_texture replaces with the flat grey, as
+        // getBakedTextureForMagicId does
+        assert_eq!(defined_bake(None), None);
+        assert_eq!(defined_bake(Some(Uuid::nil())), None);
+        assert_eq!(defined_bake(Some(avatar::IMG_DEFAULT_AVATAR)), None);
+        assert_eq!(defined_bake(Some(aurora_prim::te::IMG_DEFAULT)), None);
+        // an alpha layer hiding the part is a bake: it stays invisible
+        assert_eq!(defined_bake(Some(avatar::IMG_INVISIBLE)), Some(avatar::IMG_INVISIBLE));
     }
 }
