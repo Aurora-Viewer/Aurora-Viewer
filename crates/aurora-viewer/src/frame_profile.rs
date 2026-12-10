@@ -433,16 +433,22 @@ struct Period {
     gpu_ssao: f32,
     /// The contact shadows alone (inside g_effects).
     gpu_contact: f32,
+    /// The ray-traced passes alone (inside g_effects; 0 while off).
+    gpu_traced: f32,
     /// The volumetric clouds' compute alone (inside g_terrain_sky).
     gpu_clouds: f32,
+    /// The far terrain's draws alone (inside g_objects).
+    gpu_far: f32,
+    far_terrain: (u32, u32, u64),
     gpu_soft: f32,
     /// The bloom levels alone (inside g_post).
     gpu_bloom: f32,
     gpu_fg: f32,
     /// The rest of g_effects: planar reflections, probe, scene copy, SSR.
     gpu_effects: [f32; 4],
-    /// g_weather in parts: shelter map, memories, wet ground, drops.
-    gpu_weather: [f32; 5],
+    /// g_weather in parts: shelter map, memories, wet ground, drops, fog,
+    /// debris, deep snow's surface.
+    gpu_weather: [f32; 7],
     gpu_frames: u32,
     /// Parts of the shadows and depth GPU time (`ShadowStats::gpu_ms`).
     gpu_shadow: [f32; 5],
@@ -736,7 +742,10 @@ impl FrameProfile {
         }
         p.gpu_ssao += render.gpu_ssao.unwrap_or(0.0);
         p.gpu_contact += render.gpu_contact.unwrap_or(0.0);
+        p.gpu_traced += render.gpu_traced.unwrap_or(0.0);
         p.gpu_clouds += render.gpu_clouds.unwrap_or(0.0);
+        p.gpu_far += render.gpu_far.unwrap_or(0.0);
+        p.far_terrain = render.far_terrain;
         p.gpu_soft += render.gpu_soft.unwrap_or(0.0);
         p.gpu_bloom += render.gpu_bloom.unwrap_or(0.0);
         p.gpu_fg += render.gpu_fg.unwrap_or(0.0);
@@ -1057,12 +1066,14 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     }
     // DLSS frame generation's work, after the frame's and not in gpu
     let _ = write!(out, " g_fg={:.3}", p.gpu_fg / gpu_n);
-    // the rest of g_effects, beside g_ssao and g_contact
+    // the ray-traced passes alone (inside g_effects; 0 while off)
+    let _ = write!(out, " g_traced={:.3}", p.gpu_traced / gpu_n);
+    // the rest of g_effects, beside g_ssao, g_contact, g_traced and g_soft
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
     // g_weather in parts
-    for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog"]
+    for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog", "debris", "deep_snow"]
         .iter()
         .zip(p.gpu_weather)
     {
@@ -1086,6 +1097,16 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let _ = write!(out, " g_soft={:.3}", p.gpu_soft / gpu_n);
     // the bloom levels alone (inside g_post)
     let _ = write!(out, " g_bloom={:.3}", p.gpu_bloom / gpu_n);
+    // the far terrain's draws alone (inside g_objects; 0 while off), its
+    // patches and the video memory it holds
+    let _ = write!(
+        out,
+        " g_far={:.3} far_patches={} far_tris={} far_vram_mb={:.1}",
+        p.gpu_far / gpu_n,
+        p.far_terrain.0,
+        p.far_terrain.1,
+        p.far_terrain.2 as f64 / 1e6
+    );
     let _ = write!(out, " | shadow_path={}", aurora_render::shadow_cull::path_name(p.shadow_path));
     for (key, by_cascade, unit) in [
         ("sd", p.shadow[0], 1.0),
@@ -1221,7 +1242,7 @@ mod tests {
         assert!(l.contains(" r_finish=0.00 ") && l.contains(" g_objects=0.000 "), "{l}");
         assert!(
             l.contains(
-                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 | shadow_path="
+                " g_depth=0.000 g_depth_msaa=0.000 g_ssao=0.000 g_contact=0.000 g_clouds=0.000 g_soft=0.000 g_bloom=0.000 g_far=0.000 far_patches=0 far_tris=0 far_vram_mb=0.0 | shadow_path="
             ),
             "{l}"
         );

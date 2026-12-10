@@ -108,6 +108,20 @@ impl Harness {
     }
 
     fn frame(&mut self, events: Vec<egui::Event>) -> Vec<crate::ui::widgets::elide_tests::Text> {
+        self.frame_with(events, |frames, events, body| frames.run(events, body))
+    }
+
+    /// One frame's shapes, for what is painted besides texts.
+    fn shapes(&mut self) -> Vec<egui::Shape> {
+        self.frame_with(Vec::new(), |frames, events, body| frames.shapes(events, body))
+    }
+
+    /// One frame of the window, run by `run` (its texts, or its shapes).
+    fn frame_with<R>(
+        &mut self,
+        events: Vec<egui::Event>,
+        run: impl FnOnce(&mut Frames, Vec<egui::Event>, &mut dyn FnMut(&mut egui::Ui)) -> R,
+    ) -> R {
         let p = crate::theme::Theme::default().palette();
         let pics = HashMap::new();
         let Harness {
@@ -144,7 +158,7 @@ impl Harness {
             now: 0.0,
             pics: &pics,
         };
-        let texts = frames.run(events, |ui| {
+        let out = run(frames, events, &mut |ui| {
             // as the app does before any window
             crate::ui::close_key::begin(ui.ctx());
             actions.extend(show(
@@ -177,7 +191,7 @@ impl Harness {
                 st.column_collapsed_by_button(column_setting, *collapsed, *demo);
             }
         }
-        texts
+        out
     }
 
     fn settle(&mut self) -> Vec<crate::ui::widgets::elide_tests::Text> {
@@ -488,6 +502,47 @@ fn a_narrow_window_has_a_rail() {
     let entry = h.rect(entry_id(Pinned::Conversation(BOB)));
     assert!(entry.width() <= super::super::sidebar::RAIL, "{entry:?}");
     assert!(texts.iter().all(|t| t.source != "hello from Bob"), "no sub-line in the rail");
+}
+
+/// How the column marks an unread conversation (Preferences › Chat ›
+/// Unread conversations in the list): a tick against its left edge, a
+/// grey pulse behind the entry with no edge, or a grey glow round
+/// its picture, only the one chosen, wide and in the rail.
+#[test]
+fn an_unread_conversation_wears_the_chosen_mark() {
+    use crate::settings::UnreadMark;
+    let p = crate::theme::Theme::default().palette();
+    for rail in [false, true] {
+        for mark in [UnreadMark::Tick, UnreadMark::Pulse, UnreadMark::Glow] {
+            let mut h = Harness::new(ChatStyle::Aurora);
+            h.st.unread_mark = mark;
+            // Bob's messages unread, the nearby chat shown
+            h.world.social.session_mut(BOB).unread = 2;
+            if rail {
+                crate::ui::widgets::place_floater(&h.frames.ctx, "conversations", egui::pos2(20.0, 20.0), egui::vec2(460.0, 420.0));
+            }
+            h.settle();
+            assert_eq!(shows_rail(&h), rail);
+            let shapes = h.shapes();
+            let bob = h.rect(entry_id(Pinned::Conversation(BOB)));
+            let rects = || {
+                shapes.iter().filter_map(|s| match s {
+                    egui::Shape::Rect(r) => Some(r),
+                    _ => None,
+                })
+            };
+            let tick = rects().any(|r| r.fill == p.ink && r.rect.right() < bob.left() && (r.rect.center().y - bob.center().y).abs() < 1.0);
+            // the flash off (the harness's default): the rest, still
+            let pulse = rects().any(|r| r.rect == bob && r.fill == p.ink.gamma_multiply(super::super::sidebar::PULSE_REST));
+            let edge = rects().any(|r| r.rect == bob && r.stroke.width > 0.0);
+            let glow = rects().any(|r| r.blur_width > 0.0 && bob.contains(r.rect.center()) && r.rect.width() < bob.height() * 2.0);
+            let case = format!("rail={rail} {mark:?}");
+            assert_eq!(tick, mark == UnreadMark::Tick, "{case}: the tick");
+            assert_eq!(pulse, mark == UnreadMark::Pulse, "{case}: the pulse");
+            assert!(!edge, "{case}: no box round the entry");
+            assert_eq!(glow, mark == UnreadMark::Glow, "{case}: the glow");
+        }
+    }
 }
 
 /// A key pressed and released (a key egui still holds down comes back as
@@ -2616,6 +2671,72 @@ fn the_menu_boundary_ignores_our_replies_and_survives_focus_changes() {
     );
 }
 
+/// The first sight of a conversation with unread lines paints the "New"
+/// line above the first of them.
+#[test]
+fn the_first_sight_of_unread_lines_paints_the_new_line() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.st.selected = Some(JANE);
+    h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "and one unread"));
+    let session = h
+        .world
+        .social
+        .ims
+        .iter_mut()
+        .find(|s| s.other == JANE)
+        .expect("Jane's conversation");
+    session.unread = 1;
+    let texts = h.settle();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.source == aurora_i18n::tr!("ui-chat-new-messages").to_uppercase()),
+        "the New line is painted"
+    );
+}
+
+/// The "New" line is drawn over the space already there: it appears when
+/// the window takes the focus back and goes on the next absence with
+/// nothing new, without either moving the messages around it (the report
+/// of 2026-11-29, #5335).
+#[test]
+fn the_new_line_moves_no_message_when_it_appears_or_goes() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.st.selected = Some(JANE);
+    for k in 0..40 {
+        h.world
+            .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, &format!("old {k}")));
+    }
+    let settle = |h: &mut Harness| {
+        let mut texts = Vec::new();
+        for _ in 0..20 {
+            texts = h.frame(Vec::new());
+        }
+        texts
+    };
+    let _ = settle(&mut h);
+    // another application holds the focus; Jane answers there
+    h.frames.focused = false;
+    h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "while away"));
+    let away = settle(&mut h);
+    let new_line = aurora_i18n::tr!("ui-chat-new-messages").to_uppercase();
+    let placed = last(&away, "old 38").top();
+    // looking back shows the line, and moves no message
+    h.frames.focused = true;
+    let back = settle(&mut h);
+    assert!(back.iter().any(|t| t.source == new_line), "the New line appears");
+    assert_eq!(last(&back, "old 38").top(), placed, "coming back moves no message");
+    assert_eq!(last(&back, "while away").top(), last(&away, "while away").top());
+    // away again with nothing new: the line goes, and no message moves
+    h.frames.focused = false;
+    let away2 = settle(&mut h);
+    assert!(away2.iter().any(|t| t.source == new_line), "the line is still there away");
+    h.frames.focused = true;
+    let back2 = settle(&mut h);
+    assert!(!back2.iter().any(|t| t.source == new_line), "the line goes");
+    assert_eq!(last(&back2, "old 38").top(), placed, "going moves no message");
+}
+
 /// The window's right edge dragged quickly in past the rail's threshold and
 /// back out: the column takes its width at once on every frame (never
 /// between the two, which kept the content wider than the window), and the
@@ -3096,18 +3217,25 @@ fn the_latest_button_brings_the_end_back() {
                 h.st.views[&Some(JANE)].below() > 300.0,
                 "{style:?}, detached={detached}: at the top"
             );
-            // Our lines, notices and blocked messages do not count.
-            h.world
-                .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "our line"));
+            // Notices and blocked messages do not count. Someone else's
+            // lines leave the reader scrolled up (#5590).
             h.world
                 .conversation_line(JANE, line("System", uuid::Uuid::nil(), ChatKind::System, "notice"));
             let mut blocked = line("Jane", JANE, ChatKind::Im, "blocked");
             blocked.blocked = true;
             h.world.conversation_line(JANE, blocked);
             assert_no_latest_button(&mut h);
+            assert!(
+                h.st.views[&Some(JANE)].below() > 300.0,
+                "{style:?}, detached={detached}: still at the top"
+            );
             h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "new 1"));
             h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "new 2"));
             let texts = h.settle();
+            assert!(
+                h.st.views[&Some(JANE)].below() > 300.0,
+                "{style:?}, detached={detached}: someone else's lines stay up"
+            );
             let away = count(&texts, "new 2");
             h.click(painted(&texts, &two).rect.center());
             let texts = (0..12).map(|_| h.frame(Vec::new())).last().unwrap_or_default();
@@ -3119,6 +3247,52 @@ fn the_latest_button_brings_the_end_back() {
             h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
             assert_no_latest_button(&mut h);
         }
+    }
+    crate::ui::chat::view::measure_rows_per_frame(None);
+}
+
+/// Scrolling up and sending our own line jumps back to the end. Someone
+/// else's line leaves the reader where they are and shows the new-message
+/// button (#5590).
+#[test]
+fn sending_our_own_line_returns_to_the_end() {
+    crate::ui::chat::view::measure_rows_per_frame(Some(usize::MAX));
+    let one = aurora_i18n::tr!("ui-chat-latest-new", count = 1usize);
+    let has = |texts: &[crate::ui::widgets::elide_tests::Text], s: &str| texts.iter().any(|t| t.source == s);
+    for style in [ChatStyle::Aurora, ChatStyle::Legacy] {
+        let mut h = Harness::new(style);
+        for k in 0..60 {
+            h.world
+                .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, &format!("old {k}")));
+        }
+        h.st.selected = Some(JANE);
+        h.settle();
+        h.st.views.get_mut(&Some(JANE)).expect("the conversation was drawn").scroll_to(0);
+        h.settle();
+        assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: scrolled up");
+
+        h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "from Jane"));
+        let texts = h.settle();
+        assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: someone else's line stays up");
+        assert!(texts.iter().any(|t| t.source == one), "{style:?}: the new button");
+
+        let mut logged = line("You", h.world.agent_id, ChatKind::OWN, "from the log");
+        logged.origin = Origin::Log;
+        h.world.conversation_line(JANE, logged);
+        h.settle();
+        assert!(h.st.views[&Some(JANE)].below() > 300.0, "{style:?}: a logged line stays up");
+
+        h.world
+            .conversation_line(JANE, line("You", h.world.agent_id, ChatKind::OWN, "our line"));
+        let texts = h.settle();
+        assert!(
+            h.st.views[&Some(JANE)].below() < 1.0,
+            "{style:?}: our line follows the end, below {}",
+            h.st.views[&Some(JANE)].below()
+        );
+        assert!(has(&texts, "our line"), "{style:?}: our line is in sight");
+        // The count fades out. Once it is gone, nothing of the button remains.
+        assert_no_latest_button(&mut h);
     }
     crate::ui::chat::view::measure_rows_per_frame(None);
 }

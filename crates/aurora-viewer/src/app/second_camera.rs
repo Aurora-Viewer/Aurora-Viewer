@@ -71,9 +71,11 @@ impl App {
             .map(|job| crate::scene::CullView::frustum_planes(job.proj * job.view))
     }
 
-    /// AURORA_DEMO_SECOND_CAMERA=face|body|back: at frame 300 of the demo,
-    /// the window opens on that framing (the main camera stays behind the
-    /// avatar: the picture shows what it does not).
+    /// AURORA_DEMO_SECOND_CAMERA=face|body|back[,width,height]: at frame
+    /// 300 of the demo, the window opens on that framing (the main camera
+    /// stays behind the avatar: the picture shows what it does not), at
+    /// that size in points when one is given (a large window: its picture
+    /// stays sharp, ui/second_camera.rs).
     fn second_camera_demo(&mut self) {
         if !self.demo || self.second_camera_ui.demo_done || self.frame_count < 300 || !self.in_world() {
             return;
@@ -83,15 +85,25 @@ impl App {
             return;
         };
         use crate::camera::second::Framing;
-        let framing = match mode.as_str() {
+        let mut parts = mode.split(',').map(str::trim);
+        let framing = match parts.next().unwrap_or_default() {
             "body" => Framing::Body,
             "back" => Framing::Back,
             _ => Framing::Face,
         };
+        let size: Vec<f32> = parts.filter_map(|v| v.parse().ok()).filter(|v: &f32| *v > 0.0).collect();
+        if !matches!(size.len(), 0 | 2) || mode.split(',').count() != size.len() + 1 {
+            log::warn!("AURORA_DEMO_SECOND_CAMERA={mode}: the size is two positive numbers in points (body,1400,900)");
+        }
         self.settings.second_camera_framing = framing;
         self.second_camera.set_framing(framing);
         ui::widgets::open_floater(&self.egui_ctx, ui::second_camera::WINDOW, &mut self.panels.second_camera);
-        log::info!("second camera demo: {framing:?}");
+        if let [width, height] = size[..] {
+            let work = ui::layout::work_area(&self.egui_ctx);
+            let size = egui::vec2(width, height).min(work.size());
+            ui::widgets::place_floater(&self.egui_ctx, ui::second_camera::WINDOW, work.min + egui::vec2(16.0, 16.0), size);
+        }
+        log::info!("second camera demo: {framing:?} {size:?}");
     }
 
     pub(super) fn second_camera_window(&mut self, ctx: &egui::Context, p: &crate::theme::Palette) {

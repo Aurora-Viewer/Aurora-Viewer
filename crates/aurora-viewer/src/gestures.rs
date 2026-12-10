@@ -159,6 +159,18 @@ impl Manager {
         self.choose(&matching)
     }
 
+    /// The keys the active gestures play from, none while gestures are off:
+    /// the item, its key and mask, and its trigger. For the toolbar's
+    /// shortcut window, which names the gesture a shortcut takes a key from.
+    pub fn keys(&self) -> impl Iterator<Item = (Uuid, u8, u32, &str)> {
+        self.active
+            .iter()
+            .filter(|_| self.enabled)
+            .filter_map(|id| Some((*id, &self.entries.get(id)?.definition)))
+            .filter(|(_, definition)| definition.key != KEY_NONE)
+            .map(|(id, definition)| (id, definition.key, definition.mask, definition.trigger.as_str()))
+    }
+
     /// LLViewerInput::handleKey: a key held down repeats, and its repeats
     /// trigger gestures too, except the function keys F1 to F12.
     pub fn repeat_triggers(key: u8) -> bool {

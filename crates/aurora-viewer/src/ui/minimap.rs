@@ -803,8 +803,13 @@ pub fn text_shadow(painter: &egui::Painter, pos: Pos2, align: egui::Align2, text
 /// the floater_map_north… labels of floater_map.xml), `rot` = angle of east
 /// (radians, counter-clockwise).
 pub fn draw_directions(painter: &egui::Painter, rect: Rect, rot: f32) {
+    draw_directions_avoiding(painter, rect, rot, 12.0, |_| false);
+}
+
+/// Move labels inwards along their bearing until they clear a map overlay.
+pub(super) fn draw_directions_avoiding(painter: &egui::Painter, rect: Rect, rot: f32, font_size: f32, blocked: impl Fn(Rect) -> bool) {
     use aurora_i18n::tr;
-    let font = egui::FontId::proportional(12.0);
+    let font = egui::FontId::proportional(font_size);
     let pad = painter.layout_no_wrap(tr!("map-dir-n").into(), font.clone(), LETTERS).size().x * 0.5;
     let minor = 12.0 < 0.07 * rect.width().min(rect.height());
     let dirs: [(&str, f32, bool); 8] = [
@@ -832,7 +837,30 @@ pub fn draw_directions(painter: &egui::Painter, rect: Rect, rot: f32) {
         let ty = if s.abs() > 1e-4 { half_h / s.abs() } else { f32::MAX };
         let t = tx.min(ty);
         let p = pos2(c.x + co * t, c.y - s * t);
-        painter.galley(p - g.size() * 0.5, g, LETTERS);
+        let fits = |p| !blocked(Rect::from_center_size(p, g.size()));
+        let room = rect.shrink2(g.size() * 0.5);
+        let position = if fits(p) {
+            Some(p)
+        } else {
+            // A card can fill the ray towards the middle. First try the
+            // narrow strips beside it, keeping the label near its bearing.
+            [6.0, 12.0, 18.0]
+                .into_iter()
+                .find_map(|step| {
+                    [vec2(0.0, step), vec2(0.0, -step), vec2(step, 0.0), vec2(-step, 0.0)]
+                        .into_iter()
+                        .map(|offset| (p + offset).clamp(room.min, room.max))
+                        .find(|&at| fits(at))
+                })
+                .or_else(|| {
+                    (1..=(t / 6.0) as usize)
+                        .map(|step| p - vec2(co, -s) * (step as f32 * 6.0))
+                        .find(|&at| fits(at))
+                })
+        };
+        if let Some(position) = position {
+            painter.galley(position - g.size() * 0.5, g, LETTERS);
+        }
     }
 }
 
@@ -1857,7 +1885,12 @@ pub fn draw_beacon(ctx: &egui::Context, p: &Palette, world: &World, proj: &super
     // LLTracker::renderBeacon draws two colours: above the destination and
     // below it down to altitude zero. Clip each column before perspective
     // division so a summit or a foot outside the viewport keeps its beam.
-    for (end, color) in [(base + Vec3::Z * 200.0, p.danger), (Vec3::new(base.x, base.y, 0.0), p.violet_light)] {
+    // The lower beam keeps the skin's violet (`Palette::marks`): with the
+    // interface accent, a red accent drew both beams red (#6124).
+    for (end, color) in [
+        (base + Vec3::Z * 200.0, p.danger),
+        (Vec3::new(base.x, base.y, 0.0), p.marks.violet_light),
+    ] {
         if end != base
             && let Some([a, b]) = beacon_segment(clip, proj.view_proj * end.extend(1.0), proj)
         {

@@ -71,9 +71,13 @@ pub const FULL: u32 = COPY | MODIFY | TRANSFER;
 /// LLPermissions::allowOperationBy with no group
 /// (indra/llinventory/llpermissions.cpp). The owner mask for the item's
 /// owner, the everyone mask for anyone else: a Library item, owned by the
-/// Library's account, allows what it allows everyone. An item built here
-/// before the server's reply (no owner yet), or asked before the login (no
-/// agent), counts as the agent's.
+/// Library's account, allows what it allows everyone. An item with no owner
+/// gets the everyone mask too, as allowOperationBy gives it (its owner never
+/// equals the agent): the viewer gives the agent as owner to the items it
+/// builds itself, as Firestorm does with gAgent. With no agent (before the
+/// login, where Firestorm's null requester is the system) nothing is owned
+/// either: no window reads the rights then, and the stricter answer is the
+/// safe one.
 pub fn agent_mask(item: &InvItem, agent: Uuid) -> u32 {
     if owned_by(item, agent) {
         item.owner_mask
@@ -85,7 +89,13 @@ pub fn agent_mask(item: &InvItem, agent: Uuid) -> u32 {
 /// Whether `agent` owns `item` itself, as [`agent_mask`] reads it: not a
 /// group's item, nor someone else's (the Library's account included).
 fn owned_by(item: &InvItem, agent: Uuid) -> bool {
-    !item.group_owned && (item.owner == agent || item.owner.is_nil() || agent.is_nil())
+    owns(item.group_owned, item.owner, agent)
+}
+
+/// LLPermissions::allowOperationBy's owner branch: not group-owned, and the
+/// owner is the agent. A nil owner or a nil agent never matches.
+fn owns(group_owned: bool, owner: Uuid, agent: Uuid) -> bool {
+    !group_owned && !agent.is_nil() && owner == agent
 }
 
 /// The rights an inventory row's label names after the item's name, its
@@ -106,10 +116,14 @@ pub fn label_missing_rights(item: &InvItem, agent: Uuid) -> u32 {
 
 /// [`agent_mask`] for an item of an object's contents, the same reading
 /// (LLViewerInventoryItem::getIsFullPerm): an object we may only modify
-/// keeps its owner's mask for its owner.
+/// keeps its owner's mask for its owner, and an item with no owner gets the
+/// everyone mask.
 pub fn task_agent_mask(item: &aurora_net::build::TaskItem, agent: Uuid) -> u32 {
-    let owned = !item.group_owned && (item.owner_id == agent || item.owner_id.is_nil() || agent.is_nil());
-    if owned { item.owner_mask } else { item.everyone_mask }
+    if owns(item.group_owned, item.owner_id, agent) {
+        item.owner_mask
+    } else {
+        item.everyone_mask
+    }
 }
 
 /// LLSidepanelItemInfo::updatePermissions (indra/newview/llsidepaneliteminfo.cpp):
@@ -148,14 +162,33 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
     copy & COPY != 0 && item.owner_mask & TRANSFER != 0
 }
 
-/// Rights on a task script with the agent's group membership, following
-/// LLLiveLSLEditor::loadAsset (indra/newview/llpreviewscript.cpp).
-/// Unlike agent inventory, task scripts also use the object's group rights.
-pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool) -> u32 {
-    if item.owner_id == agent || item.group_owned && member {
-        item.owner_mask
+/// Rights on a script of an object's contents, as the Second Life viewer's
+/// and Firestorm's LLLiveLSLEditor::loadAsset (indra/newview/llpreviewscript.cpp)
+/// and LLTaskInvFVBridge::isItemRenameable
+/// (indra/newview/llpanelobjectinventory.cpp) read them:
+/// LLAgent::allowOperation(op, item, GP_OBJECT_MANIPULATE)
+/// (indra/newview/llagent.cpp), through LLPermissions::allowOperationBy
+/// (indra/llinventory/llpermissions.cpp). The owner's mask goes to the agent
+/// who owns the item, and for a group-owned item only to a member with the
+/// object-manipulation power (`manipulate`); another member of the item's
+/// group (`member`) gets the group's and everyone's masks, anyone else
+/// everyone's. An item nobody owns allows nothing. A god's rights are the
+/// caller's (`with_god`). A friend's grant to modify their objects
+/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see TASKS.md.
+pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool) -> u32 {
+    let acts_as_owner = if item.group_owned {
+        member && manipulate
+    } else if item.owner_id.is_nil() {
+        return 0;
     } else {
-        item.everyone_mask | if member { item.group_mask } else { 0 }
+        owns(false, item.owner_id, agent)
+    };
+    if acts_as_owner {
+        item.owner_mask
+    } else if member && !item.group_id.is_nil() {
+        item.group_mask | item.everyone_mask
+    } else {
+        item.everyone_mask
     }
 }
 
@@ -312,6 +345,19 @@ pub fn appearance_xml_export_allowed(item: &InvItem, agent: Uuid) -> bool {
 /// isGodlikeWithoutAdminMenuFakery).
 pub fn asset_uuid_shown_to(inv: &Inventory, asset: Uuid, god: bool) -> bool {
     god || asset_uuid_shown(inv, asset)
+}
+
+/// The words that name an asset picked from the inventory, such as a
+/// material's map: the name of an item that holds it, else its UUID when
+/// [`asset_uuid_shown_to`] allows it, else `None` (the caller says the map is
+/// protected). LLMaterialEditor shows a map by its texture's name and never by
+/// a UUID the agent may not see (indra/newview/llmaterialeditor.cpp).
+pub fn asset_label(inv: &Inventory, asset: Uuid, god: bool) -> Option<String> {
+    inv.items
+        .values()
+        .find(|item| item.asset_id == asset)
+        .map(|item| item.name.clone())
+        .or_else(|| asset_uuid_shown_to(inv, asset, god).then(|| asset.to_string()))
 }
 
 pub fn parent(inv: &Inventory, id: Uuid) -> Option<Uuid> {

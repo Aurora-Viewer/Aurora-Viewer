@@ -93,7 +93,11 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the
   template (`.github/pull_request_template.md`): the issue line, and text
-  under What it is for, Legacy Viewer origin, What changes and Tests. When
+  under What it is for, Legacy Viewer origin, What changes and Tests; and,
+  on a PR that closes or refers to an issue, How to test: numbered steps
+  for the testers, each with an `Expect:` line (or "Not applicable."),
+  which Aurora Hub shows to the QA on its Test bench (PRs opened before
+  2026-12-09, UTC, are not asked for it). When
   one is missing, the PR description workflow posts a comment listing what
   is missing (the PR panel shows `■ CHANGES ASKED`) and adds the
   `needs-description` label; both go away as soon as the author edits the
@@ -113,6 +117,18 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   the team's PRs never wait. To see the
   plan without changing anything: Actions › Review slots › Run workflow
   (dry run ticked), or `./scripts/pr-slots.ps1 -Sweep -DryRun`.
+- **Bugfix freeze** (since 2026-12-09): until the major bugs are fixed,
+  only bugfixes are reviewed. The PR description workflow's freeze job puts
+  every new PR that is not a bugfix on hold: the `on-hold` label and one
+  comment saying why (the team's PRs too). A bugfix is a PR whose title
+  starts with `fix`, `perf` or `revert`, unless it links a Feature or Epic
+  issue and no Bug issue. Dependabot's PRs are not touched. A PR that
+  really fixes a bug: remove its label by hand, and the freeze leaves it
+  alone from then on. To see what the job would do with a PR:
+  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To end the freeze**: set
+  the repository variable `BUGFIX_FREEZE` to `off` (Settings › Secrets and
+  variables › Actions › Variables); the PRs already on hold keep their
+  label until a maintainer removes it.
 - **Review claims**: several maintainers review at once, so whoever starts
   on someone else's PR claims it first: `./scripts/review-claim.ps1 -Claim
   <n>` makes you its assignee, and refuses a PR another maintainer has
@@ -137,9 +153,47 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   never claims: you claim with `review-claim.ps1`. Your agents work through
   it with `.claude/skills/review-queue`, and review each PR you pick as
   above.
+- **Automated check**: ask your agent for "the automated check of PR
+  <n>" (`.claude/skills/automated-check`) and it fills a fixed table for that
+  PR: security, Linden Lab's Third-Party Viewer policy and Terms of Service,
+  the Second Life rules (shared places, creators' permissions), attributions
+  and licences, quality and parity with the reference viewers, each row
+  ✅, ⚠️, ❌ or ➖. It reads the PR through GitHub and never runs its code.
+  By default it only shows you the table; told to post, it posts one
+  `## Automated check` comment, updated at each run, and calls the
+  `founders` team (a mention and a review request) when a security, policy,
+  permissions or attribution row is in doubt. A flaw someone could exploit
+  is never written in the PR: you get it in the conversation, or as a
+  private security advisory. It is a first pass, not a review: your agents'
+  review and your validation still decide.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
   once that CI is green and the description is complete.
+- **Self-hosted runners**: the merge queue and `main` may run on the team's
+  own machines (labels `aurora-mini`, Windows, and `aurora-mac`, macOS),
+  never a pull request. The workflows decide it, but a pull request runs its
+  own copy of the workflow files, so each runner also refuses by itself
+  every job that is not this repository's merge queue or a push to `main`.
+  The Mac does it with a hook of its own; on Windows it is
+  `scripts/runner-job-hook.ps1`, which the runner's owner installs once:
+  1. copy the script to a folder of the machine outside the runner's
+     folder, for example `C:\actions-runner-hooks\`. Never point the runner
+     at a checkout: a job could change it;
+  2. add the line
+     `ACTIONS_RUNNER_HOOK_JOB_STARTED=C:\actions-runner-hooks\runner-job-hook.ps1`
+     to the `.env` file of the runner's folder, then restart the runner's
+     service;
+  3. check the copy from a clone of the repository:
+     `./scripts/test-runner-job-hook.ps1 -Hook C:\actions-runner-hooks\runner-job-hook.ps1`.
+     The next queue run the runner takes shows "Job let through by the
+     runner's job hook" in its "Set up runner" step, which the hook adds
+     after "Set up job". If every job then fails there,
+     the PowerShell of the runner's service refuses to run scripts: its
+     execution policy must allow them (`RemoteSigned` for the service's
+     account, or for the machine).
+
+  A new version of the script is copied again by hand. Approving an outside
+  contributor's run stays needed (above).
 - **Actions policy**: from 2026-12-02 GitHub blocks, by default, the
   workflows of a public repository that start on `pull_request_target`
   (the event that runs with the repository's rights on a PR from a fork).
@@ -161,8 +215,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   `maintenance`, `docs`, and `breaking` if it breaks a compatibility), which
   files it in the release notes, and an **area** (`render`, `avatar`,
   `world`, `network`, `audio-voice`, `ui`, `chat`, `nameplate`,
-  `contact-group`, `inventory`, `build-tools`, `tooling`) to find one's way
-  around; the issues carry the same areas.
+  `contact-group`, `inventory`, `build-tools`, `tooling`, `macos`) to find
+  one's way around; the issues carry the same areas.
 - **Screenshots**: the images of the PRs are stored on the `captures` branch
   (it contains nothing else).
 - **Issues**: the agents also read the screenshots and attached files, set
@@ -349,8 +403,11 @@ see the news item in the viewer **before** merging, launch it with
      machine), the Visual Studio C++ tools that Rust needs to build (several
      GB), and Rust (rustup, for your account, as Rust wants on Windows);
      Windows permission prompts may open;
-   - they clone the Legacy Viewer sources into `phoenix-firestorm\`, next to the
-     repository;
+   - they clone the reference viewers' sources next to the repository
+     ([AGENTS.md](AGENTS.md), section 2): `secondlife-viewer\` (the Second Life
+     viewer at its Default release: protocol and rendering), `phoenix-firestorm\`
+     and `alchemy-viewer\` (Firestorm's latest commit and Alchemy's newest
+     release: features);
    - they download the Rust toolchain and all the crates;
    - they install sccache with winget (for your account), the compiler cache
      shared by the repository and the agents' tasks (see
@@ -372,7 +429,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "$f = Join-Path $env:TEMP
 ```
 
 From here on, **the project folder** is the one of the installation: it
-contains `aurora-viewer\`, `phoenix-firestorm\`, `work\` (the agents' tasks)
+contains `aurora-viewer\`, `secondlife-viewer\`, `phoenix-firestorm\`,
+`alchemy-viewer\`, `work\` (the agents' tasks)
 and, later, `RELEASE\`.
 
 ## The Aurora tools: `aurora-tools.cmd`
@@ -403,7 +461,7 @@ minimum asks for that period: 12 hours usually, 24, 72 or 6 hours, or none
 for a release that cannot wait.
 
 When it opens, the tool checks the environment: tools, repository behind
-GitHub, outdated Legacy Viewer sources, Rust not up to date, font, GitHub
+GitHub, outdated reference viewers' sources, Rust not up to date, font, GitHub
 login… If something is missing or outdated, the first choice is **Repair /
 update** (the same installation as the one-line command: what is there is
 updated, nothing is reinstalled). If that update changes the Aurora Tools
@@ -441,7 +499,7 @@ there (`scripts/test-tools-console.py`, Python 3).
 | Shortcuts | "Aurora Tools" and "Aurora PR" (the PR panel directly) on the Desktop and in the Start menu, with the logo |
 | Claude permissions | Lets your Claude Code agents follow their PRs and CI, post their review and their screenshots, merge their PR, triage the issues and reply to them (`gh pr view / list / checks / comment`, `gh run view / list / watch`, `gh issue list / view / edit / comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`, `review-claim.ps1`, `review-queue.ps1`), which auto mode can otherwise refuse them ("auto-approval", "write to an external system", "interference with workloads"). `gh api`, `git push`, `gh pr merge`, the releases and `end-task.ps1` stay without a rule, left to the judgement of auto mode. Adds these rules to your Claude Code settings (`%USERPROFILE%\.claude\settings.json`) without touching the rest, keeping a copy of the former file; the merge queue and the protection of `main` still apply. Run it again after a tools update that adds a rule: only the missing rules are added. Then open a new Claude Code session |
 | Check again | The full table of the environment |
-| Reset the repository | Start again from a fresh clone of the `main` of GitHub: the tool first lists everything that would be lost (uncommitted changes, commits never pushed, stashes, agents' tasks with their changes, ignored files such as a `.env`), refuses if a build or a viewer is running, and does nothing unless you type `RESET`. It then deletes the tasks of `work\` and `RELEASE\`, puts the repository back on `origin/main` (untracked files and builds erased, local branches and stashes deleted), then repairs the environment. Your git identity, your GitHub login and the Legacy Viewer sources are kept |
+| Reset the repository | Start again from a fresh clone of the `main` of GitHub: the tool first lists everything that would be lost (uncommitted changes, commits never pushed, stashes, agents' tasks with their changes, ignored files such as a `.env`), refuses if a build or a viewer is running, and does nothing unless you type `RESET`. It then deletes the tasks of `work\` and `RELEASE\`, puts the repository back on `origin/main` (untracked files and builds erased, local branches and stashes deleted), then repairs the environment. Your git identity, your GitHub login and the reference viewers' sources are kept |
 
 **Live PRs.** As long as the tools are open, the bottom banner sums up the
 PRs ("PR: 3 to review · 2 waiting · 1 CI · 1 queued · 1 red", then the
@@ -515,7 +573,13 @@ built.
 - The ready-to-launch folder is prepared with Windows PowerShell 5.1 as well
   as with PowerShell 7.
 - `build-release.bat 42` builds PR no. 42 (to test its performance before
-  merging it).
+  merging it). Building a PR runs its code on your PC, so only a team
+  member's PR is built: its branch is in the repository or in its author's
+  own fork. An outside contributor's PR is refused: read it on GitHub, where
+  its CI runs once you approve it. `gh` checks whose PR it is, and the
+  commit built is the one GitHub named (a push in between: run it again).
+  Once done, even after an error, `src` goes back to `main`: the next
+  double-click runs `main`'s script, never the PR's.
 - The OpenXR loader is built in, like in the published zip, when CMake is
   installed (`winget install Kitware.CMake`); without CMake the script says so,
   and VR then needs an `openxr_loader.dll` on the PC.
@@ -611,7 +675,7 @@ for the format of the packages and their policy.
 | Viewer code | `crates/` (see [ARCHITECTURE.md](ARCHITECTURE.md)) |
 | Task tracking | [TASKS.md](TASKS.md) (open work and what was finished since the last release); older finished tasks in [docs/TASKS_ARCHIVE.md](docs/TASKS_ARCHIVE.md) |
 | Agents' working folders | `work\`, in the project folder |
-| Legacy Viewer sources (reference) | `phoenix-firestorm\`, in the project folder |
+| Reference viewers' sources (Second Life viewer, Firestorm, Alchemy) | `secondlife-viewer\`, `phoenix-firestorm\`, `alchemy-viewer\`, in the project folder |
 | Settings, skins, layout | `%APPDATA%\Aurora\AuroraViewer\config\` |
 | Conversation history (text files, per account and per grid; Preferences › Chat to open it, turn it off or erase it) | `%APPDATA%\Aurora\AuroraViewer\config\accounts\<account uuid>\chat_logs\<grid>\` |
 | Cache (textures, mesh…) — can be deleted safely | `%LOCALAPPDATA%\Aurora\AuroraViewer\cache\` |
@@ -644,3 +708,13 @@ as `aurora.previous.log`. Demo sessions have their own logs
   practice" above).
 - You can always ask an agent to explain a change to you, or not to merge a
   PR before you have looked at it.
+- **Code owners.** `.github/CODEOWNERS` lists the paths that decide what a
+  published build does or what the agents are told to do (workflows, scripts,
+  the agents' rules, Cargo files, packaging, the updater, the trust store,
+  licences) and gives them to the `founders` team: GitHub asks it for a review
+  on every PR that touches them, and the `main` ruleset requires the approval
+  of a code owner other than the author (Settings › Rules, "Require review
+  from Code Owners", on since 2026-12-03). The agent of a PR that touches an
+  owned path stops before the merge and tells you that it waits; you ask
+  another `founders` member to read the diff and approve it on GitHub. When a
+  path should have a second reader, add it to the file in a PR.

@@ -409,6 +409,41 @@ fn numeric_gesture_shortcuts_accept_both_keyboard_rows() {
     assert_eq!(keys::from_key(KeyCode::ArrowRight, &Key::Named(NamedKey::ArrowRight)), Some(0x83));
 }
 
+/// A letter is listed once, as the upper-case code a key press gives, and a
+/// gesture saved with a lower-case letter by an earlier Aurora still plays.
+#[test]
+fn letter_shortcuts_are_upper_case_in_the_menu_and_on_a_key_press() {
+    use winit::keyboard::Key;
+    let choices: Vec<u8> = keys::choices().collect();
+    let mut unique = choices.clone();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), choices.len(), "no key twice");
+    assert!(!choices.iter().any(u8::is_ascii_lowercase));
+    for letter in b'a'..=b'z' {
+        let pressed = keys::from_event(&Key::Character(char::from(letter).to_string().into()));
+        assert_eq!(pressed, Some(letter.to_ascii_uppercase()));
+        assert!(choices.contains(&letter.to_ascii_uppercase()), "{}", char::from(letter));
+    }
+    for symbol in *b" 09`{|}~" {
+        assert!(choices.contains(&symbol), "{}", char::from(symbol));
+    }
+
+    let id = Uuid::from_u128(1);
+    let mut manager = Manager::default();
+    manager.active.insert(id);
+    let definition = Gesture::decode(b"2\n101\n0\n\n\n1\n2\nhi\n0\n").expect("gesture saved with 'e'");
+    manager.entries.insert(
+        id,
+        Entry {
+            asset: Uuid::nil(),
+            definition,
+        },
+    );
+    let pressed = keys::from_event(&Key::Character("e".into())).expect("E");
+    assert_eq!(manager.key_trigger(pressed, 0), Some(id));
+}
+
 #[test]
 fn firestorm_key_codes_and_ctrl_g_default() {
     use winit::keyboard::{Key, NamedKey};
@@ -526,4 +561,29 @@ fn a_saved_gesture_keeps_the_others_with_its_shortcut_active() {
     }
     assert_eq!(played, BTreeSet::from([kept, saved]), "either gesture on the shared key plays");
     assert_eq!(manager.key_trigger(b'7', 0), Some(other));
+}
+
+/// The keys the active gestures play from, for the toolbar's shortcut
+/// window: none of an inactive gesture, of one without a key, nor while
+/// gestures are off.
+#[test]
+fn the_active_gestures_keys_are_listed_while_gestures_are_on() {
+    let mut m = Manager::default();
+    let entry = |key: u8, mask: u32, trigger: &str| Entry {
+        asset: Uuid::nil(),
+        definition: Gesture {
+            key,
+            mask,
+            trigger: trigger.into(),
+            ..Default::default()
+        },
+    };
+    let (wave, idle, silent) = (Uuid::from_u128(1), Uuid::from_u128(2), Uuid::from_u128(3));
+    m.entries.insert(wave, entry(0xa5, 4, "/wave"));
+    m.entries.insert(idle, entry(0xa6, 0, "/idle"));
+    m.entries.insert(silent, entry(KEY_NONE, 0, "/silent"));
+    m.active.extend([wave, silent]);
+    assert_eq!(m.keys().collect::<Vec<_>>(), [(wave, 0xa5, 4, "/wave")]);
+    m.enabled = false;
+    assert_eq!(m.keys().count(), 0);
 }

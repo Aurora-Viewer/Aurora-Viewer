@@ -339,6 +339,9 @@ impl Settings {
             let shared = self.autoresponse_shared_part();
             self.bind_autoresponse(file, shared, account);
         }
+        // the backup's bars are the ones in place from now on, and the
+        // account logged in keeps its file, which takes them
+        self.interface_account = current.interface_account.clone();
         self.chat_log_account = current.chat_log_account.clone();
         self.remember_chat_log_account();
     }
