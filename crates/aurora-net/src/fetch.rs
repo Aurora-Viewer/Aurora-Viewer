@@ -4,7 +4,7 @@
 //   llcorehttp/httpcommon.cpp, newview/llappcorehttp.cpp,
 //   newview/llappcorehttp.h, newview/llmeshrepository.cpp,
 //   newview/llmeshrepository.h, newview/lltexturefetch.cpp,
-//   newview/lltexturefetch.h
+//   newview/lltexturefetch.h, llmessage/llassetstorage.cpp
 //     Copyright (C) 2010-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
