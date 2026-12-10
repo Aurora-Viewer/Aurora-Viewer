@@ -3764,7 +3764,11 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         },
     });
     let layout = match &rows {
-        Rows::Classic(None) if plain.is_some() => view::Layout::Plain,
+        // (the times change where the lines wrap: heights kept for one
+        // choice are not the other's)
+        Rows::Classic(None) if plain.is_some() => view::Layout::Plain {
+            times: plain.is_some_and(|p| p.times),
+        },
         Rows::Classic(_) => view::Layout::Classic,
         Rows::Thread(th) if th.compact => view::Layout::Compact,
         Rows::Thread(_) => view::Layout::Aurora,
@@ -8651,6 +8655,9 @@ mod tests {
     /// above the text.
     #[test]
     fn a_plain_text_line_is_its_time_name_and_text() {
+        // one time for every line and the expected stamp: a minute that
+        // turns between them would change the text
+        let t = std::time::SystemTime::now();
         let lines = |plain: bool| {
             let mut frames = Frames::new();
             let p = crate::theme::Theme::default().palette();
@@ -8664,7 +8671,7 @@ mod tests {
                 ("Jane Doe is online.", ChatKind::System),
             ] {
                 world.chat.push_back(crate::world::ChatLine {
-                    time: std::time::SystemTime::now(),
+                    time: t,
                     from: "Jane".into(),
                     text: text.into(),
                     kind,
@@ -8712,7 +8719,7 @@ mod tests {
         };
         let sources = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().map(|t| t.source.clone()).collect::<Vec<_>>();
         let texts = lines(true);
-        let stamp = format!("[{}] ", hhmm(std::time::SystemTime::now()));
+        let stamp = format!("[{}] ", hhmm(t));
         let row = |source: &str| painted(&texts, source).rect.center().y;
         let text = row("hello there");
         // the time, the name and its colon on the text's row, before it
@@ -8773,7 +8780,9 @@ mod tests {
         let mut st = ChatUi {
             style,
             plain_text,
-            timestamps_nearby: true,
+            // (the plain text lines with their times; the other styles as
+            // before)
+            timestamps_nearby: plain_text,
             ..ChatUi::default()
         };
         let mut contacts = crate::ui::contacts::ContactsUi::default();
