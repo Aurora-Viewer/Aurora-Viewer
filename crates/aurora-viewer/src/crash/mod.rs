@@ -921,19 +921,19 @@ fn demo_end(code: u32) -> ! {
 /// What `exit` would still do for us is done first: Rust's and C's output
 /// flushed, an error printed as `main` returning it prints it, exit code 1.
 /// Firestorm ends its fast quit the same way (`_exit` in
-/// LLAppViewer::fastQuit). Elsewhere the result goes back to `main`.
+/// LLAppViewer::fastQuit).
+///
+/// On Windows the same, once a lost device of Virtual Desktop's OpenXR
+/// runtime was kept (`aurora_render::runtime_device_kept`, #5440): a close
+/// after a recovered loss ended with a fast fail (0xC0000409) in
+/// virtualdesktop-openxr.dll, the session already closed, as when the
+/// viewer itself let go of that device. The libraries' detach, skipped here,
+/// is where the runtime can still tear the device and its instances down.
+/// Elsewhere the result goes back to `main`.
 pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     {
-        let code = match &result {
-            Ok(()) => 0,
-            Err(error) => {
-                // as `main` returning it does: a stderr that cannot be
-                // written (a closed pipe, a full disk) does not stop the exit
-                let _ = writeln!(std::io::stderr(), "Error: {error:?}");
-                1
-            }
-        };
+        let code = exit_code(&result);
         let _ = std::io::stdout().flush();
         // SAFETY: fflush(NULL) flushes every C output stream; _exit then ends
         // the process at once, and nothing of it runs afterwards.
@@ -942,9 +942,34 @@ pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
             libc::_exit(code);
         }
     }
+    #[cfg(windows)]
+    if aurora_render::runtime_device_kept() {
+        let code = exit_code(&result);
+        let _ = std::io::stdout().flush();
+        // SAFETY: ends this process at once, without the libraries' detach;
+        // nothing of it runs afterwards.
+        unsafe {
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            TerminateProcess(GetCurrentProcess(), code as u32);
+        }
+    }
     #[allow(unreachable_code)]
     {
         result
+    }
+}
+
+/// The exit code `main` returning `result` would give, its error printed as
+/// it prints it: a stderr that cannot be written (a closed pipe, a full
+/// disk) does not stop the exit.
+#[cfg(any(target_os = "linux", windows))]
+fn exit_code(result: &anyhow::Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "Error: {error:?}");
+            1
+        }
     }
 }
 
