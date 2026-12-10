@@ -2122,6 +2122,45 @@ fn avatar_snow_on(m_in: Material, in: VsOut, front: bool, d: SnowDerivs) -> Mate
     return m;
 }
 
+// The material class a pipeline of the blended faces is specialised to
+// (`scene_variant::material_class`): 0 any face; 1 a face with a legacy
+// material (LLMaterial), 2 a PBR face, 3 a face with neither; none of them
+// fullbright nor a portal surface. The
+// tests below then fold to constants where the class decides them, and the
+// paths they rule out leave the shader, which holds fewer registers: the
+// same light, more fragments in flight on the GPU. The PBR class (2) still
+// reads the legacy material flag (`rec_legacy_mat`), so its pipeline keeps
+// the legacy path: the safe choice for a face carrying both flags.
+override MATERIAL_CLASS: u32 = 0u;
+
+fn rec_pbr(flags: u32) -> bool {
+    if (MATERIAL_CLASS == 1u || MATERIAL_CLASS == 3u) {
+        return false;
+    }
+    if (MATERIAL_CLASS == 2u) {
+        return true;
+    }
+    return (flags & FLAG_PBR) != 0u;
+}
+
+fn rec_legacy_mat(flags: u32) -> bool {
+    if (MATERIAL_CLASS == 1u) {
+        return true;
+    }
+    if (MATERIAL_CLASS == 3u) {
+        return false;
+    }
+    return (flags & FLAG_LEGACY_MAT) != 0u;
+}
+
+fn rec_fullbright(flags: u32) -> bool {
+    return MATERIAL_CLASS == 0u && (flags & FLAG_FULLBRIGHT) != 0u;
+}
+
+fn rec_portal_effect(flags: u32) -> bool {
+    return MATERIAL_CLASS == 0u && (flags & FLAG_PORTAL_EFFECT) != 0u;
+}
+
 fn eval_material(in: VsOut, front: bool) -> Material {
     // (the derivatives first, before the snow's own branches, which could
     // not take them)
@@ -2130,8 +2169,12 @@ fn eval_material(in: VsOut, front: bool) -> Material {
 }
 
 fn eval_material_base(in: VsOut, front: bool) -> Material {
-    portal_clip(records[in.record], in.world_pos);
-    rez_fw = fwidth(in.world_pos);
+    if (!scene_lean()) {
+        portal_clip(records[in.record], in.world_pos);
+    }
+    if (scene_rez()) {
+        rez_fw = fwidth(in.world_pos);
+    }
     let rec = records[in.record];
     var m: Material;
     let base_s = sample_tex(rec.tex.x, in.uv);
@@ -2158,7 +2201,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     if (!front) {
         n = -n;
     }
-    if ((rec.flags.x & FLAG_PBR) != 0u) {
+    if (rec_pbr(rec.flags.x)) {
         m.color = vec4<f32>(srgb_to_linear(base_s.rgb), base_s.a) * rec.base_color;
     } else {
         // SL multiplies texture and face color in sRGB, then linearizes
@@ -2178,15 +2221,15 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     m.roughness = clamp(rec.params.z * mr_s.g, 0.03, 1.0);
     // a PBR face without a metallic-roughness map reads the white texture:
     // no occlusion. AURORA_PBR_OCCLUSION=0 (sky_ll.z = 0) leaves it out.
-    m.ao = select(1.0, mr_s.r, (rec.flags.x & FLAG_PBR) != 0u && frame_sky_ll().z > 0.5);
+    m.ao = select(1.0, mr_s.r, rec_pbr(rec.flags.x) && frame_sky_ll().z > 0.5);
     // TE glow is not emissive: it only feeds the glow pass (fs_glow)
     m.emissive = rec.emissive.rgb * srgb_to_linear(em_s.rgb);
-    if (deferred_emissive_off() && !hud_pass && (rec.flags.x & (FLAG_PBR | FLAG_ALPHA_BLEND)) == FLAG_PBR) {
+    if (deferred_emissive_off() && !hud_pass && rec_pbr(rec.flags.x) && (rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {
         m.emissive = vec3<f32>(0.0);
     }
     m.legacy_spec = vec4<f32>(0.0);
     m.legacy_env = 0.0;
-    if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
+    if (rec_legacy_mat(rec.flags.x)) {
         // LLMaterial as materialF.glsl: specular = specular map x specular
         // color, glossiness = exponent x normal map alpha, environment =
         // intensity x specular map alpha; lit with Blinn-Phong (legacy_light)
@@ -2202,7 +2245,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     let n_var = normal_variance(m.n) + toksvig_variance(select(length(nrm_s.xyz * 2.0 - 1.0), 1.0, rec.tex.y == 1u));
     m.own_roughness = m.roughness;
     if ((frame_light_mode_z() & SPECULAR_AA) != 0u) {
-        if ((rec.flags.x & FLAG_LEGACY_MAT) != 0u) {
+        if (rec_legacy_mat(rec.flags.x)) {
             if (m.legacy_spec.a > 0.0) {
                 m.legacy_spec.a = specular_aa_gloss(m.legacy_spec.a, n_var);
             }
@@ -2399,7 +2442,7 @@ fn legacy_light(col_in: vec3<f32>, base: vec3<f32>, unlit: f32, spec: vec4<f32>,
 // projector over it (the sun's highlight never glares). A glossy hair far
 // from any local light keeps leaving before the lighting (fs_blend).
 fn legacy_may_glare(rec: DrawRecord, m: Material, world_pos: vec3<f32>, frag: vec2<f32>) -> bool {
-    if ((rec.flags.x & FLAG_LEGACY_MAT) == 0u || !legacy_glare_on()) {
+    if (!rec_legacy_mat(rec.flags.x) || !legacy_glare_on()) {
         return false;
     }
     if (m.legacy_env > 0.0) {
@@ -2475,6 +2518,103 @@ fn legacy_local_spec(spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, worl
         }
     }
     return col;
+}
+
+// The classic sky's local lights in the lean variants (Metal), in one walk
+// of the fragment's lights: a PBR face's as ll_classic_pbr_local, else a
+// legacy one's as ll_local_diffuse and legacy_local_spec. Gives [diffuse
+// with its final_scale, specular and environment before it] (a PBR face's
+// whole light in the first, with its scale). Each sum keeps its own order,
+// so the light is the same as those walks gave; one walk keeps fewer
+// registers live and reads each light once. With a walk for each kind in
+// one shader, as the pipelines not specialised to a material class have
+// them (`MATERIAL_CLASS` 0), Apple's shader compiler for M3 and later GPUs
+// failed on the classic sky's lean variants ("Failed to encode", PR #4687,
+// also when compiled offline for applegpu_g15 to g17); one walk for both
+// kinds compiles. In a pipeline of one class `pbr` is a constant.
+fn ll_local_classic_lean(pbr: bool, base: vec3<f32>, metallic: f32, roughness_in: f32, spec: vec4<f32>, env: f32, n: vec3<f32>, v: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> mat2x3<f32> {
+    // (ll_classic_pbr_local's terms)
+    let roughness = clamp(roughness_in, 0.04, 1.0);
+    let ra = roughness * roughness;
+    let f0 = mix(vec3<f32>(0.04), base, metallic);
+    let diffuse_color = ll_pbr_diffuse_color(base, metallic);
+    let nv = max(dot(n, v), 1e-4);
+    var pbr_col = vec3<f32>(0.0);
+    var diffuse = vec3<f32>(0.0);
+    var col = vec3<f32>(0.0);
+    var lights = light_walk(world_pos, frag);
+    var spots = projector_walk(lights);
+    let shiny = spec.a > 0.0;
+    let share = local_share(frag);
+    for (var i = next_light(&lights); i >= 0; i = next_light(&lights)) {
+        let lt = shared_light(i, share);
+        let to_l = lt.pos_radius.xyz - world_pos;
+        let dist = length(to_l);
+        let radius = lt.pos_radius.w;
+        if (dist < radius) {
+            if (pbr) {
+                let ll = to_l / max(dist, 1e-4);
+                let lnl = max(dot(n, ll), 0.0);
+                if (lnl > 0.0) {
+                    let h = normalize(ll + v);
+                    let f = f_schlick(f0, max(dot(v, h), 0.0));
+                    let spec_term = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
+                    let diff = (vec3<f32>(1.0) - f) * diffuse_color / PI;
+                    let intensity = ll_light_atten(dist / radius, lt.color_falloff.w) * lt.color_falloff.rgb;
+                    pbr_col += intensity * clamp(lnl * (diff + spec_term), vec3<f32>(0.0), vec3<f32>(10.0));
+                }
+            } else {
+                let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
+                let l = to_l / max(dist, 1e-4);
+                let nl = dot(n, l);
+                if (nl > 0.0) {
+                    diffuse += lt.color_falloff.rgb / 3.25 * nl * atten * base;
+                }
+                if (shiny) {
+                    let s = ll_spec(n, v, l, spec.a) * atten;
+                    let sc = clamp(s * lt.color_falloff.rgb / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+                    col += sc;
+                    add_light_glare(sc);
+                }
+            }
+        }
+    }
+    for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
+        let at = projector_at(i, world_pos, n, frag);
+        if (pbr) {
+            pbr_col += ll_pbr_light(at, n, v, f0, ra, nv, diffuse_color);
+            continue;
+        }
+        diffuse += ll_diffuse_light(at, n, base);
+        if (at.atten <= 0.0 || (!shiny && env <= 0.0)) {
+            continue;
+        }
+        if (shiny) {
+            let s = ll_spec(n, v, at.l, spec.a) * at.atten;
+            let sc = clamp(s * at.color / 3.25 * spec.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+            col += sc;
+            add_light_glare(sc);
+        }
+        if (env > 0.0) {
+            let pj = frame.projectors[i];
+            let ref_dir = reflect(-v, n);
+            let ds = dot(ref_dir, pj.dir.xyz);
+            if (ds < 0.0) {
+                let plane = pj.origin.xyz + pj.dir.xyz * (pj.params.x + 0.01);
+                let hit = world_pos + ref_dir * dot(plane - world_pos, pj.dir.xyz) / ds;
+                let stc = pj.matrix * vec4<f32>(hit, 1.0);
+                let uv = stc.xy / stc.w;
+                if (stc.z > 0.0 && uv.x > 0.0 && uv.x < 1.0 && uv.y > 0.0 && uv.y < 1.0) {
+                    let image = projector_specular(pj.tex.x, uv, (1.0 - spec.a) * 0.6);
+                    col += frame.lights[i].color_falloff.rgb / 3.25 * image.rgb * at.shadow * env;
+                }
+            }
+        }
+    }
+    if (pbr) {
+        return mat2x3<f32>(pbr_col * ll_local_scale(), vec3<f32>(0.0));
+    }
+    return mat2x3<f32>(diffuse * ll_local_scale(), col);
 }
 
 struct Shaded {
@@ -2862,7 +3002,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     // Share this calculation across both lighting branches: duplicating its
     // wave/shadow code crashes Apple's Metal pipeline compiler.
     var caustic_light = vec3<f32>(0.0);
-    if ((rec.flags.x & FLAG_FULLBRIGHT) == 0u && !black) {
+    if (!scene_lean() && !rec_fullbright(rec.flags.x) && !black) {
         caustic_light = m.color.rgb * (1.0-m.unlit) * water_caustics(in.world_pos,m.n);
     }
     var col: vec3<f32>;
@@ -2871,20 +3011,25 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     var own = m.emissive;
     let classic = is_classic_sky();
     var hazed = false;
-    if ((rec.flags.x & FLAG_FULLBRIGHT) != 0u) {
+    if (rec_fullbright(rec.flags.x)) {
         col = m.color.rgb + m.emissive;
         // opaque fullbright faces are not hazed on classic skies
         hazed = classic;
-    } else if (classic) {
+    } else if (scene_classic(classic)) {
         let v = normalize(frame.camera_pos.xyz - in.world_pos);
         // softenLightF: scol = max(shadow, emissive)
         // (a plain face turned away from the sun, n.l as
         // ll_classic_sun_ambient works it out, or a black one: the shadow
         // has no sunlight to dim, min(n.l, shadow) x colour is zero whatever
         // it is. It is not looked up, as in water_caustics: up to 49 taps
-        // of the shadow map per layer of a stack of blended faces)
+        // of the shadow map per layer of a stack of blended faces. The lean
+        // variants (Metal) also skip it for any face turned away but a
+        // legacy material's with environment or highlights: the PBR sun
+        // lights under n.l > 0 only)
+        let away = dot(m.n, frame.sun_dir.xyz) <= 0.0;
+        let lean_away = scene_lean() && away && (rec_pbr(rec.flags.x) || (m.legacy_spec.a <= 0.0 && m.legacy_env <= 0.0));
         var shadow = 1.0;
-        if (!(black || (plain && dot(m.n, frame.sun_dir.xyz) <= 0.0))) {
+        if (!(black || (plain && away) || lean_away)) {
             shadow = sun_shadow(in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
         }
         let sh = max(shadow, m.unlit);
@@ -2892,9 +3037,11 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         // softenLightF: (sun + sky + specular + environment + emissive) x
         // final_scale, then the local lights pass, then hazeF
         var local: vec3<f32>;
-        if ((rec.flags.x & FLAG_PBR) != 0u) {
+        if (rec_pbr(rec.flags.x)) {
             col = ll_classic_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, a);
-            local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
+            if (!scene_lean()) {
+                local = ll_classic_pbr_local(m.color.rgb, m.metallic, m.roughness, m.n, v, in.world_pos, in.clip.xy);
+            }
         } else if (black) {
             // the sun, the sky and each local light times a colour of zero:
             // the face keeps its emissive and the haze below
@@ -2903,8 +3050,16 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         } else {
             col = ll_classic_sun_ambient(m.color.rgb, m.n, sh, in.clip.xy, a);
             col = legacy_light(col, m.color.rgb, m.unlit, m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy, shadow_lift(sh), ll_sun_linear(a), 1.0);
-            local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy)
-                + legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy) * ll_local_scale();
+            if (!scene_lean()) {
+                local = ll_local_diffuse(m.color.rgb, m.n, in.world_pos, in.clip.xy)
+                    + legacy_local_spec(m.legacy_spec, m.legacy_env, m.n, v, in.world_pos, in.clip.xy) * ll_local_scale();
+            }
+        }
+        if (scene_lean() && !black) {
+            // both kinds' in one walk of the lights (lean variants, Metal)
+            let both = ll_local_classic_lean(rec_pbr(rec.flags.x), m.color.rgb, m.metallic, m.roughness, m.legacy_spec, m.legacy_env,
+                                             m.n, v, in.world_pos, in.clip.xy);
+            local = both[0] + both[1] * ll_local_scale();
         }
         col = (col + m.emissive) * ll_final_scale() + local;
         // the snow's glints on an avatar, in the sun only (avatar_snow_on)
@@ -2924,7 +3079,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let sh = max(shadow, m.unlit);
         // a sky with a probe ambiance: softenLightF's non-classic branch, a
         // face without a PBR material lit as a legacy one
-        let legacy = (rec.flags.x & FLAG_PBR) == 0u;
+        let legacy = !rec_pbr(rec.flags.x);
         col = shade_pbr(m.color.rgb, m.metallic, m.roughness, env_roughness(m), m.ao, m.n, v, in.world_pos, sh, in.clip.xy, legacy) + m.emissive;
         own += shade_pbr_local;
         if (m.legacy_spec.a > 0.0 || m.legacy_env > 0.0 || m.unlit > 0.0) {
@@ -2946,10 +3101,12 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         col = mix(col, vec3<f32>(0.55, 0.36, 0.96), 0.35);
         own *= 0.65;
     }
-    if(water_fx_on(256u) && in.world_pos.z<water_level_over(in.world_pos.xy) && (rec.flags.x & FLAG_FULLBRIGHT) == 0u) {
+    if(!scene_lean() && water_fx_on(256u) && in.world_pos.z<water_level_over(in.world_pos.xy) && !rec_fullbright(rec.flags.x)) {
         col = water_scene_lit(col, own, in.world_pos);
     }
-    col = rez_apply(rec, in, m.n, col);
+    if (scene_rez()) {
+        col = rez_apply(rec, in, m.n, col);
+    }
     let in_water = water_fogs_source(in.world_pos);
     if (!hazed || in_water) {
         col = apply_fog_known(col, in.world_pos, in_water);
@@ -2958,7 +3115,9 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         col = weather_fog(col, in.world_pos);
     }
     var s: Shaded;
-    col = debug_view(col, in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
+    if (!scene_lean()) {
+        col = debug_view(col, in.world_pos, shadow_normal(m), in.view_depth, in.clip.xy);
+    }
     // Studio isolation leaves the live avatar and attachments in this pass.
     // Blend the final radiance, preserving material alpha/cutouts and never
     // editing their records. HUDs use fs_hud and scenery carries its own bit.
@@ -2969,11 +3128,11 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     // the vertex alpha being the face color's (a fullbright face takes the
     // other branch and has no glare, as emissive_brightness 1 there)
     var alpha = m.color.a;
-    if ((rec.flags.x & (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)) == (FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND)) {
+    if (rec_legacy_mat(rec.flags.x) && (rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         alpha = max(alpha, legacy_glare_alpha(m.unlit) * rec.base_color.a);
     }
     s.color = vec4<f32>(finite_hdr(light_tiles_checked(col, in.world_pos, in.clip.xy)), alpha);
-    if (DEBUG_PATH && (frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
+    if (DEBUG_PATH && !scene_lean() && (frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
         // magenta: a legacy term caught by legacy_finite; cyan: the colour
         // is still not a number, from a source the guard does not cover
         if (not_finite(col.x) || not_finite(col.y) || not_finite(col.z)) {
@@ -2992,7 +3151,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     // moulding, thinner than the anti-aliasing can hold still.
     s.roughness = m.own_roughness;
     s.metallic = m.metallic;
-    if ((rec.flags.x & FLAG_FULLBRIGHT) != 0u) {
+    if (rec_fullbright(rec.flags.x)) {
         s.roughness = 1.0;
     }
     s.roughness = mix(s.roughness, 1.0, white);
@@ -3018,23 +3177,32 @@ fn gbuffer(s: Shaded) -> vec4<f32> {
 // The alpha tests of masked faces keep every texel at or above the cutoff,
 // as LL's materialF.glsl and pbropaqueF.glsl (`alpha < minimum_alpha`): a
 // cutoff of 0 draws the whole face, which creators use to show opaque a
-// texture whose alpha channel holds something else.
-fn mask_color(rec: DrawRecord, c: vec4<f32>) -> vec4<f32> {
+// texture whose alpha channel holds something else. The coverage a texel
+// keeps: 0 drops it (the caller discards), else its alpha-to-coverage share.
+// No discard here: the callers shade only on the branch that keeps the
+// fragment (`fs_mask`).
+fn mask_coverage(rec: DrawRecord, c: vec4<f32>) -> f32 {
     let cutoff = mask_cutoff(rec);
     if (cutoff <= 0.0 || lod_fade_opaque(rec)) {
-        return vec4<f32>(c.rgb, 1.0);
+        return 1.0;
     }
     if (!ALPHA_TO_COVERAGE) {
-        if (c.a < cutoff) {
-            discard;
-        }
-        return vec4<f32>(c.rgb, 1.0);
+        // (`c.a < cutoff` drops; a NaN alpha is kept, as before)
+        return select(1.0, 0.0, c.a < cutoff);
     }
     // The Legacy Viewer's alphaMask compares at half an 8-bit step below
     // the cutoff. A flat texel equal to the cutoff covers every sample.
     let edge = cutoff - 1.0 / 512.0;
-    let a = clamp((c.a - edge) / max(fwidth(c.a), 1e-4) + 0.5, 0.0, 1.0);
-    return vec4<f32>(c.rgb, a);
+    return clamp((c.a - edge) / max(fwidth(c.a), 1e-4) + 0.5, 0.0, 1.0);
+}
+
+// Whether the level-of-detail cross-fade (lod_fade_clip's test) or the fade
+// at the draw distance (edge_out) leaves this pixel of a masked face out: a
+// test, not a discard, so that fs_mask keeps its one discard on the branch
+// that does not shade.
+fn mask_faded_out(rec: DrawRecord, record: u32, pixel: vec2<f32>) -> bool {
+    return lod_fade_hides(rec, pixel, frame.anim_clock.x, (frame_features_x() & FEATURE_TEMPORAL_AA) != 0u)
+        || edge_out(record, pixel);
 }
 
 @fragment
@@ -3043,16 +3211,27 @@ fn fs_opaque(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4
     return vec4<f32>(c.color.rgb, 1.0);
 }
 
+// The masked faces: the shading only on the branch that keeps the fragment,
+// the discard on the other, the shape #4945 gave the terrain PBR shader
+// for Apple's shader compiler. Written with the discard before the
+// shading, the lean variants of these pipelines (`SCENE_VARIANT`) were the
+// only ones refused when made one at a time on PR #4687's tester's M4 Max;
+// an M2 Pro made them. A dropped texel still writes nothing, and a kept one
+// the same colour; zero alpha-to-coverage contributes neither colour nor
+// depth, just as discard. `!(alpha <= 0.0)` keeps a NaN alpha, as before.
 @fragment
 fn fs_mask(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
     let rec = records[in.record];
+    // (derivatives before the branch)
     let m = eval_material(in, front);
-    // Evaluate derivatives before rejection, but do not light uncovered pixels.
-    // Zero alpha-to-coverage contributes neither colour nor depth, just as discard.
-    lod_fade_clip(rec, in.clip.xy);
-    let alpha = mask_color(rec, m.color).a;
-    if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
-    return vec4<f32>(shade_material(in, m).color.rgb, alpha);
+    let alpha = mask_coverage(rec, m.color);
+    var out = vec4<f32>(0.0);
+    if (!(alpha <= 0.0) && !mask_faded_out(rec, in.record, in.clip.xy)) {
+        out = vec4<f32>(shade_material(in, m).color.rgb, alpha);
+    } else {
+        discard;
+    }
+    return out;
 }
 
 struct GOut {
@@ -3077,18 +3256,21 @@ fn fs_opaque_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     return o;
 }
 
+// (as fs_mask: the shading only on the branch that keeps the fragment)
 @fragment
 fn fs_mask_g(in: VsOut, @builtin(front_facing) front: bool) -> GOut {
     let rec = records[in.record];
     let m = eval_material(in, front);
-    lod_fade_clip(rec, in.clip.xy);
-    let alpha = mask_color(rec, m.color).a;
-    if ((ALPHA_TO_COVERAGE && alpha <= 0.0) || edge_out(in.record, in.clip.xy)) { discard; }
-    let s = shade_material(in, m);
+    let alpha = mask_coverage(rec, m.color);
     var o: GOut;
-    o.color = vec4<f32>(s.color.rgb, alpha);
-    o.gbuf = gbuffer(s);
-    o.albedo = vec4<f32>(g_albedo, 1.0);
+    if (!(alpha <= 0.0) && !mask_faded_out(rec, in.record, in.clip.xy)) {
+        let s = shade_material(in, m);
+        o.color = vec4<f32>(s.color.rgb, alpha);
+        o.gbuf = gbuffer(s);
+        o.albedo = vec4<f32>(g_albedo, 1.0);
+    } else {
+        discard;
+    }
     return o;
 }
 
@@ -3177,7 +3359,7 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
     // texture samples, keeping glTF doubleSided backs and their flipped normals.
     if (!front && (records[in.record].flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     let portal_aa = max(length(fwidth(in.uv)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
-    if ((records[in.record].flags.x & FLAG_PORTAL_EFFECT) != 0u) {
+    if (rec_portal_effect(records[in.record].flags.x)) {
         let surface = portal_surface(records[in.record], in.uv, portal_aa);
         if (surface.alpha < 0.004) { discard; }
         let color = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos);
@@ -3211,7 +3393,9 @@ fn fs_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(0) vec4<
         discard;
     }
     var c = shade_material(in, m).color;
-    c.a = c.a * rez_alpha(rec, in);
+    if (scene_rez()) {
+        c.a = c.a * rez_alpha(rec, in);
+    }
     if (c.a < 0.004) {
         discard;
     }

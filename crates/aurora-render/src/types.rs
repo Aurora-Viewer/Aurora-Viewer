@@ -874,6 +874,14 @@ pub struct DrawLists {
     pub blend_double_sided: Vec<bool>,
     /// Per `blend_under_water` entry: the same sidedness rule before water.
     pub blend_under_double_sided: Vec<bool>,
+    /// Per `blend` entry: the material class its pipeline is specialised to
+    /// (`scene_variant::material_class`). Filled by the renderer's main
+    /// thread from the draw records, not by the scene.
+    pub blend_material: Vec<u8>,
+    /// Per entry of `opaque`, `opaque_two_sided`, `mask` and
+    /// `mask_two_sided`: the material class of its pipeline in the scene
+    /// pass, as `blend_material`.
+    pub scene_material: [Vec<u8>; 4],
     pub shadow_casters: Vec<ShadowCaster>,
     /// Aurora Weather, CPU lists only: what the rain's shelter map takes in
     /// its square around the camera, shadows or not: what stands still
@@ -1074,6 +1082,8 @@ impl DrawLists {
         self.blend_glow.clone_from(&src.blend_glow);
         self.blend_double_sided.clone_from(&src.blend_double_sided);
         self.blend_under_double_sided.clone_from(&src.blend_under_double_sided);
+        self.blend_material.clone_from(&src.blend_material);
+        self.scene_material.clone_from(&src.scene_material);
         self.blend_depth = src.blend_depth;
         self.blend_depth_mode = src.blend_depth_mode;
         self.blend_precision = src.blend_precision;
@@ -1172,6 +1182,8 @@ impl DrawLists {
         self.blend_glow.clear();
         self.blend_double_sided.clear();
         self.blend_under_double_sided.clear();
+        self.blend_material.clear();
+        self.scene_material.iter_mut().for_each(Vec::clear);
         self.glow_alpha.clear();
         self.debug_red.clear();
         self.debug_blue.clear();
@@ -2978,6 +2990,8 @@ pub struct RenderStats {
     pub index_used: u64,
     pub records: u32,
     pub gpu_ms: Option<f32>,
+    /// The scene pass's variant (scene_variant.rs): 0 full, 1–4 lean.
+    pub scene_variant: u32,
     /// The world pixels of the frame `gpu_ms` measures (a photo frame's are
     /// the photo's).
     pub gpu_pixels: u64,
@@ -3894,12 +3908,26 @@ mod tests {
             let start = object.find(&format!("fn {name}(")).unwrap_or_else(|| panic!("{name}"));
             object[start..start + object[start..].find("\n}").expect("end")].to_string()
         };
-        for name in ["fs_depth_mask", "fs_depth_mask_normal", "fs_mask", "fs_mask_g", "fs_reflect"] {
+        for name in ["fs_depth_mask", "fs_depth_mask_normal", "fs_reflect"] {
             assert!(body(name).contains("lod_fade_clip(rec, in.clip.xy);"), "{name}");
         }
+        // (the scene pass's masked shaders test the same fade without a
+        // discard of their own: their one discard is on the branch that
+        // does not shade, the shape Apple's shader compiler needs)
+        for name in ["fs_mask", "fs_mask_g"] {
+            assert!(body(name).contains("!mask_faded_out(rec, in.record, in.clip.xy)"), "{name}");
+        }
+        assert!(
+            body("mask_faded_out")
+                .contains("lod_fade_hides(rec, pixel, frame.anim_clock.x, (frame_features_x() & FEATURE_TEMPORAL_AA) != 0u)")
+        );
+        assert!(
+            body("lod_fade_clip")
+                .contains("lod_fade_hides(rec, pixel, frame.anim_clock.x, (frame_features_x() & FEATURE_TEMPORAL_AA) != 0u)")
+        );
         assert!(body("fs_shadow").contains("lod_fade_hides(rec, in.clip.xy, shadow_params.anim_clock.x, false)"));
         // an opaque face drawn masked for its fade ignores its texture alpha
-        assert!(body("mask_color").contains("cutoff <= 0.0 || lod_fade_opaque(rec)"));
+        assert!(body("mask_coverage").contains("cutoff <= 0.0 || lod_fade_opaque(rec)"));
         assert!(body("prepass_mask_alpha").contains("if (lod_fade_opaque(rec)) { return 1.0; }"));
         // the glow of both levels, each over its own pixels; a blended face's
         // shows at once, as its colour

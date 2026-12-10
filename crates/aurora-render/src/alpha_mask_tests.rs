@@ -7,7 +7,7 @@ use wgpu::util::DeviceExt;
 fn mask_rejection_preserves_gpu_colour_and_sample_depth() {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
     let mut fragments = String::new();
-    for name in ["mask_color", "fs_mask", "fs_mask_g"] {
+    for name in ["mask_coverage", "fs_mask", "fs_mask_g"] {
         let start = object.find(&format!("fn {name}(")).expect("production function");
         let end = start + object[start..].find("\n}").expect("function end") + 2;
         fragments.push_str(
@@ -27,7 +27,9 @@ struct DrawRecord {{params:vec4<f32>}};
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) uv:vec2<f32>,
     @location(1) @interpolate(flat) record:u32}};
 fn mask_cutoff(r:DrawRecord)->f32 {{return r.params.w;}}
-fn edge_out(record:u32,pixel:vec2<f32>)->bool {{return false;}}
+fn lod_fade_opaque(r:DrawRecord)->bool {{return false;}}
+// (no fade of either kind here: the shapes compared are the alpha test's)
+fn mask_faded_out(r:DrawRecord,record:u32,pixel:vec2<f32>)->bool {{return false;}}
 struct Material {{color:vec4<f32>}};
 struct Shaded {{color:vec4<f32>}};
 // (object.wgsl's third output, the base colour, has no target here: dropped)
@@ -41,6 +43,21 @@ fn eval_material(v:VsOut,front:bool)->Material {{
 fn shade_material(v:VsOut,m:Material)->Shaded {{return Shaded(vec4<f32>(m.color.rgb*0.7+vec3<f32>(0.03),m.color.a));}}
 fn shade(v:VsOut,front:bool)->Shaded {{return shade_material(v,eval_material(v,front));}}
 fn gbuffer(s:Shaded)->vec4<f32> {{return vec4<f32>(s.color.r,0.5,0.25,1.0);}}
+// The reference: object.wgsl's alpha test as it was before the masked
+// faces were restructured for Apple's shader compiler (PR #4687), applied
+// after the whole shading: discards without alpha-to-coverage, returns the
+// coverage as alpha with it (zero coverage writes nothing, as a discard).
+fn mask_color(rec:DrawRecord,c:vec4<f32>)->vec4<f32> {{
+    let cutoff=rec.params.w;
+    if (cutoff<=0.0) {{return vec4<f32>(c.rgb,1.0);}}
+    if (!ALPHA_TO_COVERAGE) {{
+        if (c.a<cutoff) {{discard;}}
+        return vec4<f32>(c.rgb,1.0);
+    }}
+    let edge=cutoff-1.0/512.0;
+    let a=clamp((c.a-edge)/max(fwidth(c.a),1e-4)+0.5,0.0,1.0);
+    return vec4<f32>(c.rgb,a);
+}}
 {fragments}
 fn vertex(i:u32,inst:u32)->VsOut {{
     let p=array<vec2<f32>,3>(vec2<f32>(-1.0,-1.0),vec2<f32>(3.0,-1.0),vec2<f32>(-1.0,3.0))[i];

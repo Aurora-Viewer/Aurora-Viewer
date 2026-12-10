@@ -296,6 +296,11 @@ pub(super) struct Switches {
     /// the same image from less code: a set of its own, so that
     /// `AURORA_SHADER_PRUNE=alt` measures the two in one session.
     pruned: bool,
+    /// The scene shader's variant (`SCENE_VARIANT`, scene_variant.rs) the
+    /// set is compiled in, 0 for the full one: on Metal, what no face of
+    /// the frame can take leaves the set's shaders too, and the set has
+    /// pipelines of each material class ([`Set::classes`]).
+    variant: u32,
 }
 
 impl Switches {
@@ -335,7 +340,13 @@ impl Switches {
             more,
             extra,
             pruned: false,
+            variant: 0,
         })
+    }
+
+    /// These switches, for a set compiled in the scene shader's `variant`.
+    pub(super) fn with_variant(self, variant: u32) -> Self {
+        Self { variant, ..self }
     }
 
     /// These switches, for a set whose fragment stages have their own
@@ -360,6 +371,9 @@ impl Switches {
                 .zip(self.extra)
                 .map(|((name, _, float), bits)| (*name, if *float { f64::from(f32::from_bits(bits)) } else { f64::from(bits) })),
         );
+        if self.variant != 0 {
+            constants.push(("SCENE_VARIANT", f64::from(self.variant)));
+        }
         constants
     }
 }
@@ -435,6 +449,10 @@ pub(super) struct Set {
     pub mask: wgpu::RenderPipeline,
     pub mask_2s: wgpu::RenderPipeline,
     pub blend_once: [wgpu::RenderPipeline; 2],
+    /// In a lean variant, `opaque`, `opaque_2s`, `mask` and `mask_2s` again
+    /// for each material class 1 to 3 (`MATERIAL_CLASS`,
+    /// `scene_variant::material_class`): [class - 1][slot].
+    pub classes: Option<[[wgpu::RenderPipeline; 4]; 3]>,
 }
 
 /// What ends the label of a folded pipeline (`Batch::add_folded`): an
@@ -522,6 +540,21 @@ fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga:
         let fragment = read
             .filter(|_| switches.pruned)
             .and_then(|read| crate::shader_prune::folded_module(device, "scene folded", read, &constants));
+        // a lean variant's pipelines of each material class, with their own
+        // fragment module
+        let class_constants = (switches.variant != 0).then(|| {
+            [1.0, 2.0, 3.0].map(|class| {
+                let mut c = constants.clone();
+                c.push(("MATERIAL_CLASS", class));
+                c
+            })
+        });
+        let class_fragments = class_constants.as_ref().map(|all| {
+            all.each_ref().map(|c| {
+                read.filter(|_| switches.pruned)
+                    .and_then(|read| crate::shader_prune::folded_module(device, "scene folded class", read, c))
+            })
+        });
         let batch = pipeline_batch::Batch::default();
         let slots: [pipeline_batch::Slot; SLOTS] = std::array::from_fn(|i| {
             let s = &sources[i];
@@ -534,8 +567,16 @@ fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga:
             };
             batch.add_folded(&s.module, fragment.as_ref(), &s.layout, desc, &constants)
         });
+        let classes = class_constants.as_ref().zip(class_fragments.as_ref()).map(|(all, fragments)| {
+            [0, 1, 2].map(|c| {
+                [Slot::Opaque, Slot::Opaque2s, Slot::Mask, Slot::Mask2s].map(|slot| {
+                    let s = &sources[slot as usize];
+                    batch.add_folded(&s.module, fragments[c].as_ref(), &s.layout, &s.desc, &all[c])
+                })
+            })
+        });
         let mut done = batch.run(device);
-        slots.resolve(&mut done)
+        (slots.resolve(&mut done), classes.resolve(&mut done))
     });
     if let Some(error) = error {
         if broken != Break::Accepted {
@@ -544,7 +585,7 @@ fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga:
         }
         log::warn!("pipeline fold: a refused set drawn anyway (AURORA_PIPELINE_FOLD_BREAK=accepted): {error}");
     }
-    let [sky, terrain, terrain_pbr, opaque, opaque_2s, mask, mask_2s, once, once_2s] = made;
+    let ([sky, terrain, terrain_pbr, opaque, opaque_2s, mask, mask_2s, once, once_2s], classes) = made;
     Some(Set {
         sky,
         terrain,
@@ -554,6 +595,7 @@ fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga:
         mask,
         mask_2s,
         blend_once: [once, once_2s],
+        classes,
     })
 }
 
@@ -688,13 +730,14 @@ impl Folder {
         device: &wgpu::Device,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
+        variant: u32,
         settled: bool,
     ) -> Option<Arc<Set>> {
         if SESSION_REFUSED.load(Ordering::Relaxed) {
             self.fold.refuse();
             return None;
         }
-        let drawn = self.frame_folding(device, workers, words, settled);
+        let drawn = self.frame_folding(device, workers, words, variant, settled);
         if self.fold.refused {
             refuse_for_session("a set was refused");
             return None;
@@ -707,6 +750,7 @@ impl Folder {
         device: &wgpu::Device,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
+        variant: u32,
         settled: bool,
     ) -> Option<Arc<Set>> {
         let sources = self.sources.as_ref()?;
@@ -716,7 +760,7 @@ impl Folder {
         let pruned = self.read.is_some() && self.prune.sets(even);
         let now = Switches::of(words, self.more.groups(clock))
             .filter(|_| folds)
-            .map(|s| s.pruned(pruned));
+            .map(|s| s.pruned(pruned).with_variant(variant));
         if !settled {
             return self.fold.frame_idle(now);
         }
