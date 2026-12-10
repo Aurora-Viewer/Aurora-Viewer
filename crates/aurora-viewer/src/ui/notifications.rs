@@ -6,7 +6,8 @@
 //   newview/llsyswellwindow.h, llui/lltexteditor.cpp, llui/lltexteditor.h,
 //   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
 //   newview/lltoastnotifypanel.cpp, newview/lltoastnotifypanel.h,
-//   newview/lltoastscripttextbox.cpp, newview/lltoastscripttextbox.h
+//   newview/lltoastscripttextbox.cpp, newview/lltoastscripttextbox.h,
+//   newview/llagent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
