@@ -328,7 +328,7 @@ enum Act {
     Done,
 }
 
-/// The header's buttons. A stranger's "Add as friend" takes the place of
+/// The header's buttons. A stranger's "Add friend" takes the place of
 /// "Call" in the compact row (the mock-up); it is in Info otherwise.
 fn header_acts(own: bool, editing: bool, friend: bool, compact: bool) -> Vec<Act> {
     use Act::*;
@@ -1687,7 +1687,8 @@ fn about_editor(ui: &mut egui::Ui, env: &mut Env, w: &mut Window) {
     if w.about_preview {
         rich(ui, p, env.emoji, env.world, env.want_names, &w.about.text);
     } else {
-        ui.add(
+        crate::ui::widgets::text_edit(
+            ui,
             egui::TextEdit::multiline(&mut w.about.text)
                 .desired_width(ui.available_width())
                 .desired_rows(4)

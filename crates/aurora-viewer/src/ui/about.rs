@@ -12,7 +12,7 @@
 //! Help › About Aurora Viewer. Port of LLFloaterAbout
 //! (indra/newview/llfloaterabout.cpp, floater_about.xml, the About* strings
 //! of strings.xml, originally LGPL 2.1): the version, then the system
-//! information with "Copy to clipboard", and the licences. Redrawn in the
+//! information with "Copy", and the licences. Redrawn in the
 //! Aurora look: a banner with the logo and the version, the information in
 //! cards (a click on a value copies it alone), the licences read from
 //! NOTICE.md (`about/notice.rs`), and the Rust libraries' licences read
@@ -129,7 +129,7 @@ pub fn release_notes(version: &str) -> Option<String> {
     published.then(|| format!("{}/releases/tag/v{version}", crate::links::GITHUB))
 }
 
-/// The text "Copy to clipboard" gives: the version, its release page, then
+/// The text "Copy" gives: the version, its release page, then
 /// a block per card, a line per value (LLFloaterAbout::getInfo's order,
 /// its English labels).
 pub fn copy_text(sections: &[Section]) -> String {

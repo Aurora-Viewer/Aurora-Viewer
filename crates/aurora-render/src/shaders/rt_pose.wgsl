@@ -2,7 +2,16 @@
 // faces have their world positions only in the vertex shaders, so on the
 // frames a skeleton's bottom level is built again this pass writes them,
 // one vertex per index (unindexed triangles), placed as rt_common.wgsl's
-// `placed_matrix` places them. After rt_common.wgsl (rt_shadows.rs `source`).
+// `placed_matrix` places them, moved by its live morphs first (`live_delta`).
+// After rt_common.wgsl (rt_shadows.rs `source`).
+//
+// A thread poses a triangle, so that it can write it whole: a skeleton's
+// level is updated in place (rt_levels.rs `blas_update`), and an update
+// must be given the triangles of the build it updates. A build leaves out
+// a triangle with a corner that is not a number, so one whose joint is not
+// a number on some frames only would come and go between two updates,
+// which a driver need not survive. Such a triangle is written as a point:
+// no ray meets it, and it is there at every build.
 
 struct Face {
     // The face's draw record, its first vertex and index in the arena,
@@ -18,8 +27,9 @@ struct Face {
 };
 
 struct Params {
-    // x: faces, y: indices in all, z: unused, w: threads a row of
-    // workgroups covers.
+    // x: faces, y: indices in all (three a triangle: every face's count is
+    // a multiple of three, rt_shadows.rs `gather`), z: unused, w: threads a
+    // row of workgroups covers.
     counts: vec4<u32>,
 };
 
@@ -27,9 +37,44 @@ struct Params {
 @group(0) @binding(1) var<storage, read> faces: array<Face>;
 @group(0) @binding(2) var<storage, read_write> posed: array<vec4<f32>>;
 
+// Whether `p` is three finite numbers: none has every bit of its exponent
+// set. Read from the bits, which no compiler may fold away as it may a
+// comparison of a number with itself.
+fn finite(p: vec3<f32>) -> bool {
+    let exponent = bitcast<vec3<u32>>(p) & vec3<u32>(0x7f800000u);
+    return all(exponent != vec3<u32>(0x7f800000u));
+}
+
+// The triangle whose corners are `t`'s columns as every build is given it:
+// itself, or a point when a corner is not three finite numbers (its first
+// corner that is, or the world's origin).
+fn sound(t: mat3x3<f32>) -> mat3x3<f32> {
+    let whole = vec3<bool>(finite(t[0]), finite(t[1]), finite(t[2]));
+    if (all(whole)) {
+        return t;
+    }
+    var at = vec3<f32>(0.0);
+    if (whole.x) {
+        at = t[0];
+    } else if (whole.y) {
+        at = t[1];
+    } else if (whole.z) {
+        at = t[2];
+    }
+    return mat3x3<f32>(at, at, at);
+}
+
+// Where the vertex shaders put the vertex index `i` of `face` names, its
+// live morphs included.
+fn posed_at(face: Face, i: u32) -> vec3<f32> {
+    let v = face.base_vertex + index_at(i);
+    let world = placed_matrix(face.record, v) * vec4<f32>(vertex_pos(v) + live_delta(face.record, v), 1.0);
+    return world.xyz / world.w;
+}
+
 @compute @workgroup_size(64)
 fn cs_pose(@builtin(global_invocation_id) id: vec3<u32>) {
-    let n = id.x + id.y * params.counts.w;
+    let n = (id.x + id.y * params.counts.w) * 3u;
     if (n >= params.counts.y) {
         return;
     }
@@ -45,7 +90,9 @@ fn cs_pose(@builtin(global_invocation_id) id: vec3<u32>) {
         }
     }
     let face = faces[lo];
-    let v = face.base_vertex + index_at(face.first_index + n - face.out_offset);
-    let world = placed_matrix(face.record, v) * vec4<f32>(vertex_pos(v), 1.0);
-    posed[n] = vec4<f32>(world.xyz / world.w, 1.0);
+    let i = face.first_index + n - face.out_offset;
+    let t = sound(mat3x3<f32>(posed_at(face, i), posed_at(face, i + 1u), posed_at(face, i + 2u)));
+    posed[n] = vec4<f32>(t[0], 1.0);
+    posed[n + 1u] = vec4<f32>(t[1], 1.0);
+    posed[n + 2u] = vec4<f32>(t[2], 1.0);
 }

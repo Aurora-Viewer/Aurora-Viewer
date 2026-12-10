@@ -43,21 +43,53 @@
 //! bytes are parsed by jobs (header, skin): the main thread only keeps
 //! them, it no longer copies a whole asset nor parses it in a frame. What
 //! is held is kept in the disk cache (`mesh_bytes.rs`).
+//!
+//! **Generated levels** (`MeshStreamer::repair`, the "Repair poor levels of
+//! detail" setting): a level below the high one that its creator left
+//! nearly empty, or as heavy as the high level, is replaced by one made by
+//! Aurora's simplifier (`aurora_assets::mesh_lod`), in the job that builds
+//! its geometry. The fault is suspected from the sizes in the header
+//! (`repair::plan`): an empty level is then built once the high level's
+//! block came too, a heavy one from its own block. Any other level waits
+//! for the high level too and is compared with it (`Plan::Check`,
+//! `repair::reshape`): one that has the wrong shape, whatever its
+//! triangles, or the right shape under a texture that stands elsewhere on
+//! it, is made again from the high level. The Legacy Viewer draws
+//! every level as uploaded.
+//!
+//! A level that differs has two geometries, `GeomKey::Mesh::alt` apart: the
+//! one built first follows the setting, the other one is the level the
+//! other way (as uploaded, or generated). The scene binds the one the
+//! setting asks for now (`variant_wanted`), so that the setting changes what is
+//! already drawn, and both stay in memory while objects go from one to the
+//! other. What each geometry holds is written by the job that builds it
+//! (`MeshEntry::made`).
+//!
+//! The high level has no fault, but a dense one is lightened too: its first
+//! geometry is always the level as uploaded, the others versions generated
+//! within the error of an object that does not fill the screen, each
+//! lighter than the one before for an object drawn smaller
+//! (`scene::high_band`, the last `HIGH_BANDS` of `budgets`). The scene
+//! draws the uploaded one up close and the lighter ones farther, several at
+//! once when objects of the same mesh stand at different distances; a
+//! version is only built once an object asks for it.
 
-use super::GeomKey;
 use super::fetch_priority::{self, urgent};
 use super::jobs::{JobResult, Jobs, mesh_to_faces};
+use super::level_cache::{self, Kept, Source};
 use super::mesh_bytes::{MeshBytes, ranges_to_fetch};
+use super::{BUDGETS, GeomKey, HIGH_BANDS};
 use crate::fast_hash::FastMap;
 use aurora_assets::material::PbrOverride;
-use aurora_assets::{AssetError, MeshHeader, PbrMaterial, SkinInfo};
+use aurora_assets::mesh_lod::repair::{self, Fault, Plan};
+use aurora_assets::{AssetError, MeshFace, MeshHeader, PbrMaterial, SkinInfo};
 use aurora_net::fetch::ByteRange;
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
 use aurora_render::StagingPool;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
@@ -138,6 +170,19 @@ struct MeshEntry {
     stage: Stage,
     /// Held in memory only (imports, demo fixtures): never downloaded.
     local: bool,
+    /// Its poor levels are replaced by generated ones (`MeshStreamer::repair`
+    /// when it was last wanted).
+    repair: bool,
+    /// What the geometries of its levels hold (`MADE_*`), written by the
+    /// jobs that build them: the four levels, then their other variants.
+    made: Arc<[AtomicU8; MADE_SLOTS]>,
+    /// Never repaired: a mesh held in memory, drawn as its file has it (an
+    /// import shows the levels about to be uploaded), or one a download of
+    /// which failed, which no longer waits for its high level.
+    plain: bool,
+    /// Worn by an avatar (`mark_worn`): the error of its generated levels
+    /// is the avatar's (`MeshStreamer::worn_budgets`).
+    worn: bool,
     /// The header is larger than the first request: the whole asset is asked.
     whole: bool,
     retry_at: Option<Instant>,
@@ -145,6 +190,8 @@ struct MeshEntry {
     /// The asset server does not have it, or what it sent is not a mesh:
     /// asked again much later, and not expected meanwhile.
     gone: bool,
+    /// Levels asked for and being built: 0 to 3, with the variant above
+    /// (`wanted_code`).
     wanted_lods: HashSet<u8>,
     wanted_physics: bool,
     building: HashSet<u8>,
@@ -176,13 +223,51 @@ impl MeshEntry {
             .is_some_and(|h| h.skin.is_none() || self.skin.is_some() || self.skin_bad)
     }
 
-    /// The block drawn for a level of detail (`actual_lod`).
+    /// The block drawn for a level of detail (`actual_lod`), of either
+    /// variant.
     fn lod_block(&self, lod: u8) -> Option<(usize, usize)> {
         let h = self.header.as_ref()?;
-        h.actual_lod(lod as usize).and_then(|a| h.lods[a])
+        h.actual_lod(usize::from(lod & 3)).and_then(|a| h.lods[a])
     }
 
-    /// Blocks wanted and not held: the skin, those of the wanted levels.
+    /// What the geometry of a level holds, as its last build left it.
+    fn made(&self, lod: u8, alt: u8) -> u8 {
+        self.made[made_slot(lod, alt)].load(Ordering::Relaxed)
+    }
+
+    /// The build of level `lod` (a `wanted_code`: with its variant) tries
+    /// generated faces. The first build of a level follows the setting and
+    /// the next ones do as it did: a geometry asked for again holds what it
+    /// held, and the other variant the opposite. The high level is always
+    /// built as uploaded first: its lighter versions are the other variants.
+    fn generates(&self, lod: u8) -> bool {
+        !self.plain
+            && match (lod >> 2, self.made(lod, 0)) {
+                (0, MADE_NONE) => self.repair && lod & 3 != 3,
+                (0, made) => made == MADE_GENERATED,
+                (_, made) => made == MADE_UPLOADED,
+            }
+    }
+
+    /// The block of the high level, when level `lod` looks nearly empty
+    /// next to it and is made again from it, or is compared with it
+    /// (`repair::plan`).
+    fn rebuild_source(&self, lod: u8) -> Option<(usize, usize)> {
+        if !self.generates(lod) {
+            return None;
+        }
+        let h = self.header.as_ref()?;
+        let high = h.actual_lod(3).and_then(|a| h.lods[a])?;
+        matches!(repair::plan(lod & 3, self.lod_block(lod)?.1, high.1), Plan::Rebuild | Plan::Check).then_some(high)
+    }
+
+    /// Every block level `lod` is built from is held.
+    fn holds_level(&self, lod: u8) -> bool {
+        self.lod_block(lod).is_some_and(|b| self.bytes.holds(b)) && self.rebuild_source(lod).is_none_or(|b| self.bytes.holds(b))
+    }
+
+    /// Blocks wanted and not held: the skin, those of the wanted levels
+    /// (with the high level behind a level made again from it).
     fn missing(&self) -> Vec<(usize, usize)> {
         let Some(h) = &self.header else {
             return Vec::new();
@@ -190,6 +275,7 @@ impl MeshEntry {
         let skin = h.skin.filter(|_| self.skin.is_none() && !self.skin_bad);
         skin.into_iter()
             .chain(self.wanted_lods.iter().filter_map(|&lod| self.lod_block(lod)))
+            .chain(self.wanted_lods.iter().filter_map(|&lod| self.rebuild_source(lod)))
             .chain(self.wanted_physics.then_some(h.physics_convex).flatten())
             .chain(self.wanted_physics.then_some(h.physics_mesh).flatten())
             .filter(|b| !self.bytes.holds(*b))
@@ -208,13 +294,9 @@ impl MeshEntry {
         missing
     }
 
-    /// A wanted level whose block is held, once the skin is known.
+    /// A wanted level whose blocks are held, once the skin is known.
     fn buildable(&self) -> bool {
-        self.ready()
-            && self
-                .wanted_lods
-                .iter()
-                .any(|&lod| self.lod_block(lod).is_some_and(|b| self.bytes.holds(b)))
+        self.ready() && self.wanted_lods.iter().any(|&lod| self.holds_level(lod))
     }
 
     /// A failed download is asked again at its retry time: while an object
@@ -372,7 +454,110 @@ pub struct MeshStreamer {
     /// When `mesh load:` was last written, and the requests it told.
     logged_at: Option<Instant>,
     logged_requests: u64,
+    /// The poor levels are replaced by generated ones: what the first
+    /// build of a level makes. The other variants of a level are asked for
+    /// by the scene (`variant_wanted`).
+    pub repair: bool,
+    /// The error a generated level may carry (lowest, low, medium, and the
+    /// lighter versions of a dense high level), as a fraction of the mesh's
+    /// largest dimension (`scene::lod_error_budgets`).
+    pub budgets: [f32; BUDGETS],
+    /// The same for a rigged mesh worn by an avatar, in metres
+    /// (`scene::worn_error_budgets`).
+    pub worn_budgets: [f32; BUDGETS],
 }
+
+/// In `MeshEntry::wanted_lods` and `building`: level `lod` of variant
+/// `alt` (`GeomKey::Mesh::alt`).
+fn wanted_code(lod: u8, alt: u8) -> u8 {
+    (lod & 3) | (alt.min(HIGH_BANDS) << 2)
+}
+
+/// `MeshEntry::made`: the four levels, their other variants, then the
+/// coarser lighter versions of the high level.
+const MADE_SLOTS: usize = 8 + HIGH_BANDS as usize - 1;
+/// `MeshEntry::made`: not built yet.
+const MADE_NONE: u8 = 0;
+/// The uploaded faces of a level the repair looks at: its other variant
+/// tries generated ones.
+const MADE_UPLOADED: u8 = 1;
+/// The uploaded faces, and nothing else to draw: a level the repair leaves
+/// alone, or one it tried and kept.
+const MADE_SAME: u8 = 2;
+/// Generated faces: the other variant is the level as uploaded.
+const MADE_GENERATED: u8 = 3;
+
+fn made_slot(lod: u8, alt: u8) -> usize {
+    match alt.min(HIGH_BANDS) {
+        0 => usize::from(lod & 3),
+        1 => usize::from(lod & 3) + 4,
+        // (only the high level has these)
+        band => 8 + usize::from(band) - 2,
+    }
+}
+
+/// The error budget of variant `alt` of level `lod` (`MeshStreamer::budgets`).
+fn budget_slot(lod: u8, alt: u8) -> usize {
+    if lod & 3 == 3 {
+        2 + usize::from(alt.clamp(1, HIGH_BANDS))
+    } else {
+        usize::from(lod & 3)
+    }
+}
+
+/// What the generated levels did since the start (`MeshStreamer::repairs`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Repairs {
+    /// Levels made again from the high level for their few triangles, for
+    /// their shape or for their texture (`repair::reshape`), and levels
+    /// lightened.
+    pub rebuilt: u64,
+    pub reshaped: u64,
+    pub retextured: u64,
+    pub lightened: u64,
+    /// Levels looked at that were fine after all, drawn as uploaded.
+    pub kept: u64,
+    /// Triangles of the levels replaced, as uploaded and as drawn.
+    pub uploaded_triangles: u64,
+    pub drawn_triangles: u64,
+    /// Time the jobs spent on it, decoding the high level included.
+    pub ms: f64,
+    /// Dense high levels given a lighter version, and those that had too
+    /// little to lose within the error; their triangles as uploaded and in
+    /// the lighter version, and the time of these jobs.
+    pub high_lightened: u64,
+    pub high_kept: u64,
+    pub high_uploaded_triangles: u64,
+    pub high_drawn_triangles: u64,
+    pub high_ms: f64,
+    /// Among all of these, the generated levels of meshes worn by avatars
+    /// and their triangles, as uploaded and as drawn.
+    pub worn_levels: u64,
+    pub worn_uploaded_triangles: u64,
+    pub worn_drawn_triangles: u64,
+    /// Levels taken back from the disk cache (`level_cache`), made in an
+    /// earlier session or before the mesh left: none of the above counts
+    /// them.
+    pub from_cache: u64,
+}
+
+static REBUILT: AtomicU64 = AtomicU64::new(0);
+static RESHAPED: AtomicU64 = AtomicU64::new(0);
+static RETEXTURED: AtomicU64 = AtomicU64::new(0);
+static LIGHTENED: AtomicU64 = AtomicU64::new(0);
+static KEPT: AtomicU64 = AtomicU64::new(0);
+static UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static DRAWN_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static REPAIR_MICROS: AtomicU64 = AtomicU64::new(0);
+static HIGH_LIGHTENED: AtomicU64 = AtomicU64::new(0);
+static HIGH_KEPT: AtomicU64 = AtomicU64::new(0);
+static HIGH_UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static HIGH_DRAWN_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static HIGH_MICROS: AtomicU64 = AtomicU64::new(0);
+static WORN_LEVELS: AtomicU64 = AtomicU64::new(0);
+static WORN_UPLOADED_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static WORN_DRAWN_TRIANGLES: AtomicU64 = AtomicU64::new(0);
+static FROM_CACHE: AtomicU64 = AtomicU64::new(0);
 
 impl MeshStreamer {
     /// At exit: lets go of the loaded meshes without freeing them, as the
@@ -408,13 +593,47 @@ impl MeshStreamer {
             requests: 0,
             logged_at: None,
             logged_requests: 0,
+            repair: false,
+            // (those of a level of detail factor of 2 on a screen 1080 high)
+            budgets: [0.017, 0.0085, 0.0021, 0.00027, 0.00053, 0.0011],
+            worn_budgets: [0.075, 0.037, 0.0094, 0.00064, 0.0017, 0.0039],
+        }
+    }
+
+    /// What the generated levels did since the start of the session.
+    pub fn repairs() -> Repairs {
+        Repairs {
+            rebuilt: REBUILT.load(Ordering::Relaxed),
+            reshaped: RESHAPED.load(Ordering::Relaxed),
+            retextured: RETEXTURED.load(Ordering::Relaxed),
+            lightened: LIGHTENED.load(Ordering::Relaxed),
+            kept: KEPT.load(Ordering::Relaxed),
+            uploaded_triangles: UPLOADED_TRIANGLES.load(Ordering::Relaxed),
+            drawn_triangles: DRAWN_TRIANGLES.load(Ordering::Relaxed),
+            ms: REPAIR_MICROS.load(Ordering::Relaxed) as f64 / 1e3,
+            high_lightened: HIGH_LIGHTENED.load(Ordering::Relaxed),
+            high_kept: HIGH_KEPT.load(Ordering::Relaxed),
+            high_uploaded_triangles: HIGH_UPLOADED_TRIANGLES.load(Ordering::Relaxed),
+            high_drawn_triangles: HIGH_DRAWN_TRIANGLES.load(Ordering::Relaxed),
+            high_ms: HIGH_MICROS.load(Ordering::Relaxed) as f64 / 1e3,
+            worn_levels: WORN_LEVELS.load(Ordering::Relaxed),
+            worn_uploaded_triangles: WORN_UPLOADED_TRIANGLES.load(Ordering::Relaxed),
+            worn_drawn_triangles: WORN_DRAWN_TRIANGLES.load(Ordering::Relaxed),
+            from_cache: FROM_CACHE.load(Ordering::Relaxed),
         }
     }
 
     /// Ask for a LOD of a mesh; geometry arrives later as `JobResult::Geometry`.
     pub fn want(&mut self, id: Uuid, lod: u8) {
+        self.want_variant(id, lod, 0);
+    }
+
+    /// `want`, of the level (`alt` false) or of its other variant
+    /// (`GeomKey::Mesh::alt`).
+    pub fn want_variant(&mut self, id: Uuid, lod: u8, alt: u8) {
         let e = self.entries.entry(id).or_default();
-        e.wanted_lods.insert(lod);
+        e.repair = self.repair;
+        e.wanted_lods.insert(wanted_code(lod, alt));
         if e.stage == Stage::Unwanted {
             e.stage = Stage::ToFetch;
         }
@@ -546,10 +765,74 @@ impl MeshStreamer {
                 skin,
                 stage: Stage::Known,
                 local: true,
+                plain: true,
                 ..Default::default()
             },
         );
         self.meta_generation += 1;
+    }
+
+    /// A mesh held in memory has its poor levels replaced like a downloaded
+    /// one (AURORA_DEMO_LOD_REPAIR).
+    pub fn repair_local(&mut self, id: &Uuid) {
+        if let Some(e) = self.entries.get_mut(id) {
+            e.plain = false;
+        }
+    }
+
+    /// An avatar wears this rigged mesh: the levels generated from now on
+    /// take the error of a worn mesh (`worn_budgets`), which the size of
+    /// the avatar gives and not the mesh's own. A mesh only seen on an
+    /// animated object, whose level comes from its own animated box, keeps
+    /// the error of its own size.
+    pub fn mark_worn(&mut self, id: &Uuid) {
+        if let Some(e) = self.entries.get_mut(id) {
+            e.worn = true;
+        }
+    }
+
+    /// The variant of its geometry (`GeomKey::Mesh::alt`) an object draws
+    /// level `lod` of mesh `id` from, when it is to draw the generated
+    /// version of the level (`generated` not 0: the repair of poor levels
+    /// is on, or for the high level the lighter version the object's size
+    /// on screen asks for, `scene::high_band`) or the uploaded one. The
+    /// other variant when the level differs and the geometry built first is
+    /// not the one asked for now; a lighter version of the high level that
+    /// had too little to lose gives way to a finer one.
+    pub fn variant_wanted(&self, id: &Uuid, lod: u8, generated: u8) -> u8 {
+        let Some(e) = self.entries.get(id).filter(|e| !e.plain) else {
+            return 0;
+        };
+        match e.made(lod, 0) {
+            MADE_GENERATED => u8::from(generated == 0),
+            MADE_UPLOADED if lod & 3 == 3 => (1..=generated.min(HIGH_BANDS))
+                .rev()
+                .find(|&band| e.made(lod, band) != MADE_SAME)
+                .unwrap_or(0),
+            MADE_UPLOADED => u8::from(generated > 0 && e.made(lod, 1) != MADE_SAME),
+            _ => 0,
+        }
+    }
+
+    /// Level `lod` of mesh `id` may be drawn another way when the setting
+    /// changes: what is drawn with it is looked at again.
+    pub fn level_varies(&self, id: &Uuid, lod: u8) -> bool {
+        self.entries
+            .get(id)
+            .is_some_and(|e| !e.plain && matches!(e.made(lod, 0), MADE_GENERATED | MADE_UPLOADED))
+    }
+
+    /// Level `lod` of mesh `id` is known to have generated faces that
+    /// replace the uploaded ones when the setting is on.
+    pub fn level_replaced(&self, id: &Uuid, lod: u8) -> bool {
+        self.entries.get(id).is_some_and(|e| {
+            !e.plain
+                && match e.made(lod, 0) {
+                    MADE_GENERATED => true,
+                    MADE_UPLOADED => e.made(lod, 1) == MADE_GENERATED,
+                    _ => false,
+                }
+        })
     }
     pub fn remove_local(&mut self, id: &Uuid) {
         if self.entries.remove(id).is_some() {
@@ -672,7 +955,7 @@ impl MeshStreamer {
         }
     }
 
-    pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, _rig: &Arc<super::anim::Rig>) {
+    pub fn update(&mut self, jobs: &Jobs, fetcher: &Fetcher, viewer_asset: Option<&str>, rig: &Arc<super::anim::Rig>) {
         let now = Instant::now();
         for key in self.dropped.drain(..) {
             fetcher.cancel(key);
@@ -736,7 +1019,15 @@ impl MeshStreamer {
                 let Some(base) = viewer_asset.filter(|_| !e.local) else {
                     // (without the capability yet: asked again at the next frame)
                     if e.stage == Stage::Known {
-                        Self::build(jobs, id, e, self.staging.as_ref());
+                        Self::build(
+                            jobs,
+                            id,
+                            e,
+                            rig,
+                            self.staging.as_ref(),
+                            (self.budgets, self.worn_budgets),
+                            &self.cache_dir,
+                        );
                     }
                     break 'visit;
                 };
@@ -744,7 +1035,7 @@ impl MeshStreamer {
                     // the start of the asset (fetchMeshHeader), or the whole
                     // asset when its high level is wanted (see above) or its
                     // header is larger than that start
-                    let finest = e.wanted_lods.iter().copied().max().unwrap_or(0);
+                    let finest = e.wanted_lods.iter().map(|lod| lod & 3).max().unwrap_or(0);
                     let range = first_request(finest).filter(|_| !e.whole).map(|len| (0, len));
                     let key = FETCH_KIND_MESH | self.next_key;
                     self.next_key += 1;
@@ -772,7 +1063,15 @@ impl MeshStreamer {
                             fetcher.request(Self::request(key, base, &id, Some(range), lane, priority));
                         }
                     }
-                    Self::build(jobs, id, e, self.staging.as_ref());
+                    Self::build(
+                        jobs,
+                        id,
+                        e,
+                        rig,
+                        self.staging.as_ref(),
+                        (self.budgets, self.worn_budgets),
+                        &self.cache_dir,
+                    );
                 }
             }
             if e.has_work() {
@@ -791,50 +1090,90 @@ impl MeshStreamer {
             self.logged_at = Some(now);
             self.logged_requests = self.requests;
             let (ready, fetching, failed) = self.counts();
+            let r = Self::repairs();
             log::info!(
-                "mesh load: {} requests, {:.1} MB downloaded since the start; {} meshes loaded, {} downloading, {} failed",
+                "mesh load: {} requests, {:.1} MB downloaded since the start; {} meshes loaded, {} downloading, {} failed; \
+                 levels of detail: {} rebuilt, {} rebuilt for their shape, {} rebuilt for their texture, {} lightened, \
+                 {} kept as uploaded \
+                 ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
+                 high levels: {} lightened, {} kept as uploaded ({} triangles uploaded, {} drawn, {:.0} ms of jobs); \
+                 of all these, worn by avatars: {} levels ({} triangles uploaded, {} drawn);                  {} levels taken back from the disk cache",
                 self.requests,
                 self.downloaded as f64 / 1e6,
                 ready,
                 fetching,
-                failed
+                failed,
+                r.rebuilt,
+                r.reshaped,
+                r.retextured,
+                r.lightened,
+                r.kept,
+                r.uploaded_triangles,
+                r.drawn_triangles,
+                r.ms,
+                r.high_lightened,
+                r.high_kept,
+                r.high_uploaded_triangles,
+                r.high_drawn_triangles,
+                r.high_ms,
+                r.worn_levels,
+                r.worn_uploaded_triangles,
+                r.worn_drawn_triangles,
+                r.from_cache
             );
         }
     }
 
-    /// Build the wanted levels whose block is held, once the skin is known.
-    fn build(jobs: &Jobs, id: Uuid, e: &mut MeshEntry, staging: Option<&Arc<StagingPool>>) {
+    /// Build the wanted levels whose blocks are held, once the skin is known.
+    fn build(
+        jobs: &Jobs,
+        id: Uuid,
+        e: &mut MeshEntry,
+        rig: &Arc<super::anim::Rig>,
+        staging: Option<&Arc<StagingPool>>,
+        (budgets, worn_budgets): ([f32; BUDGETS], [f32; BUDGETS]),
+        cache_dir: &std::path::Path,
+    ) {
         if !e.ready() {
             return;
         }
         let Some(header) = e.header.clone() else {
             return;
         };
-        let lods: Vec<u8> = e
-            .wanted_lods
-            .iter()
-            .copied()
-            .filter(|&lod| e.lod_block(lod).is_some_and(|b| e.bytes.holds(b)))
-            .collect();
-        for lod in lods {
-            e.wanted_lods.remove(&lod);
-            if !e.building.insert(lod) {
+        let lods: Vec<u8> = e.wanted_lods.iter().copied().filter(|&lod| e.holds_level(lod)).collect();
+        for wanted in lods {
+            e.wanted_lods.remove(&wanted);
+            if !e.building.insert(wanted) {
                 continue;
             }
+            let (lod, alt) = (wanted & 3, wanted >> 2);
+            let max_error = budgets.get(budget_slot(lod, alt)).copied().filter(|_| e.generates(wanted));
+            let level = Level {
+                lod,
+                alt,
+                max_error,
+                worn_error: worn_budgets.get(budget_slot(lod, alt)).copied().filter(|_| e.worn),
+                plain: e.plain,
+                made: e.made.clone(),
+                stored: (!cache_dir.as_os_str().is_empty() && max_error.is_some())
+                    .then(|| level_cache::path(cache_dir, &id, lod, alt))
+                    .flatten(),
+            };
             let skin = e.skin.clone();
             let header = header.clone();
             let bytes = e.bytes.clone();
             let invalid_lods = Arc::clone(&e.invalid_lods);
+            let rig = rig.clone();
             let pool = staging.cloned();
             jobs.spawn_or(
                 move || {
                     let timer = crate::deep_profile::timer();
-                    let built = build_mesh_lod(id, lod, &bytes, &header, skin, &invalid_lods, pool.as_deref());
+                    let built = build_mesh_lod(id, &level, &bytes, &header, skin, &rig, &invalid_lods, pool.as_deref());
                     crate::deep_profile::mesh_built(timer);
                     built
                 },
                 move || JobResult::GeometryFailed {
-                    key: GeomKey::Mesh { id, lod },
+                    key: GeomKey::Mesh { id, lod, alt },
                 },
             );
         }
@@ -877,7 +1216,9 @@ impl MeshStreamer {
                 );
             }
             _ => {
-                let missing = r.status == 404;
+                // 403 too: the asset CDN's answer for a key it does not
+                // hold (#1859)
+                let missing = aurora_net::fetch::asset_missing(r.status);
                 let backoff = if missing {
                     Duration::from_secs(600)
                 } else {
@@ -1014,6 +1355,8 @@ impl MeshStreamer {
     fn fail(&mut self, id: Uuid, backoff: Duration, gone: bool) {
         if let Some(e) = self.entries.get_mut(&id) {
             e.failures += 1;
+            // (its levels no longer wait for the high level: as uploaded)
+            e.plain = true;
             e.gone = gone;
             e.retry_at = Some(Instant::now() + backoff);
             if e.header.is_none() || gone || e.failures > EXPECTED_FAILURES {
@@ -1033,23 +1376,197 @@ impl MeshStreamer {
         }
     }
 
-    pub fn on_geometry_done(&mut self, id: &Uuid, lod: u8) {
+    pub fn on_geometry_done(&mut self, id: &Uuid, lod: u8, alt: u8) {
         if let Some(e) = self.entries.get_mut(id) {
-            e.building.remove(&lod);
+            e.building.remove(&wanted_code(lod, alt));
         }
     }
 }
 
-fn build_mesh_lod(
+/// One geometry a job builds: level `lod` of a mesh, or another variant.
+struct Level {
+    lod: u8,
+    alt: u8,
+    /// Generated faces are tried, within this error.
+    max_error: Option<f32>,
+    /// A mesh worn by an avatar: the error in metres, in place of
+    /// `max_error` once its size as worn is known (`worn_fraction`).
+    worn_error: Option<f32>,
+    /// A mesh that is never repaired (`MeshEntry::plain`).
+    plain: bool,
+    made: Arc<[AtomicU8; MADE_SLOTS]>,
+    /// Its file in the disk cache (`level_cache`), when there is a cache.
+    stored: Option<PathBuf>,
+}
+
+/// What the sizes in the header say of level `lod`, drawn from block
+/// `actual` (`repair::plan`), and the block of the high level.
+fn planned(lod: u8, actual: usize, header: &MeshHeader) -> (Plan, Option<(usize, usize)>) {
+    let block = |level: usize| header.lods.get(level).copied().flatten();
+    match (block(actual), header.actual_lod(3).and_then(block)) {
+        (Some(level), Some(high)) => (repair::plan(lod, level.1, high.1), Some(high)),
+        _ => (Plan::Keep, None),
+    }
+}
+
+/// The bounds of the error of a mesh worn by an avatar, as a fraction of
+/// its size (`worn_fraction`): the upper one is the largest error of any
+/// generated level (`scene::lod_error_budgets`), whatever the size found.
+const WORN_FRACTIONS: (f32, f32) = (0.0002, 0.05);
+
+/// The error in metres `metres` as the simplifier takes it for a rigged
+/// mesh: a fraction of its largest dimension as worn. The simplifier
+/// measures the mesh in the creator's proportions (`normalized_scale`); a
+/// vertex goes from there to the avatar through the bind shape, the
+/// inverse bind matrix of its joint, then the joint (`SkinInfo::bind_pose`,
+/// the joints of the default skeleton `rig`). The size as worn is the
+/// largest dimension measured, times the largest stretch of that path
+/// among the joints that carry a vertex: the largest one keeps the error
+/// under `metres` everywhere. The bind shape alone is not that size: a
+/// mesh made in centimetres has a bind shape of a hundredth, which its
+/// inverse bind matrices undo, and took an error a hundred times too large
+/// (human report of 2026-11-17: a body left with a few dozen triangles).
+/// None without a size or a joint of the skeleton: the mesh keeps the
+/// error of its own size.
+fn worn_fraction(faces: &[MeshFace], skin: &SkinInfo, rig: &super::anim::Rig, metres: f32) -> Option<f32> {
+    let scale = faces.iter().find_map(|f| f.normalized_scale).unwrap_or([1.0; 3]);
+    let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+    let mut carries = [false; 256];
+    for f in faces.iter().filter(|f| !f.is_empty()) {
+        for p in &f.positions {
+            for k in 0..3 {
+                lo[k] = lo[k].min(p[k] * scale[k]);
+                hi[k] = hi[k].max(p[k] * scale[k]);
+            }
+        }
+        for (joints, weights) in f.joints.iter().zip(&f.weights) {
+            for (joint, weight) in joints.iter().zip(weights) {
+                carries[usize::from(*joint)] |= *weight > 0.0;
+            }
+        }
+    }
+    let extent = (0..3).map(|k| hi[k] - lo[k]).fold(0f32, f32::max);
+    // (a mesh without weights: every joint of its skin)
+    let all = !carries.contains(&true);
+    let mut stretch: Option<f32> = None;
+    for (i, name) in skin.joint_names.iter().enumerate() {
+        if !all && !carries.get(i).copied().unwrap_or(false) {
+            continue;
+        }
+        let joint = rig.names.get(name).and_then(|&joint| rig.default_world_inv.get(joint));
+        let (Some(joint), Some(bind)) = (joint, skin.bind_pose(i)) else {
+            continue;
+        };
+        let worn = joint.inverse() * bind;
+        let longest = (0..3)
+            .map(|k| worn.col(k).truncate().length() / scale[k].abs())
+            .fold(0f32, f32::max);
+        stretch = Some(stretch.map_or(longest, |s| if longest.is_nan() { longest } else { s.max(longest) }));
+    }
+    let size = extent * stretch?;
+    (size.is_finite() && size > 0.0 && metres.is_finite()).then(|| (metres / size).clamp(WORN_FRACTIONS.0, WORN_FRACTIONS.1))
+}
+
+/// The faces drawn for level `lod`, built from block `actual`: the uploaded
+/// ones, or generated ones (then true) when the level has one of the faults
+/// `aurora_assets::mesh_lod::repair` looks for and `max_error` allows it.
+/// `count`: the first time this geometry is built, which `Repairs` counts,
+/// apart too for a mesh worn by an avatar (`worn`).
+#[allow(clippy::too_many_arguments)]
+fn repaired(
     id: Uuid,
     lod: u8,
+    actual: usize,
+    bytes: &MeshBytes,
+    header: &MeshHeader,
+    faces: Vec<MeshFace>,
+    max_error: f32,
+    (count, worn): (bool, bool),
+) -> (Vec<MeshFace>, bool) {
+    let (plan, Some(high_block)) = planned(lod, actual, header) else {
+        return (faces, false);
+    };
+    if plan == Plan::Keep {
+        return (faces, false);
+    }
+    let start = Instant::now();
+    let uploaded: usize = faces.iter().map(|f| f.indices.len() / 3).sum();
+    let mut fault = None;
+    let level = if matches!(plan, Plan::Rebuild | Plan::Check) {
+        // (the block is held: the level was not built before it came)
+        let high = bytes
+            .section(high_block)
+            .and_then(|section| aurora_assets::decode_mesh_lod(section).ok());
+        high.and_then(|high| {
+            // too few triangles for the shape; else, with enough of them,
+            // the wrong shape, or the wrong texture on the right one
+            let sparse = (plan == Plan::Rebuild).then(|| repair::rebuild(&high, uploaded, lod, max_error));
+            sparse.flatten().or_else(|| {
+                let (level, found) = repair::reshape(&high, &faces, lod, max_error)?;
+                fault = Some(found);
+                Some(level)
+            })
+        })
+    } else {
+        repair::lighten(&faces, max_error)
+    };
+    // (the lighter versions of the high levels are counted apart: they
+    // take triangles away where the repaired levels mostly add some)
+    let high = lod == 3;
+    if count {
+        let micros = if high { &HIGH_MICROS } else { &REPAIR_MICROS };
+        micros.fetch_add(start.elapsed().as_micros() as u64, Ordering::Relaxed);
+    }
+    let Some(level) = level else {
+        if count {
+            let kept = if high { &HIGH_KEPT } else { &KEPT };
+            kept.fetch_add(1, Ordering::Relaxed);
+        }
+        return (faces, false);
+    };
+    if count {
+        let (levels, from, to) = match (high, plan) {
+            (true, _) => (&HIGH_LIGHTENED, &HIGH_UPLOADED_TRIANGLES, &HIGH_DRAWN_TRIANGLES),
+            (false, _) if fault == Some(Fault::Shape) => (&RESHAPED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
+            (false, _) if fault == Some(Fault::Texture) => (&RETEXTURED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
+            (false, Plan::Rebuild) => (&REBUILT, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
+            (false, _) => (&LIGHTENED, &UPLOADED_TRIANGLES, &DRAWN_TRIANGLES),
+        };
+        levels.fetch_add(1, Ordering::Relaxed);
+        from.fetch_add(uploaded as u64, Ordering::Relaxed);
+        to.fetch_add(level.triangles as u64, Ordering::Relaxed);
+        if worn {
+            WORN_LEVELS.fetch_add(1, Ordering::Relaxed);
+            WORN_UPLOADED_TRIANGLES.fetch_add(uploaded as u64, Ordering::Relaxed);
+            WORN_DRAWN_TRIANGLES.fetch_add(level.triangles as u64, Ordering::Relaxed);
+        }
+    }
+    log::debug!(
+        "mesh {id} lod {lod}: {plan:?}{}, {uploaded} triangles uploaded, {} drawn (error {:.4}, {:.1} ms)",
+        match fault {
+            Some(Fault::Shape) => ", wrong shape",
+            Some(Fault::Texture) => ", wrong texture",
+            None => "",
+        },
+        level.triangles,
+        level.error,
+        start.elapsed().as_secs_f64() * 1e3
+    );
+    (level.faces, true)
+}
+
+fn build_mesh_lod(
+    id: Uuid,
+    level: &Level,
     bytes: &MeshBytes,
     header: &MeshHeader,
     skin: Option<Arc<SkinInfo>>,
+    rig: &super::anim::Rig,
     invalid_lods: &AtomicU8,
     pool: Option<&StagingPool>,
 ) -> JobResult {
-    let key = GeomKey::Mesh { id, lod };
+    let (lod, alt) = (level.lod, level.alt);
+    let key = GeomKey::Mesh { id, lod, alt };
     let Some(actual) = header.actual_lod(lod as usize) else {
         return JobResult::GeometryFailed { key };
     };
@@ -1061,6 +1578,91 @@ fn build_mesh_lod(
     };
     match aurora_assets::decode_mesh_lod(section) {
         Ok(faces) => {
+            let made = &level.made[made_slot(lod, alt)];
+            let faces = match level.max_error {
+                Some(max_error) => {
+                    let first = made.load(Ordering::Relaxed) == MADE_NONE;
+                    let worn = level
+                        .worn_error
+                        .zip(skin.as_deref())
+                        .and_then(|(metres, skin)| worn_fraction(&faces, skin, rig, metres));
+                    let max_error = worn.unwrap_or(max_error);
+                    // (a level the header lets pass costs nothing to decide again)
+                    let (plan, high_block) = planned(lod, actual, header);
+                    let stored = level.stored.as_deref().filter(|_| plan != Plan::Keep);
+                    // where `repaired` makes it from
+                    let source = if matches!(plan, Plan::Rebuild | Plan::Check) {
+                        Source::High
+                    } else {
+                        Source::Level
+                    };
+                    let high = || {
+                        high_block
+                            .and_then(|block| bytes.section(block))
+                            .and_then(|section| aurora_assets::decode_mesh_lod(section).ok())
+                    };
+                    let kept = stored.and_then(|path| match level_cache::load(path, max_error)? {
+                        Kept::Uploaded => Some(None),
+                        Kept::Made(from, made) if from == source => match from {
+                            Source::High => made.faces(&high()?).map(Some),
+                            Source::Level => made.faces(&faces).map(Some),
+                        },
+                        Kept::Made(..) => None,
+                    });
+                    let (faces, generated) = match kept {
+                        Some(kept) => {
+                            if first {
+                                FROM_CACHE.fetch_add(1, Ordering::Relaxed);
+                            }
+                            match kept {
+                                Some(made) => (made, true),
+                                None => (faces, false),
+                            }
+                        }
+                        None => {
+                            let uploaded = (stored.is_some() && source == Source::Level).then(|| faces.clone());
+                            let (made, generated) = repaired(id, lod, actual, bytes, header, faces, max_error, (first, worn.is_some()));
+                            match stored {
+                                Some(path) if generated => {
+                                    let from = match source {
+                                        Source::High => high(),
+                                        Source::Level => uploaded,
+                                    };
+                                    if let Some(from) = from {
+                                        level_cache::save(path, max_error, Some((source, &made, &from)));
+                                    }
+                                }
+                                Some(path) => level_cache::save(path, max_error, None),
+                                None => {}
+                            }
+                            (made, generated)
+                        }
+                    };
+                    made.store(if generated { MADE_GENERATED } else { MADE_SAME }, Ordering::Relaxed);
+                    if !generated && lod == 3 {
+                        // a finer version, within a smaller error, keeps
+                        // more triangles still: not worth its job either
+                        // (`variant_wanted` would ask for it next)
+                        for finer in 1..alt {
+                            let _ = level.made[made_slot(3, finer)].compare_exchange(
+                                MADE_NONE,
+                                MADE_SAME,
+                                Ordering::Relaxed,
+                                Ordering::Relaxed,
+                            );
+                        }
+                    }
+                    faces
+                }
+                None => {
+                    // as uploaded: whether the repair would look at it
+                    if alt == 0 && made.load(Ordering::Relaxed) == MADE_NONE {
+                        let varies = !level.plain && planned(lod, actual, header).0 != Plan::Keep;
+                        made.store(if varies { MADE_UPLOADED } else { MADE_SAME }, Ordering::Relaxed);
+                    }
+                    faces
+                }
+            };
             // Rigged meshes are shown in bind pose: apply the bind shape matrix
             // (avatar skeleton space). Static meshes keep normalized object space.
             let xform = skin.as_ref().map(|s| s.bind_shape);
@@ -1400,7 +2002,7 @@ impl MaterialStreamer {
                 e.last_status = r.status;
                 // the asset CDN answers 403 for a missing asset (S3); LL's
                 // asset storage does not retry a missing asset either
-                if matches!(r.status, 403 | 404) || e.failures >= MATERIAL_ATTEMPTS {
+                if aurora_net::fetch::asset_missing(r.status) || e.failures >= MATERIAL_ATTEMPTS {
                     Self::give_up(&id, e);
                     self.generation += 1;
                     self.changed.push(id);
@@ -1495,7 +2097,9 @@ mod tests {
     }
 
     fn mesh_streamer() -> MeshStreamer {
-        MeshStreamer::new(PathBuf::new())
+        let mut s = MeshStreamer::new(PathBuf::new());
+        s.budgets = [0.02, 0.01, 0.002, 0.0005, 0.001, 0.002];
+        s
     }
 
     /// A download of mesh `id`'s header in flight, as `update` leaves it.
@@ -1529,6 +2133,487 @@ mod tests {
             offset: offset as u64,
             data: Ok(data.to_vec()),
             cancelled: false,
+        }
+    }
+
+    /// A level left nearly empty is made again from the high level: its
+    /// block is asked with the level's own, and the level is built once
+    /// both came. Without the setting, for a mesh held in memory and after
+    /// a failed download, the level is built as uploaded, from its block.
+    #[test]
+    fn an_empty_level_waits_for_the_high_level_it_is_made_from() {
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (medium, high) = (header.lods[2].expect("medium"), header.lods[3].expect("high"));
+        let known = |s: &mut MeshStreamer, id: Uuid| {
+            s.entries.insert(
+                id,
+                MeshEntry {
+                    header: Some(header.clone()),
+                    stage: Stage::Known,
+                    ..Default::default()
+                },
+            );
+            s.want(id, 2);
+        };
+        let part = |range: (usize, usize)| Arc::new(asset[range.0..range.0 + range.1].to_vec());
+
+        let mut s = mesh_streamer();
+        s.repair = true;
+        let id = Uuid::from_u128(1);
+        known(&mut s, id);
+        assert_eq!(s.entries[&id].missing(), [medium, high]);
+        let e = s.entries.get_mut(&id).expect("entry");
+        e.bytes.add(medium.0, part(medium));
+        assert!(!e.buildable() && e.has_work());
+        assert_eq!(e.missing(), [high]);
+        e.bytes.add(high.0, part(high));
+        assert!(e.buildable());
+        // the high level itself has nothing to wait for
+        assert_eq!(e.rebuild_source(3), None);
+
+        // a download failed: the level no longer waits
+        let failing = Uuid::from_u128(2);
+        known(&mut s, failing);
+        s.fail(failing, Duration::ZERO, false);
+        let e = s.entries.get_mut(&failing).expect("entry");
+        assert_eq!(e.missing(), [medium]);
+        e.bytes.add(medium.0, part(medium));
+        assert!(e.buildable());
+
+        // a mesh held in memory is drawn as its file has it
+        let local = Uuid::from_u128(3);
+        s.insert_local(local, Arc::new(asset.clone()), header.clone(), None);
+        s.want(local, 2);
+        assert_eq!(s.entries[&local].rebuild_source(2), None);
+        s.repair_local(&local);
+        assert_eq!(s.entries[&local].rebuild_source(2), Some(high));
+
+        // the setting off: every level as uploaded
+        s.repair = false;
+        let plain = Uuid::from_u128(4);
+        known(&mut s, plain);
+        assert_eq!(s.entries[&plain].missing(), [medium]);
+    }
+
+    /// A level whose sizes say nothing against it waits for the high level
+    /// too, to be compared with it: with a fair number of triangles and the
+    /// wrong shape, it is made again from the high level.
+    #[test]
+    fn a_level_of_the_wrong_shape_is_made_again_from_the_high_level() {
+        use aurora_assets::mesh_lod::deviation::deviation;
+        let count = |faces: &[MeshFace]| faces.iter().map(|f| f.indices.len() / 3).sum::<usize>();
+        let (asset, _) = crate::demo::lod_repair::misshapen().expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let (medium, high) = (header.lods[2].expect("medium"), header.lods[3].expect("high"));
+        let mut s = mesh_streamer();
+        let id = Uuid::from_u128(1);
+        for (repair, missing) in [(false, vec![medium]), (true, vec![medium, high])] {
+            s.repair = repair;
+            s.entries.insert(
+                id,
+                MeshEntry {
+                    header: Some(header.clone()),
+                    stage: Stage::Known,
+                    ..Default::default()
+                },
+            );
+            s.want(id, 2);
+            assert_eq!(s.entries[&id].missing(), missing, "repair {repair}");
+        }
+
+        let bytes = MeshBytes::whole(Arc::new(asset));
+        let level =
+            |lod: usize| aurora_assets::decode_mesh_lod(bytes.section(header.lods[lod].expect("level")).expect("held")).expect("faces");
+        let top = level(3);
+        for (lod, max_error) in [(2u8, 0.0021), (1, 0.0085), (0, 0.017)] {
+            let uploaded = level(usize::from(lod));
+            // neither nearly empty nor heavy
+            assert!(count(&uploaded) * 16 > count(&top) && count(&uploaded) * 8 < count(&top));
+            let (drawn, generated) = repaired(
+                id,
+                lod,
+                usize::from(lod),
+                &bytes,
+                &header,
+                uploaded.clone(),
+                max_error,
+                (false, false),
+            );
+            assert!(generated, "level {lod}");
+            assert_eq!(drawn.len(), 2, "both materials keep their face");
+            assert!(
+                count(&drawn) > 40 && count(&drawn) <= count(&top) >> (3 - lod),
+                "level {lod}: {} of {}",
+                count(&drawn),
+                count(&top)
+            );
+            let (before, after) = (
+                deviation(&uploaded, &top).expect("measure"),
+                deviation(&drawn, &top).expect("measure"),
+            );
+            assert!(after * 4.0 < before && after <= max_error, "level {lod}: {after} from {before}");
+        }
+    }
+
+    /// A level with the right shape and texture coordinates that point
+    /// anywhere is made again from the high level, whose texture it keeps;
+    /// the same level with its texture in place is the creator's.
+    #[test]
+    fn a_level_of_the_wrong_texture_is_made_again_from_the_high_level() {
+        use aurora_assets::mesh_lod::deviation::measure;
+        let count = |faces: &[MeshFace]| faces.iter().map(|f| f.indices.len() / 3).sum::<usize>();
+        let id = Uuid::from_u128(1);
+        for scrambled in [false, true] {
+            let (asset, _) = crate::demo::lod_repair::mistextured(scrambled).expect("asset");
+            let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+            let bytes = MeshBytes::whole(Arc::new(asset));
+            let level =
+                |lod: usize| aurora_assets::decode_mesh_lod(bytes.section(header.lods[lod].expect("level")).expect("held")).expect("faces");
+            let top = level(3);
+            // (as the lowest level it is heavy, and lightened from its own
+            // triangles)
+            for (lod, max_error) in [(2u8, 0.0021), (1, 0.0085)] {
+                let uploaded = level(usize::from(lod));
+                assert_eq!(planned(lod, usize::from(lod), &header).0, Plan::Check);
+                let before = measure(&uploaded, &top).expect("measure");
+                let (drawn, generated) = repaired(
+                    id,
+                    lod,
+                    usize::from(lod),
+                    &bytes,
+                    &header,
+                    uploaded.clone(),
+                    max_error,
+                    (false, false),
+                );
+                let after = measure(&drawn, &top).expect("measure");
+                assert_eq!(generated, scrambled, "level {lod}: {before:?}");
+                if scrambled {
+                    assert_eq!(drawn.len(), 2, "both materials keep their face");
+                    assert!(count(&drawn) <= count(&top) >> (3 - lod), "level {lod}: {}", count(&drawn));
+                    let (slid, kept) = (before.texture.expect("texture"), after.texture.expect("texture"));
+                    assert!(slid > 0.05 && kept <= max_error, "level {lod}: {kept} from {slid}");
+                    assert!(after.shape <= max_error * 1.5, "level {lod}: {}", after.shape);
+                }
+            }
+        }
+    }
+
+    /// What an avatar wears takes the error of the avatar, in metres: a
+    /// small dense piece loses far more triangles than its own size allows.
+    #[test]
+    fn a_worn_mesh_takes_the_error_of_its_avatar() {
+        use glam::{Mat4, Vec3};
+        let cube = |scale: Option<[f32; 3]>| MeshFace {
+            positions: vec![[-0.5, -0.5, -0.5], [0.5, 0.5, 0.5], [0.5, -0.5, 0.5]],
+            indices: vec![0, 1, 2],
+            normalized_scale: scale,
+            ..Default::default()
+        };
+        let near = |fraction: Option<f32>, expected: f32| {
+            assert!(
+                fraction.is_some_and(|f| (f - expected).abs() < expected * 1e-3),
+                "{fraction:?} for {expected}"
+            );
+        };
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let chest = rig.default_world_inv[rig.names["mChest"]];
+        // a skin on the chest: the bind shape, then what the inverse bind
+        // matrix adds to the inverse of the joint
+        let skin = |bind_shape: Mat4, inverse: Mat4| SkinInfo {
+            joint_names: vec!["mChest".to_owned()],
+            inverse_bind: vec![chest * inverse],
+            bind_shape,
+            ..Default::default()
+        };
+        let sized = |size: f32| skin(Mat4::from_scale(Vec3::splat(size)), Mat4::IDENTITY);
+        let fraction = |faces: &[MeshFace], skin: &SkinInfo, metres: f32| worn_fraction(faces, skin, &rig, metres);
+        // a piece 20 cm across, a body 2 m tall
+        near(fraction(&[cube(None)], &sized(0.2), 0.00064), 0.0032);
+        near(fraction(&[cube(None)], &sized(2.0), 0.00064), 0.00032);
+        // the creator's proportions: 0.4 m along the longest side
+        let tall = [cube(Some([1.0, 4.0, 1.0]))];
+        let thin = Mat4::from_scale(Vec3::new(0.1, 0.4, 0.1));
+        near(fraction(&tall, &skin(thin, Mat4::IDENTITY), 0.002), 0.005);
+        // turned on the skeleton, the same
+        near(
+            fraction(&tall, &skin(Mat4::from_rotation_x(0.7) * thin, Mat4::IDENTITY), 0.002),
+            0.005,
+        );
+        near(fraction(&tall, &skin(thin, Mat4::from_rotation_z(1.1)), 0.002), 0.005);
+        // made in centimetres: a bind shape of a hundredth that the inverse
+        // bind matrix undoes, or the size in the inverse bind matrix alone
+        let hundred = Mat4::from_scale(Vec3::splat(100.0));
+        near(
+            fraction(&[cube(None)], &skin(Mat4::from_scale(Vec3::splat(0.002)), hundred), 0.00064),
+            0.0032,
+        );
+        near(
+            fraction(&[cube(None)], &skin(Mat4::from_scale(Vec3::splat(0.02)), hundred), 0.00064),
+            0.00032,
+        );
+        near(
+            fraction(&[cube(None)], &skin(hundred, Mat4::from_scale(Vec3::splat(0.002))), 0.00064),
+            0.0032,
+        );
+        // the joints that carry a vertex count, the largest of them
+        let mut two = sized(0.2);
+        two.joint_names.push("mHead".to_owned());
+        two.inverse_bind
+            .push(rig.default_world_inv[rig.names["mHead"]] * Mat4::from_scale(Vec3::splat(10.0)));
+        let on = |joint: u8| MeshFace {
+            joints: vec![[joint, 0, 0, 0]; 3],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            ..cube(None)
+        };
+        near(fraction(&[on(0)], &two, 0.00064), 0.0032);
+        near(fraction(&[on(1)], &two, 0.00064), 0.00032);
+        near(fraction(&[on(0), on(1)], &two, 0.00064), 0.00032);
+        near(fraction(&[cube(None)], &two, 0.00064), 0.00032);
+        // within its bounds, and nothing without a size or a known joint
+        near(fraction(&[cube(None)], &sized(0.01), 0.0094), WORN_FRACTIONS.1);
+        near(fraction(&[cube(None)], &sized(50.0), 0.00064), WORN_FRACTIONS.0);
+        assert!(fraction(&[], &sized(1.0), 0.001).is_none());
+        assert!(fraction(&[MeshFace::default()], &sized(1.0), 0.001).is_none());
+        assert!(fraction(&[cube(None)], &sized(0.0), 0.001).is_none());
+        assert!(fraction(&[cube(None)], &sized(f32::NAN), 0.001).is_none());
+        assert!(fraction(&[cube(None)], &sized(1.0), f32::NAN).is_none());
+        assert!(fraction(&[cube(Some([0.0; 3]))], &sized(1.0), 0.001).is_none());
+        assert!(fraction(&[cube(None)], &SkinInfo::default(), 0.001).is_none());
+        let unknown = SkinInfo {
+            joint_names: vec!["no such joint".to_owned()],
+            ..sized(1.0)
+        };
+        assert!(fraction(&[cube(None)], &unknown, 0.001).is_none());
+
+        // the job: the lighter version of a dense high level, for a piece
+        // 16 cm across on its skeleton and made in centimetres, with and
+        // without an avatar
+        let (asset, _) = crate::demo::lod_repair::asset(false).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let bytes = MeshBytes::whole(Arc::new(asset));
+        let high = aurora_assets::decode_mesh_lod(bytes.section(header.lods[3].expect("high")).expect("held")).expect("faces");
+        let scale = Vec3::from(high[0].normalized_scale.unwrap_or([1.0; 3]));
+        let skin = Arc::new(skin(Mat4::from_scale(scale * (0.0016 / scale.max_element())), hundred));
+        let lighter = |worn_error: Option<f32>| {
+            let level = Level {
+                lod: 3,
+                alt: 1,
+                max_error: Some(0.00053),
+                worn_error,
+                plain: false,
+                made: Arc::default(),
+                stored: None,
+            };
+            match build_mesh_lod(
+                Uuid::from_u128(7),
+                &level,
+                &bytes,
+                &header,
+                Some(skin.clone()),
+                &rig,
+                &AtomicU8::new(0),
+                None,
+            ) {
+                JobResult::Geometry { geom, .. } => geom
+                    .faces
+                    .iter()
+                    .flatten()
+                    .map(|f| match f {
+                        crate::scene::jobs::FaceUpload::Memory(g) => g.indices.len() / 3,
+                        crate::scene::jobs::FaceUpload::Staged(_) => 0,
+                    })
+                    .sum::<usize>(),
+                _ => 0,
+            }
+        };
+        let uploaded: usize = high.iter().map(|f| f.indices.len() / 3).sum();
+        let (own, worn) = (lighter(None), lighter(Some(0.00064)));
+        assert!(own > 0 && own * 2 < uploaded, "{own} of {uploaded}");
+        assert!(worn > 100 && worn * 3 < own, "{worn} worn, {own} for its own size");
+    }
+
+    /// A level that differs has two geometries. The one built first follows
+    /// the setting and keeps what it holds when it is built again; the
+    /// other one is the level the other way, and the scene is told which
+    /// one the setting asks for now.
+    #[test]
+    fn a_level_that_differs_has_both_its_geometries() {
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
+        let count = |built: JobResult| match built {
+            JobResult::Geometry { geom, .. } => geom
+                .faces
+                .iter()
+                .flatten()
+                .map(|f| match f {
+                    crate::scene::jobs::FaceUpload::Memory(g) => g.indices.len() / 3,
+                    crate::scene::jobs::FaceUpload::Staged(_) => 0,
+                })
+                .sum::<usize>(),
+            _ => 0,
+        };
+        let (asset, _) = crate::demo::lod_repair::asset(true).expect("asset");
+        let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+        let bytes = MeshBytes::whole(Arc::new(asset));
+        // what `build` hands to the job for a level asked for
+        let build_level = |s: &mut MeshStreamer, id: Uuid, lod: u8, alt: u8| {
+            s.want_variant(id, lod, alt);
+            let e = &s.entries[&id];
+            let wanted = wanted_code(lod, alt);
+            let level = Level {
+                lod,
+                alt,
+                max_error: e.generates(wanted).then_some(s.budgets[budget_slot(lod, alt)]),
+                worn_error: None,
+                plain: e.plain,
+                made: e.made.clone(),
+                stored: None,
+            };
+            count(build_mesh_lod(id, &level, &bytes, &header, None, &rig, &AtomicU8::new(0), None))
+        };
+        let build = |s: &mut MeshStreamer, id: Uuid, alt: u8| build_level(s, id, 2, alt);
+        let known = |s: &mut MeshStreamer, id: Uuid| {
+            s.entries.insert(
+                id,
+                MeshEntry {
+                    header: Some(header.clone()),
+                    stage: Stage::Known,
+                    ..Default::default()
+                },
+            );
+        };
+
+        // the setting on when the level arrives: generated first
+        let mut s = mesh_streamer();
+        s.repair = true;
+        let on = Uuid::from_u128(1);
+        known(&mut s, on);
+        assert!(s.variant_wanted(&on, 2, 1) == 0 && !s.level_varies(&on, 2) && !s.level_replaced(&on, 2));
+        let generated = build(&mut s, on, 0);
+        assert!(generated > 40, "{generated}");
+        assert!(s.level_varies(&on, 2) && s.level_replaced(&on, 2));
+        assert_eq!(s.variant_wanted(&on, 2, 1), 0);
+        // turned off: the other geometry, which is the level as uploaded
+        assert_eq!(s.variant_wanted(&on, 2, 0), 1);
+        s.repair = false;
+        assert_eq!(build(&mut s, on, 1), 8);
+        // the first one asked for again holds what it held
+        assert_eq!(build(&mut s, on, 0), generated);
+        assert!(s.variant_wanted(&on, 2, 0) == 1 && s.variant_wanted(&on, 2, 1) == 0);
+
+        // the setting off when the level arrives: as uploaded first
+        let off = Uuid::from_u128(2);
+        known(&mut s, off);
+        assert_eq!(build(&mut s, off, 0), 8);
+        assert!(s.level_varies(&off, 2) && !s.level_replaced(&off, 2));
+        assert_eq!(s.variant_wanted(&off, 2, 0), 0);
+        // turned on: the other geometry is the generated one
+        assert_eq!(s.variant_wanted(&off, 2, 1), 1);
+        s.repair = true;
+        assert_eq!(build(&mut s, off, 1), generated);
+        assert!(s.level_replaced(&off, 2));
+        assert_eq!(build(&mut s, off, 0), 8);
+
+        // the high level is built as uploaded first whatever the settings,
+        // and a dense one has lighter versions as its other geometries: for
+        // the objects that draw them (`generated`, the version their size
+        // on screen asks for), not for the close ones; each lighter as it is
+        // drawn smaller
+        for id in [on, off] {
+            assert!(s.variant_wanted(&id, 3, 1) == 0 && s.variant_wanted(&id, 3, 0) == 0);
+            let uploaded = build_level(&mut s, id, 3, 0);
+            assert!(uploaded > 12_000, "{uploaded}");
+            assert!(s.level_varies(&id, 3));
+            assert!(s.variant_wanted(&id, 3, 1) == 1 && s.variant_wanted(&id, 3, 0) == 0);
+            let lighter = build_level(&mut s, id, 3, 1);
+            assert!(lighter > 500 && lighter * 2 < uploaded, "{lighter} of {uploaded}");
+            assert!(s.variant_wanted(&id, 3, 1) == 1 && s.variant_wanted(&id, 3, 0) == 0);
+            // the coarser versions, asked for by smaller objects
+            assert_eq!(s.variant_wanted(&id, 3, 2), 2);
+            let smaller = build_level(&mut s, id, 3, 2);
+            assert!(smaller > 100 && smaller < lighter, "{smaller} of {lighter}");
+            let smallest = build_level(&mut s, id, 3, HIGH_BANDS);
+            assert!(smallest > 50 && smallest < smaller, "{smallest} of {smaller}");
+            assert_eq!(s.variant_wanted(&id, 3, HIGH_BANDS + 4), HIGH_BANDS);
+            // asked for again, each holds what it held
+            assert_eq!(build_level(&mut s, id, 3, 0), uploaded);
+            assert_eq!(build_level(&mut s, id, 3, 1), lighter);
+            assert_eq!(build_level(&mut s, id, 3, 2), smaller);
+            s.repair = !s.repair;
+        }
+        // a coarser version that had too little to lose gives way to a finer one
+        s.entries[&on].made[made_slot(3, HIGH_BANDS)].store(MADE_SAME, Ordering::Relaxed);
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS), HIGH_BANDS - 1);
+        for band in 1..=HIGH_BANDS {
+            s.entries[&on].made[made_slot(3, band)].store(MADE_SAME, Ordering::Relaxed);
+        }
+        assert_eq!(s.variant_wanted(&on, 3, HIGH_BANDS), 0);
+        s.fail(on, Duration::ZERO, false);
+        assert!(s.variant_wanted(&on, 2, 0) == 0 && !s.level_replaced(&on, 2));
+    }
+
+    /// Each variant of each level has a slot of its own, and its budget.
+    #[test]
+    fn every_variant_has_its_slot_and_budget() {
+        let mut slots = std::collections::HashSet::new();
+        for lod in 0..4u8 {
+            for alt in 0..=if lod == 3 { HIGH_BANDS } else { 1 } {
+                assert!(slots.insert(made_slot(lod, alt)), "{lod} {alt}");
+                assert!(made_slot(lod, alt) < MADE_SLOTS);
+                assert_eq!(wanted_code(lod, alt) & 3, lod);
+                assert_eq!(wanted_code(lod, alt) >> 2, alt);
+                assert!(budget_slot(lod, alt) < BUDGETS);
+            }
+        }
+        assert_eq!(slots.len(), MADE_SLOTS);
+        assert_eq!(budget_slot(1, 1), 1);
+        assert_eq!(
+            (budget_slot(3, 0), budget_slot(3, 1), budget_slot(3, HIGH_BANDS)),
+            (3, 3, BUDGETS - 1)
+        );
+    }
+
+    /// What the job draws for a poor level: a collapsed one takes the shape
+    /// of the high level back, a heavy one loses most of its triangles. The
+    /// high level, dense here, has a lighter version within its finer error.
+    #[test]
+    fn a_poor_level_is_drawn_from_generated_faces() {
+        let count = |faces: &[MeshFace]| faces.iter().map(|f| f.indices.len() / 3).sum::<usize>();
+        let id = Uuid::from_u128(5);
+        for (collapsed, lod, max_error) in [(true, 2u8, 0.002), (true, 0, 0.02), (false, 2, 0.002), (false, 0, 0.02)] {
+            let (asset, _) = crate::demo::lod_repair::asset(collapsed).expect("asset");
+            let header = aurora_assets::parse_mesh_header(&asset).expect("header");
+            let bytes = MeshBytes::whole(Arc::new(asset));
+            let level =
+                |lod: usize| aurora_assets::decode_mesh_lod(bytes.section(header.lods[lod].expect("level")).expect("held")).expect("faces");
+            let (uploaded, high) = (level(usize::from(lod)), count(&level(3)));
+            let (drawn, generated) = repaired(
+                id,
+                lod,
+                usize::from(lod),
+                &bytes,
+                &header,
+                uploaded.clone(),
+                max_error,
+                (false, false),
+            );
+            assert!(generated);
+            assert_eq!(drawn.len(), 2, "both materials keep their face");
+            let (before, after) = (count(&uploaded), count(&drawn));
+            if collapsed {
+                assert_eq!(before, 8);
+                assert!(after > 40 && after <= high >> (3 - lod), "level {lod}: {after} of {high}");
+            } else {
+                assert_eq!(before, high);
+                assert!(after * 2 < before && after > 40, "level {lod}: {after} of {before}");
+            }
+            // the high level: lightened from its own triangles, less than
+            // a level drawn smaller
+            let (top, generated) = repaired(id, 3, 3, &bytes, &header, level(3), 0.0005, (false, false));
+            assert!(generated);
+            assert_eq!(top.len(), 2, "both materials keep their face");
+            assert!(count(&top) * 2 < high && count(&top) > after, "{} of {high}, {after}", count(&top));
         }
     }
 
@@ -1614,13 +2699,24 @@ mod tests {
         let bytes = e.bytes.clone();
         let invalid = e.invalid_lods.clone();
         let bad_header = e.header.clone().unwrap();
+        // level 1 as uploaded
+        let level = Level {
+            lod: 1,
+            alt: 0,
+            max_error: None,
+            worn_error: None,
+            plain: true,
+            made: Arc::default(),
+            stored: None,
+        };
+        let rig = crate::scene::avatar::AvatarLibrary::load().rig.clone();
         assert!(matches!(
-            build_mesh_lod(id, 1, &bytes, &bad_header, None, &invalid, None),
+            build_mesh_lod(id, &level, &bytes, &bad_header, None, &rig, &invalid, None),
             JobResult::GeometryFailed { .. }
         ));
         assert_eq!(meshes.face_count(&id), None);
         meshes.insert_local(id, whole, header, None);
-        let _ = build_mesh_lod(id, 1, &bytes, &bad_header, None, &invalid, None);
+        let _ = build_mesh_lod(id, &level, &bytes, &bad_header, None, &rig, &invalid, None);
         assert_eq!(
             meshes.face_count(&id),
             Some(5),
@@ -1957,6 +3053,14 @@ mod tests {
         s.on_fetch(failed(key, 404), &jobs);
         assert!(s.failed(&missing));
         assert!(s.describe(&missing).starts_with("unavailable"), "{}", s.describe(&missing));
+        // the asset CDN's 403 for a key it does not hold is the same
+        // missing asset, asked again in ten minutes, not in a few seconds
+        // as a transient error (#1859)
+        let refused = Uuid::from_u128(5);
+        let key = mesh_fetching(&mut s, refused);
+        s.on_fetch(failed(key, 403), &jobs);
+        assert!(s.failed(&refused));
+        assert!(s.entries[&refused].retry_at.expect("retry time") - Instant::now() > Duration::from_secs(590));
         // a transient error is retried: expected until the fourth failure
         let flaky = Uuid::from_u128(2);
         for attempt in 1..=4 {
@@ -2015,10 +3119,11 @@ mod tests {
         let asset = rigged_asset(&lib);
         let mut s = mesh_streamer();
         let id = Uuid::from_u128(1);
-        // (403: what the fetcher does not retry itself)
+        // (401: what the fetcher does not retry itself, and not a missing
+        // asset, which 403 is since #1859)
         for _ in 0..=EXPECTED_FAILURES {
             let key = mesh_fetching(&mut s, id);
-            s.on_fetch(failed(key, 403), &jobs);
+            s.on_fetch(failed(key, 401), &jobs);
         }
         assert!(s.failed(&id), "its wearer no longer waits for it");
         let wait = s.entries[&id].retry_at.expect("retry time") - Instant::now();

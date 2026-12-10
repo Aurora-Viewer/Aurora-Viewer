@@ -2214,3 +2214,37 @@ fn retiring_material_rows_keeps_texture_receipts_for_the_rest_of_the_batch() {
     assert_eq!(imports.total(&prices()), Some(0));
     assert_eq!(imports.uploaded[&key].item.asset_id, asset);
 }
+
+/// A material's maps are uploaded by what they hold (Alchemy's
+/// `LLMaterialEditor`): base colour and emissive as colour, the normal map as
+/// a normal map and lossless, metallic-roughness as data. The same picture
+/// in a colour slot and in the normal slot is two uploads.
+#[test]
+fn a_material_s_maps_are_uploaded_by_what_they_hold() {
+    use aurora_assets::j2k::TextureContent;
+    let options = import_texture::Options::default();
+    let contents: Vec<_> = (0..4).map(|slot| map_options(options, slot).content).collect();
+    assert_eq!(
+        contents,
+        [
+            TextureContent::Colour,
+            TextureContent::Normal,
+            TextureContent::Data,
+            TextureContent::Colour
+        ]
+    );
+    assert!(import_texture::lossless(1024, 1024, map_options(options, 1)));
+    assert!(!import_texture::lossless(1024, 1024, map_options(options, 0)));
+    let map = LocalImage {
+        path: None,
+        key: Uuid::new_v4(),
+        name: "Shared".into(),
+        pixels: image(4, 4),
+        asset: None,
+        empty_alpha: false,
+    };
+    let key = |slot| map.upload_key(map_options(options, slot));
+    assert_eq!(key(0), key(3));
+    assert_ne!(key(0), key(1));
+    assert_ne!(key(1), key(2));
+}
