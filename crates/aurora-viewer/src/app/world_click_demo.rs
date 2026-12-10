@@ -138,7 +138,7 @@ impl App {
                     .find(|(_, o)| (o.full_id == self.world.agent_id) != mode.contains("other"))
                     .and_then(|(idx, _)| Scene::object_transform(&self.world, idx, Instant::now(), 0))
                     .and_then(|(pos, _, _)| self.build.cam.project_px(pos + Vec3::Z * 0.4))
-            } else if mode.starts_with("photo-hud") {
+            } else if mode.starts_with("photo-hud") || mode == "hud-plain" {
                 self.scene.lists.hud_view.map(|view| view.pixel(Vec3::new(0.0, 0.18, 0.028)).into())
             } else if mode == "ground" {
                 // the plaza's floor, below the avatar
@@ -470,6 +470,24 @@ impl App {
             return;
         }
         if mode == "ground" {
+            return;
+        }
+        if mode == "hud-plain" {
+            // the demo HUDs without their touch scripts, over a vehicle
+            // that took the left button (#6228): the press must reach it
+            self.settings.show_huds = true;
+            for mut event in crate::demo::hud::events() {
+                if let NetEvent::ObjectUpdates { objects, .. } = &mut event {
+                    for o in objects {
+                        o.update_flags &= !ui::context::flags::HANDLE_TOUCH;
+                        o.click_action = crate::interaction::code::NONE;
+                    }
+                }
+                self.world.apply(event);
+            }
+            use aurora_net::control::{LBUTTON_DOWN, LBUTTON_UP};
+            self.world
+                .apply(NetEvent::ScriptControlChange(vec![(true, LBUTTON_DOWN | LBUTTON_UP, true)]));
             return;
         }
         if mode.starts_with("worn-") {
