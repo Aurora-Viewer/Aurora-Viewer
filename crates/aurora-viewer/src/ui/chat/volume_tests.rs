@@ -98,6 +98,7 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                             compact_notices: false,
                             usernames: true,
                             menu: None,
+                            plain: None,
                             bubbles: (renderer == 2).then_some(true),
                             previews: None,
                             moderators: None,
