@@ -6946,6 +6946,7 @@ ui-options-camera-exit-with-mouse-wheel = Quitter avec la molette
 ui-contacts-leave-group = Quitter le groupe
 ui-contacts-leave-group-2 = Quitter le groupe '{ $n }' ?
 ui-inventory-controls-exit-linked-mode = Quitter les liens
+ui-inventory-controls-clear-filters = Effacer les filtres
 ui-options-shortcuts = Raccourcis
 ui-options-search-shortcuts = Rechercher une action, une catégorie ou une touche…
 ui-options-clear-shortcut-search = Effacer la recherche de raccourcis
