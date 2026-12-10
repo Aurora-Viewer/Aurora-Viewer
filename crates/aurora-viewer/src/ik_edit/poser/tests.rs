@@ -3620,3 +3620,17 @@ fn hand_presets_turn_each_finger_as_the_legacy_viewer_does() {
         }
     }
 }
+
+#[test]
+fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
+    // #3115: "3,85" kept the 3
+    assert_eq!(controls::typed_number("-3.85"), Some(-3.85));
+    assert_eq!(controls::typed_number("-3,85"), Some(-3.85));
+    assert_eq!(controls::typed_number("3,85"), Some(3.85));
+    assert_eq!(controls::typed_number(" 0 ,06 "), Some(0.06));
+    assert_eq!(controls::typed_number("\u{2212}3,5"), Some(-3.5));
+    assert_eq!(controls::typed_number("12"), Some(12.0));
+    assert_eq!(controls::typed_number("1,2,3"), None);
+    assert_eq!(controls::typed_number("abc"), None);
+    assert_eq!(controls::typed_number(""), None);
+}

@@ -155,10 +155,111 @@ static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 /// `pause_presenter`): wgpu waits for the whole device when it makes a
 /// swapchain again, which no queue may be used beside.
 pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+    let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    configure_locked(surface, device, config);
+}
+
+/// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
+/// paused, the surface configured (also [`configure_main`]'s).
+fn configure_locked(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
     RECREATIONS.fetch_add(1, Ordering::Relaxed);
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     let _paused = crate::dlss::pause_presenter();
     surface.configure(device, config);
+}
+
+/// [`configure`], and whether wgpu took the configuration. A surface whose
+/// first configuration failed must never be drawn: wgpu gives it no error
+/// handler, and `get_current_texture` on it then panics instead of returning
+/// an error (wgpu `CoreSurface::configure` sets the surface's error sink only
+/// on success; #5341, #5343). Only a refusal on a working device is an error
+/// here: wgpu-core's `ConfigureSurfaceError` gives a validation error for a
+/// swapchain the surface will not take (`InvalidSurface`, its format, view
+/// formats, colour space, size, presentation or alpha mode, usage, queue
+/// family) and for `GpuWaitTimeout`, work another thread submitted during
+/// its wait, which a later try could pass: the window goes back inside all
+/// the same. Every other refusal, out-of-memory included, loses the device
+/// (wgpu-core `handle_hal_error`) and gives `Ok`:
+/// the device-lost flag then stops every draw, and the recovery leaves the
+/// surface to the process (`Surfaces::leak`). That surface must not be
+/// dropped here, as a swapchain made before the refusal may still hold it.
+///
+/// wgpu waits for the device inside `configure`, and when it then refuses
+/// the swapchain, it drops the buffer-map and work-done callbacks that wait
+/// made due instead of calling them (wgpu-core `configure_surface`): a
+/// readback the viewer goes on with would wait for ever. The same wait made
+/// first calls them, and leaves `configure`'s own only what another thread
+/// submits in between (the whole fix is in wgpu). That wait goes through
+/// [`DeviceLost::poll_with`](crate::device_lost::DeviceLost::poll_with), as
+/// wgpu panics in `poll` on a lost device: a device lost before or during it
+/// gives `Ok` without a configuration, left to the recovery as above.
+pub(crate) fn try_configure(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), String> {
+    match lost.poll_with(device, wgpu::PollType::wait_indefinitely()) {
+        None => return Ok(()),
+        Some(Err(e)) => log::warn!("the wait before a swapchain: {e}"),
+        Some(Ok(_)) => {}
+    }
+    let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    configure(surface, device, config);
+    match pollster::block_on(refused.pop()) {
+        None => Ok(()),
+        Some(e) => Err(format!("its swapchain could not be made: {e}")),
+    }
+}
+
+/// [`configure`] for the main window's surface (the renderer's own; not the
+/// interface windows shown outside it nor the VR mirror): its size and
+/// recreations are what frame generation's pacing thread checks before
+/// presenting on that swapchain (frame_gen_present.rs).
+pub(crate) fn configure_main(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+    let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    MAIN_RECREATIONS.fetch_add(1, Ordering::Relaxed);
+    MAIN_SIZE.store((u64::from(config.width) << 32) | u64::from(config.height), Ordering::Relaxed);
+    MAIN_OUTDATED.store(false, Ordering::Relaxed);
+    configure_locked(surface, device, config);
+}
+
+/// Held while a surface is configured, and by frame generation's pacing
+/// thread while it presents on the main window's swapchain itself
+/// (frame_gen_present.rs): the swapchain is never replaced under it.
+pub(crate) static SWAPCHAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The main window's size as last configured (width << 32 | height).
+static MAIN_SIZE: AtomicU64 = AtomicU64::new(0);
+
+/// The main window's swapchain recreations.
+static MAIN_RECREATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The main window's swapchain said it is out of date to a present the
+/// render thread does not make (frame generation's pacing thread): the
+/// render thread configures it again (`take_main_outdated`).
+static MAIN_OUTDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The main window's size as last configured.
+pub(crate) fn main_size() -> (u32, u32) {
+    let v = MAIN_SIZE.load(Ordering::Relaxed);
+    ((v >> 32) as u32, v as u32)
+}
+
+/// The main window's swapchain recreations since the start.
+pub(crate) fn main_recreations() -> u64 {
+    MAIN_RECREATIONS.load(Ordering::Relaxed)
+}
+
+/// The main window's swapchain is out of date (a present elsewhere saw it).
+pub(crate) fn main_outdated() {
+    MAIN_OUTDATED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the main window's swapchain was said out of date since its last
+/// configuration (and the flag taken).
+pub(crate) fn take_main_outdated() -> bool {
+    MAIN_OUTDATED.swap(false, Ordering::Relaxed)
 }
 
 /// Swapchain recreations since the start.

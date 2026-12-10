@@ -344,7 +344,8 @@ fn capture_button(ui: &mut egui::Ui, p: &Palette, s: &BuildSettings, rect: egui:
 /// (human requests, 2026-11-25) have no "Copy selection", and its own
 /// placement options for every shape it makes (`BuildSettings::
 /// create_centers`); "Copy prim rotation" and "Align to surface" are one
-/// or the other.
+/// or the other. Then whether it opens and closes with the main window
+/// (human request, 2026-12-01).
 /// True when "Keep creating" was just turned on.
 fn create_options(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, legacy: bool) -> bool {
     let mut kept = false;
@@ -419,6 +420,15 @@ fn create_options(ui: &mut egui::Ui, p: &Palette, s: &mut BuildSettings, legacy:
             ) {
                 s.create_aligns = v;
                 s.create_rotates &= !v;
+            }
+            // the window and the main one (tool_windows.rs), whatever the shape
+            let opens = aurora_i18n::tr!("build-create-open-build-too");
+            if let Some(v) = check(ui, p, s.create_opens_main, false, opens, true) {
+                s.create_opens_main = v;
+            }
+            let closes = aurora_i18n::tr!("build-create-close-with-build");
+            if let Some(v) = check(ui, p, s.create_closes_with_main, false, closes, true) {
+                s.create_closes_with_main = v;
             }
         }
         // tree_grass_combo (FIRE-7802)

@@ -529,7 +529,12 @@ fn description_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wo
                 .color(p.muted_dim),
         );
     } else {
-        ui.add(egui::Label::new(RichText::new(desc).size(12.5).color(p.muted)).wrap());
+        // selectable, like Firestorm's description field (#5416)
+        ui.add(
+            egui::Label::new(RichText::new(desc).size(12.5).color(p.muted))
+                .wrap()
+                .selectable(true),
+        );
     }
     ui.add_space(10.0);
 
@@ -557,7 +562,11 @@ fn description_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wo
         galley.size().y
     };
     let (rect, _) = ui.allocate_exact_size(Vec2::new(width, shown), egui::Sense::hover());
-    ui.painter_at(rect).galley(rect.min, galley, p.muted);
+    // selectable, as LLPanelLandCovenant's read-only text editor (#5416);
+    // the excerpt clipped to its height
+    let mut text = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    text.set_clip_rect(rect.intersect(ui.clip_rect()));
+    text.add(egui::Label::new(egui::WidgetText::Galley(galley)).selectable(true));
     if long && !s.covenant_open {
         fade(ui, p, rect);
     }
@@ -733,9 +742,14 @@ fn region_link(ui: &mut egui::Ui, p: &Palette) {
     }
 }
 
-/// A value of the information card.
+/// A value of the information card: selectable and copyable, as the
+/// read-only fields of Firestorm's About Land are (#5416).
 fn value(ui: &mut egui::Ui, p: &Palette, text: impl Into<String>) -> egui::Response {
-    ui.add(egui::Label::new(RichText::new(text.into()).size(12.5).color(p.ink)).truncate())
+    ui.add(
+        egui::Label::new(RichText::new(text.into()).size(12.5).color(p.ink))
+            .truncate()
+            .selectable(true),
+    )
 }
 
 /// What the header shows of the owner's capacity: "10 500 / 15 000" and

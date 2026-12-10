@@ -2747,3 +2747,58 @@ fn live_rows_on_the_grids_clock_consume_their_service_copies() {
     logged.legacy_wall_time = Some(f64::from(corrected[1].log_timestamp.unwrap_or(0) / 60 * 60) - 8.0 * 3600.0);
     assert!(filter(&[logged], &corrected).is_empty());
 }
+
+/// #4233, a computer whose clock is right: a slow login read the grid's
+/// clock 8 s early, so a receipt stamped with it falls 8 s ahead of its
+/// service row, outside the 5 s the receipt window allows, and the row
+/// shows again. Once a quick reply of the grid refines the reading
+/// (`ui::bars::clock`; a held event queue poll would not), the same
+/// receipt consumes it. The window itself is LL viewer 26.5's, unchanged.
+#[test]
+fn a_receipt_on_the_refined_grid_clock_consumes_its_service_copy() {
+    use crate::ui::bars::clock::{GridClock, GridReading};
+    use std::time::{Duration, Instant};
+    let grid = 1_795_068_780; // 2026-11-19 06:13:00 UTC
+    let received = Hm {
+        from_id: Some(RESIDENT),
+        from: "Example Resident".to_owned(),
+        message: "are you there?".to_owned(),
+        timestamp: Some(grid),
+        ..Hm::default()
+    };
+    let archive = vec![service_copy(&received, FIRST)];
+    // delivered as the grid records it, on a computer whose clock is right
+    let receipt_at = |correction: i64| {
+        let now = (i64::from(grid) + correction) as u32;
+        let mut timestamp = 0;
+        let context = capture_live_message(&received.message, &mut timestamp, &incoming_context(None, true), now);
+        let mut receipt = live_copy(&received);
+        receipt.timestamp = Some(timestamp as i32);
+        record_live_message(&mut receipt, &context, now);
+        vec![receipt]
+    };
+    let t0 = Instant::now();
+    let mut clock = GridClock::new();
+    let login = clock.login(t0, -8);
+    assert_eq!(filter(&archive, &receipt_at(login)), archive);
+    // a held event queue poll stamped as it arrived changes nothing
+    let sent_ms = i64::from(grid) * 1000 - 60_000;
+    let held = GridReading {
+        sent_ms,
+        received_ms: sent_ms + 25_000,
+        round_trip_ms: 25_000,
+        date_ms: sent_ms,
+        source: aurora_net::caps::GridReply::EventQueue,
+    };
+    assert!(clock.reply(t0 + Duration::from_secs(25), held).is_none());
+    // a Chat Service reply in 0.3 s
+    let quick = GridReading {
+        received_ms: sent_ms + 300,
+        round_trip_ms: 300,
+        source: aurora_net::caps::GridReply::ChatService,
+        ..held
+    };
+    let (refined, _) = clock.reply(t0 + Duration::from_secs(30), quick).expect("a quick reply");
+    assert_eq!(refined, 0);
+    assert!(filter(&archive, &receipt_at(refined)).is_empty());
+}

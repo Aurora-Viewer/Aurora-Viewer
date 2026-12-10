@@ -53,22 +53,145 @@ fn chat_header_username_follows_preferences_and_saved_names_stay_frozen() {
         None,
     );
     let mut message = line("Jane", JANE, ChatKind::Im, "/me waves");
-    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane (janedoe)");
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane", true), "Jane (janedoe)");
     assert_eq!(
         super::line_body(&message, &super::sender_name(&h.world, "", &message)).0,
         "Jane waves"
     );
     message.origin = Origin::Log;
-    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane", true), "Jane");
     // a private conversation's history line: its name resolves, its header
     // keeps the short form
     message.private_history = true;
     assert!(super::cached_line_sender(&h.world, &message).is_some());
-    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane", true), "Jane");
     message.private_history = false;
     message.origin = Origin::Live;
+    // Preferences › Chat's switch off: the display name alone
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane", false), "Jane");
     h.world.social.avatar_names.options.show_usernames = false;
-    assert_eq!(super::chat_header_name(&h.world, &message, "Jane"), "Jane");
+    assert_eq!(super::chat_header_name(&h.world, &message, "Jane", true), "Jane");
+}
+
+/// Preferences › Chat's username switch, off: no message header of any
+/// style names "bobdoe" (a conference's, where Bubbles names its senders
+/// too), while Jane's 1:1 top bar still names "janedoe" in the workspace
+/// styles, and the name options (name tags) are untouched.
+#[test]
+fn chat_switch_hides_usernames_from_message_headers_only() {
+    for style in ALL {
+        let mut h = H::new(style);
+        usernames_on(&mut h.world);
+        let count = |h: &H, user: &str| h.texts.iter().filter(|t| t.source.contains(user)).count();
+        h.open(Some(MEETING));
+        h.settle();
+        let shown = count(&h, "bobdoe");
+        h.st.hide_usernames = true;
+        h.settle();
+        let hidden = count(&h, "bobdoe");
+        assert!(shown >= 1, "{style:?}: the switch on names the username in a header");
+        assert_eq!(hidden, 0, "{style:?}: a message header still names the username");
+        if style != ChatStyle::Legacy {
+            h.open(Some(JANE));
+            h.settle();
+            assert!(count(&h, "janedoe") >= 1, "{style:?}: the top bar lost the username");
+        }
+        let jane = h.world.social.avatar_names.get(&JANE).expect("Jane's name");
+        let options = h.world.social.avatar_names.options;
+        assert_eq!(
+            jane.tag_lines(&options).1.as_deref(),
+            Some("janedoe"),
+            "{style:?}: name tags keep it"
+        );
+    }
+}
+
+/// Jane and Bob with display names, and the name options that show
+/// their usernames (Avatars › Names › … with username).
+fn usernames_on(world: &mut World) {
+    let names = &mut world.social.avatar_names;
+    names.options.legacy_format = false;
+    names.options.use_display_names = true;
+    names.options.show_usernames = true;
+    names.on_display_names(
+        &[
+            aurora_net::AvatarNameData {
+                id: JANE,
+                username: "janedoe".into(),
+                display_name: "Jane".into(),
+                ..Default::default()
+            },
+            aurora_net::AvatarNameData {
+                id: BOB,
+                username: "bobdoe".into(),
+                display_name: "Bob".into(),
+                ..Default::default()
+            },
+        ],
+        &[],
+        None,
+    );
+}
+
+/// The names chat paints outside the message headers follow the switch
+/// too: the lines and cards over the world (`overlay_name`), and the
+/// cards and alerts of a conversation (`World::chat_name`). Only a
+/// resident's exact complete name loses its username: an RLVa stand-in,
+/// an object named like a resident and a name without a username stay.
+#[test]
+fn chat_switch_drops_usernames_outside_the_headers() {
+    let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+    usernames_on(&mut world);
+    let say = aurora_net::ChatType::Normal;
+    let nearby = line("Jane (janedoe)", JANE, ChatKind::Local(say), "hi");
+    let im = line("Jane (janedoe)", JANE, ChatKind::Im, "hi");
+    let stand_in = line("Someone", JANE, ChatKind::Local(say), "hi");
+    let object = line("Jane (janedoe)", JANE, ChatKind::Object(say), "hi");
+    assert_eq!(super::overlay_name(&world, &nearby), "Jane (janedoe)", "the switch on keeps it");
+    assert_eq!(world.chat_name(&JANE, "Jane (janedoe)"), "Jane (janedoe)");
+    world.chat_hide_usernames = true;
+    assert_eq!(super::overlay_name(&world, &nearby), "Jane");
+    assert_eq!(super::overlay_name(&world, &im), "Jane");
+    // the lines and pills over the world lay their names out with it
+    let p = crate::theme::Theme::default().palette();
+    let ctx = egui::Context::default();
+    for (l, look) in [
+        (&nearby, super::JobLook::Line),
+        (&im, super::JobLook::Line),
+        (&nearby, super::JobLook::Compact),
+    ] {
+        let job = super::line_job(&ctx, l, &p, &world, &mut std::collections::HashSet::new(), 800.0, 14.0, false, look);
+        assert!(
+            job.job.text.contains("Jane") && !job.job.text.contains("janedoe"),
+            "{}",
+            job.job.text
+        );
+    }
+    assert_eq!(world.chat_name(&JANE, "Jane (janedoe)"), "Jane", "a card's or an alert's name");
+    assert_eq!(super::overlay_name(&world, &stand_in), "Someone", "a stand-in is never resolved");
+    assert_eq!(
+        world.chat_name(&BOB, "Jane (janedoe)"),
+        "Jane (janedoe)",
+        "another resident's name stays"
+    );
+    assert_eq!(super::overlay_name(&world, &object), "Jane (janedoe)", "an object's name stays");
+    world.social.avatar_names.options.show_usernames = false;
+    assert_eq!(world.chat_name(&JANE, "Jane"), "Jane", "no username to drop");
+}
+
+/// The switch is off by default (the human's decision of 2026-12-03),
+/// for a new settings file and for an older one without the key, through
+/// the copy the app makes into `ChatUi` every frame.
+#[test]
+fn usernames_hidden_by_default_and_for_an_older_settings_file() {
+    let fresh = crate::settings::Settings::default();
+    assert!(super::hides_usernames(fresh.chat_show_usernames), "a new settings file shows them");
+    let older: crate::settings::Settings = serde_json::from_str("{}").expect("an empty settings file");
+    assert!(
+        super::hides_usernames(older.chat_show_usernames),
+        "an older settings file shows them"
+    );
+    assert!(!super::hides_usernames(true), "the switch turned on hides them");
 }
 
 #[test]
@@ -922,7 +1045,7 @@ fn an_objects_full_size_line_offers_to_ignore_it_in_every_style() {
             let at = h.text_rect(if on_name { "Worn Thing" } else { "a word from an object" }).center();
             h.right_click(at);
             assert!(h.painted(aurora_i18n::tr!("ui-context-inspect-2")), "{style:?} {on_name}: inspect");
-            h.press_text(aurora_i18n::tr!("common-ignore"));
+            h.press_text(aurora_i18n::tr!("common-block"));
             let asked = crate::ui::context::take_requests(&h.frames.ctx);
             assert!(
                 asked.iter().any(
@@ -990,10 +1113,10 @@ fn the_name_keeps_its_input_when_the_text_wraps_under_it() {
             let mut h = fresh();
             h.right_click(name.center());
             assert!(h.painted(aurora_i18n::tr!("common-view-profile")), "{case}: the name's menu");
-            // a drag across the whole text: the transcript's line, no more
+            // a drag across the whole text: the text, never the time and
+            // name (#5416)
             let mut h = fresh();
-            let message = line("Jane", JANE, ChatKind::Im, said);
-            let expected = format!("{}{said}", super::copy_prefix(&message, &message.from));
+            let expected = said.to_owned();
             let (from, to) = (
                 egui::pos2(text.left() + 1.0, text.top() + 6.0),
                 egui::pos2(text.right() + 2.0, text.bottom() - 4.0),
@@ -1020,8 +1143,8 @@ fn the_name_keeps_its_input_when_the_text_wraps_under_it() {
 
 /// A double click on the first or the last word of a message, then Ctrl+C,
 /// copies that word alone: not the line's "[time] Name: " prefix, nor the
-/// whole message. A third click copies the message as a drag from the start
-/// of its line does, with the prefix.
+/// whole message. A third click copies the message as a drag does: its text
+/// alone, never its time and sender (#5416).
 #[test]
 fn a_double_clicked_word_is_copied_alone() {
     for style in [ChatStyle::Aurora, ChatStyle::Compact] {
@@ -1034,7 +1157,6 @@ fn a_double_clicked_word_is_copied_alone() {
             ] {
                 let mut h = H::new(style);
                 let message = line("Jane", JANE, ChatKind::Im, said);
-                let prefixed = format!("{}{said}", super::copy_prefix(&message, &message.from));
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = [message].into();
                 } else {
@@ -1061,7 +1183,7 @@ fn a_double_clicked_word_is_copied_alone() {
                 });
                 assert_eq!(copied.as_deref(), Some(word), "{style:?}, {conversation:?}, {said:?}");
                 // a third click selects the whole paragraph, copied as a drag
-                // from the start of the line: with the "[time] Name: " prefix
+                // over it: the text alone
                 h.frame(vec![button(true)]);
                 h.frame(vec![button(false)]);
                 h.settle();
@@ -1069,24 +1191,22 @@ fn a_double_clicked_word_is_copied_alone() {
                     egui::OutputCommand::CopyText(t) => Some(t),
                     _ => None,
                 });
-                assert_eq!(copied, Some(prefixed), "{style:?}, {conversation:?}, {said:?}");
+                assert_eq!(copied.as_deref(), Some(said), "{style:?}, {conversation:?}, {said:?}");
             }
         }
     }
 }
 
-/// A triple click on a message of two paragraphs, then Ctrl+C: the first
-/// paragraph is copied with the line's "[time] Name: " prefix, the one after
-/// the line break without it.
+/// A triple click on a message of two paragraphs, then Ctrl+C: each
+/// paragraph alone, never the line's "[time] Name: " prefix (#5416).
 #[test]
-fn a_triple_clicked_paragraph_after_a_line_break_is_copied_without_the_prefix() {
+fn a_triple_clicked_paragraph_is_copied_without_the_prefix() {
     let said = "first paragraph\nsecond one";
     for style in [ChatStyle::Aurora, ChatStyle::Compact] {
         for conversation in [None, Some(JANE)] {
             let message = line("Jane", JANE, ChatKind::Im, said);
-            let prefix = super::copy_prefix(&message, &message.from);
             // the upper and the lower row of the message
-            for (row, expected) in [(0.25, format!("{prefix}first paragraph")), (0.75, "second one".into())] {
+            for (row, expected) in [(0.25, "first paragraph".to_owned()), (0.75, "second one".into())] {
                 let mut h = H::new(style);
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = [message.clone()].into();
@@ -1128,11 +1248,8 @@ fn selected_messages_copy_from_the_menu_even_after_eviction() {
                     line("Jane", JANE, ChatKind::Im, "first selected message"),
                     line("Bob", BOB, ChatKind::Im, "second selected message"),
                 ];
-                let expected = messages
-                    .iter()
-                    .map(|l| format!("{}{}", super::copy_prefix(l, &l.from), l.text))
-                    .collect::<Vec<_>>()
-                    .join("\n");
+                // a drag's copy: the texts, never the times and names (#5416)
+                let expected = messages.iter().map(|l| l.text.to_string()).collect::<Vec<_>>().join("\n");
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = messages.into();
                 } else {
@@ -1648,7 +1765,7 @@ fn incoming_messages_keep_chat_context_menus_open() {
                     body.rect.center()
                 };
                 h.right_click(at);
-                let block = aurora_i18n::tr!("common-ignore");
+                let block = aurora_i18n::tr!("common-block");
                 assert!(h.painted(block), "{style:?}, older={older}, sender={sender}: menu opened");
                 let position = h.text_rect(&original);
                 for i in 0..20 {
@@ -1712,7 +1829,7 @@ fn incoming_messages_keep_short_chat_context_menus_open() {
             h.world
                 .conversation_line(GROUP, line("Jane", JANE, ChatKind::Im, &format!("short incoming {i}")));
             h.frame(Vec::new());
-            assert!(h.painted(aurora_i18n::tr!("common-ignore")), "{style:?}: sender menu stays open");
+            assert!(h.painted(aurora_i18n::tr!("common-block")), "{style:?}: sender menu stays open");
             assert_eq!(
                 h.text_rect("hi builders"),
                 original,
@@ -1884,7 +2001,7 @@ fn incoming_messages_keep_evicted_chat_context_menu_targets() {
             );
             h.settle();
             assert!(
-                h.painted(aurora_i18n::tr!("common-ignore")),
+                h.painted(aurora_i18n::tr!("common-block")),
                 "{style:?}, sender={sender}: menu survives eviction"
             );
             assert!(
@@ -1895,7 +2012,7 @@ fn incoming_messages_keep_evicted_chat_context_menu_targets() {
                 !h.painted("busy incoming 2099"),
                 "{style:?}: eviction does not resume automatic following"
             );
-            h.press_text(aurora_i18n::tr!("common-ignore"));
+            h.press_text(aurora_i18n::tr!("common-block"));
             assert!(
                 crate::ui::context::take_requests(&h.frames.ctx)
                     .iter()
@@ -1922,7 +2039,7 @@ fn dragging_the_conversation_closes_its_context_menu() {
             h.open(Some(GROUP));
             let at = h.text_rect(if sender { "Jane" } else { "hi builders" }).center();
             h.right_click(at);
-            assert!(h.painted(aurora_i18n::tr!("common-ignore")), "{style:?}: menu opened");
+            assert!(h.painted(aurora_i18n::tr!("common-block")), "{style:?}: menu opened");
             let window = h.frames.ctx.memory(|m| m.area_rect(egui::Id::unique("conversations")).unwrap());
             let grab = h
                 .shown(egui::Id::unique("conversations").with("title_double_click"))
@@ -1948,7 +2065,7 @@ fn dragging_the_conversation_closes_its_context_menu() {
                 !egui::Popup::is_any_open(&h.frames.ctx),
                 "{style:?}: dragging dismisses the menu before release"
             );
-            assert!(!h.painted(aurora_i18n::tr!("common-ignore")), "{style:?}: no menu is left behind");
+            assert!(!h.painted(aurora_i18n::tr!("common-block")), "{style:?}: no menu is left behind");
         }
     }
 }
@@ -1980,7 +2097,7 @@ fn resizing_the_conversation_closes_its_context_menu() {
                 h.open(Some(GROUP));
                 let at = h.text_rect(if sender { "Jane" } else { "hi builders" }).center();
                 h.right_click(at);
-                let menu_label = aurora_i18n::tr!("common-ignore");
+                let menu_label = aurora_i18n::tr!("common-block");
                 assert!(h.painted(menu_label), "{style:?}, sender={sender}, {edge}: menu opened");
                 let window = || {
                     h.frames
@@ -2121,6 +2238,56 @@ fn a_click_away_closes_the_pickers() {
         assert!(h.st.gif_open, "{style:?}: a click in the GIF picker keeps it");
         h.at(away);
         assert!(!h.st.gif_open, "{style:?}: a click away closes the GIF picker");
+    }
+}
+
+/// What turns the recent emojis' row from the field, in every style
+/// (Preferences › Chat): the right click on the emoji button by default,
+/// with no arrow; the arrow before the emoji button; or neither. The emoji
+/// button's left click opens its picker whatever the choice, and its right
+/// click never does.
+#[test]
+fn the_emoji_buttons_right_click_or_the_arrow_turns_the_recent_emojis() {
+    use crate::settings::RecentEmojisToggle;
+    for style in ALL {
+        for control in [RecentEmojisToggle::RightClick, RecentEmojisToggle::Arrow, RecentEmojisToggle::Off] {
+            let mut h = H::new(style);
+            h.st.recent_emojis.control = control;
+            h.open(Some(JANE));
+            let (emoji_button, arrow) = if style.workspace() {
+                (control_id("box-mood-smile-filled"), control_id("box-chevron-up"))
+            } else {
+                (classic_id("mood-smile-filled"), classic_id("chevron-up"))
+            };
+            assert_eq!(
+                h.shown(arrow).is_some(),
+                control == RecentEmojisToggle::Arrow,
+                "{style:?}, {control:?}: the arrow is drawn with its choice alone"
+            );
+            let pos = h
+                .shown(emoji_button)
+                .unwrap_or_else(|| panic!("{style:?}: the emoji button"))
+                .center();
+            let button = |pressed| egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: Default::default(),
+            };
+            h.frame(vec![egui::Event::PointerMoved(pos)]);
+            h.frame(vec![button(true)]);
+            h.frame(vec![button(false)]);
+            h.settle();
+            assert_eq!(
+                h.st.recent_emojis.take_toggle(),
+                control == RecentEmojisToggle::RightClick,
+                "{style:?}, {control:?}: the right click turns the row"
+            );
+            assert!(!h.st.emoji_open, "{style:?}, {control:?}: the right click opens no picker");
+            h.press(emoji_button);
+            assert!(h.st.emoji_open, "{style:?}, {control:?}: the left click opens the picker");
+            assert!(!h.st.recent_emojis.take_toggle(), "{style:?}, {control:?}: and leaves the row");
+        }
     }
 }
 
