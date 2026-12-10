@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llattachmentsmgr.cpp, newview/llattachmentsmgr.h,
+//   llinventory/llfoldertype.cpp, llinventory/llfoldertype.h,
+//   llinventory/llinventory.cpp, newview/llinventorybridge.cpp,
+//   newview/llinventoryfunctions.cpp, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, newview/lloutfitgallery.cpp,
+//   newview/lloutfitgallery.h, newview/llviewerinventory.cpp,
+//   llappearance/llwearabledata.cpp, llappearance/llwearabledata.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Outfit selection and COF changes, port of LLAppearanceMgr::updateCOF,
 //! updateIsDirty and makeNewOutfitLinks (indra/newview/llappearancemgr.cpp,
 //! originally LGPL 2.1). Required body parts survive an outfit replacement.
@@ -1713,9 +1737,12 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
         .insert(my, folder(my, inv.root, aurora_i18n::tr!("common-my-outfits"), FT_MY_OUTFITS));
     inv.folders
         .insert(cof, folder(cof, inv.root, aurora_i18n::tr!("common-current-outfit"), 46));
-    let trash = system_folder(inv, 14).unwrap_or_else(|| Uuid::from_u128(706));
-    inv.folders
-        .insert(trash, folder(trash, inv.root, aurora_i18n::tr!("common-trash"), 14));
+    // AURORA_DEMO_INVENTORY=new-account: no Trash, the viewer makes it (#5057)
+    if !crate::demo::new_account() {
+        let trash = system_folder(inv, 14).unwrap_or_else(|| Uuid::from_u128(706));
+        inv.folders
+            .insert(trash, folder(trash, inv.root, aurora_i18n::tr!("common-trash"), 14));
+    }
     for (id, name) in outfits.iter().zip([
         aurora_i18n::tr!("world-appearance-empty"),
         aurora_i18n::tr!("world-appearance-cop"),

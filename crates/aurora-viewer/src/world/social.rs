@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   newview/llcallingcard.cpp, newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llimview.cpp,
+//   llinventory/lluserrelations.cpp, newview/llviewermenu.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Friends, name cache and instant-message sessions.
 
 use super::ChatLine;
@@ -83,6 +100,8 @@ pub struct Social {
     /// since their last start: FSFloaterIM::processIMTyping, cleared by
     /// IM_TYPING_STOP, their message or OTHER_TYPING_TIMEOUT.
     typing: HashMap<Uuid, std::time::Instant>,
+    /// Grants of rights to friends waiting for the server's answer.
+    pub rights_sync: super::friend_rights::RightsSync,
 }
 
 /// How long a resident's "is typing" lasts without a new start
@@ -219,6 +238,7 @@ impl Social {
     pub fn end_friendship(&mut self, id: &Uuid) -> bool {
         let before = self.friends.len();
         self.friends.retain(|f| f.id != *id);
+        self.rights_sync.forget(id);
         self.friends.len() != before
     }
 

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolplacer.cpp, newview/lltoolplacer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Render-only placement hologram (#854). Geometry is prepared once per
 //! shape on rayon; pointer motion only updates one GPU placement record.
 //! Uses the loading shader's own HOLOGRAM mode, independently of Rez::enabled.
@@ -195,7 +206,7 @@ mod tests {
     }
 
     #[test]
-    fn invisible_mesh_selection_requests_and_releases_its_wireframe_records() {
+    fn invisible_mesh_selection_shares_records_between_wireframe_and_contour() {
         let (mut world, mut scene, idx, _) = super::super::picking::tests::scene_with_two_objects();
         let object = world.objects.get_mut(idx).unwrap();
         for face in &mut Arc::make_mut(object.te.as_mut().unwrap()).faces {
@@ -203,7 +214,7 @@ mod tests {
         }
         object.material_dirty = false;
         object.render.needs_records = false;
-        scene.set_wire_selection(&mut world, [(idx, true)].into_iter().collect());
+        scene.set_object_selection(&mut world, HashMap::from([(idx, true)]), Default::default(), true);
         assert!(
             world.objects.get(idx).unwrap().render.needs_records,
             "A selected invisible mesh needs wireframe draw records"
@@ -211,15 +222,39 @@ mod tests {
         let object = world.objects.get_mut(idx).unwrap();
         object.material_dirty = false;
         object.render.needs_records = false;
-        scene.set_wire_selection(&mut world, [(idx, true)].into_iter().collect());
+        scene.set_object_selection(&mut world, HashMap::from([(idx, true)]), Default::default(), true);
         assert!(
             !world.objects.get(idx).unwrap().render.needs_records,
             "Steady selection must not rebuild each frame"
         );
-        scene.set_wire_selection(&mut world, HashMap::new());
+        let contours = HashMap::from([(idx, true)]);
+        scene.set_object_selection(&mut world, HashMap::new(), contours.clone(), true);
+        assert!(
+            !world.objects.get(idx).unwrap().render.needs_records,
+            "Switching styles reuses the records"
+        );
+        assert_eq!(scene.selection_pulse(Instant::now(), false), 0.0, "A contour has no fill");
+        scene.set_object_selection(&mut world, HashMap::new(), Default::default(), true);
         assert!(
             world.objects.get(idx).unwrap().render.needs_records,
             "Deselection removes temporary invisible records"
+        );
+        world.objects.get_mut(idx).unwrap().render.needs_records = false;
+        scene.set_object_selection(&mut world, HashMap::new(), contours.clone(), true);
+        assert!(
+            world.objects.get(idx).unwrap().render.needs_records,
+            "Contour alone requests invisible records"
+        );
+        world.objects.get_mut(idx).unwrap().render.needs_records = false;
+        scene.set_object_selection(&mut world, HashMap::new(), contours, true);
+        assert!(
+            !world.objects.get(idx).unwrap().render.needs_records,
+            "A steady contour reuses its records"
+        );
+        scene.set_object_selection(&mut world, HashMap::new(), [(idx, false)].into(), true);
+        assert!(
+            !world.objects.get(idx).unwrap().render.needs_records,
+            "Changing the outline color reuses the same prim identity"
         );
     }
 

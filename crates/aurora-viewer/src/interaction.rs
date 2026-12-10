@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcommon/indra_constants.h, llprimitive/llprimitive.h,
+//   newview/llfloaterbuy.cpp, newview/llfloaterbuy.h,
+//   newview/llfloaterbuycontents.cpp, newview/llfloaterbuycontents.h,
+//   newview/llfloaterpay.cpp, newview/llfloaterpay.h,
+//   newview/llfolderviewmodelinventory.cpp,
+//   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llstatusbar.cpp,
+//   newview/lltoolgrab.cpp, newview/lltoolpie.cpp, newview/lltoolpie.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/llvovolume.cpp, newview/llvovolume.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Port of LLToolPie::final_click_action / cursorFromObject / handleLeftClickPick
 //! (Firestorm indra/newview/lltoolpie.cpp, originally LGPL 2.1).
 
@@ -272,6 +295,11 @@ pub struct Interactions {
     pub props: HashMap<Uuid, ObjectProps>,
     requested: HashMap<Uuid, Instant>,
     pub dialog: Option<Dialog>,
+    /// The dialog of the payment to an object just made, kept at hand: the
+    /// terminal of the Aurora look shows it accepted for a moment before
+    /// its window closes by itself (`ui::pay::PayUi::show_object`). Whoever
+    /// does not show it clears it.
+    pub paid: Option<Dialog>,
     pub contents: Option<Contents>,
     pub held: Option<Held>,
     pub media_url: Option<String>,
@@ -410,6 +438,7 @@ impl Interactions {
     }
 
     pub fn open(&mut self, target: Target) -> Vec<NetCommand> {
+        self.paid = None;
         self.dialog = Some(Dialog {
             target,
             props: None,
@@ -561,7 +590,10 @@ impl Interactions {
                 description: p.name.clone(),
             }
         };
-        self.dialog = None;
+        // the dialog of a payment stays at hand for the terminal of the
+        // Aurora look (`paid`); a purchase's is done with
+        let done = self.dialog.take();
+        self.paid = done.filter(|d| d.target.action == Action::Pay);
         Some(out)
     }
 }

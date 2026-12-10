@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/m3math.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 use super::*;
 
 #[test]
@@ -3604,4 +3619,18 @@ fn hand_presets_turn_each_finger_as_the_legacy_viewer_does() {
             assert!(off < 0.01, "{name} {joint}: {off:.1}° away from the Legacy Viewer's rotation");
         }
     }
+}
+
+#[test]
+fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
+    // #3115: "3,85" kept the 3
+    assert_eq!(controls::typed_number("-3.85"), Some(-3.85));
+    assert_eq!(controls::typed_number("-3,85"), Some(-3.85));
+    assert_eq!(controls::typed_number("3,85"), Some(3.85));
+    assert_eq!(controls::typed_number(" 0 ,06 "), Some(0.06));
+    assert_eq!(controls::typed_number("\u{2212}3,5"), Some(-3.5));
+    assert_eq!(controls::typed_number("12"), Some(12.0));
+    assert_eq!(controls::typed_number("1,2,3"), None);
+    assert_eq!(controls::typed_number("abc"), None);
+    assert_eq!(controls::typed_number(""), None);
 }

@@ -1,3 +1,80 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   [Firestorm] llcommon/indra_constants.h, newview/llagent.cpp,
+//   newview/llagent.h,
+//   newview/llagentwearables.cpp, newview/llagentwearables.h,
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llappviewer.cpp, llmessage/llavatarname.cpp,
+//   llmessage/llavatarname.h, llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/llavatarpropertiesprocessor.cpp,
+//   newview/llavatarpropertiesprocessor.h, newview/llcallingcard.cpp,
+//   newview/llcallingcard.h, newview/llchatservicehistory.cpp,
+//   newview/llchatservicehistory.h, llmessage/llcorehttputil.cpp,
+//   llmessage/llcorehttputil.h, llcharacter/lleditingmotion.cpp,
+//   llcharacter/lleditingmotion.h, newview/llfloaterbuycurrency.cpp,
+//   newview/llfloaterbuycurrency.h, newview/llfloatergodtools.cpp,
+//   newview/llfloatergodtools.h, newview/llfloaterlandholdings.cpp,
+//   newview/llfloaterlandholdings.h, newview/llfloaterregioninfo.cpp,
+//   newview/llfloaterregioninfo.h, newview/llfloaterreporter.cpp,
+//   newview/llfloaterreporter.h, llmessage/llfollowcamparams.h,
+//   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h,
+//   newview/llgltfmateriallist.cpp, newview/llgltfmateriallist.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgroupmgr.cpp, newview/llgroupmgr.h,
+//   newview/llhudeffectlookat.cpp, newview/llhudeffectlookat.h,
+//   newview/llhudeffectpointat.cpp, newview/llhudeffectpointat.h,
+//   newview/llhudeffectresetskeleton.cpp, newview/llhudeffectresetskeleton.h,
+//   newview/llhudeffecttrail.cpp, newview/llhudeffecttrail.h,
+//   newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h,
+//   llinventory/llinventorysettings.cpp, llinventory/llinventorysettings.h,
+//   llinventory/lllandmark.cpp, llinventory/lllandmark.h,
+//   newview/llmarketplacefunctions.cpp, newview/llmarketplacefunctions.h,
+//   newview/llmutelist.cpp, newview/llmutelist.h, newview/llpanelavatar.cpp,
+//   newview/llpanelavatar.h, newview/llpanelplaceinfo.cpp,
+//   newview/llpanelplaceinfo.h, newview/llpanelprofileclassifieds.cpp,
+//   newview/llpanelprofileclassifieds.h, llinventory/llparcel.cpp,
+//   llinventory/llparcel.h, llinventory/llparcelflags.h,
+//   newview/llparcelselection.cpp, newview/llparcelselection.h,
+//   llmessage/llregionflags.h, newview/llspeakers.cpp, newview/llspeakers.h,
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/lltoolcomp.cpp,
+//   newview/lltoolcomp.h, newview/lltoolgrab.cpp, newview/lltoolgrab.h,
+//   newview/llviewercamera.cpp, newview/llviewercamera.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//   newview/llviewermenu.cpp, newview/llviewermenu.h,
+//   newview/llviewermessage.cpp, newview/llviewermessage.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h,
+//   newview/llviewerregion.cpp, newview/llviewerregion.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llvoavatarself.cpp,
+//   newview/llvoavatarself.h, newview/llworld.cpp, newview/llworld.h,
+//   newview/llworldmap.cpp, newview/llworldmap.h,
+//   llmessage/mean_collision_data.h, llmath/xform.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fsfloateravataralign.cpp,
+//   newview/fsfloateravataralign.h
+//     Copyright (C) 2026, Ayane Lyla
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
+//     Copyright (C) 2013 Liru Færs
+//     originally LGPL 2.1 or later
+//   [Firestorm] newview/llfloaterscriptrecover.cpp,
+//   newview/llfloaterscriptrecover.h
+//     Copyright (c) 2011-2012, Kitty Barnett
+//     originally LGPL 2.1
+//   [Second Life viewer] llcommon/indra_constants.cpp,
+//   newview/llvlcomposition.cpp, newview/llvlcomposition.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Events emitted by the network layer and commands it accepts.
 
 use crate::login::{LoginRequest, LoginResponse};
@@ -32,6 +109,27 @@ pub fn handle_to_origin(h: RegionHandle) -> (u32, u32) {
 
 pub fn origin_to_handle(x: u32, y: u32) -> RegionHandle {
     ((x as u64) << 32) | y as u64
+}
+
+/// TERRAIN_DIRT_DETAIL, TERRAIN_GRASS_DETAIL, TERRAIN_MOUNTAIN_DETAIL,
+/// TERRAIN_ROCK_DETAIL (Second Life viewer, indra/llcommon/indra_constants.cpp,
+/// originally LGPL 2.1): a region's ground layers until its handshake names
+/// others (LLVLComposition::getDefaultTextures).
+pub const DEFAULT_TERRAIN_DETAIL: [Uuid; 4] = [
+    Uuid::from_u128(0x0bc58228_74a0_7e83_89bc_5c23464bcec5),
+    Uuid::from_u128(0x63338ede_0037_c4fd_855b_015d77112fc8),
+    Uuid::from_u128(0x303cd381_8560_7579_23f1_f0a880799740),
+    Uuid::from_u128(0x53a2f406_4895_1d13_d541_d2e3b86bc19c),
+];
+
+/// The ground layers of a region handshake: a null id leaves its layer's
+/// default texture. Port of LLVLComposition::setDetailAssetID (Second Life
+/// viewer, indra/newview/llvlcomposition.cpp, originally LGPL 2.1), which
+/// returns on a null id, so the defaults its constructor set stay. Some
+/// mainland regions send four null ids and have the default ground in the
+/// Second Life viewer; kept null, they had the flat palette.
+pub fn terrain_detail_or_default(ids: [Uuid; 4]) -> [Uuid; 4] {
+    std::array::from_fn(|i| if ids[i].is_nil() { DEFAULT_TERRAIN_DETAIL[i] } else { ids[i] })
 }
 
 #[derive(Debug, Clone)]
@@ -730,6 +828,11 @@ pub enum NetEvent {
     /// simulator's frame rate, which paces GameControlData
     /// (LLGameControl::setServerFrameRate).
     SimFrameRate(f32),
+    /// The default object permissions' post ended (updateCapCoro): sent, or
+    /// given up after its retries with the reason of the last failure.
+    DefaultObjectPermsSent {
+        result: Result<(), String>,
+    },
     HoverHeightUpdated {
         region: RegionHandle,
         request: u64,
@@ -998,6 +1101,13 @@ pub enum NetEvent {
         experience: Uuid,
         message: aurora_llsd::Llsd,
     },
+    /// ExperienceQuery: the experiences asked for that the parcel does not
+    /// allow.
+    ExperiencesRefused {
+        handle: RegionHandle,
+        parcel: i32,
+        experiences: Vec<Uuid>,
+    },
     /// Any ExperienceEvent (LLExperienceLogDispatchHandler), for the log.
     ExperienceLog(ExperienceLogEvent),
     /// GroupExperiences: the experiences a group owns (empty on a failure).
@@ -1035,6 +1145,11 @@ pub enum NetEvent {
         camera_eye: Vec3,
         camera_at: Vec3,
         force_mouselook: bool,
+        /// The simulator asks for the autopilot walk to the seat; the
+        /// session sits us at once instead (AgentSit).
+        auto_pilot: bool,
+        /// SitRotation: where the walk would leave the avatar facing.
+        sit_rotation: glam::Quat,
     },
     /// CameraConstraint: plane (normal, distance) between our head and
     /// the camera, region coordinates.
@@ -1120,6 +1235,12 @@ pub enum NetEvent {
     /// Members of a group: one GroupMembersReply packet, or the whole list
     /// of the GroupMemberData capability.
     GroupMembers(Box<crate::groups::MembersPage>),
+    /// A GroupMemberData request that failed or came back empty
+    /// (groupMembersRequestCoro clears `mMemberRequestInFlight` whatever the
+    /// outcome), so that the next queued request can go out.
+    GroupMembersFailed {
+        request: uuid::Uuid,
+    },
     /// Roles of a group (GroupRoleDataReply, one packet).
     GroupRoles(Box<crate::groups::RolesPage>),
     /// Role / member pairs of a group (GroupRoleMembersReply, one packet).
@@ -1218,6 +1339,14 @@ pub enum NetEvent {
     FreezeAlert(crate::freeze::Alert),
     /// The parcel the agent stands on (main region).
     AgentParcel(Arc<ParcelInfo>),
+    /// An agent parcel notification was accepted, after its AgentParcel: the
+    /// agent entered `local_id`, or the simulator sent it again because its
+    /// settings changed (LLAgent::changeParcels). Not a selection or a hover
+    /// reply that refreshes the agent's parcel.
+    AgentParcelChanged {
+        handle: RegionHandle,
+        local_id: i32,
+    },
     /// A pushed spatial voice change; other local parcel state stays intact.
     ParcelVoiceInfo {
         handle: RegionHandle,
@@ -1431,6 +1560,8 @@ pub enum NetEvent {
     InventoryTreeFetched {
         request: u64,
         result: Result<Vec<crate::inventory::FolderContents>, crate::inventory::ais::FetchError>,
+        /// Session-owned lifetime of the inventory capability used by this read.
+        read_scope: Option<std::sync::Weak<()>>,
     },
     InventoryFetchFailed {
         folders: Vec<Uuid>,
@@ -1438,6 +1569,7 @@ pub enum NetEvent {
         too_big: bool,
         /// The HTTP status the refusal carried, when one was read.
         status: Option<u16>,
+        read_scope: Option<std::sync::Weak<()>>,
     },
     /// Items fetched by id (FetchInventory2).
     InventoryItems(Vec<crate::inventory::InvItem>),
@@ -1602,7 +1734,8 @@ pub struct AttachRequest {
 
 /// What the simulator sends of its region (LLViewerRegion::setInterestListMode,
 /// indra/newview/llviewerregion.cpp, originally LGPL 2.1): the camera's
-/// view by default, everything while the 360° photo or Area Search is open.
+/// view by default, everything while the 360° photo or Area Search is open,
+/// or while avatars left without what they wear are completed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum InterestListMode {
     #[default]
@@ -1660,6 +1793,14 @@ pub enum NetCommand {
         region: RegionHandle,
         request: u64,
         value: f32,
+    },
+    /// The permissions new objects take (LLFloaterPermsDefault): `initial`
+    /// at login posts them once per session, when no post succeeded yet
+    /// (sendInitialPerms); otherwise they changed and are posted again
+    /// (LLFloaterPermsDefault::ok, updateCap).
+    SetDefaultObjectPerms {
+        masks: crate::caps::ObjectPermMasks,
+        initial: bool,
     },
     /// Ask for the mute list (MuteListRequest; CRC of our cached copy, 0 if none).
     RequestMuteList {
@@ -1864,14 +2005,18 @@ pub enum NetCommand {
     /// (FSDisableNeighbourRegionConnections): the viewer sends false while
     /// the agent is outside its region, so that a crossing still connects.
     RefuseNeighbourRegions(bool),
-    /// The camera's vertical viewing angle (radians) changed: AgentFOV now,
-    /// and again at each arrival (LLViewerCamera::setView).
+    /// The camera's vertical viewing angle (radians) changed: AgentFOV to the
+    /// agent's region now, and only then (LLViewerCamera::setView).
     SetFov(f32),
     /// The interest list mode (LLAgent::changeInterestListMode): posted to
     /// the InterestList capability of every region that has it, and again
     /// to the agent's region when its capabilities arrive while the mode is
     /// not the default (the 360° photo, Area Search).
     SetInterestListMode(InterestListMode),
+    /// The regions in the 360 mode whatever `SetInterestListMode` says, the
+    /// previous ones put back: those with avatars left without what they
+    /// wear. One whose capabilities have not come is told when they do.
+    SetInterestListRegions(Vec<RegionHandle>),
     /// Controls that changed enough to be sent now (`NetClient::set_controls`).
     /// Every change of the control flags comes through here, in order: a
     /// key tapped between two ticks of the session is not lost.
@@ -2003,6 +2148,14 @@ pub enum NetCommand {
     },
     /// IsExperienceAdmin, answered by NetEvent::ExperienceAdmin.
     ExperienceAdmin(Uuid),
+    /// ExperienceQuery: whether these experiences may act on a parcel of
+    /// the agent's region, answered by NetEvent::ExperiencesRefused (nothing
+    /// comes back when none is refused or the query failed).
+    ExperienceQuery {
+        handle: RegionHandle,
+        parcel: i32,
+        experiences: Vec<Uuid>,
+    },
     /// UpdateExperience: the package `update_body` built, answered by
     /// NetEvent::ExperienceUpdated.
     UpdateExperience {

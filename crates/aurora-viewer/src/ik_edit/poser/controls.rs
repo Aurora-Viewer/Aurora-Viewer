@@ -1,6 +1,41 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmath/m3math.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
+//   newview/fsposeranimator.h
+//     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Pose operations and hand presets from app_settings/poses/hand_presets/*.xml.
 use super::*;
 use std::collections::HashMap;
+
+/// A number typed in a Poser field. The field's own parser takes only a dot,
+/// so that "3,85" kept the 3 and lost the rest (#3115): a comma is read as the
+/// decimal separator too, whatever the language, then the language's own
+/// separator and the dot as in the other fields (`aurora_i18n::parse_number`).
+pub(super) fn typed_number(text: &str) -> Option<f64> {
+    let text: String = text
+        .chars()
+        // spaces anywhere, as in the default parser
+        .filter(|c| !c.is_whitespace())
+        // the special minus (U+2212) as a hyphen, and a comma as a dot
+        .map(|c| match c {
+            '\u{2212}' => '-',
+            ',' => '.',
+            c => c,
+        })
+        .collect();
+    aurora_i18n::parse_number(&text)
+}
 
 fn reflected(q: Quat) -> Quat {
     Quat::from_xyzw(-q.x, q.y, -q.z, q.w)
@@ -203,6 +238,7 @@ impl Editor {
                             .range(center - 5.0..=center + 5.0)
                             .clamp_existing_to_range(false)
                             .fixed_decimals(4)
+                            .custom_parser(typed_number)
                             .suffix(unit),
                     )
                     .on_hover_text(aurora_i18n::tr!("poser-face-position-drag"))
@@ -211,6 +247,7 @@ impl Editor {
                         egui::Slider::new(&mut value[axis], range)
                             .clamping(egui::SliderClamping::Edits)
                             .step_by(if self.poser.transform == 0 { 0.01 } else { 0.001 })
+                            .custom_parser(typed_number)
                             .suffix(unit)
                             .max_decimals(if self.poser.transform == 0 { 2 } else { 4 })
                             // a tiny negative reads 0, never -0

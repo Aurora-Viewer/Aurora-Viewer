@@ -89,7 +89,7 @@ and Command does not change the camera wheel.
 
 A few shortcuts are labeled with the Control key (⌃), the same list as the
 Legacy Viewer: Nearby Chat (⌃H), Conversations (⌃T), the World Map (⌃M),
-Highlight Transparent (⌃⌥T), Snapshot to Disk (⌃`). Command runs those too,
+Highlight Transparent (⌃⌥T), Save photo to disk (⌃`). Command runs those too,
 except Nearby Chat and the World Map: macOS keeps Command+M for minimizing,
 so the World Map stays Control+M. Command+H hides the application, as it
 does in the Legacy Viewer, and Control+H opens Nearby Chat (or brings it
@@ -126,8 +126,8 @@ application (its `.app` in `/Applications`) as the plugins folder.
 ## Updates
 
 The viewer tells you when a new version is out, but it cannot replace
-itself on macOS yet: its "Open the release page" button leads to the new
-disk image. Install it as in step 1, replacing the old application. Your settings,
+itself on macOS yet: the update window says so at once, with no Update
+button, and its "Open the release page" button leads to the new disk image. Install it as in step 1, replacing the old application. Your settings,
 cache and logs are kept: they are not inside the application.
 
 | What | Where |

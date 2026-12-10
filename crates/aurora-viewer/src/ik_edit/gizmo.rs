@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsmaniprotatejoint.cpp, newview/fsmaniprotatejoint.h
+//     Copyright (c) 2025 Beq Janus @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llmaniprotate.cpp, newview/llmaniprotate.h,
+//   newview/llmaniptranslate.cpp, newview/llmaniptranslate.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Bone-only manipulators following LLManipTranslate/LLManipRotate's axes,
 //! planes and constrained rings (indra/newview/llmanip{translate,rotate}.cpp).
 //! Reuse the build tools' projection, geometry and theme drawing; no object edits.

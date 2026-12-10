@@ -4,6 +4,8 @@
     PowerShell 5.1, the one aurora-tools.cmd and the humans run. A syntax
     error there stops every action of the Aurora tools, and PowerShell 7
     does not always see it (an unescaped apostrophe in a string, for example).
+    A batch file whose first line opens with "<# :" is a PowerShell script
+    under a batch header (aurora-dlss-updater.bat): it is parsed too.
 #>
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -18,7 +20,10 @@ if ($PSVersionTable.PSEdition -ne 'Desktop') {
     Write-Host 'No Windows PowerShell here: parsing with PowerShell 7 (CI checks 5.1).' -ForegroundColor Yellow
 }
 $failed = 0
-foreach ($f in Get-ChildItem -LiteralPath (Join-Path $root 'scripts') -Recurse -Filter *.ps1) {
+$scriptsDir = Join-Path $root 'scripts'
+$hybrids = Get-ChildItem -LiteralPath $scriptsDir -Recurse -Filter *.bat |
+    Where-Object { "$(Get-Content -LiteralPath $_.FullName -TotalCount 1)" -like '<# :*' }
+foreach ($f in @(Get-ChildItem -LiteralPath $scriptsDir -Recurse -Filter *.ps1) + @($hybrids)) {
     $tokens = $null; $errors = $null
     [void][System.Management.Automation.Language.Parser]::ParseFile($f.FullName, [ref]$tokens, [ref]$errors)
     foreach ($e in $errors) {

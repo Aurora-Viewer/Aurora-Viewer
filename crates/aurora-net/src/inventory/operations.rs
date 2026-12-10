@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcorehttp/_httppolicy.cpp, llcorehttp/_httppolicy.h,
+//   newview/llaisapi.cpp, newview/llaisapi.h, llinventory/llinventory.cpp,
+//   llinventory/llinventorydefines.h, newview/llinventorymodel.cpp,
+//   newview/llinventorymodel.h, llinventory/llinventorysettings.cpp,
+//   llinventory/llinventorysettings.h, newview/lllandmarkactions.cpp,
+//   newview/lllandmarkactions.h, llinventory/llnotecard.cpp,
+//   llinventory/llnotecard.h, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h, newview/llpreviewscript.cpp,
+//   newview/llpreviewscript.h, llinventory/llsaleinfo.cpp,
+//   llinventory/llsaleinfo.h, newview/llsidepaneliteminfo.cpp,
+//   newview/llsidepaneliteminfo.h, llcommon/llstreamtools.cpp,
+//   newview/llviewerassetstorage.cpp, newview/llviewerassetstorage.h,
+//   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h,
+//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inventory mutations following AISAPI::{CreateInventory, UpdateItem,
 //! UpdateCategory, RemoveItem, RemoveCategory, PurgeDescendents} and
 //! copy_inventory_item (Firestorm indra/newview, originally LGPL 2.1).
@@ -1250,8 +1275,7 @@ async fn upload_content(http: &reqwest::Client, cap: &str, body: &Llsd, data: Ve
             value0 = format!("{}", response.status().as_u16())
         ));
     }
-    let bytes = response
-        .bytes()
+    let bytes = crate::http_body::read(response, crate::http_body::SMALL_REPLY)
         .await
         .map_err(|_| aurora_i18n::tr!("common-interrupted-response").to_owned())?;
     let ack = aurora_llsd::from_xml(&bytes).map_err(|_| aurora_i18n::tr!("inventory-operations-unreadable-response").to_owned())?;

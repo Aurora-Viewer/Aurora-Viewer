@@ -1,8 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/lltoolselect.cpp,
+//   newview/lltoolselect.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The avatar turns to face what it selects (the Legacy Viewer's
 //! FSTurnAvatarToSelectedObject, on). Port of the turn in
 //! LLToolSelect::handleObjectSelection (indra/newview/lltoolselect.cpp) and
 //! of the rotation-only walk it starts (LLAgent::startAutoPilotGlobal with a
-//! target rotation, LLAgent::autoPilot, indra/newview/llagent.cpp).
+//! target rotation, LLAgent::autoPilot, indra/newview/llagent.cpp), both
+//! originally LGPL 2.1.
 //!
 //! It turns only while the camera is off the avatar (an Alt zoom, the
 //! camera moved by the build tools): with the camera behind the avatar, it
@@ -24,6 +37,14 @@ pub(super) fn wanted_yaw(position: Vec3, yaw: f32, center: Vec3) -> Option<f32> 
     let dir = (center - position).truncate().try_normalize()?;
     let at = glam::Vec2::new(yaw.cos(), yaw.sin());
     (at.dot(dir) < FACING_DOT).then(|| dir.y.atan2(dir.x))
+}
+
+/// Whether a build press is a selection the avatar may turn to: the Edit
+/// tool (LLToolCompTranslate, LLToolCompRotate, LLToolCompScale; not Create,
+/// Grab or Land), with something selected, and not a press on a handle,
+/// which the manipulator takes before LLToolSelect sees it (#4102).
+pub(super) fn press_selects(tool: crate::build::Tool, handle_grabbed: bool, selected: bool) -> bool {
+    tool == crate::build::Tool::Edit && !handle_grabbed && selected
 }
 
 /// One frame of the turn: the change of yaw (+ to the left) and whether the
@@ -152,6 +173,17 @@ impl App {
 mod tests {
     use super::*;
     use std::f32::consts::{FRAC_PI_2, PI};
+
+    #[test]
+    fn only_a_selecting_click_of_the_edit_tool_turns_the_avatar() {
+        use crate::build::Tool;
+        assert!(press_selects(Tool::Edit, false, true));
+        // A move, rotate or stretch handle grabbed over the floor (#4102).
+        assert!(!press_selects(Tool::Edit, true, true));
+        assert!(!press_selects(Tool::Edit, false, false));
+        assert!(!press_selects(Tool::Create, false, true));
+        assert!(!press_selects(Tool::Grab, false, true));
+    }
 
     #[test]
     fn an_object_in_front_does_not_turn_the_avatar() {

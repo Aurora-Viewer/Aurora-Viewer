@@ -1,3 +1,27 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llrender/llimagegl.cpp, llrender/llimagegl.h, newview/llvoavatar.cpp,
+//   newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/shaders/class1/deferred/rlvF.glsl
+//     Copyright (c) 2018-2020, Kitty Barnett
+//     originally LGPL 2.1 only
+//   newview/llvisualeffect.cpp, newview/rlveffects.cpp
+//     Copyright (c) 2021, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Session-local visual modifiers, port of RlvOverlayEffect/RlvSphereEffect
 //! (indra/newview/rlveffects.cpp, originally LGPL 2.1, Kitty Barnett).
 use super::{Command, Param};

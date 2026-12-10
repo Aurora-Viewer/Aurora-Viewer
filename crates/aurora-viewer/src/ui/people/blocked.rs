@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/llblocklist.cpp, newview/llblocklist.h, newview/llmutelist.cpp,
+//   newview/llmutelist.h, newview/llpanelblockedlist.cpp,
+//   newview/llpanelblockedlist.h
+//     Copyright (C) 2010-2012, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! People › Blocked in Aurora's look (the People mock-up v2): the block
 //! list (LLPanelBlockedList, panel_block_list_sidetray.xml, LLMuteList) as
 //! rows, what is blocked of each in pills (everything, or voice, text,
@@ -230,7 +246,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
     let chosen = targets(st, m, all);
     menu::context_menu(&resp, p, |ui| {
         if several {
-            if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-stop-ignoring")) {
+            if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
                 for target in &chosen {
                     let (tid, tname) = key(target);
                     c.actions.push(PeopleAction::Unblock(tid, tname));
@@ -238,7 +254,7 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, m: &Mute, all: &[Mute]
             }
             return;
         }
-        if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-stop-ignoring")) {
+        if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
             c.actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
         }
         if m.kind != MuteType::ByName {

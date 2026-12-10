@@ -1,3 +1,48 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/NACLfloaterexploresounds.cpp
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llavataractions.cpp, newview/llavataractions.h,
+//   llmessage/llavatarname.cpp, llmessage/llavatarname.h,
+//   llmessage/llavatarnamecache.cpp, llmessage/llavatarnamecache.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llhudtext.cpp,
+//   newview/llhudtext.h, newview/llimprocessing.cpp, newview/llimprocessing.h,
+//   newview/llnetmap.cpp, newview/llnetmap.h, newview/llsidepaneltaskinfo.cpp,
+//   newview/llsidepaneltaskinfo.h, newview/llteleporthistory.cpp,
+//   newview/llteleporthistory.h, llui/lltrans.cpp, llui/lltrans.h,
+//   llui/llurlentry.cpp, llui/llurlentry.h, newview/llviewermessage.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h, newview/llworld.cpp,
+//   newview/llworld.h
+//     Copyright (C) 2001-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsradar.cpp, newview/fsradar.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhandler.cpp
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Display-only identity and location filtering. Canonical IDs, name cache
 //! records and region coordinates stay available to protocol handlers.
 use super::super::{
@@ -606,34 +651,6 @@ impl World {
                 self.record_arrival();
             }
         }
-    }
-
-    /// RlvUIEnabler permits land/estate administration under showloc only
-    /// through actual ownership or group powers, without a god-mode shortcut.
-    pub fn rlva_can_view_parcel(&self) -> bool {
-        if !self.rlva.has("showloc") {
-            return true;
-        }
-        let parcel = match &self.land.sel {
-            Some(s) => s.parcel.as_ref(),
-            None => self.parcel.as_ref(),
-        };
-        parcel.is_some_and(|p| {
-            p.owner_id == self.agent_id
-                || self
-                    .groups
-                    .groups
-                    .iter()
-                    .any(|g| g.id == p.owner_id && g.powers & ((1 << 33) | (1 << 34) | (1 << 48)) != 0)
-        })
-    }
-
-    pub fn rlva_can_view_region(&self) -> bool {
-        !self.rlva.has("showloc")
-            || self
-                .main()
-                .and_then(|r| r.info.as_ref())
-                .is_some_and(|r| r.owner == self.agent_id || r.is_estate_manager)
     }
 
     pub fn rlva_region_label(&self) -> String {
