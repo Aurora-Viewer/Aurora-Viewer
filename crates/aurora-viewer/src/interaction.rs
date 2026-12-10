@@ -179,6 +179,16 @@ pub fn target(world: &World, idx: usize, props: &HashMap<Uuid, ObjectProps>) -> 
     })
 }
 
+/// Whether a press on a worn HUD stops at it (its touch or physical grab).
+/// LLToolPie::useClickAction never applies a click action to an
+/// attachment, so a Disabled HUD does not eat the press as a Disabled prim
+/// of the world does: with neither a touch script nor physics it falls to
+/// LLTool::handleMouseDown and the scripts that took the left button hear
+/// it (#6228: vehicle HUDs are often set to Disabled).
+pub fn hud_takes_press(target: &Target) -> bool {
+    target.action != Action::Disabled
+}
+
 /// Whether `idx` is a prim worn by our own avatar (or a child of one).
 pub fn own_attachment(world: &World, idx: usize) -> bool {
     let mut current = idx;
@@ -677,10 +687,10 @@ mod tests {
     }
 
     #[test]
-    fn only_a_hud_without_touch_physics_or_disabled_leaves_the_press_to_scripts() {
+    fn a_hud_without_touch_or_physics_leaves_the_press_to_scripts_even_disabled() {
         // world_press sends LBUTTON_DOWN / UP to the scripts that took the
-        // button when the HUD has no target (#6228, LLToolPie: neither
-        // touchable nor physical); Disabled still eats the press.
+        // button unless the HUD takes the press (#6228, LLToolPie: neither
+        // touchable nor physical; no click action on attachments).
         let mut w = world();
         for ev in crate::demo::hud::events() {
             w.apply(ev);
@@ -688,17 +698,24 @@ mod tests {
         let props = HashMap::new();
         let idx = w.objects.index_of_uuid(&crate::demo::hud::object(31, false).full_id).unwrap();
         assert!(w.objects.worn_on_hud(idx));
+        let takes = |w: &World| target(w, idx, &props).is_some_and(|t| hud_takes_press(&t));
+        // a touch script takes it
         assert_eq!(target(&w, idx, &props).unwrap().action, Action::Touch);
+        assert!(takes(&w));
+        // an empty HUD does not
         let o = w.objects.get_mut(idx).unwrap();
         o.update_flags &= !crate::ui::context::flags::HANDLE_TOUCH;
         o.click_action = code::NONE;
-        assert!(target(&w, idx, &props).is_none(), "an empty HUD leaves the press to scripts");
+        assert!(target(&w, idx, &props).is_none());
+        assert!(!takes(&w), "an empty HUD leaves the press to scripts");
+        // nor a Disabled one, as the grid's vehicle HUD (click_action 8)
+        w.objects.get_mut(idx).unwrap().click_action = code::DISABLED;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
+        assert!(!takes(&w), "a Disabled HUD leaves the press to scripts");
+        // a physical HUD is grabbed, Disabled or not
         w.objects.get_mut(idx).unwrap().update_flags |= USE_PHYSICS;
         assert_eq!(target(&w, idx, &props).unwrap().action, Action::Grab);
-        let o = w.objects.get_mut(idx).unwrap();
-        o.update_flags &= !USE_PHYSICS;
-        o.click_action = code::DISABLED;
-        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
+        assert!(takes(&w));
     }
 
     #[test]

@@ -2801,7 +2801,8 @@ enters mouselook with nothing taken and puts a touchable panel under the
 crosshair: `click bits 0x10000000`, `ObjectGrab 975`, `click bits
 0x20000000`. `ground` presses the floor beside the avatar: `click bits
 0x10000000` then `0x20000000` (a click nothing takes). `hud-plain` wears
-the demo HUDs without their touch scripts, makes a script take the left
+the demo HUDs without their touch scripts and set to the Disabled click
+action, makes a script take the left
 button and presses the top-left HUD (#6228): `click bits 0x10000000` then
 `0x20000000`, and no `ObjectGrab`. All scenarios
 write `demo world click` / `demo world click result`; the camera's final
