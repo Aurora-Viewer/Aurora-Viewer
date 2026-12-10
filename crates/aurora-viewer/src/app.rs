@@ -12762,6 +12762,7 @@ impl App {
                     Some(false)
                 },
                 eye_offset: None,
+                eye_midpoint: None,
                 follow_joint_offset: None,
                 head_offset: self.scene.head_offset(&self.world, &self.world.agent_id),
                 draw_distance: self.settings.draw_distance,
@@ -13438,6 +13439,7 @@ impl App {
             if let Some(mut frame) = late_camera_frame {
                 let camera_settings = late_camera_settings.unwrap_or_else(|| self.settings.camera.clone());
                 frame.eye_offset = self.scene.eyes_offset(&self.world, &self.world.agent_id);
+                frame.eye_midpoint = self.scene.eyes_midpoint_offset(&self.world, &self.world.agent_id);
                 frame.follow_joint_offset = camera_settings
                     .third_person_follow_joint
                     .and_then(|joint| self.scene.joint_offset(&self.world, &self.world.agent_id, joint.rig_name()));
@@ -24686,6 +24688,10 @@ impl ApplicationHandler for App {
             self.scene.anims.insert(
                 crate::demo::SEAT_ANIM,
                 Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::seat_animation(), &rig)),
+            );
+            self.scene.anims.insert(
+                crate::demo::PERISCOPE_ANIM,
+                Arc::new(crate::scene::anim::BoundAnim::bind(crate::demo::periscope_animation(&rig), &rig)),
             );
             self.scene.anims.insert(
                 crate::world::radar::ANIM_AGENT_TYPE,
