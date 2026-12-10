@@ -473,7 +473,11 @@ pub(crate) struct Head<'a> {
 }
 
 /// A card: its icon and title, its switch on the right of the title
-/// (`head`), then its rows, given whether that switch is on.
+/// (`head`), then its rows, given whether that switch is on. A click on
+/// its title folds it to that row (unfolds it again): the state is egui's
+/// (`CollapsingState`, by the card's icon), kept like a collapsible
+/// section's. Folded, its rows still run, unseen and inert, so that what
+/// they do with the switch's state (`w.x = on`) holds.
 pub(crate) fn card<R>(
     ui: &mut egui::Ui,
     p: &Palette,
@@ -485,11 +489,28 @@ pub(crate) fn card<R>(
     widgets::surface(ui, p, |ui| {
         ui.set_min_width(ui.available_width());
         ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+        // (by the card alone, wherever it is laid out: a card moves between
+        // columns as the window is resized)
+        let id = egui::Id::unique(("weather_card", icon));
+        let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
         let mut on = true;
         ui.horizontal(|ui| {
             ui.set_min_height(widgets::SWITCH_SIZE.y);
-            widgets::glyph(ui, icon, p.violet_light, 16.0);
-            ui.label(RichText::new(title).font(widgets::control_font(ui, 13.0)).strong().color(p.ink));
+            let open = state.is_open();
+            let title_row = ui
+                .scope(|ui| {
+                    ui.spacing_mut().item_spacing.x = 4.0;
+                    widgets::glyph(ui, if open { "caret-down-filled" } else { "caret-right-filled" }, p.muted, 12.0);
+                    widgets::glyph(ui, icon, p.violet_light, 16.0);
+                    ui.label(RichText::new(title).font(widgets::control_font(ui, 13.0)).strong().color(p.ink));
+                })
+                .response;
+            let fold = ui
+                .interact(title_row.rect, id.with("fold"), Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if fold.clicked() {
+                state.toggle(ui);
+            }
             if let Some(head) = head {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.add_enabled_ui(!head.locked, |ui| widgets::switch(ui, p, head.on).on_hover_text(head.tip))
@@ -499,7 +520,18 @@ pub(crate) fn card<R>(
                 on = *head.on;
             }
         });
-        rows(ui, on)
+        let mut rows = Some(rows);
+        let shown = state.show_body_unindented(ui, |ui| rows.take().map(|rows| rows(ui, on)));
+        match (shown.and_then(|r| r.inner), rows.take()) {
+            (Some(out), _) => out,
+            // folded: the rows unseen, taking no room and no input
+            (None, Some(rows)) => {
+                let at = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 0.0));
+                let mut hidden = ui.new_child(egui::UiBuilder::new().max_rect(at).invisible());
+                rows(&mut hidden, on)
+            }
+            (None, None) => unreachable!("the rows ran or are still here"),
+        }
     })
 }
 
@@ -2482,6 +2514,49 @@ mod tests {
         );
         output.textures_delta.clear();
         taken
+    }
+
+    /// A card drawn three frames (folded or not): whether its rows ran each
+    /// frame and how tall it was.
+    fn card_frames(folded: bool) -> (bool, f32) {
+        let ctx = egui::Context::default();
+        let p = crate::theme::Theme::default().palette();
+        let mut ran = true;
+        let mut height = 0.0;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let id = egui::Id::unique(("weather_card", "mist"));
+                let mut state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), id, true);
+                state.set_open(!folded);
+                state.store(ui.ctx());
+                let mut on = true;
+                let mut this_frame = false;
+                let head = Head {
+                    on: &mut on,
+                    tip: "",
+                    locked: false,
+                };
+                let top = ui.cursor().min.y;
+                card(ui, &p, "mist", "Fog", Some(head), |ui, _| {
+                    this_frame = true;
+                    ui.label("a row");
+                    ui.label("another row");
+                });
+                ran &= this_frame;
+                height = ui.cursor().min.y - top;
+            });
+            output.textures_delta.clear();
+        }
+        (ran, height)
+    }
+
+    #[test]
+    fn a_folded_card_keeps_its_title_row_and_still_runs_its_rows() {
+        let (ran_open, open) = card_frames(false);
+        let (ran_folded, folded) = card_frames(true);
+        // its rows run folded too (what they do with the switch holds)
+        assert!(ran_open && ran_folded);
+        assert!(folded < open - 20.0, "folded {folded}, open {open}");
     }
 
     #[test]
