@@ -7970,17 +7970,27 @@ impl Scene {
                         .and_then(|(_, _, name)| name)
                         .hash(&mut signature);
                     s.texture.hash(&mut signature);
-                    if let Some(skin) = self.meshes.meta(&s.texture).and_then(|m| m.skin) {
-                        (Arc::as_ptr(&skin) as usize).hash(&mut signature);
+                    if let Some(view) = self.meshes.view(&s.texture) {
+                        view.bytes.held().hash(&mut signature);
+                        if let Some(skin) = view.skin {
+                            (Arc::as_ptr(&skin) as usize).hash(&mut signature);
+                        }
                     }
                     if let Some(g) = self.gpu.get(i) {
                         let visible =
                             !g.hud && (g.faces.is_empty() || g.faces.iter().any(|f| f.pass != Pass::Hidden && !f.fully_transparent()));
                         let has_alpha = g.faces.iter().any(|f| matches!(f.pass, Pass::Blend | Pass::Mask));
+                        let face_mask: u64 = g
+                            .faces
+                            .iter()
+                            .enumerate()
+                            .take(64)
+                            .filter(|(_, f)| f.pass == Pass::Hidden || f.fully_transparent())
+                            .fold(0u64, |mask, (fi, _)| mask | (1u64 << fi));
                         let mesh = g
                             .geom
                             .and_then(|key| self.geom_ready(&key).map(|geom| (key, geom.joint_bounds.len())));
-                        (visible, has_alpha, mesh).hash(&mut signature);
+                        (visible, has_alpha, face_mask, mesh).hash(&mut signature);
                     }
                 }
             }
@@ -8099,7 +8109,12 @@ impl Scene {
                 Option<Arc<GpuGeom>>,
                 Option<Mat4>,
             )> = Vec::new();
-            let mut chest_meshes = Vec::new();
+            let mut chest_meshes: Vec<(
+                Arc<aurora_assets::SkinInfo>,
+                Option<Arc<GpuGeom>>,
+                Option<Vec<aurora_assets::MeshFace>>,
+                u64,
+            )> = Vec::new();
             let mut any_streaming = false;
             for &i in &members {
                 let Some(o) = world.objects.get(i) else {
@@ -8115,6 +8130,14 @@ impl Scene {
                     continue;
                 }
                 let is_system_skin = g_opt.is_some_and(|g| g.faces.iter().any(|f| f.layer.as_ref().is_some_and(|l| l.skin)));
+                let gpu_hidden_faces: u64 = g_opt.map_or(0, |g| {
+                    g.faces
+                        .iter()
+                        .enumerate()
+                        .take(64)
+                        .filter(|(_, f)| f.pass == Pass::Hidden || f.fully_transparent())
+                        .fold(0u64, |mask, (fi, _)| mask | (1u64 << fi))
+                });
                 let skin = o
                     .visual_volume()
                     .sculpt
@@ -8147,12 +8170,33 @@ impl Scene {
                     hair_entries.push((kind, skin, geom, unrigged_to_head));
                 } else if named_hair != Some(true)
                     && let Some(skin) = skin
-                    && ["LEFT_PEC", "RIGHT_PEC"]
-                        .iter()
-                        .all(|name| skin.joint_names.iter().any(|joint| joint == name))
+                    && skin.joint_names.iter().any(|joint| {
+                        matches!(
+                            joint.as_str(),
+                            "LEFT_PEC" | "RIGHT_PEC" | "mChest" | "CHEST" | "UPPER_BACK" | "mSpine3"
+                        )
+                    })
                 {
-                    if let Some(geom) = geom {
-                        chest_meshes.push((skin, geom));
+                    let hidden_faces = gpu_hidden_faces
+                        | (0..aurora_prim::te::MAX_TES.min(64))
+                            .filter(|&face| {
+                                te_invisible(o, face)
+                                    || (o.visual_texture_face(face).texture == aurora_prim::te::TRANSPARENT_TEXTURE
+                                        && o.visual_material(face).is_none())
+                            })
+                            .fold(0u64, |mask, face| mask | (1u64 << face));
+                    let faces = o
+                        .visual_volume()
+                        .sculpt
+                        .and_then(|m| self.meshes.view(&m.texture))
+                        .and_then(|view| {
+                            [3usize, 2, 1].into_iter().find_map(|lod| {
+                                view.lod_section(lod)
+                                    .and_then(|section| aurora_assets::decode_mesh_lod(section).ok())
+                            })
+                        });
+                    if geom.is_some() || faces.is_some() {
+                        chest_meshes.push((skin, geom, faces, hidden_faces));
                     } else {
                         any_streaming = true;
                     }
@@ -8170,14 +8214,31 @@ impl Scene {
                     unrigged_to_head: *to_h,
                 }),
             );
-            if measured.has_any() && !chest_meshes.is_empty() {
-                let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
-                measured.pec_fit = hair_chest::fit_pecs(
-                    &hrig,
-                    &rig,
-                    &neutral,
-                    chest_meshes.iter().map(|(skin, geo)| (skin.as_ref(), geo.joint_bounds.as_slice())),
-                );
+            if measured.has_any() {
+                let system_upper_hidden = self.avatar_lib.parts.iter().find(|p| p.name == "upper").is_none_or(|part| {
+                    self.gpu
+                        .get(owner_idx)
+                        .is_some_and(|g| g.is_avatar && g.bom_mask & (1u64 << part.bake_te.min(63)) != 0)
+                        || world.worn_bake_texture(owner_idx, part.bake_te) == Some(avatar::IMG_INVISIBLE)
+                });
+                let system_upper = (!system_upper_hidden).then(|| (self.avatar_lib.as_ref(), world.visual_params(&owner).unwrap_or(&[])));
+                if !chest_meshes.is_empty() || system_upper.is_some() {
+                    let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+                    let fit = hair_chest::fit_chest_surfaces(
+                        &hrig,
+                        &rig,
+                        &neutral,
+                        chest_meshes.iter().map(|(skin, geo, faces, hidden)| hair_chest::ChestMeshInput {
+                            skin: skin.as_ref(),
+                            bounds: geo.as_deref().map_or(&[], |g| g.joint_bounds.as_slice()),
+                            faces: faces.as_deref(),
+                            hidden_faces: *hidden,
+                        }),
+                        system_upper,
+                    );
+                    measured.pec_fit = fit.pecs;
+                    measured.wall_fit = fit.wall;
+                }
             }
             if any_streaming {
                 measured.pending_mesh = true;

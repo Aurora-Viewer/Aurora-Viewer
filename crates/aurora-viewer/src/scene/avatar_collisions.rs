@@ -1391,10 +1391,16 @@ impl Scene {
                 Vec3::ZERO
             };
             let shaped = super::hair_physics::build_hair_body_capsules(hrig, Some(erig), rig, base, geom, palette);
-            out.front = super::hair_physics::chest_surface(hrig, geom, &shaped, palette);
+            out.front = super::hair_physics::chest_surface(hrig, rig, geom, &shaped, palette);
             for &idx in &[0usize, 1, 2, 3, 4, 5, 6, 7, 12] {
                 if cap_n >= MAX_HAIR_CAPSULES {
                     break;
+                }
+                // When the fitted anterior chest/breast surface is active, let it resolve front
+                // breast contacts coherently instead of letting radial breast capsules shove
+                // front strands backward into the ribcage.
+                if out.front.is_some() && (idx == 6 || idx == 7) {
+                    continue;
                 }
                 let Some((a_s, ra, b_s, rb)) = shaped[idx] else {
                     continue;

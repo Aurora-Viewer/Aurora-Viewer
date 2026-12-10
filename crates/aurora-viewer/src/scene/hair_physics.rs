@@ -45,7 +45,7 @@ use super::appendage_physics::{
     resolve_chain_collisions, smoothstep,
 };
 use super::enhanced_physics::{EnhancedRig, shaped_targets};
-use super::hair_chest::{ChestSurface, PecFit};
+use super::hair_chest::{ChestSurface, PecFit, WallFit};
 use super::picking::PickFace;
 use aurora_assets::SkinInfo;
 use aurora_render::{AVATAR_HAIR_MARK, AVATAR_HAIR_MATRICES, AVATAR_HAIR_PHYSICS};
@@ -68,10 +68,11 @@ const GAIT_FILTER_TAU: f32 = 0.032;
 /// face-framing side bangs always get their own dedicated 4-link guide strands.
 const ZONE_MIN_AWAY_M: f32 = 0.045;
 /// Smooth body-weight transfer distance range (m) away from the close-hugging skull dome:
-/// starts feather-soft right near the skull (`0.008 m`) via a $C^2$ quintic S-curve over ~19 cm
-/// (`0.195 m`) so the transition from weighted scalp hair to free physics has zero jagged creases!
+/// starts feather-soft right near the skull (`0.008 m`) via a $C^2$ quintic S-curve over ~16 cm
+/// (`0.165 m`) so scalp hair & hair-tie stay strictly locked while upper ponytails & locks
+/// release smoothly into downward-flowing gravity instead of staying stuck tilted with the head!
 const HAIR_RELEASE_START_M: f32 = 0.008;
-const HAIR_RELEASE_END_M: f32 = 0.170;
+const HAIR_RELEASE_END_M: f32 = 0.165;
 
 /// Classification written into `DrawRecord::identity[1]`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -475,6 +476,7 @@ pub struct HairGeometry {
     /// Resting lateral offset (`+Y` = left, `-Y` = right) of back hair near the scalp exit.
     pub back_y_bias: f32,
     pub(super) pec_fit: [Option<PecFit>; 2],
+    pub(super) wall_fit: Option<WallFit>,
 }
 
 impl Default for HairGeometry {
@@ -489,6 +491,7 @@ impl Default for HairGeometry {
             ponytail_gathered: false,
             back_y_bias: 0.0,
             pec_fit: [None; 2],
+            wall_fit: None,
         }
     }
 }
@@ -761,16 +764,31 @@ impl HairGeometry {
 
         // If a central ponytail (zone 0) is active, ensure its immediate back-left/back-right
         // neighbors (zones 1 & 2) also have companion strands so thick ponytails drape smoothly
-        // over both shoulders without any sudden lateral edge drop-off.
+        // over both shoulders without any sudden lateral edge drop-off. For gathered ponytails,
+        // keep synthetic companions anchored close to the hair-tie so twisting the head never
+        // swings phantom roots forward over the shoulder!
         if (active_mask & 1) != 0 {
             let pony_len = strands[0].total_length;
             let pony_root = strands[0].root_h;
+            let pony_hang = strands[0].hang_h;
             for z in [1usize, 2usize] {
                 if (active_mask & (1 << z)) == 0 {
                     let side = if z == 1 { 1.0 } else { -1.0 };
-                    let root_h = Vec3::new(pony_root.x, side * 0.065 * head_scale, pony_root.z * 0.85);
-                    let len = (pony_len * 0.82).clamp(0.14, 0.95);
-                    strands[z] = build_strand_geom(z, root_h, ZONE_DEFAULT_HANG[z], len);
+                    let (root_h, hang_h, len_scale) = if ponytail_gathered {
+                        (
+                            Vec3::new(pony_root.x, pony_root.y + side * 0.028 * head_scale, pony_root.z * 0.94),
+                            (pony_hang + Vec3::new(0.0, side * 0.05, 0.0)).normalize_or(pony_hang),
+                            0.92,
+                        )
+                    } else {
+                        (
+                            Vec3::new(pony_root.x, side * 0.065 * head_scale, pony_root.z * 0.85),
+                            ZONE_DEFAULT_HANG[z],
+                            0.82,
+                        )
+                    };
+                    let len = (pony_len * len_scale).clamp(0.14, 0.95);
+                    strands[z] = build_strand_geom(z, root_h, hang_h, len);
                     active_mask |= 1 << z;
                 }
             }
@@ -786,6 +804,7 @@ impl HairGeometry {
             ponytail_gathered,
             back_y_bias,
             pec_fit: [None; 2],
+            wall_fit: None,
         }
     }
 }
@@ -1107,11 +1126,32 @@ pub fn build_hair_body_capsules(
         )
     });
 
-    // [1] Central Upper Chest / Spine Core (`mChest` -> 72% up toward `mNeck`)
+    // [1] Central Upper Chest / Spine Core (`mChest` -> 72% up toward `mNeck`).
+    // When `wall_fit` is available from the worn mesh body, cap the anterior (+X) face so slender
+    // avatars don't get front strands pushed 3 cm forward off the collarbones/upper chest, while
+    // keeping full posterior (-X) upper-back coverage!
     let upper_chest_core = neck_p.zip(chest_p).map(|(n, c)| {
-        let top = c.lerp(n, 0.72) + chest_rot * Vec3::new(-0.008 * bs, 0.0, 0.0);
-        let bot = c + chest_rot * Vec3::new(0.008 * bs, 0.0, 0.0);
-        (top, 0.096 * bs, bot, 0.114 * bs)
+        let mut top_x = -0.008 * bs;
+        let mut top_r = 0.096 * bs;
+        let mut bot_x = 0.008 * bs;
+        let mut bot_r = 0.114 * bs;
+        if let Some(wf) = geom.wall_fit {
+            let back_top = top_x - top_r;
+            let front_top_max = (wf.offset.x + wf.radii.x * 0.72 - 0.006 * bs).max(back_top + 0.10 * bs);
+            if top_x + top_r > front_top_max {
+                top_r = 0.5 * (front_top_max - back_top);
+                top_x = back_top + top_r;
+            }
+            let back_bot = bot_x - bot_r;
+            let front_bot_max = (wf.offset.x + wf.radii.x - 0.006 * bs).max(back_bot + 0.12 * bs);
+            if bot_x + bot_r > front_bot_max {
+                bot_r = 0.5 * (front_bot_max - back_bot);
+                bot_x = back_bot + bot_r;
+            }
+        }
+        let top = c.lerp(n, 0.72) + chest_rot * Vec3::new(top_x, 0.0, 0.0);
+        let bot = c + chest_rot * Vec3::new(bot_x, 0.0, 0.0);
+        (top, top_r, bot, bot_r)
     });
 
     // [2..4] Left & Right Trapezius / Shoulders (seals the neck-to-shoulder gap!)
@@ -1221,6 +1261,7 @@ pub fn build_hair_body_capsules(
 
 pub(super) fn chest_surface(
     hrig: &HairRig,
+    rig: &Rig,
     geom: &HairGeometry,
     caps: &[Option<(Vec3, f32, Vec3, f32)>; 14],
     palette: &[[[f32; 4]; 4]],
@@ -1232,31 +1273,52 @@ pub(super) fn chest_surface(
     }
     let rotation = rotation.normalize();
     let (upper, _, lower, rib_radius) = caps[1]?;
-    let scale = rib_radius / 0.114;
+    let scale = (rib_radius / 0.114).clamp(0.65, 1.65);
+    let (wall_center, wall_radii) = if let Some(wf) = geom.wall_fit {
+        (origin + rotation * wf.offset, wf.radii)
+    } else {
+        (
+            upper.lerp(lower, 0.56) + rotation * Vec3::new(0.014 * scale, 0.0, -0.006 * scale),
+            Vec3::new(rib_radius * 0.90, 0.152 * scale, 0.5 * upper.distance(lower) + 0.115 * scale),
+        )
+    };
     let mut surface = ChestSurface {
-        center: [
-            upper.lerp(lower, 0.62) + rotation * Vec3::new(0.014 * scale, 0.0, -0.012 * scale),
-            Vec3::ZERO,
-            Vec3::ZERO,
-        ],
-        radii: [
-            Vec3::new(rib_radius * 0.85, 0.143 * scale, 0.5 * upper.distance(lower) + 0.095 * scale),
-            Vec3::ZERO,
-            Vec3::ZERO,
-        ],
+        center: [wall_center, Vec3::ZERO, Vec3::ZERO],
+        radii: [wall_radii, Vec3::ZERO, Vec3::ZERO],
         origin,
         rotation,
     };
+    let chest_fwd = rotation * Vec3::X;
     for (side, pec) in [hrig.pec_l, hrig.pec_r].into_iter().enumerate() {
         if let Some(fit) = geom.pec_fit[side]
-            && let Some(pp) = pec.and_then(|joint| palette.get(joint)).map(|m| Vec4::from_array(m[3]).truncate())
-            && pp.is_finite()
+            && let Some(joint) = pec
+            && let Some(raw_m) = palette.get(joint)
         {
-            surface.center[side + 1] = pp + rotation * fit.offset;
-            surface.radii[side + 1] = fit.radii;
+            let m = Mat4::from_cols_array_2d(raw_m);
+            let (_, pec_rot, pp) = m.to_scale_rotation_translation();
+            if pp.is_finite() {
+                // Track both live breast bounce translation (`pp`) AND gravity-driven breast
+                // pitch/roll (`apply_pec_rotations`) while staying chest-aligned at neutral!
+                let rest_local_rot = rig.local_rot.get(joint).copied().unwrap_or(Quat::IDENTITY);
+                let live_rot = if pec_rot.is_finite() {
+                    (pec_rot.normalize() * rest_local_rot.inverse()).normalize()
+                } else {
+                    rotation
+                };
+                surface.center[side + 1] = pp + live_rot * fit.offset;
+                surface.radii[side + 1] = fit.radii;
+            }
         } else if let Some((a, ra, b, rb)) = caps[6 + side] {
-            surface.center[side + 1] = a.lerp(b, 0.62);
-            surface.radii[side + 1] = Vec3::new(rb + a.distance(b) * 0.42, ra * 0.96, ra * 0.96);
+            // Root fallback breast dome back into the chest wall so there is zero equator cliff
+            // while still reaching the full anterior breast apex (`b + chest_fwd * rb`).
+            let apex_x = (b - origin).dot(chest_fwd) + rb;
+            let base_x = (a - origin)
+                .dot(chest_fwd)
+                .min((wall_center - origin).dot(chest_fwd) + wall_radii.x * 0.80);
+            let mid = a.lerp(b, 0.55);
+            let mid_x = (mid - origin).dot(chest_fwd);
+            surface.center[side + 1] = mid + chest_fwd * (base_x - mid_x);
+            surface.radii[side + 1] = Vec3::new((apex_x - base_x).max(rb * 0.85), ra * 0.96, ra * 0.96);
         }
     }
     Some(surface)
@@ -1277,25 +1339,38 @@ fn compute_gravity_drape_rots(
     strand_idx: usize,
     head_world_rot: Quat,
     chest_fwd_w: Vec3,
+    chest_left_w: Vec3,
     side_w: Vec3,
     prone_w: f32,
     default_side_w: Vec3,
     forward_trail_w: Vec3,
+    head_off_neutral: f32,
+    yaw_center_bias: f32,
+    root_fwd_clear: f32,
 ) -> [Quat; HAIR_LINKS] {
-    // Smooth progressive drape from scalp/hair-tie exit (`link 0`) to wispy tips (`link 3`).
-    let mut base_pull: [f32; HAIR_LINKS] = if strand_idx >= 3 {
+    // Progressive downward gravity drape: preserves sculpted upright bangs/locks at neutral while
+    // ramping smoothly into strong vertical drape whenever the head tilts or twists so ponytails
+    // and loose strands curve cleanly out of the hair-tie and settle straight downward!
+    let neutral_pull: [f32; HAIR_LINKS] = if strand_idx >= 3 {
         [0.28, 0.52, 0.74, 0.88]
     } else {
         [0.32, 0.56, 0.78, 0.90]
     };
+    let tilted_pull: [f32; HAIR_LINKS] = if strand_idx >= 3 {
+        [0.44, 0.82, 0.95, 0.99]
+    } else {
+        [0.44, 0.86, 0.96, 0.99]
+    };
+    let off_w = head_off_neutral.clamp(0.0, 1.0);
+    let mut base_pull: [f32; HAIR_LINKS] = std::array::from_fn(|k| neutral_pull[k] + (tilted_pull[k] - neutral_pull[k]) * off_w);
     let glide_w = if strand_idx <= 2 { prone_w } else { 0.0 };
     if glide_w > 1e-4 {
         // Progressive shoulder-clearance steering without sharp hair-tie kinking.
-        base_pull[0] = (base_pull[0] + 0.24 * glide_w).min(0.60);
-        base_pull[1] = (base_pull[1] + 0.22 * glide_w).min(0.80);
+        base_pull[0] = (base_pull[0] + 0.14 * glide_w).min(0.72);
+        base_pull[1] = (base_pull[1] + 0.08 * glide_w).min(0.92);
     }
     let l_norm = ((sg.total_length - 0.12) / 0.55).clamp(0.0, 1.0);
-    let len_scale = 0.78 + 0.22 * l_norm;
+    let len_scale = 0.86 + 0.14 * l_norm;
     let dir_local = sg.hang_h.normalize_or(Vec3::NEG_Z);
     let fall_side_w = (head_world_rot * sg.zone_dir_h)
         .with_z(0.0)
@@ -1320,21 +1395,48 @@ fn compute_gravity_drape_rots(
     } else {
         [g; HAIR_LINKS]
     };
+    // When twisting the head left/right while upright, upper links of back hair clear smoothly
+    // behind the shoulder blade (`back_w`) and ease back toward center-of-back rather than
+    // snagging on the scapula and staying pulled off to one side, while lower links hang straight
+    // downward with gravity!
+    const YAW_CENTER_W: [f32; HAIR_LINKS] = [0.24, 0.34, 0.14, 0.0];
+    const YAW_BACK_CLEAR: [f32; HAIR_LINKS] = [0.16, 0.22, 0.04, 0.0];
+    const FWD_BACK_CLEAR: [f32; HAIR_LINKS] = [0.34, 0.20, 0.0, 0.0];
+    let upright_back = if strand_idx <= 2 { 1.0 - glide_w } else { 0.0 };
 
     let mut cur_rot_w = head_world_rot;
     let mut out = [Quat::IDENTITY; HAIR_LINKS];
     for k in 0..HAIR_LINKS {
         let cur_dir_w = (cur_rot_w * dir_local).normalize_or(Vec3::NEG_Z);
-        let target_w = if glide_w > 1e-4 {
+        let mut target_w = if glide_w > 1e-4 {
             g.lerp(glide_targets[k], glide_w).normalize_or(g)
         } else {
             g
         };
+        if upright_back > 1e-3 && (yaw_center_bias.abs() > 1e-3 || root_fwd_clear > 1e-3) {
+            let back_amt = (yaw_center_bias.abs() * YAW_BACK_CLEAR[k] + root_fwd_clear * FWD_BACK_CLEAR[k]) * upright_back;
+            let lat_amt = yaw_center_bias * YAW_CENTER_W[k] * upright_back;
+            if back_amt > 1e-4 || lat_amt.abs() > 1e-4 {
+                target_w = (target_w + chest_left_w * lat_amt + back_w * back_amt).normalize_or(target_w);
+            }
+        }
+        // Upright front/side locks sculpted slightly forward over the breasts should settle gently
+        // down onto the fitted breast contour under gravity rather than hovering high above them,
+        // while keeping a light forward bias so upright locks don't dive behind the sternum.
+        if strand_idx >= 3 && glide_w <= 1e-4 {
+            let fwd_hang = cur_dir_w.dot(chest_fwd_w).max(0.0);
+            let already_down = smootherstep(-0.55, -0.88, cur_dir_w.z);
+            let upright = smootherstep(0.35, 0.78, (1.0 - chest_fwd_w.z.abs()).max(0.0));
+            if fwd_hang > 1e-3 && already_down > 1e-3 && upright > 1e-3 {
+                target_w = (target_w + chest_fwd_w * (fwd_hang * already_down * upright * 0.25)).normalize_or(target_w);
+            }
+        }
         // Sustained airflow sweeps the loose ends back. Keep most of the
-        // change below the root so layers do not puff out around the scalp.
+        // change below the root so layers do not puff out around the scalp,
+        // and keep front-draping locks from being driven backward into the chest.
         let along = (k + 1) as f32 / HAIR_LINKS as f32;
         let length_weight = smootherstep(0.16, 0.47, sg.total_length);
-        let fall_weight = if strand_idx >= 3 { 0.40 } else { 1.0 };
+        let fall_weight = if strand_idx >= 3 { 0.14 } else { 1.0 };
         let raw_target_w = (target_w + forward_trail_w * (along * length_weight * fall_weight)).normalize_or(target_w);
 
         // Smoothly steer antiparallel upside-down hair along the strand's natural outward side
@@ -1346,7 +1448,7 @@ fn compute_gravity_drape_rots(
             raw_target_w
         };
         let q_world = Quat::from_rotation_arc(cur_dir_w, down_target_w);
-        let pull = (base_pull[k] * len_scale).clamp(0.0, 0.94);
+        let pull = (base_pull[k] * len_scale).clamp(0.0, 0.99);
         let q_step_w = Quat::IDENTITY.slerp(q_world, pull).normalize();
         let q_local = (cur_rot_w.inverse() * q_step_w * cur_rot_w).normalize();
         let q_local = if q_local.is_finite() { q_local } else { Quat::IDENTITY };
@@ -1440,6 +1542,12 @@ pub struct HairPhysics {
     /// Temporally smoothed world-space GPU obstacle slots `(point_w, shape_r, normal_w, patch_ext)`
     /// so adjacent pillow/furniture triangles swapping rank never pop GPU vertices in 1 frame.
     smooth_gpu_obs: [(Vec3, f32, Vec3, f32); 3],
+    /// Smoothly filtered head off-neutral tilt/twist factor (`0..1`) so quick turns keep full
+    /// inertial swing before settling smoothly into vertical gravity drape.
+    smooth_head_off: f32,
+    /// Per-strand filtered head-twist re-centering bias (`-1..+1`) so back hair swings naturally
+    /// with a head turn first, then relaxes back behind the back instead of snapping instantly.
+    smooth_yaw_center: [f32; HAIR_STRANDS],
 }
 
 impl Default for HairPhysics {
@@ -1469,6 +1577,8 @@ impl Default for HairPhysics {
             recline: 0.0,
             prone_init: false,
             smooth_gpu_obs: [(Vec3::ZERO, 0.0, Vec3::Z, 0.0); 3],
+            smooth_head_off: 0.0,
+            smooth_yaw_center: [0.0; HAIR_STRANDS],
         }
     }
 }
@@ -1500,6 +1610,8 @@ impl HairPhysics {
         self.recline = 0.0;
         self.prone_init = false;
         self.smooth_gpu_obs = [(Vec3::ZERO, 0.0, Vec3::Z, 0.0); 3];
+        self.smooth_head_off = 0.0;
+        self.smooth_yaw_center = [0.0; HAIR_STRANDS];
     }
 
     pub fn sim_probes(&self) -> HairSimProbes {
@@ -1602,11 +1714,12 @@ impl HairPhysics {
         let chest_pos_w = pose.skel_pos + pose.skel_rot * (pose.chest_pos * pose.skel_scale);
         let has_head_cap = contacts.capsules.iter().any(|c| c.active && (c.flags & CAP_FLAG_SELF_HEAD) != 0);
 
-        // Forward-lean / head-down / prone detector: triggers whenever EITHER the chest leans
-        // forward (`-chest_fwd_w.z`) OR the head pitches strongly downward (`-head_fwd_w.z`),
-        // so high ponytails never drop straight through the back of the neck or upper back!
-        let inward = (-chest_fwd_w.z).max((-head_fwd_w.z) * 0.85).clamp(0.0, 1.0);
-        let target_prone_w = smootherstep(0.18, 0.70, inward);
+        // Forward-lean / head-down / prone detector: triggers promptly whenever the CHEST itself
+        // leans forward (`-chest_fwd_w.z >= 0.18`, ~10 deg+) so back hair clears behind the neck
+        // & shoulders instead of diving through the upper back, while letting small upright idle
+        // head nods (`< ~20 deg`) stay calm without steering back hair sideways.
+        let inward = (-chest_fwd_w.z).max(((-head_fwd_w.z) - 0.16).max(0.0) * 0.90).clamp(0.0, 1.0);
+        let target_prone_w = smootherstep(0.18, 0.66, inward);
         let torso_vertical = (chest_world_rot * Vec3::Z).z.abs();
         let target_recline = 1.0 - smootherstep(0.36, 0.76, torso_vertical);
         if !self.prone_init {
@@ -1736,6 +1849,21 @@ impl HairPhysics {
         let gait_accel_w =
             Vec3::new(0.0, 0.0, (self.gait_bob_acc * 0.82).clamp(-2.8, 2.8)) + lat_w * (self.gait_sway_vel * 0.33).clamp(-1.3, 1.3);
 
+        // Smoothly detect how far the head is tilted from vertical or twisted relative to the
+        // torso so quick glances keep natural inertial swing while held tilts & turns settle down.
+        let mut head_rel_chest = head_world_rot * chest_world_rot.inverse();
+        if head_rel_chest.w < 0.0 {
+            head_rel_chest = -head_rel_chest;
+        }
+        let head_rel_axis = head_rel_chest.to_scaled_axis();
+        let head_up_xy = (head_world_rot * Vec3::Z).truncate().length();
+        let tilt_cue = smootherstep(0.12, 0.50, head_up_xy);
+        let twist_cue = smootherstep(0.20, 0.65, head_rel_axis.length());
+        let target_head_off = tilt_cue.max(twist_cue);
+        let head_off_alpha = 1.0 - (-h / 0.28).exp();
+        self.smooth_head_off += (target_head_off - self.smooth_head_off) * head_off_alpha;
+        let yaw_center_alpha = 1.0 - (-h / 0.36).exp();
+
         let grav_alpha = 1.0 - (-h / 0.080).exp();
         for s in 0..HAIR_STRANDS {
             let sg = &geom.strands[s];
@@ -1745,6 +1873,7 @@ impl HairPhysics {
             if !sg.active {
                 self.card_bends[s] = [CardBend::default(); HAIR_LINKS];
                 self.strand_twist[s] = TwistState::default();
+                self.smooth_yaw_center[s] = 0.0;
                 self.strands[s].reset();
                 self.prev_grav_rot[s] = [Quat::IDENTITY; HAIR_LINKS];
                 self.cur_grav_rot[s] = [Quat::IDENTITY; HAIR_LINKS];
@@ -1763,20 +1892,49 @@ impl HairPhysics {
             };
             let shoulder_side_w = (chest_left_w * strand_side).normalize_or(lat_w);
             // Natural outward wrap direction: back-center and gathered ponytails glide coherently
-            // over the downhill/chosen shoulder, while wide loose back/side hair parts cleanly
-            // left and right over both shoulders!
+            // BEHIND the back/shoulder (`-0.25` in X, never forward into the chest!), while wide
+            // loose back/side hair parts cleanly left and right over both shoulders!
             let default_side_h = match s {
-                0 => Vec3::new(0.15, 0.96 * strand_side, 0.15),
-                1 | 2 => Vec3::new(0.20, 0.96 * strand_side, 0.12),
+                0 => Vec3::new(-0.25, 0.95 * strand_side, 0.08),
+                1 | 2 => Vec3::new(-0.25, 0.95 * strand_side, 0.08),
                 3 => Vec3::new(0.20, 0.96, 0.12),
                 4 => Vec3::new(0.20, -0.96, 0.12),
                 _ => Vec3::new(0.35, 0.90 * strand_side, 0.15),
             };
+            // Excess sideways & forward shift of this strand's root caused purely by twisting the
+            // head relative to the chest (immune to AO torso/hip lateral sway, zero when facing
+            // forward so authored side ponytails stay exact!).
+            let root_rel_w = head_world_rot * (sg.root_h * pose.skel_scale);
+            let rest_root_y = sg.root_h.y * pose.skel_scale.y.abs();
+            let rest_root_x = sg.root_h.x * pose.skel_scale.x.abs();
+            let yaw_shift = root_rel_w.dot(chest_left_w) - rest_root_y;
+            let raw_yaw_center = (-yaw_shift / 0.10).clamp(-1.0, 1.0);
+            self.smooth_yaw_center[s] += (raw_yaw_center - self.smooth_yaw_center[s]) * yaw_center_alpha;
+            let root_fwd_shift = (root_rel_w.dot(chest_fwd_w) - rest_root_x).max(0.0);
+            let root_fwd_clear = if s <= 2 {
+                (root_fwd_shift / 0.08).clamp(0.0, 1.0) * self.smooth_head_off
+            } else {
+                0.0
+            };
+
             let head_side_w = (head_world_rot * default_side_h).normalize_or(lat_w);
-            let default_side_w = if s <= 2 && prone_w > 1e-4 {
-                head_side_w
-                    .lerp((shoulder_side_w * 0.90 - chest_fwd_w * 0.25).normalize_or(shoulder_side_w), prone_w)
-                    .normalize_or(shoulder_side_w)
+            let default_side_w = if s <= 2 {
+                if prone_w > 1e-4 {
+                    head_side_w
+                        .lerp((shoulder_side_w * 0.90 - chest_fwd_w * 0.25).normalize_or(shoulder_side_w), prone_w)
+                        .normalize_or(shoulder_side_w)
+                } else {
+                    // During an upright head twist, escape BEHIND the back/scapula toward center
+                    // rather than forward and upward over the front of the shoulder!
+                    let back_esc_w = self.smooth_yaw_center[s].abs().max(root_fwd_clear).clamp(0.0, 1.0);
+                    if back_esc_w > 1e-3 {
+                        let back_escape =
+                            (-chest_fwd_w * 0.82 + chest_left_w * (self.smooth_yaw_center[s] * 0.57)).normalize_or(-chest_fwd_w);
+                        head_side_w.lerp(back_escape, back_esc_w).normalize_or(back_escape)
+                    } else {
+                        head_side_w
+                    }
+                }
             } else {
                 head_side_w
             };
@@ -1788,10 +1946,14 @@ impl HairPhysics {
                 s,
                 head_world_rot,
                 chest_fwd_w,
+                chest_left_w,
                 shoulder_side_w,
                 prone_w,
                 default_side_w,
                 forward_trail_w,
+                self.smooth_head_off,
+                self.smooth_yaw_center[s],
+                root_fwd_clear,
             );
             if !self.strands[s].is_initialized() {
                 self.prev_grav_rot[s] = target_grav;
@@ -1830,7 +1992,7 @@ impl HairPhysics {
             let hair_extras = ChainStepExtras {
                 ambient_wind_w: strand_wind_w,
                 anisotropic_drag: 1.0,
-                surface_friction: 0.68,
+                surface_friction: 0.48,
             };
 
             let step =
@@ -1852,24 +2014,10 @@ impl HairPhysics {
                             ..hair_extras
                         },
                         |link_idx, pivot_w, x_pred, target_tip_w, tip_vel, link_r, bone_len, target_dir_w, wrap_hint| {
-                            let correction = if let Some((front, to_world, to_skel)) = front_contact {
-                                let p = to_skel.transform_point3(x_pred);
-                                let side = front.side(p, to_skel.transform_point3(target_tip_w));
-                                to_world.transform_vector3(front.push(p, side, 0.35)).clamp_length_max(0.018)
-                            } else {
-                                Vec3::ZERO
-                            };
-                            let chest_push = correction.length();
-                            let chest_tip = if chest_push > 1e-5 {
-                                let dir = (x_pred + correction - pivot_w).normalize_or(target_dir_w);
-                                pivot_w + dir * bone_len
-                            } else {
-                                x_pred
-                            };
                             let mut hit = resolve_chain_collisions(
                                 link_idx,
                                 pivot_w,
-                                chest_tip,
+                                x_pred,
                                 target_tip_w,
                                 tip_vel,
                                 link_r,
@@ -1887,12 +2035,49 @@ impl HairPhysics {
                                 pose.floor_z_world,
                                 HAIR_CONTACT_MARGIN,
                             );
-                            // Count contact with the chest when it was the only
-                            // surface hit, so the chain retains the correction
-                            // and dissipates inward motion between substeps.
-                            if chest_push > 1e-5 && hit.pushed <= 1e-5 {
-                                hit.pushed = chest_push;
-                                hit.normal = correction / chest_push;
+                            if let Some((front, to_world, to_skel)) = front_contact {
+                                let head_front = if s >= 3 { 1.0 } else { 0.0 };
+                                // Back strands (`s <= 2`) must NEVER get front-recovery pull inside
+                                // the torso; only front/side strands (`s >= 3`) anchor in front!
+                                let back_anchor_s = front.origin - (front.rotation * Vec3::X) * 0.15;
+                                let rest_tip_s = if s >= 3 {
+                                    to_skel.transform_point3(target_tip_w)
+                                } else {
+                                    back_anchor_s
+                                };
+                                let rest_mid_s = if s >= 3 {
+                                    to_skel.transform_point3(pivot_w.lerp(target_tip_w, 0.55))
+                                } else {
+                                    back_anchor_s
+                                };
+                                // Tight 2-3 mm clearance so front strands rest snugly on the breasts
+                                // instead of floating high above them!
+                                let margin = (link_r * 0.5).max(0.002);
+                                let mut best_corr = Vec3::ZERO;
+                                for (u, rest_s) in [(1.0f32, rest_tip_s), (0.55f32, rest_mid_s)] {
+                                    let sample_w = pivot_w.lerp(hit.pos, u);
+                                    let p_s = to_skel.transform_point3(sample_w);
+                                    let side = front.side_with_rest(p_s, p_s, rest_s, head_front);
+                                    if side > 1e-4 {
+                                        let push_s = front.push_with_margin(p_s, side, 0.90, margin);
+                                        let corr_w = to_world.transform_vector3(push_s);
+                                        if corr_w.length_squared() > best_corr.length_squared() {
+                                            best_corr = corr_w;
+                                        }
+                                    }
+                                }
+                                let corr = best_corr.clamp_length_max(0.085);
+                                let chest_push = corr.length();
+                                if chest_push > 1e-5 {
+                                    let dir = (hit.pos + corr - pivot_w).normalize_or(target_dir_w);
+                                    hit.pos = pivot_w + dir * bone_len;
+                                    hit.damp = hit.damp.min(0.84);
+                                    let n = corr / chest_push;
+                                    if chest_push > hit.pushed {
+                                        hit.pushed = chest_push;
+                                        hit.normal = n;
+                                    }
+                                }
                             }
                             hit
                         },
@@ -1910,9 +2095,15 @@ impl HairPhysics {
                 }
             }
 
-            // Advance 1-DOF Cosserat axial ribbon twist (head turn lag + shoulder-sweep roll + breeze swirl).
+            // Advance 1-DOF Cosserat axial ribbon twist:
+            // - `static_untwist` counter-rotates the lower ponytail/locks smoothly out of a held
+            //   head twist relative to the torso so hair relaxes back to face down the back/chest!
+            // - `yaw_lag` + `sweep_roll` + `wind_swirl` add natural transient ribbon roll.
             let deltas = self.strands[s].interpolated_deltas(1.0, 1.0);
             let bend_mid = deltas[1].to_scaled_axis();
+            let spine_w = (head_world_rot * sg.hang_h).normalize_or(Vec3::NEG_Z);
+            let head_twist_around_spine = head_rel_axis.dot(spine_w);
+            let static_untwist = (-head_twist_around_spine * 0.55).clamp(-0.34, 0.34);
             let yaw_lag = -head_omega_h.dot(sg.hang_h) * 0.065;
             let sweep_roll = bend_mid.x * 0.16;
             let wind_swirl = if wind_speed > 0.05 {
@@ -1921,7 +2112,7 @@ impl HairPhysics {
             } else {
                 0.0
             };
-            self.strand_twist[s].step(yaw_lag + sweep_roll + wind_swirl, 8.5, 0.68, 0.40, h);
+            self.strand_twist[s].step(static_untwist + yaw_lag + sweep_roll + wind_swirl, 7.5, 0.72, 0.38, h);
 
             // Subtle cross-axis aerodynamic card fanning during fast turns or wind (strictly zero at rest).
             let whip_fan = head_omega_h.cross(sg.hang_h) * 0.014;
@@ -2137,7 +2328,7 @@ impl HairPhysics {
         for ci in 0..7usize {
             palette[h_base + 25 + ci] = pack_cap_pair(body_caps[2 * ci], body_caps[2 * ci + 1]);
         }
-        let front = chest_surface(hrig, geom, &body_caps, palette).map_or([[[0.0; 4]; 4]; 2], ChestSurface::palette);
+        let front = chest_surface(hrig, rig, geom, &body_caps, palette).map_or([[[0.0; 4]; 4]; 2], ChestSurface::palette);
         palette[h_base + 63..h_base + 65].copy_from_slice(&front);
 
         // H[32..34]: Closest 3 temporally-smoothed solid world obstacles + floor plane in skeleton space.
@@ -2418,6 +2609,8 @@ pub fn eval_hair_rigged_vertex_ref(
         let mut disp_acc = Vec3::ZERO;
         let mut root_acc = Vec3::ZERO;
         let mut spine_acc = Vec3::ZERO;
+        let mut bend_acc = Vec3::ZERO;
+        let mut zone_acc = Vec3::ZERO;
         let mut independent_acc = 0.0;
         let mut twist_acc = 0.0f32;
         let mut w_acc = 0.0f32;
@@ -2484,6 +2677,11 @@ pub fn eval_hair_rigged_vertex_ref(
             let root_s = h_posed.transform_point3(root_h);
             spine_acc += (tip_s - root_s).normalize_or(Vec3::NEG_Z) * w_s;
             let u_norm = (u / total_len).clamp(0.0, 1.0);
+            let mid_rot = s_meta.z_axis.truncate();
+            let tip_rot = s_meta.w_axis.truncate();
+            let bend_rot = (mid_rot * (2.0 * u_norm).min(1.0)).lerp(tip_rot, (2.0 * u_norm - 1.0).clamp(0.0, 1.0));
+            bend_acc += bend_rot * w_s;
+            zone_acc += s_meta.x_axis.truncate() * w_s;
             twist_acc += (s_meta.z_axis.w * u_norm) * w_s;
             w_acc += w_s;
         }
@@ -2506,15 +2704,32 @@ pub fn eval_hair_rigged_vertex_ref(
             let reduce = 0.65 * flex_w * smootherstep(0.05, 0.14, r_rest) * excess / r_new.max(1e-4);
             p_skel = root_posed + v_new * (1.0 + restore - reduce);
 
-            let twist_rad = (twist_acc * inv_w) * flex_w;
-            if twist_rad.abs() > 1e-4 && r_rest > 0.05 && spine_acc.length_squared() > 1e-6 {
+            // Cosserat ribbon cross-section alignment: un-tilts the hair ribbon width axis (`t_w`,
+            // tangent to the head circumference and strictly zero along the radial spine) out of
+            // the tilted head frame into the live gravity-draped strand frame (C2 smooth, Lipschitz = 1.0).
+            let cross_ramp = smootherstep(0.05, 0.15, r_rest);
+            let bend_rad = (bend_acc * inv_w) * (flex_w * cross_ramp);
+            if bend_rad.length_squared() > 1e-6 {
+                let bend_ang = bend_rad.length();
+                let t_h = Vec3::new(-zone_acc.y, zone_acc.x, 0.0).normalize_or(Vec3::Y);
+                let t_w = h_posed.transform_vector3(t_h).normalize_or(Vec3::Y);
+                let cross_off = v_rest.dot(t_w).clamp(-0.075, 0.075);
+                if cross_off.abs() > 1e-4 {
+                    let r_scaled = t_w * cross_off;
+                    let r_aligned = Quat::from_axis_angle(bend_rad / bend_ang, bend_ang) * r_scaled;
+                    p_skel += r_aligned - r_scaled;
+                }
+            }
+
+            let twist_rad = (twist_acc * inv_w) * (flex_w * cross_ramp);
+            if twist_rad.abs() > 1e-4 && spine_acc.length_squared() > 1e-6 {
                 let spine_axis = spine_acc.normalize();
                 let v_cur = p_skel - root_posed;
                 let along = v_cur.dot(spine_axis);
                 let r_lat = v_cur - spine_axis * along;
                 let lat_len = r_lat.length();
                 if lat_len > 1e-4 {
-                    let lat_scale = (0.085 / lat_len).min(1.0);
+                    let lat_scale = (0.115 / lat_len).min(1.0);
                     let r_rot = Quat::from_axis_angle(spine_axis, twist_rad * lat_scale) * r_lat;
                     p_skel = root_posed + spine_axis * along + r_rot;
                 }
@@ -2524,12 +2739,13 @@ pub fn eval_hair_rigged_vertex_ref(
 
     // 3-pass smooth-union anatomical body & world obstacle collision guard (identical to `object.wgsl`).
     // Rear locks can slide tangentially, while locks in front of the chest
-    // receive a coherent outward correction.
+    // receive a coherent outward contour push and natural breast glide.
     let push_w = smootherstep(rel_start + 0.006, rel_end * 0.78, s_away) * strength;
+    let col_w = smootherstep(rel_start + 0.006, rel_end * 0.68, s_away) * smoothstep(0.0, 0.12, strength);
     let rest_pose = Vec4::from_array(palette[h_base + 62][2]);
     let support_clearance = |rest_gap: f32, load: f32, thickness: f32| load * (0.24 * (rest_gap + 0.065)).clamp(0.002, thickness);
     let p_before_col = p_skel;
-    if push_w > 1e-4 {
+    if col_w > 1e-4 {
         let push_cap = |p: Vec3, a: Vec3, ra: f32, b: Vec3, rb: f32| -> Vec3 {
             if ra <= 1e-4 && rb <= 1e-4 {
                 return Vec3::ZERO;
@@ -2548,7 +2764,17 @@ pub fn eval_hair_rigged_vertex_ref(
                 Vec3::ZERO
             }
         };
-        let push_torso_cap = |p: Vec3, a: Vec3, ra: f32, b: Vec3, rb: f32, chest_fwd: Vec3, escape_dir: Vec3, anti_tunnel: f32| -> Vec3 {
+        let push_torso_cap = |p: Vec3,
+                              a: Vec3,
+                              ra: f32,
+                              b: Vec3,
+                              rb: f32,
+                              chest_fwd: Vec3,
+                              escape_dir: Vec3,
+                              anti_tunnel: f32,
+                              front_lock: f32,
+                              back_lock: f32|
+         -> Vec3 {
             if ra <= 1e-4 && rb <= 1e-4 {
                 return Vec3::ZERO;
             }
@@ -2566,21 +2792,32 @@ pub fn eval_hair_rigged_vertex_ref(
             if pen <= 1e-5 {
                 return Vec3::ZERO;
             }
-            let push = pen * smoothstep(0.06 * r, 0.62 * r, d);
+            let center_fade = smoothstep(0.06 * r, 0.62 * r, d);
+            let eff_fade = center_fade + (1.0 - center_fade) * (0.85 * front_lock.max(back_lock));
+            let push = pen * eff_fade;
+            let fwd_n = n_rad.dot(chest_fwd);
+            if front_lock > 1e-4 && fwd_n < 0.0 {
+                let n_fwd = (n_rad + chest_fwd * (-fwd_n * 1.80 * front_lock)).normalize_or(chest_fwd);
+                return n_fwd * push;
+            }
+            if back_lock > 1e-4 && fwd_n > 0.0 {
+                let n_back =
+                    (n_rad - chest_fwd * (fwd_n * 1.65 * back_lock) + escape_dir * (0.45 * back_lock * fwd_n)).normalize_or(-chest_fwd);
+                return n_back * push;
+            }
             if anti_tunnel <= 1e-4 {
                 return n_rad * push;
             }
-            let fwd_n = n_rad.dot(chest_fwd);
             let tilt = anti_tunnel * smootherstep(-0.10, 0.65, fwd_n);
             let slide = escape_dir - n_rad * escape_dir.dot(n_rad);
             (n_rad + slide * (0.72 * tilt)) * push
         };
-        let push_front_cap = |p: Vec3, a: Vec3, ra: f32, b: Vec3, rb: f32, forward: Vec3| {
+        let push_front_cap = |p: Vec3, a: Vec3, ra: f32, b: Vec3, rb: f32, forward: Vec3, allow_front: f32| {
             let radial = push_cap(p, a, ra, b, rb);
             if rb <= 1e-4 {
                 return radial;
             }
-            let front_weight = smoothstep(0.015, 0.060, (p_before_col - a).dot(forward));
+            let front_weight = smoothstep(0.015, 0.060, (p_before_col - a).dot(forward)) * allow_front;
             if front_weight <= 1e-4 {
                 return radial;
             }
@@ -2641,7 +2878,19 @@ pub fn eval_hair_rigged_vertex_ref(
         let forward = Vec4::from_array(palette[h_base + 62][3]).truncate();
         let chest_fwd = if forward.length_squared() > 0.5 { forward } else { Vec3::X };
         let front = ChestSurface::from_palette(palette[h_base + 63], palette[h_base + 64], chest_fwd);
-        let front_side = front.map_or(0.0, |surface| surface.side(p_before_col, hair_rest));
+        let rear_rest = 1.0 - smootherstep(-0.025 * hs, 0.025 * hs, rel.x);
+        let head_front = smootherstep(0.005 * hs, 0.060 * hs, rel.x);
+        let chest_origin = front.map_or(Vec4::from_array(palette[h_base + 25][3]).truncate(), |s| s.origin);
+        let front_rest_raw = if (p_orig - chest_origin).dot(chest_fwd) > (hair_rest - chest_origin).dot(chest_fwd) {
+            p_orig
+        } else {
+            hair_rest
+        };
+        let front_rest = front_rest_raw.lerp(chest_origin - chest_fwd * 0.15, rear_rest);
+        let front_lock = front.map_or(0.0, |surface| surface.front_lock(p_before_col, front_rest, head_front));
+        let front_side_pre = front.map_or(0.0, |surface| {
+            surface.side_with_rest(p_before_col, p_before_col, front_rest, head_front)
+        });
         let sh_diff = m26.y_axis.truncate() - m26.w_axis.truncate();
         let chest_left_raw = if m26.y_axis.w > 1e-4 && m26.w_axis.w > 1e-4 && sh_diff.length_squared() > 1e-4 {
             sh_diff.normalize()
@@ -2655,17 +2904,17 @@ pub fn eval_hair_rigged_vertex_ref(
             (rel.y / (0.045 * hs)).clamp(-1.0, 1.0)
         };
         let escape_dir = (chest_left * (0.82 * lat_w) - chest_fwd * (0.58 + 0.42 * (1.0 - lat_w.abs()))).normalize_or(-chest_fwd);
-        let torso_origin = Vec4::from_array(palette[h_base + 25][3]).truncate();
-        let torso_front = (p_before_col - torso_origin).dot(chest_fwd);
-        let rear_rest = 1.0 - smootherstep(-0.02 * hs, 0.03 * hs, rel.x);
+        let torso_front = (p_before_col - chest_origin).dot(chest_fwd);
+        let back_lock = rear_rest * (1.0 - smoothstep(0.065, 0.125, torso_front));
         let rear_pose = 1.0 - smoothstep(0.015, 0.085, torso_front);
         let anti_tunnel = prone_w * rear_rest * rear_pose;
+        let cap_scale = push_w.max(col_w);
         for _ in 0..3 {
             let mut push = Vec3::ZERO;
             let mut max_pen = 0.0f32;
             for ci in 0..7usize {
                 let m = Mat4::from_cols_array_2d(&palette[h_base + 25 + ci]);
-                let c0 = if ci <= 2 {
+                let c0 = if ci <= 2 || ci == 6 {
                     push_torso_cap(
                         p_skel,
                         m.x_axis.truncate(),
@@ -2675,9 +2924,19 @@ pub fn eval_hair_rigged_vertex_ref(
                         chest_fwd,
                         escape_dir,
                         anti_tunnel,
+                        if ci == 0 { 0.0 } else { front_lock },
+                        back_lock,
                     )
                 } else if ci == 3 {
-                    push_front_cap(p_skel, m.x_axis.truncate(), m.x_axis.w, m.y_axis.truncate(), m.y_axis.w, chest_fwd) * (1.0 - front_side)
+                    push_front_cap(
+                        p_skel,
+                        m.x_axis.truncate(),
+                        m.x_axis.w,
+                        m.y_axis.truncate(),
+                        m.y_axis.w,
+                        chest_fwd,
+                        1.0 - back_lock,
+                    ) * (1.0 - front_side_pre)
                 } else {
                     push_cap(p_skel, m.x_axis.truncate(), m.x_axis.w, m.y_axis.truncate(), m.y_axis.w)
                 };
@@ -2693,9 +2952,19 @@ pub fn eval_hair_rigged_vertex_ref(
                         chest_fwd,
                         escape_dir,
                         anti_tunnel,
+                        front_lock,
+                        back_lock,
                     )
                 } else if ci == 3 {
-                    push_front_cap(p_skel, m.z_axis.truncate(), m.z_axis.w, m.w_axis.truncate(), m.w_axis.w, chest_fwd) * (1.0 - front_side)
+                    push_front_cap(
+                        p_skel,
+                        m.z_axis.truncate(),
+                        m.z_axis.w,
+                        m.w_axis.truncate(),
+                        m.w_axis.w,
+                        chest_fwd,
+                        1.0 - back_lock,
+                    ) * (1.0 - front_side_pre)
                 } else {
                     push_cap(p_skel, m.z_axis.truncate(), m.z_axis.w, m.w_axis.truncate(), m.w_axis.w)
                 };
@@ -2723,11 +2992,12 @@ pub fn eval_hair_rigged_vertex_ref(
                 break;
             }
             let target_len = sum_len.min(max_pen * 1.15);
-            p_skel += (push * ((target_len / sum_len) * 0.85)).clamp_length_max(0.16 * push_w);
+            p_skel += (push * ((target_len / sum_len) * 0.85)).clamp_length_max(0.16 * cap_scale);
         }
-        p_skel = p_before_col + (p_skel - p_before_col).clamp_length_max(0.24 * push_w);
+        p_skel = p_before_col + (p_skel - p_before_col).clamp_length_max(0.24 * cap_scale);
         if let Some(surface) = front {
-            p_skel += surface.push(p_skel, front_side, push_w);
+            let front_side = surface.side_with_rest(p_skel, p_before_col, front_rest, head_front);
+            p_skel += surface.push(p_skel, front_side, col_w);
         }
     }
 
@@ -4303,5 +4573,550 @@ mod tests {
             "surface 14 cm ahead of hanging hair must not grab from behind and catapult it: diff={:.3} m",
             p_behind.distance(p_free)
         );
+    }
+
+    #[test]
+    fn front_draping_hair_glides_over_chest_and_breasts_across_turns_nods_and_partial_strength() {
+        use super::super::hair_chest::{ChestMeshInput, fit_chest_surfaces};
+        use crate::scene::picking::PickFace;
+        use aurora_assets::MeshFace;
+
+        let lib = AvatarLibrary::load();
+        let rig = &lib.rig;
+        let hrig = HairRig::new(rig).expect("hair rig");
+        let erig = EnhancedRig::new(rig).expect("enhanced rig");
+        let mut base = default_base(rig);
+        // Full-bust shape (`LEFT_PEC` / `RIGHT_PEC` scaled 1.55x).
+        base.scale[erig.pec_l] *= 1.55;
+        base.scale[erig.pec_r] *= 1.55;
+        let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+        let default_neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &rig.local_pos, &rig.scale);
+        let head = hrig.head;
+        let chest = hrig.body_bones[1].unwrap();
+        let pec_l = hrig.pec_l.unwrap();
+        let pec_r = hrig.pec_r.unwrap();
+        let (hair_skin, hair_bounds) = make_ponytail_and_bangs_skin(rig, &base);
+
+        // Long front-draping locks resting over left & right breasts + back hair.
+        let mut hair_verts = Vec::new();
+        for side in [-1.0f32, 1.0f32] {
+            for k in 0..=14 {
+                let t = k as f32 / 14.0;
+                let ph = Vec3::new(0.04 + 0.14 * t, side * (0.085 + 0.015 * t), 0.06 - 0.44 * t);
+                hair_verts.push(neutral[head].transform_point3(ph).to_array());
+            }
+        }
+        let hair_face = PickFace::new(hair_verts.clone(), vec![[0.0; 2]; hair_verts.len()], vec![0, 1, 2]);
+        let hair_faces = [Some(hair_face)];
+        let mut geom = HairGeometry::measure(
+            &hrig,
+            rig,
+            &base,
+            std::iter::once(HairMeshInput {
+                kind: HairKind::Rigged,
+                skin: Some(&hair_skin),
+                joint_bounds: Some(&hair_bounds),
+                pick_faces: Some(&hair_faces),
+                unrigged_to_head: None,
+            }),
+        );
+
+        // Build a synthetic fitted mesh body (chest wall + full left & right breasts).
+        let body_names = ["mChest", "LEFT_PEC", "RIGHT_PEC"];
+        let body_indices = body_names.map(|n| rig.names[n]);
+        let body_skin = SkinInfo {
+            joint_names: body_names.map(String::from).to_vec(),
+            inverse_bind: body_indices.map(|i| default_neutral[i].inverse()).to_vec(),
+            ..Default::default()
+        };
+        let mut positions = Vec::new();
+        let mut b_joints = Vec::new();
+        let mut b_weights = Vec::new();
+        let chest_p0 = default_neutral[chest].w_axis.truncate();
+        for iy in -5..=5 {
+            for iz in -5..=5 {
+                let ny = iy as f32 / 5.5;
+                let nz = iz as f32 / 5.5;
+                let r2 = ny * ny + nz * nz;
+                if r2 < 0.94 {
+                    let p = chest_p0 + Vec3::new(0.01 + 0.105 * (1.0 - r2).sqrt(), ny * 0.15, 0.03 + nz * 0.19);
+                    positions.push(p.to_array());
+                    b_joints.push([0, 0, 0, 0]);
+                    b_weights.push([1.0, 0.0, 0.0, 0.0]);
+                }
+            }
+        }
+        for (side, pec_j) in [pec_l, pec_r].into_iter().enumerate() {
+            let sign_y = if side == 0 { 1.0f32 } else { -1.0f32 };
+            let c = default_neutral[pec_j].w_axis.truncate() + Vec3::new(0.015, 0.0, -0.008);
+            for iy in -5..=5 {
+                for iz in -5..=5 {
+                    let ny = iy as f32 / 5.2;
+                    let nz = iz as f32 / 5.2;
+                    let r2 = ny * ny + nz * nz;
+                    if r2 < 0.96 {
+                        let p = c + Vec3::new(0.068 * (1.0 - r2).sqrt(), ny * 0.056, nz * 0.060);
+                        if (p.y - chest_p0.y) * sign_y > 0.008 {
+                            positions.push(p.to_array());
+                            b_joints.push([(side + 1) as u8, 0, 0, 0]);
+                            b_weights.push([1.0, 0.0, 0.0, 0.0]);
+                        }
+                    }
+                }
+            }
+        }
+        let body_faces = [MeshFace {
+            positions,
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            indices: Vec::new(),
+            joints: b_joints,
+            weights: b_weights,
+            normalized_scale: None,
+        }];
+        let fit = fit_chest_surfaces(
+            &hrig,
+            rig,
+            &neutral,
+            std::iter::once(ChestMeshInput {
+                skin: &body_skin,
+                bounds: &[],
+                faces: Some(&body_faces),
+                hidden_faces: 0,
+            }),
+            None,
+        );
+        geom.wall_fit = fit.wall;
+        geom.pec_fit = fit.pecs;
+        assert!(geom.wall_fit.is_some() && geom.pec_fit[0].is_some() && geom.pec_fit[1].is_some());
+
+        let skel_to_world = Mat4::from_translation(Vec3::new(0.0, 0.0, 1.05));
+        let inv_binds = [neutral[head].inverse(), neutral[chest].inverse(), Mat4::IDENTITY, Mat4::IDENTITY];
+        let joints = [head, chest, 0, 0];
+        let h = 1.0 / 120.0;
+
+        // Test upright, 60 deg head turn, 30 deg downward head nod, and 40% Hair strength slider!
+        for &(label, head_rot_q, strength) in &[
+            ("upright 100%", Quat::IDENTITY, 1.0f32),
+            ("upright 40% slider", Quat::IDENTITY, 0.40f32),
+            ("head yaw 60 deg", Quat::from_rotation_z(60.0_f32.to_radians()), 1.0f32),
+            ("head nod down 30 deg", Quat::from_rotation_y(30.0_f32.to_radians()), 1.0f32),
+        ] {
+            let mut rots = rig.local_rot.clone();
+            rots[head] = head_rot_q;
+            let mut pal: Vec<[[f32; 4]; 4]> = rig
+                .world_with(&rots, Vec3::ZERO, &base.local_pos, &base.scale)
+                .into_iter()
+                .map(|m| m.to_cols_array_2d())
+                .collect();
+            pal.resize(crate::scene::anim::PALETTE_JOINTS, Mat4::IDENTITY.to_cols_array_2d());
+
+            let shaped = build_hair_body_capsules(&hrig, Some(&erig), rig, &base, &geom, &pal);
+            let front = chest_surface(&hrig, rig, &geom, &shaped, &pal).expect("chest surface");
+            let mut contacts = HairContacts {
+                front: Some(front),
+                ..Default::default()
+            };
+            let mut slot = 0;
+            for &idx in &[0usize, 1, 2, 3, 4, 5, 12] {
+                if let Some((a_s, ra, b_s, rb)) = shaped[idx] {
+                    contacts.capsules[slot] = AppendageCapsule {
+                        a: skel_to_world.transform_point3(a_s),
+                        b: skel_to_world.transform_point3(b_s),
+                        vel_a: Vec3::ZERO,
+                        vel_b: Vec3::ZERO,
+                        radius: 0.5 * (ra + rb),
+                        flags: 0,
+                        active: true,
+                    };
+                    slot += 1;
+                }
+            }
+
+            let pose = HairPose::from_palette(&hrig, skel_to_world, &pal, Some(0.0));
+            let mut phys = HairPhysics::default();
+            for _ in 0..160 {
+                phys.substep(&geom, &pose, &contacts, h);
+            }
+            phys.write_hair_deform(&hrig, Some(&erig), rig, &base, &geom, skel_to_world, 1.0, strength, &mut pal);
+
+            // Evaluate front-draping vertices across the left breast peak, upper slope, and outer rim:
+            // EVERY vertex must stay cleanly outside the fitted breast surface!
+            let breast_c = front.center[1];
+            let breast_r = front.radii[1];
+            for &(tag, dy_frac, dz_frac) in &[
+                ("peak", 0.0f32, 0.0f32),
+                ("upper slope", 0.0f32, 0.65f32),
+                ("outer rim", 0.88f32, 0.0f32),
+                ("inner cleavage slope", -0.60f32, 0.0f32),
+            ] {
+                let probe_world = Vec3::new(
+                    breast_c.x + breast_r.x * 0.45,
+                    breast_c.y + dy_frac * breast_r.y,
+                    breast_c.z + dz_frac * breast_r.z,
+                );
+                let (out, _) = eval_hair_rigged_vertex_ref(&pal, joints, inv_binds, [0.35, 0.65, 0.0, 0.0], probe_world);
+                let dy = (out.y - breast_c.y) / breast_r.y;
+                let dz = (out.z - breast_c.z) / breast_r.z;
+                let r2 = dy * dy + dz * dz;
+                if r2 < 1.0 {
+                    let skin_x = breast_c.x + breast_r.x * (1.0 - r2).sqrt();
+                    assert!(
+                        out.x >= skin_x - 0.002,
+                        "{label} ({tag}): hair clipped inside fitted breast! out.x={:.4} < skin_x={skin_x:.4} (out={out:?})",
+                        out.x
+                    );
+                }
+            }
+
+            // Card coherence across the left breast peak (`4 cm` card must stay crisp & unstretched!).
+            let p_a = Vec3::new(breast_c.x + 0.03, breast_c.y - 0.02, breast_c.z);
+            let p_b = Vec3::new(breast_c.x + 0.03, breast_c.y + 0.02, breast_c.z);
+            let (out_a, _) = eval_hair_rigged_vertex_ref(&pal, joints, inv_binds, [0.35, 0.65, 0.0, 0.0], p_a);
+            let (out_b, _) = eval_hair_rigged_vertex_ref(&pal, joints, inv_binds, [0.35, 0.65, 0.0, 0.0], p_b);
+            let span = out_a.distance(out_b);
+            assert!(
+                span < 0.072,
+                "{label}: 4 cm hair card stretched across breast peak: span={span:.4} m"
+            );
+        }
+    }
+
+    #[test]
+    fn head_twist_and_head_tilt_settle_ponytail_naturally_downward_without_sticking() {
+        use crate::scene::picking::PickFace;
+
+        let lib = AvatarLibrary::load();
+        let rig = &lib.rig;
+        let hrig = HairRig::new(rig).unwrap();
+        let base = default_base(rig);
+        let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+        let head = hrig.head;
+        let chest = hrig.body_bones[1].unwrap();
+        let (skin, bounds) = make_ponytail_and_bangs_skin(rig, &base);
+
+        // Long gathered back ponytail angling naturally backward from hair tie (`-0.13 -> -0.24`).
+        let mut verts: Vec<[f32; 3]> = Vec::new();
+        for i in 0..=16 {
+            let t = i as f32 / 16.0;
+            for &sy in &[-0.03f32, 0.0, 0.03] {
+                let ph = Vec3::new(-0.13 - 0.11 * t, sy, 0.06 - 0.56 * t);
+                verts.push(neutral[head].transform_point3(ph).to_array());
+            }
+        }
+        let face = PickFace::new(verts.clone(), vec![[0.0; 2]; verts.len()], vec![0, 1, 2]);
+        let faces = [Some(face)];
+        let geom = HairGeometry::measure(
+            &hrig,
+            rig,
+            &base,
+            std::iter::once(HairMeshInput {
+                kind: HairKind::Rigged,
+                skin: Some(&skin),
+                joint_bounds: Some(&bounds),
+                pick_faces: Some(&faces),
+                unrigged_to_head: None,
+            }),
+        );
+        let skel_to_world = Mat4::from_translation(Vec3::new(0.0, 0.0, 1.05));
+        let inv_binds = [neutral[head].inverse(), neutral[chest].inverse(), Mat4::IDENTITY, Mat4::IDENTITY];
+        let joints = [head, chest, 0, 0];
+        let h = 1.0 / 120.0;
+
+        // 1. Head TWIST (60 deg yaw left, held for 1.5 s): ponytail must untwist & settle back
+        //    toward the center of the back flowing straight down instead of staying pulled sideways!
+        let mut rots_yaw = rig.local_rot.clone();
+        rots_yaw[head] = Quat::from_rotation_z(60.0_f32.to_radians());
+        let mut pal_yaw: Vec<[[f32; 4]; 4]> = rig
+            .world_with(&rots_yaw, Vec3::ZERO, &base.local_pos, &base.scale)
+            .into_iter()
+            .map(|m| m.to_cols_array_2d())
+            .collect();
+        pal_yaw.resize(crate::scene::anim::PALETTE_JOINTS, Mat4::IDENTITY.to_cols_array_2d());
+        let shaped_yaw = build_hair_body_capsules(&hrig, None, rig, &base, &geom, &pal_yaw);
+        let mut contacts_yaw = HairContacts::default();
+        for (slot, &idx) in [0usize, 1, 2, 3, 4, 5, 12].iter().enumerate() {
+            if let Some((a_s, ra, b_s, rb)) = shaped_yaw[idx] {
+                contacts_yaw.capsules[slot] = AppendageCapsule {
+                    a: skel_to_world.transform_point3(a_s),
+                    b: skel_to_world.transform_point3(b_s),
+                    vel_a: Vec3::ZERO,
+                    vel_b: Vec3::ZERO,
+                    radius: 0.5 * (ra + rb),
+                    flags: 0,
+                    active: true,
+                };
+            }
+        }
+        let pose_yaw = HairPose::from_palette(&hrig, skel_to_world, &pal_yaw, Some(0.0));
+        let mut phys_yaw = HairPhysics::default();
+        for _ in 0..180 {
+            phys_yaw.substep(&geom, &pose_yaw, &contacts_yaw, h);
+        }
+        phys_yaw.write_hair_deform(&hrig, None, rig, &base, &geom, skel_to_world, 1.0, 1.0, &mut pal_yaw);
+        let head_pal_yaw = Mat4::from_cols_array_2d(&pal_yaw[head]);
+        let tie_yaw = head_pal_yaw.transform_point3(geom.strands[0].root_h);
+        let tip_h = Vec3::new(-0.24, 0.0, -0.48);
+        let tip_rigid_yaw = head_pal_yaw.transform_point3(tip_h);
+        let (tip_out_yaw, _) = eval_hair_rigged_vertex_ref(
+            &pal_yaw,
+            joints,
+            inv_binds,
+            [0.1, 0.9, 0.0, 0.0],
+            neutral[head].transform_point3(tip_h),
+        );
+        // Rigidly twisted tip swings out to `y ≈ -0.21 m`; settled ponytail must come well back
+        // toward center-of-back (closer to spine `y = 0` than even the rotated hair tie!).
+        assert!(
+            tip_out_yaw.y.abs() < tie_yaw.y.abs() + 0.01 && tip_out_yaw.y.abs() < tip_rigid_yaw.y.abs() - 0.08,
+            "held head twist must settle ponytail downward toward center-of-back instead of staying pulled sideways: rigid_y={:.3}, tie_y={:.3}, out_y={:.3}",
+            tip_rigid_yaw.y,
+            tie_yaw.y,
+            tip_out_yaw.y
+        );
+        // Sustained head-vs-chest twist must also hold static counter-twist in `s_meta[2].w`!
+        let twist_held = Mat4::from_cols_array_2d(&pal_yaw[AVATAR_HAIR_PHYSICS as usize + 14]).z_axis.w;
+        assert!(
+            twist_held > 0.20,
+            "held +60 deg yaw must keep counter-twist active so ribbon does not stay twisted with head: twist={twist_held:.3}"
+        );
+
+        // 2. Head TILT (45 deg sideways roll, held for 1.5 s): both upper-mid and lower ponytail
+        //    must hang cleanly vertical under gravity instead of sticking out at the tilted angle!
+        let mut rots_tilt = rig.local_rot.clone();
+        rots_tilt[head] = Quat::from_rotation_x(45.0_f32.to_radians());
+        let mut pal_tilt: Vec<[[f32; 4]; 4]> = rig
+            .world_with(&rots_tilt, Vec3::ZERO, &base.local_pos, &base.scale)
+            .into_iter()
+            .map(|m| m.to_cols_array_2d())
+            .collect();
+        pal_tilt.resize(crate::scene::anim::PALETTE_JOINTS, Mat4::IDENTITY.to_cols_array_2d());
+        let pose_tilt = HairPose::from_palette(&hrig, skel_to_world, &pal_tilt, Some(0.0));
+        let mut phys_tilt = HairPhysics::default();
+        for _ in 0..180 {
+            phys_tilt.substep(&geom, &pose_tilt, &HairContacts::default(), h);
+        }
+        phys_tilt.write_hair_deform(&hrig, None, rig, &base, &geom, skel_to_world, 1.0, 1.0, &mut pal_tilt);
+        let head_pal_tilt = Mat4::from_cols_array_2d(&pal_tilt[head]);
+        let tie_tilt = head_pal_tilt.transform_point3(geom.strands[0].root_h);
+        let mid_h = Vec3::new(-0.18, 0.0, -0.22);
+        let (mid_out, _) = eval_hair_rigged_vertex_ref(
+            &pal_tilt,
+            joints,
+            inv_binds,
+            [0.2, 0.8, 0.0, 0.0],
+            neutral[head].transform_point3(mid_h),
+        );
+        let (tip_out, _) = eval_hair_rigged_vertex_ref(
+            &pal_tilt,
+            joints,
+            inv_binds,
+            [0.1, 0.9, 0.0, 0.0],
+            neutral[head].transform_point3(tip_h),
+        );
+        // Lower half vector `(tip_out - mid_out)` must hang nearly straight down (`< 12 deg` off -Z)!
+        let lower_dir = (tip_out - mid_out).normalize();
+        assert!(
+            lower_dir.z < -0.975 && (tip_out.y - tie_tilt.y).abs() < 0.085,
+            "tilted head ponytail must hang naturally straight downward instead of sticking out at an angle: lower_dir={lower_dir:?}, lateral_offset={:.3} m",
+            (tip_out.y - tie_tilt.y).abs()
+        );
+        // Cross-section edges (`±3 cm` left/right of ponytail) must stay nearly level (`|dz| < 1.5 cm`,
+        // vs `4.2 cm` if left sheared at the 45 deg head tilt!) and unstretched!
+        let (edge_l, _) = eval_hair_rigged_vertex_ref(
+            &pal_tilt,
+            joints,
+            inv_binds,
+            [0.1, 0.9, 0.0, 0.0],
+            neutral[head].transform_point3(tip_h + Vec3::new(0.0, 0.03, 0.0)),
+        );
+        let (edge_r, _) = eval_hair_rigged_vertex_ref(
+            &pal_tilt,
+            joints,
+            inv_binds,
+            [0.1, 0.9, 0.0, 0.0],
+            neutral[head].transform_point3(tip_h + Vec3::new(0.0, -0.03, 0.0)),
+        );
+        assert!(
+            (edge_l.z - edge_r.z).abs() < 0.016 && (edge_l.distance(edge_r) - 0.06).abs() < 0.015,
+            "tilted ponytail ribbon cross-section must level out smoothly without card stretch: dz={:.4}, width={:.4}",
+            (edge_l.z - edge_r.z).abs(),
+            edge_l.distance(edge_r)
+        );
+    }
+
+    #[test]
+    fn back_hair_never_warps_through_body_to_front_while_front_hair_hugs_breasts() {
+        use super::super::hair_chest::{ChestMeshInput, fit_chest_surfaces};
+        use aurora_assets::MeshFace;
+
+        let lib = AvatarLibrary::load();
+        let rig = &lib.rig;
+        let hrig = HairRig::new(rig).expect("hair rig");
+        let erig = EnhancedRig::new(rig).expect("enhanced rig");
+        let base = default_base(rig);
+        let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+        let head = hrig.head;
+        let chest = hrig.body_bones[1].unwrap();
+        let pec_l = hrig.pec_l.unwrap();
+        let pec_r = hrig.pec_r.unwrap();
+        let chest_p0 = neutral[chest].w_axis.truncate();
+
+        let (hair_skin, hair_bounds) = make_ponytail_and_bangs_skin(rig, &base);
+        let mut geom = HairGeometry::measure(
+            &hrig,
+            rig,
+            &base,
+            std::iter::once(HairMeshInput {
+                kind: HairKind::Rigged,
+                skin: Some(&hair_skin),
+                joint_bounds: Some(&hair_bounds),
+                pick_faces: None,
+                unrigged_to_head: None,
+            }),
+        );
+
+        // Fit a realistic chest wall + teardrop breast body.
+        let body_names = ["mChest", "LEFT_PEC", "RIGHT_PEC"];
+        let body_indices = body_names.map(|n| rig.names[n]);
+        let body_skin = SkinInfo {
+            joint_names: body_names.map(String::from).to_vec(),
+            inverse_bind: body_indices.map(|i| neutral[i].inverse()).to_vec(),
+            ..Default::default()
+        };
+        let mut positions = Vec::new();
+        let mut b_joints = Vec::new();
+        let mut b_weights = Vec::new();
+        for iy in -5..=5 {
+            for iz in -5..=5 {
+                let ny = iy as f32 / 5.5;
+                let nz = iz as f32 / 5.5;
+                let r2 = ny * ny + nz * nz;
+                if r2 < 0.94 {
+                    let p = chest_p0 + Vec3::new(0.012 + 0.088 * (1.0 - r2).sqrt(), ny * 0.145, 0.03 + nz * 0.18);
+                    positions.push(p.to_array());
+                    b_joints.push([0, 0, 0, 0]);
+                    b_weights.push([1.0, 0.0, 0.0, 0.0]);
+                }
+            }
+        }
+        for (side, pec_j) in [pec_l, pec_r].into_iter().enumerate() {
+            let sign_y = if side == 0 { 1.0f32 } else { -1.0f32 };
+            let c = neutral[pec_j].w_axis.truncate() + Vec3::new(0.010, 0.0, -0.008);
+            for iy in -5..=5 {
+                for iz in -5..=5 {
+                    let ny = iy as f32 / 5.2;
+                    let nz = iz as f32 / 5.2;
+                    let r2 = ny * ny + nz * nz;
+                    if r2 < 0.96 {
+                        let p = c + Vec3::new(0.070 * (1.0 - r2).sqrt(), ny * 0.055, nz * 0.054);
+                        if (p.y - chest_p0.y) * sign_y > 0.008 {
+                            positions.push(p.to_array());
+                            b_joints.push([(side + 1) as u8, 0, 0, 0]);
+                            b_weights.push([1.0, 0.0, 0.0, 0.0]);
+                        }
+                    }
+                }
+            }
+        }
+        let body_faces = [MeshFace {
+            positions,
+            normals: Vec::new(),
+            uvs: Vec::new(),
+            indices: Vec::new(),
+            joints: b_joints,
+            weights: b_weights,
+            normalized_scale: None,
+        }];
+        let fit = fit_chest_surfaces(
+            &hrig,
+            rig,
+            &neutral,
+            std::iter::once(ChestMeshInput {
+                skin: &body_skin,
+                bounds: &[],
+                faces: Some(&body_faces),
+                hidden_faces: 0,
+            }),
+            None,
+        );
+        geom.wall_fit = fit.wall;
+        geom.pec_fit = fit.pecs;
+
+        let skel_to_world = Mat4::from_translation(Vec3::new(0.0, 0.0, 1.05));
+        let inv_binds = [neutral[head].inverse(), neutral[chest].inverse(), Mat4::IDENTITY, Mat4::IDENTITY];
+        let joints = [head, chest, 0, 0];
+        let h = 1.0 / 120.0;
+
+        // Test extreme poses that previously warped back hair through the body into the front:
+        // 75 deg left/right head twists, 22 deg forward torso lean, and 30 deg downward head nod!
+        for &(label, head_q, chest_q) in &[
+            ("head yaw +75 deg", Quat::from_rotation_z(75.0_f32.to_radians()), Quat::IDENTITY),
+            ("head yaw -75 deg", Quat::from_rotation_z(-75.0_f32.to_radians()), Quat::IDENTITY),
+            ("chest lean +22 deg", Quat::IDENTITY, Quat::from_rotation_y(22.0_f32.to_radians())),
+            ("head nod +30 deg", Quat::from_rotation_y(30.0_f32.to_radians()), Quat::IDENTITY),
+        ] {
+            let mut rots = rig.local_rot.clone();
+            rots[head] = head_q;
+            rots[chest] = chest_q;
+            let mut pal: Vec<[[f32; 4]; 4]> = rig
+                .world_with(&rots, Vec3::ZERO, &base.local_pos, &base.scale)
+                .into_iter()
+                .map(|m| m.to_cols_array_2d())
+                .collect();
+            pal.resize(crate::scene::anim::PALETTE_JOINTS, Mat4::IDENTITY.to_cols_array_2d());
+
+            let shaped = build_hair_body_capsules(&hrig, Some(&erig), rig, &base, &geom, &pal);
+            let front = chest_surface(&hrig, rig, &geom, &shaped, &pal).expect("chest surface");
+            let mut contacts = HairContacts {
+                front: Some(front),
+                ..Default::default()
+            };
+            let mut slot = 0;
+            for &idx in &[0usize, 1, 2, 3, 4, 5, 12] {
+                if let Some((a_s, ra, b_s, rb)) = shaped[idx] {
+                    contacts.capsules[slot] = AppendageCapsule {
+                        a: skel_to_world.transform_point3(a_s),
+                        b: skel_to_world.transform_point3(b_s),
+                        vel_a: Vec3::ZERO,
+                        vel_b: Vec3::ZERO,
+                        radius: 0.5 * (ra + rb),
+                        flags: 0,
+                        active: true,
+                    };
+                    slot += 1;
+                }
+            }
+            let pose = HairPose::from_palette(&hrig, skel_to_world, &pal, Some(0.0));
+            let mut phys = HairPhysics::default();
+            for _ in 0..160 {
+                phys.substep(&geom, &pose, &contacts, h);
+            }
+            phys.write_hair_deform(&hrig, Some(&erig), rig, &base, &geom, skel_to_world, 1.0, 1.0, &mut pal);
+
+            let chest_fwd = front.rotation * Vec3::X;
+            // Back-center, back-left, back-right, and waist-length back hair vertices MUST stay
+            // behind the back/torso — NEVER warped forward through the body into the front!
+            for &back_h in &[
+                Vec3::new(-0.18, 0.0, -0.32),
+                Vec3::new(-0.08, 0.09, -0.32),
+                Vec3::new(-0.08, -0.09, -0.32),
+                Vec3::new(-0.14, 0.06, -0.52),
+                Vec3::new(-0.14, -0.06, -0.52),
+            ] {
+                let (out, _) = eval_hair_rigged_vertex_ref(
+                    &pal,
+                    joints,
+                    inv_binds,
+                    [0.2, 0.8, 0.0, 0.0],
+                    neutral[head].transform_point3(back_h),
+                );
+                let depth_fwd = (out - front.origin).dot(chest_fwd);
+                assert!(
+                    depth_fwd < 0.05,
+                    "[{label}] back hair {back_h:?} warped forward through body to front! depth_fwd={depth_fwd:.3} m, out={out:?}"
+                );
+            }
+        }
     }
 }

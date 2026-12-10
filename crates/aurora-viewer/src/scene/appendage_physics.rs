@@ -974,8 +974,15 @@ impl<const N: usize> ChainState<N> {
             } else {
                 Vec3::ZERO
             };
-            // Gently suppress gravity while resting on a surface/seat so it drapes effortlessly.
-            let a_grav_w = Vec3::new(0.0, 0.0, -t.gravity * amplitude * (1.0 - 0.72 * cb.max(esc_blend)));
+            // Gently suppress gravity on ears/tails while resting on a seat/surface so they drape
+            // effortlessly, while keeping 80% gravity active on hair so head turns never freeze
+            // locks sideways against the back or shoulders!
+            let grav_contact_keep = if is_hair_chain {
+                1.0 - 0.20 * cb
+            } else {
+                1.0 - 0.72 * cb.max(esc_blend)
+            };
+            let a_grav_w = Vec3::new(0.0, 0.0, -t.gravity * amplitude * grav_contact_keep);
             let a_wind_w = if extras.anisotropic_drag > 1e-4 {
                 // Anisotropic hair aerodynamics: cross-strand airflow cushions fast head turns &
                 // catches coastal/outdoor wind ~3.5x stronger than parallel axial flow!
@@ -1037,14 +1044,14 @@ impl<const N: usize> ChainState<N> {
             let fung_mul = 1.0 + 3.0 * ang_ratio * ang_ratio;
             let stiff_mul = 1.0 + (fung_mul - 1.0) * (1.0 - relax_state);
             let omega_eff = t.omega * stiff_mul.sqrt();
-            let zeta_eff = (t.zeta + 0.24 * relax_state + 0.60 * ce).clamp(0.35, 1.30);
+            let contact_zeta_boost = if is_hair_chain { 0.12 } else { 0.24 };
+            let zeta_eff = (t.zeta + contact_zeta_boost * relax_state + 0.60 * ce).clamp(0.35, 1.30);
             let k = omega_eff * omega_eff;
             let c = 2.0 * zeta_eff * omega_eff;
 
             // Cap spring restoring torque while uncurling from deep obstacle wraps so release is silky.
-            // When surface friction is active on hair resting against skin/shoulders/bedding, soften
-            // restoring pull slightly so strands settle naturally onto the surface before sliding off.
-            let fric_hold = 1.0 - 0.32 * extras.surface_friction.clamp(0.0, 1.0) * cb;
+            // Keep hair restoring torque strong enough that head-turn deflections settle cleanly down.
+            let fric_hold = 1.0 - 0.10 * extras.surface_friction.clamp(0.0, 1.0) * cb;
             let spring_restore = (-k * fric_hold * th).clamp_length_max(k * base_max * 1.45);
 
             // Unconditionally A-stable linearly-implicit symplectic Euler step in 2-DOF swing space!
@@ -1158,13 +1165,13 @@ impl<const N: usize> ChainState<N> {
                         v_tip_l -= n_l * vn_in;
                     }
                     if extras.surface_friction > 1e-4 {
-                        // Coulomb sliding friction + light low-speed stiction on shoulders, clothing,
-                        // and bedding: strictly dissipative, grounds hair naturally against surfaces!
+                        // Time-step-invariant Coulomb sliding friction on shoulders, clothing,
+                        // and bedding: gently damps slide without freezing strands sideways!
                         let pressure = (hit.pushed / 0.015).clamp(0.15, 1.0);
                         let v_tang = v_tip_l - n_l * v_tip_l.dot(n_l);
                         let tang_speed = v_tang.length();
-                        let stiction_boost = 1.0 + 0.45 * (1.0 - (tang_speed / 0.18).clamp(0.0, 1.0));
-                        let mu = (extras.surface_friction * pressure * stiction_boost * 0.55).clamp(0.0, 0.72);
+                        let stiction_boost = 1.0 + 0.30 * (1.0 - (tang_speed / 0.18).clamp(0.0, 1.0));
+                        let mu = (1.0 - (-extras.surface_friction * pressure * stiction_boost * 14.0 * h).exp()).clamp(0.0, 0.24);
                         v_tip_l -= v_tang * mu;
                     }
                 }
@@ -1248,8 +1255,9 @@ impl<const N: usize> ChainState<N> {
                 } else {
                     self.prev_contact_dth[i] = Vec3::ZERO;
                 }
+                let active_wrap_decay = if is_hair_chain { (-h / 0.16).exp() } else { wrap_decay };
                 self.contact_blend[i] *= 1.0 - contact_decay;
-                self.wrap_hint[i] *= wrap_decay;
+                self.wrap_hint[i] *= active_wrap_decay;
                 if self.wrap_hint[i].length_squared() < 0.02 * 0.02 {
                     self.wrap_hint[i] = Vec3::ZERO;
                 } else if chain_wrap_hint.length_squared() < 0.04 {
