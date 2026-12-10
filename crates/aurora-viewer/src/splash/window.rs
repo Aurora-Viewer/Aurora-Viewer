@@ -158,7 +158,7 @@ impl Splash {
     fn logo(&mut self) -> Option<egui::TextureHandle> {
         if self.logo.is_none() {
             let pixels = (LOGO * self.context.pixels_per_point() * 2.0).round() as u32;
-            match image::load_from_memory(crate::app::LOGO_PNG) {
+            match image::load_from_memory(crate::app::logo_png()) {
                 Ok(img) => {
                     let img = img.resize(pixels, pixels, image::imageops::FilterType::Triangle).to_rgba8();
                     let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
