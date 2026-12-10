@@ -52,6 +52,12 @@ pub(super) struct ImageJobs {
     /// encoded or sent: a job of its own, that no image editor shows, so
     /// one the user has open on another item is left as it is.
     outfit: Option<Uuid>,
+    /// The same for an attachable item's automatic picture.
+    pub(super) auto_image: Option<Uuid>,
+    /// A folder's picture being composed from its children's pictures.
+    pub(super) folder: Option<super::inventory_folder_image::FolderJob>,
+    /// The upload of that composed picture, for its confirmation.
+    pub(super) folder_upload: Option<Uuid>,
     /// The outfit's paid HD picture (`outfit_hd`).
     pub hd: super::outfit_hd::OutfitHd,
 }
@@ -69,6 +75,9 @@ impl Default for ImageJobs {
             auto_capture_pending: false,
             photo: None,
             outfit: None,
+            auto_image: None,
+            folder: None,
+            folder_upload: None,
             hd: Default::default(),
         }
     }
@@ -131,7 +140,9 @@ impl App {
     }
 
     pub(super) fn inventory_image_action(&mut self, request: Uuid, item: Uuid, input: ImageInput) {
-        if self.inventory_images.requests.len() >= 4 || self.inventory_ui.pending.is_some() || !rules::mutable(&self.world.inventory, item)
+        if self.inventory_images.requests.len() >= 4
+            || self.inventory_ui.pending.is_some()
+            || !crate::ui::inventory::thumbnail::can_update(&self.world.inventory, item)
         {
             self.finish_inventory_image(
                 request,
@@ -274,6 +285,20 @@ impl App {
         true
     }
 
+    /// An attachable item's picture, confirmed: its pixels go the gallery
+    /// snapshot's way, reduced to the free square thumbnail. False when
+    /// another image job is still on its way.
+    pub(super) fn item_photo_pixels(&mut self, item: Uuid, (w, h): (u32, u32), pixels: Vec<u8>) -> Option<Uuid> {
+        if self.inventory_images.outfit.is_some() || self.inventory_images.auto_image.is_some() {
+            return None;
+        }
+        let request = Uuid::new_v4();
+        self.inventory_images.auto_image = Some(request);
+        self.inventory_images.requests.insert(request, item);
+        self.prepare_inventory_photo(request, w, h, pixels);
+        Some(request)
+    }
+
     /// An outfit's picture is still being drawn, encoded or sent.
     pub(super) fn outfit_photo_busy(&self) -> bool {
         self.inventory_images.outfit.is_some()
@@ -316,6 +341,13 @@ impl App {
             }
             return;
         }
+        if self.inventory_images.auto_image == Some(request) {
+            self.inventory_images.auto_image = None;
+            if error.is_some() {
+                self.inventory_auto_image_upload_done(error);
+            }
+            return;
+        }
         if let Some(st) = inventory_panel(self, request) {
             st.pending = None;
             st.error = error.unwrap_or_default();
@@ -326,7 +358,18 @@ impl App {
             st.thumbnail.saved = error.is_none();
             st.finish_thumbnail_upload(request, error.as_deref(), std::time::Instant::now());
         }
-        self.finish_inventory_image(request, error);
+        let auto = self.inventory_images.auto_image == Some(request);
+        let folder = self.inventory_images.folder_upload == Some(request);
+        self.finish_inventory_image(request, error.clone());
+        if folder {
+            self.inventory_images.folder_upload = None;
+            self.inventory_ui.message = match error {
+                Some(error) => error,
+                None => aurora_i18n::tr!("ui-inventory-auto-image-saved").to_owned(),
+            };
+        } else if auto && error.is_none() {
+            self.inventory_auto_image_upload_done(None);
+        }
     }
     /// The item image window's Copy: an id the asset id rule allows went on
     /// the system clipboard too; any other stays in the viewer, like the
@@ -360,7 +403,8 @@ impl App {
                 continue;
             };
             let outfit = self.inventory_images.outfit == Some(reply.request);
-            if !outfit && inventory_panel(self, reply.request).is_none_or(|st| st.item != Some(item)) {
+            let auto = self.inventory_images.auto_image == Some(reply.request);
+            if !outfit && !auto && inventory_panel(self, reply.request).is_none_or(|st| st.item != Some(item)) {
                 self.finish_inventory_image(reply.request, None);
                 continue;
             }
@@ -374,11 +418,16 @@ impl App {
                     }
                     self.finish_inventory_image(reply.request, None);
                 }
-                // the gallery's snapshot is saved at once, with no preview
-                Ok(Some(Prepared::Photo(pixels))) if outfit => {
+                // the gallery's snapshot and the item's auto image are saved
+                // at once, with no preview
+                Ok(Some(Prepared::Photo(pixels))) if outfit || auto => {
                     self.inventory_images.requests.remove(&reply.request);
                     let request = Uuid::new_v4();
-                    self.inventory_images.outfit = Some(request);
+                    if auto {
+                        self.inventory_images.auto_image = Some(request);
+                    } else {
+                        self.inventory_images.outfit = Some(request);
+                    }
                     self.inventory_image_action(request, item, ImageInput::Pixels(Arc::new(pixels)));
                 }
                 Ok(Some(Prepared::Photo(pixels))) => {
@@ -402,7 +451,7 @@ impl App {
                         });
                         break;
                     }
-                    if !rules::mutable(&self.world.inventory, item) {
+                    if !crate::ui::inventory::thumbnail::can_update(&self.world.inventory, item) {
                         self.finish_inventory_image(
                             reply.request,
                             Some(aurora_i18n::tr!("app-inventory-thumbnail-this-item-can-no-longer-be-modified").into()),
