@@ -88,6 +88,10 @@ impl WeatherSettings {
     /// The presets the weather is now (several when saved alike), none once
     /// a setting of it changed.
     pub fn drawn_presets(&self) -> Vec<CurrentPreset> {
+        // (Aurora deciding, the weather is none of them)
+        if self.auto.on {
+            return Vec::new();
+        }
         let now = self.to_save();
         let built_in = WeatherPreset::ALL
             .into_iter()

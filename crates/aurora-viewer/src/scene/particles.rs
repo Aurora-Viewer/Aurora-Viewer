@@ -231,11 +231,11 @@ impl ParticleManager {
         }
     }
 
-    /// Particle system of an object (render cost).
     /// The auto weather (`weather::auto::measure`): how many of the
     /// objects' particle sources make snow, and rain, fall around `centre`
-    /// (within `radius` horizontally, not below it): a live particle of the
-    /// source there is enough.
+    /// (within `radius` horizontally): a live particle of the source there,
+    /// well above it (falling from the sky, not a worn sparkle about an
+    /// avatar), is enough.
     pub fn falling_near(&self, centre: Vec3, radius: f32) -> (u32, u32) {
         use crate::weather::auto::climate::Falling;
         let (mut snow, mut rain) = (0, 0);
@@ -248,7 +248,7 @@ impl ParticleManager {
             };
             let near = s.ps.particles().iter().any(|p| {
                 let d = p.pos - centre;
-                d.x * d.x + d.y * d.y <= radius * radius && d.z > -3.0
+                d.x * d.x + d.y * d.y <= radius * radius && d.z > 3.0
             });
             if near {
                 match kind {
@@ -260,6 +260,7 @@ impl ParticleManager {
         (snow, rain)
     }
 
+    /// Particle system of an object (render cost).
     pub fn source_data(&self, id: &Uuid) -> Option<&aurora_prim::particles::PartSysData> {
         self.sources.get(id).map(|s| s.ps.data())
     }

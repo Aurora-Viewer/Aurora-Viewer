@@ -157,6 +157,16 @@ fn layout(n: usize) -> &'static [&'static [Card]] {
 /// are given, whatever a card measures (egui's `columns` rounded their
 /// edges past it).
 fn cards(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &AutoWeather) {
+    // Aurora's weather for the cards it decides, once a frame (without the
+    // saved presets, which only the Presets card shows)
+    let shown = (w.enabled && auto_on(w)).then(|| {
+        let saved = std::mem::take(&mut w.saved);
+        let mut s = w.clone();
+        w.saved = saved;
+        s.auto.on = true;
+        auto.apply(&mut s);
+        s
+    });
     let gap = ui.spacing().item_spacing.x;
     let room = ui.available_width();
     let column_min = COLUMN_MIN_W * crate::ui::fonts::scale(ui.ctx());
@@ -183,7 +193,7 @@ fn cards(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &AutoWea
             if j > 0 {
                 col.add_space(4.0);
             }
-            show_card(&mut col, p, w, *card, auto);
+            show_card(&mut col, p, w, *card, shown.as_ref());
         }
         bottom = bottom.max(col.min_rect().bottom());
     }
@@ -191,10 +201,16 @@ fn cards(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &AutoWea
     ui.advance_cursor_after_rect(egui::Rect::from_min_max(top_left, egui::pos2(top_left.x + used, bottom)));
 }
 
+/// Whether the auto mode is on: its switch, or `AURORA_AUTO_WEATHER` until
+/// the window is used.
+fn auto_on(w: &WeatherSettings) -> bool {
+    w.auto.on || (!w.touched && crate::weather::auto::env_on())
+}
+
 /// Whether Aurora decides what `card` sets now (the Auto card's switches).
 fn auto_owns(w: &WeatherSettings, card: Card) -> bool {
     w.enabled
-        && w.auto.on
+        && auto_on(w)
         && match card {
             Card::Precipitation | Card::Thunder => w.auto.falling,
             Card::Wind => w.auto.wind,
@@ -203,28 +219,39 @@ fn auto_owns(w: &WeatherSettings, card: Card) -> bool {
         }
 }
 
-fn show_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card, auto: &AutoWeather) {
-    if auto_owns(w, card) {
-        // Aurora's weather, greyed: the card's own settings wait under it
-        // for when it is let decide no more
-        let mut shown = w.clone();
-        auto.apply(&mut shown);
-        ui.add_enabled_ui(false, |ui| draw_card(ui, p, &mut shown, card))
-            .response
-            .on_disabled_hover_text(aurora_i18n::tr!("ui-weather-auto-owned-tip"));
-        return;
+/// A card; `shown`: Aurora's weather, while the auto mode is on. The rows
+/// Aurora decides show its values, greyed (their own settings wait under
+/// them for when it is let decide no more); the others stay the user's.
+fn show_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card, shown: Option<&WeatherSettings>) {
+    let owned = shown.filter(|_| auto_owns(w, card));
+    match card {
+        Card::Precipitation => precipitation_card(ui, p, w, owned),
+        Card::Fog => fog_card(ui, p, w, owned),
+        // what falls leaves it, Aurora's rain or the user's
+        Card::Ground => {
+            let falling = w.precipitation_on || auto_owns(w, Card::Precipitation);
+            ui.add_enabled_ui(falling, |ui| ground_card(ui, p, w));
+        }
+        _ => match owned {
+            Some(s) => {
+                let mut s = s.clone();
+                ui.add_enabled_ui(false, |ui| draw_card(ui, p, &mut s, card))
+                    .response
+                    .on_disabled_hover_text(aurora_i18n::tr!("ui-weather-auto-owned-tip"));
+            }
+            None => draw_card(ui, p, w, card),
+        },
     }
-    draw_card(ui, p, w, card);
 }
 
 fn draw_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, card: Card) {
     match card {
-        Card::Precipitation => precipitation_card(ui, p, w),
+        Card::Precipitation => precipitation_card(ui, p, w, None),
         // what falls leaves it: greyed with the "Falling" card
         Card::Ground => {
             ui.add_enabled_ui(w.precipitation_on, |ui| ground_card(ui, p, w));
         }
-        Card::Fog => fog_card(ui, p, w),
+        Card::Fog => fog_card(ui, p, w, None),
         Card::Wind => wind_card(ui, p, w),
         Card::Tint => tint_card(ui, p, w),
         Card::Debris => debris_card(ui, p, w),
@@ -433,6 +460,8 @@ fn chip(ui: &mut egui::Ui, p: &Palette, icon: &str, tint: egui::Color32, text: &
 pub(crate) struct Head<'a> {
     pub(crate) on: &'a mut bool,
     pub(crate) tip: &'a str,
+    /// Greyed: Aurora decides it now (the Auto card).
+    pub(crate) locked: bool,
 }
 
 /// A card: its icon and title, its switch on the right of the title
@@ -455,7 +484,9 @@ pub(crate) fn card<R>(
             ui.label(RichText::new(title).font(widgets::control_font(ui, 13.0)).strong().color(p.ink));
             if let Some(head) = head {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    widgets::switch(ui, p, head.on).on_hover_text(head.tip);
+                    ui.add_enabled_ui(!head.locked, |ui| widgets::switch(ui, p, head.on).on_hover_text(head.tip))
+                        .response
+                        .on_disabled_hover_text(head.tip);
                 });
                 on = *head.on;
             }
@@ -561,10 +592,12 @@ fn trait_word(t: Trait) -> &'static str {
 /// "Let Aurora decide": the switch, what Aurora sees of the day and the
 /// place, what it decides, and the limits it keeps to.
 fn auto_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &AutoWeather) {
-    let mut on = w.auto.on;
+    let shown_on = auto_on(w);
+    let mut on = shown_on;
     let head = Head {
         on: &mut on,
         tip: aurora_i18n::tr!("ui-weather-auto-tip"),
+        locked: false,
     };
     card(ui, p, "wand", aurora_i18n::tr!("ui-weather-auto"), Some(head), |ui, on| {
         let note = |ui: &mut egui::Ui, text: &str| {
@@ -576,17 +609,18 @@ fn auto_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &Aut
         }
         match auto.target() {
             Some(t) if w.enabled => {
-                let mut line = day_word(t.day_type).to_owned();
-                if let Some(o) = outlook_word(auto.outlook()) {
-                    line = format!("{line} · {o}");
-                }
+                let line = match outlook_word(auto.outlook()) {
+                    Some(o) => aurora_i18n::tr!("ui-weather-auto-day-outlook", day = day_word(t.day_type), outlook = o),
+                    None => day_word(t.day_type).to_owned(),
+                };
                 ui.label(RichText::new(line).size(LABEL_SIZE).color(p.ink));
                 let traits = auto.climate().traits();
                 let place = if traits.is_empty() {
                     aurora_i18n::tr!("ui-weather-auto-place-plain").to_owned()
                 } else {
                     let words: Vec<&str> = traits.into_iter().map(trait_word).collect();
-                    aurora_i18n::tr!("ui-weather-auto-place", traits = words.join(", "))
+                    let list = words.join(aurora_i18n::tr!("ui-weather-auto-trait-separator"));
+                    aurora_i18n::tr!("ui-weather-auto-place", traits = list)
                 };
                 note(ui, &place);
             }
@@ -609,11 +643,15 @@ fn auto_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &Aut
             auto_limits(ui, p, a);
         }
     });
-    // turned on, it draws: the main switch with it, as a preset does
-    if on && !w.auto.on {
-        w.enabled = true;
+    // its switch used (turned on, it draws: the main switch with it, as a
+    // preset does)
+    if on != shown_on {
+        w.auto.on = on;
+        w.auto.switched = true;
+        if on {
+            w.enabled = true;
+        }
     }
-    w.auto.on = on;
 }
 
 /// The Auto card's switches: what Aurora decides.
@@ -726,11 +764,18 @@ fn auto_limits(ui: &mut egui::Ui, p: &Palette, a: &mut crate::weather::auto::Aut
 
 /// "Precipitation": rain or snow as two tiles, how hard it falls and, in
 /// snow, how big the flakes are.
-fn precipitation_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
-    let mut on = w.precipitation_on;
+fn precipitation_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: Option<&WeatherSettings>) {
+    let mut view = auto.cloned();
+    let owned = view.is_some();
+    let mut on = view.as_ref().map_or(w.precipitation_on, |v| v.precipitation_on);
     let head = Head {
         on: &mut on,
-        tip: aurora_i18n::tr!("ui-weather-precipitation-on-tip"),
+        tip: if owned {
+            aurora_i18n::tr!("ui-weather-auto-owned-tip")
+        } else {
+            aurora_i18n::tr!("ui-weather-precipitation-on-tip")
+        },
+        locked: owned,
     };
     card(
         ui,
@@ -738,9 +783,25 @@ fn precipitation_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         "cloud-rain",
         aurora_i18n::tr!("ui-weather-precipitation"),
         Some(head),
-        |ui, on| {
-            w.precipitation_on = on;
-            ui.add_enabled_ui(on, |ui| precipitation_rows(ui, p, w));
+        |ui, on| match view.as_mut() {
+            // Aurora's rain or snow, greyed; the flakes' size stays the user's
+            Some(v) => {
+                ui.add_enabled_ui(false, |ui| precipitation_rows(ui, p, v))
+                    .response
+                    .on_disabled_hover_text(aurora_i18n::tr!("ui-weather-auto-owned-tip"));
+                if v.snowing() {
+                    flake_row(ui, p, w);
+                }
+            }
+            None => {
+                w.precipitation_on = on;
+                ui.add_enabled_ui(on, |ui| {
+                    precipitation_rows(ui, p, w);
+                    if w.snowing() {
+                        flake_row(ui, p, w);
+                    }
+                });
+            }
         },
     );
 }
@@ -802,7 +863,11 @@ fn precipitation_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     {
         w.amount = amount;
     }
-    if snowing {
+}
+
+/// The flakes' size, in snow.
+fn flake_row(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    {
         let size = if w.snow_size < 0.33 {
             aurora_i18n::tr!("ui-weather-flake-fine")
         } else if w.snow_size < 0.67 {
@@ -1007,6 +1072,7 @@ fn wind_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     let head = Head {
         on: &mut on,
         tip: aurora_i18n::tr!("ui-weather-wind-on-tip"),
+        locked: false,
     };
     card(ui, p, "wind", aurora_i18n::tr!("ui-weather-wind"), Some(head), |ui, on| {
         w.wind_on = on;
@@ -1168,6 +1234,7 @@ fn thunder_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         let head = Head {
             on: &mut on,
             tip: aurora_i18n::tr!("ui-weather-thunder-tip"),
+            locked: false,
         };
         card(
             ui,
@@ -1223,20 +1290,33 @@ fn fog_word(v: f32) -> &'static str {
 
 /// "Fog": how it is drawn, how thick and how high, how the wind carries
 /// it, its glow around the lights, and its colour (weather/fog.rs).
-fn fog_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
-    let mut on = w.fog_on;
+fn fog_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: Option<&WeatherSettings>) {
+    let mut view = auto.cloned();
+    let owned = view.is_some();
+    let mut on = view.as_ref().map_or(w.fog_on, |v| v.fog_on);
     let head = Head {
         on: &mut on,
-        tip: aurora_i18n::tr!("ui-weather-fog-on-tip"),
+        tip: if owned {
+            aurora_i18n::tr!("ui-weather-auto-owned-tip")
+        } else {
+            aurora_i18n::tr!("ui-weather-fog-on-tip")
+        },
+        locked: owned,
     };
     card(ui, p, "mist", aurora_i18n::tr!("ui-weather-fog"), Some(head), |ui, on| {
-        w.fog_on = on;
-        ui.add_enabled_ui(on, |ui| fog_rows(ui, p, w));
+        if !owned {
+            w.fog_on = on;
+        }
+        // (Aurora's fog may be off for now: how it looks stays the user's
+        // to set)
+        ui.add_enabled_ui(on || owned, |ui| fog_rows(ui, p, w, view.as_mut()));
     });
 }
 
 /// The "Fog" card's rows, under its switch.
-fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+/// `view`: Aurora's fog, while it decides how thick and how high (those
+/// two rows show it, greyed).
+fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, view: Option<&mut WeatherSettings>) {
     ui.horizontal(|ui| {
         let gap = ui.spacing().item_spacing.x;
         let options = [
@@ -1257,29 +1337,14 @@ fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
             w.fog_tier = FogTier::ALL[i.min(2)];
         }
     });
-    slider_row(
-        ui,
-        p,
-        (
-            aurora_i18n::tr!("ui-weather-fog-density"),
-            aurora_i18n::tr!("ui-weather-fog-density-tip"),
-        ),
-        fog_word(w.fog_density),
-        Some((aurora_i18n::tr!("ui-weather-fog-mist"), aurora_i18n::tr!("ui-weather-fog-dense"))),
-        egui::Slider::new(&mut w.fog_density, 0.0..=1.0),
-    );
-    let height = format!("{:.0} m", w.fog_height);
-    slider_row(
-        ui,
-        p,
-        (
-            aurora_i18n::tr!("ui-weather-fog-height"),
-            aurora_i18n::tr!("ui-weather-fog-height-tip"),
-        ),
-        &height,
-        Some((aurora_i18n::tr!("ui-weather-fog-low"), aurora_i18n::tr!("ui-weather-fog-high"))),
-        egui::Slider::new(&mut w.fog_height, FOG_HEIGHT).logarithmic(true),
-    );
+    match view {
+        Some(v) => {
+            ui.add_enabled_ui(false, |ui| fog_amount_rows(ui, p, v))
+                .response
+                .on_disabled_hover_text(aurora_i18n::tr!("ui-weather-auto-owned-tip"));
+        }
+        None => fog_amount_rows(ui, p, w),
+    }
     ui.columns(2, |cols| {
         let [left, right] = cols else { return };
         let drift = format!("{:.0} %", w.fog_drift * 100.0);
@@ -1341,6 +1406,33 @@ fn fog_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         });
         widgets::switch(ui, p, &mut w.fog_follow_sky).on_hover_text(aurora_i18n::tr!("ui-weather-fog-follow-sky-tip"));
     });
+}
+
+/// The fog's thickness and height.
+fn fog_amount_rows(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
+    slider_row(
+        ui,
+        p,
+        (
+            aurora_i18n::tr!("ui-weather-fog-density"),
+            aurora_i18n::tr!("ui-weather-fog-density-tip"),
+        ),
+        fog_word(w.fog_density),
+        Some((aurora_i18n::tr!("ui-weather-fog-mist"), aurora_i18n::tr!("ui-weather-fog-dense"))),
+        egui::Slider::new(&mut w.fog_density, 0.0..=1.0),
+    );
+    let height = format!("{:.0} m", w.fog_height);
+    slider_row(
+        ui,
+        p,
+        (
+            aurora_i18n::tr!("ui-weather-fog-height"),
+            aurora_i18n::tr!("ui-weather-fog-height-tip"),
+        ),
+        &height,
+        Some((aurora_i18n::tr!("ui-weather-fog-low"), aurora_i18n::tr!("ui-weather-fog-high"))),
+        egui::Slider::new(&mut w.fog_height, FOG_HEIGHT).logarithmic(true),
+    );
 }
 
 /// "Colour": the colour and opacity of what falls (the rain's thickness in
@@ -1443,6 +1535,7 @@ fn debris_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
     let head = Head {
         on: &mut on,
         tip: aurora_i18n::tr!("ui-weather-debris-on-tip"),
+        locked: false,
     };
     card(ui, p, "leaf-filled", aurora_i18n::tr!("ui-weather-debris"), Some(head), |ui, on| {
         w.debris_on = on;
@@ -1523,6 +1616,8 @@ fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
                 let on = drawn.contains(&CurrentPreset::BuiltIn(preset));
                 if button(ui, preset.label(), on, aurora_i18n::tr!("ui-weather-presets-tip")) {
                     w.apply_preset(preset);
+                    // a preset is the user's weather: Aurora no longer decides
+                    w.auto.on = false;
                 }
             }
             for (i, saved) in w.saved.iter().enumerate() {
@@ -1538,6 +1633,7 @@ fn presets_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings) {
         });
         if let Some(i) = pick {
             w.apply_saved(i);
+            w.auto.on = false;
         }
         if let Some(i) = forget {
             w.saved.remove(i);
@@ -1695,6 +1791,7 @@ fn northern_lights_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings)
     let head = Head {
         on: &mut on,
         tip: aurora_i18n::tr!("ui-weather-northern-lights-tip"),
+        locked: false,
     };
     card(
         ui,
