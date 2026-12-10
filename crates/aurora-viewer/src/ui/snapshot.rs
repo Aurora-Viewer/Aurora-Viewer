@@ -1570,7 +1570,13 @@ pub(crate) fn env_rows(ui: &mut egui::Ui, p: &Palette, l: &mut crate::snapshot::
             // the two arrows and the restore button after the list
             let gap = ui.spacing().item_spacing.x;
             let width = (ui.available_width() - 3.0 * (20.0 + gap) - 12.0).max(60.0);
-            if let Some(id) = super::environment::settings_list(ui, p, env.catalog, kind, shown, ("photo_env_list", kind as u8), width) {
+            // "Shared environment" stays a state label here: the photo's
+            // reset (the ↺ after the list) returns to the user's own
+            // environment, which need not be the shared one
+            let salt = ("photo_env_list", kind as u8);
+            if let Some(super::environment::ListPick::Item(id)) =
+                super::environment::settings_list(ui, p, env.catalog, kind, shown, salt, width, false)
+            {
                 l.env.pick(kind, Some(id));
             }
             let own = l.env.of(kind).is_some() || (kind == SettingsKind::Sky && l.env.time.is_some());

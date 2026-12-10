@@ -4560,6 +4560,7 @@ build-ui-features-convex-hull = 凸包
 build-ui-features-physics-none-root-hint = 物理形状「なし」はリンクセットの子プリムだけに使えます。ルートプリムや単独のプリムは「プリム」または「凸包」のままです。
 common-environment = 環境
 ui-environment-shared-environment = 共有環境
+ui-environment-shared-environment-pick-tip = 空、水面、デイサイクルをリージョンの共有環境に戻します。
 ui-options-shared-environment-region-parcel-eep-day-cycle = 共有環境＝リージョン／区画のＥＥＰデイサイクル
 ui-bars-shared-environments-region = 共有環境（リージョン）
 common-sending-to-destination = 目的地に送信中…

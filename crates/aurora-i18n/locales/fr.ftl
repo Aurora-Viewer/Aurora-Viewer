@@ -4640,6 +4640,7 @@ build-ui-features-convex-hull = Enveloppe convexe
 build-ui-features-physics-none-root-hint = Seules les primitives enfants d'un groupe lié peuvent prendre la forme physique Aucun : la primitive racine, ou une primitive seule, garde Prim ou Enveloppe convexe.
 common-environment = Environnement
 ui-environment-shared-environment = Environnement partagé
+ui-environment-shared-environment-pick-tip = Ramener le ciel, l'eau et le cycle journalier à l'environnement partagé de la région
 ui-options-shared-environment-region-parcel-eep-day-cycle = Environnement partagé = cycle EEP de la région / parcelle
 ui-bars-shared-environments-region = Environnements partagés (région)
 common-sending-to-destination = Envoi vers la destination…
