@@ -5064,7 +5064,6 @@ build-land-region-does-not-allow-terraforming = { "Регіон " }{ $value0 }{ 
 world-groups-the-session-was-closed = Сеанс закрито{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = Вибране містить предмет без дозволу на копіювання.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = Вибране містить захищений або вдягнутий предмет.
-world-inventory-actions-the-selection-contains-a-protected-item = Виділення містить захищений предмет.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = Вибране містить захищений, системний або вдягнутий предмет.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = Вибране перевищує обмеження Marketplace.
 inventory-operations-the-selection-is-empty-or-too-large = Вибране порожнє або завелике.

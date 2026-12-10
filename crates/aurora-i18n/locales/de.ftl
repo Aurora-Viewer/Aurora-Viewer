@@ -5016,7 +5016,6 @@ build-land-region-does-not-allow-terraforming = { "Region " }{ $value0 }{ " erla
 world-groups-the-session-was-closed = Die Sitzung wurde geschlossen{ $value0 }
 world-inventory-actions-the-selection-contains-a-no-copy-item = Die Auswahl enthält ein kopiergeschütztes Objekt.
 world-inventory-actions-the-selection-contains-a-protected-or-worn-item = Die Auswahl enthält ein geschütztes oder getragenes Objekt.
-world-inventory-actions-the-selection-contains-a-protected-item = Die Auswahl enthält ein geschütztes Objekt.
 world-inventory-actions-the-selection-contains-a-protected-system-or-worn-item = Die Auswahl enthält ein geschütztes, System- oder getragenes Objekt.
 world-inventory-actions-the-selection-exceeds-marketplace-limits = Die Auswahl überschreitet die Grenzen des Marktplatzes.
 inventory-operations-the-selection-is-empty-or-too-large = Die Auswahl ist leer oder zu groß.

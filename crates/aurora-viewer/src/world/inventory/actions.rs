@@ -889,10 +889,14 @@ pub fn paste(
     Ok(change)
 }
 /// Folder from selection: a new folder in the selection's folder, the
-/// selection moved into it. Port of the Legacy Viewer's
-/// `new_folder_from_selected` (indra/newview/llinventoryfunctions.cpp,
-/// LLInventoryAction::doToSelected): the items must share a folder, and a
-/// worn item is moved like any other (#5001), as a move keeps what is worn.
+/// selection moved into it. Port of `new_folder_from_selected`
+/// (indra/newview/llinventoryfunctions.cpp, LLInventoryAction::doToSelected):
+/// the items must share a folder. A worn item is moved like any other
+/// (#5001), as in Firestorm, whose `LLInvFVBridge::getClipboardEntries`
+/// (indra/newview/llinventorybridge.cpp, FIRE-35996) leaves the entry enabled
+/// for it. The Second Life viewer and Alchemy grey it out with "Cut" when
+/// `canMenuCut` fails, which a worn item makes it do; Firestorm is followed
+/// because a move keeps the item's id, so it stays worn.
 pub fn group(inv: &Inventory, ids: &[Uuid], protected: &HashSet<Uuid>) -> Result<Mutation, String> {
     let ids = roots(inv, ids);
     let to = ids
