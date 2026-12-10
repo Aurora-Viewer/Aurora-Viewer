@@ -896,7 +896,11 @@ Labels (created by `scripts/setup-labels.ps1`):
   and what will unblock it. The PR panel of `aurora-tools.cmd` stops
   showing it. An agent neither reviews nor merges a PR on hold. When the
   human resumes it, remove the label (`--remove-label on-hold`). Issues use
-  the board's `On hold` Status instead (section 15).
+  the board's `On hold` Status instead (section 15). During the **bugfix
+  freeze** (HUMANS.md "Bugfix freeze"), the PR description workflow adds it
+  itself, with its comment, to every new PR that is not a bugfix (title
+  `fix`, `perf` or `revert`), yours included: work on bugs, and name your
+  PR by what it really is.
 - **`needs-description`**, set and removed by the PR description workflow
   (above), never by hand. Do not review a PR that carries it: its author
   completes the description first. An outside contributor's PR that still

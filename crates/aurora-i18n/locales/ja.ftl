@@ -2146,6 +2146,9 @@ world-land-region-environment = （リージョンの環境）
 demo-history-from-a-blocked-resident = （ブロックした住人からの履歴）
 demo-message-from-a-blocked-resident = （ブロックした住人からのメッセージ）
 ui-profile-updated-after-saving = （保存後に更新）
+ui-profile-pick-saving = ピックを保存しています…
+ui-profile-pick-location-pending = ピックの位置を待っています
+ui-profile-pick-unconfirmed = ピックの位置が確認されませんでした。保存されていない可能性があります。「再試行」でもう一度確認します。位置がわかると変更を保存できます。
 ui-land-general-group-owned = （グループ所有）
 world-status-auto-response = { "（自動応答）" }{ $value0 }
 common-unnamed = （名前なし）
@@ -6295,6 +6298,9 @@ ui-options-ray-traced-reflections-help = 画面に映っていないものの反
 ui-options-ray-tracing-unsupported = このグラフィックカードまたはドライバはレイトレーシングに対応していません
 ui-options-ray-tracing-vr = ＶＲ用に開始したセッションでは利用できません
 ui-options-tab-ray-tracing = レイトレーシング
+ui-options-mesh-optimization = メッシュの最適化
+ui-options-lod-test-bar = 最適化のテストバーを表示する
+ui-options-lod-test-bar-hint = 画面下部のバーで、各最適化をワンクリックでオン・オフし、変化するオブジェクトを点滅させ、組み合わせごとの負荷（フレームレート、グラフィックカードの時間、三角形数）を確認できます。
 ui-options-deluxe-rt-warning-title = デラックス (RT) をオンにしますか？
 ui-options-deluxe-rt-warning-text = デラックス (RT) は、影と間接光をグラフィックスカードのレイトレーシングで描く「高」です。ハードウェアレイトレーシング対応のカード（NVIDIA RTX、AMD Radeon RX 6000 以降、Intel Arc）と最新のドライバーが必要で、「高」よりはるかに負荷がかかります。ミドルクラスのカードでは、混雑した場所でフレームレートが大きく下がることがあります。レイトレーシングはまだテスト中です。画像がおかしい、またはビューアーが重くなった場合は「高」に戻してください。設定は「レイトレーシング」タブにあります。
 ui-options-deluxe-rt-warning-turn-on = オンにする
@@ -6839,6 +6845,7 @@ ui-options-camera-exit-with-mouse-wheel = マウスホイールで解除
 ui-contacts-leave-group = グループを脱退
 ui-contacts-leave-group-2 = グループ「{ $n }」を脱退しますか？
 ui-inventory-controls-exit-linked-mode = リンクモードを終了
+ui-inventory-controls-clear-filters = フィルタをクリア
 ui-options-shortcuts = ショートカット
 ui-options-search-shortcuts = 操作、カテゴリ、キーを検索…
 ui-options-clear-shortcut-search = ショートカットの検索をクリア
@@ -16765,6 +16772,32 @@ ui-options-attached-particles-hint = アバターが装着しているものの�
 # Preferences › Graphics: progressive draw distance (FSRenderFarClipStepping)
 ui-options-draw-distance-stepping = 描画距離を段階的に広げる
 ui-options-draw-distance-stepping-hint = ログイン後と別のリージョンへのテレポート後、描画距離を32mから始めて設定値まで倍々に広げ、近くのものから読み込みます。
+ui-options-lod-repair = 粗悪なＬｏＤを補正する
+ui-options-lod-repair-hint = 遠距離用のモデルがほぼ空（数メートル離れると崩れる、または消える）、近距離用と形が違う、あるいは近距離用と同じ重さのメッシュは、Auroraが生成したモデルに置き換えます。元の形との差は約１ピクセル以内です。これらのモデルは、メッシュが初めて表示されたときにプロセッサーがバックグラウンドで計算し、キャッシュに保存します。初めて訪れる場所に着いたときは、プロセッサーの処理が増えます。
+lod-repair-bar-show = { $count ->
+    [0] 補正されたオブジェクトはありません
+   *[other] 補正されたオブジェクト{ $count }個を表示
+    }
+lod-repair-bar-show-hint = 補正されたＬｏＤで描画されているオブジェクトをしばらく点滅させます。
+lod-repair-bar-repaired = 補正あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-uploaded = 補正なし、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+ui-options-lod-lighten = 離れて見える高密度メッシュを軽量化する
+ui-options-lod-lighten-hint = 三角形が多く、画面いっぱいには映っていないメッシュと、数メートル以上離れたアバターが身に着けているメッシュは、Auroraが生成した軽量なモデルで描画します。元の形との差は約１ピクセル以内です。近くで見るときは元のまま描画します。これらのモデルは、メッシュが初めて表示されたときにプロセッサーがバックグラウンドで計算し、キャッシュに保存します。初めて訪れる場所に着いたときは、プロセッサーの処理が増えます。
+lod-repair-bar-show-light = { $count ->
+    [0] 軽量化されたオブジェクトはありません
+   *[other] 軽量化されたオブジェクト{ $count }個を表示
+    }
+lod-repair-bar-show-light-hint = 高ＬｏＤの軽量なモデルで描画されているオブジェクトをしばらく点滅させます。
+lod-repair-bar-both = 補正・軽量化あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-lightened = 軽量化あり、ＬｏＤ係数{ $factor }：{ $fps } fps・三角形{ $triangles }
+lod-repair-bar-gpu = ＧＰＵ{ $ms }ミリ秒
+lod-repair-bar-jobs = 直近{ $seconds }秒：メッシュ処理{ $ms }ミリ秒（{ $levels }レベル）・{ $slow }ミリ秒を超えたフレーム{ $count }、最長{ $worst }ミリ秒
+ui-options-lod-worn-original = 近くのアバターの装着メッシュは元のまま描画する
+ui-options-lod-worn-original-hint = 「離れて見える高密度メッシュを軽量化する」がオンのとき、下の距離より近いアバターのメッシュは元のまま描画します。オフにすると、距離にかかわらず軽量なモデルで描画します。
+ui-options-lod-worn-distance = アバターを近くとみなす距離
+ui-options-lod-worn-distance-hint = アバターが身に着けているメッシュを元のまま描画する距離の上限です（初期値は２．５ｍ）。ズームは近づいたものとして扱います。
+lod-repair-bar-worn-original = アバターを元のまま描画する距離
+lod-repair-bar-worn-original-hint = オフにすると、アバターが身に着けているメッシュは距離にかかわらず軽量なモデルで描画します。
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = 表示をリセット
