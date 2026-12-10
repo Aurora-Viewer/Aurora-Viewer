@@ -5027,7 +5027,7 @@ mod tests {
             let mut actions = Vec::new();
             if group {
                 // Create folder from selection, named in place
-                context::submit_named(&mut st, &mut actions, rules::group(&inv, &[ids.shirt, ids.hat], &none, &none));
+                context::submit_named(&mut st, &mut actions, rules::group(&inv, &[ids.shirt, ids.hat], &none));
             } else {
                 context::new_folder(&mut st, &mut actions, ids.objects, false);
             }
