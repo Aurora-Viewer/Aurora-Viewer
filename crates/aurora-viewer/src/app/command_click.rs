@@ -1,3 +1,13 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] llwindow/llopenglview-objc.mm, llwindow/llkeyboardmacosx.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed
+// here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Command-click on the world as a right click on macOS (#2299), as in the
 //! Legacy Viewer (`mouseDown:` and `mouseUp:`, mSimulatedRightClick,
 //! indra/llwindow/llopenglview-objc.mm, originally LGPL 2.1). The press is
