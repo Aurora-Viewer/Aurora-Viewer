@@ -269,6 +269,7 @@ mod gestures;
 mod give_demo;
 mod gpu_recovery;
 mod gpu_stall;
+mod lod_repair_bar;
 mod parcel_music;
 mod photo_gaze;
 pub(crate) use gpu_stall::withdraw_all as withdraw_gpu_notices;
@@ -1015,6 +1016,8 @@ pub struct App {
     rain_last: Option<Instant>,
     /// The weather settings as last saved (saved again when changed).
     weather_saved: crate::weather::WeatherSettings,
+    /// The Sea panel's settings as last saved.
+    sea_saved: crate::weather::sea::SeaSettings,
     /// The weather's wind, in gusts.
     weather_wind: crate::weather::Wind,
     /// What lies on the ground is the sand's (blown sand gathered there,
@@ -1484,6 +1487,9 @@ pub struct App {
     inventory_mutation_editor: Option<uuid::Uuid>,
     texture_library: ui::texture_library::LibraryUi,
     library_drag: texture_library::DragState,
+    /// The test bar of the repair of poor levels of detail
+    /// (AURORA_LOD_REPAIR_BAR).
+    lod_repair_bar: lod_repair_bar::State,
     library_demo_seeded: bool,
     gesture_state: gestures::State,
     imports: crate::imports::Imports,
@@ -2032,6 +2038,11 @@ fn apply_test_overrides(settings: &mut Settings) {
     if let Ok(v) = std::env::var("AURORA_SSR") {
         settings.ssr = v != "0";
     }
+    // a view from under the ground (the soles of an avatar, the underside
+    // of what stands on the land) needs the camera's limits lifted
+    if let Ok(v) = std::env::var("AURORA_CAMERA_LIMITS") {
+        settings.camera.disable_constraints = v == "0";
+    }
     if let Ok(v) = std::env::var("AURORA_NORMAL_PRECISION") {
         match v.as_str() {
             "auto" => settings.normal_precision = crate::settings::NORMAL_PRECISION_AUTO,
@@ -2269,6 +2280,9 @@ impl App {
         });
         scene.draw_distance = settings.draw_distance;
         scene.lod_factor = settings.lod_factor;
+        scene.lod_repair = settings.lod_repair;
+        scene.lod_lighten = settings.lod_lighten;
+        scene.worn_near = settings.lod_worn_near();
         scene.tree_lod_factor = settings.tree_lod_factor;
         scene.surface_protection = settings.surface_protection();
         let update_demo = ui::update::UpdateDemo::from_env(&settings);
@@ -2521,6 +2535,7 @@ impl App {
             rain_sound_dt: Instant::now(),
             rain_last: None,
             weather_saved: Default::default(),
+            sea_saved: Default::default(),
             weather_wind: Default::default(),
             lying_sand: false,
             fog_drift: Default::default(),
@@ -2812,6 +2827,7 @@ impl App {
             texture_library: Default::default(),
             library_demo_seeded: false,
             library_drag: Default::default(),
+            lod_repair_bar: Default::default(),
             gesture_state: Default::default(),
             imports: Default::default(),
             blender_live: Default::default(),
@@ -2964,6 +2980,13 @@ impl App {
                 }
                 return;
             }
+        }
+        // one grant of rights in flight per friend (world/friend_rights.rs):
+        // a newer choice waits for the server's answer to the one sent
+        if let NetCommand::GrantUserRights { friend, rights } = cmd
+            && !self.world.social.rights_sync.send(friend, rights, Instant::now())
+        {
+            return;
         }
         if let NetCommand::PickInfoRequest { creator, pick } = &cmd {
             use crate::world::profiles::PickRead;
@@ -3137,6 +3160,18 @@ impl App {
             }
         }
         if self.demo && self.gesture_demo_command(&cmd) {
+            return;
+        }
+        // the demo server applies a grant of rights and answers it a little
+        // later, as the grid does (AURORA_DEMO_RIGHTS_DELAY_MS)
+        if self.demo && matches!(cmd, NetCommand::GrantUserRights { .. }) {
+            match crate::demo::rights_answer_delay() {
+                Some(delay) => {
+                    log::info!("demo rights: {cmd:?} answered in {delay:?}");
+                    self.demo_lookups.push((Instant::now() + delay, cmd));
+                }
+                None => log::info!("demo rights: {cmd:?} left without an answer"),
+            }
             return;
         }
         // AURORA_DEMO_SLURLS: a region lookup answered a little later
@@ -3865,6 +3900,12 @@ impl App {
         self.settings.chat_bubbles || (self.demo && crate::demo::tags::chat_bubbles().is_some())
     }
 
+    /// Nearby chat in bubbles above the objects that speak;
+    /// AURORA_DEMO_OBJECT_BUBBLES turns them on for the run, without saving it.
+    fn object_chat_bubbles(&self) -> bool {
+        self.settings.object_chat_bubbles || (self.demo && crate::demo::tags::object_bubbles())
+    }
+
     /// The avatar name tags are the classic ones, not the name plates: the
     /// setting, unless AURORA_NAME_TAGS forces a style.
     fn classic_name_tags(&self) -> bool {
@@ -4167,6 +4208,10 @@ impl App {
         self.record_inventory_logout();
         // the session's photo reel and its copies
         self.photo_reel_end();
+        // the photo mode's kept framing belongs to this session (#5098):
+        // a relog used to open on that shot, or on the avatar once the
+        // shot no longer matched the new region
+        self.snapshots.view_kept = None;
         if !self.demo {
             self.settings.release_hover_account();
             self.settings.release_autoresponse_account();
@@ -4211,6 +4256,7 @@ impl App {
         self.url_confirm = None;
         self.inventory_ui = Default::default();
         self.dual_inventory_ui = ui::inventory::InventoryUi::dual_pane();
+        self.clear_thumbnail_clipboard();
         self.inventory_mutation_editor = None;
         // the contact sets' windows, Quick sort's queue and the choices hold
         // the last account's residents and sets: a relog as another account
@@ -5025,6 +5071,10 @@ impl App {
                 Err(_) => {}
             },
             NetEvent::LoggedIn(l) => {
+                // a new session starts at the default angle: a relog with the
+                // camera zoomed sends its angle again (LLViewerCamera::setView
+                // sends each change, the login's setDefaultFOV included)
+                self.sent_fov = crate::camera::DEFAULT_FOV;
                 if !self.demo
                     && let Some(account) = self.legacy_lists_account()
                 {
@@ -7592,6 +7642,42 @@ impl App {
         }
     }
 
+    /// The linksets selected in Edit (their roots' object indices): they
+    /// stop riding the waves while they are (scene/water_ride.rs).
+    fn held_for_water(&self) -> Vec<usize> {
+        if !self.build.open {
+            return Vec::new();
+        }
+        self.build
+            .selection
+            .iter()
+            .filter_map(|key| self.world.objects.index_of(key))
+            .map(|i| self.world.objects.linkset_root(i))
+            .collect()
+    }
+
+    /// The wind that raises the sea of enhanced water (m/s, blowing
+    /// toward), as the Sea panel says (`weather::sea::SeaSettings::wind`):
+    /// by default Aurora Weather's while its wind blows, the region's at
+    /// the camera otherwise. In the water demo, its own
+    /// (`demo::water::sea_wind`), unless the panel sets the sea itself.
+    fn sea_wind(&self) -> glam::Vec2 {
+        let sea = &self.settings.sea;
+        if self.demo
+            && sea.source != crate::weather::sea::SeaSource::Mine
+            && let Some(wind) = crate::demo::water::sea_wind()
+        {
+            return wind;
+        }
+        let weather = (self.weather_now.wind_range().1 > 0.0).then_some(self.weather_wind.now);
+        let region = self
+            .world
+            .main()
+            .map_or(Vec3::ZERO, |r| r.wind.velocity(self.camera.position, r.heightmap.size_x as f32))
+            .truncate();
+        sea.wind(region, weather)
+    }
+
     /// audio_update_wind: the wind at our avatar, heard while flying above
     /// the water.
     fn update_wind_sound(&mut self, dt: f32) {
@@ -8112,6 +8198,22 @@ impl App {
         }
     }
 
+    /// Before a logout: the rights choices still waiting behind a grant in
+    /// flight leave now (world/friend_rights.rs). The grants already
+    /// queued go through the same gate first, so that they are included.
+    /// Invisible saves its give-backs as done when it is turned off, and
+    /// they would be lost with the logout: friends left hidden for good.
+    fn send_waiting_rights(&mut self) {
+        for cmd in self.world.take_social_commands() {
+            self.send(cmd);
+        }
+        for (friend, rights) in self.world.social.rights_sync.take_waiting() {
+            self.net.send(NetCommand::GrantUserRights { friend, rights });
+        }
+        // and the give-backs the server confirmed are written now
+        self.world.status.save_confirmed(Instant::now(), true);
+    }
+
     fn confirm_exit(&mut self, action: ui::exit::Action) {
         if action != ui::exit::Action::Cancel
             && (!self.close_wearable_editor() || !self.script_editors.prepare_exit() || !self.texture_library.prepare_exit(&self.egui_ctx))
@@ -8129,6 +8231,7 @@ impl App {
             self.record_inventory_logout();
             self.want_scene_capture = true;
             self.release_bridge();
+            self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
         }
     }
@@ -8167,6 +8270,7 @@ impl App {
         self.close_pose_stand();
         if self.in_world() {
             self.release_bridge();
+            self.send_waiting_rights();
             self.net.send(NetCommand::Logout);
             std::thread::sleep(Duration::from_millis(300));
         }
@@ -11348,7 +11452,7 @@ impl App {
                 self.show_place_profile(source);
             }
         }
-        // AURORA_DEMO_LANDMARK: World › Landmark this place, or a landmark of
+        // AURORA_DEMO_LANDMARK: World › Create landmark…, or a landmark of
         // the plaza already made, once the agent stands on a parcel
         let folder_ready = |kind: i32| {
             let inv = &self.world.inventory;
@@ -11513,12 +11617,20 @@ impl App {
         let (due, later) = std::mem::take(&mut self.demo_lookups).into_iter().partition(|(at, _)| *at <= now);
         self.demo_lookups = later;
         for (_, cmd) in due {
+            if let NetCommand::GrantUserRights { friend, rights } = cmd {
+                // ChangeUserRights about our own grant
+                self.world.apply(NetEvent::UserRights {
+                    agent: self.world.agent_id,
+                    rights: vec![(friend, rights)],
+                });
+                continue;
+            }
             for ev in crate::demo::demo_reply(&cmd) {
                 self.world.apply(ev);
             }
         }
-        if !self.demo_lookups.is_empty() {
-            self.egui_ctx.request_repaint_after(crate::demo::SLURLS_LOOKUP_DELAY / 4);
+        if let Some(next) = self.demo_lookups.iter().map(|(at, _)| *at).min() {
+            self.egui_ctx.request_repaint_after(next.saturating_duration_since(now));
         }
         let me = ui::minimap::to_global(&self.world, self.world.agent.position);
         if self.world.movement_complete && !self.world.teleporting {
@@ -12160,6 +12272,15 @@ impl App {
             }
             let view = (self.camera.position, self.camera.forward());
             crate::demo::coplanar_decal::tick(&mut self.world, &mut self.scene, self.frame_count, view);
+            crate::demo::lod_repair::tick(&mut self.world, &mut self.scene, self.frame_count, view);
+            if crate::demo::lod_repair::switches(self.frame_count) {
+                // (the pair of this launch: the settings stay as they were found)
+                let (repair, lighten) = self.lod_options();
+                self.choose_lod_options(!repair, !lighten);
+            }
+            if let Some(lightened) = crate::demo::lod_repair::reveals(self.frame_count) {
+                self.lod_repair_bar.reveal(Instant::now(), lightened);
+            }
             if let Some(e) = crate::demo::conference::tick().and_then(|ev| self.world.apply(ev)) {
                 self.on_app_event(e);
             }
@@ -12810,9 +12931,14 @@ impl App {
                 &mut self.panels,
                 self.frame_count,
                 self.start.elapsed().as_secs_f32(),
+                &self.scene.lists.water_sea,
             )
         {
             gfx.renderer.apply_settings(self.photo_render_settings());
+        }
+        // the water demo's reef, a mesh whose box is nothing like it
+        if self.demo && matches!(self.screen, Screen::World) && crate::demo::water::reef_to_install() {
+            self.scene.install_demo_reef(&mut gfx.renderer);
         }
         // the order of the blended faces: the user's, the exact one only
         // where the renderer draws it (not under MSAA, scene/blend_order.rs)
@@ -12933,7 +13059,12 @@ impl App {
         self.scene.drawing_paused = scene_paused;
         if in_world {
             self.step_draw_distance();
-            self.scene.draw_distance = self.settings.draw_distance;
+            self.scene.edge_fade.on = crate::scene::edge_fade::on(self.settings.object_fade);
+            self.scene.draw_distance = if self.demo {
+                crate::demo::edge_fade::distance(self.settings.draw_distance)
+            } else {
+                self.settings.draw_distance
+            };
             self.scene.synchronize_animations = self.settings.synchronize_animations;
             self.scene.ground_avatar_feet = self.settings.ground_avatar_feet;
             self.scene.ground_feet_while_moving = self.settings.ground_feet_while_moving;
@@ -12948,6 +13079,10 @@ impl App {
                 pixel_angle: lod_height as f32 / self.camera.fov_y.max(1e-3),
             };
             self.scene.lod_factor = self.settings.lod_factor;
+            let (repair, lighten) = self.lod_options();
+            self.scene
+                .set_lod_options(&mut self.world, repair, lighten, self.settings.lod_worn_near());
+            self.scene.screen_height = lod_height as f32;
             self.scene.tree_lod_factor = self.settings.tree_lod_factor;
             self.scene.surface_protection = self.settings.surface_protection();
             self.scene.rigged_clicks = self.rigged_clicks();
@@ -13279,6 +13414,10 @@ impl App {
             for &(idx, mask) in &self.library_drag.highlighted {
                 *selected_faces.entry(idx).or_default() |= mask;
             }
+            // the objects the test bar of the repaired levels makes flash
+            for idx in self.lod_repair_revealed() {
+                *selected_faces.entry(idx).or_default() = u64::MAX;
+            }
             self.scene.set_face_selection(&mut self.world, selected_faces);
             self.scene.set_face_pattern(&mut self.world, &pattern);
             if std::mem::take(&mut self.build.ui.reveal_faces) {
@@ -13518,6 +13657,12 @@ impl App {
                     (self.camera.first_person_view() && studio_view.is_none()).then_some(self.settings.camera.show_avatar_in_mouselook),
                 );
                 self.scene.update_portal_clipping(&mut gfx.renderer, &self.world);
+                // (the frame's water clock, as FrameParams::time below)
+                self.scene.water_clock = if self.demo {
+                    crate::demo::water::inspection_time(world_clock())
+                } else {
+                    world_clock()
+                };
                 self.scene.build_lists(&mut gfx.renderer, &cull, self.settings.shadows);
                 // the poser's subject drawn as meshes or not (an impostor, a
                 // jelly doll, first person): its part falls back to the bones
@@ -13990,11 +14135,41 @@ impl App {
         }
         t_part = self.scene.parts.lap(Part::ParamsMirror, t_part);
         if in_world && !scene_paused {
+            if self.demo && crate::demo::water::sea_panel_setup(&mut self.settings) {
+                self.env_ui.weather_open = true;
+                self.env_ui.open_sea_page();
+            }
+            let wind = self.sea_wind();
+            let tune = self.settings.sea.tune();
             self.scene.update_water_effects(
                 &self.world,
                 self.camera.position,
+                // what it looks at, for where the sea grid lies
+                self.camera.target,
                 world_clock(),
                 self.settings.water_effects.render(),
+                wind,
+                tune,
+                // the sea grid's shore maps made since (water_shore.rs)
+                std::mem::take(&mut gfx.renderer.shore_maps),
+            );
+            // the avatars get wet in it (scene/avatar_wet.rs, run as the
+            // anchors are written)
+            self.scene.avatar_wet.settings = Some(self.settings.water_effects.render());
+            self.scene.avatar_wet.clock = world_clock();
+            self.scene.avatar_wet.eye = self.camera.position;
+            // and the flexible prims under it sway with it (scene/flexible.rs)
+            self.scene.flexi_water = Some((self.settings.water_effects.render(), world_clock()));
+            // floating objects ride the same sea (scene/water_ride.rs)
+            let held = self.held_for_water();
+            crate::scene::water_ride::update(
+                &mut self.world,
+                self.settings.water_effects.render(),
+                &self.scene.lists.water_sea,
+                &self.scene.lists.water_ground,
+                world_clock(),
+                self.camera.position,
+                &held,
             );
         }
         // particles
@@ -14226,6 +14401,8 @@ impl App {
             },
             selection_pulse: if !self.library_drag.highlighted.is_empty() {
                 self.scene.selection_pulse(Instant::now(), true)
+            } else if let Some(pulse) = self.lod_repair_bar.pulse(Instant::now(), self.settings.reduce_motion) {
+                pulse
             } else {
                 self.imports
                     .local_status
@@ -14339,7 +14516,8 @@ impl App {
             rain: self.weather_now.fall(),
             scene_paused,
             snow_prints: Some(self.scene.snow_trails.prints.clone()),
-            snow_prints_gen: self.scene.snow_trails.generation,
+            snow_prints_total: self.scene.snow_trails.total,
+            snow_prints_epoch: self.scene.snow_trails.epoch,
             snow_fallen: self.scene.snow_trails.fallen,
             rain_look: aurora_render::RainLook {
                 // (made at the first frame with the weather on: its three
@@ -14351,6 +14529,13 @@ impl App {
                     0
                 },
                 snow_rough: self.scene.snow_detail.rough().unwrap_or(0),
+                // (made at the first frame with enhanced water on, decoded
+                // on a worker: with it off nothing draws the foam)
+                water_foam: if self.settings.water_effects.enabled {
+                    self.scene.water_foam.slot(&mut gfx.renderer).unwrap_or(0)
+                } else {
+                    0
+                },
                 // AURORA_SNOW_LYING=<0..1>: snow held at least that deep
                 // (demo captures of deep snow, which takes minutes to gather).
                 // Not with "Snow settles" off: the floor laid it again every
@@ -14854,6 +15039,9 @@ impl App {
             ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
             self.studio_overlay(ui.ctx());
+            if self.demo {
+                crate::demo::water::sea_panel(ui.ctx(), &self.scene.lists.water_sea);
+            }
             actions.ui_scale_changed |= ui::options::scale_keyboard(ui.ctx(), &mut self.settings.ui_scale, &mut self.settings.bar_scale);
             crate::outside::carry::hint(ui.ctx(), &self.palette);
             if inventory_drop.is_empty() {
@@ -14882,6 +15070,7 @@ impl App {
         full.platform_output.commands.splice(0..0, self.outside.take_commands());
         ui::chat::previews::clipboard_update(&ctx, &mut full.platform_output);
         self.inventory_ui.clipboard_output(&full.platform_output.commands);
+        self.thumbnail_clipboard_output(&full.platform_output.commands, || gfx.egui_state.clipboard_text());
         // AURORA_DEMO_INVENTORY=ime, AURORA_DEMO_CHAT_INPUT=os-ime: what the
         // viewer asks of the system's input method (scripts/test-ime-linux.py).
         // A drop of the composition lasts one frame: every one is counted, and
@@ -16254,6 +16443,8 @@ impl App {
                 // the loss it is, as after a recovery from a loss; another
                 // failure (no window, no adapter) is not a loss
                 if aurora_render::loss_details().is_some() {
+                    // this loss never reaches gpu_stall_frame: its state is noted here
+                    self.note_state_at_loss(Instant::now());
                     crate::crash::gpu_lost();
                 }
                 self.close_while_gpu_stalled(event_loop);
@@ -17846,12 +18037,14 @@ impl App {
     fn send_local_chat(&mut self, mut c: ui::chat::OutgoingChat) {
         if c.channel == 0 {
             // the OOC close and the MU* pose first, then the gesture
-            // (FSNearbyChat::sendChat), and the channel read again from what
-            // the gesture says (#1916)
+            // (FSNearbyChat::sendChat), the "/whisper" or "/shout" trigger,
+            // and the channel read again from what the gesture says (#1916)
             let rewrite = self.line_rewrite();
-            let (channel, message, gesture) = ui::chat::prepare_local_line(&mut self.gesture_state.manager, &c.message, rewrite);
+            let (channel, message, chat_type, gesture) =
+                ui::chat::prepare_local_line(&mut self.gesture_state.manager, &c.message, rewrite, c.chat_type);
             c.channel = channel;
             c.message = message;
+            c.chat_type = chat_type;
             if let Some(id) = gesture {
                 self.gesture_play(id, None);
             }
@@ -18211,6 +18404,7 @@ impl App {
                 self.ik_editor.stop_editing();
                 self.want_scene_capture = true;
                 self.release_bridge();
+                self.send_waiting_rights();
                 self.net.send(NetCommand::Logout);
                 self.world.system_message(aurora_i18n::tr!("app-logging-out"));
             }
@@ -20467,6 +20661,30 @@ impl App {
                 self.plates.probe = ui::nameplate::level_log().then_some(self.world.agent_id);
                 self.update_plate_hover(&ctx);
                 let chat_bubbles = self.chat_bubbles();
+                let avatar_tags = ui::hud::avatar_tags(
+                    self.interface.immersive,
+                    self.settings.immersive_name_tags,
+                    self.settings.show_name_tags,
+                );
+                // our own tag, and our own attachments' bubbles: not in
+                // mouselook nor the animation editor
+                let show_own = !self.camera.mouselook() && !(self.avatar_studio.active && self.avatar_studio.animation_editor);
+                // the bubbles above objects, under the name tags and the
+                // floating texts; immersive mode without name tags hides them
+                // with the residents' bubbles
+                if !bare && avatar_tags != ui::hud::AvatarTags::Hidden && self.object_chat_bubbles() {
+                    ui::hud::object_bubbles(
+                        &ctx,
+                        &p,
+                        &self.world,
+                        projector,
+                        self.camera.position,
+                        &self.settings,
+                        show_own,
+                        self.look_hover.and_then(|(idx, _)| idx),
+                        !classic_tags,
+                    );
+                }
                 self.name_tags = if bare {
                     self.name_tag_visibility.clear();
                     Vec::new()
@@ -20479,12 +20697,8 @@ impl App {
                         &self.scene,
                         projector,
                         self.camera.position,
-                        !self.camera.mouselook() && !(self.avatar_studio.active && self.avatar_studio.animation_editor),
-                        ui::hud::avatar_tags(
-                            self.interface.immersive,
-                            self.settings.immersive_name_tags,
-                            self.settings.show_name_tags,
-                        ),
+                        show_own,
+                        avatar_tags,
                         &self.settings,
                         &mut self.name_tag_visibility,
                         &voice_levels,
@@ -22413,6 +22627,7 @@ impl App {
                 self.poll_inventory_animation_stats();
                 self.poll_preview_animations();
                 self.show_imports(&ctx, &p);
+                self.show_lod_repair_bar(&ctx, &p);
                 self.show_blender_live(&ctx, &p);
                 let inventory_preferences = self.settings.inventory.clone();
                 let import_preferences = self.settings.imports.clone();
@@ -22552,8 +22767,14 @@ impl App {
                 self.wearable_window(&ctx, &p);
                 self.ao_window(&ctx, &p);
                 t = self.ui_parts.lap(Part::UiInventory, t);
-                let mut facts = self.context_facts();
                 let had_menu = self.context_menu.is_some();
+                // nothing left to act on once its object left the world
+                // (`ContextMenu::object_gone`: deleted, taken, returned…)
+                if self.context_menu.as_ref().is_some_and(|m| m.object_gone(&self.world)) {
+                    self.context_menu = None;
+                    ui::menu::hide_menus(&ctx);
+                }
+                let mut facts = self.context_facts();
                 // Capture-only style override; leave the saved preference intact.
                 let use_pie = if self.demo {
                     match std::env::var("AURORA_DEMO_PIE").as_deref() {
@@ -23678,6 +23899,7 @@ impl App {
                 let mut open = self.panels.environment;
                 let mut lighting = self.panels.personal_lighting;
                 self.env_ui.rlva_locked = self.world.rlva.has("setenv") || self.world.rlva.has("setsphere");
+                let water_before = self.settings.water_effects.clone();
                 let env_actions = self.env_ui.show_selector(
                     &ctx,
                     &p,
@@ -23687,11 +23909,24 @@ impl App {
                     &mut open,
                     &mut lighting,
                     &mut self.settings.weather,
+                    &mut self.settings.sea,
+                    // enhanced water's switch and the wet look, on the Sea page
+                    &mut self.settings.water_effects,
+                    // the sea drawn now, for the Sea page's preview
+                    &self.scene.lists.water_sea,
                 );
+                // applied (to the renderer too) and saved as a change of
+                // Preferences
+                if self.settings.water_effects != water_before {
+                    self.folders.settings_changed = true;
+                }
                 self.panels.environment = open;
                 // the weather saved once a slider is let go
-                if self.settings.weather != self.weather_saved && !ctx.input(|i| i.pointer.any_down()) {
+                if (self.settings.weather != self.weather_saved || self.settings.sea != self.sea_saved)
+                    && !ctx.input(|i| i.pointer.any_down())
+                {
                     self.weather_saved = self.settings.weather.clone();
+                    self.sea_saved = self.settings.sea.clone();
                     self.settings.save();
                 }
                 // Quick preferences' environment block shares the window's
@@ -25140,7 +25375,7 @@ impl ApplicationHandler for App {
             }
             // AURORA_DEMO_CONTACTS=friends|groups|sets|detached|add|hidden|lost|sheet|collapsed|groups-sheet|groups-collapsed:
             // the Contacts tab of Conversations (or its torn-off window, or
-            // the resident picker of "Add...", or its friends or groups in a
+            // the resident picker of "Add…", or its friends or groups in a
             // window wide enough for the sheet, shown or collapsed); `lost` starts
             // in the state a restart used to leave: torn off, its tab hidden
             // and its window never reopened
@@ -25963,11 +26198,14 @@ impl ApplicationHandler for App {
                 self.demo_sky_view = Some((eye, target));
             }
             // AURORA_DEMO_REFLECT_EDGE: at the pillar on its plate, or down
-            // at the plate before its foot; AURORA_DEMO_THIN_SHADOWS: low
+            // at the plate before its foot; AURORA_DEMO_SNOW_TRACED: at the
+            // mirror in the snow; AURORA_DEMO_THIN_SHADOWS: low
             // over the slab, down along it
             if let Some((eye, target)) = crate::demo::reflect_edge::view()
+                .or_else(crate::demo::snow_traced::view)
                 .or_else(crate::demo::thin_shadows::view)
                 .or_else(crate::demo::lamp_walk::view)
+                .or_else(crate::demo::skirt::view)
                 && std::env::var_os("AURORA_DEMO_CAM").is_none()
             {
                 self.camera.set_view(eye, target, &mut self.world.agent, &self.settings.camera);
@@ -27543,6 +27781,11 @@ impl ApplicationHandler for App {
                 "staging pools left to the process: {} of the renderer, {replaced} of renderers a GPU recovery replaced",
                 usize::from(current)
             );
+        }
+        // Before the renderer goes, which takes the viewer's own reference
+        // to the device with it.
+        if let Some(gfx) = &mut self.gfx {
+            gfx.renderer.leak_device_at_exit();
         }
         self.gfx = None;
         #[cfg(target_os = "linux")]

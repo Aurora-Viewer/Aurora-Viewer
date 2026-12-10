@@ -162,6 +162,7 @@ pub mod favorites;
 pub mod fit_poses;
 pub mod flying_at_exit;
 mod friend_join;
+pub mod friend_rights;
 pub mod friends_only;
 pub mod group_ban_all;
 pub mod group_data;
@@ -695,6 +696,9 @@ pub struct World {
     pub chat_objects: HashMap<(Uuid, SystemTime), crate::slapp::RemoteObject>,
     /// What each avatar said lately, for the bubbles above its head.
     pub bubble_chat: bubble_chat::BubbleChat,
+    /// What each object said lately in nearby chat, for the bubbles above
+    /// it (Preferences › Chat, an Aurora option).
+    pub object_bubble_chat: bubble_chat::BubbleChat,
     /// Follows `chat` for the view.
     pub chat_clock: transcripts::LineClock,
     pub chat_unread: usize,
@@ -797,6 +801,8 @@ pub struct World {
     pub animesh_fixups: HashMap<Uuid, crate::scene::draw_limits::Fixup>,
     /// Local water-wave heave of our drawn avatar, independent of physics/hover.
     pub water_float: crate::movement::water_float::Follower,
+    /// Floating objects drawn riding the wind's sea (scene/water_ride.rs).
+    pub water_ride: crate::movement::water_ride::Rides,
     /// Drawn body orientation per standing avatar (LLVOAvatar::updateOrientation).
     pub bodies: HashMap<Uuid, body::Body>,
     /// The seated avatars turned on purpose, drawn so until the simulator
@@ -1268,12 +1274,22 @@ impl World {
         }
     }
 
+    /// How far the water lifts the drawn avatar `id`: our own surface float
+    /// while swimming, and for anyone the deck of a riding boat it stands
+    /// on (scene/water_ride.rs).
     pub fn water_visual_dz(&self, id: &Uuid) -> f32 {
-        if *id == self.agent_id && !self.teleporting && self.movement_complete && !self.agent.is_sitting() {
+        let float = if *id == self.agent_id && !self.teleporting && self.movement_complete && !self.agent.is_sitting() {
             self.water_float.offset()
         } else {
             0.0
-        }
+        };
+        float + self.water_ride.standing(id).z
+    }
+
+    /// `water_visual_dz`, and how far a riding boat's deck tilting under
+    /// them carries whoever stands on it sideways (z the first).
+    pub fn water_visual_shift(&self, id: &Uuid) -> Vec3 {
+        self.water_ride.standing(id).with_z(self.water_visual_dz(id))
     }
     /// LLFloaterRegionInfo::refreshFromRegion on `handle`: the panels ask
     /// (estate, access, covenant, experiences, environment), then, when the
@@ -1317,6 +1333,7 @@ impl World {
             chat: VecDeque::new(),
             chat_objects: HashMap::new(),
             bubble_chat: Default::default(),
+            object_bubble_chat: Default::default(),
             chat_clock: Default::default(),
             chat_unread: 0,
             nearby_news: false,
@@ -1348,6 +1365,7 @@ impl World {
             avatar_shape_dz: HashMap::new(),
             animesh_fixups: HashMap::new(),
             water_float: Default::default(),
+            water_ride: Default::default(),
             bodies: HashMap::new(),
             seat_snaps: HashMap::new(),
             look_at: lookat::LookAts::default(),
@@ -3718,6 +3736,10 @@ impl World {
                 if hidden > 0 {
                     log::info!("invisible: hidden again from {hidden} friend(s) the login still showed us to");
                 }
+                let given = self.status.resume_give_back(&mut self.social, &mut self.groups.out);
+                if given > 0 {
+                    log::info!("invisible: online right given back again to {given} friend(s) the login still showed hidden");
+                }
                 self.social_history = social_history::History::load(
                     &crate::settings::accounts_dir(),
                     l.agent_id,
@@ -5353,7 +5375,23 @@ impl World {
                 // LLAvatarTracker::processChange
                 for (related, r) in rights {
                     if agent == self.agent_id {
-                        if let Some(f) = self.social.friends.iter_mut().find(|f| f.id == related) {
+                        // what the server holds, whether shown or not
+                        self.status.rights_confirmed(related, r, std::time::Instant::now());
+                        // the answer to our grant: see friend_rights
+                        let shown = match self.social.rights_sync.answered(related, r) {
+                            friend_rights::Answer::Show(r) => Some(r),
+                            friend_rights::Answer::Keep => None,
+                            friend_rights::Answer::Send(w) => {
+                                self.groups.out.push(aurora_net::NetCommand::GrantUserRights {
+                                    friend: related,
+                                    rights: w,
+                                });
+                                None
+                            }
+                        };
+                        if let Some(r) = shown
+                            && let Some(f) = self.social.friends.iter_mut().find(|f| f.id == related)
+                        {
                             f.rights_given = r;
                         }
                     } else if let Some(f) = self.social.friends.iter_mut().find(|f| f.id == agent) {
@@ -5841,10 +5879,20 @@ impl World {
         if heard_from(kind, self.status.dnd) {
             self.last_speaker = Some(c.source_id);
         }
-        // the bubble above the speaker's head: residents only, ourselves
-        // included, never while we are in do not disturb
-        // (process_chat_from_simulator, LLVOAvatar::addChat)
-        if matches!(kind, ChatKind::Local(_) | ChatKind::Own(_)) && !self.status.dnd {
+        // the bubbles: a resident's line (ourselves included) above their
+        // head, never while we are in do not disturb
+        // (process_chat_from_simulator, LLVOAvatar::addChat); an object's
+        // said, whispered or shouted line above it, by the same rules, in a
+        // store of its own (the reference viewers have no such bubbles: only
+        // an avatar gets addChat there). llOwnerSay, llRegionSayTo and the
+        // debug channel stay in the chat.
+        let dnd = self.status.dnd;
+        let store = match kind {
+            ChatKind::Local(_) | ChatKind::Own(_) => Some(&mut self.bubble_chat),
+            ChatKind::Object(_) => Some(&mut self.object_bubble_chat),
+            _ => None,
+        };
+        if let Some(store) = store.filter(|_| !dnd) {
             use bubble_chat::Voice;
             let voice = match c.chat_type {
                 ChatType::Whisper => Some(Voice::Whisper),
@@ -5853,7 +5901,7 @@ impl World {
                 _ => None,
             };
             if let Some(voice) = voice {
-                self.bubble_chat.add(
+                store.add(
                     c.source_id,
                     bubble_chat::Utterance {
                         text: c.message.clone(),
