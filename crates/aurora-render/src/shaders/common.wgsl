@@ -2086,7 +2086,16 @@ fn water_source_density() -> f32 {
 }
 
 fn apply_fog(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    if (water_fogs_source(world_pos)) {
+    return apply_fog_known(col, world_pos, water_fogs_source(world_pos));
+}
+
+// `apply_fog` for a caller that has already asked `water_fogs_source` of
+// `world_pos` (`in_water`): the test is asked once. With the wind's waves it
+// works the sea out at the point, and every call of it is that code again in
+// the compiled shader, which the drivers' compilers pay for (an Apple GPU's
+// gave up on the impostors' cards, which asked twice).
+fn apply_fog_known(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
+    if (in_water) {
         if(!camera_underwater() && water_excluded(world_pos)){return apply_air_fog(col,world_pos);}
         let wf=water_fog_view(world_pos-frame.camera_pos.xyz,water_source_density());
         return col*wf.transmission+wf.color;
@@ -2100,9 +2109,11 @@ fn apply_fog(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 // fog-coloured quad in thick fog. `weather_fog` is affine in its colour
 // (`col * T + L`), so its light is what it gives a black surface. The haze
 // and the water's fog stay as `apply_fog` has them.
-fn apply_fog_additive(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    let fogged = apply_fog(col, world_pos);
-    let weather = !water_fogs_source(world_pos) || (!camera_underwater() && water_excluded(world_pos));
+// `in_water`: `water_fogs_source` of the point, asked by the caller
+// (`apply_fog_known`).
+fn apply_fog_additive(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
+    let fogged = apply_fog_known(col, world_pos, in_water);
+    let weather = !in_water || (!camera_underwater() && water_excluded(world_pos));
     if (!weather || fog_mode() == FOG_MODE_OFF) { return fogged; }
     return max(fogged - weather_fog(vec3<f32>(0.0), world_pos), vec3<f32>(0.0));
 }
@@ -4446,10 +4457,16 @@ fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
     let reach = max(water_fx.sea.wind.w, 0.05);
     if (world_pos.z >= still + reach) { return false; }
     if (world_pos.z < still - reach) { return true; }
+    // (the three steps back, then the wave there: one call written once,
+    // which is the waves' code once in the compiled shader, not twice)
     var q = world_pos.xy;
-    for (var i = 0; i < 3; i++) { q = world_pos.xy - water_fx_wave(q, still).xy; }
+    var wave = vec3<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        wave = water_fx_wave(q, still);
+        if (i < 3) { q = world_pos.xy - wave.xy; }
+    }
     let margin = 0.05 + 0.004 * distance(world_pos, frame.camera_pos.xyz);
-    return world_pos.z < still + water_fx_wave(q, still).z - margin;
+    return world_pos.z < still + wave.z - margin;
 }
 // Enhanced water's surface height at `p` over the region water at `level`
 // (as vs_water draws it: the waves at the place they moved here from, one
