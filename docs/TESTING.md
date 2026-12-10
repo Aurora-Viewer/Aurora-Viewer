@@ -11938,9 +11938,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   sets and nicknames), the detached Contacts window, or the resident
   picker of "Add…". `sheet` opens Friends in a Conversations window
   wide enough for the contact sheet (900 × 560), its collapse button at the
-  right of the sheet's head; `collapsed` opens the same window with the
-  sheet collapsed: the list takes the whole pane and the expand button ends
-  its toolbar, in the same place. `groups-sheet` and `groups-collapsed` do
+  right of the sheet's head, the list's head on two lines beside it (the
+  Friends and Groups pills with the sort, then the search and "Add");
+  `collapsed` opens the same window with the sheet collapsed: the list takes
+  the whole pane, its head on one line (pills, search, sort, "Add"), and the
+  expand button ends that line, in the same place. The contact sets are in
+  the sort's menu. `groups-sheet` and `groups-collapsed` do
   the same under the Groups pill, whose group sheet the same button
   collapses. Combine with `AURORA_DEMO_CONTACTS_FILTER=<query>` to prefill the groups filter when `AURORA_DEMO_CONTACTS=groups` (e.g. confirming that "None (no group tag)" stays visible while filtering groups; only the groups filter is filled). In Aurora's look of People, `groups` opens the Groups pill of the Contacts tab, and the filter fills its search. The detached window has the look of the tab it
   left (#961): People's friends tab in Aurora's look of People with the
