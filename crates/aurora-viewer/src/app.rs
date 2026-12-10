@@ -12434,6 +12434,12 @@ impl App {
             {
                 self.world.apply(event);
             }
+            // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
+            if self.demo
+                && let Some(event) = crate::demo::chatlog::recvim_burst(self.world.agent_id)
+            {
+                self.world.apply(event);
+            }
             self.world.poll_social_history();
             self.world.restore_open_ims(
                 self.settings.reopen_ims
@@ -26081,6 +26087,14 @@ impl ApplicationHandler for App {
                     Mode::Service => {
                         if chatlog::service_skew() {
                             self.world.apply(chatlog::skewed_live_message(me));
+                        }
+                        // service:recvim (#5246): an IM of Nova's shown as
+                        // sent, then @recvim=n; her burst arrives later,
+                        // masked, each IM answered with the busy reply
+                        if chatlog::service_recvim() {
+                            self.world.apply(chatlog::recvim_before(me));
+                            self.rlva_demo_switch(true);
+                            self.rlva_demo_message("@recvim=n".to_owned());
                         }
                     }
                     Mode::Shared { on, log } => {
