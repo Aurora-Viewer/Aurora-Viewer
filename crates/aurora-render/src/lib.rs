@@ -157,11 +157,13 @@ mod rt_gi_probes;
 mod rt_hit_light;
 mod rt_levels;
 mod rt_light_changes;
+mod rt_lights_debug;
 mod rt_noise;
 mod rt_shadows;
 pub mod second_view;
 mod selection;
 mod setup_work;
+mod shader_paths;
 pub mod shader_prune;
 pub mod shader_reload;
 pub mod shadow_cull;
@@ -194,7 +196,11 @@ pub mod vram;
 pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
+pub mod water_fft;
+mod water_ocean_gpu;
 mod water_optics;
+pub mod water_sea;
+pub mod water_shore;
 mod water_wake;
 pub use rt_shadows::LampQuality;
 pub use thumbnail::{THUMBNAIL_MAX, Thumbnail};
@@ -413,8 +419,18 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
+/// common.wgsl and water_spectrum.wgsl as they are, the tests of the
+/// optional shader paths in (shader_paths.rs): the scene's pipelines take
+/// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
+pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
     water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], COMMON_SHADER)
+}
+
+/// The common shader of the modules that compile every optional path
+/// (fog, the stochastic transparency's): without their tests, as before
+/// the paths (`ShaderPaths::apply`).
+pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
+    shader_paths::ShaderPaths::ALL.apply(&common_shader_text()).into()
 }
 
 /// object.wgsl as the device takes it: without the attributes of the early
@@ -1156,6 +1172,8 @@ fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
+fn water_fx_under_waves(p:vec3<f32>)->bool {{return false;}}
+fn water_drawn_over(p:vec3<f32>)->i32 {{return -1;}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
 {}
@@ -1436,10 +1454,12 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             "eval_material emissive mask",
         );
         has_line(&material, "m.color.a = rec.base_color.a;", "eval_material emissive mask alpha");
+        // (blended faces alone thin out at the draw distance)
+        has_line(&material, "m.color.a *= edge_alpha(in.record);", "eval_material draw-distance fade");
         let color_assignments: Vec<_> = material.iter().filter(|l| l.starts_with("m.color")).collect();
         assert_eq!(
             color_assignments.len(),
-            3,
+            4,
             "eval_material sets the colour elsewhere: {color_assignments:?}"
         );
         let snow = fn_lines(src, "avatar_snow_on");
@@ -1454,7 +1474,12 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             has_line(&lines, "let alpha = mask_color(rec, m.color).a;", entry);
         }
         let mask = fn_lines(src, "mask_color");
-        has_line(&mask, "let cutoff = rec.params.w;", "mask_color cutoff");
+        has_line(&mask, "let cutoff = mask_cutoff(rec);", "mask_color cutoff");
+        has_line(
+            &fn_lines(src, "mask_cutoff"),
+            "return select(0.0, rec.params.w, (rec.flags.x & FLAG_ALPHA_MASK) != 0u);",
+            "mask_cutoff",
+        );
         // (an opaque face drawn masked while its level of detail fades
         // keeps its texels on both sides: only the fade's dither cuts it)
         has_line(
@@ -1479,7 +1504,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         for entry in ["fs_depth_mask", "fs_depth_mask_normal"] {
             let lines = fn_lines(src, entry);
             has_line(&lines, "let a = prepass_mask_alpha(rec, in.uv);", entry);
-            has_line(&lines, "if (a < rec.params.w) {", entry);
+            has_line(&lines, "if (a < mask_cutoff(rec) || edge_out(in.record, in.clip.xy)) {", entry);
         }
         // the same texture coordinates: vs_main (the plain mask prepass and
         // the scene pass) and diffuse_uv (vs_depth_mask_normal) agree on a
@@ -1534,33 +1559,23 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
         validate(&format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/ssr.wgsl")));
     }
 
-    /// The variants compiled without an optional path (`SOFT_PATH`,
-    /// `TRACE_PATH` or `SHADOW_PATH` false in common.wgsl: the soft shadows,
-    /// the ray tracing or the sun's shadows off) are valid too, each alone
-    /// and all together.
+    /// The variants compiled without an optional path (shader_paths.rs:
+    /// `SOFT_PATH`, `TRACE_PATH`, `SHADOW_PATH`… false in common.wgsl, the
+    /// tests of those that are on taken out) are valid too: with every path,
+    /// without each one alone, and without any, as a frame that uses none of
+    /// them draws.
     #[test]
     fn scene_and_ssr_shaders_without_the_optional_paths_are_valid() {
-        use crate::renderer::ShaderPaths;
-        for paths in [
-            ShaderPaths {
-                soft: false,
-                ..ShaderPaths::ALL
-            },
-            ShaderPaths {
-                traced: false,
-                ..ShaderPaths::ALL
-            },
-            ShaderPaths {
-                shadows: false,
-                ..ShaderPaths::ALL
-            },
-            ShaderPaths::NONE,
-        ] {
+        use crate::shader_paths::ShaderPaths;
+        let sets = [ShaderPaths::ALL, ShaderPaths::NONE]
+            .into_iter()
+            .chain(ShaderPaths::each().map(|path| ShaderPaths::ALL.without(path)));
+        for paths in sets {
             let common = crate::renderer::common_shader_for(paths);
             validate(&format!(
                 "{}\n{}\n{}",
                 common,
-                include_str!("shaders/object.wgsl"),
+                paths.apply(include_str!("shaders/object.wgsl")),
                 include_str!("shaders/env.wgsl")
             ));
             validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));

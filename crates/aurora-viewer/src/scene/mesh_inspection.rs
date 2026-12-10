@@ -46,6 +46,18 @@ pub struct MeshInfo {
     pub rigged: bool,
 }
 
+/// The lighter generated version the object draws its high level from (0:
+/// as uploaded): the setting is on, the object is small enough on screen
+/// for version `band` (from `scene::high_band`) and its level is not one
+/// the mesh inspector forces, which shows the levels as uploaded.
+pub(super) fn high_lightened(overrides: &HashMap<ObjKey, u8>, object: &Object, lighten: bool, lod: u8, band: u8) -> u8 {
+    if lighten && lod == 3 && !overrides.contains_key(&object.key) {
+        band.min(super::high_bands_drawn())
+    } else {
+        0
+    }
+}
+
 pub(super) fn display_lod(overrides: &HashMap<ObjKey, u8>, object: &Object, hud: bool, automatic: u8) -> u8 {
     if hud {
         return 3;
@@ -126,13 +138,13 @@ impl Scene {
         }
         if let Some(old) = self.inspected_mesh.take() {
             for lod in 0..4 {
-                self.geom_unref(GeomKey::Mesh { id: old, lod });
+                self.geom_unref(GeomKey::Mesh { id: old, lod, alt: 0 });
             }
         }
         self.inspected_mesh = id;
         if let (Some(id), Some(object)) = (id, object) {
             for lod in 0..4 {
-                let key = GeomKey::Mesh { id, lod };
+                let key = GeomKey::Mesh { id, lod, alt: 0 };
                 self.request_geom(key, object, MeshNeed { px: 512.0, own: false });
                 self.geom_ref(key);
             }
@@ -178,6 +190,85 @@ impl Scene {
         self.mesh_lod_overrides = next;
     }
 
+    /// The geometry an object draws its mesh level from, among those a
+    /// level has when a generated version replaces it
+    /// (`MeshStreamer::variant_wanted`): a level under the high one with the
+    /// repair of poor levels on, the high level when the object draws one
+    /// of its lighter versions (`lightened`, from `high_lightened`). Any
+    /// other key as it is.
+    pub(super) fn mesh_variant(meshes: &super::meshes::MeshStreamer, repair: bool, lightened: u8, key: Option<GeomKey>) -> Option<GeomKey> {
+        match key {
+            Some(GeomKey::Mesh { id, lod, .. }) => Some(GeomKey::Mesh {
+                id,
+                lod,
+                alt: meshes.variant_wanted(&id, lod, if lod == 3 { lightened } else { u8::from(repair) }),
+            }),
+            key => key,
+        }
+    }
+
+    /// Turn the repair of poor levels of detail and the lighter version of
+    /// dense high levels on or off, and set the distance under which what
+    /// an avatar wears is drawn as uploaded (`Scene::worn_near`). The
+    /// objects drawn with a level that differs are looked at again, and go
+    /// to its other geometry once it is built: what is on screen follows
+    /// the settings, without waiting for a change of detail level.
+    pub fn set_lod_options(&mut self, world: &mut World, repair: bool, lighten: bool, worn_near: Option<f32>) {
+        if self.lod_repair == repair && self.lod_lighten == lighten && self.worn_near == worn_near {
+            return;
+        }
+        self.lod_repair = repair;
+        self.lod_lighten = lighten;
+        self.worn_near = worn_near;
+        for idx in 0..self.gpu.len() {
+            let drawn = [self.gpu[idx].geom, self.gpu[idx].wanted_geom];
+            let varies = drawn
+                .into_iter()
+                .flatten()
+                .any(|key| matches!(key, GeomKey::Mesh { id, lod, .. } if self.meshes.level_varies(&id, lod)));
+            if !varies {
+                continue;
+            }
+            // (as `set_mesh_lod_override`: SyncSets drops a dirty entry
+            // without a render change)
+            if let Some(object) = world.objects.get_mut_untracked(idx) {
+                object.render.needs_records = true;
+            }
+            self.sets.dirty.insert(idx);
+        }
+    }
+
+    /// The objects drawn now with a level of detail under the high one that
+    /// the repair replaces (generated when the setting is on, as uploaded
+    /// when off).
+    pub fn lod_repair_objects(&self) -> Vec<usize> {
+        (0..self.gpu.len())
+            .filter(
+                |&idx| matches!(self.gpu[idx].geom, Some(GeomKey::Mesh { id, lod, .. }) if lod < 3 && self.meshes.level_replaced(&id, lod)),
+            )
+            .collect()
+    }
+
+    /// The objects drawn now from a lighter version of a dense high level
+    /// (the generated ones are always the other geometries of that level).
+    pub fn lod_lightened_objects(&self) -> Vec<usize> {
+        (0..self.gpu.len())
+            .filter(|&idx| matches!(self.gpu[idx].geom, Some(GeomKey::Mesh { lod: 3, alt: 1.., .. })))
+            .collect()
+    }
+
+    /// The objects drawn now at the high level of a mesh, as uploaded and
+    /// from each of its lighter versions (`GeomKey::Mesh::alt`).
+    pub fn lod_high_variants(&self) -> [usize; super::HIGH_BANDS as usize + 1] {
+        let mut counts = [0; super::HIGH_BANDS as usize + 1];
+        for g in &self.gpu {
+            if let Some(GeomKey::Mesh { lod: 3, alt, .. }) = g.geom {
+                counts[usize::from(alt.min(super::HIGH_BANDS))] += 1;
+            }
+        }
+        counts
+    }
+
     pub fn mesh_info(&self, world: &World, idx: usize) -> Option<MeshInfo> {
         let object = world.objects.get(idx)?;
         if !object.visual_volume().is_mesh() {
@@ -189,8 +280,12 @@ impl Scene {
             if view.as_ref().is_some_and(|v| v.header.lods[lod].is_none()) {
                 return None;
             }
-            self.geom_ready(&GeomKey::Mesh { id, lod: lod as u8 })
-                .map(|g| g.faces.iter().flatten().map(|f| (f.index_count / 3) as usize).sum())
+            self.geom_ready(&GeomKey::Mesh {
+                id,
+                lod: lod as u8,
+                alt: 0,
+            })
+            .map(|g| g.faces.iter().flatten().map(|f| (f.index_count / 3) as usize).sum())
         });
         let rigged = view.as_ref().is_some_and(|v| v.skin.is_some());
         let radius = if rigged {
@@ -203,7 +298,7 @@ impl Scene {
         .filter(|r| r.is_finite() && *r > 0.0);
         Some(MeshInfo {
             triangles,
-            faces: self.geom_ready(&GeomKey::Mesh { id, lod: 3 }).map(|g| g.faces.len()),
+            faces: self.geom_ready(&GeomKey::Mesh { id, lod: 3, alt: 0 }).map(|g| g.faces.len()),
             radius,
             rigged,
         })
@@ -267,6 +362,7 @@ mod tests {
                 GeomKey::Mesh {
                     id: crate::demo::FACE_SELECTION_MESH,
                     lod: lod as u8,
+                    alt: 0,
                 },
                 GeomState::Ready(Arc::new(GpuGeom {
                     faces: vec![Some(MeshAlloc {
@@ -298,7 +394,8 @@ mod tests {
             assert_eq!(
                 scene.geoms[&GeomKey::Mesh {
                     id: crate::demo::FACE_SELECTION_MESH,
-                    lod
+                    lod,
+                    alt: 0,
                 }]
                     .refs,
                 1
@@ -307,6 +404,7 @@ mod tests {
         scene.geoms.remove(&GeomKey::Mesh {
             id: crate::demo::FACE_SELECTION_MESH,
             lod: 2,
+            alt: 0,
         });
         assert_eq!(scene.mesh_info(&world, idx).unwrap().triangles[2], None);
         scene.inspect_mesh(&world, None);
@@ -382,6 +480,7 @@ mod tests {
         scene.gpu[idx].geom = Some(GeomKey::Mesh {
             id: crate::demo::FACE_SELECTION_MESH,
             lod: 3,
+            alt: 0,
         });
         scene.finish_mesh_lod_resets(&mut world, now);
         assert!(!scene.mesh_lod_resets.is_empty(), "at least one forced synchronization");
