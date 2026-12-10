@@ -1565,7 +1565,7 @@ mod tests {
 
     #[test]
     fn the_scene_shaders_read_the_folded_words_through_their_accessors() {
-        let common = code(include_str!("shaders/common.wgsl"));
+        let common = code(crate::common_wgsl());
         // the accessors' own reads: each word's whole value and what slides
         let (start, end) = (
             common.find("fn frame_light_mode_w()").expect("the accessors"),
@@ -1575,7 +1575,7 @@ mod tests {
         let outside = format!("{}{}", &common[..start], &common[end..]);
         let shaders = [
             ("common.wgsl", outside),
-            ("object.wgsl", code(include_str!("shaders/object.wgsl"))),
+            ("object.wgsl", code(crate::object_wgsl())),
             ("env.wgsl", code(crate::env_wgsl())),
         ];
         for (file, src) in &shaders {
@@ -1626,7 +1626,7 @@ mod tests {
     #[test]
     fn the_scene_module_declares_every_constant_and_takes_a_set_of_them() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let constants = switches(0x0903).constants();
         for (name, _) in &constants {
             assert_eq!(common.matches(&format!("\nconst {name}: ")).count(), 1, "{name} in common.wgsl");

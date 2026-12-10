@@ -886,11 +886,11 @@ struct Out { @location(0) color: vec4<f32>, @builtin(sample_mask) mask: u32 }
 /// verified, and spirv-val accepts it when the SDK is there.
 #[test]
 fn the_scene_module_of_the_stochastic_depth_pass_is_rewritten() {
-    let object = include_str!("../shaders/object.wgsl").replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let src = format!(
         "{}{}\n{}\n{}",
         crate::oit_stochastic::enable_directive_with(true),
-        crate::COMMON_SHADER,
+        crate::common_shader(),
         crate::oit_stochastic::st_object_source_with(&object, true),
         crate::env_wgsl()
     );

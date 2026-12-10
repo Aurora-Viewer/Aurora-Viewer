@@ -26,9 +26,9 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 /// a const table, so `env` is the one copy `crate::env_wgsl()` reads.
 fn files() -> [(&'static str, &'static str); 7] {
     [
-        ("common.wgsl", include_str!("shaders/common.wgsl")),
-        ("water_spectrum.wgsl", include_str!("shaders/water_spectrum.wgsl")),
-        ("object.wgsl", include_str!("shaders/object.wgsl")),
+        ("common.wgsl", crate::common_wgsl()),
+        ("water_spectrum.wgsl", crate::water_spectrum_wgsl()),
+        ("object.wgsl", crate::object_wgsl()),
         ("env.wgsl", crate::env_wgsl()),
         ("water_sim.wgsl", include_str!("shaders/water_sim.wgsl")),
         ("water_caustics.wgsl", include_str!("shaders/water_caustics.wgsl")),

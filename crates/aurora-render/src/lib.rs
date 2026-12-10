@@ -400,11 +400,46 @@ pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
     wgpu::Backends::VULKAN
 };
 
-pub(crate) const COMMON_SHADER: &str = concat!(
-    include_str!("shaders/common.wgsl"),
-    "\n",
-    include_str!("shaders/water_spectrum.wgsl")
-);
+/// common.wgsl and water_spectrum.wgsl, included once each here and
+/// read through their accessors (never inlined): a const or a static
+/// read from many modules is emitted in every codegen unit that touches
+/// it, and the two files were in the binary two and three times.
+static COMMON_WGSL: &str = include_str!("shaders/common.wgsl");
+static WATER_SPECTRUM_WGSL: &str = include_str!("shaders/water_spectrum.wgsl");
+
+/// common.wgsl alone, from its one copy above.
+#[inline(never)]
+pub(crate) fn common_wgsl() -> &'static str {
+    COMMON_WGSL
+}
+
+/// water_spectrum.wgsl alone, from its one copy above.
+#[inline(never)]
+pub(crate) fn water_spectrum_wgsl() -> &'static str {
+    WATER_SPECTRUM_WGSL
+}
+
+/// common.wgsl + water_spectrum.wgsl together, as the scene module
+/// takes them: built once from the two copies above, so the binary
+/// holds each file once and only this text (280 KB) exists twice, in
+/// memory.
+static COMMON_SHADER: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{}\n{}", crate::common_wgsl(), crate::water_spectrum_wgsl()));
+
+/// The combined common shader, built once (see [`COMMON_SHADER`]).
+#[inline(never)]
+pub(crate) fn common_shader() -> &'static str {
+    &COMMON_SHADER
+}
+
+/// object.wgsl, included once here; read it through [`object_wgsl`].
+static OBJECT_WGSL: &str = include_str!("shaders/object.wgsl");
+
+/// The baked object.wgsl, from its one copy above.
+#[inline(never)]
+pub(crate) fn object_wgsl() -> &'static str {
+    OBJECT_WGSL
+}
 
 /// The baked shader, or its files read from the source checkout: in the
 /// offline demo with `AURORA_DEMO_WATER_SHADERS=1` (material iteration),
@@ -436,7 +471,7 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
 /// optional shader paths in (shader_paths.rs): the scene's pipelines take
 /// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], COMMON_SHADER)
+    water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], crate::common_shader())
 }
 
 /// The common shader of the modules that compile every optional path
@@ -454,7 +489,7 @@ pub(crate) fn common_shader_source() -> std::borrow::Cow<'static, str> {
 /// object.wgsl (the scene, the stochastic transparency, the impostors)
 /// takes it from here (#3751).
 pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
-    let source = water_shader_source(&["object.wgsl"], include_str!("shaders/object.wgsl"));
+    let source = water_shader_source(&["object.wgsl"], crate::object_wgsl());
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
@@ -544,16 +579,16 @@ mod shader_tests {
 
     #[test]
     fn refracted_water_caustics_shader_is_valid() {
-        validate(concat!(
-            include_str!("shaders/water_spectrum.wgsl"),
-            "\n",
+        validate(&format!(
+            "{}\n{}",
+            crate::water_spectrum_wgsl(),
             include_str!("shaders/water_caustics.wgsl")
         ));
     }
 
     #[test]
     fn water_receivers_specialize_for_mask_and_blend_pipelines() {
-        let source = format!("{}\n{}\n{}", crate::COMMON_SHADER, include_str!("shaders/object.wgsl"), crate::env_wgsl());
+        let source = format!("{}\n{}\n{}", crate::common_shader(), crate::object_wgsl(), crate::env_wgsl());
         let module = naga::front::wgsl::parse_str(&source).expect("scene shader parses");
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
@@ -587,7 +622,7 @@ mod shader_tests {
 
     #[test]
     fn scene_shader_is_valid() {
-        let src = format!("{}\n{}\n{}", crate::COMMON_SHADER, include_str!("shaders/object.wgsl"), crate::env_wgsl());
+        let src = format!("{}\n{}\n{}", crate::common_shader(), crate::object_wgsl(), crate::env_wgsl());
         validate(&src);
         // and with the debris drawn as the scene module has them
         validate(&format!("{src}\n{}", include_str!("shaders/debris.wgsl")));
@@ -1156,7 +1191,7 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let start = common.find("fn camera_water_level(").expect("production waterline function");
         let function = &common[start..];
         let end = function.find("\n// LLDrawPoolWaterExclusion").expect("end of camera/fog functions");
@@ -1367,7 +1402,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     /// the eye, patches of terrain failed the test and showed the sky.
     #[test]
     fn terrain_position_is_the_depth_prepass_position() {
-        let prepass = position_steps(include_str!("shaders/object.wgsl"), "vs_depth");
+        let prepass = position_steps(crate::object_wgsl(), "vs_depth");
         let scene = position_steps(crate::env_wgsl(), "vs_terrain");
         assert_eq!(prepass.len(), 3, "{prepass:?}");
         assert_eq!(prepass, scene);
@@ -1382,7 +1417,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     /// through `eye_model` in both.
     #[test]
     fn object_position_is_the_depth_prepass_position() {
-        let src = include_str!("shaders/object.wgsl");
+        let src = crate::object_wgsl();
         let prepass = position_steps(src, "vs_depth");
         let scene = position_steps(src, "vs_main");
         assert_eq!(prepass.len(), 3, "{prepass:?}");
@@ -1398,7 +1433,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     /// declared invariant.
     #[test]
     fn prepass_and_scene_positions_are_invariant() {
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         let env = crate::env_wgsl();
         for (src, name) in [
             (object, "DepthOut"),
@@ -1437,7 +1472,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     /// with `eval_material` (or `mask_color`), then update this test.
     #[test]
     fn prepass_keeps_the_masked_texels_the_scene_pass_draws() {
-        let src = include_str!("shaders/object.wgsl");
+        let src = crate::object_wgsl();
         // the scene pass: alpha of the material, tested against the cutoff
         let material = fn_lines(src, "eval_material_base");
         has_line(&material, "let base_s = sample_tex(rec.tex.x, in.uv);", "eval_material base texel");
@@ -1559,7 +1594,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
 
     #[test]
     fn ssr_shader_is_valid() {
-        validate(&format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/ssr.wgsl")));
+        validate(&format!("{}\n{}", crate::common_shader(), include_str!("shaders/ssr.wgsl")));
     }
 
     /// The variants compiled without an optional path (shader_paths.rs:
@@ -1575,12 +1610,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
             .chain(ShaderPaths::each().map(|path| ShaderPaths::ALL.without(path)));
         for paths in sets {
             let common = crate::renderer::common_shader_for(paths);
-            validate(&format!(
-                "{}\n{}\n{}",
-                common,
-                paths.apply(include_str!("shaders/object.wgsl")),
-                crate::env_wgsl()
-            ));
+            validate(&format!("{}\n{}\n{}", common, paths.apply(crate::object_wgsl()), crate::env_wgsl()));
             validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
         }
     }
