@@ -6965,6 +6965,8 @@ both open states and the selection count. Capture at frame 620.
   shell around the torso are shaded smoothly, with no hard band nor patch
   and no bright strand with a stepped edge (rt_lights.wgsl `layer_pick`,
   common.wgsl `read_layer_direct`); `AURORA_RT_AB=strands,off` shows them.
+  The dark patches just under the hair are the moon's shadows of its
+  strands, the same on a solid shell (`skinsolid`).
   `back` and `beam`: the same view, with one lamp (`beam`: one projector)
   behind it, to the left, for the shadow of the hair on what hangs behind
   it. With `AURORA_WINDOW_SIZE=1200,900
