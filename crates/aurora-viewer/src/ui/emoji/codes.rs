@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llemojidictionary.cpp, llui/llemojidictionary.h
+//   [Firestorm] llui/llemojidictionary.cpp, llui/llemojidictionary.h,
+//   llui/llemojihelper.cpp
 //     Copyright (C) 2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
