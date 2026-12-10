@@ -261,14 +261,21 @@ pub struct SkyDay {
 }
 
 impl SkyDay {
-    fn at(&self, unix: f64) -> (i64, f64) {
+    /// Which sky day `unix` falls in, and how far through it (0..1).
+    pub fn at(&self, unix: f64) -> (i64, f64) {
         let length = if self.length_s > 60.0 { self.length_s } else { 14_400.0 };
         let v = (unix + self.offset_s) / length;
         (v.floor() as i64, v - v.floor())
     }
 
-    fn length(&self) -> f64 {
+    /// Its length (s): the day cycle's, 4 hours without one.
+    pub fn length(&self) -> f64 {
         if self.length_s > 60.0 { self.length_s } else { 14_400.0 }
+    }
+
+    /// When sky day `n` starts (Unix seconds).
+    pub fn start_of(&self, n: i64) -> f64 {
+        n as f64 * self.length() - self.offset_s
     }
 }
 
