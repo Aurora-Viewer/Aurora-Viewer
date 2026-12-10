@@ -210,6 +210,7 @@ const ROOTS: &[&str] = &[
     "ui",
     "build/ui",
     "crash/window.rs",
+    "splash/card.rs",
     "splash/window.rs",
     "imports/ui",
     "imports/ui.rs",

@@ -7745,7 +7745,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CRASH_SEND=<options>` | Crash report sending with a simulated GitHub |
 | `AURORA_CRASH_CAPTURE=<file.png>` | Screenshot of the recovery window in demo |
 | `AURORA_CRASH_CAPTURE_EXIT=1` | Closes the window after its screenshot in demo |
-| `AURORA_SPLASH=0\|1` | No startup splash (on macOS, the start's cover), or one even with `AURORA_CAPTURE` |
+| `AURORA_SPLASH=0\|1` | No startup splash, or one even with `AURORA_CAPTURE` |
 | `AURORA_DEMO_SPLASH=<step>` | The startup splash stays on that step (`shaders:23/61`, `update-cache`) in demo |
 | `AURORA_DEMO_SPLASH_HOLD=<seconds>` | The startup splash stays open at least that long in demo |
 | `AURORA_SPLASH_CAPTURE=<file.png>` | Screenshot of the startup splash as it closes |
@@ -10584,18 +10584,18 @@ failure. Grid validation and any paid upload are performed by the human.
   is another process of the same executable (`--splash`), drawn on the
   CPU, and closes when the viewer's window shows its first frame. `0`:
   none; `1`: one even in an automated capture (`AURORA_CAPTURE` has none
-  otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). Not
-  on macOS, where the main window itself shows the bar and the step on
-  a cover until its first frame (`mac_start_cover.rs`), by the same rule:
-  `0` leaves it out, `1` shows it in an automated capture too. The log
-  says `macOS: start cover shown`, then `start cover off after <ms>`, and
-  `start cover laid out again` where the window changes size as it fades.
-  Elsewhere the log says `startup splash: on screen <ms> after the start,
-  closed after <ms>`. To see a slow start: `AURORA_PIPELINE_CACHE=0` and
+  otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). On
+  macOS it is a window of the viewer itself (`splash/mac.rs`; another
+  process would add an icon to the Dock), the same card, in the middle of
+  the screen the viewer's window opens on, and it fades over that window.
+  The log says `startup splash: on screen <ms> after the start, closed
+  after <ms>`. To see a slow start: `AURORA_PIPELINE_CACHE=0` and
   `__GL_SHADER_DISK_CACHE_PATH=<empty folder>` (NVIDIA, see
-  `AURORA_PIPELINE_CACHE`). An update shows the same window from the
-  updater's helper, from the old viewer's close until the new viewer's
-  splash is on screen (`Closing the previous version…`, `Installing the
+  `AURORA_PIPELINE_CACHE`); on macOS, a launch from an app bundle whose
+  Metal caches were removed (`com.apple.metal` and `com.apple.metalfe`
+  under `$(getconf DARWIN_USER_CACHE_DIR)<bundle id>`). An update shows the same window from the
+  updater's helper (not on macOS), from the old viewer's close until the
+  new viewer's splash is on screen (`Closing the previous version…`, `Installing the
   update…`, `Clearing the cache…` when the release asks for it,
   `Starting the new version…`, the new version under the title); `0`
   turns it off too. To see it: `scripts/test-update.ps1 -ClearCache`,
@@ -10604,11 +10604,13 @@ failure. Grid validation and any paid upload are performed by the human.
   and **`AURORA_DEMO_SPLASH_HOLD=<seconds>`**, with `AURORA_DEMO`: the
   splash shows that step whatever the start does, and stays open at
   least that many seconds after it opened (behind the viewer's window
-  once that shows). **`AURORA_SPLASH_CAPTURE=<file.png>`** writes its
+  once that shows; in front of it on macOS). **`AURORA_SPLASH_CAPTURE=<file.png>`** writes its
   last image as it closes. The splash alone, without a viewer behind:
   `AURORA_DEMO=1 AURORA_DEMO_SPLASH=shaders:23/61
   AURORA_DEMO_SPLASH_HOLD=2 AURORA_SPLASH_CAPTURE=splash-en.png
-  aurora-viewer --splash --language en < /dev/null` (Git Bash).
+  aurora-viewer --splash --language en < /dev/null` (Git Bash; on
+  macOS the splash has no process of its own: the same variables on a
+  demo launch).
 - **`AURORA_DEMO_BUG_REPORT=1|details|image|image-ui|direct`**: no effect
   while the built-in bug report form is disabled ("Report a bug" opens
   GitHub's issue chooser, see [BUG_REPORTING.md](BUG_REPORTING.md)); what
