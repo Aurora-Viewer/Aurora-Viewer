@@ -6555,8 +6555,10 @@ impl App {
                     // scripts that took it, as on the ground below. Vehicles
                     // rely on it: an empty HUD over the screen keeps the
                     // click off physical objects and still reaches their
-                    // llTakeControls (#6228).
-                    _ => self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP)),
+                    // llTakeControls (#6228). Object View's camera owns a
+                    // press nothing takes, as Alt's does on the world below.
+                    _ if !self.object_view => self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP)),
+                    _ => {}
                 }
             }
             return;

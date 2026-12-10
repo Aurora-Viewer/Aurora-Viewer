@@ -713,6 +713,12 @@ mod tests {
         w.objects.get_mut(idx).unwrap().click_action = code::DISABLED;
         assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
         assert!(!takes(&w), "a Disabled HUD leaves the press to scripts");
+        // Disabled silences its touch script too (handleLeftClickPick's
+        // `touchable` needs a click action other than Disabled)
+        w.objects.get_mut(idx).unwrap().update_flags |= crate::ui::context::flags::HANDLE_TOUCH;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
+        assert!(!takes(&w), "a Disabled HUD with a touch script leaves it too");
+        w.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::HANDLE_TOUCH;
         // a physical HUD is grabbed, Disabled or not
         w.objects.get_mut(idx).unwrap().update_flags |= USE_PHYSICS;
         assert_eq!(target(&w, idx, &props).unwrap().action, Action::Grab);
