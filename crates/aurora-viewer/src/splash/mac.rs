@@ -20,7 +20,7 @@
 //! events it refuses there).
 
 use super::card::{self, Card, SIZE};
-use crate::window_show::native;
+use crate::window_show::{counts_as_visible, native};
 use block2::RcBlock;
 use dispatch2::{DispatchQueue, DispatchTime};
 use objc2::rc::Retained;
@@ -28,7 +28,7 @@ use objc2::runtime::AnyObject;
 use objc2::{MainThreadMarker, Message};
 use objc2_app_kit::{
     NSAnimatablePropertyContainer, NSAnimationContext, NSBackingStoreType, NSColor, NSScreen, NSWindow, NSWindowAnimationBehavior,
-    NSWindowOcclusionState, NSWindowOrderingMode, NSWindowStyleMask,
+    NSWindowOrderingMode, NSWindowStyleMask,
 };
 use objc2_core_foundation::{CFData, CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -109,7 +109,7 @@ pub fn ready(monitor: Option<&MonitorHandle>) -> bool {
         let Some(open) = open else {
             return true;
         };
-        if !open.seen && seen(&open.panel) {
+        if !open.seen && counts_as_visible(&open.panel) {
             open.seen = true;
             super::on_screen();
         }
@@ -202,11 +202,6 @@ fn close(faded: bool) {
     });
     let done = RcBlock::new(move || panel.close());
     NSAnimationContext::runAnimationGroup_completionHandler(&fade, Some(&done));
-}
-
-/// Whether AppKit counts `window` as on the screen and not wholly covered.
-fn seen(window: &NSWindow) -> bool {
-    window.occlusionState().contains(NSWindowOcclusionState::Visible)
 }
 
 /// The splash's window, not on screen yet, its layer and the pixels of a

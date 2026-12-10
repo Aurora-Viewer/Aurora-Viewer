@@ -421,6 +421,7 @@ impl App {
             shown: false,
             maximize_on_show: plan.maximized,
             fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),
+            unpresented: None,
         });
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session

@@ -30,8 +30,10 @@
 //! an image to a window AppKit counts as visible alone. The window is on
 //! the screen from its creation there, but wholly transparent, which
 //! AppKit counts as visible, and takes its full screen, a Space of its own,
-//! once it is shown.
+//! once it is shown. Where AppKit does not count it so, it is seen before
+//! its first frame rather than never ([`still_unseen`]).
 
+use std::time::Instant;
 use winit::window::{Fullscreen, Window};
 
 /// Whether the full screen waits for [`show`].
@@ -54,15 +56,35 @@ pub fn show(window: &Window, maximized: bool, fullscreen: Option<Fullscreen>) {
     }
 }
 
+/// A window that has drawn since `since` with nothing reaching the screen.
+pub fn still_unseen(window: &Window, since: Instant) {
+    #[cfg(target_os = "macos")]
+    if since.elapsed() >= imp::UNSEEN {
+        imp::uncover(window);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (window, since);
+}
+
 #[cfg(target_os = "macos")]
-pub use imp::{native, open_unseen};
+pub use imp::{counts_as_visible, native, open_unseen};
 
 #[cfg(target_os = "macos")]
 mod imp {
     use objc2::rc::Retained;
-    use objc2_app_kit::{NSView, NSWindow};
+    use objc2_app_kit::{NSView, NSWindow, NSWindowOcclusionState, NSWindowTabbingMode};
+    use std::time::Duration;
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use winit::window::Window;
+
+    /// The longest a window waits unseen for a frame it cannot draw.
+    pub const UNSEEN: Duration = Duration::from_secs(2);
+
+    /// Whether AppKit counts `window` as on the screen and not wholly
+    /// covered.
+    pub fn counts_as_visible(window: &NSWindow) -> bool {
+        window.occlusionState().contains(NSWindowOcclusionState::Visible)
+    }
 
     /// The AppKit window of `window`, on the main thread.
     pub fn native(window: &Window) -> Option<Retained<NSWindow>> {
@@ -80,12 +102,29 @@ mod imp {
     /// so that its first frame is drawn at that size.
     pub fn open_unseen(window: &Window, active: bool, maximized: bool) {
         set_seen(window, false);
+        let native = native(window);
+        // the window that follows a lost device opens over the full screen
+        // of the one it replaces: not as a tab of it, macOS' default there,
+        // which left the tabs' bar over the viewer
+        if let Some(native) = &native {
+            native.setTabbingMode(NSWindowTabbingMode::Disallowed);
+        }
         if maximized {
             window.set_maximized(true);
         }
-        match native(window) {
+        match native {
             Some(native) if !active => native.orderFront(None),
             _ => window.set_visible(true),
+        }
+    }
+
+    /// Shows an unseen window AppKit does not count as visible, which has
+    /// no frame to wait for: covered by others, or not counted while
+    /// transparent.
+    pub fn uncover(window: &Window) {
+        if native(window).is_some_and(|native| native.alphaValue() == 0.0 && !counts_as_visible(&native)) {
+            log::warn!("startup window shown before its first frame: macOS does not count it as visible");
+            set_seen(window, true);
         }
     }
 
