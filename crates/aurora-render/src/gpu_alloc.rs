@@ -239,8 +239,32 @@ pub fn scoped<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool) {
 /// said so, an object came back invalid). What worker threads `make`
 /// starts catch in their own scopes counts too ([`on_worker`]).
 pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, bool) {
+    let (made, oom, invalid, _) = scoped_full(device, make);
+    (made, oom, invalid)
+}
+
+/// [`scoped_apart`] for a caller that must refuse anything the device
+/// refused (shader_reload.rs, pipeline_fold.rs): the first validation,
+/// internal or memory error of this thread or of the workers it started,
+/// as text.
+pub fn scoped_error<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, Option<String>) {
+    let (made, _, _, error) = scoped_full(device, make);
+    (made, error)
+}
+
+/// `internal`: wgpu's internal errors, what a driver's compiler failing
+/// is to wgpu (wgpu-core 30: `hal::PipelineError::Linkage` becomes
+/// `CreateRenderPipelineError::Internal`, Apple's compiler crashing in
+/// `MTLCompilerService` among them). Without that scope a pipeline Metal
+/// could not compile came back invalid with no error in the scope, and a
+/// folded set that held one was drawn: every frame rejected, a black
+/// screen (an M3, 2026-12-09). They count in the error's text only: a
+/// pipeline the driver cannot compile is not a sign of a full memory
+/// ([`memory_refused`]), so a renderer's start is not made again for it.
+fn scoped_full<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, bool, bool, Option<String>) {
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
     let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let workers = Arc::new(WorkerRefusals::default());
     // the outer scope's back after `make`, a panic in it included (a
     // renderer start caught by `start_guarded`)
@@ -254,13 +278,21 @@ pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, b
     let restore = Restore(ENCLOSING.with(|e| e.replace(Some(workers.clone()))));
     let made = make();
     drop(restore);
+    let internal = pollster::block_on(internal.pop());
     let invalid = pollster::block_on(invalid.pop());
     let oom = pollster::block_on(oom.pop());
     let is_invalid = memory_refused(None, invalid.as_ref().map(ToString::to_string).as_deref());
     // said as outside a scope, refused or not
-    for e in oom.iter().chain(&invalid) {
+    for e in oom.iter().chain(&invalid).chain(&internal) {
         say(e);
     }
+    let error = oom
+        .iter()
+        .chain(&invalid)
+        .chain(&internal)
+        .map(crate::main_thread::error_text)
+        .next()
+        .or_else(|| workers.error.lock().ok().and_then(|e| e.clone()));
     let (oom, is_invalid) = (
         oom.is_some() || workers.oom.load(Ordering::Relaxed),
         is_invalid || workers.invalid.load(Ordering::Relaxed),
@@ -268,7 +300,7 @@ pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, b
     if oom || is_invalid {
         note_full();
     }
-    (made, oom, is_invalid)
+    (made, oom, is_invalid, error)
 }
 
 /// What the scopes of worker threads caught for the [`scoped_apart`] whose
@@ -278,6 +310,8 @@ pub fn scoped_apart<T>(device: &wgpu::Device, make: impl FnOnce() -> T) -> (T, b
 pub struct WorkerRefusals {
     oom: AtomicBool,
     invalid: AtomicBool,
+    /// The first error a worker's scopes caught, whatever it was.
+    error: Mutex<Option<String>>,
 }
 
 thread_local! {
@@ -293,10 +327,27 @@ pub fn enclosing() -> Option<Arc<WorkerRefusals>> {
 /// making thread's [`scoped_apart`], what they catch reported to it.
 pub fn on_worker<T>(device: &wgpu::Device, parent: Option<&WorkerRefusals>, work: impl FnOnce() -> T) -> T {
     let Some(parent) = parent else { return work() };
-    let (made, oom, invalid) = scoped_apart(device, work);
+    let (made, oom, invalid, error) = scoped_full(device, work);
     parent.oom.fetch_or(oom, Ordering::Relaxed);
     parent.invalid.fetch_or(invalid, Ordering::Relaxed);
+    if let (Some(error), Ok(mut first)) = (error, parent.error.lock()) {
+        first.get_or_insert(error);
+    }
     made
+}
+
+/// An error a scope nested in this thread's [`scoped_error`] caught and kept
+/// for itself (renderer.rs `make_pipeline_folded`, which counts and logs a
+/// pipeline the driver could not compile): told to the enclosing scope, in
+/// its error's text only, as a worker's error is ([`on_worker`]). Without it
+/// a folded set whose pipelines failed was taken for made (pipeline_fold.rs
+/// `compile`), and a shader reload too.
+pub fn note_caught_error(error: String) {
+    if let Some(enclosing) = enclosing()
+        && let Ok(mut first) = enclosing.error.lock()
+    {
+        first.get_or_insert(error);
+    }
 }
 
 /// An error a scope caught, written as the device's handler writes the
@@ -1372,5 +1423,47 @@ mod tests {
         let text = "Validation Error\n\nCaused by:\n  In Queue::write_buffer\n    Buffer with 'vertex arena' label is invalid\n";
         assert_eq!(reason(text), "Buffer with 'vertex arena' label is invalid");
         assert_eq!(reason("Out of Memory"), "Out of Memory");
+    }
+
+    /// An error a nested scope caught and kept for itself (renderer.rs
+    /// `make_pipeline_folded`) reaches the enclosing [`scoped_error`] through
+    /// [`note_caught_error`], and not without it: the folded sets and the
+    /// shader reloads are refused on it.
+    #[test]
+    fn an_error_a_nested_scope_kept_reaches_the_enclosing_one() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let Ok((device, _queue)) = pollster::block_on(adapter.request_device(&Default::default())) else {
+            return;
+        };
+        // (a buffer wgpu refuses: mapped for writing and bound as storage)
+        let refused = |tell: bool| {
+            let inner = device.push_error_scope(wgpu::ErrorFilter::Validation);
+            let _buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("nested refusal"),
+                size: 16,
+                usage: wgpu::BufferUsages::MAP_WRITE | wgpu::BufferUsages::STORAGE,
+                mapped_at_creation: false,
+            });
+            let caught = pollster::block_on(inner.pop());
+            assert!(caught.is_some(), "wgpu refuses the buffer");
+            if tell && let Some(e) = &caught {
+                note_caught_error(crate::main_thread::error_text(e));
+            }
+        };
+        let ((), hidden) = scoped_error(&device, || refused(false));
+        assert_eq!(hidden, None, "the nested scope hides the error from the enclosing one");
+        let ((), told) = scoped_error(&device, || refused(true));
+        assert!(
+            told.is_some_and(|e| e.contains("nested refusal")),
+            "the error is told to the enclosing scope"
+        );
+        // (outside any scope: nothing to tell, nothing kept for the next one)
+        note_caught_error("outside".to_owned());
+        let ((), none) = scoped_error(&device, || ());
+        assert_eq!(none, None);
     }
 }

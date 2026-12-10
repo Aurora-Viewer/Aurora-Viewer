@@ -4,6 +4,9 @@
 //   llmessage/lltemplatemessagereader.cpp, llmessage/lltemplatemessagereader.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] llmessage/lltemplatemessagereader.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -65,6 +68,10 @@ pub struct MsgInfo {
     pub zerocoded: bool,
     pub trusted: bool,
     pub deprecated: bool,
+    /// `UDPBlackListed` in the template: the simulator sends it through the
+    /// event queue only, and a copy that comes by UDP is dropped
+    /// (LLTemplateMessageReader::validateMessage).
+    pub udp_blacklisted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -373,7 +380,7 @@ pub mod msgs {
     include!(concat!(env!("OUT_DIR"), "/messages.rs"));
 }
 
-pub use msgs::message_info;
+pub use msgs::{message_id, message_info};
 
 #[cfg(test)]
 mod tests {
@@ -387,6 +394,16 @@ mod tests {
         assert_eq!(UseCircuitCode::ID, MsgId::Low(3));
         const { assert!(ObjectUpdate::ZEROCODED) };
         assert_eq!(message_info(MsgId::High(1)).unwrap().name, "StartPingCheck");
+        assert_eq!(message_id("UseCircuitCode"), Some(UseCircuitCode::ID));
+        assert_eq!(message_id("NoSuchMessage"), None);
+    }
+
+    #[test]
+    fn udp_blacklisted_messages_come_from_the_template() {
+        for id in [TeleportFinish::ID, CrossedRegion::ID, EnableSimulator::ID, OpenCircuit::ID] {
+            assert!(message_info(id).unwrap().udp_blacklisted, "{id:?}");
+        }
+        assert!(!message_info(ObjectUpdate::ID).unwrap().udp_blacklisted);
     }
 
     #[test]

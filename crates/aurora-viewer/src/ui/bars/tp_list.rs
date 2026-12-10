@@ -69,7 +69,7 @@ pub(super) fn arrow(
         let mut press = ctx.data(|d| d.get_temp::<Press>(id)).unwrap_or(Press { since: now, opened: false });
         // setClickDraggingCallback: leaving the button while pressed opens
         // the list at once
-        let off = ui.input(|i| i.pointer.interact_pos()).is_some_and(|at| !resp.rect.contains(at));
+        let off = crate::ui::bar_scale::pointer(ui.ctx()).is_some_and(|at| !resp.rect.contains(at));
         if !press.opened && list && (now - press.since >= HOLD || off) {
             press.opened = true;
             open = true;

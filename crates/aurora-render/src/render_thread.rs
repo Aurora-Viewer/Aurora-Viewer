@@ -43,8 +43,9 @@ struct State<J, R> {
     closed: bool,
     worker_gone: bool,
     /// When the job the worker holds (or has not taken yet) was handed
-    /// over: how long the GPU has kept it.
-    handed: Option<Instant>,
+    /// over: how long the GPU has kept it; and the worker's setup time then
+    /// ([`crate::setup_work`]), to leave out what the hold spent in setup.
+    handed: Option<(Instant, Duration)>,
     /// Tests: an owner / the worker is blocked in its wait, so that a test
     /// can time a wait from a moment it knows the wait had begun.
     #[cfg(test)]
@@ -55,6 +56,8 @@ struct State<J, R> {
 
 struct Shared<J, R> {
     state: Mutex<State<J, R>>,
+    /// The worker's setup time, which its thread enters ([`Worker::setup`]).
+    setup: Arc<crate::setup_work::Ledger>,
     to_worker: Condvar,
     to_owner: Condvar,
 }
@@ -75,6 +78,7 @@ pub fn handoff<J, R>() -> (Owner<J, R>, Worker<J, R>) {
             #[cfg(test)]
             worker_waiting: 0,
         }),
+        setup: Arc::default(),
         to_worker: Condvar::new(),
         to_owner: Condvar::new(),
     });
@@ -121,7 +125,8 @@ impl<J, R> Owner<J, R> {
         let waited = self.wait_free(&mut s)?;
         let previous = s.result.take();
         s.job = Some(job);
-        s.handed = Some(Instant::now());
+        let now = Instant::now();
+        s.handed = Some((now, self.0.setup.spent_at(now)));
         self.0.to_worker.notify_one();
         Ok(Submitted { previous, waited })
     }
@@ -164,7 +169,31 @@ impl<J, R> Owner<J, R> {
     /// nothing.
     pub fn held_for(&self) -> Option<Duration> {
         let s = self.0.state.lock();
-        (s.busy || s.job.is_some()).then(|| s.handed.map(|t| t.elapsed())).flatten()
+        (s.busy || s.job.is_some()).then(|| s.handed.map(|(t, _)| t.elapsed())).flatten()
+    }
+
+    /// [`Owner::held_for`] less the worker's setup during the hold
+    /// ([`crate::setup_work::outside_setup`]): a library's one-time start
+    /// is not a graphics card that stopped answering.
+    pub fn held_outside_setup(&self) -> Option<Duration> {
+        self.held_and_setup().map(|(held, setup)| held - setup)
+    }
+
+    /// [`Owner::held_for`] and the setup during it (up to
+    /// [`crate::setup_work::SETUP_CAP`]), read at one instant: the setup is
+    /// never more than the hold.
+    pub fn held_and_setup(&self) -> Option<(Duration, Duration)> {
+        let s = self.0.state.lock();
+        let (handed, setup_then) = s.handed.filter(|_| s.busy || s.job.is_some())?;
+        let now = Instant::now();
+        let held = now.saturating_duration_since(handed);
+        let setup = self.0.setup.spent_at(now).saturating_sub(setup_then);
+        Some((held, held - crate::setup_work::outside_setup(held, setup)))
+    }
+
+    /// The setup the worker is in now and for how long, for the log.
+    pub fn setup_running(&self) -> Option<(&'static str, Duration)> {
+        self.0.setup.current_at(Instant::now())
     }
 
     /// The result of the job handed over when the worker is already done
@@ -221,6 +250,12 @@ impl<J, R> Worker<J, R> {
         let job = s.job.take()?;
         s.busy = true;
         Some((job, t.elapsed()))
+    }
+
+    /// The setup time of this worker, for its thread to enter
+    /// ([`crate::setup_work::enter`]).
+    pub fn setup(&self) -> Arc<crate::setup_work::Ledger> {
+        self.0.setup.clone()
     }
 
     /// The job taken is done: the owner may hand the next one over.
@@ -355,8 +390,9 @@ impl Host {
         // that comes back after a recovery never takes the next renderer's
         // cache, whose device has the same id (#5387)
         let cache = slot.lock().as_ref().map(|(backend, _)| backend.pipeline_cache());
-        let spawned = std::thread::Builder::new().name("aurora-render".into()).spawn(move || {
+        let spawned = render_thread().spawn(move || {
             let _cache = cache.as_ref().map(crate::pipeline_cache::enter);
+            let _setup = crate::setup_work::enter(worker.setup());
             let (backend, keep) = for_thread.lock().take()?;
             let backend = run(backend, worker);
             if for_leave.thread_returns() {
@@ -400,6 +436,33 @@ impl Host {
 /// stopped answering keeps it in a driver call for ever: the viewer then
 /// closes without it (the process ends it) instead of hanging at exit.
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
+
+/// A render thread of this process was left behind in the GPU (`Host`'s
+/// drop), even one that returned since: it drops its own reference to the
+/// device when its frame ends, and that frame might still start frame
+/// generation (Windows) or sl-ngx's presenter (Linux with DLSS), or make a
+/// window outside's first swapchain, after the exit looked, so the device
+/// stays to the process (`outside::device_kept_at_exit`).
+#[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+static LEFT_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a render thread of this process was ever left behind.
+#[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+pub(crate) fn ever_left_behind() -> bool {
+    LEFT_BEHIND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The render thread's stack. DLSS starts at the bottom of `render_frame`
+/// (`dlss::optimal_size` from `make_targets_now`), and NVIDIA's start
+/// (`NVSDK_NGX_VULKAN_Init_ProjectID_Ext`, under `slSetVulkanInfo`) clears a
+/// 1 MB frame of its own under the renderer's, about 0.9 MB in December 2026
+/// and growing: Rust's default 2 MB overflowed (#5946). This much leaves the
+/// renderer room to grow; only the pages the thread touches are used.
+const RENDER_STACK: usize = 16 << 20;
+
+fn render_thread() -> std::thread::Builder {
+    std::thread::Builder::new().name("aurora-render".into()).stack_size(RENDER_STACK)
+}
 
 /// Drops the backend; a lost device's through `drop_guarded`, where wgpu's
 /// queue may panic on its last wait (#3915, device_lost.rs).
@@ -448,6 +511,8 @@ impl Drop for Host {
                     // result (the backend) is dropped as it ends, and the
                     // backend's drop shuts Streamline down there (dlss::closing)
                     crate::dlss::left_behind();
+                    #[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+                    LEFT_BEHIND.store(true, std::sync::atomic::Ordering::Relaxed);
                     return;
                 }
                 match t.join() {
@@ -466,6 +531,9 @@ impl Drop for Host {
 /// `AURORA_DEMO_GPU_STALL=<frame>[:<seconds>]`, with `AURORA_DEMO` only: the
 /// render thread holds that frame as a GPU that stopped answering would
 /// (30 s by default), to show what the window does meanwhile.
+/// `AURORA_DEMO_GPU_SETUP` takes the same value and holds the frame as a
+/// library's one-time setup would (NGX's after a driver update), inside
+/// [`crate::setup_work::begin`]: no notice for it.
 fn demo_stall(demo: bool, var: Option<&str>) -> Option<(u64, Duration)> {
     if !demo {
         return None;
@@ -479,10 +547,9 @@ fn demo_stall(demo: bool, var: Option<&str>) -> Option<(u64, Duration)> {
 
 /// The render thread's loop; returns the backend when the owner closes.
 fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
-    let stall = demo_stall(
-        std::env::var_os("AURORA_DEMO").is_some(),
-        std::env::var("AURORA_DEMO_GPU_STALL").ok().as_deref(),
-    );
+    let demo = std::env::var_os("AURORA_DEMO").is_some();
+    let stall = demo_stall(demo, std::env::var("AURORA_DEMO_GPU_STALL").ok().as_deref());
+    let setup = demo_stall(demo, std::env::var("AURORA_DEMO_GPU_SETUP").ok().as_deref());
     while let Some((job, idle)) = worker.next() {
         crate::frame_priority::apply();
         let mut presented = None;
@@ -495,6 +562,13 @@ fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
                     && packet.index == frame
                 {
                     log::warn!("AURORA_DEMO_GPU_STALL: frame {frame} held {hold:?}");
+                    std::thread::sleep(hold);
+                }
+                if let Some((frame, hold)) = setup
+                    && packet.index == frame
+                {
+                    log::warn!("AURORA_DEMO_GPU_SETUP: frame {frame} held {hold:?} in setup");
+                    let _setup = crate::setup_work::begin("a demo setup (AURORA_DEMO_GPU_SETUP)");
                     std::thread::sleep(hold);
                 }
                 let t = Instant::now();
@@ -523,6 +597,21 @@ mod tests {
     use std::sync::mpsc;
 
     const TICK: Duration = Duration::from_millis(40);
+
+    /// #5946: DLSS's start (a 1 MB frame of NVIDIA's) under the renderer's
+    /// own frames overflowed the default 2 MB. A 3 MB frame on the render
+    /// thread aborts the test run if its stack shrinks back.
+    #[test]
+    fn render_thread_stack_holds_dlss_start_under_the_renderer() {
+        const DEEP: usize = 3 << 20;
+        fn deep() -> usize {
+            let mut frame = [0u8; DEEP];
+            std::hint::black_box(&mut frame);
+            frame.len()
+        }
+        let thread = render_thread().spawn(deep).expect("spawn");
+        assert_eq!(thread.join().expect("no overflow"), DEEP);
+    }
 
     /// #5092: a render thread `Host`'s drop stopped waiting for drops its
     /// backend itself, and one that gave it back just as the wait ended is
@@ -729,6 +818,53 @@ mod tests {
         assert_eq!(owner.finish_until(Instant::now() + Duration::from_secs(10)), Ok(Some(1)));
         assert_eq!(owner.held_for(), None);
         drop(release);
+        drop(owner);
+        t.join().expect("worker");
+    }
+
+    /// A job held in the worker's setup (NGX's start after a driver
+    /// update) is held, but not held outside setup: the stall notice
+    /// counts only the rest (the crash records the whole hold); the setup
+    /// is named meanwhile.
+    #[test]
+    fn a_job_held_in_setup_is_not_held_outside_it() {
+        let (owner, worker) = handoff::<u32, u32>();
+        let (in_setup, setup_begun) = mpsc::channel();
+        let (end_setup, setup_ends) = mpsc::channel::<()>();
+        let (release, released) = mpsc::channel::<()>();
+        let t = std::thread::spawn(move || {
+            let _entered = crate::setup_work::enter(worker.setup());
+            let (job, _) = worker.next().expect("job");
+            {
+                let _setup = crate::setup_work::begin("a test setup");
+                in_setup.send(()).expect("owner");
+                let _ = setup_ends.recv();
+            }
+            let _ = released.recv();
+            worker.complete(job);
+            // until the owner closes: a worker gone would hide the result
+            assert!(worker.next().is_none());
+        });
+        owner.submit(1).expect("handed over");
+        setup_begun.recv().expect("setup begun");
+        // while the setup runs the hold grows, the hold outside it does not
+        let before = owner.held_outside_setup().expect("held");
+        std::thread::sleep(TICK * 2);
+        assert!(owner.held_for().is_some_and(|d| d >= TICK * 2), "{:?}", owner.held_for());
+        assert_eq!(owner.held_outside_setup(), Some(before), "the setup is left out");
+        assert_eq!(owner.setup_running().map(|(what, _)| what), Some("a test setup"));
+        end_setup.send(()).expect("worker in setup");
+        until(&owner, "setup over", |_| owner.setup_running().is_none());
+        // held on after the setup: that part counts
+        std::thread::sleep(TICK * 2);
+        assert!(
+            owner.held_outside_setup().is_some_and(|d| d >= TICK * 2),
+            "the hold after the setup counts: {:?}",
+            owner.held_outside_setup()
+        );
+        release.send(()).expect("worker on its job");
+        assert_eq!(owner.finish_until(Instant::now() + Duration::from_secs(10)), Ok(Some(1)));
+        assert_eq!(owner.held_outside_setup(), None);
         drop(owner);
         t.join().expect("worker");
     }

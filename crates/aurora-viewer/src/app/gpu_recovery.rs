@@ -87,9 +87,18 @@ impl App {
         self.options_ui.gpus = renderer.info.adapters.clone();
         self.options_ui.gpu_in_use = renderer.info.name.clone();
         self.options_ui.gpu_notice = renderer.info.notice;
+        // a reset that reopened the renderer on another kind of adapter
+        // changes the login card too (#3740)
+        self.login_form.software_notice = crate::ui::login::software_notice::after_reset(
+            &self.options_ui.gpu_software,
+            &renderer.info.software,
+            self.login_form.software_notice.take(),
+        );
+        self.options_ui.gpu_software.clone_from(&renderer.info.software);
         self.options_ui.ray_tracing = renderer.info.ray_tracing;
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
+        self.options_ui.metalfx = renderer.info.metalfx;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
@@ -106,7 +115,7 @@ impl App {
 }
 
 /// Losses closer than this count together.
-const LOSS_SPAN: Duration = Duration::from_secs(5 * 60);
+const LOSS_SPAN: Duration = Duration::from_secs(crate::crash::LOSS_CHAIN_S as u64);
 
 /// Starts of the renderer after a loss whose device is lost again while it
 /// starts, and the wait between them: time for the driver to finish
@@ -139,6 +148,13 @@ pub(super) fn loss_step(history: &mut std::collections::VecDeque<Instant>, now: 
         2 => LossStep::RecoverSafe,
         _ => LossStep::Close,
     }
+}
+
+/// Whether a loss at `now` begins a run of losses: none in the last
+/// [`LOSS_SPAN`], as [`loss_step`] counts them (before it notes this one).
+/// The crash report names the state at that loss (`crash::STATE_AT_LOSS`).
+pub(super) fn begins_run(history: &std::collections::VecDeque<Instant>, now: Instant) -> bool {
+    history.back().is_none_or(|at| now.duration_since(*at) > LOSS_SPAN)
 }
 
 /// Whether a device loss recovers instead of closing: Preferences › Graphics
@@ -177,6 +193,7 @@ impl App {
     fn forget_gpu_scene(&mut self, old: &mut Renderer) {
         self.scene.forget_gpu(old);
         self.blender_live.forget_gpu();
+        self.director_cards_forget_gpu();
         self.probes.reset();
         self.forget_gpu_requests();
     }
@@ -344,8 +361,26 @@ impl App {
             size: old.window.inner_size().into(),
             position: old.window.outer_position().ok(),
             active: old.window.has_focus(),
-            fullscreen: old.window.fullscreen(),
+            // (borderless again only on a screen the system still
+            // describes, screen_info.rs: winit would panic sizing it; a
+            // kept screen it no longer describes gives way to the one the
+            // window is on now)
+            fullscreen: match old.window.fullscreen() {
+                Some(winit::window::Fullscreen::Borderless(monitor)) => crate::screen_info::borderless(
+                    monitor
+                        .filter(|monitor| crate::screen_info::size(monitor).is_some())
+                        .or_else(|| old.window.current_monitor()),
+                ),
+                other => other,
+            },
         };
+        // a full screen the new window could not take is not applied: the
+        // setting asks for it again once the window is there
+        // (apply_fullscreen_setting, which leaves the window windowed while
+        // no screen under it is described)
+        if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
+            self.fullscreen_applied = false;
+        }
         let maximized = old.window.is_maximized();
         let Gfx { mut renderer, window, .. } = old;
         let released = Instant::now();
@@ -417,6 +452,21 @@ mod tests {
         assert_eq!(loss_step(&mut history, t), LossStep::Recover);
         assert_eq!(loss_step(&mut history, t + m(4)), LossStep::RecoverSafe);
         assert_eq!(loss_step(&mut history, t + m(6)), LossStep::RecoverSafe);
+    }
+
+    #[test]
+    fn a_loss_begins_a_run_when_none_came_in_the_last_five_minutes() {
+        let t = Instant::now();
+        let m = |n: u64| Duration::from_secs(n * 60);
+        let mut history = std::collections::VecDeque::new();
+        assert!(begins_run(&history, t));
+        loss_step(&mut history, t);
+        // the second and third of a run: the first loss's state stands
+        assert!(!begins_run(&history, t + m(2)));
+        loss_step(&mut history, t + m(2));
+        assert!(!begins_run(&history, t + m(6)));
+        // far from the last loss: a new run
+        assert!(begins_run(&history, t + m(8)));
     }
 
     #[test]

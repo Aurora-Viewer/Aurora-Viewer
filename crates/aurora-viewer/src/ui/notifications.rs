@@ -6,7 +6,8 @@
 //   newview/llsyswellwindow.h, llui/lltexteditor.cpp, llui/lltexteditor.h,
 //   newview/lltoastgroupnotifypanel.cpp, newview/lltoastgroupnotifypanel.h,
 //   newview/lltoastnotifypanel.cpp, newview/lltoastnotifypanel.h,
-//   newview/lltoastscripttextbox.cpp, newview/lltoastscripttextbox.h
+//   newview/lltoastscripttextbox.cpp, newview/lltoastscripttextbox.h,
+//   newview/llagent.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -87,6 +88,9 @@ pub struct ToastEnv<'a> {
     pub images: &'a HashMap<Uuid, egui::TextureHandle>,
     pub emoji: &'a mut super::emoji::Emoji,
     pub hidden: bool,
+    /// While `hidden`, the scripted objects' windows still show
+    /// (`clear_view_shows`): mouselook, not the photo's full frame.
+    pub scripts_in_view: bool,
     /// Seconds a message toast stays (NotificationToastLifeTime).
     pub message_seconds: f64,
     /// Seconds a friend's online / offline toast stays
@@ -115,6 +119,29 @@ pub fn open_conversations(ctx: &egui::Context, open: &mut bool) {
     ctx.move_to_top(egui::LayerId::new(egui::Order::Middle, egui::Id::unique("conversations")));
 }
 
+/// Whether the toast or card of `n` may show while the view is kept clear
+/// (`hidden`: mouselook, the photo's full frame). In mouselook
+/// (`scripts_in_view`) everything a scripted object waits for an answer to
+/// still does (`Notification::stays_until_answered`: an llDialog menu, an
+/// llTextBox, an llRequestPermissions question, an llLoadURL link, an
+/// object's llGiveInventory), which Alt lets the mouse click (#4363). The
+/// Legacy Viewer keeps its script floaters through mouselook (`script_floater`
+/// in the skip list of LLAgent::changeCameraToMouselook and
+/// LLAgent::changeCameraToDefault, indra/newview/llagent.cpp) and never hides
+/// its toasts there (LLScreenChannel, indra/newview/llscreenchannel.cpp, is
+/// not a floater); Aurora keeps its information notices out of mouselook,
+/// its own choice, and shows what awaits an answer.
+pub fn clear_view_shows(n: &Notification, hidden: bool, scripts_in_view: bool) -> bool {
+    !hidden || (scripts_in_view && n.stays_until_answered())
+}
+
+/// The "+ N more — see all" link under the toasts or cards: not while the
+/// view is kept clear (mouselook), where it would open the full list with
+/// the notices mouselook holds back.
+pub fn more_link_shows(behind: usize, hidden: bool) -> bool {
+    behind > 0 && !hidden
+}
+
 /// How long the toast of `n` stays.
 fn toast_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f64 {
     match n.data {
@@ -128,6 +155,17 @@ fn toast_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f6
     }
 }
 
+/// The bell's place and its response, under an id stable over time. Its
+/// right-click menu is keyed on that id (`bars::bell_menu`): an automatic id
+/// counts what the frame drew before the bell, so it changed the frame after
+/// the menu opened (something before the bars draws more while a menu is
+/// open) and the menu, no longer found, closed at once.
+pub(super) fn bell_button(ui: &mut egui::Ui, size: Vec2) -> (egui::Rect, egui::Response) {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let resp = ui.interact(rect, ui.make_persistent_id("notification_bell"), egui::Sense::click());
+    (rect, resp)
+}
+
 /// Bell button with the unread count, in an island of the Aurora bars
 /// (`island`) or in the Legacy Viewer's top bar; in do not disturb the
 /// paused bell of Aurora's center (`bell-z`, grey). Returns its response: a
@@ -136,7 +174,7 @@ fn toast_seconds(n: &Notification, message_seconds: f64, tip_seconds: f64) -> f6
 pub fn bell(ui: &mut egui::Ui, p: &Palette, icons: &Icons, unread: usize, open: bool, dnd: bool, island: bool) -> egui::Response {
     let tip = bell_tip(aurora_i18n::tr!("notifications-unread-count", count = unread), dnd);
     if island {
-        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(super::bars::islands::SLOT), egui::Sense::click());
+        let (rect, resp) = bell_button(ui, Vec2::splat(super::bars::islands::SLOT));
         let hot = resp.hovered() || open;
         if hot {
             ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
@@ -162,7 +200,7 @@ pub fn bell(ui: &mut egui::Ui, p: &Palette, icons: &Icons, unread: usize, open: 
         }
         return resp.on_hover_text(tip);
     }
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0, 20.0), egui::Sense::click());
+    let (rect, resp) = bell_button(ui, Vec2::new(22.0, 20.0));
     if resp.hovered() || open {
         ui.painter().rect_filled(rect, ui.visuals().window_corner_radius, p.raised);
     }
@@ -403,6 +441,7 @@ pub(super) fn card(
     icons: &Icons,
     world: &World,
     images: &HashMap<Uuid, egui::TextureHandle>,
+    emoji: &mut super::emoji::Emoji,
     wanted: &mut HashSet<Uuid>,
     n: &mut Notification,
     toast: bool,
@@ -520,7 +559,34 @@ pub(super) fn card(
                 // LLTextEditor (lltoastnotifypanel.cpp, "text_editor_box")
                 if script {
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
-                        super::chat::text_with_links(ui, p, world, world.notifications.text_of(n), &shown, &n.name_links, 12.0, p.ink);
+                        let scope = world.notifications.text_of(n);
+                        if shown.chars().any(|c| emoji.has(c)) {
+                            // Preserve the script's hard line breaks, including empty lines,
+                            // while the inline emoji and links wrap within each paragraph.
+                            ui.scope(|ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                let row = ui.fonts_mut(|f| f.row_height(&egui::FontId::proportional(12.0)));
+                                for line in shown.split('\n') {
+                                    if line.is_empty() {
+                                        ui.add_space(row);
+                                    } else {
+                                        super::chat::text_with_links_emoji(
+                                            ui,
+                                            p,
+                                            world,
+                                            scope,
+                                            line,
+                                            &n.name_links,
+                                            12.0,
+                                            p.ink,
+                                            Some(&mut *emoji),
+                                        );
+                                    }
+                                }
+                            });
+                        } else {
+                            super::chat::text_with_links(ui, p, world, scope, &shown, &n.name_links, 12.0, p.ink);
+                        }
                     });
                 } else {
                     ui.horizontal(|ui| {
@@ -777,7 +843,7 @@ pub(super) fn card(
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             for index in row.clone() {
-                                if button_sized(ui, p, &b[index], false, Some(size)).clicked() {
+                                if script_button(ui, p, emoji, &b[index], size).clicked() {
                                     out = Some(Response::Button(index));
                                 }
                             }
@@ -947,7 +1013,8 @@ fn text_box_field(ui: &mut egui::Ui, id: u64, text: &mut String) -> (egui::Rect,
             .max_height(rows)
             .auto_shrink([false, false])
             .show(ui, |ui| {
-                ui.add(
+                crate::ui::widgets::text_edit(
+                    ui,
                     egui::TextEdit::multiline(text)
                         .id(edit_id)
                         .frame(egui::Frame::NONE)
@@ -963,14 +1030,21 @@ fn text_box_field(ui: &mut egui::Ui, id: u64, text: &mut String) -> (egui::Rect,
 }
 
 fn button(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool) -> egui::Response {
-    button_sized(ui, p, label, primary, None)
+    button_sized(ui, p, label, primary, None, true)
 }
 
 /// Button of a card: a plain filled face for every kind of notification, the
 /// accent for the expected answer. A sized button cuts a long script label
 /// and shows it whole when hovered.
-fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size: Option<Vec2>) -> egui::Response {
-    let button = egui::Button::new(RichText::new(label).size(12.0).color(if primary { p.on_accent } else { p.ink }))
+fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size: Option<Vec2>, paint_label: bool) -> egui::Response {
+    let color = if !paint_label {
+        Color32::TRANSPARENT
+    } else if primary {
+        p.on_accent
+    } else {
+        p.ink
+    };
+    let button = egui::Button::new(RichText::new(label).size(12.0).color(color))
         .fill(if primary { p.violet } else { p.raised })
         .corner_radius(ui.visuals().widgets.inactive.corner_radius);
     match size {
@@ -979,13 +1053,30 @@ fn button_sized(ui: &mut egui::Ui, p: &Palette, label: &str, primary: bool, size
     }
 }
 
+/// Keep the real button's input, label and tooltip, and paint its laid-out
+/// text with the same color emoji renderer as the nearby-chat lines.
+fn script_button(ui: &mut egui::Ui, p: &Palette, emoji: &mut super::emoji::Emoji, label: &str, size: Vec2) -> egui::Response {
+    let color_emoji = label.chars().any(|c| emoji.has(c));
+    let response = button_sized(ui, p, label, false, Some(size), !color_emoji);
+    let inner = response.rect.shrink2(ui.spacing().button_padding);
+    if color_emoji && ui.is_rect_visible(response.rect) && inner.width() > 0.0 {
+        let text: egui::WidgetText = RichText::new(label).size(12.0).color(p.ink).into();
+        let galley = text.into_galley(ui, Some(egui::TextWrapMode::Truncate), inner.width(), egui::TextStyle::Button);
+        let origin = inner.center() - galley.size() * 0.5;
+        let painter = ui.painter().with_clip_rect(response.rect.intersect(ui.clip_rect()));
+        emoji.paint_galley(&painter, origin, galley, 12.0, p.ink, 1.0);
+    }
+    response
+}
+
 /// The toasts that new arrivals start and those that end. A toast-only
 /// notice (a friend online) leaves the list with its toast. In do not
 /// disturb (`dnd`) only the script menus toast, the others wait in the list
 /// (LLScreenChannel::addToast; #491). A scripted object's window
 /// (`Notification::stays_until_answered`) has no time: its toast stays
 /// until answered, whatever comes after it, and is only kept in while the
-/// list is open, the view must stay clear or do not disturb holds it.
+/// list is open, the view must stay clear (the photo's full frame; mouselook
+/// still draws it, `clear_view_shows`) or do not disturb holds it.
 fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_seconds: f64, tip_seconds: f64, hidden: bool, dnd: bool) {
     // new arrivals become toasts (unless the list is open or the view must
     // stay clear, or they were already seen where they arrived: a card in
@@ -1035,13 +1126,16 @@ fn update_toasts(list: &mut Notifications, nui: &mut NotifUi, now: f64, message_
 /// The toasts drawn (oldest first) and how many wait behind them: the
 /// scripted windows first (the newest three), the newest others in the
 /// room left, as Aurora's center does (`notification_center::visible`). In
-/// do not disturb only the script menus come out; the rest waits there.
-fn shown_toasts(list: &Notifications, nui: &NotifUi, dnd: bool) -> (Vec<u64>, usize) {
+/// do not disturb only the script menus come out; the rest waits there. In
+/// mouselook (`scripts_only`) only what awaits an answer
+/// (`clear_view_shows`).
+fn shown_toasts(list: &Notifications, nui: &NotifUi, dnd: bool, scripts_only: bool) -> (Vec<u64>, usize) {
     let drawn: Vec<(u64, bool)> = nui
         .toasts
         .iter()
         .filter_map(|(id, _)| list.list.iter().find(|n| n.id == *id))
         .filter(|n| !dnd || super::notification_center::dnd_shows(n))
+        .filter(|n| clear_view_shows(n, scripts_only, true))
         .map(|n| (n.id, n.stays_until_answered()))
         .collect();
     let mut keep: Vec<u64> = drawn.iter().rev().filter(|t| t.1).take(MAX_TOASTS).map(|t| t.0).collect();
@@ -1168,7 +1262,7 @@ pub fn show(
                                     let r = if matches!(n.data, Data::Message { .. }) {
                                         person_card(ui, p, icons, world, env, &mut nui.wanted_pics, n, false)
                                     } else {
-                                        card(ui, p, icons, world, env.images, &mut nui.wanted_images, n, false, false)
+                                        card(ui, p, icons, world, env.images, env.emoji, &mut nui.wanted_images, n, false, false)
                                     };
                                     if let Some(r) = r {
                                         answers.push((n.id, r));
@@ -1182,12 +1276,16 @@ pub fn show(
         let clicked_out = ctx.input(|i| i.pointer.any_pressed())
             && ctx.pointer_interact_pos().is_some_and(|pos| {
                 !area.response.rect.contains(pos)
-                    && !egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)).contains(pos)
+                    // the bell where it is drawn (on the screen, at the bars' scale)
+                    && !nui
+                        .bell
+                        .unwrap_or_else(|| egui::Rect::from_min_size(anchor - Vec2::new(0.0, 22.0), Vec2::new(24.0, 22.0)))
+                        .contains(pos)
             });
         if clicked_out {
             nui.open = false;
         }
-    } else if !nui.toasts.is_empty() && !env.hidden {
+    } else if !nui.toasts.is_empty() && (!env.hidden || env.scripts_in_view) {
         let screen = ctx.content_rect();
         egui::Area::new(egui::Id::unique("notification_toasts"))
             .fade_in(false)
@@ -1197,7 +1295,7 @@ pub fn show(
                 // ToastGap between the toasts of the channel
                 // (LLScreenChannel::redrawToasts)
                 ui.spacing_mut().item_spacing.y = env.toast_gap;
-                let (ids, behind) = shown_toasts(list, nui, dnd);
+                let (ids, behind) = shown_toasts(list, nui, dnd, env.hidden);
                 for id in ids.into_iter().rev() {
                     if let Some(n) = list.list.iter_mut().find(|n| n.id == id) {
                         let r = if close_script_prompt(ctx, n, true) {
@@ -1210,7 +1308,7 @@ pub fn show(
                                 if matches!(n.data, Data::Presence { .. } | Data::Message { .. }) {
                                     person_card(ui, p, icons, world, env, &mut nui.wanted_pics, n, true)
                                 } else {
-                                    card(ui, p, icons, world, env.images, &mut nui.wanted_images, n, true, false)
+                                    card(ui, p, icons, world, env.images, env.emoji, &mut nui.wanted_images, n, true, false)
                                 }
                             })
                             .inner
@@ -1227,7 +1325,7 @@ pub fn show(
                         }
                     }
                 }
-                if behind > 0 {
+                if more_link_shows(behind, env.hidden) {
                     let more = ui
                         .add(
                             egui::Label::new(
@@ -1375,6 +1473,7 @@ mod tests {
                             images: &images,
                             emoji: &mut emoji,
                             hidden: false,
+                            scripts_in_view: false,
                             message_seconds: 30.0,
                             tip_seconds: TOAST_TIP,
                             restart: None,
@@ -1403,7 +1502,7 @@ mod tests {
                     assert!(answer.is_empty(), "hiding sends nothing");
                     assert!(nui.hidden.contains(&id));
                     assert!(list.listed().any(|n| n.id == id));
-                    assert!(!shown_toasts(&list, &nui, false).0.contains(&id));
+                    assert!(!shown_toasts(&list, &nui, false, false).0.contains(&id));
                     nui.open = true;
                     assert!(frame(&mut list, &mut nui, vec![key(false, command)]).is_empty());
                     assert!(frame(&mut list, &mut nui, vec![]).is_empty());
@@ -1514,6 +1613,7 @@ mod tests {
             theme.apply(&ctx, 1.0);
             let p = theme.palette();
             let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
             let mut list = Notifications::default();
             list.push(
@@ -1545,6 +1645,7 @@ mod tests {
                                     &icons,
                                     &world,
                                     &HashMap::new(),
+                                    &mut emoji,
                                     &mut HashSet::new(),
                                     &mut list.list[0],
                                     true,
@@ -1598,6 +1699,7 @@ mod tests {
                             images: &images,
                             emoji: &mut emoji,
                             hidden: false,
+                            scripts_in_view: false,
                             message_seconds: 30.0,
                             tip_seconds: TOAST_TIP,
                             restart: None,
@@ -1641,13 +1743,25 @@ mod tests {
             theme.apply(&ctx, scale);
             let p = theme.palette();
             let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-            let labels: Vec<_> = (0..12).map(|i| format!("Choice {i:02}")).collect();
+            let labels: Vec<_> = (0..12)
+                .map(|i| match i {
+                    0 => "🌸 Flower".to_owned(),
+                    1 => "❤️ Heart".to_owned(),
+                    2 => "🎵 Music".to_owned(),
+                    _ => format!("Choice {i:02}"),
+                })
+                .collect();
+            let pictures: Vec<_> = ['🔥', '🦋', '🌸', '❤', '🎵']
+                .into_iter()
+                .map(|c| emoji.texture(&ctx, c).expect("dialog emoji").id())
+                .collect();
             let mut list = Notifications::default();
             list.push(
                 Kind::Script,
                 "HUD",
-                "Choose a button",
+                "🔥 Choose a button\n\n🦋 https://x.invalid",
                 Data::Dialog {
                     sender: ([127, 0, 0, 1], 13000).into(),
                     object: Uuid::from_u128(3),
@@ -1676,6 +1790,7 @@ mod tests {
                             &icons,
                             &world,
                             &HashMap::new(),
+                            &mut emoji,
                             &mut HashSet::new(),
                             &mut list.list[0],
                             !aurora,
@@ -1690,6 +1805,38 @@ mod tests {
                 frame(vec![]);
             }
             let (output, _) = frame(vec![]);
+            for id in pictures {
+                assert!(
+                    output.shapes.iter().any(|s| match &s.shape {
+                        egui::Shape::Mesh(m) => m.texture_id == id,
+                        egui::Shape::Rect(r) => r.brush.as_ref().is_some_and(|b| b.fill_texture_id == id),
+                        _ => false,
+                    }),
+                    "aurora={aurora}, scale={scale}: emoji picture missing"
+                );
+            }
+            let link = "https://x.invalid";
+            let pos = output
+                .shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == link => Some(t.pos + t.galley.size() * 0.5),
+                    _ => None,
+                })
+                .expect("dialog link visible");
+            frame(vec![egui::Event::PointerMoved(pos)]);
+            for pressed in [true, false] {
+                let (_, answer) = frame(vec![egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }]);
+                assert!(answer.is_none());
+            }
+            assert!(
+                matches!(crate::ui::context::take_requests(&ctx).as_slice(), [crate::ui::context::CtxAction::OpenUrl(url)] if url == link)
+            );
             for row in labels.chunks(3) {
                 let centers: Vec<_> = row
                     .iter()
@@ -1769,6 +1916,42 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_long_script_emoji_label_stays_in_its_button() {
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&frames.ctx, 1.0);
+        let p = theme.palette();
+        let mut emoji = crate::ui::emoji::Emoji::load();
+        let label = "🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸🌸";
+        let mut rect = egui::Rect::NOTHING;
+        let mut draw = |ui: &mut egui::Ui| {
+            rect = script_button(ui, &p, &mut emoji, label, egui::vec2(72.0, 24.0)).rect;
+        };
+        frames.shapes(Vec::new(), &mut draw);
+        let shapes = frames.shapes(Vec::new(), &mut draw);
+        let galley = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Text(t) if t.galley.text() == label && t.galley.elided => Some(&t.galley),
+                _ => None,
+            })
+            .next_back()
+            .expect("elided emoji label");
+        let glyphs: String = galley.rows.iter().flat_map(|r| r.row.glyphs.iter().map(|g| g.chr)).collect();
+        assert!(glyphs.ends_with('…'));
+        let pictures: Vec<_> = shapes
+            .iter()
+            .filter_map(|s| match s {
+                egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default() => Some(m.calc_bounds()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(pictures.len(), glyphs.chars().filter(|c| *c == '🌸').count());
+        assert!(!pictures.is_empty());
+        assert!(pictures.iter().all(|r| rect.contains_rect(*r)));
+    }
+
     const JANE: Uuid = Uuid::from_u128(2);
 
     /// A group notice's attachment: its name and its save button inside the
@@ -1781,6 +1964,7 @@ mod tests {
             theme.apply(&ctx, 1.0);
             let p = theme.palette();
             let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
             let mut list = Notifications::default();
             list.push(
@@ -1817,6 +2001,7 @@ mod tests {
                             &icons,
                             &world,
                             &HashMap::new(),
+                            &mut emoji,
                             &mut HashSet::new(),
                             &mut list.list[0],
                             true,
@@ -1920,6 +2105,7 @@ mod tests {
         theme.apply(&ctx, 1.0);
         let p = theme.palette();
         let icons = Icons::default();
+        let mut emoji = crate::ui::emoji::Emoji::load();
         let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let mut list = Notifications::default();
         let body = "Un objet nommé Distributeur appartenant à Jane Doe vous a donné cet objet :\nNote de bienvenue";
@@ -1960,6 +2146,7 @@ mod tests {
                         &icons,
                         &world,
                         &HashMap::new(),
+                        &mut emoji,
                         &mut HashSet::new(),
                         &mut list.list[0],
                         true,
@@ -2013,6 +2200,7 @@ mod tests {
                 theme.apply(&ctx, 1.0);
                 let p = theme.palette();
                 let icons = Icons::default();
+                let mut emoji = crate::ui::emoji::Emoji::load();
                 let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
                 let mut list = Notifications::default();
                 let body = "An object named Gift dispenser owned by Jane Doe has given you this object:\nWelcome note";
@@ -2055,6 +2243,7 @@ mod tests {
                                 &icons,
                                 &world,
                                 &HashMap::new(),
+                                &mut emoji,
                                 &mut HashSet::new(),
                                 &mut list.list[0],
                                 true,
@@ -2123,6 +2312,7 @@ mod tests {
             theme.apply(&ctx, 1.0);
             let p = theme.palette();
             let icons = Icons::default();
+            let mut emoji = crate::ui::emoji::Emoji::load();
             let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
             let mut list = Notifications::default();
             list.push_deliveries(&[(Uuid::from_u128(7), "Lantern".into())], Uuid::from_u128(50));
@@ -2145,6 +2335,7 @@ mod tests {
                             &icons,
                             &world,
                             &HashMap::new(),
+                            &mut emoji,
                             &mut HashSet::new(),
                             &mut list.list[0],
                             toast,
@@ -2282,7 +2473,7 @@ mod tests {
         // the oldest information gave way, not a scripted window
         assert_eq!(ids(&nui), [windows.clone(), infos[1..].to_vec()].concat());
         // the newest three scripted windows drawn, the rest behind
-        assert_eq!(shown_toasts(&list, &nui, false), (windows[1..].to_vec(), 4));
+        assert_eq!(shown_toasts(&list, &nui, false, false), (windows[1..].to_vec(), 4));
         // long after: only they are left
         update_toasts(&mut list, &mut nui, TOAST_OFFER * 4.0, 30.0, TOAST_TIP, false, false);
         assert_eq!(ids(&nui), windows);
@@ -2291,13 +2482,13 @@ mod tests {
         list.mark_all_read();
         update_toasts(&mut list, &mut nui, 200.0, 30.0, TOAST_TIP, false, false);
         assert_eq!(ids(&nui), windows);
-        // mouselook keeps them (drawn once it ends); do not disturb draws
-        // only the text box
+        // the clear view keeps them (drawn once it ends); do not disturb
+        // draws only the text box
         update_toasts(&mut list, &mut nui, 201.0, 30.0, TOAST_TIP, true, false);
         assert_eq!(ids(&nui), windows);
         update_toasts(&mut list, &mut nui, 202.0, 30.0, TOAST_TIP, false, true);
-        assert_eq!(shown_toasts(&list, &nui, true), (vec![windows[0]], 0));
-        assert_eq!(shown_toasts(&list, &nui, false).0, windows[1..].to_vec());
+        assert_eq!(shown_toasts(&list, &nui, true, false), (vec![windows[0]], 0));
+        assert_eq!(shown_toasts(&list, &nui, false, false).0, windows[1..].to_vec());
         // hidden by its cross: stays in the list, not brought back
         nui.toasts.retain(|t| t.0 != windows[3]);
         nui.hidden.insert(windows[3]);
@@ -2308,6 +2499,56 @@ mod tests {
         list.list.retain(|n| n.id != windows[0]);
         update_toasts(&mut list, &mut nui, 204.0, 30.0, TOAST_TIP, false, false);
         assert_eq!(ids(&nui), windows[1..3].to_vec());
+    }
+
+    /// #4363: in mouselook what a scripted object waits an answer to still
+    /// toasts (Alt frees the mouse to click it), the permission question
+    /// included; the information stays away, and so does the "+ N more"
+    /// link. The photo's full frame shows none.
+    #[test]
+    fn mouselook_draws_only_the_scripted_windows() {
+        let mut list = Notifications::default();
+        let mut nui = NotifUi::default();
+        let windows = super::super::notification_center::tests::scripted_windows(&mut list);
+        let info = list.push(Kind::Info, "Lune paid you L$50", "", Data::None);
+        let message = list.push_message(JANE, JANE, "Jane Doe", "hello", true);
+        update_toasts(&mut list, &mut nui, 0.0, 30.0, TOAST_TIP, false, false);
+        // mouselook: the scripted windows only, the newest three, the
+        // fourth behind (no "+ 1 more" link there)
+        update_toasts(&mut list, &mut nui, 0.1, 30.0, TOAST_TIP, true, false);
+        assert_eq!(shown_toasts(&list, &nui, false, true), (windows[1..].to_vec(), 1));
+        assert!(!more_link_shows(1, true));
+        assert!(more_link_shows(1, false));
+        assert!(!more_link_shows(0, false));
+        for n in &list.list {
+            let scripted = windows.contains(&n.id);
+            assert_eq!(clear_view_shows(n, true, true), scripted, "mouselook: {}", n.title);
+            assert!(!clear_view_shows(n, true, false), "the photo's full frame: {}", n.title);
+            assert!(clear_view_shows(n, false, false), "a clear view is not asked: {}", n.title);
+        }
+        // a menu arriving in mouselook toasts there and then
+        let menu = list.push(
+            Kind::Script,
+            "Fountain",
+            "Pick a colour",
+            Data::Dialog {
+                sender: ([127, 0, 0, 1], 13000).into(),
+                object: Uuid::from_u128(9),
+                object_name: "Fountain".into(),
+                own_object: false,
+                channel: -5,
+                buttons: vec!["Violet".into()],
+            },
+        );
+        update_toasts(&mut list, &mut nui, 0.2, 30.0, TOAST_TIP, true, false);
+        let (shown, behind) = shown_toasts(&list, &nui, false, true);
+        assert_eq!(shown, vec![windows[2], windows[3], menu]);
+        assert_eq!(behind, 2);
+        // the information toasted before is not drawn, and is back once
+        // mouselook ends if its time has not run out
+        assert!(!shown.contains(&info) && !shown.contains(&message));
+        update_toasts(&mut list, &mut nui, 0.3, 30.0, TOAST_TIP, false, false);
+        assert!(nui.toasts.iter().any(|t| t.0 == message));
     }
 
     /// Run the Conversations floater for a few frames.

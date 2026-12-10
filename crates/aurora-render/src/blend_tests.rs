@@ -40,6 +40,12 @@ fn receiver_coverage(r:DrawRecord,uv:vec2<f32>,a:f32)->f32 {{return a;}}
 struct Frame {{sky_cloud_pd2:vec4<f32>,params:vec4<f32>,camera_pos:vec4<f32>}};
 const frame=Frame(vec4<f32>(1.0),vec4<f32>(0.0),vec4<f32>(0.0,0.0,1.0,1.0));
 override WATER_CLIP:u32=0u;
+// (enhanced water's waves are off here: the flat level, object.wgsl water_clip_level)
+fn water_clip_level(world_pos:vec3<f32>)->f32{{return frame.params.y;}}
+// (and the camera's side by the still water, each fragment's by the level:
+// object.wgsl water_clip_camera_under, water_clip_above)
+fn water_clip_camera_under()->bool{{return frame.camera_pos.z<frame.params.y;}}
+fn water_clip_above(world_pos:vec3<f32>)->bool{{return world_pos.z>=water_clip_level(world_pos);}}
 struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) @interpolate(flat) record:u32,
     @location(1) world_pos:vec3<f32>,@location(2) uv:vec2<f32>}};
 struct Material {{color:vec4<f32>}};
@@ -221,6 +227,7 @@ fn normal_composition(r:DrawRecord)->f32 {{return 0.0;}}
 #[test]
 fn world_blend_pick_gpu_uses_legacy_threshold_without_changing_worn_or_mask_rules() {
     let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let accessors = frame_accessors(&include_str!("shaders/common.wgsl").replace("\r\n", "\n"), &["frame_soft"]);
     let cutoff = object
         .lines()
         .find(|line| line.starts_with("const PICK_ALPHA_CUTOFF:"))
@@ -245,6 +252,7 @@ const FLAG_PICK_IGNORES_ALPHA:u32={ignores_alpha}u;
 const FLAG_IGNORE_OBJECT_PICK:u32={ignore_object}u;
 struct Frame {{ soft:vec4<f32> }};
 var<private> frame:Frame;
+{accessors}
 override WORLD_LEFT_PICK:bool=false;
 struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>,params:vec4<f32>}};
 @group(0) @binding(0) var<storage,read> records:array<DrawRecord>;
@@ -433,7 +441,7 @@ fn sample_tex(t:u32,uv:vec2<f32>)->vec4<f32> {{return vec4<f32>(1.0,1.0,1.0,f32(
 
 /// The source of the shader function `name`, with the comment-free
 /// constants named before it.
-fn shader_function(shader: &str, name: &str, constants: &[&str]) -> String {
+pub(crate) fn shader_function(shader: &str, name: &str, constants: &[&str]) -> String {
     let mut source = String::new();
     for constant in constants {
         let line = shader
@@ -452,9 +460,29 @@ fn shader_function(shader: &str, name: &str, constants: &[&str]) -> String {
     source
 }
 
+/// The production accessors `names` of the frame's folded switches
+/// (common.wgsl), with the constants they read: off, as in every pipeline
+/// that is not folded, so they give the uniform's fields.
+pub(crate) fn frame_accessors(common: &str, names: &[&str]) -> String {
+    let functions: String = names.iter().map(|name| shader_function(common, name, &[])).collect();
+    let mut constants = String::new();
+    for line in common.lines().filter(|line| line.starts_with("const FOLD_")) {
+        let name = line["const ".len()..].split(':').next().expect("a constant's name");
+        if functions.contains(name) {
+            constants.push_str(line);
+            constants.push('\n');
+        }
+    }
+    assert!(
+        constants.contains("const FOLD_FRAME: bool = false;"),
+        "the accessors read the uniform"
+    );
+    constants + &functions
+}
+
 /// `rule(v: vec4<f32>) -> f32` of `source` for each of `inputs`, run on
 /// the GPU; none without one.
-fn evaluate(source: &str, inputs: &[[f32; 4]]) -> Option<Vec<f32>> {
+pub(crate) fn evaluate(source: &str, inputs: &[[f32; 4]]) -> Option<Vec<f32>> {
     evaluate_with_texels(source, inputs, None)
 }
 
@@ -503,7 +531,12 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
             mapped_at_creation: false,
         })
     });
+    // (the layers' two images, then the rows of the see-through rigged
+    // layers' places, as the indirect light's pass lays them out)
+    let rows = crate::rt_shadows::FIBER_ROWS;
     let texture = texels.map(|pixels| {
+        let mut pixels = pixels.to_vec();
+        pixels.resize(pixels.len() + (2 * 4 * rows) as usize, 0);
         device
             .create_texture_with_data(
                 &queue,
@@ -511,7 +544,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                     label: Some("sky at two receiver depths"),
                     size: wgpu::Extent3d {
                         width: 2,
-                        height: 4,
+                        height: 4 + rows,
                         depth_or_array_layers: 1,
                     },
                     mip_level_count: 1,
@@ -522,7 +555,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
                     view_formats: &[],
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
-                pixels,
+                &pixels,
             )
             .create_view(&Default::default())
     });
@@ -568,7 +601,7 @@ fn sky_on_fading_fur_interpolates_only_its_own_receivers_gpu() {
     let source = String::from(
         "@group(0) @binding(2) var gi_open_tex:texture_2d<f32>;\nvar<private> layer_bounce:vec3<f32>;\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p;}\n",
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
-        + &shader_function(&common, "sky_at_layer", &[])
+        + &shader_function(&common, "sky_at_layer", &["FIBER_ROWS"])
         + "fn rule(v:vec4<f32>)->f32 {let sky=sky_at_layer(v.xy,v.z); if (v.w==2.0){return layer_bounce.r;} return select(sky.x,sky.y,v.w>0.0);}";
     // Two foreground samples, one bright background sample and an empty pixel.
     let pixels = [
@@ -591,6 +624,230 @@ fn sky_on_fading_fur_interpolates_only_its_own_receivers_gpu() {
     };
     for (value, expected) in values.iter().zip([102.0, 153.0, 230.0, 242.0, 255.0, 255.0, 56.0, 208.0, 0.0]) {
         assert!((value * 255.0 - expected).abs() < 0.01, "{values:?}");
+    }
+}
+
+/// The strands behind the nearest one of their pixel (the cards of a hair,
+/// one some centimetres behind the next) take the lamps' shadow that one
+/// was traced: without any, they showed as bright patches with a comb's
+/// edge in a hair's shade. The sun has its shadow maps there instead.
+#[test]
+fn strands_behind_the_nearest_keep_the_lamps_shadow_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    // one texel of the guide on the left, lit by a quarter, and none on the
+    // right
+    let source = String::from(
+        "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
+var<private> has_layer_direct:bool;\nvar<private> layer_ao:f32;\nvar<private> fiber_direct:bool=true;\nvar<private> layer_confidence:f32;
+var<private> tag:u32;\nvar<private> traced_room_share:f32;
+fn frame_misc()->vec4<f32>{return vec4<f32>(0.0);}\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}\nfn local_traced(p:vec2<f32>)->bool{return true;}
+fn recorded(q:vec2<i32>)->vec4<u32>{return select(vec4<u32>(0u),vec4<u32>(bitcast<u32>(1.0),0xffffffffu,pack4x8unorm(vec4<f32>(0.25)),tag),q.x==0);}\n",
+    ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
+        + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
+            .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,4u)")
+        + &shader_function(&common, "local_share", &[])
+            .replace("textureDimensions(contact_tex)", "vec2<u32>(4u)")
+            .replace("textureLoad(contact_tex, p, 0)", "vec4<f32>(0.0)")
+        + "fn rule(v:vec4<f32>)->f32 {tag=u32(v.z); read_layer_direct(vec2<f32>(v.x,1.0),v.y); if (v.w>0.0) {return layer_confidence;} return local_share(vec2<f32>(v.x,1.0)).r;}";
+    let inputs = [
+        // on it, and 10 cm behind it
+        [1.0, 1.0, 1.0, 0.0],
+        [1.0, 1.1, 1.0, 0.0],
+        // beside it, where the next texel has none
+        [2.5, 1.0, 1.0, 0.0],
+        // another avatar's, far behind
+        [1.0, 1.6, 1.0, 0.0],
+        // 10 cm behind, as it was (`AURORA_RT_AB=strands,off`)
+        [1.0, 1.1, 3.0, 0.0],
+        // what the sun's shadow takes of the guide
+        [1.0, 1.0, 1.0, 1.0],
+        [1.0, 1.1, 1.0, 1.0],
+    ];
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for (value, expected) in values.iter().zip([0.25, 0.25, 0.25, 1.0, 1.0, 1.0, 0.0]) {
+        assert!((value - expected).abs() < 0.005, "{values:?}");
+    }
+}
+
+/// What lies behind a strand (a top under a hair) takes the shadow traced
+/// on it, not the strand's: the lower half of the guide holds the furthest
+/// see-through surface of each pixel. It took the strand's, and the hair's
+/// shadow on it was gone wherever the hair was seen before it.
+#[test]
+fn what_lies_behind_a_strand_takes_its_own_shadow_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    // a strand at 1 m lit by a quarter, before a top at 1.3 m lit by three
+    let source = String::from(
+        "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
+var<private> has_layer_direct:bool;\nvar<private> layer_ao:f32;\nvar<private> fiber_direct:bool=true;\nvar<private> layer_confidence:f32;
+fn frame_misc()->vec4<f32>{return vec4<f32>(0.0);}\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}
+fn recorded(q:vec2<i32>)->vec4<u32>{let top=q.y>1; return vec4<u32>(bitcast<u32>(select(1.0,1.3,top)),pack4x8unorm(vec4<f32>(select(0.2,0.6,top))),pack4x8unorm(vec4<f32>(select(0.25,0.75,top))),1u);}\n",
+    ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
+        + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
+            .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,4u)")
+        + "fn rule(v:vec4<f32>)->f32 {read_layer_direct(vec2<f32>(1.0,v.x),v.y); return select(select(layer_lamps.r,layer_sun.w,v.z>0.5),layer_confidence,v.z>1.5);}";
+    let mut inputs = Vec::new();
+    // (its upper and its lower end: neither half reads the other's rows)
+    for y in [0.0, 1.0, 2.0, 4.0] {
+        for (dist, what) in [(1.0, 0.0), (1.0, 1.0), (1.0, 2.0), (1.3, 0.0), (1.3, 1.0), (1.3, 2.0)] {
+            inputs.push([y, dist, what, 0.0]);
+        }
+    }
+    // between the two, the nearer one counts the more
+    inputs.push([1.0, 1.1, 0.0, 0.0]);
+    inputs.push([1.0, 1.2, 0.0, 0.0]);
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for row in values[..24].chunks(6) {
+        for (value, expected) in row.iter().zip([0.25, 0.2, 1.0, 0.75, 0.6, 1.0]) {
+            assert!((value - expected).abs() < 0.005, "{values:?}");
+        }
+    }
+    let (near, far) = (values[24], values[25]);
+    assert!(0.3 < near && near < 0.5 && (near + far - 1.0).abs() < 0.01, "{values:?}");
+}
+
+/// A worn strand stops a shadow ray where its texture is over the Second
+/// Life viewer's cutoff, but for what lies on the surface it would shade.
+#[test]
+fn a_strand_stops_the_rays_that_meet_its_dense_texels_gpu() {
+    let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    let source = String::from(
+        "struct Met {t:f32,barycentrics:vec2<f32>}\nstruct Hit {record:u32,primitive:u32}
+fn uv_at(record:u32,primitive:u32,b:vec2<f32>)->vec2<f32>{return b;}
+fn base_color(record:u32,uv:vec2<f32>,lod:f32)->vec4<f32>{return vec4<f32>(1.0,1.0,1.0,uv.x);}\n",
+    ) + &shader_function(&common, "strand_stops", &["ALPHA_BLEND_CUTOFF"]).replace("RayIntersection", "Met")
+        + "fn rule(v:vec4<f32>)->f32 {return select(0.0,1.0,strand_stops(Met(v.x,vec2<f32>(v.y,0.0)),Hit(0u,0u),v.z));}";
+    // (how far along the ray, its opacity, how far what lies on it is)
+    let cases = [
+        ([1.0, 0.61, 0.06], 1.0),
+        ([1.0, 0.58, 0.06], 0.0),
+        // on the surface, whatever its opacity
+        ([0.014, 1.0, 0.06], 0.0),
+        // a little off it: the densest texels alone
+        ([0.0225, 0.85, 0.06], 1.0),
+        ([0.0225, 0.75, 0.06], 0.0),
+        ([0.031, 0.61, 0.06], 1.0),
+        // nothing lies on a surface turned from the light
+        ([0.01, 0.61, 0.0], 1.0),
+    ];
+    let inputs: Vec<[f32; 4]> = cases.iter().map(|([t, a, lying], _)| [*t, *a, *lying, 0.0]).collect();
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for ((case, expected), value) in cases.iter().zip(&values) {
+        assert_eq!(value, expected, "{case:?}");
+    }
+}
+
+/// The furthest see-through surface of a pixel sends rays of its own only
+/// where it is not the nearest one again.
+#[test]
+fn the_furthest_layer_is_traced_where_it_is_another_gpu() {
+    let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+    // the nearest at 1 m (a strand, but in the last column); the furthest
+    // at 1.001 m, 1.3 m, none and 1.001 m
+    let source = String::from(
+        "const LAYER_REACH:f32=0.03;
+fn direct_only_layer(w:f32)->bool {return w>0.5;}
+fn surface_at(q:vec2<i32>)->vec4<f32> {
+    if (q.y<2) {return vec4<f32>(0.0,0.0,1.0,select(1.0,0.0,q.x==3));}
+    var far=array<f32,4>(1.001,1.3,0.0,1.001);
+    return vec4<f32>(0.0,0.0,far[q.x],1.0);
+}\n",
+    ) + &shader_function(&lights, "layer_size", &[]).replace("textureDimensions(layer_surface)", "vec2<u32>(4u,4u)")
+        + &shader_function(&lights, "layer_row", &[])
+        + &shader_function(&lights, "layer_at", &[])
+            .replace("textureLoad(layer_surface, at, 0)", "surface_at(at)")
+            .replace(
+                "textureLoad(layer_surface, at - vec2<i32>(0, top), 0)",
+                "surface_at(at-vec2<i32>(0,top))",
+            )
+        + "fn rule(v:vec4<f32>)->f32 {return layer_at(vec2<i32>(v.xy)).z;}";
+    let inputs: Vec<[f32; 4]> = (0..4).flat_map(|y| (0..4).map(move |x| [x as f32, y as f32, 0.0, 0.0])).collect();
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    let far = [0.0, 1.3, 0.0, 1.001];
+    for (at, value) in values.iter().enumerate() {
+        let expected = if at < 8 { 1.0 } else { far[at % 4] };
+        assert!((value - expected).abs() < 1e-5, "{values:?}");
+    }
+}
+
+/// The lamps' rays from the blended layers: those of four by four
+/// neighbours fill the lamps' shares evenly between them, so that a lamp
+/// picked by few pixels leaves no band where it stops being picked.
+#[test]
+fn a_blended_layers_lamps_are_picked_evenly_between_neighbours_gpu() {
+    let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+    let source = shader_function(&lights, "layer_pick", &[])
+        + "fn rule(v:vec4<f32>)->f32 {return layer_pick(vec2<i32>(v.xy),u32(v.z),4u)[u32(v.w)];}";
+    for corner in [[0.0, 0.0], [3.0, 6.0], [101.0, 58.0]] {
+        let inputs: Vec<[f32; 4]> = (0..64)
+            .map(|k| [corner[0] + (k % 4) as f32, corner[1] + (k / 4 % 4) as f32, (k / 16) as f32, 0.0])
+            .collect();
+        let Some(mut picks) = evaluate(&source, &inputs) else { return };
+        for (input, pick) in inputs.iter().zip(&picks) {
+            assert_eq!((pick * 4.0) as u32, input[2] as u32, "one ray a quarter: {input:?}");
+        }
+        picks.sort_by(f32::total_cmp);
+        for (k, pick) in picks.iter().enumerate() {
+            assert!((pick - (k as f32 + 0.5) / 64.0).abs() < 1e-5, "{k}: {pick}");
+        }
+    }
+    let disc: Vec<[f32; 4]> = (0..128)
+        .map(|k| [(k % 4) as f32, (k / 4 % 4) as f32, (k / 16 % 4) as f32, 1.0 + (k / 64) as f32])
+        .collect();
+    let Some(disc) = evaluate(&source, &disc) else { return };
+    assert!(disc.iter().all(|u| (0.0..1.0).contains(u)));
+}
+
+/// The blended layers' lamps averaged over their neighbours: the pattern
+/// of the picks, which repeats every four pixels, leaves nothing, and the
+/// light of another surface or another kind of layer stays its own.
+#[test]
+fn a_blended_layers_lamps_are_smoothed_on_its_own_surface_gpu() {
+    let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+    let source = String::from(
+        "struct P {changes:vec4<f32>}\nvar<private> params:P;\nvar<private> scene:u32;\nconst LAYER_REACH:f32=0.03;
+fn direct_only_layer(code:f32)->bool{return abs(code)>1024.0;}
+fn lamps_at(q:vec2<i32>)->vec4<f32> {
+    let dither=f32((u32(q.x)&3u)*4u+(u32(q.y)&3u))/15.0;
+    if (scene==0u) {return vec4<f32>(vec3<f32>(dither),1.0);}
+    if (scene==1u||scene==2u) {return vec4<f32>(vec3<f32>(select(0.25,1.0,q.x>10)),1.0);}
+    if (scene==4u) {return vec4<f32>(vec3<f32>(select(0.25,1.0,q.y>=32)),1.0);}
+    return vec4<f32>(vec3<f32>(0.25),select(1.0,0.0,q.x>10));
+}
+fn surface_at(q:vec2<i32>)->vec4<f32> {
+    let far=q.x>10;
+    return vec4<f32>(0.0,0.0,select(2.0,3.0,far&&scene==1u),select(1025.0,1.0,far&&scene==2u));
+}\n",
+    ) + &shader_function(&lights, "layer_lamps_at", &[])
+        .replace("textureLoad(layer_lamps_tex, q, 0)", "lamps_at(q)")
+        .replace("textureLoad(layer_surface, q, 0)", "surface_at(q)")
+        + "fn rule(v:vec4<f32>)->f32 {scene=u32(v.z); params.changes.w=v.w; let hp=vec2<i32>(v.xy); return layer_lamps_at(hp,select(0,32,hp.y>=32),vec2<i32>(32,32),surface_at(hp)).r;}";
+    let mut inputs = Vec::new();
+    for y in 0..4 {
+        for x in 0..4 {
+            inputs.push([8.0 + x as f32, 9.0 + y as f32, 0.0, 0.0]);
+        }
+    }
+    // beside a further surface, another kind of layer, and no lamp at all
+    for scene in 1..4 {
+        inputs.push([10.0, 10.0, scene as f32, 0.0]);
+    }
+    // (no lamp reaches this one: its neighbours' light, or all of it)
+    inputs.push([11.0, 10.0, 3.0, 0.0]);
+    inputs.push([20.0, 10.0, 3.0, 0.0]);
+    // as it was (`AURORA_RT_AB=strands,off`): its own light alone
+    inputs.push([8.0, 9.0, 0.0, 4.0]);
+    // each side of where the image's two halves meet
+    inputs.push([8.0, 31.0, 4.0, 0.0]);
+    inputs.push([8.0, 32.0, 4.0, 0.0]);
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for value in &values[..16] {
+        assert!((value - 0.5).abs() < 1e-4, "{values:?}");
+    }
+    for (value, expected) in values[16..].iter().zip([0.25, 0.25, 0.25, 0.25, 1.0, 1.0 / 15.0, 0.25, 1.0]) {
+        assert!((value - expected).abs() < 1e-4, "{values:?}");
     }
 }
 
@@ -842,13 +1099,196 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
         );
         assert!(described.contains("fs_depth_contact"), "{name}: {described}");
     }
-    assert!(renderer.contains("pre(\"prepass contact\", \"vs_main\", Some(\"fs_depth_occlusion\"), blend_cull(side != 0))"));
+    // (the rising texels: from one half, the default of DEPTH_CONTACT_ALPHA)
+    let at = renderer
+        .find("base(\"prepass contact\", \"vs_main\"")
+        .expect("pipeline prepass contact");
+    let described = &renderer[renderer[..at].rfind("pipe(PipeDesc {").expect("its description")..at];
+    assert!(described.contains("fs: Some(\"fs_depth_occlusion\"),"), "{described}");
+    assert!(!described.contains("DEPTH_CONTACT_ALPHA"), "{described}");
     // one value each for the renderer and the shaders
     for (name, value) in [
         ("SCREEN_BLEND_ALPHA", crate::renderer::SCREEN_BLEND_ALPHA),
         ("SCREEN_SOLID_ALPHA", crate::renderer::SCREEN_SOLID_ALPHA),
     ] {
         assert!(common.contains(&format!("\nconst {name}: f32 = {value};\n")), "{name}");
+    }
+}
+
+/// The pipelines of the occlusion's depth leave out, before they are
+/// rasterized, the blended faces of which `depth_contact` keeps no texel
+/// (`depth_contact_none`): those whose own opacity is under the limit of
+/// the pass. Never a face of which it would have kept one, whatever its
+/// texture and what the receiver's coverage makes of its alpha: the depth
+/// written is the same.
+#[test]
+fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
+    let body = |source: &str, name: &str| {
+        let from = source
+            .find(&format!("fn {name}("))
+            .unwrap_or_else(|| panic!("production function {name}"));
+        source[from..from + source[from..].find("\n}").expect("function end")].to_owned()
+    };
+    // what `rule` below repeats of depth_contact: the alpha it keeps a texel from
+    let contact = body(&object, "depth_contact");
+    for line in [
+        "if ((rec.flags.x & FLAG_PORTAL_EFFECT) != 0u) {",
+        "var alpha = sample_tex(rec.tex.x, uv).a * rec.base_color.a;",
+        "if (TRACE_RECEIVER_PASS) { alpha = receiver_coverage(rec, uv, alpha); }",
+        "if (alpha < DEPTH_CONTACT_ALPHA) {\n        discard;",
+    ] {
+        assert!(contact.contains(line), "depth_contact: {line}");
+    }
+    // the pipelines that leave faces out, and no other: every fragment of
+    // theirs goes through depth_contact before it writes anything
+    assert!(
+        object.contains("\noverride DEPTH_FACE_CULL: bool = false;\n"),
+        "off unless a pipeline asks"
+    );
+    let left_out: Vec<&str> = renderer
+        .match_indices("(\"DEPTH_FACE_CULL\", 1.0)")
+        .map(|(at, _)| {
+            let name = at + renderer[at..].find("..base(\"").expect("its description") + 8;
+            let described = &renderer[renderer[..at].rfind("pipe(PipeDesc {").expect("its description")..name + 120];
+            assert!(
+                ["fs_depth_contact\"", "fs_depth_contact_normal\"", "fs_depth_occlusion\""]
+                    .iter()
+                    .any(|fragment| described.contains(fragment)),
+                "{described}"
+            );
+            &renderer[name..name + renderer[name..].find('"').expect("its label")]
+        })
+        .collect();
+    assert_eq!(
+        left_out,
+        [
+            "prepass contact",
+            "prepass solid",
+            "prepass contact normals",
+            "prepass solid normals"
+        ]
+    );
+    for name in ["fs_depth_contact", "fs_depth_contact_normal", "fs_depth_occlusion"] {
+        assert!(
+            body(&object, name).contains("depth_contact(in.record, in.uv, in.world_pos)"),
+            "{name}"
+        );
+    }
+    for name in ["vs_main", "vs_depth_mask_normal"] {
+        assert!(
+            body(&object, name).contains("let rec = records[in.instance];\n    if (depth_contact_none(rec)) {"),
+            "{name}: before any of its work"
+        );
+    }
+    // a face of the world, a rigged one (its strands guide the depth) and
+    // the portal effect, each with and without traced receivers
+    const WORLD: u32 = 0;
+    const PORTAL: u32 = 2;
+    const TRACED: u32 = 4;
+    // (AURORA_DEPTH_FACE_CULL=off: none is left out)
+    const OFF: u32 = 8;
+    let functions = shader_function(
+        &common,
+        "blend_screen_share",
+        &[
+            "SCREEN_BLEND_ALPHA",
+            "SCREEN_SOLID_ALPHA",
+            "FLAG_SKINNED",
+            "FLAG_PORTAL_EFFECT",
+            "TRACED_BLEND_DEPTH",
+            "DEPTH_FACE_CULL_OFF",
+        ],
+    ) + &shader_function(&common, "fiber_guide_coverage", &[])
+        + &shader_function(&common, "traced_fade_coverage", &[])
+        // (the traced bits are read through the ray tracer's path)
+        + &shader_function(&common, "traced_mode", &["TRACE_PATH"])
+        + &shader_function(&object, "receiver_coverage", &[])
+        + &shader_function(&object, "depth_contact_none", &[])
+        + &frame_accessors(&common, &["frame_misc", "frame_light_mode_w"]);
+    for limit in [
+        0.5,
+        crate::renderer::SCREEN_BLEND_ALPHA as f32,
+        crate::renderer::SCREEN_SOLID_ALPHA as f32,
+    ] {
+        let source = format!(
+            r#"
+const DEPTH_CONTACT_ALPHA:f32={limit:?};
+const DEPTH_FACE_CULL:bool=true;
+struct DrawRecord {{flags:vec4<u32>,tex:vec4<u32>,base_color:vec4<f32>}};
+struct Frame {{misc:vec4<f32>,light_mode:vec4<u32>}};
+var<private> frame:Frame;
+var<private> mean_alpha:f32;
+fn sample_tex_level(t:u32,uv:vec2<f32>,lod:f32)->vec4<f32> {{return vec4<f32>(mean_alpha);}}
+fn texture_last_level(t:u32)->f32 {{return 4.0;}}
+{functions}
+// (texel alpha, the face's own, the mean of its texture, the case): 1 when
+// depth_contact keeps the texel, with the receiver's coverage or without,
+// plus 2 when the face is left out
+fn rule(v:vec4<f32>)->f32 {{
+    let mode=u32(v.w);
+    frame.misc.x=1.0;
+    frame.light_mode.w=select(0u,TRACED_BLEND_DEPTH,(mode&{TRACED}u)!=0u)|select(0u,DEPTH_FACE_CULL_OFF,(mode&{OFF}u)!=0u);
+    mean_alpha=v.z;
+    var flags=0u;
+    if((mode&3u)==1u){{flags=FLAG_SKINNED;}}
+    if((mode&3u)=={PORTAL}u){{flags=FLAG_PORTAL_EFFECT;}}
+    let rec=DrawRecord(vec4<u32>(flags,0u,0u,0u),vec4<u32>(0u),vec4<f32>(1.0,1.0,1.0,v.y));
+    var kept=true;
+    if(flags!=FLAG_PORTAL_EFFECT){{
+        let alpha=v.x*v.y;
+        kept=alpha>=DEPTH_CONTACT_ALPHA||receiver_coverage(rec,vec2<f32>(0.5),alpha)>=DEPTH_CONTACT_ALPHA;
+    }}
+    return select(0.0,1.0,kept)+select(0.0,2.0,depth_contact_none(rec));
+}}
+"#
+        );
+        let mut texels: Vec<f32> = (0..=255).step_by(15).map(|a| a as f32 / 255.0).collect();
+        texels.extend([127.0, 128.0, 224.0, 225.0, 243.0, 253.0, 254.0].map(|a| a / 255.0));
+        // (the limit itself, and the nearest opacity on each side of it)
+        let mut owns: Vec<f32> = (0..=50).map(|a| a as f32 / 50.0).collect();
+        owns.extend([f32::from_bits(limit.to_bits() - 1), limit, f32::from_bits(limit.to_bits() + 1)]);
+        let mut inputs = Vec::new();
+        for &texel in &texels {
+            for &own in &owns {
+                for mean in [0.0, 0.5, 0.9, 0.96, 1.0] {
+                    for mode in [
+                        WORLD,
+                        1,
+                        PORTAL,
+                        TRACED | WORLD,
+                        TRACED | 1,
+                        TRACED | PORTAL,
+                        OFF | WORLD,
+                        OFF | TRACED | 1,
+                    ] {
+                        inputs.push([texel, own, mean, mode as f32]);
+                    }
+                }
+            }
+        }
+        let Some(results) = evaluate(&source, &inputs) else {
+            return;
+        };
+        let mut none = 0;
+        for (input, result) in inputs.iter().zip(&results) {
+            let [texel, own, mean, mode] = *input;
+            let (kept, out) = (*result as u32 & 1 != 0, *result as u32 & 2 != 0);
+            assert!(
+                !(kept && out),
+                "limit {limit}: a face left out of which a texel is kept (texel {texel}, own {own}, mean {mean}, case {mode})"
+            );
+            // the faces it leaves out: all those under the limit, but the portal effect
+            assert_eq!(
+                out,
+                own < limit && mode as u32 & 3 != PORTAL && mode as u32 & OFF == 0,
+                "limit {limit}, own {own}, case {mode}"
+            );
+            none += u32::from(out);
+        }
+        assert!(none > 0, "limit {limit}: some are left out");
     }
 }
 

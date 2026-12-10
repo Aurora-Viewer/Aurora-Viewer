@@ -1,5 +1,13 @@
 # NVIDIA DLSS (optional build feature)
 
+> **The simplest way (Windows only for now):
+> [download the DLSS Compiler/Updater](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)**
+> (right-click › *Save link as…*), put it in a folder of its own and
+> double-click it. It builds and installs the viewer with DLSS, then keeps
+> it up to date. It asks which version: **Stable**, the latest release, or
+> **Dev**, `main` with the newest changes, which **can be unstable**.
+> Details: [The DLSS Compiler/Updater](#the-dlss-compilerupdater-windows).
+
 A viewer built with the `dlss` feature (off by default:
 `cargo build --features aurora-viewer/dlss`) can draw the world with NVIDIA
 DLSS super resolution. The viewer speaks only the public interface of
@@ -26,7 +34,9 @@ DLSS is not in the published downloads. To use it, build the viewer with the
 `dlss` feature, for your own use. You need an NVIDIA RTX card (frame
 generation: RTX 40 or 50, experimental), Git, [Rust](https://rustup.rs) and,
 on Windows, the Visual Studio C++ build tools. On Linux, see first
-[Installing on Linux](LINUX.md#building-from-source).
+[Installing on Linux](LINUX.md#building-from-source). On Windows,
+[the DLSS Compiler/Updater](#the-dlss-compilerupdater-windows) does all of
+this for you.
 
 ```powershell
 git clone https://github.com/Aurora-Viewer/Aurora-Viewer aurora-viewer
@@ -44,6 +54,34 @@ On Linux the viewer is `./target/release/aurora-viewer`. Then choose
   permission needed to distribute a viewer with DLSS is not in place.
 - **Do not use the viewer's Update on your own build:** it installs the
   official package, without DLSS. Take the new version's tag and build again.
+
+### The DLSS Compiler/Updater (Windows)
+
+[`aurora-dlss-updater.bat`](https://github.com/Aurora-Viewer/Aurora-Viewer/raw/main/scripts/aurora-dlss-updater.bat)
+does the steps above by itself, and nothing else is needed: no copy of the
+repository, no command to type. Save it in a folder of its own (for example
+`Aurora DLSS` on the Desktop, not the Desktop itself) and double-click it.
+
+- **Which version:** it asks at each launch. **Stable** is the latest
+  release. **Dev** is the development version (`main` on GitHub), with the
+  newest changes: it is not tested as much and **can be unstable**. Enter
+  keeps the version installed; `-Stable` or `-Dev` on its command line skip
+  the question.
+- **The tools:** it installs what the PC lacks (Git, the Visual Studio C++
+  tools, Rust, CMake) through winget, once you say yes.
+- **The build:** 45 min to 1 h 30 the first time, usually 10 to 30 min for
+  an update;
+  15 to 25 GB of disk, in a `build` folder next to the .bat (safe to delete,
+  or run it with `-Clean`).
+- **The install:** the viewer goes in a `viewer` folder next to the .bat,
+  with a shortcut; the version before stays in `viewer-previous`. Run the
+  .bat again to update, and decline the viewer's own update.
+- **NVIDIA's files** come from the viewer, as for any build (*Install*,
+  below): the .bat never touches them.
+- **Share the .bat, never the viewer it builds** (above).
+
+`-Check` only says whether an update is there; `-Demo` plays every screen
+without downloading or building anything.
 
 ## Install
 
@@ -326,8 +364,9 @@ DLSS frees its resources (DLSS turned off, or the viewer closed).
 
 It needs sl-ngx with frame generation (NGX's `FrameGeneration` feature,
 and on Linux its presenter, in sl-ngx since `5b0dd82`; `scripts/dlss-setup.sh`
-builds `9d4aa47`, the presenter with its review fixes and its pace before
-the input (`AURORA_FG_PACING`, docs/TESTING.md), and the viewer builds
+builds `80ffa64`, the presenter with its review fixes and its pace before
+the input (`AURORA_FG_PACING`, docs/TESTING.md) and motion vectors handed to
+NGX in pixels, and the viewer builds
 it again at start after an update), the SDK's
 `libnvidia-ngx-dlssg.so.*` beside it, and a card and driver NGX offers it on:
 Streamline is asked when DLSS starts, and the choice is greyed while it is
@@ -403,8 +442,9 @@ its own queue, with Reflex keeping input latency down. Not yet run on
 Windows.
 
 - **A restart to turn it on.** Streamline loads frame generation when it
-  starts, with the viewer's GPU, or not at all; loaded, every swapchain goes
-  through its proxy, which costs a copy even with frame generation off. So
+  starts, with the viewer's GPU, or not at all; loaded, the main window's
+  swapchain goes through its proxy, which costs a copy even with frame
+  generation off. So
   the setting is read as the viewer starts, and Preferences says when a
   change waits for a restart. Off at that start, nothing of it is loaded,
   and the switch can be turned on whether or not the card has it: the
@@ -453,9 +493,24 @@ Windows.
   said why: GPU scheduling off, Windows too old, an old driver, or frame
   generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
   run `dlss-setup.ps1` again); any other answer by name.
-- Other windows of the viewer that present (a window sent outside it) go
-  through Streamline's proxy too; only the main window is given frame
-  generation.
+- **Windows outside the viewer's** (a window sent outside it) make their
+  swapchains past Streamline: their surface is made on the render thread
+  and loads its swapchain functions for the same `VkInstance` through the
+  system's loader, `vulkan-1.dll` (`dlss::swapchains_past_streamline`,
+  wgpu-hal's `Surface::set_swapchain_instance`), so Streamline never sees
+  them and the main window keeps frame generation and Reflex. Their
+  `presentation` log line says `its swapchain made past Streamline`; if the
+  system's loader cannot be loaded, the window goes back inside. With one
+  open, the main window draws half its screen's refresh rate under
+  `Mailbox` (#5493); `Immediate` is not capped.
+- **The exit with a window outside.** Destroying the device after
+  Streamline's shutdown faults in the driver once frame generation was
+  loaded and a window outside had a swapchain on it. In that case, or when
+  a render thread was left behind in the GPU, the device is left to the
+  process at the exit instead of destroyed (`outside::device_kept_at_exit`;
+  the log says `the device is left to the process at exit:` and why), as on
+  Linux with sl-ngx's presenter. A GPU recovery or a switch to or from VR
+  still destroys it.
 
 ## Reflex (experimental)
 

@@ -19,7 +19,7 @@ use bytemuck::{Pod, Zeroable};
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct TraceU {
-    lit: [[f32; 4]; 5],
+    lit: crate::rt_hit_light::HitLightU,
     lamps: [f32; 4],
     frame: [u32; 4],
 }
@@ -28,7 +28,7 @@ struct TraceU {
 pub(crate) struct ProbeFrame<'a> {
     pub camera: glam::Vec3,
     /// rt_light.wgsl's `HitLight`.
-    pub lit: [[f32; 4]; 5],
+    pub lit: crate::rt_hit_light::HitLightU,
     pub lamps: u32,
     pub lamps_shadowed: bool,
     /// The rays' reach (m).
@@ -37,6 +37,11 @@ pub(crate) struct ProbeFrame<'a> {
     /// None without posed faces.
     pub posed_tlas: Option<&'a wgpu::Tlas>,
     pub lights: &'a wgpu::Buffer,
+    /// The weather's memory, for the snow lying where a ray lands
+    /// (shaders/rt_snow.wgsl).
+    pub snow_memory: &'a wgpu::TextureView,
+    /// Whether the snow lies (its pipeline, `snow_trace`).
+    pub snowing: bool,
     pub scene_group: &'a wgpu::BindGroup,
     pub textures: &'a wgpu::BindGroup,
     /// The counters of `AURORA_RT_GI_DIAG=count` (rt_gi_counts.rs), when the
@@ -49,6 +54,8 @@ pub(crate) struct GiProbes {
     clipmap: Clipmap,
     layout: wgpu::BindGroupLayout,
     trace: wgpu::ComputePipeline,
+    /// `trace` with the lying snow, once it shows.
+    snow_trace: crate::rt_hit_light::SnowPipeline,
     buffer: wgpu::Buffer,
     /// `AURORA_GI=0`: the probes stay off whatever the settings say.
     forced_off: bool,
@@ -149,6 +156,7 @@ impl GiProbes {
             rt_shadows::tlas_entry(2),
             rt_shadows::storage_entry(3, true),
             rt_shadows::storage_entry(4, false),
+            rt_shadows::texture_entry(5, wgpu::TextureSampleType::Float { filterable: false }),
         ];
         // (binding 24: the counters, as in rt_gi.wgsl's passes)
         if counted {
@@ -163,6 +171,7 @@ impl GiProbes {
             bind_group_layouts: &[Some(&layout), Some(scene_layout), Some(textures), Some(&volume.sample_layout)],
             immediate_size: 0,
         });
+        let snow_trace = crate::rt_hit_light::SnowPipeline::new(device, "gi trace, snow", &pipeline_layout, &module, "cs_gi_trace");
         let trace = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
             label: Some("gi trace"),
             layout: Some(&pipeline_layout),
@@ -189,6 +198,7 @@ impl GiProbes {
             clipmap: Clipmap::default(),
             layout,
             trace,
+            snow_trace,
             buffer,
             forced_off,
             wanted: true,
@@ -305,6 +315,10 @@ impl GiProbes {
                     binding: 4,
                     resource: self.volume.rays.as_entire_binding(),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::TextureView(f.snow_memory),
+                },
             ]
             .into_iter()
             .chain(counters)
@@ -321,7 +335,7 @@ impl GiProbes {
                     end_of_pass_write_index: None,
                 }),
             });
-            pass.set_pipeline(&self.trace);
+            pass.set_pipeline(self.snow_trace.pick(&self.trace, f.snowing));
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, f.scene_group, &[]);
             pass.set_bind_group(2, f.textures, &[]);
@@ -352,7 +366,12 @@ pub(crate) fn trace_source(counted: bool) -> String {
     } else {
         gi::bound_sample_source()
     };
-    rt_shadows::source(&[rt_shadows::RT_LIGHT, &read, include_str!("shaders/gi_trace.wgsl")])
+    rt_shadows::source(&[
+        rt_shadows::RT_LIGHT,
+        rt_shadows::RT_SNOW,
+        &read,
+        include_str!("shaders/gi_trace.wgsl"),
+    ])
 }
 
 #[cfg(test)]

@@ -193,6 +193,11 @@ pub mod frame_flags {
     pub const SHADOW_ALPHA_ALL: u32 = 128;
     /// The shadow map of the probe being captured is drawn this frame.
     pub const PROBE_SHADOW: u32 = 256;
+    /// One-sided faces cast from their side turned to the light only
+    /// (`shadow_cull::path::SIDES`): the depth-only casters are drawn with
+    /// their back faces culled, so a double-sided opaque face goes with the
+    /// alpha-tested ones, whose `fs_shadow` keeps both its sides.
+    pub const SHADOW_SIDES: u32 = 512;
     /// Projector shadow map 0 is drawn (map 1: the next bit).
     pub const SPOT: u32 = 1 << 16;
     /// Exterior refraction shares the water bin, with a union of frustums.
@@ -283,7 +288,9 @@ pub struct CullObject {
     pub boxes: u32,
     pub box_count: u32,
     pub binds: u32,
-    pub _pad: u32,
+    /// Just arrived and fading in (scene/edge_fade.rs `Arrivals`): how much
+    /// of it is still to come, as `EDGE_GONE` counts it; 0: all of it there.
+    pub arrive: u32,
 }
 
 /// Bind-space box of the vertices one mesh joint influences (must match
@@ -317,7 +324,7 @@ impl CullObject {
         boxes: 0,
         box_count: 0,
         binds: 0,
-        _pad: 0,
+        arrive: 0,
     };
 
     /// World bounding sphere (reference of `cs_spheres` in cull.wgsl). An
@@ -423,6 +430,9 @@ pub struct CullFrame {
     /// z bound index-buffer length in u16 indices, w the projector map of
     /// the rain's shelter (`frame_flags::SPOT_SHELTER`).
     pub groups: [u32; 4],
+    /// The fade at the draw distance: how far inside it an object starts to
+    /// go (m; 0: none fades), how much of one a frame adds or takes.
+    pub edge: [f32; 4],
 }
 
 impl CullFrame {
@@ -474,6 +484,7 @@ impl CullFrame {
             dist: [view.shadow_distance, view.reflection_distance, view.pixel_scale, merge_size],
             sizes: [0, 0, 0, flags],
             groups: [0, view.first_person.and_then(|(id, _)| id.checked_add(1)).unwrap_or(0), 0, 0],
+            edge: [view.edge[0], view.edge[1], 0.0, 0.0],
         }
     }
 }
@@ -488,6 +499,8 @@ pub struct GpuCullView {
     pub planes: [Vec4; 6],
     pub eye: Vec3,
     pub draw_distance: f32,
+    /// Objects fade there ([`edge`]); zero: they appear and go at once.
+    pub edge: [f32; 2],
     pub shadow_distance: f32,
     pub reflection_distance: f32,
     /// Screen height / tan(fov / 2): projected size of a sphere in pixels
@@ -523,10 +536,111 @@ pub fn in_cascade(m: &Mat4, c: Vec3, r: f32) -> bool {
     !(p.x + rr < -1.0 || p.x - rr > 1.0 || p.y + rr < -1.0 || p.y - rr > 1.0 || p.z - rr > 1.0)
 }
 
+/// Bytes of a face in the masks: its bins, then its fade, kept from frame
+/// to frame.
+const MASK_BYTES: u64 = 8;
+
+/// The fade of a face at the draw distance (`edge_fade`): how much of it is
+/// gone, all of it at this; the mark of a blended face; of one on its way in.
+pub const EDGE_GONE: u32 = 0xffff;
+pub const EDGE_BLEND: u32 = 0x1_0000;
+pub const EDGE_IN: u32 = 0x2_0000;
+/// The high bits of a face's fade: the low bits of its object's index, so
+/// that a record handed to another face before a cull ran starts afresh
+/// (`edge_kept`).
+pub const EDGE_TAG_SHIFT: u32 = 18;
+pub const EDGE_TAG_MASK: u32 = 0x3fff;
+
+/// Reference of `edge_kept` in cull.wgsl: last frame's fade of a face, if it
+/// was `object`'s.
+pub fn edge_kept(kept: u32, object: u32) -> u32 {
+    if kept >> EDGE_TAG_SHIFT == object & EDGE_TAG_MASK {
+        kept
+    } else {
+        0
+    }
+}
+
+/// The mark of `object`'s faces in their fade.
+pub fn edge_tag(object: u32) -> u32 {
+    (object & EDGE_TAG_MASK) << EDGE_TAG_SHIFT
+}
+
+/// How long an object takes to come or go (s).
+pub const EDGE_SECONDS: f32 = 0.4;
+
+/// How much of an object that arrived `age` seconds ago is still to come
+/// (`CullObject::arrive`): all of it at first, none after `EDGE_SECONDS`.
+pub fn arrival(age: f32) -> u32 {
+    let left = 1.0 - (age / EDGE_SECONDS).clamp(0.0, 1.0);
+    (left * EDGE_GONE as f32).round() as u32
+}
+
+/// The fade's margin at `draw_distance` (m): an object starts to go one
+/// margin inside it and comes back two margins inside it (`edge_fade`).
+pub fn edge_margin(draw_distance: f32) -> f32 {
+    (draw_distance * 0.03).clamp(1.0, 8.0)
+}
+
+/// The fade of a frame of `dt` seconds at `draw_distance`
+/// (`GpuCullView::edge`).
+pub fn edge(draw_distance: f32, dt: f32) -> [f32; 2] {
+    let step = (dt.clamp(0.0, 0.25) / EDGE_SECONDS * EDGE_GONE as f32).max(1.0);
+    [edge_margin(draw_distance), if dt.is_finite() { step } else { 1.0 }]
+}
+
+/// Reference of `edge_fade` in cull.wgsl (kept line for line).
+pub fn edge_fade(frame: &CullFrame, was: u32, reach: f32) -> u32 {
+    let out_at = frame.eye[3] - frame.edge[0];
+    // nothing known of it (just made, or the fade just turned on)
+    if was & (EDGE_GONE | EDGE_IN) == 0 {
+        return if reach <= out_at { EDGE_IN } else { EDGE_GONE };
+    }
+    let inside = reach <= if was & EDGE_IN != 0 { out_at } else { out_at - frame.edge[0] };
+    let gone = was & EDGE_GONE;
+    let step = frame.edge[1] as u32;
+    if inside {
+        return (gone - gone.min(step)) | EDGE_IN;
+    }
+    (gone + step).min(EDGE_GONE)
+}
+
+/// Reference of what `face_mask` writes besides the bins of face `i`, from
+/// `was`, what it wrote for it the frame before. 0: it does not fade.
+pub fn face_edge(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], spheres: &[(Vec3, f32)], i: usize, was: u32) -> u32 {
+    let Some(f) = faces.get(i) else { return 0 };
+    let Some(o) = objects.get(f.object as usize) else {
+        return 0;
+    };
+    let shown = o.flags & object_flags::ACTIVE != 0 && o.flags & (object_flags::HUD | object_flags::HIDDEN) == 0;
+    let world = o.flags & (object_flags::AVATAR | object_flags::RIGGED) == 0 && o.avatar >= frame.sizes[1];
+    if !shown || !world || frame.edge[0] <= 0.0 {
+        return 0;
+    }
+    let (c, r) = spheres[f.object as usize];
+    let d = (c - Vec3::new(frame.eye[0], frame.eye[1], frame.eye[2])).length();
+    let edge = edge_fade(frame, edge_kept(was, f.object), d - r);
+    // (one just arrived comes in as one at the edge does)
+    let gone = (edge & EDGE_GONE).max(o.arrive.min(EDGE_GONE));
+    gone | (edge & EDGE_IN) | if f.bits & pass::BITS == pass::BLEND { EDGE_BLEND } else { 0 } | edge_tag(f.object)
+}
+
 /// Reference of `face_mask` in cull.wgsl (kept line for line): the bins of
 /// face `i`, and whether it counts as a visible object. `spheres`: the
 /// world sphere of each object (`world_spheres`).
 pub fn face_bins(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], spheres: &[(Vec3, f32)], i: usize) -> (u32, bool) {
+    face_bins_from(frame, faces, objects, spheres, i, 0)
+}
+
+/// [`face_bins`] of a face whose fade was `was` the frame before.
+pub fn face_bins_from(
+    frame: &CullFrame,
+    faces: &[CullFace],
+    objects: &[CullObject],
+    spheres: &[(Vec3, f32)],
+    i: usize,
+    was: u32,
+) -> (u32, bool) {
     let Some(f) = faces.get(i) else {
         return (0, false);
     };
@@ -551,17 +665,24 @@ pub fn face_bins(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     }
     let (c, r) = spheres[f.object as usize];
     let d = (c - Vec3::new(frame.eye[0], frame.eye[1], frame.eye[2])).length();
-    if d - r > frame.eye[3] && !is_avatar {
+    let edge = face_edge(frame, faces, objects, spheres, i, was);
+    let gone = edge & EDGE_GONE;
+    // past the draw distance only what has not faded out yet
+    let past = d - r > frame.eye[3] && !is_avatar;
+    if past && (edge == 0 || gone == EDGE_GONE) {
         return (0, false);
     }
     let fl = frame.sizes[3];
     let viewed = o.flags & object_flags::UNSEEN == 0
         && sphere_in(&frame.planes, c, r)
         && !(own_first_person && (o.flags & object_flags::FIRST_PERSON_HIDDEN != 0 || f.bits & FACE_FIRST_PERSON_HIDDEN != 0));
-    let shadow_reach = fl & frame_flags::SHADOWS != 0 && d - r < frame.dist[0];
-    let reflect_reach = fl & frame_flags::REFLECTIONS != 0 && d - r < frame.dist[1];
+    // what has faded out, or not come in yet, is in no other view either
+    let hidden = past || gone == EDGE_GONE;
+    let shadow_reach = fl & frame_flags::SHADOWS != 0 && !hidden && d - r < frame.dist[0];
+    let reflect_reach = fl & frame_flags::REFLECTIONS != 0 && !hidden && d - r < frame.dist[1];
     // a capture measures from its probe, not from the camera
-    let captured = fl & frame_flags::REFLECTIONS != 0
+    let captured = !hidden
+        && fl & frame_flags::REFLECTIONS != 0
         && fl & frame_flags::PROBE != 0
         && o.flags & object_flags::NO_PROBE == 0
         && (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length() - r < frame.probe_eye[3]
@@ -569,8 +690,10 @@ pub fn face_bins(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
     let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
-    let shelters =
-        fl & frame_flags::SPOT_SHELTER != 0 && fl & (frame_flags::SPOT << shelter_map) != 0 && sphere_in(&frame.spots[shelter_map], c, r);
+    let shelters = !hidden
+        && fl & frame_flags::SPOT_SHELTER != 0
+        && fl & (frame_flags::SPOT << shelter_map) != 0
+        && sphere_in(&frame.spots[shelter_map], c, r);
     if !viewed && !shadow_reach && !reflect_reach && !captured && !shelters {
         return (0, false);
     }
@@ -579,7 +702,7 @@ pub fn face_bins(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     if !large && !captured {
         return (0, false);
     }
-    let (in_view, casts, reflects) = (viewed && large, shadow_reach && large, reflect_reach && large);
+    let (in_view, casts, reflects) = (viewed && large && gone < EDGE_GONE, shadow_reach && large, reflect_reach && large);
     let visible = in_view && f.bits & FACE_FIRST != 0;
     let p = f.bits & pass::BITS;
     if p == pass::HIDDEN {
@@ -593,7 +716,8 @@ pub fn face_bins(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
     let rigged = o.flags & (object_flags::RIGGED | object_flags::AVATAR) != 0;
     let caster = casts && (p != pass::BLEND || rigged || fl & frame_flags::BLEND_CASTS != 0);
     if caster {
-        let depth_only = (p == pass::OPAQUE || p == pass::OPAQUE_2S) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
+        let depth_only =
+            (p == pass::OPAQUE || (p == pass::OPAQUE_2S && fl & frame_flags::SHADOW_SIDES == 0)) && fl & frame_flags::SHADOW_ALPHA_ALL == 0;
         let bin = if depth_only { BIN_SHADOW } else { BIN_SHADOW_ALPHA };
         let cascades = frame.cascades.map(|m| Mat4::from_cols_array_2d(&m));
         for (k, cm) in cascades.iter().enumerate() {
@@ -637,7 +761,9 @@ pub fn face_bins(frame: &CullFrame, faces: &[CullFace], objects: &[CullObject], 
         m |= 1 << BIN_PROBE;
     }
     if in_view && solid {
-        m |= 1 << (p - pass::OPAQUE);
+        // an opaque face that fades is drawn with the masked ones
+        let dithered = gone > 0 && p <= pass::OPAQUE_2S;
+        m |= 1 << (p - pass::OPAQUE + if dithered { 2 } else { 0 });
     }
     (m, visible)
 }
@@ -1076,6 +1202,8 @@ pub struct GpuCull {
     cap: u32,
     counts: wgpu::Buffer,
     masks: wgpu::Buffer,
+    /// Raised each time `masks` is made again.
+    masks_made: u64,
     group_data: wgpu::Buffer,
     /// This frame: faces tested and classify workgroups.
     faces: u32,
@@ -1218,7 +1346,8 @@ impl GpuCull {
             args: Self::make_args(device, cap),
             cap,
             counts,
-            masks: Self::make_storage(device, "cull masks", cap as u64 * 4),
+            masks: device.create_buffer(&Self::masks_desc(cap)),
+            masks_made: 0,
             group_data: Self::make_storage(device, "cull groups", (cap / CLASSIFY_GROUP) as u64 * BINS as u64 * 4),
             faces: 0,
             groups: 0,
@@ -1251,6 +1380,16 @@ impl GpuCull {
         device.create_buffer(&Self::storage_desc(label, size))
     }
 
+    /// (copied out by the tests only)
+    fn masks_desc(cap: u32) -> wgpu::BufferDescriptor<'static> {
+        wgpu::BufferDescriptor {
+            label: Some("cull masks"),
+            size: u64::from(cap) * MASK_BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        }
+    }
+
     fn storage_desc(label: &str, size: u64) -> wgpu::BufferDescriptor<'_> {
         wgpu::BufferDescriptor {
             label: Some(label),
@@ -1274,6 +1413,12 @@ impl GpuCull {
         }
     }
 
+    /// Each face's bins and `edge_fade`, for the fragment shaders, and how
+    /// many times the buffer was made.
+    pub fn masks(&self) -> (&wgpu::Buffer, u64) {
+        (&self.masks, self.masks_made)
+    }
+
     /// Size the buffers for `faces` face slots and upload the frame
     /// parameters (`frame.sizes` and `groups` are filled in here); `objects`:
     /// entries of the scene's object table this frame. `index_count` is the
@@ -1295,7 +1440,7 @@ impl GpuCull {
             let mut failure = None;
             for cap in fallback_capacities(self.cap, faces - self.cap, preferred, CLASSIFY_GROUP) {
                 let buffers = try_buffer(device, &Self::args_desc(cap)).and_then(|args| {
-                    let masks = try_buffer(device, &Self::storage_desc("cull masks", u64::from(cap) * 4))?;
+                    let masks = try_buffer(device, &Self::masks_desc(cap))?;
                     let groups = try_buffer(
                         device,
                         &Self::storage_desc("cull groups", u64::from(cap.div_ceil(CLASSIFY_GROUP)) * BINS as u64 * 4),
@@ -1306,6 +1451,7 @@ impl GpuCull {
                     Ok((args, masks, groups)) => {
                         self.args = args;
                         self.masks = masks;
+                        self.masks_made += 1;
                         self.group_data = groups;
                         self.cap = cap;
                         self.face_backoff.succeeded();
@@ -1619,7 +1765,17 @@ mod tests {
         assert_eq!(std::mem::size_of::<CullObject>(), 48);
         assert_eq!(
             wgsl_fields(src, "CullObject"),
-            ["sphere", "flags", "avatar", "state", "anchor", "boxes", "box_count", "binds", "_p"]
+            [
+                "sphere",
+                "flags",
+                "avatar",
+                "state",
+                "anchor",
+                "boxes",
+                "box_count",
+                "binds",
+                "arrive"
+            ]
         );
         assert_eq!(std::mem::size_of::<JointBox>(), 32);
         assert_eq!(wgsl_fields(src, "JointBox"), ["min", "joint", "max", "_p"]);
@@ -1628,10 +1784,10 @@ mod tests {
         assert!(src.contains(&format!("const POSED_RADIUS_MAX: f32 = {POSED_RADIUS_MAX:?};")));
         assert!(src.contains("const POSED_COORD_MAX: f32 = 1.0e6;") && POSED_COORD_MAX == 1.0e6);
         // Main, water reflection/exterior, mirror, probe and spot frusta;
-        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 4 vectors.
+        // the capture's origin; then 4 matrices, 3 x 12 shadow planes and 5 vectors.
         assert_eq!(
             std::mem::size_of::<CullFrame>(),
-            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 4 * 16
+            (5 + SPOT_SHADOWS) * 6 * 16 + 16 + 4 * 64 + 3 * SHADOW_PLANES * 16 + 5 * 16
         );
         assert_eq!(
             wgsl_fields(src, "CullFrame"),
@@ -1649,7 +1805,8 @@ mod tests {
                 "eye",
                 "dist",
                 "sizes",
-                "groups"
+                "groups",
+                "edge"
             ]
         );
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
@@ -1749,8 +1906,9 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 52] = [
+        let pairs: [(&str, u32); 53] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
+            ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
             ("F_SHOW_SELF", frame_flags::SHOW_SELF),
             ("OBJ_FIRST_PERSON_HIDDEN", object_flags::FIRST_PERSON_HIDDEN),
@@ -1970,6 +2128,7 @@ mod tests {
             dist: [64.0, 32.0, 1000.0 / 0.5, 0.0],
             sizes: [0, 4, 0, frame_flags::SHADOWS | frame_flags::REFLECTIONS | frame_flags::WATER],
             groups: [0; 4],
+            edge: [0.0; 4],
         }
     }
 
@@ -2026,6 +2185,182 @@ mod tests {
         let (mask, visible) = face_bins(&frame, &faces, &objects, &spheres, 0);
         assert_ne!(mask & (1 << BIN_REFL_WATER), 0, "offscreen exterior must reach its render pass");
         assert!(!visible, "exterior visibility must not make the object visible in the main view");
+    }
+
+    #[test]
+    fn an_object_comes_and_goes_little_by_little_at_the_draw_distance() {
+        let mut frame = frame_for_tests();
+        frame.eye = [0.0, 0.0, 0.0, 100.0];
+        // (a view of everything)
+        frame.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+        frame.dist[2] = 10_000.0;
+        let look = |frame: &CullFrame, reach: f32, flags: u32, bits: u32, was: u32| {
+            let objects = [CullObject {
+                sphere: [reach + 2.0, 0.0, 0.0, 2.0],
+                flags: object_flags::ACTIVE | flags,
+                ..CullObject::NONE
+            }];
+            let faces = [CullFace {
+                index_count: 30,
+                object: 0,
+                bits: bits | FACE_FIRST,
+                ..CullFace::NONE
+            }];
+            let spheres = world_spheres(&objects, &[], &[], &[]);
+            let main = face_bins_from(frame, &faces, &objects, &spheres, 0, was).0 & 0xf;
+            (main, face_edge(frame, &faces, &objects, &spheres, 0, was))
+        };
+        // off: whole up to the end, whatever was kept
+        assert_eq!(look(&frame, 99.0, 0, pass::OPAQUE, 1234), (1, 0));
+        assert_eq!(look(&frame, 101.0, 0, pass::OPAQUE, 0), (0, 0));
+        // on: comes in under 94 m, goes past 97
+        let [margin, step] = edge(100.0, 0.1);
+        assert_eq!(margin, 3.0);
+        frame.edge = [margin, step, 0.0, 0.0];
+        assert_eq!(look(&frame, 50.0, 0, pass::OPAQUE, EDGE_IN), (1, EDGE_IN), "near: as before");
+        // coming nearer from far away
+        let mut kept = look(&frame, 130.0, 0, pass::OPAQUE, EDGE_GONE);
+        assert_eq!(kept, (0, EDGE_GONE), "far away: not drawn");
+        kept = look(&frame, 95.0, 0, pass::OPAQUE, kept.1);
+        assert_eq!(kept, (0, EDGE_GONE), "not yet");
+        let mut frames = 0;
+        while kept.1 != EDGE_IN {
+            let last = kept.1 & EDGE_GONE;
+            kept = look(&frame, 93.0, 0, pass::OPAQUE, kept.1);
+            assert!(kept.1 & EDGE_GONE < last, "more and more of it");
+            // with the masked ones, which may leave pixels out, until whole
+            assert_eq!(kept.0, if kept.1 == EDGE_IN { 1 } else { 1 << 2 });
+            frames += 1;
+        }
+        assert!((4..=5).contains(&frames), "0.4 s: {frames} frames of 0.1 s");
+        // standing at the edge nothing is left half way
+        for _ in 0..20 {
+            kept = look(&frame, 96.0, 0, pass::OPAQUE, kept.1);
+            assert_eq!(kept, (1, EDGE_IN));
+        }
+        // going away: drawn past the end until it is gone
+        frames = 0;
+        while kept.1 & EDGE_GONE != EDGE_GONE {
+            kept = look(&frame, 104.0, 0, pass::OPAQUE, kept.1);
+            frames += 1;
+        }
+        assert!((4..=5).contains(&frames), "{frames}");
+        assert_eq!(kept.0, 0);
+        // half way, each kind
+        let half = EDGE_IN | 0x8000;
+        assert_eq!(look(&frame, 90.0, 0, pass::OPAQUE_2S, half).0, 1 << 3);
+        assert_eq!(look(&frame, 90.0, 0, pass::MASK, half).0, 1 << 2);
+        let (main, blend) = look(&frame, 90.0, 0, pass::BLEND, half);
+        assert!(main == 0 && blend & EDGE_BLEND != 0);
+        // an avatar and a rigged mesh stay whole
+        for flags in [object_flags::RIGGED, object_flags::AVATAR] {
+            assert_eq!(look(&frame, 96.0, flags, pass::OPAQUE, half), (1, 0));
+        }
+        // one whose fade is not known yet (just made) is whole or not there
+        // at once: nothing from beyond the draw distance flashes up
+        assert_eq!(look(&frame, 96.0, 0, pass::OPAQUE, 0), (1, EDGE_IN));
+        assert_eq!(look(&frame, 101.0, 0, pass::OPAQUE, 0), (0, EDGE_GONE));
+        assert_eq!(look(&frame, 101.0, 0, pass::BLEND, 0), (0, EDGE_GONE | EDGE_BLEND));
+        assert_eq!(look(&frame, 101.0, 0, pass::BLEND, EDGE_BLEND), (0, EDGE_GONE | EDGE_BLEND));
+    }
+
+    #[test]
+    fn past_the_draw_distance_a_fading_object_is_in_the_main_view_alone() {
+        let mut frame = frame_for_tests();
+        frame.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+        frame.dist[2] = 10_000.0;
+        frame.edge = [3.0, 1000.0, 0.0, 0.0];
+        frame.sizes[3] = frame_flags::SHADOWS | frame_flags::REFLECTIONS | frame_flags::WATER | frame_flags::PROBE;
+        (frame.dist[0], frame.dist[1]) = (1.0e6, 1.0e6);
+        let reach = frame.eye[3] + 1.0;
+        let objects = [CullObject {
+            sphere: [frame.eye[0] + reach + 2.0, frame.eye[1], frame.eye[2], 2.0],
+            flags: object_flags::ACTIVE,
+            ..CullObject::NONE
+        }];
+        let faces = [CullFace {
+            index_count: 30,
+            object: 0,
+            bits: pass::OPAQUE,
+            ..CullFace::NONE
+        }];
+        let spheres = world_spheres(&objects, &[], &[], &[]);
+        assert_eq!(face_bins_from(&frame, &faces, &objects, &spheres, 0, EDGE_IN | 0x4000).0, 1 << 2);
+        assert_eq!(face_bins_from(&frame, &faces, &objects, &spheres, 0, EDGE_GONE).0, 0);
+    }
+
+    #[test]
+    fn a_frame_s_share_of_the_fade_follows_its_length() {
+        let frames = |dt: f32| (EDGE_GONE as f32 / edge(128.0, dt)[1]).ceil() as u32;
+        assert_eq!(frames(0.1), 4);
+        assert_eq!(frames(1.0 / 60.0), 24);
+        assert!(frames(0.001) <= 401, "a thousand frames a second");
+        // a frame that took for ever, none at all, and no number
+        assert!(edge(128.0, 100.0)[1] <= EDGE_GONE as f32);
+        assert_eq!(edge(128.0, 0.0)[1], 1.0);
+        assert_eq!(edge(128.0, f32::NAN)[1], 1.0);
+    }
+
+    #[test]
+    fn an_object_just_arrived_comes_in_as_one_at_the_edge() {
+        let mut frame = frame_for_tests();
+        frame.eye = [0.0, 0.0, 0.0, 100.0];
+        frame.planes = [[0.0, 0.0, 0.0, 1.0]; 6];
+        frame.dist[2] = 10_000.0;
+        let look = |frame: &CullFrame, arrive: u32, was: u32| {
+            let objects = [CullObject {
+                sphere: [52.0, 0.0, 0.0, 2.0],
+                flags: object_flags::ACTIVE,
+                arrive,
+                ..CullObject::NONE
+            }];
+            let faces = [CullFace {
+                index_count: 30,
+                object: 0,
+                bits: pass::OPAQUE | FACE_FIRST,
+                ..CullFace::NONE
+            }];
+            let spheres = world_spheres(&objects, &[], &[], &[]);
+            let main = face_bins_from(frame, &faces, &objects, &spheres, 0, was).0 & 0xf;
+            (main, face_edge(frame, &faces, &objects, &spheres, 0, was))
+        };
+        // off: whole at once
+        assert_eq!(look(&frame, EDGE_GONE, 0), (1, 0));
+        let [margin, step] = edge(100.0, 0.1);
+        frame.edge = [margin, step, 0.0, 0.0];
+        assert_eq!(look(&frame, EDGE_GONE, EDGE_IN), (0, EDGE_GONE | EDGE_IN), "nothing of it yet");
+        let half = look(&frame, EDGE_GONE / 2, EDGE_IN);
+        assert_eq!(half, (1 << 2, (EDGE_GONE / 2) | EDGE_IN), "half of it, with the masked ones");
+        assert_eq!(look(&frame, 0, EDGE_IN), (1, EDGE_IN), "all there");
+        assert_eq!(arrival(0.0), EDGE_GONE);
+        assert_eq!(arrival(EDGE_SECONDS), 0);
+        assert!(arrival(EDGE_SECONDS / 2.0).abs_diff(EDGE_GONE / 2) <= 1);
+    }
+
+    /// The shader's copies of what this file and it share.
+    #[test]
+    fn the_edge_s_mark_is_the_shaders() {
+        for shader in [include_str!("shaders/cull.wgsl"), include_str!("shaders/object.wgsl")] {
+            assert!(shader.contains(&format!("const EDGE_BLEND: u32 = {EDGE_BLEND:#x}u;")));
+            assert!(shader.contains(&format!("const EDGE_GONE: u32 = {EDGE_GONE:#x}u;")));
+        }
+        let cull = include_str!("shaders/cull.wgsl");
+        assert!(cull.contains(&format!("const EDGE_IN: u32 = {EDGE_IN:#x}u;")));
+        assert!(cull.contains(&format!("const EDGE_TAG_SHIFT: u32 = {EDGE_TAG_SHIFT}u;")));
+        assert!(cull.contains(&format!("const EDGE_TAG_MASK: u32 = {EDGE_TAG_MASK:#x}u;")));
+    }
+
+    #[test]
+    fn a_record_handed_to_another_object_starts_afresh() {
+        // one fading in, half there, as object 3's: object 3 goes on, object
+        // 5 given that record knows nothing of it
+        let half = EDGE_IN | 0x8000 | edge_tag(3);
+        assert_eq!(edge_kept(half, 3), half);
+        assert_eq!(edge_kept(half, 5), 0);
+        assert_eq!(edge_kept(0, 0), 0);
+        // the tag wraps past its bits, the fade's own bits are left alone
+        assert_eq!(edge_tag(EDGE_TAG_MASK + 1), 0);
+        assert_eq!(edge_tag(u32::MAX) & (EDGE_GONE | EDGE_BLEND | EDGE_IN), 0);
     }
 
     #[test]
@@ -2124,6 +2459,20 @@ mod tests {
             face_bins(&legacy, &faces, &objects, &spheres, 0).0,
             1 | 0b111 << BIN_SHADOW_ALPHA | 1 << BIN_REFL_WATER
         );
+        // a double-sided opaque face is drawn depth only like the others
+        // while every face casts from both its sides; once the depth-only
+        // casters cull their back faces, it goes with the alpha-tested
+        // ones, whose shader keeps both its sides
+        let casters = shadows | 0b111 << BIN_SHADOW_ALPHA;
+        let two_sided = [face(0, pass::OPAQUE_2S)];
+        assert_eq!(face_bins(&frame, &two_sided, &objects, &spheres, 0).0 & casters, shadows);
+        let mut sides = frame;
+        sides.sizes[3] |= frame_flags::SHADOW_SIDES;
+        assert_eq!(
+            face_bins(&sides, &two_sided, &objects, &spheres, 0).0 & casters,
+            0b111 << BIN_SHADOW_ALPHA
+        );
+        assert_eq!(face_bins(&sides, &faces, &objects, &spheres, 0).0 & casters, shadows);
         // a cascade whose receivers the caster cannot shadow leaves it out
         let mut tight = frame;
         tight.shadow_planes[1][0] = [-1.0, 0.0, 0.0, 5.0];
@@ -2544,6 +2893,8 @@ mod tests {
         });
         queue.write_buffer(&visibility, 0, bytemuck::cast_slice(&was));
         let mut frame = frame_for_tests();
+        // (some of the objects are at the edge of the draw distance)
+        frame.edge = [frame.eye[3] * 0.2, 9000.0, 0.0, 0.0];
         frame.groups[1] = 1;
         frame.sizes[3] = frame_flags::FIRST_PERSON
             | frame_flags::SHOW_SELF
@@ -2583,6 +2934,15 @@ mod tests {
         .map(|p| p.to_array());
         frame.probe_eye = [0.0, 40.0, 0.0, 40.0];
         cull.prepare(&device, &queue, n_faces, tables.objects.len(), 200_000, frame);
+        // the fades of the frame before
+        // (most of them this face's own, a few another's)
+        let kept: Vec<[u32; 2]> = (0..n_faces)
+            .map(|i| {
+                let owner = if rand(8) == 0 { rand(n_obj) } else { faces[i].object };
+                [0, rand(EDGE_GONE + 1) | if rand(2) == 0 { EDGE_IN } else { 0 } | edge_tag(owner)]
+            })
+            .collect();
+        queue.write_buffer(cull.masks().0, 0, bytemuck::cast_slice(&kept));
         let mut f = frame;
         f.sizes[0] = n_faces as u32;
         f.sizes[1] = n_obj;
@@ -2611,9 +2971,12 @@ mod tests {
         };
         let args_read = read("args");
         let counts_read = read("counts");
+        let masks_read = read("masks");
         encoder.copy_buffer_to_buffer(cull.args(), 0, &args_read, 0, size);
         encoder.copy_buffer_to_buffer(cull.counts(), 0, &counts_read, 0, (COUNTS * 4) as u64);
+        encoder.copy_buffer_to_buffer(cull.masks().0, 0, &masks_read, 0, n_faces as u64 * MASK_BYTES);
         queue.submit([encoder.finish()]);
+        masks_read.map_async(wgpu::MapMode::Read, .., |_| {});
         args_read.map_async(wgpu::MapMode::Read, .., |_| {});
         counts_read.map_async(wgpu::MapMode::Read, .., |_| {});
         let _ = device.poll(wgpu::PollType::wait_indefinitely());
@@ -2626,7 +2989,7 @@ mod tests {
         let mut expect: Vec<Vec<u32>> = vec![Vec::new(); BINS];
         let (mut visible, mut tris, mut clamped_faces) = (0, 0, 0);
         for i in 0..n_faces {
-            let (m, v) = face_bins(&f, &faces, &objects, &spheres, i);
+            let (m, v) = face_bins_from(&f, &faces, &objects, &spheres, i, kept[i][1]);
             visible += v as u32;
             clamped_faces += (m != 0 && !fits(i)) as u32;
             for (b, e) in expect.iter_mut().enumerate() {
@@ -2638,6 +3001,19 @@ mod tests {
                 }
             }
         }
+        // what the edge of the draw distance takes of each face
+        let masks: Vec<[u32; 2]> = bytemuck::cast_slice(&masks_read.get_mapped_range(..).expect("masks mapped")).to_vec();
+        let edges: Vec<u32> = (0..n_faces)
+            .map(|i| face_edge(&f, &faces, &objects, &spheres, i, kept[i][1]))
+            .collect();
+        for (i, edge) in edges.iter().enumerate() {
+            assert_eq!(masks[i][1], *edge, "edge of face {i}");
+        }
+        assert!(
+            edges.iter().filter(|e| (1..EDGE_GONE).contains(&(**e & EDGE_GONE))).count() > 10,
+            "some fade"
+        );
+        assert!(edges.iter().any(|e| e & EDGE_BLEND != 0 && e & EDGE_GONE > 0), "a blended one too");
         assert!(expect.iter().take(MAIN_BINS + 3).all(|e| !e.is_empty()), "every bin used");
         assert!(
             expect[BIN_SPOT..BIN_SPOT + SPOT_SHADOWS].iter().all(|e| !e.is_empty()),
