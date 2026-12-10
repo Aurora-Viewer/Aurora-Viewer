@@ -14,7 +14,8 @@
 //   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
 //   newview/llskinningutil.cpp, newview/llskinningutil.h,
 //   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
-//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h
+//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llagentcamera.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/character/avatar_lad.xml, newview/character/avatar_skeleton.xml
