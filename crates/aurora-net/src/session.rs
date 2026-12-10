@@ -5183,6 +5183,12 @@ impl Session<'_> {
         } else if id == KillObject::ID {
             let m: KillObject = pkt.decode()?;
             crate::probe::objects(crate::probe::ObjectKind::Killed, m.object_data.len());
+            let local_ids: Vec<u32> = m.object_data.iter().map(|o| o.id).collect();
+            // gone from the region: out of its cache too, overrides included
+            // (LLViewerRegion::killCacheEntry, #4994)
+            if let Some(c) = self.object_cache.get_mut(from) {
+                c.kill(&local_ids);
+            }
             if crate::worn_trace::enabled() {
                 let handle = self.handle_of(from);
                 let ids = m.object_data.iter().map(|o| o.id);
@@ -5192,7 +5198,7 @@ impl Session<'_> {
                 self.sh,
                 NetEvent::ObjectsKilled {
                     handle: self.handle_of(from),
-                    local_ids: m.object_data.iter().map(|o| o.id).collect(),
+                    local_ids,
                 },
             );
         } else if id == LayerData::ID {
@@ -6392,7 +6398,12 @@ impl Session<'_> {
             sim_access: r.sim_access,
             region_flags: r.region_flags,
             terrain_base: [r.terrain_base0, r.terrain_base1, r.terrain_base2, r.terrain_base3],
-            terrain_detail: [r.terrain_detail0, r.terrain_detail1, r.terrain_detail2, r.terrain_detail3],
+            terrain_detail: crate::types::terrain_detail_or_default([
+                r.terrain_detail0,
+                r.terrain_detail1,
+                r.terrain_detail2,
+                r.terrain_detail3,
+            ]),
             terrain_start_height: [
                 r.terrain_start_height00,
                 r.terrain_start_height01,
@@ -7077,6 +7088,38 @@ mod event_queue_tests {
             assert!(received.is_empty(), "identical voice notification preserves live caches");
             assert!(Arc::ptr_eq(session.agent_parcel.as_ref().unwrap(), &updated));
         }
+    }
+
+    #[tokio::test]
+    async fn a_null_ground_layer_of_the_handshake_keeps_its_default_texture() {
+        use crate::types::DEFAULT_TERRAIN_DETAIL;
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().unwrap());
+        let mut ground = |ids: [Uuid; 4]| {
+            let mut handshake = RegionHandshake::default();
+            let r = &mut handshake.region_info;
+            (r.terrain_detail0, r.terrain_detail1, r.terrain_detail2, r.terrain_detail3) = (ids[0], ids[1], ids[2], ids[3]);
+            received.try_iter().for_each(drop);
+            session.on_region_handshake(main, handshake);
+            received
+                .try_iter()
+                .find_map(|(_, e)| match e {
+                    NetEvent::RegionHandshake(info) => Some(info.terrain_detail),
+                    _ => None,
+                })
+                .expect("the handshake reaches the world")
+        };
+        // some mainland regions: four null ids, the default ground in the Second Life viewer
+        assert_eq!(ground([Uuid::nil(); 4]), DEFAULT_TERRAIN_DETAIL);
+        let own = Uuid::from_u128(0x7e44);
+        assert_eq!(
+            ground([Uuid::nil(), own, Uuid::nil(), own]),
+            [DEFAULT_TERRAIN_DETAIL[0], own, DEFAULT_TERRAIN_DETAIL[2], own]
+        );
+        assert_eq!(ground([own; 4]), [own; 4], "a region's own ground is kept");
     }
 
     #[tokio::test]

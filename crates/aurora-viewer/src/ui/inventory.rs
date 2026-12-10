@@ -343,6 +343,7 @@ pub enum InvAction {
     /// clipboard too (the asset id rule allows it), else the copy stays in
     /// the viewer (LLFloaterChangeItemThumbnail::onCopyToClipboard).
     ThumbnailCopied {
+        item: Uuid,
         asset: Uuid,
         clipboard: bool,
     },
@@ -1594,7 +1595,7 @@ impl InventoryUi {
         // first: leaving advanced mode puts the quick-search text back
         self.leave_advanced();
         self.search.clear();
-        self.filters = view::Filters::default();
+        self.filters = view::Filters::for_tab(tab);
         self.saved_filters = None;
         self.filters_initialized = true;
         self.links_filter = None;
@@ -1723,7 +1724,8 @@ impl InventoryUi {
         } else if !self.search.is_empty() {
             self.search.clear();
         } else {
-            self.filters = view::Filters::default();
+            // The tab's own defaults: the Worn tab leaves the links out.
+            self.filters = view::Filters::for_tab(self.tab);
             self.saved_filters = None;
             if self.advanced {
                 // Clearing empties the rules; the window stays in advanced mode.
@@ -1796,7 +1798,7 @@ impl InventoryUi {
     /// inventory — Received Items included, whose purchases pile up into
     /// thousands of rows.
     fn result_view(&self) -> bool {
-        !self.search.trim().is_empty() || self.filters.active() || self.links_filter.is_some() || self.tab >= RECEIVED_TAB
+        !self.search.trim().is_empty() || self.filters.active_in(self.tab) || self.links_filter.is_some() || self.tab >= RECEIVED_TAB
     }
 
     /// The list shows one folder flat, the Legacy Viewer's single folder
@@ -2423,7 +2425,7 @@ fn folder_window_contents(
     next_owner_control(ui, p, st);
     ui.add_space(3.0);
     let q = st.search.trim().to_lowercase();
-    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active();
+    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
@@ -4374,7 +4376,8 @@ mod tests {
             let main = st.filters.clone();
             for tab in [2, 3, 4, RECEIVED_TAB] {
                 set_tab(&mut st, &prefs, tab);
-                assert_eq!(&st.filters, prefs.filters_for(tab));
+                // (Worn starts from its own default, links left out)
+                assert_eq!(st.filters, prefs.start_filters(tab));
                 assert_eq!(st.search, if separate_searches { "" } else { "hat" });
                 st.filters.permissions = rules::MODIFY;
                 st.filters.hours = 10 + tab as u32;
