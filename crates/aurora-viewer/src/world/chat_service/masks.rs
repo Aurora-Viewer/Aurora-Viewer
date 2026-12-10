@@ -25,16 +25,17 @@
 //! sent, so every row the service answers passes here before it is shown,
 //! kept as a preview or written to the archive:
 //!
-//! - a row of RLVa's own busy replies (ours, IM_BUSY_AUTO_RESPONSE, one of
-//!   its fixed texts) is left out ([`rlva_reply`]);
+//! - a row of RLVa's own busy replies (ours,
+//!   IM_DO_NOT_DISTURB_AUTO_RESPONSE, one of its fixed texts) is left out
+//!   ([`rlva_reply`]);
 //! - the row of an IM the viewer masked takes the masked text
 //!   ([`Masks::apply`]). The masks are kept in the account's service folder
 //!   ([`MASKS_NAME`]) until their rows come back, at a later login too, and
 //!   then by row id, since every head page brings the row back as sent.
 //!
-//! Aurora's own rule: the LL viewer has no RLVa, and Firestorm's port of
-//! the service filters nothing (it gives the service the masked text as the
-//! original, which no row matches). The file holds no message text: the
+//! Aurora's own rule: the Second Life viewer has no RLVa, and Firestorm's
+//! port of the service filters nothing (it gives the service the masked text
+//! as the original, which no row matches). The file holds no message text: the
 //! resident, the receipt second, the row id once known and the masked line.
 
 use aurora_net::chat_service::{HistoryRow, created_at_seconds};
@@ -45,27 +46,28 @@ use uuid::Uuid;
 pub const MASKS_NAME: &str = "chat_service_rlva_masks.txt";
 /// Its first line.
 const HEADER: &str = "aurora-rlva-masks 1";
-/// IM_BUSY_AUTO_RESPONSE, RlvUtil::sendBusyMessage's dialog.
+/// IM_DO_NOT_DISTURB_AUTO_RESPONSE, RlvUtil::sendBusyMessage's dialog.
 const BUSY_DIALOG: i32 = 20;
 /// The masks kept, the oldest dropped first.
 const MAX_MASKS: usize = 4096;
 /// The service may record an IM up to this long before it was received.
-/// The LL viewer allows 60 s (MAX_DELIVERY_DELAY of
+/// The Second Life viewer allows 60 s (MAX_DELIVERY_DELAY of
 /// llchatservicehistorycore.cpp) for any receipt; a masked IM is an online
 /// one, recorded within a second or two of its arrival in the grid test of
 /// #5246, and a wider window reaches the resident's earlier IMs...
 const MAX_DELIVERY_DELAY: f64 = 20.0;
-/// ... or this long after. The LL viewer allows 5 s (MAX_SERVICE_LEAD); the
-/// receipt is stamped on this computer's grid clock, which a grid test of
-/// #5246 found 2 s behind the service's already: a margin of our own.
+/// ... or this long after. The Second Life viewer allows 5 s
+/// (MAX_SERVICE_LEAD); the receipt is stamped on this computer's grid
+/// clock, which a grid test of #5246 found 2 s behind the service's
+/// already: a margin of our own.
 const MAX_SERVICE_LEAD: f64 = 15.0;
 /// Rows this close are of one moment (a burst): their pairs may cross.
 const SAME_MOMENT: f64 = 5.0;
 
-/// A row of RLVa's own busy replies: ours, an IM_BUSY_AUTO_RESPONSE, with
-/// one of RLVa's fixed texts in any interface language. The do not disturb
-/// response is ours and dialog 20 too, with the resident's own text: it
-/// stays.
+/// A row of RLVa's own busy replies: ours, an
+/// IM_DO_NOT_DISTURB_AUTO_RESPONSE, with one of RLVa's fixed texts in any
+/// interface language. The do not disturb response is ours and dialog 20
+/// too, with the resident's own text: it stays.
 pub fn rlva_reply(row: &HistoryRow, agent: Uuid) -> bool {
     row.from_id == agent && row.dialog == BUSY_DIALOG && crate::world::rlva::legacy_strings::is_busy_reply(&row.message)
 }
