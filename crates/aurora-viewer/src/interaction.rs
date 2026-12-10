@@ -677,6 +677,31 @@ mod tests {
     }
 
     #[test]
+    fn only_a_hud_without_touch_physics_or_disabled_leaves_the_press_to_scripts() {
+        // world_press sends LBUTTON_DOWN / UP to the scripts that took the
+        // button when the HUD has no target (#6228, LLToolPie: neither
+        // touchable nor physical); Disabled still eats the press.
+        let mut w = world();
+        for ev in crate::demo::hud::events() {
+            w.apply(ev);
+        }
+        let props = HashMap::new();
+        let idx = w.objects.index_of_uuid(&crate::demo::hud::object(31, false).full_id).unwrap();
+        assert!(w.objects.worn_on_hud(idx));
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Touch);
+        let o = w.objects.get_mut(idx).unwrap();
+        o.update_flags &= !crate::ui::context::flags::HANDLE_TOUCH;
+        o.click_action = code::NONE;
+        assert!(target(&w, idx, &props).is_none(), "an empty HUD leaves the press to scripts");
+        w.objects.get_mut(idx).unwrap().update_flags |= USE_PHYSICS;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Grab);
+        let o = w.objects.get_mut(idx).unwrap();
+        o.update_flags &= !USE_PHYSICS;
+        o.click_action = code::DISABLED;
+        assert_eq!(target(&w, idx, &props).unwrap().action, Action::Disabled);
+    }
+
+    #[test]
     fn world_click_other_residents_attachment_needs_touch_and_edits_nothing() {
         let mut w = world();
         let (wearer, owner) = w

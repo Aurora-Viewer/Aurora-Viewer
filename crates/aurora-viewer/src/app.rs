@@ -6546,6 +6546,16 @@ impl App {
                 }
                 if let Some(target) = crate::interaction::target(&self.world, idx, &self.interactions.props) {
                     self.activate_object_action(target, idx, point, Some(hud_ray));
+                } else {
+                    // A HUD that is neither touchable nor physical does not
+                    // take the press: LLToolPie::handleLeftClickPick ends in
+                    // LLTool::handleMouseDown (unhandled), and
+                    // LLViewerInput::scanMouse sends the button to the
+                    // scripts that took it, as on the ground below. Vehicles
+                    // rely on it: an empty HUD over the screen keeps the
+                    // click off physical objects and still reaches their
+                    // llTakeControls (#6228).
+                    self.script_click_down((control::LBUTTON_DOWN, control::LBUTTON_UP));
                 }
             }
             return;
