@@ -183,8 +183,9 @@ pub fn posed_bounds(bounds: &[JointBounds], mut matrix: impl FnMut(u8) -> Option
 /// `layered`: listed from the head outwards as a hair is made, the inner
 /// cards on the dark half of the texture, the outer ones on the light half,
 /// then drawn in the Legacy Viewer's triangle order like a mesh asset;
-/// `outer_first`: listed from the outside in.
-fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first: bool) -> super::jobs::FaceGeom {
+/// `outer_first`: listed from the outside in. `long`: down to the waist,
+/// some centimetres off the back of the shells of AURORA_DEMO_SHEER.
+fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first: bool, long: bool) -> super::jobs::FaceGeom {
     let mut face = super::jobs::FaceGeom {
         vertices: Vec::new(),
         indices: Vec::new(),
@@ -201,7 +202,7 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
         .map(|_| {
             // around -x, the back of the head the default camera looks at
             let angle = std::f32::consts::PI + (rand() - 0.5) * 3.4;
-            let radius = 0.11 + 0.09 * rand();
+            let radius = if long { 0.27 } else { 0.11 } + 0.09 * rand();
             (angle, radius, rand(), rand(), rand())
         })
         .collect();
@@ -211,9 +212,12 @@ fn demo_hair_cards(head: Vec3, joint: usize, n: u32, layered: bool, outer_first:
     for (angle, radius, r_width, r_length, r_u) in cards {
         let (out, side) = (Vec3::new(angle.cos(), angle.sin(), 0.0), Vec3::new(-angle.sin(), angle.cos(), 0.0));
         let center = head + Vec3::new(0.0, 0.0, 0.04) + out * radius;
-        let (half_width, top, bottom) = (0.05 + 0.03 * r_width, 0.12, -0.32 - 0.12 * r_length);
+        let bottom = if long { -0.8 } else { -0.32 } - 0.12 * r_length;
+        let (half_width, top) = (0.05 + 0.03 * r_width, 0.12);
+        // (the middle of the radii's range: the inner cards, then the outer)
+        let inner = radius < if long { 0.315 } else { 0.155 };
         let u0 = if layered {
-            (r_u * 2.0).floor() * 0.25 + if radius < 0.155 { 0.0 } else { 0.5 }
+            (r_u * 2.0).floor() * 0.25 + if inner { 0.0 } else { 0.5 }
         } else {
             (r_u * 4.0).floor() * 0.25
         };
@@ -582,6 +586,7 @@ impl super::Scene {
                     demo.cards,
                     demo.layered,
                     demo.outer_first,
+                    demo.long,
                 ))],
             ));
         }
