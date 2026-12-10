@@ -9802,10 +9802,13 @@ impl Backend {
                     &t.depth_ss,
                     occlusion,
                     contact,
+                    glass,
                     il,
+                    open,
                     true,
                     true,
                     soft,
+                    snow_mark,
                 )
             }),
             refl: [
@@ -18698,6 +18701,9 @@ impl Backend {
                 &self.water_effects,
                 &self.stars,
                 &self.milky_way,
+                self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
+                self.fog.as_ref().map(|f| f.ground_view()),
+                self.aurora_map.as_ref().map(|m| &m.view),
             )
         };
         if water_over_wet {
