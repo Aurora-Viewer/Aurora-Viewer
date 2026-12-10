@@ -77,6 +77,13 @@ pub struct AppearanceUi {
     /// The gallery tab as Aurora's showcase (`showcase.rs`) rather than the
     /// Legacy Viewer's tiles: the app sets it from Preferences › Aurora.
     pub showcase: bool,
+    /// The showcase rail and preview widths in logical points; 0 keeps their
+    /// defaults. The app copies them from the settings and saves a change.
+    pub showcase_rail_width: u16,
+    pub showcase_preview_width: u16,
+    /// A showcase width changed this session: save the settings once the
+    /// pointer is up (`app.rs`).
+    pub preferences_dirty: bool,
     pub editing: bool,
     edit_tab: usize,
     search: String,
@@ -2664,6 +2671,23 @@ mod tests {
             let saved = serde_json::to_vec(&settings).expect("save settings");
             let restored: Settings = serde_json::from_slice(&saved).expect("restore settings");
             assert_eq!(restored.appearance_fill_previews, fill);
+        }
+    }
+
+    #[test]
+    fn showcase_widths_default_to_the_layout_and_round_trip() {
+        use crate::settings::Settings;
+        let old: Settings = serde_json::from_str("{}").expect("old settings");
+        assert_eq!((old.showcase_rail_width, old.showcase_preview_width), (0, 0));
+        for (rail, preview) in [(320, 380), (0, 0)] {
+            let settings = Settings {
+                showcase_rail_width: rail,
+                showcase_preview_width: preview,
+                ..Default::default()
+            };
+            let saved = serde_json::to_vec(&settings).expect("save settings");
+            let restored: Settings = serde_json::from_slice(&saved).expect("restore settings");
+            assert_eq!((restored.showcase_rail_width, restored.showcase_preview_width), (rail, preview));
         }
     }
 
