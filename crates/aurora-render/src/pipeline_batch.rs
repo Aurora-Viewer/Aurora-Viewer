@@ -55,6 +55,15 @@ impl Owned {
             },
         }
     }
+
+    /// This description with a fragment entry point no module has, which
+    /// every device refuses (`AURORA_PIPELINE_FOLD_BREAK`, pipeline_fold.rs).
+    pub(super) fn without_fragment_entry(&self) -> Self {
+        Self {
+            fs: Some("fs_absent_for_a_test".to_owned()),
+            ..self.clone()
+        }
+    }
 }
 
 struct Job<'a> {
@@ -126,6 +135,9 @@ impl<'a> Batch<'a> {
             fragment,
             layout,
             desc: Owned {
+                // (named apart from the generic one: pipeline_fold.rs
+                // `note_gpu_error`)
+                label: super::pipeline_fold::folded_label(&desc.label),
                 fold: fold.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
                 ..desc.clone()
             },
