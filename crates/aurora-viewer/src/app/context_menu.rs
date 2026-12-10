@@ -689,6 +689,50 @@ impl App {
 
     pub(super) fn on_ctx_action(&mut self, act: CtxAction) {
         match act {
+            #[cfg(feature = "chat-translation")]
+            CtxAction::OpenChatTranslation => {
+                self.options_ui.open_chat_translation();
+                ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+            }
+            #[cfg(feature = "chat-translation")]
+            CtxAction::EnableChatTranslation(enabled) => {
+                self.settings.chat_translation.enabled = enabled;
+                self.settings.save();
+            }
+            #[cfg(feature = "chat-translation")]
+            CtxAction::SelectChatTranslationProvider { use_deepl } => {
+                let settings = &mut self.settings.chat_translation;
+                if !settings.enabled && !self.demo {
+                    return;
+                }
+                let previous = std::mem::replace(&mut settings.use_deepl, use_deepl);
+                if settings.provider_changed(previous) {
+                    if self.demo {
+                        self.world.chat_translation = crate::chat_translation::Nearby::default();
+                    } else {
+                        self.world.chat_translation.configure(Some(settings), self.net.runtime());
+                        self.settings.save();
+                    }
+                }
+            }
+            #[cfg(feature = "chat-translation")]
+            CtxAction::AutoTranslateNearby(automatic) => {
+                self.settings.chat_translation.automatic_nearby = automatic;
+                self.settings.save();
+            }
+            #[cfg(feature = "chat-translation")]
+            CtxAction::TranslateChatLine { conversation, token, seq } => {
+                let demo = self.demo && std::env::var_os("AURORA_DEMO_CHAT_TRANSLATION").is_some();
+                if !demo && self.settings.chat_translation.use_deepl && conversation.is_some() {
+                    return;
+                }
+                self.world
+                    .chat_translation
+                    .configure((!self.demo).then_some(&self.settings.chat_translation), self.net.runtime());
+                if !self.demo || demo {
+                    self.world.translate_chat_line(conversation, token, seq, demo);
+                }
+            }
             CtxAction::ObjectProfile(id) => self.open_object_profile(id),
             CtxAction::FindInInventory(id) => self.show_rezzed_in_inventory(id),
             CtxAction::SaveAs(id, format) => self.open_object_export(id, format),

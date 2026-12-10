@@ -37,6 +37,7 @@ aurora-render = { version = "0.1.0", path = "../aurora-render" }
 aurora-voice = { version = "0.1.0", path = "../aurora-voice" }
 aurora-version = { version = "0.1.0", path = "../aurora-version" }
 crossbeam-channel = "0.5.17"
+whatlang = { version = "0.18.0", optional = true }
 directories = "6.0.0"
 # experimental: only makes egui::theme public (the text fields' size, theme.rs)
 egui = { version = "0.37.0", features = ["experimental", "monochrome_emoji_fonts", "persistence"] }
@@ -202,6 +203,8 @@ xr-static-loader = ["aurora-render/xr-static-loader"]
 # NVIDIA DLSS (aurora-render dlss.rs), from files the user installs (Linux,
 # Windows x86-64); off by default (docs/DLSS.md)
 dlss = ["aurora-render/dlss"]
+# The cloud translation prototype for explicitly opted-in, private builds.
+chat-translation = ["dep:whatlang"]
 
 # libmimalloc-sys is never named in the sources: it is listed only to hold
 # the version mimalloc builds (see the comment above its line)

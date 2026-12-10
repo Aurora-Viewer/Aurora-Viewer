@@ -84,6 +84,8 @@ mod popout;
 pub mod previews;
 mod reorder;
 pub(crate) mod shortcuts;
+#[cfg(feature = "chat-translation")]
+mod translation;
 pub use reorder::Demo as ReorderDemo;
 pub(crate) mod select;
 pub(crate) mod sidebar;
@@ -135,6 +137,8 @@ enum ChatField {
 
 #[derive(Default)]
 pub struct ChatUi {
+    #[cfg(feature = "chat-translation")]
+    pub(crate) translation: translation::Controls,
     /// Keyboard events for the next nearby line when two sends share a frame.
     deferred_bar_input: Vec<egui::Event>,
     pub input: String,
@@ -3105,7 +3109,13 @@ fn tool_resp(ui: &mut egui::Ui, p: &Palette, icons: &super::icons::Icons, icon: 
         ui.painter().rect_filled(rect, radius, p.raised);
     }
     if let Some(t) = icons.get(icon) {
-        let tint = if resp.hovered() || active { p.ink } else { p.muted };
+        let tint = if cfg!(feature = "chat-translation") && icon == "language" {
+            p.indigo_light
+        } else if resp.hovered() || active {
+            p.ink
+        } else {
+            p.muted
+        };
         let r = egui::Rect::from_center_size(rect.center(), egui::vec2(18.0, 18.0));
         ui.painter().image(
             t.id(),
@@ -3737,6 +3747,10 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             None => (None, w.chat_clock),
         },
     };
+    #[cfg(feature = "chat-translation")]
+    let conversation = st.selected;
+    #[cfg(feature = "chat-translation")]
+    let translation_controls = &st.translation;
     let menu = ui.layer_id().id.with(("chat_line_menu", st.selected));
     let paused = line_menu::is_open(ui.ctx(), menu);
     if paused && !view.is_paused() {
@@ -3860,6 +3874,16 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                         Rows::Classic(_) => draw_line(ui, &mut env, line, row.look, mark),
                         Rows::Thread(th) => thread::draw(ui, &mut env, th, line, row.look, mark, painted),
                     }
+                    #[cfg(feature = "chat-translation")]
+                    translation::message(
+                        ui,
+                        &env,
+                        translation_controls,
+                        conversation,
+                        line,
+                        (clock.token, clock.first + row.line as u64),
+                        if matches!(&rows, Rows::Thread(_)) { thread::GUTTER } else { 26.0 },
+                    );
                     ui.set_opacity(opacity);
                 };
                 // a blocked resident's line, kept in the history: greyed
@@ -5051,6 +5075,10 @@ fn classic_pane(
                 let b = tool_resp(ui, p, icons, "gif", st.gif_open).on_hover_text(aurora_i18n::tr!("ui-chat-gif"));
                 gif_btn = Some(b.rect);
                 gif_picker::button(&b, p, st);
+            }
+            #[cfg(feature = "chat-translation")]
+            if st.translation.visible_in(st.selected) && world.can_translate_conversation(st.selected) {
+                translation::toolbar(ui, p, icons, &st.translation, &world.chat_translation, st.selected.is_none());
             }
             // leave exactly the send button + spacing (else the row overflows
             // and the resizable window grows every frame)

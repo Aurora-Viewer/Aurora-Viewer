@@ -299,6 +299,16 @@ license, and gives the license texts and the copyright notices their authors
 ask to keep; the viewer shows it in Help › About, Libraries tab. It is
 generated from `Cargo.lock` by `scripts/third-party-licenses.ps1`.
 
+The optional chat translation prototype uses Whatlang for language
+identification. Its MIT notice includes the upstream language-data
+attribution. The Azure request and Nearby Chat behaviour follow the Second
+Life viewer's `newview/lltranslate.cpp` and `newview/llviewermessage.cpp`,
+with the Nearby Chat path also checked in Firestorm (Copyright
+(C) 2010, Linden Research, Inc., originally LGPL 2.1 only).
+`crates/aurora-viewer/src/chat_translation/azure.rs` keeps these notices.
+See [Chat translation](docs/CHAT_TRANSLATION.md) for the build option and
+the separate Microsoft service terms.
+
 That list includes the native code some crates compile into the viewer, with
 its own notices: OpenJPEG (`openjpeg-sys`, BSD-2-Clause), libvorbis with the
 aoTuV tuning and libogg (`aotuv_lancer_vorbis_sys`, `ogg_next_sys`,

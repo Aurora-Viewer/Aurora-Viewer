@@ -431,6 +431,8 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 conversation_rows(cx);
             });
             link_previews(cx);
+            #[cfg(feature = "chat-translation")]
+            chat_translation(cx);
             gifs(cx);
         }
         1 => notifications(cx),
@@ -857,6 +859,140 @@ fn videos(cx: &mut Cx) {
                 },
             );
         });
+    });
+}
+
+#[cfg(feature = "chat-translation")]
+fn chat_translation(cx: &mut Cx) {
+    use crate::ui::widgets;
+    use aurora_i18n::tr;
+    let p = cx.p;
+    cx.group(tr!("ui-options-chat-translation"), |cx| {
+        let previous_provider = cx.s.chat_translation.use_deepl;
+        cx.toggle(tr!("ui-options-chat-translation-on"), "", &field!(chat_translation.enabled));
+        cx.greyed(!cx.s.chat_translation.enabled);
+        cx.choice(
+            tr!("ui-options-chat-translation-provider"),
+            tr!("ui-options-chat-translation-provider-hint"),
+            &field!(chat_translation.use_deepl),
+            &[(true, "DeepL", true), (false, "Azure", true)],
+        );
+        cx.s.chat_translation.provider_changed(previous_provider);
+        let use_deepl = cx.s.chat_translation.use_deepl;
+        cx.note(if use_deepl {
+            tr!("ui-options-chat-translation-deepl-disclosure")
+        } else {
+            tr!("ui-options-chat-translation-cloud-disclosure")
+        });
+        if use_deepl {
+            cx.note(tr!("ui-chat-translation-deepl-allowance"));
+        }
+        if !use_deepl {
+            cx.toggle(
+                tr!("ui-options-chat-translation-auto"),
+                tr!("ui-options-chat-translation-auto-hint"),
+                &field!(chat_translation.automatic_nearby),
+            );
+        }
+        let default_target = cx.s.chat_translation.default_target();
+        cx.row(
+            tr!("ui-options-chat-translation-target"),
+            if use_deepl {
+                tr!("ui-options-chat-translation-deepl-target")
+            } else {
+                tr!("ui-options-chat-translation-target-hint")
+            },
+            &field!(chat_translation.target),
+            |ui, s| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.chat_translation.target)
+                        .hint_text(tr!("ui-options-chat-translation-follow", code = default_target))
+                        .char_limit(24)
+                        .desired_width(super::super::COMBO_W),
+                )
+                .changed()
+            },
+        );
+        if use_deepl {
+            cx.wide().row(
+                tr!("ui-options-chat-translation-deepl-key"),
+                "",
+                &field!(chat_translation.deepl_key),
+                |ui, s| {
+                    let changed = ui
+                        .add(
+                            egui::TextEdit::singleline(&mut s.chat_translation.deepl_key)
+                                .password(true)
+                                .char_limit(256)
+                                .desired_width(super::super::COMBO_W),
+                        )
+                        .changed();
+                    if widgets::action_button(
+                        ui,
+                        &p,
+                        "external-link",
+                        tr!("ui-options-chat-translation-deepl-setup"),
+                        widgets::ActionKind::Flat,
+                        egui::vec2(0.0, 24.0),
+                    )
+                    .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab("https://www.deepl.com/en/developers"));
+                    }
+                    changed
+                },
+            );
+            if cx.s.chat_translation.enabled && !cx.s.chat_translation.ready() {
+                cx.note(tr!("ui-options-chat-translation-deepl-incomplete"));
+            }
+            return;
+        }
+        cx.wide().row(
+            tr!("ui-options-chat-translation-key"),
+            "",
+            &field!(chat_translation.azure_key),
+            |ui, s| {
+                let changed = ui
+                    .add(
+                        egui::TextEdit::singleline(&mut s.chat_translation.azure_key)
+                            .password(true)
+                            .char_limit(256)
+                            .desired_width(super::super::COMBO_W),
+                    )
+                    .changed();
+                if widgets::action_button(
+                    ui,
+                    &p,
+                    "external-link",
+                    tr!("ui-options-chat-translation-setup"),
+                    widgets::ActionKind::Flat,
+                    egui::vec2(0.0, 24.0),
+                )
+                .clicked()
+                {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(
+                        "https://learn.microsoft.com/azure/ai-services/translator/how-to/create-translator-resource",
+                    ));
+                }
+                changed
+            },
+        );
+        cx.row(
+            tr!("ui-options-chat-translation-region"),
+            tr!("ui-options-chat-translation-region-hint"),
+            &field!(chat_translation.azure_region),
+            |ui, s| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut s.chat_translation.azure_region)
+                        .char_limit(64)
+                        .desired_width(100.0),
+                )
+                .changed()
+            },
+        );
+        if cx.s.chat_translation.enabled && !cx.s.chat_translation.ready() {
+            cx.note(tr!("ui-options-chat-translation-incomplete"));
+        }
     });
 }
 
