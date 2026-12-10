@@ -9,9 +9,11 @@
 //! ones it did not use; on an Intel integrated GPU at Medium, 28.9 fps with
 //! the ray tracer's and the sun shadows' paths, 34.8 without). Three paths
 //! follow the settings ([`ShaderPaths::SETTINGS`]: the soft shadows, the
-//! ray tracer's, the sun's shadows; renderer.rs `settings_paths`), the
-//! others the frames: they are compiled out once no frame has used them for
-//! a while ([`PathUse`]). A path a frame or the settings need again is
+//! ray tracer's, the sun's shadows; renderer.rs `paths_of`), the others the
+//! frames: they are compiled out once no frame has used them for a while
+//! ([`PathUse`]). A start compiles the paths its settings draw with and no
+//! others ([`ShaderPaths::at_start`]): every path cost a first start four
+//! times the work, half of it the sea's, for sets no frame drew with. A path a frame or the settings need again is
 //! compiled back at once, on the pipeline worker (renderer.rs
 //! `apply_settings`). Until it is there, its feature is not
 //! drawn, as a soft shadow waits for its pipelines: each path is ANDed into
@@ -55,7 +57,7 @@ impl ShaderPaths {
     /// `soft_path`).
     pub(crate) const SOFT: Self = Self(1 << 8);
     pub(crate) const ALL: Self = Self((1 << 9) - 1);
-    /// The paths the settings decide, not the frames' use.
+    /// The paths only the settings decide, never the frames' use.
     pub(crate) const SETTINGS: Self = Self(Self::SOFT.0 | Self::SHADOW.0 | Self::TRACED.0);
 
     /// Each path, its constant in common.wgsl and its name in the log.
@@ -150,6 +152,20 @@ impl ShaderPaths {
         s
     }
 
+    /// The paths a renderer's first pipelines are compiled with, where its
+    /// settings draw with `settings`.
+    pub(crate) fn at_start(settings: Self) -> Self {
+        Self::for_start(settings, cfg!(target_os = "macos"), hold_from_env().unwrap_or(HOLD))
+    }
+
+    /// [`Self::at_start`] apart from the system and the environment:
+    /// `every`, where a compiler may refuse a set without some paths and
+    /// take long to say so (Apple's, on an M5); the frames' use then says
+    /// which can go, as everywhere before.
+    fn for_start(settings: Self, every: bool, hold: Duration) -> Self {
+        if every || hold == Duration::MAX { Self::ALL } else { settings }
+    }
+
     /// The paths' names for the log: "all", "none" or a list.
     pub(crate) fn names(self) -> String {
         match self {
@@ -221,26 +237,39 @@ fn hold_from_env() -> Option<Duration> {
 /// noted: they are held from the start only, and kept with the others
 /// (`keep_all`).
 pub(crate) struct PathUse {
-    last: [Instant; 9],
+    last: [Option<Instant>; 9],
     hold: Duration,
 }
 
 impl PathUse {
-    /// Every path used `now`: the first pipelines have them all, the
-    /// unused ones go once the hold is over.
-    pub(crate) fn new(now: Instant) -> Self {
-        Self::with_hold(now, hold_from_env().unwrap_or(HOLD))
+    /// The paths of `start`, those of the first pipelines
+    /// ([`ShaderPaths::at_start`]), used `now`: the ones no frame uses go
+    /// once the hold is over. `keep_all`: the driver refused a first set
+    /// without some paths ([`Self::keep_all`]).
+    pub(crate) fn new(start: ShaderPaths, now: Instant, keep_all: bool) -> Self {
+        let mut used = Self::started_with(start, now, hold_from_env().unwrap_or(HOLD));
+        if keep_all {
+            used.keep_all();
+        }
+        used
     }
 
+    fn started_with(start: ShaderPaths, now: Instant, hold: Duration) -> Self {
+        let mut used = Self { last: [None; 9], hold };
+        used.note(start, now);
+        used
+    }
+
+    #[cfg(test)]
     fn with_hold(now: Instant, hold: Duration) -> Self {
-        Self { last: [now; 9], hold }
+        Self::started_with(ShaderPaths::ALL, now, hold)
     }
 
     /// `used` is needed `now`.
     pub(crate) fn note(&mut self, used: ShaderPaths, now: Instant) {
         for (i, (path, ..)) in ShaderPaths::PATHS.iter().enumerate() {
             if used.contains(*path) {
-                self.last[i] = now;
+                self.last[i] = Some(now);
             }
         }
     }
@@ -253,13 +282,16 @@ impl PathUse {
     }
 
     /// The paths the frames want `now`: those used within the hold (all of
-    /// them during the first hold, and once `keep_all`: a set that is
-    /// [`ShaderPaths::ALL`] is kept whatever the settings).
+    /// them once `keep_all`: a set that is [`ShaderPaths::ALL`] is kept
+    /// whatever the settings).
     pub(crate) fn wanted(&self, now: Instant) -> ShaderPaths {
+        if self.hold == Duration::MAX {
+            return ShaderPaths::ALL;
+        }
         ShaderPaths::PATHS
             .iter()
             .zip(self.last)
-            .filter(|(_, last)| now.saturating_duration_since(*last) < self.hold)
+            .filter(|(_, last)| last.is_some_and(|last| now.saturating_duration_since(last) < self.hold))
             .fold(ShaderPaths::NONE, |set, ((path, ..), _)| set | *path)
     }
 }
@@ -365,6 +397,31 @@ mod tests {
         // needed again: at once
         used.note(ShaderPaths::MIRROR, t0 + Duration::from_secs(20));
         assert_eq!(used.wanted(t0 + Duration::from_secs(20)), ShaderPaths::MIRROR);
+    }
+
+    #[test]
+    fn a_start_with_the_settings_paths_wants_no_other_set() {
+        let t0 = Instant::now();
+        let start = ShaderPaths::SHADOW | ShaderPaths::PROBE;
+        let mut used = PathUse::started_with(start, t0, Duration::from_secs(10));
+        // nothing the start left out is asked for until a frame uses it
+        assert_eq!(used.wanted(t0), start);
+        used.note(ShaderPaths::MIRROR, t0 + Duration::from_secs(1));
+        assert_eq!(used.wanted(t0 + Duration::from_secs(1)), start | ShaderPaths::MIRROR);
+        assert_eq!(used.wanted(t0 + Duration::from_secs(10)), ShaderPaths::MIRROR);
+        // refused by the driver: every path, as a set that failed later
+        used.keep_all();
+        assert_eq!(used.wanted(t0 + Duration::from_secs(10)), ShaderPaths::ALL);
+    }
+
+    #[test]
+    fn the_start_takes_every_path_where_asked() {
+        let lean = ShaderPaths::SHADOW | ShaderPaths::PROBE;
+        assert_eq!(ShaderPaths::for_start(lean, false, HOLD), lean);
+        // Apple's compiler refused sets without some paths (M5)
+        assert_eq!(ShaderPaths::for_start(lean, true, HOLD), ShaderPaths::ALL);
+        // AURORA_SHADER_PATHS=all
+        assert_eq!(ShaderPaths::for_start(lean, false, Duration::MAX), ShaderPaths::ALL);
     }
 
     #[test]
