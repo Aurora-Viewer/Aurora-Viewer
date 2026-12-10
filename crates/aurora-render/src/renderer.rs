@@ -21059,7 +21059,7 @@ mod tests {
 
     #[test]
     fn the_start_compiles_the_paths_its_settings_draw() {
-        let off = RenderSettings {
+        let mut off = RenderSettings {
             shadow_resolution: 0,
             ssao: 0,
             contact_shadows: false,
@@ -21067,6 +21067,7 @@ mod tests {
             soft_shadows: false,
             ..Default::default()
         };
+        off.water_effects.enabled = false;
         // (the probes are in every view of the world)
         let untraced = RayTracing::default();
         assert_eq!(paths_of(untraced, &off), ShaderPaths::PROBE);
