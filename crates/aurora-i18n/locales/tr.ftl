@@ -13335,7 +13335,6 @@ water-effects-title = Su
 water-effects-enabled = Gelişmiş su efektleri
 water-effects-help = Bölge suyu için yerel su efektleri. Nesneler ve avatarlar simülatör fiziğini korur.
 water-effects-quality = Efekt kalitesi
-water-effects-quality-help = Etkileşim mesafesini, simülasyon ayrıntısını ve damlacık ile kabarcık sayısını denetler. Tek tek yapılan seçimler korunur.
 water-effects-waves = Geometrik dalgalar
 water-effects-shore = Sahil köpüğü
 water-effects-contact = Nesnelerin etrafında köpük
