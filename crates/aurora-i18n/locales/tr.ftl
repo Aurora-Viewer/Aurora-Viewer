@@ -4846,7 +4846,6 @@ media-plugins-page-waiting = Medya eklentileri indiriliyor: %{ $percent }
 media-plugins-page-failed = Medya eklentileri henüz indirilemedi (Tercihler › Ses ve sesli sohbet › Medya)
 media-plugins-page-offer = Web sayfaları ve medya için Aurora'nın web ve medya desteği gerekir (yaklaşık { $size } MB).
 media-plugins-consent-title = Web ve medya desteği indirilsin mi?
-media-plugins-consent = Web sayfaları (profiller, arama, web tarayıcısı) ve nesnelerdeki medya için Aurora'nın web ve medya desteği gerekir: yaklaşık { $size } MB, GitHub'dan bir kez indirilir ve bu bilgisayarda saklanır.
 media-plugins-consent-later = Şimdi Değil
 media-plugins-consent-later-hint = Daha sonra Tercihler › Ses ve sesli sohbet › Medya bölümünden veya bir web sayfasının ya da medyanın görüneceği yerden indirebilirsiniz.
 common-inventory = Envanter

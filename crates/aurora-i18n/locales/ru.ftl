@@ -4981,7 +4981,6 @@ media-plugins-page-waiting = Загрузка медиаплагинов: { $per
 media-plugins-page-failed = Медиаплагины пока не удалось загрузить («Настройки → Звук и голос → Медиа»)
 media-plugins-page-offer = Для веб-страниц и медиа нужны плагины Aurora, около { $size } МБ.
 media-plugins-consent-title = Загрузить поддержку веб-страниц и медиа?
-media-plugins-consent = Для веб-страниц (профилей, поиска, браузера) и медиа на объектах нужны плагины Aurora. Один раз загрузится около { $size } МБ с GitHub, затем плагины будут храниться на компьютере.
 media-plugins-consent-later = Не сейчас
 media-plugins-consent-later-hint = Плагины можно загрузить позже в разделе «Настройки → Звук и голос → Медиа» или при открытии веб-страницы или медиа.
 common-inventory = Инвентарь

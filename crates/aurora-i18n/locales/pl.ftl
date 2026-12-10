@@ -4938,7 +4938,6 @@ media-plugins-page-waiting = Pobieranie wtyczek multimedialnych: { $percent }%
 media-plugins-page-failed = Nie udało się jeszcze pobrać wtyczek multimedialnych (Ustawienia › Dźwięk i głos › Media)
 media-plugins-page-offer = Strony WWW i media wymagają obsługi WWW i mediów przeglądarki Aurora (ok. { $size } MB).
 media-plugins-consent-title = Pobrać obsługę WWW i mediów?
-media-plugins-consent = Strony WWW (profile, wyszukiwarka, przeglądarka internetowa) i media na obiektach wymagają obsługi WWW i mediów przeglądarki Aurora: ok. { $size } MB, pobierane raz z GitHub i przechowywane na tym komputerze.
 media-plugins-consent-later = Nie teraz
 media-plugins-consent-later-hint = Można ją pobrać później w Ustawienia › Dźwięk i głos › Media albo tam, gdzie miałaby się pojawić strona WWW lub media.
 common-inventory = Szafa

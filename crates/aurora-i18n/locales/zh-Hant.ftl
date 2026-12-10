@@ -4834,7 +4834,6 @@ media-plugins-page-waiting = 正在下載媒體外掛：{ $percent } %
 media-plugins-page-failed = 媒體外掛尚未下載完成（偏好設定 › 聲音與語音 › 媒體）
 media-plugins-page-offer = 網頁與媒體需要 Aurora 的網頁與媒體支援（約 { $size } MB）。
 media-plugins-consent-title = 下載網頁與媒體支援？
-media-plugins-consent = 網頁（個人檔案、搜尋、網頁瀏覽器）與物件上的媒體需要 Aurora 的網頁與媒體支援：約 { $size } MB，從 GitHub 下載一次並儲存在本機。
 media-plugins-consent-later = 以後再說
 media-plugins-consent-later-hint = 您可以稍後在“偏好設定 › 聲音與語音 › 媒體”中下載，或在網頁/媒體要顯示的位置下載。
 common-inventory = 庫存

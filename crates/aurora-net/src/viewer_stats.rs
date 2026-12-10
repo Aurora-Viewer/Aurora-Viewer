@@ -89,6 +89,9 @@ pub struct ViewerSide {
     /// Metres of the simulator's corrections of our avatar of more than
     /// half a metre, since the start (AGENT_POSITION_SNAP).
     pub position_snaps: f64,
+    /// The viewer installs its own updates (the report's `missing_updater`
+    /// is its opposite; the Second Life viewer: built with Velopack).
+    pub installs_updates: bool,
 }
 
 /// The machine, read once by the viewer.
@@ -506,8 +509,11 @@ pub fn body(v: &ViewerSide, n: &NetCounters, sim_fps: f64, unix_now: i64, region
         "failed_resends" => int(n.failed_resends),
         "off_circuit" => int(n.off_circuit),
         "invalid" => int(n.invalid),
-        // Aurora updates itself (the Legacy Viewer: true without Velopack)
-        "missing_updater" => false,
+        // the Second Life viewer: false in a build with its updater
+        // (LL_VELOPACK), true without it. Aurora's updater installs a
+        // published release on Windows and Linux; macOS, a development
+        // build or a package manager's viewer has none (#5841)
+        "missing_updater" => !v.installs_updates,
     };
     let mut misc = Map::new();
     if cfg!(windows) {
