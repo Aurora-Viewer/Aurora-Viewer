@@ -1,6 +1,6 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   [Firestorm] newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
 //   newview/llpanelpresetscamerapulldown.cpp,
 //   newview/llpanelpresetscamerapulldown.h,
 //   newview/llpanelpresetspulldown.cpp, newview/llpanelpresetspulldown.h,
@@ -8,6 +8,9 @@
 //   newview/llstatusbar.h
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/skins/default/xui/en/menu_hide_navbar.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1027,6 +1030,13 @@ fn traffic(ui: &mut egui::Ui, p: &Palette, icons: &Icons, st: &StatusInfo, rect:
 /// LLPanelPresetsCameraPulldown), what the island shows (its status bar's
 /// menu, menu_hide_navbar.xml, the last item shown staying), hiding the
 /// interface, the bars' buttons.
+///
+/// "Show the L$ balance" too (#5426): Firestorm's whole status bar opens
+/// menu_hide_navbar.xml on a right click (LLStatusBar::handleRightMouseDown,
+/// indra/newview/llstatusbar.cpp), its "Show Currency Balance"
+/// (FSShowCurrencyBalanceInStatusbar) included, so a hidden balance comes
+/// back from a right click on the clock or the latency beside where it was,
+/// not only from the online status picture's menus.
 fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, island: Rect, action: &mut BarAction) {
     // Split controls expose their own functional properties; the old aggregate's
     // cross-field visibility choices belong to interface customization instead.
@@ -1037,6 +1047,12 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
             "bar_fps" => graphics_menu(ui, p, panels, st, island, action),
             "bar_clock" => clock_menu(ui, p, st, action),
             _ => {}
+        }
+        if readout_target(&target) {
+            if matches!(target.as_str(), "bar_fps" | "bar_clock") {
+                menu::separator(ui, p);
+            }
+            super::balance_switch(ui, p, st, action);
         }
         return;
     }
@@ -1091,6 +1107,8 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
     ) {
         *action = BarAction::NetStats(!st.net_stats);
     }
+    // the status bar's menu has the balance's switch beside the readouts'
+    super::balance_switch(ui, p, st, action);
     menu::separator(ui, p);
     if super::interface_item(ui, p, st) {
         *action = BarAction::ToggleInterface;
@@ -1099,6 +1117,14 @@ fn system_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusI
         *action = BarAction::ToggleImmersive;
     }
     crate::ui::toolbar::native_context::fallback(ui, p);
+}
+
+/// The split controls of the status bar's readouts (clock, latency, frame
+/// rate, traffic), whose right click carries "Show the L$ balance" as
+/// Firestorm's status bar does (`system_menu`); the media buttons keep
+/// their own menus.
+fn readout_target(command: &str) -> bool {
+    matches!(command, "bar_clock" | "bar_ping" | "bar_fps" | "bar_network")
 }
 
 fn graphics_menu(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusInfo, island: Rect, action: &mut BarAction) {
@@ -1875,6 +1901,20 @@ pub(crate) mod tests {
         };
         st.net_stats = false;
         assert_eq!(items(&st), vec![Item::Clock]);
+    }
+
+    /// "Show the L$ balance" on the right click of the status bar's
+    /// readouts (#5426), as on Firestorm's whole status bar: the clock, the
+    /// latency, the frame rate and the traffic curve carry it, the media
+    /// buttons keep their own menus.
+    #[test]
+    fn the_readouts_right_click_carries_the_balance_switch() {
+        for command in ["bar_clock", "bar_ping", "bar_fps", "bar_network"] {
+            assert!(readout_target(command), "{command}");
+        }
+        for command in ["bar_media", "bar_music", "bar_volume", "bar_status", "bar_balance", "bar_system"] {
+            assert!(!readout_target(command), "{command}");
+        }
     }
 
     /// The balance hidden (#1340): the account island keeps the picture
