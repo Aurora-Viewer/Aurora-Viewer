@@ -2426,8 +2426,13 @@ var<private> layer_lamp_share: f32;
 const STRAND_REACH: vec2<f32> = vec2<f32>(0.2, 0.4);
 const STRAND_LEAST: f32 = 1e-3;
 
+// The guide holds two see-through surfaces a pixel: the nearest one in its
+// upper half and, of the rigged ones, the furthest in its lower half
+// (rt_lights.wgsl `cs_layer_direct`): the top a hair hangs before, the
+// strands against a neck. A fragment takes what was traced on the one it
+// is of; one between the two, theirs by how near each is.
 fn read_layer_direct(frag: vec2<f32>, dist: f32) {
-    let size = vec2<i32>(textureDimensions(layer_direct_tex));
+    let size = vec2<i32>(textureDimensions(layer_direct_tex)) / vec2<i32>(1, 2);
     let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
     let f = fract(at);
@@ -2441,34 +2446,38 @@ fn read_layer_direct(frag: vec2<f32>, dist: f32) {
     // The legacy AO buffer is spatially filtered. Filter its samples on this
     // receiver too, including near its edge where the next pixel is the floor.
     let border = select(0, 1, !fiber_direct && frame_misc().x > 0.5 && frame_misc().x < 1.5);
-    for (var y = -border; y <= 1+border; y++) {
-        for (var x = -border; x <= 1+border; x++) {
-            let pos = vec2<i32>(x,y);
-            let q = clamp(base + pos, vec2<i32>(0), size - 1);
-            let packed = textureLoad(layer_direct_tex, q, 0);
-            if (packed.x == 0u || ((packed.w & 1u) != 0u) != fiber_direct) { continue; }
-            let there = bitcast<f32>(packed.x);
-            let on = layer_on_surface(dist, there);
-            let offset = abs(vec2<f32>(pos) - f);
-            let local = unpack4x8unorm(packed.z);
-            let wide = max(vec2<f32>(0.0), 2.0 - offset);
-            let aw = wide.x * wide.y * on;
-            ao += local.w * aw;
-            ao_weights += aw;
-            let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
-            let w = bilinear.x * bilinear.y * on;
-            sun += unpack4x8unorm(packed.y) * w;
-            weights += w;
-            // (the second bit: `AURORA_RT_AB`'s `strands` taken out)
-            var strand = 0.0;
-            if (fiber_direct && (packed.w & 2u) == 0u && bilinear.x * bilinear.y > 0.0) {
-                strand = 1.0 - smoothstep(STRAND_REACH.x, STRAND_REACH.y, abs(there - dist));
-                lamp_share = max(lamp_share, strand);
-            }
-            let lw = bilinear.x * bilinear.y * max(on, STRAND_LEAST * strand);
-            lamps += local.rgb * lw;
-            lamp_weights += lw;
+    let side = 2 + 2 * border;
+    let near = side * side;
+    for (var k = 0; k < near + select(0, near, fiber_direct); k++) {
+        // (most fragments lie on the nearest surface)
+        if (k == near && weights > 0.999) { break; }
+        let pos = vec2<i32>(k % side, (k / side) % side) - border;
+        let q = clamp(base + pos, vec2<i32>(0), size - 1) + vec2<i32>(0, select(0, size.y, k >= near));
+        let packed = textureLoad(layer_direct_tex, q, 0);
+        if (packed.x == 0u || ((packed.w & 1u) != 0u) != fiber_direct) { continue; }
+        let there = bitcast<f32>(packed.x);
+        let on = layer_on_surface(dist, there);
+        let offset = abs(vec2<f32>(pos) - f);
+        let local = unpack4x8unorm(packed.z);
+        let wide = max(vec2<f32>(0.0), 2.0 - offset);
+        let aw = wide.x * wide.y * on;
+        ao += local.w * aw;
+        ao_weights += aw;
+        let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
+        let w = bilinear.x * bilinear.y * on;
+        sun += unpack4x8unorm(packed.y) * w;
+        weights += w;
+        // (the second bit: `AURORA_RT_AB`'s `strands` taken out)
+        var strand = 0.0;
+        if (fiber_direct && (packed.w & 2u) == 0u && bilinear.x * bilinear.y > 0.0) {
+            let gap = abs(there - dist);
+            strand = 1.0 - smoothstep(STRAND_REACH.x, STRAND_REACH.y, gap);
+            lamp_share = max(lamp_share, strand);
+            strand *= SCREEN_LAYER_REACH / max(gap, SCREEN_LAYER_REACH);
         }
+        let lw = bilinear.x * bilinear.y * max(on, STRAND_LEAST * strand);
+        lamps += local.rgb * lw;
+        lamp_weights += lw;
     }
     layer_lamp_share = max(lamp_share, min(weights, 1.0));
     if (lamp_weights > 0.0) {

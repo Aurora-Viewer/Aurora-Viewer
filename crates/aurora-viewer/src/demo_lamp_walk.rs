@@ -28,13 +28,19 @@
 //! lamps' shadows on blended hair and clothes (AURORA_DEMO_HAIR_CARDS,
 //! AURORA_DEMO_SHEER; aurora-render rt_lights.wgsl `cs_layer_direct`).
 //!
+//! AURORA_DEMO_LAMP_WALK=back: the same view, and one lamp behind it, to
+//! the left: the shadow of the hair on the clothes under it. `beam`: that
+//! lamp a projector turned to the avatar.
+//!
 //! An automated capture holds the view (`view`) as AURORA_DEMO_LAMP_ROWS's:
 //! from behind the lamps, at the wall. AURORA_DEMO_CAM replaces it.
 
 use super::{HANDLE, height, prim, shape, te};
 use aurora_net::NetEvent;
 use aurora_net::objects::ObjectUpdate;
+use aurora_prim::extra::LightImageParams;
 use aurora_prim::params::{LL_PCODE_PATH_CIRCLE, LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE_HALF, LL_PCODE_PROFILE_SQUARE};
+use aurora_prim::te::BLANK_TEXTURE;
 use aurora_prim::{ExtraParams, LightParams};
 use glam::{Quat, Vec3};
 
@@ -77,6 +83,9 @@ const RING_BAR: (f32, f32) = (1.6, 0.06);
 /// Its view: how far behind the avatar, how far to its right, and how high
 /// the eye and the target are over the ground (m).
 const RING_VIEW: (f32, f32, f32, f32) = (1.0, 0.25, 1.75, 1.45);
+/// The lamp of `back`: how far behind the avatar, how far to its left, and
+/// how high over the ground (m).
+const BACK_LAMP: Vec3 = Vec3::new(1.6, 1.4, 2.2);
 /// The way the avatar faces at the start of the demo.
 const FACING: Vec3 = Vec3::new(0.8, 0.4, 0.0);
 
@@ -90,6 +99,15 @@ enum Scene {
     Slats,
     /// Lamps and bars about the avatar, which stands.
     Ring,
+    /// One lamp behind the avatar, which stands: whether it is a projector.
+    Back(bool),
+}
+
+impl Scene {
+    /// Whether the avatar stands, seen from close behind.
+    fn stands(self) -> bool {
+        matches!(self, Scene::Ring | Scene::Back(_))
+    }
 }
 
 fn scene() -> Option<Scene> {
@@ -100,6 +118,8 @@ fn scene() -> Option<Scene> {
         "crease-low" => Some(Scene::Crease(true)),
         "slats" => Some(Scene::Slats),
         "ring" => Some(Scene::Ring),
+        "back" => Some(Scene::Back(false)),
+        "beam" => Some(Scene::Back(true)),
         _ => None,
     }
 }
@@ -118,8 +138,8 @@ fn layout() -> (Vec3, Vec3, f32) {
         .map_or(Vec3::new(132.0, 126.0, 0.0), |p| Vec3::new(p[0], p[1], 0.0));
     // (app/double_click.rs `demo_rt_walk_steps`)
     let along = Vec3::new(8.0, 1.0, 0.0).normalize();
-    // (`ring` stands about the start)
-    let middle = start + along * if scene() == Some(Scene::Ring) { 0.0 } else { 4.0 };
+    // (`ring` and `back` stand about the start)
+    let middle = start + along * if scene().is_some_and(Scene::stands) { 0.0 } else { 4.0 };
     (start, along, height(middle.x, middle.y))
 }
 
@@ -146,7 +166,7 @@ fn view_from(start: Vec3, along: Vec3, level: f32, scene: Scene) -> (Vec3, Vec3)
         let up = if low { -CREASE_VIEW.1 } else { CREASE_VIEW.1 };
         return (target - left * (CREASE.2 + CREASE_VIEW.0) + Vec3::Z * up, target);
     }
-    if scene == Scene::Ring {
+    if scene.stands() {
         let facing = FACING.normalize();
         let right = Vec3::new(facing.y, -facing.x, 0.0);
         let eye = start - facing * RING_VIEW.0 + right * RING_VIEW.1 + Vec3::Z * (level + RING_VIEW.2);
@@ -174,6 +194,13 @@ pub fn events() -> Vec<NetEvent> {
 fn objects(start: Vec3, along: Vec3, level: f32, scene: Scene) -> Vec<ObjectUpdate> {
     if scene == Scene::Ring {
         return ring(start, level);
+    }
+    if let Scene::Back(beam) = scene {
+        let facing = FACING.normalize();
+        let left = Vec3::new(-facing.y, facing.x, 0.0);
+        let place = start - facing * BACK_LAMP.x + left * BACK_LAMP.y + Vec3::Z * (level + BACK_LAMP.z);
+        let target = start + Vec3::Z * (level + RING_VIEW.3);
+        return vec![lamp(FIRST_ID, place, 1.0, beam.then(|| (target - place).normalize()))];
     }
     let left = Vec3::new(-along.y, along.x, 0.0);
     let turn = Quat::from_rotation_z(along.y.atan2(along.x));
@@ -208,7 +235,7 @@ fn objects(start: Vec3, along: Vec3, level: f32, scene: Scene) -> Vec<ObjectUpda
     let lamps: Vec<(f32, f32, f32, f32)> = match scene {
         Scene::Lamps | Scene::Slats => LAMPS.iter().map(|&far| (LAMP_SIDE, LAMP_HEIGHT, far, 0.06)).collect(),
         Scene::Wide => vec![WIDE_LAMP],
-        Scene::Ring => Vec::new(),
+        Scene::Ring | Scene::Back(_) => Vec::new(),
         Scene::Crease(_) => vec![(-(c.y - CREASE_LAMP), c.z, c.x, 0.06)],
     };
     for ((side, up, far, size), id) in lamps.into_iter().zip(FIRST_ID + 1 + POSTS.len() as u32..) {
@@ -287,27 +314,42 @@ fn ring(start: Vec3, level: f32) -> Vec<ObjectUpdate> {
     let lamps = (0..RING_LAMPS).map(|k| {
         // (four heights, so that the bars' shadows cross)
         let up = 1.2 + (k % 4) as f32 * 0.5;
-        let extra = ExtraParams {
-            light: Some(LightParams {
-                color: [1.0, 0.9, 0.75, 0.2],
-                radius: 5.0,
-                cutoff: 0.0,
-                falloff: 0.75,
-            }),
-            ..Default::default()
-        };
-        prim(
+        lamp(
             FIRST_ID + RING_BARS + k,
             around(k, RING_LAMPS, RING_LAMP_FAR) + Vec3::Z * up,
-            Quat::IDENTITY,
-            Vec3::splat(0.06),
-            shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0),
-            te([1.0, 0.9, 0.75, 1.0], 0, true, 0.3),
-            extra,
-            "",
+            0.2,
+            None,
         )
     });
     bars.chain(lamps).collect()
+}
+
+/// A lamp of `ring` and `back`; with `toward`, a projector turned that way.
+fn lamp(id: u32, place: Vec3, intensity: f32, toward: Option<Vec3>) -> ObjectUpdate {
+    let extra = ExtraParams {
+        light: Some(LightParams {
+            color: [1.0, 0.9, 0.75, intensity],
+            radius: 5.0,
+            cutoff: 0.0,
+            falloff: 0.75,
+        }),
+        light_image: toward.map(|_| LightImageParams {
+            texture: BLANK_TEXTURE,
+            params: Vec3::new(1.2, 0.0, 0.0),
+        }),
+        ..Default::default()
+    };
+    prim(
+        id,
+        place,
+        // (a projector lights down its -Z)
+        toward.map_or(Quat::IDENTITY, |toward| Quat::from_rotation_arc(Vec3::NEG_Z, toward)),
+        Vec3::splat(0.06),
+        shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0),
+        te([1.0, 0.9, 0.75, 1.0], 0, true, 0.3),
+        extra,
+        "",
+    )
 }
 
 #[cfg(test)]
@@ -381,6 +423,27 @@ mod tests {
             assert!((away(o.position) - far).abs() < 1e-3);
             assert!(o.extra.light.is_none_or(|l| l.radius > 1.5 * far));
         }
+    }
+
+    #[test]
+    fn the_lamp_of_back_stands_behind_the_view() {
+        let start = Vec3::new(80.0, 100.0, 0.0);
+        let level = 24.0;
+        let lit = objects(start, Vec3::X, level, Scene::Back(false));
+        let (eye, target) = view_from(start, Vec3::X, level, Scene::Back(false));
+        assert_eq!((eye, target), view_from(start, Vec3::X, level, Scene::Ring));
+        let [lamp] = &lit[..] else { panic!("one lamp") };
+        let light = lamp.extra.light.expect("a light");
+        assert!((target - eye).dot(lamp.position - eye) < 0.0, "out of the picture");
+        assert!(lamp.position.distance(target) < 0.7 * light.radius);
+        assert!(lamp.extra.light_image.is_none());
+        // `beam`: in its place, turned to the avatar
+        let beam = objects(start, Vec3::X, level, Scene::Back(true));
+        let [beam] = &beam[..] else { panic!("one projector") };
+        assert_eq!(beam.position, lamp.position);
+        assert!(beam.extra.light_image.is_some());
+        let turned = beam.rotation * Vec3::NEG_Z;
+        assert!(turned.dot((start + Vec3::Z * (level + 1.4) - beam.position).normalize()) > 0.99);
     }
 
     #[test]

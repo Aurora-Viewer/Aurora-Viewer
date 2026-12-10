@@ -645,7 +645,7 @@ fn recorded(q:vec2<i32>)->vec4<u32>{return select(vec4<u32>(0u),vec4<u32>(bitcas
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
         + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
             .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
-            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,4u)")
         + &shader_function(&common, "local_share", &[])
             .replace("textureDimensions(contact_tex)", "vec2<u32>(4u)")
             .replace("textureLoad(contact_tex, p, 0)", "vec4<f32>(0.0)")
@@ -667,6 +667,108 @@ fn recorded(q:vec2<i32>)->vec4<u32>{return select(vec4<u32>(0u),vec4<u32>(bitcas
     let Some(values) = evaluate(&source, &inputs) else { return };
     for (value, expected) in values.iter().zip([0.25, 0.25, 0.25, 1.0, 1.0, 1.0, 0.0]) {
         assert!((value - expected).abs() < 0.005, "{values:?}");
+    }
+}
+
+/// What lies behind a strand (a top under a hair) takes the shadow traced
+/// on it, not the strand's: the lower half of the guide holds the furthest
+/// see-through surface of each pixel. It took the strand's, and the hair's
+/// shadow on it was gone wherever the hair was seen before it.
+#[test]
+fn what_lies_behind_a_strand_takes_its_own_shadow_gpu() {
+    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    // a strand at 1 m lit by a quarter, before a top at 1.3 m lit by three
+    let source = String::from(
+        "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
+var<private> has_layer_direct:bool;\nvar<private> layer_ao:f32;\nvar<private> fiber_direct:bool=true;\nvar<private> layer_confidence:f32;
+fn frame_misc()->vec4<f32>{return vec4<f32>(0.0);}\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p/4.0;}
+fn recorded(q:vec2<i32>)->vec4<u32>{let top=q.y>1; return vec4<u32>(bitcast<u32>(select(1.0,1.3,top)),pack4x8unorm(vec4<f32>(select(0.2,0.6,top))),pack4x8unorm(vec4<f32>(select(0.25,0.75,top))),1u);}\n",
+    ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
+        + &shader_function(&common, "read_layer_direct", &["STRAND_REACH", "STRAND_LEAST"])
+            .replace("textureLoad(layer_direct_tex, q, 0)", "recorded(q)")
+            .replace("textureDimensions(layer_direct_tex)", "vec2<u32>(2u,4u)")
+        + "fn rule(v:vec4<f32>)->f32 {read_layer_direct(vec2<f32>(1.0,v.x),v.y); return select(select(layer_lamps.r,layer_sun.w,v.z>0.5),layer_confidence,v.z>1.5);}";
+    let mut inputs = Vec::new();
+    // (its upper and its lower end: neither half reads the other's rows)
+    for y in [0.0, 1.0, 2.0, 4.0] {
+        for (dist, what) in [(1.0, 0.0), (1.0, 1.0), (1.0, 2.0), (1.3, 0.0), (1.3, 1.0), (1.3, 2.0)] {
+            inputs.push([y, dist, what, 0.0]);
+        }
+    }
+    // between the two, the nearer one counts the more
+    inputs.push([1.0, 1.1, 0.0, 0.0]);
+    inputs.push([1.0, 1.2, 0.0, 0.0]);
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for row in values[..24].chunks(6) {
+        for (value, expected) in row.iter().zip([0.25, 0.2, 1.0, 0.75, 0.6, 1.0]) {
+            assert!((value - expected).abs() < 0.005, "{values:?}");
+        }
+    }
+    let (near, far) = (values[24], values[25]);
+    assert!(0.3 < near && near < 0.5 && (near + far - 1.0).abs() < 0.01, "{values:?}");
+}
+
+/// A worn strand stops a shadow ray where its texture is over the Second
+/// Life viewer's cutoff, but for what lies on the surface it would shade.
+#[test]
+fn a_strand_stops_the_rays_that_meet_its_dense_texels_gpu() {
+    let common = include_str!("shaders/rt_common.wgsl").replace("\r\n", "\n");
+    let source = String::from(
+        "struct Met {t:f32,barycentrics:vec2<f32>}\nstruct Hit {record:u32,primitive:u32}
+fn uv_at(record:u32,primitive:u32,b:vec2<f32>)->vec2<f32>{return b;}
+fn base_color(record:u32,uv:vec2<f32>,lod:f32)->vec4<f32>{return vec4<f32>(1.0,1.0,1.0,uv.x);}\n",
+    ) + &shader_function(&common, "strand_stops", &["ALPHA_BLEND_CUTOFF"]).replace("RayIntersection", "Met")
+        + "fn rule(v:vec4<f32>)->f32 {return select(0.0,1.0,strand_stops(Met(v.x,vec2<f32>(v.y,0.0)),Hit(0u,0u),v.z));}";
+    // (how far along the ray, its opacity, how far what lies on it is)
+    let cases = [
+        ([1.0, 0.61, 0.06], 1.0),
+        ([1.0, 0.58, 0.06], 0.0),
+        // on the surface, whatever its opacity
+        ([0.014, 1.0, 0.06], 0.0),
+        // a little off it: the densest texels alone
+        ([0.0225, 0.85, 0.06], 1.0),
+        ([0.0225, 0.75, 0.06], 0.0),
+        ([0.031, 0.61, 0.06], 1.0),
+        // nothing lies on a surface turned from the light
+        ([0.01, 0.61, 0.0], 1.0),
+    ];
+    let inputs: Vec<[f32; 4]> = cases.iter().map(|([t, a, lying], _)| [*t, *a, *lying, 0.0]).collect();
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    for ((case, expected), value) in cases.iter().zip(&values) {
+        assert_eq!(value, expected, "{case:?}");
+    }
+}
+
+/// The furthest see-through surface of a pixel sends rays of its own only
+/// where it is not the nearest one again.
+#[test]
+fn the_furthest_layer_is_traced_where_it_is_another_gpu() {
+    let lights = include_str!("shaders/rt_lights.wgsl").replace("\r\n", "\n");
+    // the nearest at 1 m (a strand, but in the last column); the furthest
+    // at 1.001 m, 1.3 m, none and 1.001 m
+    let source = String::from(
+        "const LAYER_REACH:f32=0.03;
+fn direct_only_layer(w:f32)->bool {return w>0.5;}
+fn surface_at(q:vec2<i32>)->vec4<f32> {
+    if (q.y<2) {return vec4<f32>(0.0,0.0,1.0,select(1.0,0.0,q.x==3));}
+    var far=array<f32,4>(1.001,1.3,0.0,1.001);
+    return vec4<f32>(0.0,0.0,far[q.x],1.0);
+}\n",
+    ) + &shader_function(&lights, "layer_size", &[]).replace("textureDimensions(layer_surface)", "vec2<u32>(4u,4u)")
+        + &shader_function(&lights, "layer_row", &[])
+        + &shader_function(&lights, "layer_at", &[])
+            .replace("textureLoad(layer_surface, at, 0)", "surface_at(at)")
+            .replace(
+                "textureLoad(layer_surface, at - vec2<i32>(0, top), 0)",
+                "surface_at(at-vec2<i32>(0,top))",
+            )
+        + "fn rule(v:vec4<f32>)->f32 {return layer_at(vec2<i32>(v.xy)).z;}";
+    let inputs: Vec<[f32; 4]> = (0..4).flat_map(|y| (0..4).map(move |x| [x as f32, y as f32, 0.0, 0.0])).collect();
+    let Some(values) = evaluate(&source, &inputs) else { return };
+    let far = [0.0, 1.3, 0.0, 1.001];
+    for (at, value) in values.iter().enumerate() {
+        let expected = if at < 8 { 1.0 } else { far[at % 4] };
+        assert!((value - expected).abs() < 1e-5, "{values:?}");
     }
 }
 
@@ -711,6 +813,7 @@ fn lamps_at(q:vec2<i32>)->vec4<f32> {
     let dither=f32((u32(q.x)&3u)*4u+(u32(q.y)&3u))/15.0;
     if (scene==0u) {return vec4<f32>(vec3<f32>(dither),1.0);}
     if (scene==1u||scene==2u) {return vec4<f32>(vec3<f32>(select(0.25,1.0,q.x>10)),1.0);}
+    if (scene==4u) {return vec4<f32>(vec3<f32>(select(0.25,1.0,q.y>=32)),1.0);}
     return vec4<f32>(vec3<f32>(0.25),select(1.0,0.0,q.x>10));
 }
 fn surface_at(q:vec2<i32>)->vec4<f32> {
@@ -720,7 +823,7 @@ fn surface_at(q:vec2<i32>)->vec4<f32> {
     ) + &shader_function(&lights, "layer_lamps_at", &[])
         .replace("textureLoad(layer_lamps_tex, q, 0)", "lamps_at(q)")
         .replace("textureLoad(layer_surface, q, 0)", "surface_at(q)")
-        + "fn rule(v:vec4<f32>)->f32 {scene=u32(v.z); params.changes.w=v.w; let hp=vec2<i32>(v.xy); return layer_lamps_at(hp,vec2<i32>(32,32),surface_at(hp)).r;}";
+        + "fn rule(v:vec4<f32>)->f32 {scene=u32(v.z); params.changes.w=v.w; let hp=vec2<i32>(v.xy); return layer_lamps_at(hp,select(0,32,hp.y>=32),vec2<i32>(32,32),surface_at(hp)).r;}";
     let mut inputs = Vec::new();
     for y in 0..4 {
         for x in 0..4 {
@@ -736,11 +839,14 @@ fn surface_at(q:vec2<i32>)->vec4<f32> {
     inputs.push([20.0, 10.0, 3.0, 0.0]);
     // as it was (`AURORA_RT_AB=strands,off`): its own light alone
     inputs.push([8.0, 9.0, 0.0, 4.0]);
+    // each side of where the image's two halves meet
+    inputs.push([8.0, 31.0, 4.0, 0.0]);
+    inputs.push([8.0, 32.0, 4.0, 0.0]);
     let Some(values) = evaluate(&source, &inputs) else { return };
     for value in &values[..16] {
         assert!((value - 0.5).abs() < 1e-4, "{values:?}");
     }
-    for (value, expected) in values[16..].iter().zip([0.25, 0.25, 0.25, 0.25, 1.0, 1.0 / 15.0]) {
+    for (value, expected) in values[16..].iter().zip([0.25, 0.25, 0.25, 0.25, 1.0, 1.0 / 15.0, 0.25, 1.0]) {
         assert!((value - expected).abs() < 1e-4, "{values:?}");
     }
 }
