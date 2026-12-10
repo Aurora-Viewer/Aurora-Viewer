@@ -256,6 +256,9 @@ struct Window {
     editing: bool,
     /// The selected profile picture shown at full resolution.
     photo: Option<PhotoPreview>,
+    /// A texture held over our own picture: the asset and whether its press
+    /// was seen (the inventory can clear the payload before the release).
+    photo_drop: Option<(Uuid, bool)>,
     /// Our classified being edited and its saved state (the Aurora window).
     classified_edit: Option<(ClassifiedEdit, ClassifiedEdit)>,
     /// The price asked before a new classified is published.
@@ -399,6 +402,7 @@ impl Window {
             bottom_h: 200.0,
             editing: false,
             photo: None,
+            photo_drop: None,
             classified_edit: None,
             publish: None,
             classifieds_opened: HashSet::new(),

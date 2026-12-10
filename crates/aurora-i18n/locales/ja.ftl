@@ -6845,6 +6845,7 @@ ui-options-camera-exit-with-mouse-wheel = マウスホイールで解除
 ui-contacts-leave-group = グループを脱退
 ui-contacts-leave-group-2 = グループ「{ $n }」を脱退しますか？
 ui-inventory-controls-exit-linked-mode = リンクモードを終了
+ui-inventory-controls-clear-filters = フィルタをクリア
 ui-options-shortcuts = ショートカット
 ui-options-search-shortcuts = 操作、カテゴリ、キーを検索…
 ui-options-clear-shortcut-search = ショートカットの検索をクリア

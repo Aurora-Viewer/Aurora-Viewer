@@ -155,6 +155,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-system-folders"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
+            | "aurora-recent-date-cleared"
             | "aurora-gallery-large"
             | "aurora-explorer"
             | "aurora-explorer-path"
