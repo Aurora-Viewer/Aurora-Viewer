@@ -13,8 +13,16 @@
 //! any thread, in a transaction of their own: the cover is made of such
 //! layers only, laid over the view's layer and above the one Metal draws
 //! into. It fades out on the window's first frame (`splash::shown`).
+//!
+//! The window keeps its size while the renderer's start holds the main
+//! thread, and may change right after: one saved maximized is maximized
+//! with its first frame (`window_show.rs`). The cover is laid out again
+//! then ([`resized`]), through its fade too, from the bounds and the scale
+//! of the layer it lies on, as raw-window-metal does for the layer Metal
+//! draws into: an autoresizing mask would go wrong on bounds that are not
+//! whole points.
 
-use crate::splash::progress::{self, Bar, ViewerPhase};
+use crate::splash::progress::{self, Bar};
 use crate::theme::Theme;
 use block2::RcBlock;
 use objc2::rc::Retained;
@@ -25,7 +33,7 @@ use objc2_core_foundation::{CFRetained, CFType, CGFloat, CGPoint, CGRect, CGSize
 use objc2_core_graphics::CGColor;
 use objc2_foundation::{NSArray, NSData, NSString};
 use objc2_quartz_core::{CAGradientLayer, CALayer, CATextLayer, CATransaction, kCAAlignmentCenter, kCAGravityResizeAspect};
-use std::sync::Mutex;
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
@@ -39,28 +47,76 @@ const FADE: f64 = 0.35;
 /// cover.
 const ABOVE_THE_FRAME: CGFloat = 1000.0;
 
-/// The layers the thread moves.
+/// The cover's layers.
 struct Layers {
     root: Retained<CALayer>,
+    logo: Retained<CALayer>,
+    name: Retained<CATextLayer>,
+    version: Retained<CATextLayer>,
+    track: Retained<CALayer>,
     fill: Retained<CAGradientLayer>,
     line: Retained<CATextLayer>,
     shown_at: Instant,
+    /// Fading out: done with the start's steps, still over the window.
+    leaving: bool,
+}
+
+impl Layers {
+    /// The column's rows, from the logo down (`rows`).
+    fn column(&self) -> [&CALayer; 5] {
+        [&self.logo, &self.name, &self.version, &self.track, &self.line]
+    }
+
+    /// Lays the cover out as the layer under it is now; false where it
+    /// already was. On the main thread.
+    fn fit(&self) -> bool {
+        let Some(host) = self.root.superlayer() else {
+            return false;
+        };
+        let (size, scale) = (host.bounds().size, host.contentsScale());
+        if self.root.frame().size == size && self.line.contentsScale() == scale {
+            return false;
+        }
+        CATransaction::begin();
+        // (at once, where Core Animation would slide each layer to its place)
+        CATransaction::setDisableActions(true);
+        self.place(size, scale, host.contentsAreFlipped());
+        CATransaction::commit();
+        true
+    }
+
+    /// The layers' frames in a view of `size` points, `scale` pixels a
+    /// point. The bar's fill is inside its track, which keeps its size.
+    fn place(&self, size: CGSize, scale: CGFloat, flipped: bool) {
+        let (w, h) = (size.width, size.height);
+        self.root.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size));
+        let widths = [LOGO, w, w, BAR, w];
+        for ((layer, width), (y, height)) in self.column().into_iter().zip(widths).zip(rows(h, flipped)) {
+            layer.setFrame(CGRect::new(CGPoint::new((w - width) / 2.0, y), CGSize::new(width, height)));
+            layer.setContentsScale(scale);
+        }
+    }
 }
 
 // SAFETY: Core Animation's layers are safe to change from any thread inside
 // an explicit transaction, as long as no view owns them: these are made
-// here, laid on the view's layer, and only the mutex's holder touches them.
+// here, laid on the view's layer, and only the mutex's holder touches them
+// (the fade, on the main thread, is the last change of the two it takes out).
 unsafe impl Send for Layers {}
 
 static COVER: Mutex<Option<Layers>> = Mutex::new(None);
 
+fn cover() -> MutexGuard<'static, Option<Layers>> {
+    COVER.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// The cover over `window`, once per run: the first window's start only (a
 /// window made again after a lost GPU starts with its pipelines made).
-/// `AURORA_SPLASH=0` leaves it out, as it does the splash elsewhere.
+/// Shown where the splash would be elsewhere (`splash::start_wanted_here`).
 pub fn show(window: &winit::window::Window) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     ONCE.call_once(|| {
-        if std::env::var("AURORA_SPLASH").is_ok_and(|v| v.trim() == "0") {
+        if !crate::splash::start_wanted_here() {
             return;
         }
         if MainThreadMarker::new().is_none() {
@@ -85,7 +141,7 @@ pub fn show(window: &winit::window::Window) {
         let scale = view.window().map_or(1.0, |w| w.backingScaleFactor());
         let layers = make(view.bounds().size, scale, host.contentsAreFlipped());
         host.addSublayer(&layers.root);
-        *COVER.lock().unwrap_or_else(|e| e.into_inner()) = Some(layers);
+        *cover() = Some(layers);
         // the main thread is held by the renderer's start from here: what
         // it laid out goes to the screen now, not at the next turn of its
         // run loop
@@ -100,20 +156,53 @@ pub fn show(window: &winit::window::Window) {
 /// The window shows its first frame, or the start failed: the cover fades.
 /// On the main thread.
 pub fn hide() {
-    let Some(layers) = COVER.lock().unwrap_or_else(|e| e.into_inner()).take() else {
-        return;
+    let (root, fill) = {
+        let mut guard = cover();
+        let Some(layers) = guard.as_mut().filter(|l| !l.leaving) else {
+            return;
+        };
+        layers.leaving = true;
+        // (the first frame maximizes the window just before, and winit's
+        // event of its new size comes after)
+        layers.fit();
+        log::info!("macOS: start cover off after {} ms", layers.shown_at.elapsed().as_millis());
+        (layers.root.clone(), layers.fill.clone())
     };
-    log::info!("macOS: start cover off after {} ms", layers.shown_at.elapsed().as_millis());
-    let root = layers.root.clone();
-    let done = RcBlock::new(move || root.removeFromSuperlayer());
+    let gone = root.clone();
+    let done = RcBlock::new(move || {
+        gone.removeFromSuperlayer();
+        // (never a wait for the lock: were `resized` to hold it, it would
+        // drop the cover at the next change)
+        if let Ok(mut cover) = COVER.try_lock() {
+            *cover = None;
+        }
+    });
     CATransaction::begin();
     CATransaction::setAnimationDuration(FADE);
     // SAFETY: Core Animation copies the block and calls it on the main
     // thread once the fade has ended.
     unsafe { CATransaction::setCompletionBlock(Some(&done)) };
-    set_fill(&layers.fill, 1.0);
-    layers.root.setOpacity(0.0);
+    set_fill(&fill, 1.0);
+    root.setOpacity(0.0);
     CATransaction::commit();
+}
+
+/// The window's size or scale changed, as winit reports it: the cover, if
+/// it is still there, follows. On the main thread.
+pub fn resized() {
+    let mut guard = cover();
+    let Some(layers) = guard.as_ref() else {
+        return;
+    };
+    if layers.root.superlayer().is_none() {
+        // faded out
+        *guard = None;
+        return;
+    }
+    if layers.fit() {
+        let size = layers.root.frame().size;
+        log::info!("macOS: start cover laid out again, {} x {} points", size.width, size.height);
+    }
 }
 
 /// The bar and its line as the start goes on, until the cover goes.
@@ -122,11 +211,11 @@ fn follow() {
     let mut last = String::new();
     loop {
         std::thread::sleep(Duration::from_millis(50));
-        let guard = COVER.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(layers) = guard.as_ref() else {
+        let guard = cover();
+        let Some(layers) = guard.as_ref().filter(|l| !l.leaving) else {
             return;
         };
-        let step = progress::step_of(ViewerPhase::Starting, aurora_render::start_progress::snapshot());
+        let step = progress::step_of(crate::splash::viewer_phase(), aurora_render::start_progress::snapshot());
         let fraction = bar.advance(step);
         let line = progress::line_with_share(fraction, &step.status());
         if line == last {
@@ -165,16 +254,14 @@ fn as_object<T: AsRef<CFType>>(value: &T) -> &AnyObject {
     unsafe { &*std::ptr::from_ref(cf).cast::<AnyObject>() }
 }
 
-fn text(frame: CGRect, size: CGFloat, font: &NSFont, color: &CGColor, scale: CGFloat) -> Retained<CATextLayer> {
+fn text(size: CGFloat, font: &NSFont, color: &CGColor) -> Retained<CATextLayer> {
     let layer = CATextLayer::new();
-    layer.setFrame(frame);
     // SAFETY: NSFont is toll-free bridged with CTFont, which a text layer takes.
     unsafe { layer.setFont(Some(&*std::ptr::from_ref(font).cast::<CFType>())) };
     layer.setFontSize(size);
     layer.setForegroundColor(Some(color));
     // SAFETY: the constant is Core Animation's.
     layer.setAlignmentMode(unsafe { kCAAlignmentCenter });
-    layer.setContentsScale(scale);
     layer
 }
 
@@ -198,20 +285,13 @@ fn rows(height: f64, flipped: bool) -> [(f64, f64); 5] {
 /// The cover for a view of `size` points, `scale` pixels a point.
 fn make(size: CGSize, scale: CGFloat, flipped: bool) -> Layers {
     let p = Theme::default().palette();
-    let (w, h) = (size.width, size.height);
-    let [logo_row, name_row, version_row, bar_row, line_row] = rows(h, flipped);
-    let centred = |width: f64, (y, height): (f64, f64)| CGRect::new(CGPoint::new((w - width) / 2.0, y), CGSize::new(width, height));
-
     let root = CALayer::new();
-    root.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size));
     root.setBackgroundColor(Some(&color(p.navy)));
     root.setZPosition(ABOVE_THE_FRAME);
 
     let logo = CALayer::new();
-    logo.setFrame(centred(LOGO, logo_row));
     // SAFETY: the constant is Core Animation's.
     logo.setContentsGravity(unsafe { kCAGravityResizeAspect });
-    logo.setContentsScale(scale);
     let data = NSData::with_bytes(crate::app::LOGO_PNG);
     match NSImage::initWithData(NSImage::alloc(), &data) {
         // SAFETY: a layer's contents take an NSImage on macOS.
@@ -221,19 +301,18 @@ fn make(size: CGSize, scale: CGFloat, flipped: bool) -> Layers {
     root.addSublayer(&logo);
 
     let ink = color(p.ink);
-    let name = text(centred(w, name_row), 24.0, &NSFont::boldSystemFontOfSize(24.0), &ink, scale);
+    let name = text(24.0, &NSFont::boldSystemFontOfSize(24.0), &ink);
     // SAFETY: a text layer takes an NSString.
     unsafe { name.setString(Some(&NSString::from_str("Aurora Viewer"))) };
     root.addSublayer(&name);
 
     let regular = NSFont::systemFontOfSize(14.0);
-    let version = text(centred(w, version_row), 13.0, &regular, &color(p.muted_dim), scale);
+    let version = text(13.0, &regular, &color(p.muted_dim));
     // SAFETY: as above.
     unsafe { version.setString(Some(&NSString::from_str(aurora_version::version()))) };
     root.addSublayer(&version);
 
     let track = CALayer::new();
-    track.setFrame(centred(BAR, bar_row));
     track.setBackgroundColor(Some(&color(p.raised)));
     track.setCornerRadius(CGFloat::from(crate::ui::widgets::TRACK_RADIUS));
     track.setMasksToBounds(true);
@@ -248,15 +327,22 @@ fn make(size: CGSize, scale: CGFloat, flipped: bool) -> Layers {
     track.addSublayer(&fill);
     root.addSublayer(&track);
 
-    let line = text(centred(w, line_row), 14.0, &regular, &color(p.muted), scale);
+    let line = text(14.0, &regular, &color(p.muted));
     root.addSublayer(&line);
 
-    Layers {
+    let layers = Layers {
         root,
+        logo,
+        name,
+        version,
+        track,
         fill,
         line,
         shown_at: Instant::now(),
-    }
+        leaving: false,
+    };
+    layers.place(size, scale, flipped);
+    layers
 }
 
 #[cfg(test)]
@@ -283,5 +369,41 @@ mod tests {
         let (first, last) = (down[0], down[4]);
         assert!(first.0 > 0.0 && last.0 + last.1 < h);
         assert!(first.0 < h - (last.0 + last.1), "more room under the column than over it");
+    }
+
+    #[test]
+    fn the_cover_follows_the_size_and_the_scale_of_what_it_lies_on() {
+        let size = |w, h| CGSize::new(w, h);
+        let host = CALayer::new();
+        host.setFrame(CGRect::new(CGPoint::new(0.0, 0.0), size(1600.0, 900.0)));
+        host.setContentsScale(2.0);
+        let cover = make(size(1600.0, 900.0), 2.0, host.contentsAreFlipped());
+        host.addSublayer(&cover.root);
+        set_fill(&cover.fill, 0.5);
+        assert!(!cover.fit(), "nothing changed");
+
+        // a smaller window, then a full screen whose points are not whole,
+        // then another screen's scale alone
+        for (w, h, scale) in [(1000.0, 700.0, 2.0), (2056.5, 1290.5, 2.0), (2056.5, 1290.5, 1.0)] {
+            host.setBounds(CGRect::new(CGPoint::new(0.0, 0.0), size(w, h)));
+            host.setContentsScale(scale);
+            assert!(cover.fit(), "{w} x {h} at {scale}");
+            assert_eq!(cover.root.frame(), CGRect::new(CGPoint::new(0.0, 0.0), size(w, h)));
+            // laid out as a cover made for that size
+            let fresh = make(size(w, h), scale, host.contentsAreFlipped());
+            for (layer, new) in cover.column().into_iter().zip(fresh.column()) {
+                assert_eq!(layer.frame(), new.frame(), "{w} x {h}");
+                assert!(
+                    (layer.frame().origin.x * 2.0 + layer.frame().size.width - w).abs() < 1e-6,
+                    "centred"
+                );
+            }
+            for layer in [&*cover.logo, &cover.name, &cover.version, &cover.line] {
+                assert_eq!(layer.contentsScale(), scale);
+            }
+            // the bar stays where the start is
+            assert_eq!(cover.fill.frame().size.width, BAR / 2.0);
+            assert!(!cover.fit(), "laid out once a change");
+        }
     }
 }

@@ -27934,6 +27934,8 @@ impl ApplicationHandler for App {
                 self.request_exit();
             }
             WindowEvent::Resized(s) => {
+                #[cfg(target_os = "macos")]
+                crate::mac_start_cover::resized();
                 ui::menu::window_geometry_changed(&self.egui_ctx);
                 if sync_auto_render_scale(&mut self.settings, g.window.scale_factor()) {
                     g.renderer.apply_settings(crate::snapshot::light::render_settings(
@@ -27947,6 +27949,8 @@ impl ApplicationHandler for App {
                 self.sync_minimized_mute();
             }
             WindowEvent::ScaleFactorChanged { .. } => {
+                #[cfg(target_os = "macos")]
+                crate::mac_start_cover::resized();
                 // Moving the window to a display of another scale recomputes
                 // the automatic world resolution before the Resized event that
                 // winit sends next.

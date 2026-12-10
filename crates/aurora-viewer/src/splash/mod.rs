@@ -38,8 +38,8 @@
 //! icon to the Dock. The window itself shows the start's step there, on a
 //! cover laid over it until its first frame (`mac_start_cover.rs`).
 //! `AURORA_SPLASH=0` turns either off; automated captures
-//! (`AURORA_CAPTURE`) have no splash unless `AURORA_SPLASH_CAPTURE` asks
-//! for it.
+//! (`AURORA_CAPTURE`) have neither unless `AURORA_SPLASH=1` or
+//! `AURORA_SPLASH_CAPTURE` asks for it.
 
 pub mod progress;
 mod window;
@@ -73,11 +73,9 @@ pub fn helper() -> anyhow::Result<bool> {
     Ok(true)
 }
 
-/// Whether this launch shows a splash, from its environment.
-fn wanted(splash: Option<&str>, capture: bool, splash_capture: bool) -> bool {
-    if cfg!(target_os = "macos") {
-        return false;
-    }
+/// Whether this launch shows its start, from its environment: the splash,
+/// or the Mac's cover (`mac_start_cover.rs`).
+fn start_wanted(splash: Option<&str>, capture: bool, splash_capture: bool) -> bool {
     match splash.map(str::trim) {
         Some("0") => false,
         Some("1") => true,
@@ -85,12 +83,22 @@ fn wanted(splash: Option<&str>, capture: bool, splash_capture: bool) -> bool {
     }
 }
 
-fn wanted_here() -> bool {
-    wanted(
+pub fn start_wanted_here() -> bool {
+    start_wanted(
         std::env::var("AURORA_SPLASH").ok().as_deref(),
         std::env::var_os("AURORA_CAPTURE").is_some(),
         std::env::var_os("AURORA_SPLASH_CAPTURE").is_some(),
     )
+}
+
+/// Whether the start is shown by a splash process: never on macOS.
+fn wanted_here() -> bool {
+    !cfg!(target_os = "macos") && start_wanted_here()
+}
+
+/// Where the viewer's side of the start is.
+pub fn viewer_phase() -> ViewerPhase {
+    ViewerPhase::from_u8(VIEWER.load(Ordering::Relaxed))
 }
 
 /// The splash process of this executable, its lines on its standard input;
@@ -319,7 +327,7 @@ fn feed(started: Instant) {
         if CLOSE.load(Ordering::Relaxed) {
             break;
         }
-        let viewer = ViewerPhase::from_u8(VIEWER.load(Ordering::Relaxed));
+        let viewer = viewer_phase();
         let step = progress::step_of(viewer, aurora_render::start_progress::snapshot());
         let mut lines = String::new();
         if sent != Some(step) {
@@ -361,13 +369,12 @@ mod tests {
     }
 
     #[test]
-    fn captures_have_no_splash_unless_they_capture_it() {
-        let shows = !cfg!(target_os = "macos");
-        assert_eq!(wanted(None, false, false), shows);
-        assert!(!wanted(Some("0"), false, false));
-        assert!(!wanted(None, true, false));
-        assert_eq!(wanted(None, true, true), shows);
-        assert_eq!(wanted(Some("1"), true, false), shows);
-        assert!(!wanted(Some("0"), true, true));
+    fn captures_show_no_start_unless_they_capture_it() {
+        assert!(start_wanted(None, false, false));
+        assert!(!start_wanted(Some("0"), false, false));
+        assert!(!start_wanted(None, true, false));
+        assert!(start_wanted(None, true, true));
+        assert!(start_wanted(Some("1"), true, false));
+        assert!(!start_wanted(Some("0"), true, true));
     }
 }

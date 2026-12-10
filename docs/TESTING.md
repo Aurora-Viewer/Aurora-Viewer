@@ -7745,7 +7745,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CRASH_SEND=<options>` | Crash report sending with a simulated GitHub |
 | `AURORA_CRASH_CAPTURE=<file.png>` | Screenshot of the recovery window in demo |
 | `AURORA_CRASH_CAPTURE_EXIT=1` | Closes the window after its screenshot in demo |
-| `AURORA_SPLASH=0\|1` | No startup splash (nor the start's cover on macOS), or one even with `AURORA_CAPTURE` |
+| `AURORA_SPLASH=0\|1` | No startup splash (on macOS, the start's cover), or one even with `AURORA_CAPTURE` |
 | `AURORA_DEMO_SPLASH=<step>` | The startup splash stays on that step (`shaders:23/61`, `update-cache`) in demo |
 | `AURORA_DEMO_SPLASH_HOLD=<seconds>` | The startup splash stays open at least that long in demo |
 | `AURORA_SPLASH_CAPTURE=<file.png>` | Screenshot of the startup splash as it closes |
@@ -10586,9 +10586,11 @@ failure. Grid validation and any paid upload are performed by the human.
   none; `1`: one even in an automated capture (`AURORA_CAPTURE` has none
   otherwise, unless `AURORA_SPLASH_CAPTURE` asks for its picture). Not
   on macOS, where the main window itself shows the bar and the step on
-  a cover until its first frame (`mac_start_cover.rs`; `0` leaves it
-  out, and the log says `macOS: start cover shown`, then `start cover
-  off after <ms>`). The log says `startup splash: on screen <ms> after the start,
+  a cover until its first frame (`mac_start_cover.rs`), by the same rule:
+  `0` leaves it out, `1` shows it in an automated capture too. The log
+  says `macOS: start cover shown`, then `start cover off after <ms>`, and
+  `start cover laid out again` where the window changes size as it fades.
+  Elsewhere the log says `startup splash: on screen <ms> after the start,
   closed after <ms>`. To see a slow start: `AURORA_PIPELINE_CACHE=0` and
   `__GL_SHADER_DISK_CACHE_PATH=<empty folder>` (NVIDIA, see
   `AURORA_PIPELINE_CACHE`). An update shows the same window from the
