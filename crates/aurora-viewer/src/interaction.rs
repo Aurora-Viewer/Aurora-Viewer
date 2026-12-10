@@ -9,8 +9,8 @@
 //   newview/llfolderviewmodelinventory.cpp,
 //   newview/llpanelobjectinventory.cpp, newview/llpanelobjectinventory.h,
 //   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/llstatusbar.cpp,
-//   newview/lltoolgrab.cpp, newview/lltoolpie.cpp, newview/lltoolpie.h,
-//   newview/lltoolselect.cpp,
+//   newview/lltool.cpp, newview/lltoolgrab.cpp, newview/lltoolpie.cpp,
+//   newview/lltoolpie.h, newview/lltoolselect.cpp,
 //   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
 //   newview/llviewerobject.h, newview/llvovolume.cpp, newview/llvovolume.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
