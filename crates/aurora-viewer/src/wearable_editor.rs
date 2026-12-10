@@ -110,13 +110,7 @@ fn texture_allowed(world: &World, texture: Uuid) -> bool {
 /// indra/newview/lltexturectrl.cpp, takes DAD_TEXTURE cargo). Folders and
 /// other assets give nothing.
 pub fn dragged_texture(world: &World, item: Uuid) -> Option<Uuid> {
-    let id = crate::world::inventory::actions::original(&world.inventory, item)?;
-    world
-        .inventory
-        .items
-        .get(&id)
-        .filter(|item| matches!(item.asset_type, 0 | 15))
-        .map(|item| item.asset_id)
+    crate::world::inventory::actions::texture_asset(&world.inventory, item)
 }
 
 /// Whether a swatch accepts `texture` now: the same rules as the picker

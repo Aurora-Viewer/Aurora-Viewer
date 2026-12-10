@@ -464,6 +464,26 @@ fn render_thread() -> std::thread::Builder {
     std::thread::Builder::new().name("aurora-render".into()).stack_size(RENDER_STACK)
 }
 
+/// Runs `f` on a thread with the render thread's stack and waits for it:
+/// for what the render thread does that a renderer's start needs before
+/// there is one. The main thread's is 1 MB on Windows, all of it NVIDIA's
+/// frame (see [`RENDER_STACK`]). `None` when no thread could be made.
+pub(crate) fn on_render_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .name("aurora-render-start".into())
+            .stack_size(RENDER_STACK)
+            .spawn_scoped(scope, f);
+        match thread {
+            Ok(thread) => Some(thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))),
+            Err(e) => {
+                log::warn!("no thread for the renderer's start: {e}");
+                None
+            }
+        }
+    })
+}
+
 /// Drops the backend; a lost device's through `drop_guarded`, where wgpu's
 /// queue may panic on its last wait (#3915, device_lost.rs).
 /// AURORA_DEMO_GPU_DROP_FAIL=1 (with AURORA_DEMO and AURORA_DEMO_GPU_LOST):
@@ -597,6 +617,20 @@ mod tests {
     use std::sync::mpsc;
 
     const TICK: Duration = Duration::from_millis(40);
+
+    /// The start's own use of it (Ray Reconstruction asked for before there
+    /// is a render thread) has the same stack, and gives its answer back.
+    #[test]
+    fn a_start_borrows_the_render_threads_stack() {
+        const DEEP: usize = 3 << 20;
+        let held = 7u8;
+        let read = on_render_stack(|| {
+            let mut frame = [0u8; DEEP];
+            std::hint::black_box(&mut frame)[DEEP - 1] = held;
+            std::hint::black_box(&frame)[DEEP - 1]
+        });
+        assert_eq!(read, Some(7));
+    }
 
     /// #5946: DLSS's start (a 1 MB frame of NVIDIA's) under the renderer's
     /// own frames overflowed the default 2 MB. A 3 MB frame on the render

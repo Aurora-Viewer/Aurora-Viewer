@@ -1,10 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Second Life viewer, Firestorm and Alchemy sources (indra/):
 //   newview/llavataractions.cpp, newview/llavataractions.h,
 //   newview/llfloaterprofile.cpp, newview/llfloaterprofile.h,
 //   newview/llfloaterreporter.cpp, newview/llfloaterreporter.h,
-//   newview/llpanelprofile.cpp, newview/llpanelprofile.h
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/lltexturectrl.cpp
 //     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llprofileimagectrl.cpp
+//     Copyright (C) 2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
@@ -13,7 +17,8 @@
 //     Copyright (c) 2009-2018, Kitty Barnett
 //     originally LGPL 2.1
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -643,13 +648,91 @@ fn photo(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect, ring: f32
     let status = status_of(world, &id, own, profile, friend);
     paint_photo(ui, p, rect, ring, pic, &display_name(world, w.scope, &id), status, w.editing);
     let resp = ui.interact(rect, ui.scope_id().with(("profile-photo", id)), Sense::click());
-    if pic.is_some() && !w.editing && resp.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
+    if own {
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique(("aurora-profile-photo", id)), rect));
+    }
+    let dropped = own && profile.is_some() && photo_drop(ui, env, w, rect);
+    if pic.is_some() && !w.editing && !dropped && resp.on_hover_text(aurora_i18n::tr!("ui-profile-aurora-big-photo")).clicked() {
         w.open_photo(PictureSlot::SecondLife, profile.map_or(Uuid::nil(), |pr| pr.sl_image));
     }
     if w.editing {
         camera_button(ui, env, rect, profile);
     }
     status
+}
+
+/// Inventory dropped on our own picture changes it at once. Firestorm is the
+/// only reference that takes this drop: the Second Life viewer and Alchemy
+/// draw an LLProfileImageCtrl there, and their
+/// LLPanelProfileSecondLife::handleDragAndDrop returns false for the own
+/// profile (llprofileimagectrl.cpp, llpanelprofile.cpp), so nothing lands.
+/// Firestorm's LLTextureCtrl::handleDragAndDrop → doDrop → the panel's commit
+/// (lltexturectrl.cpp, llpanelprofile.cpp) has a PERM_NONE DND filter: any
+/// texture or snapshot the agent has is accepted, whatever its rights. The
+/// picture writes the asset id as the standard `sl_image_id` reference, not a
+/// copy of the pixels, so the shared rights masks (`agent_mask`, `held`,
+/// `FULL`) do not gate it; `asset_uuid_shown` is not either, since the id is
+/// not shown. One item per drop; a folder or a selection promises nothing.
+fn photo_drop(ui: &mut egui::Ui, env: &mut Env, w: &mut Window, rect: Rect) -> bool {
+    let carried = crate::ui::inventory::drag::carried_ids(ui.ctx());
+    let (inside, down, released) = (
+        ui.rect_contains_pointer(rect),
+        ui.input(|i| i.pointer.primary_down()),
+        ui.input(|i| i.pointer.button_released(egui::PointerButton::Primary)),
+    );
+    let texture = carried.as_ref().and_then(|carried| match carried[..] {
+        [item] => crate::world::inventory::actions::texture_asset(&env.world.inventory, item),
+        _ => None,
+    });
+    if !inside {
+        w.photo_drop = None;
+    } else if carried.is_some() {
+        // What the drag holds, and whether its press was seen (the inventory
+        // can release its payload before a later window reads it).
+        w.photo_drop = texture.map(|asset| (asset, down || w.photo_drop.is_some_and(|p| p.1)));
+        let p = env.p;
+        ui.painter().circle_stroke(
+            rect.center(),
+            rect.width() / 2.0 + 2.0,
+            egui::Stroke::new(2.0, if texture.is_some() { p.violet_light } else { p.muted_dim }),
+        );
+        crate::ui::inventory::drag::feedback(
+            ui.ctx(),
+            if texture.is_some() {
+                egui::CursorIcon::Copy
+            } else {
+                egui::CursorIcon::NotAllowed
+            },
+        );
+    } else if down {
+        // The payload went while the button is still held: Escape, or another
+        // window consumed the drag. It is no drop.
+        w.photo_drop = None;
+    }
+    // The inventory defers the release to a later pass and clears the payload
+    // itself: the press seen over the picture is enough to land it when the
+    // button comes up.
+    let landed = w
+        .photo_drop
+        .filter(|_| inside && (released || (!down && w.photo_drop.is_some_and(|p| p.1))))
+        .map(|p| p.0);
+    let mut consume = false;
+    if let Some(asset) = landed {
+        consume = true;
+        w.photo_drop = None;
+        egui::DragAndDrop::clear_payload(ui.ctx());
+        env.actions.push(ProfileAction::Save {
+            target: env.world.agent_id,
+            data: llsd_map! { "sl_image_id" => asset },
+        });
+    } else if inside && carried.is_some() && released {
+        // A folder or another asset is consumed here too, so that it neither
+        // opens the picture nor leaks to another target.
+        consume = true;
+        egui::DragAndDrop::clear_payload(ui.ctx());
+    }
+    consume
 }
 
 /// The name (with a staff member's tag), the names under it, the birth
