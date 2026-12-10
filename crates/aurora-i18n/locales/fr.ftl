@@ -2592,6 +2592,9 @@ dlss-update-later = Plus tard
 ui-options-fsr-fg = FSR Frame Generation
 ui-options-fsr-fg-help = Interpolation d'images AMD FidelityFX : jusqu'à deux fois plus d'images à l'écran (avec la synchronisation verticale, les images dessinées se fixent à la moitié de la fréquence de l'écran). Ajoute environ une demi-image de délai ; les mouvements rapides et les nouvelles particules peuvent laisser des défauts. Non utilisée en VR ni pour les photos.
 ui-options-fsr-fg-needs = FSR Frame Generation nécessite TAA ou FSR 3.1 dans l'anticrénelage.
+ui-options-metalfx-reactive = Masque réactif de MetalFX
+ui-options-metalfx-reactive-help = MetalFX prend le verre, les particules et l'eau de chaque image tels qu'ils sont dessinés, pour qu'ils ne laissent pas de traînée derrière eux. Expérimental, désactivé par défaut : coûte quelques pour cent de l'image, et aucun gain visible n'a encore été constaté.
+ui-options-metalfx-reactive-needs = Le masque réactif de MetalFX nécessite macOS 14.4 ou une version ultérieure.
 ui-options-specular-aa = Anticrénelage des reflets
 ui-options-specular-aa-help = Calme le scintillement des petits reflets brillants (relief fin, métal, cheveux brillants) quand la caméra bouge, en élargissant un reflet là où la surface tourne plus vite qu’un pixel ne peut le montrer. Presque gratuit
 ui-options-transparency = Transparence
@@ -3654,6 +3657,8 @@ ui-options-script-errors-to-channel-hint = Chaque erreur de script est aussi dit
 ui-options-script-errors-channel-hint = N'importe quel canal, négatifs compris. 0 est le chat public : tout le monde autour de vous les entend.
 ui-options-group-emotes = Grouper les emotes avec les messages de leur auteur
 ui-options-group-emotes-hint = Une emote (« /me salue ») se place sous le même en-tête que les messages que son auteur a dits juste avant ou après, au lieu d'ouvrir le sien. Style Aurora.
+ui-options-chat-people-look = Aspect des messages des personnes
+ui-options-chat-people-look-hint = Les messages des personnes suivent le style Conversations de Préférences › Aurora › Fenêtres ; les deux lignes « compactes » de cette page ne les changent pas. Compacte affiche une ligne par message, sans photo, dans le chat local et dans chaque conversation.
 ui-options-compact-automated-chat = Messages compacts pour tout ce qui ne vient pas d'une personne
 ui-options-compact-automated-chat-hint = Ce que disent les objets et les scripts, et les avis du viewer, tiennent sur une petite ligne avec une icône de leur type ; seuls les messages des personnes gardent leur taille normale. Ils ne comptent plus comme non lus et ne vous alertent plus (son des mots-clés, clignotement, notification système) : seuls les messages des personnes le font.
 ui-options-compact-im-system-lines = Compacter aussi les lignes système des IM
@@ -4170,6 +4175,8 @@ ui-options-chat-bubbles-hide-console = Pas au-dessus de la barre de chat
 ui-options-chat-bubbles-hide-console-hint = Les lignes des résidents restent dans le chat local mais ne s’affichent plus au-dessus de la barre de chat ; celles des objets, si
 ui-options-typing-bubbles = Saisie dans les bulles
 ui-options-typing-bubbles-hint = Trois points dans la bulle d’un résident qui écrit
+ui-options-object-chat-bubbles = Chat en bulles au-dessus des objets
+ui-options-object-chat-bubbles-hint = Ce que disent les objets proches s’affiche au-dessus d’eux pendant 24 secondes, dans la couleur Objets d’Apparence › Messages. Propre à Aurora
 ui-options-chat-bubble-opacity = Opacité des noms et des bulles
 ui-options-toasts = Toasts
 ui-options-toast-friends-online = Amis en ligne / hors ligne
@@ -4967,6 +4974,8 @@ ui-appearance-portrait-studio = Studio
 ui-appearance-portrait-region = Celle de la région
 ui-appearance-portrait-hide-others = Masquer les autres avatars pendant la photo
 ui-appearance-portrait-keep = Garder ces réglages pour les prochains portraits
+ui-appearance-portrait-wait = Attendre avant la photo automatique du lot
+ui-appearance-portrait-wait-help = Délai supplémentaire après le chargement de chaque tenue, pour ajuster l’alpha ou la pose des pieds avant la photo du lot. Pour les poses des pieds, choisissez Pose actuelle.
 ui-appearance-portrait-take = Prendre la photo
 ui-appearance-portrait-taking = Photo en cours…
 ui-appearance-portrait-use = Utiliser cette photo
@@ -5039,6 +5048,7 @@ ui-appearance-batch-wearing = Enfilage de la tenue…
 ui-appearance-batch-loading = Chargement de la tenue… { $worn } / { $total } objets
 ui-appearance-batch-loading-look = Chargement de la tenue… textures et calques
 ui-appearance-batch-framing = Cadrage…
+ui-appearance-batch-adjusting = Réglage de l’alpha ou de la pose…
 ui-appearance-batch-shooting = Prise du portrait…
 ui-appearance-batch-saving = Enregistrement de la photo…
 ui-appearance-batch-done = Fait
@@ -6386,6 +6396,9 @@ ui-options-ray-traced-reflections-help = Les reflets de ce que l’écran ne mon
 ui-options-ray-tracing-unsupported = Cette carte graphique ou son pilote n’a pas de lancer de rayons
 ui-options-ray-tracing-vr = Indisponible dans une session démarrée pour la VR
 ui-options-tab-ray-tracing = Ray tracing
+ui-options-mesh-optimization = Optimisation des maillages
+ui-options-lod-test-bar = Afficher la barre d'essai des optimisations
+ui-options-lod-test-bar-hint = Une barre en bas de l'écran pour activer ou désactiver chaque optimisation d'un clic, faire clignoter les objets qu'elle change et lire ce que coûte chaque combinaison (images par seconde, temps de la carte graphique, triangles).
 ui-options-deluxe-rt-warning-title = Activer Deluxe (RT) ?
 ui-options-deluxe-rt-warning-text = Deluxe (RT), c’est High avec les ombres et la lumière indirecte calculées en lancer de rayons par la carte graphique. Il faut une carte avec le ray tracing matériel (NVIDIA RTX, AMD Radeon RX 6000 ou plus récente, Intel Arc) et un pilote à jour, et ça coûte bien plus cher que High : sur une carte milieu de gamme, les images par seconde peuvent beaucoup baisser dans les endroits chargés. Le ray tracing est encore en test : si l’image semble fausse ou si le viewer ralentit, revenez à High. Ses réglages sont dans l’onglet Ray tracing.
 ui-options-deluxe-rt-warning-turn-on = Activer
@@ -8133,6 +8146,7 @@ ui-options-section-extras = Extras
 ui-options-fun-plates = Plaques de nom
 ui-options-fun-classic-tags = Ces options jouent avec les plaques de nom : les étiquettes de nom classiques choisies sur la page Aurora restent telles quelles.
 ui-options-fun-reduced-motion = « Réduire les animations » est activé : les plaques ne gigotent pas, et le compteur s’affiche sans ses effets.
+ui-options-fun-classic-pay = Le terminal appartient à la fenêtre Payer d'Aurora : la fenêtre classique choisie sur la page Aurora paie dès le clic.
 ui-options-fun-jiggle = Plaques de nom en gelée
 ui-options-fun-jiggle-help = Une plaque tremble comme une gelée chaque fois que le pointeur l’atteint, sans attente : plus vous la titillez, plus elle gigote. Une plaque qui s’agrandit dépasse sa taille puis se pose.
 ui-options-fun-click-combo = Compteur de combo de clics
@@ -8803,7 +8817,7 @@ photo-quality-warning-title = Pousser les graphismes au maximum ?
 photo-quality-warning-text = La qualité photo pousse tous les réglages graphiques au maximum tant que la fenêtre photo est ouverte : distance d'affichage, niveau de détail (LOD), ombres, reflets, textures en pleine résolution, MSAA 8x et image rendue au double. Sur un ordinateur ou une carte graphique modeste, le viewer peut beaucoup ralentir, se figer ou planter. Vos réglages reviennent quand vous la coupez ou fermez la fenêtre photo.
 photo-quality-warning-ok = Activer quand même
 photo-quality-loading = Chargement des détails… ({ $count } textures)
-photo-quality-reduced = Qualité réduite : mémoire vidéo presque pleine
+photo-quality-capped = Qualité photo plafonnée pour garder de la marge de mémoire vidéo
 photo-quality-off-after-crash = Couper la qualité photo après un plantage
 photo-quality-off-after-crash-help = Si Aurora plante ou est arrêté pendant que la qualité photo est active, le démarrage suivant la coupe et le signale sur l'écran de connexion.
 photo-freeze-hint = Prise tout de suite et gardée à l'écran jusqu'à l'enregistrement
@@ -10292,6 +10306,11 @@ monitor-status-cost = Coût du moniteur : { $cost } par image
 monitor-status-exported = Rapport : { $file }
 monitor-overview-sub = Tout ce que consomme le viewer, sur les 60 dernières secondes
 monitor-alert-texture-pressure = Budget des textures sous pression : réduction { $step } / { $steps }, { $lowered } textures abaissées. La mémoire vidéo approche du budget du pilote.
+monitor-info-textures-given-back = { $place ->
+    [gaming] Mode jeu : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à la fin du mode jeu.
+    [minimized] Fenêtre réduite : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+   *[behind] Fenêtre en arrière-plan : les textures ont rendu leur mémoire vidéo à vos autres programmes. Elles se rechargent à votre retour.
+}
 monitor-alert-vram-over = Mémoire vidéo au-delà du budget du pilote : { $usage } sur { $budget }. Le rendu peut ralentir.
 monitor-alert-losses = Pertes réseau : { $loss } des paquets sur la dernière seconde.
 monitor-see-memory = Voir la mémoire
@@ -10493,6 +10512,7 @@ monitor-of-value = sur { $value }
 monitor-vram-render = Rendu (cibles, ombres, tables)
 monitor-vram-driver = Espace libre et pilote
 monitor-no-reduction = aucune réduction
+monitor-textures-given-back = mémoire rendue
 monitor-pages-target = { $pages } pour une cible de { $target }
 monitor-lowered = Textures abaissées
 monitor-lowered-count = { $count } depuis la connexion
@@ -14353,7 +14373,7 @@ water-effects-title = Eau
 water-effects-enabled = Effets d’eau améliorés
 water-effects-help = Effets locaux sur l’eau des régions. La physique des objets et des avatars reste celle du simulateur.
 water-effects-quality = Qualité des effets
-water-effects-quality-help = Règle la distance des interactions, le détail de la simulation et le nombre de gouttes et de bulles. Les choix individuels sont conservés.
+water-effects-quality-detail-help = Règle la distance des interactions, le détail de la simulation et le nombre de gouttes et de bulles. En qualité Basse, les vagues ne gardent leur forme que jusqu'à 500 m, l'écume est plus simple de près, sans les rides les plus fines, et les plages ont une bande mouillée fixe au lieu de la montée de chaque vague sur le sable. Les choix individuels sont conservés.
 water-effects-waves = Vagues en relief
 water-effects-shore = Écume sur les rivages
 water-effects-contact = Écume autour des objets
@@ -14362,6 +14382,8 @@ water-effects-interactions = Remous et sillages des objets et avatars
 water-effects-caustics = Caustiques sous-marines
 water-effects-splashes = Éclaboussures et projections
 water-effects-bubbles = Bulles sous-marines
+water-effects-wet-avatars = Avatars mouillés
+water-effects-wet-avatars-help = Les avatars restent mouillés là où ils étaient dans l'eau : plus sombres et brillants, ils sèchent en une minute environ.
 
 water-effects-medium = Moyenne
 
@@ -16391,6 +16413,77 @@ ui-weather-gusts-tip = La force du vent dans ses rafales
 ui-weather-wind-from = Vent du
 ui-weather-wind-from-tip = D'où vient le vent, comme sur une boussole ; ou le vent de la région
 ui-weather-wind-region = Région
+ui-sea = Mer
+ui-sea-tab-weather = Météo
+ui-sea-source = Vagues levées par
+ui-sea-source-tip = Le vent qui lève les vagues de l'eau améliorée : celui de la météo quand il souffle et sinon celui de la région, toujours celui de la région, toujours celui de la météo, ou un état de la mer réglé ici
+ui-sea-source-auto = Automatique
+ui-sea-source-region = Vent de la région
+ui-sea-source-weather = Vent de la météo
+ui-sea-source-mine = Réglé ici
+ui-sea-state = État de la mer
+ui-sea-state-tip = À quel point la mer est agitée, d'un miroir à la tempête, par le vent qui la lèverait (avec « Réglé ici »)
+ui-sea-state-value = { $speed } m/s · force { $force }
+ui-sea-from-tip = D'où vient le vent qui lève la mer, comme sur une boussole (avec « Réglé ici »)
+ui-sea-preset = Préréglage
+ui-sea-preset-tip = Une mer toute prête, ou une que vous avez enregistrée : elle règle l'état de la mer et tous les réglages avancés
+ui-sea-preset-calm = Lac calme
+ui-sea-preset-breeze = Brise
+ui-sea-preset-swell = Houle du large
+ui-sea-preset-storm = Tempête
+ui-sea-preset-stylized = Stylisée
+ui-sea-preset-custom = Personnalisée
+ui-sea-forget-tip = Supprimer ce préréglage enregistré
+ui-sea-style = Style
+ui-sea-style-tip = Comment les vagues du vent sont dessinées : une mer qui se forme encore, un océan pleinement formé, ou quelques trains de vagues nets qui se croisent
+ui-sea-style-natural = Naturelle
+ui-sea-style-ocean = Océan
+ui-sea-style-stylized = Stylisée
+ui-sea-swell = Houle
+ui-sea-swell-tip = La hauteur de la longue houle qui arrive et déferle sur le rivage
+ui-sea-chop = Clapot
+ui-sea-chop-tip = La hauteur des vagues courtes que lève le vent
+ui-sea-fetch = Fetch
+ui-sea-fetch-tip = La distance sur laquelle le vent souffle sur l'eau libre : un fetch court garde les vagues petites et courtes, un long les laisse grandir
+ui-sea-sharpness = Crêtes
+ui-sea-sharpness-tip = À quel point les crêtes sont vives, d'arrondies à raides et déferlantes
+ui-sea-foam = Écume
+ui-sea-foam-tip = La quantité d'écume des moutons
+ui-sea-spray = Embruns
+ui-sea-spray-tip = La quantité d'eau que les vagues projettent en l'air : davantage, et dès une mer plus calme, plus c'est haut (100 % : comme une vraie mer)
+ui-sea-save = Enregistrer sous
+ui-sea-save-tip = Enregistrer la mer telle qu'elle est comme préréglage (un préréglage du même nom est remplacé)
+ui-sea-save-hint = Nom du préréglage
+ui-sea-limit = Hauteur maximale
+ui-sea-limit-tip = La hauteur que les vagues ne dépassent pas, du creux à la crête, quoi que disent le vent ou les curseurs. En haut du curseur : aucune limite
+ui-sea-limit-none = Aucune limite
+ui-sea-extreme = Vagues extrêmes
+ui-sea-extreme-tip = Laisse les curseurs aller bien au-delà de toute vraie mer : houle et clapot jusqu'à six fois, vents d'ouragan, vagues de plusieurs dizaines de mètres. Les bateaux et les nageurs les suivent aussi
+ui-sea-now = La mer en ce moment
+ui-sea-now-tip = La mer que l'eau améliorée dessine en ce moment, vue de côté : sa houle et le clapot du vent, à la même échelle. La ligne ambre en tirets est la hauteur maximale
+ui-sea-now-summary = Force { $force } · { $speed } m/s · houle { $swell } m, { $length } m de long · clapot { $chop } m
+ui-sea-shape = Forme
+ui-sea-foam-spray = Écume et embruns
+ui-sea-limits = Limites
+ui-sea-water-on = L'eau d'Aurora dessine la mer réglée sur cette page. Le même interrupteur est dans Préférences › Graphismes.
+ui-sea-water-off = Désactivée : l'eau de Second Life. Activez-la pour la mer réglée sur cette page et les avatars mouillés.
+ui-sea-wet-darken = Assombrissement
+ui-sea-wet-darken-tip = À quel point la peau et les vêtements mouillés foncent. 100 % tel que dessiné ; à gauche plus clair, à droite plus sombre
+ui-sea-wet-shine = Brillance
+ui-sea-wet-shine-tip = À quel point la peau mouillée et les surfaces étanches brillent : le lustre et les reflets du film d'eau. 100 % est à mi-chemin de l'aspect mouillé de Radiance Viewer ; 200 % est celui de Radiance Viewer, tissu compris
+ui-sea-wet-drying = Séchage
+ui-sea-wet-drying-tip = Combien de temps les avatars restent mouillés hors de l'eau : Rapide sèche deux fois plus vite que Normal, Lent deux fois moins vite
+ui-sea-wet-drying-quick = Rapide
+ui-sea-wet-drying-normal = Normal
+ui-sea-wet-drying-slow = Lent
+ui-sea-wet-beads = Gouttelettes
+ui-sea-wet-beads-tip = Des gouttes d'eau qui perlent et ruissellent sur la peau, le cuir et les autres surfaces étanches
+ui-sea-wet-drips = Égouttement
+ui-sea-wet-drips-tip = L'eau qui goutte des avatars mouillés et coule des mains trempées. Demande « Éclaboussures et projections » (Préférences › Graphismes)
+ui-sea-wet-line = Ligne d'eau
+ui-sea-wet-line-tip = Une fine ligne claire là où l'eau touche les avatars et les objets qui s'y tiennent, qui suit les vagues
+ui-sea-wet-others = Les autres se mouillent
+ui-sea-wet-others-tip = Désactivé : seul votre avatar se mouille
 ui-weather-wind-follow-region-tip = Le vent souffle dans le sens du vent de la région ; désactivé, il vient de la direction choisie dessous
 ui-weather-compass-n = N
 ui-weather-compass-ne = NE
@@ -16848,6 +16941,10 @@ debug-settings-type-color = Couleur
 # Preferences › Graphics: the trees' detail (RenderTreeLODFactor)
 ui-options-trees = Arbres
 ui-options-trees-hint = Détail des arbres Linden à distance (0,5 par défaut). À 0, les arbres et l'herbe ne sont pas affichés.
+ui-options-smooth-lod = Changements de détail en douceur
+ui-options-smooth-lod-hint = Quand un objet change de niveau de détail, les deux niveaux se fondent en un quart de seconde au lieu de changer d'un coup, et un objet à la limite ne passe plus sans cesse de l'un à l'autre.
+ui-options-object-fade = Fondu d’apparition des objets
+ui-options-object-fade-help = Les objets qui entrent dans la distance d’affichage, ou en sortent, et ceux qui se chargent devant vous apparaissent et disparaissent progressivement au lieu d’un seul coup. Les avatars et ce qu’ils portent ne sont pas concernés. Plus doux avec TAA ou FSR. Diffère de Firestorm
 
 # Preferences › Build (the Legacy Viewer's Build preferences)
 ui-options-about-build = Ce que devient un prim créé avec l'outil Créer.
@@ -16883,6 +16980,37 @@ ui-options-attached-particles-hint = Affiche les particules de ce que portent le
 # Preferences › Graphics: progressive draw distance (FSRenderFarClipStepping)
 ui-options-draw-distance-stepping = Distance d'affichage progressive
 ui-options-draw-distance-stepping-hint = Après la connexion et après une téléportation vers une autre région, la distance d'affichage part de 32 m et double jusqu'à la vôtre, pour que ce qui est proche se charge d'abord.
+ui-options-lod-repair = Réparer les niveaux de détail mal faits
+ui-options-lod-repair-hint = Un mesh dont les versions éloignées sont presque vides (il s'effondre ou disparaît à quelques mètres), n'ont pas la forme de la version proche ou sont aussi lourdes qu'elle reçoit à la place des versions générées par Aurora, à un pixel près de l'original. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
+lod-repair-bar-show = { $count ->
+    [0] Aucun objet réparé en vue
+    [one] Montrer l'objet réparé
+   *[other] Montrer les { $count } objets réparés
+    }
+lod-repair-bar-show-hint = Fait clignoter un instant les objets dessinés avec un niveau de détail réparé.
+lod-repair-bar-repaired = Réparé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-uploaded = Tel qu'envoyé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+ui-options-lod-lighten = Alléger les meshes denses vus de loin
+ui-options-lod-lighten-hint = Un mesh qui a beaucoup de triangles et ne remplit pas l'écran, et ce que porte un avatar à partir de quelques mètres, est dessiné à partir d'une version plus légère générée par Aurora, à un pixel près de l'original. De près, il est dessiné tel qu'envoyé. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
+lod-repair-bar-show-light = { $count ->
+    [0] Aucun objet allégé en vue
+    [one] Montrer l'objet allégé
+   *[other] Montrer les { $count } objets allégés
+    }
+lod-repair-bar-show-light-hint = Fait clignoter un instant les objets dessinés à partir d'une version allégée de leur niveau de détail haut.
+lod-repair-bar-both = Réparé et allégé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-lightened = Allégé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-gpu = GPU { $ms } ms
+lod-repair-bar-jobs = { $seconds } dernières s : calculs des meshes { $ms } ms de processeur ({ $levels ->
+    [one] { $levels } niveau
+   *[other] { $levels } niveaux
+    }) · images de plus de { $slow } ms : { $count }, la plus lente { $worst } ms
+ui-options-lod-worn-original = Garder tel qu'envoyé ce que portent les avatars vus de près
+ui-options-lod-worn-original-hint = Avec « Alléger les meshes denses vus de loin », un avatar plus proche que la distance ci-dessous est dessiné avec ses meshes tels qu'envoyés. Désactivé, leur version allégée est dessinée à toute distance.
+ui-options-lod-worn-distance = Distance de vue de près pour les avatars
+ui-options-lod-worn-distance-hint = Distance en dessous de laquelle ce que porte un avatar est dessiné tel qu'envoyé (2,5 m par défaut). Un zoom compte comme un rapprochement.
+lod-repair-bar-worn-original = Avatars tels qu'envoyés à moins de
+lod-repair-bar-worn-original-hint = Désactivé, ce que portent les avatars est dessiné à partir de sa version allégée à toute distance.
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Réinitialiser la vue

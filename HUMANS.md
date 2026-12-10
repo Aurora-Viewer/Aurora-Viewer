@@ -93,7 +93,11 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   build). A red cross = the agent fixes it.
 - **PR description check**: every PR's description must follow the
   template (`.github/pull_request_template.md`): the issue line, and text
-  under What it is for, Legacy Viewer origin, What changes and Tests. When
+  under What it is for, Legacy Viewer origin, What changes and Tests; and,
+  on a PR that closes or refers to an issue, How to test: numbered steps
+  for the testers, each with an `Expect:` line (or "Not applicable."),
+  which Aurora Hub shows to the QA on its Test bench (PRs opened before
+  2026-12-09, UTC, are not asked for it). When
   one is missing, the PR description workflow posts a comment listing what
   is missing (the PR panel shows `■ CHANGES ASKED`) and adds the
   `needs-description` label; both go away as soon as the author edits the
@@ -113,6 +117,18 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   the team's PRs never wait. To see the
   plan without changing anything: Actions › Review slots › Run workflow
   (dry run ticked), or `./scripts/pr-slots.ps1 -Sweep -DryRun`.
+- **Bugfix freeze** (since 2026-12-09): until the major bugs are fixed,
+  only bugfixes are reviewed. The PR description workflow's freeze job puts
+  every new PR that is not a bugfix on hold: the `on-hold` label and one
+  comment saying why (the team's PRs too). A bugfix is a PR whose title
+  starts with `fix`, `perf` or `revert`, unless it links a Feature or Epic
+  issue and no Bug issue. Dependabot's PRs are not touched. A PR that
+  really fixes a bug: remove its label by hand, and the freeze leaves it
+  alone from then on. To see what the job would do with a PR:
+  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To end the freeze**: set
+  the repository variable `BUGFIX_FREEZE` to `off` (Settings › Secrets and
+  variables › Actions › Variables); the PRs already on hold keep their
+  label until a maintainer removes it.
 - **Review claims**: several maintainers review at once, so whoever starts
   on someone else's PR claims it first: `./scripts/review-claim.ps1 -Claim
   <n>` makes you its assignee, and refuses a PR another maintainer has
@@ -389,7 +405,7 @@ see the news item in the viewer **before** merging, launch it with
      Windows permission prompts may open;
    - they clone the reference viewers' sources next to the repository
      ([AGENTS.md](AGENTS.md), section 2): `secondlife-viewer\` (the Second Life
-     viewer at its latest release: protocol and rendering), `phoenix-firestorm\`
+     viewer at its Default release: protocol and rendering), `phoenix-firestorm\`
      and `alchemy-viewer\` (Firestorm's latest commit and Alchemy's newest
      release: features);
    - they download the Rust toolchain and all the crates;
