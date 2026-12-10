@@ -558,8 +558,9 @@ pub fn take_photo_quality_crash() -> bool {
     std::fs::remove_file(root().join(PHOTO_QUALITY_CRASH)).is_ok()
 }
 
-/// In the session folder while the first renderer opens the graphics card
-/// through the VR runtime (app.rs, `resumed`).
+/// In the session folder while a renderer opens the graphics card
+/// through the VR runtime (`aurora_render::start_progress::on_vr_step`,
+/// app/vr_start.rs).
 const VR_START_ON: &str = "vr-start";
 /// Left in the crash root when a session ended there: the next launch
 /// starts without VR once ([`take_vr_start_crash`]). A runtime or a driver
@@ -568,8 +569,8 @@ const VR_START_ON: &str = "vr-start";
 /// then out of reach.
 const VR_START_CRASH: &str = "vr-start-crash";
 
-/// The first renderer opens the card through the VR runtime (`on`), or
-/// that is over, opened or not.
+/// A renderer opens the card through the VR runtime (`on`), or that is
+/// over, opened or not.
 pub fn vr_start(on: bool) {
     if let Some(session) = SESSION.get() {
         let path = session.dir.join(VR_START_ON);
@@ -581,8 +582,11 @@ pub fn vr_start(on: bool) {
     }
 }
 
+/// Once per session: the Windows watcher and the next start may both look
+/// at it, and only the one that takes the step's mark away writes the
+/// crash's, or a start that used it would be followed by another.
 fn note_vr_start(dir: &Path) {
-    if dir.join(VR_START_ON).exists()
+    if std::fs::remove_file(dir.join(VR_START_ON)).is_ok()
         && let Some(root) = dir.parent()
     {
         let _ = std::fs::write(root.join(VR_START_CRASH), []);
@@ -1365,6 +1369,17 @@ mod tests {
         let watched = test_session(&root, std::process::id(), 1, &[VR_START_ON]);
         preserve(&watched, 0xC0000005).unwrap();
         assert!(mark.exists());
+        // the next start, after the watcher: the mark it used is not
+        // written again for the same session
+        std::fs::remove_file(&mark).unwrap();
+        recover_in(&root, |_| {});
+        assert!(!mark.exists());
+        // and the watcher after the next start (a fast relaunch)
+        let late = test_session(&root, std::process::id(), 1, &[VR_START_ON]);
+        recover_in(&root, |_| {});
+        std::fs::remove_file(&mark).unwrap();
+        preserve(&late, 0xC0000005).unwrap();
+        assert!(!mark.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

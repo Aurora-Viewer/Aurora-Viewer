@@ -1,9 +1,10 @@
 //! A start after the last one ended while the VR runtime opened the
-//! graphics card (#6217). With VR set up at startup, the first renderer
-//! opens the card through the runtime (`open_renderer`); a runtime or a
+//! graphics card (#6217). With VR set up at startup, the renderer opens
+//! the card through the runtime (`Renderer::new`); a runtime or a
 //! driver layer that crashes there (SteamVR's `amdlvr64`) does it at every
 //! start, before the window shows, so Preferences › Camera › VR is out of
-//! reach. The session marks that step (`crash::vr_start`); the next start
+//! reach. The session marks that step (`crash::vr_start`, told by the
+//! renderer: `start_progress::on_vr_step`); the next start
 //! then opens without VR, turns "Set up VR at startup" off and says so on
 //! the login screen, with a way to turn it back on. The Second Life viewer,
 //! Firestorm and Alchemy have no VR: Aurora behaviour, like the photo
@@ -31,10 +32,23 @@ fn after_vr_start(crashed: bool, wanted: bool, setting: bool, demo: bool) -> Aft
     }
 }
 
+/// The renderer's VR step (`aurora_render::start_progress::on_vr_step`),
+/// marked in the session folder. `AURORA_DEMO_VR_START_CRASH=1` (demo, VR
+/// set up: `--vr`) ends the process there, as the runtime of #6217 does.
+fn vr_step(on: bool) {
+    crate::crash::vr_start(on);
+    if on && std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_VR_START_CRASH").is_some() {
+        log::warn!("AURORA_DEMO_VR_START_CRASH: the start ends where the VR runtime opens the graphics card");
+        std::process::abort();
+    }
+}
+
 impl App {
     /// Before the first renderer: the last session ended while the VR
     /// runtime opened the card, and VR is wanted again.
     pub(super) fn vr_start_crash_at_start(&mut self) {
+        // every renderer's VR step is marked from here on
+        aurora_render::start_progress::on_vr_step(vr_step);
         let crashed = crate::crash::take_vr_start_crash();
         let wanted = crate::cli::get().vr || self.settings.camera.vr_at_start;
         let demo = std::env::var_os("AURORA_DEMO").is_some();
@@ -46,8 +60,10 @@ impl App {
             return;
         }
         log::warn!("the last session ended while the VR runtime opened the graphics card: this start opens without VR");
-        // not loaded again in this run (`open_renderer`), and `--vr` does
-        // not enter VR once in the world
+        // the card is not opened through the runtime again in this run
+        // (`open_renderer`), and `--vr` does not enter VR once in the
+        // world; the VR button still asks the runtime whether a headset is
+        // there (`vr_headset_ready`, no graphics card opened)
         self.vr_runtime_gone = true;
         self.vr_at_start = false;
         if after.setting_off {
@@ -57,36 +73,19 @@ impl App {
         self.login_form.vr_start_off = true;
     }
 
-    /// The first renderer, its VR step marked for the next start.
-    /// `AURORA_DEMO_VR_START_CRASH=1` (demo, VR set up: `--vr`) ends the
-    /// process in that step, as the runtime of #6217 does.
-    pub(super) fn open_first_renderer(&mut self, window: &Arc<Window>) -> Result<Renderer, aurora_render::RenderError> {
-        // as `open_renderer` decides it
-        let vr = !self.vr_runtime_gone && (crate::cli::get().vr || self.settings.camera.vr_at_start);
-        if vr {
-            crate::crash::vr_start(true);
-            if std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_VR_START_CRASH").is_some() {
-                log::warn!("AURORA_DEMO_VR_START_CRASH: the start ends where the VR runtime opens the graphics card");
-                std::process::abort();
-            }
-        }
-        let created = self.open_renderer(window);
-        if vr {
-            crate::crash::vr_start(false);
-        }
-        created
-    }
-
     /// The login card's answer: back on (true) or just read.
     pub(super) fn vr_start_off_answer(&mut self, back_on: bool) {
         self.login_form.vr_start_off = false;
         if back_on {
+            // a demo run (the card's test) leaves the setting alone: the
+            // settings are saved again on quit
+            if std::env::var_os("AURORA_DEMO").is_some() {
+                log::info!("demo: Set up VR at startup left as it is");
+                return;
+            }
             log::info!("Set up VR at startup turned back on from the login card");
             self.settings.camera.vr_at_start = true;
-            // a demo run (the card's test) leaves the shared settings file alone
-            if std::env::var_os("AURORA_DEMO").is_none() {
-                self.settings.save();
-            }
+            self.settings.save();
         }
     }
 }
