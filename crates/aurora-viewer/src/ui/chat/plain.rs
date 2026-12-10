@@ -1,8 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   [Firestorm] newview/fschathistory.cpp, newview/fsfloaterim.cpp,
-//   newview/fsfloaternearbychat.cpp
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fschathistory.cpp, newview/fsfloaterim.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/fsfloaternearbychat.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -28,12 +31,14 @@
 //! - an emote is the name and its action, without the colon (`irc_me`);
 //! - a system line is its time and its text, in brackets with
 //!   FSIMSystemMessageBrackets (`system_brackets`);
-//! - a history line is greyed, its time and name too.
+//! - a history line is greyed, its time and name too (a contact set's
+//!   colour still marks its name, as on the header strips).
 //!
 //! The Second Life viewer and Alchemy have the same branch
-//! (LLChatHistory::appendMessage, indra/newview/llchathistory.cpp, "Compact
-//! view" of a conversation's menu, off by default); Alchemy adds an irssi
-//! look with names in a fixed column. Firestorm is followed: the Lines style
+//! (LLChatHistory::appendMessage, indra/newview/llchathistory.cpp), off by
+//! default: the Second Life viewer's "Compact view" of a conversation's menu
+//! (PlainTextChatHistory, 0), Alchemy's AlchemyChatHistoryStyle (0 expanded,
+//! 1 plain, 2 an irssi look with names in a fixed column). Firestorm is followed: the Lines style
 //! is its look, and its option covers the nearby chat and the conversations
 //! alike. What Aurora keeps of its own: the name stays a link on a history
 //! line whose sender is known, as on the header strips; a shout or a whisper

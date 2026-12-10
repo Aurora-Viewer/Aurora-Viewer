@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
+// Firestorm sources (indra/):
 //   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h,
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
@@ -93,8 +93,8 @@ pub struct Settings {
     pub open_on_offline: bool,
     /// PlainTextChatHistory: the Lines (Legacy) style's messages as plain
     /// text lines (`ui/chat/plain.rs`). On, Firestorm's default; the
-    /// Second Life viewer and Alchemy default to the header strips (0 in
-    /// their settings.xml). The Lines style is Firestorm's look, so it
+    /// Second Life viewer defaults to the header strips (PlainTextChatHistory
+    /// 0) and so does Alchemy (AlchemyChatHistoryStyle 0, settings_alchemy.xml). The Lines style is Firestorm's look, so it
     /// takes Firestorm's default (#6086); a settings file without the key
     /// takes it too. The other styles never read it.
     pub plain_text: bool,

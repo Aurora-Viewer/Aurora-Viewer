@@ -98,7 +98,11 @@ pub struct Look {
 pub enum Layout {
     #[default]
     Classic,
-    Plain,
+    /// With or without the times, which change where the lines wrap (and
+    /// so the heights kept).
+    Plain {
+        times: bool,
+    },
     Aurora,
     Compact,
 }
@@ -369,7 +373,7 @@ impl<'a> Grouping<'a> {
             self.prev = None;
             return look;
         }
-        if self.layout == Layout::Plain {
+        if matches!(self.layout, Layout::Plain { .. }) {
             // every plain text line names its sender: none opens a group
             // (FSChatHistory::appendMessage writes the name on each line
             // with PlainTextChatHistory)
@@ -377,7 +381,7 @@ impl<'a> Grouping<'a> {
             return look;
         }
         let (gap, emotes_alone) = match self.layout {
-            Layout::Classic | Layout::Plain => (GROUP_SECONDS, false),
+            Layout::Classic | Layout::Plain { .. } => (GROUP_SECONDS, false),
             // Compact names the sender on every row, so an emote there already
             // reads as part of the run: grouping it would only drop a 2 px gap.
             Layout::Aurora => (WORKSPACE_GROUP_SECONDS, !self.group_emotes),
@@ -1174,12 +1178,12 @@ mod tests {
             line("Bob", "much later", 20 + 3 * 86_400),
         ];
         let today = Slt::of(lines[3].time);
-        let mut g = Grouping::with(today, Layout::Plain);
+        let mut g = Grouping::with(today, Layout::Plain { times: true });
         let looks: Vec<Look> = lines.iter().map(|l| g.look(l)).collect();
         assert!(looks.iter().all(|l| !l.header), "{looks:?}");
         assert!(looks[0].marker.is_some() && looks[1].marker.is_none());
         assert!(looks[3].marker.is_some(), "another day: its day line");
-        assert!(!Layout::Plain.workspace() && !Layout::Classic.workspace());
+        assert!(!Layout::Plain { times: false }.workspace() && !Layout::Classic.workspace());
         assert!(Layout::Aurora.workspace() && Layout::Compact.workspace());
     }
 
