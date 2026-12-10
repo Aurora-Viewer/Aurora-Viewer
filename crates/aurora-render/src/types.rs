@@ -3834,7 +3834,7 @@ mod tests {
         // every eye view of a face goes through eye_clip, or the prepass and
         // the scene pass would disagree on a ranked face's depth (the terrain
         // too: the prepass draws it with vs_depth)
-        for src in [object, include_str!("shaders/env.wgsl")] {
+        for src in [object, crate::env_wgsl()] {
             assert!(!src.contains("out.clip = frame.eye_view_proj * ep;"));
         }
     }

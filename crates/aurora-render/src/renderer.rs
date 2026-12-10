@@ -21581,7 +21581,7 @@ mod tests {
         let sources = [
             ("common.wgsl", include_str!("shaders/common.wgsl")),
             ("object.wgsl", include_str!("shaders/object.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
+            ("env.wgsl", crate::env_wgsl()),
         ];
         for (name, source) in sources {
             for (n, line) in source.lines().enumerate() {

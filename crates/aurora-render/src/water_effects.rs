@@ -1770,7 +1770,7 @@ mod tests {
         let mut seen = std::collections::HashMap::new();
         let sources = [
             ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
+            ("env.wgsl", crate::env_wgsl()),
             ("object.wgsl", include_str!("shaders/object.wgsl")),
         ];
         for (file, source) in sources {

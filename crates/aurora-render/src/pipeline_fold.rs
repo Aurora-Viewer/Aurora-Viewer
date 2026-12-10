@@ -1576,7 +1576,7 @@ mod tests {
         let shaders = [
             ("common.wgsl", outside),
             ("object.wgsl", code(include_str!("shaders/object.wgsl"))),
-            ("env.wgsl", code(include_str!("shaders/env.wgsl"))),
+            ("env.wgsl", code(crate::env_wgsl())),
         ];
         for (file, src) in &shaders {
             for word in ["sky_ll", "contact", "misc", "soft", "photo", "water_air"] {

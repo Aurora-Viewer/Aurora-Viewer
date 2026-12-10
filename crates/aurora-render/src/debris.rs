@@ -504,7 +504,7 @@ mod tests {
                     "{}\n{}\n{}\n{}",
                     crate::COMMON_SHADER,
                     include_str!("shaders/object.wgsl"),
-                    include_str!("shaders/env.wgsl"),
+                    crate::env_wgsl(),
                     include_str!("shaders/debris.wgsl")
                 ),
             ),

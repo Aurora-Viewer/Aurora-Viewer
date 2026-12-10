@@ -613,7 +613,7 @@ mod tests {
         assert_eq!(crate::object_shader_source(EARLY_TEST), source);
         assert!(!crate::object_shader_source(wgpu::Features::empty()).contains("@early_depth_test"));
         // env.wgsl's: deep snow's surface alone
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         assert_eq!(
             env.matches("@early_depth_test(less_equal)").count(),
             3,

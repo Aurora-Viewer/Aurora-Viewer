@@ -911,7 +911,7 @@ mod tests {
         assert!(common.contains("return s + (1.0 - s) * frame_soft().y;"));
         assert!(common.contains("* shadow_lift(shadow), vec3<f32>(0.0), vec3<f32>(10.0)"));
         assert!(common.contains("shadow_lift(shadow_factor(pos,normal"));
-        assert!(include_str!("shaders/env.wgsl").contains("shadow_lift(shadow_factor(in.world_pos"));
+        assert!(crate::env_wgsl().contains("shadow_lift(shadow_factor(in.world_pos"));
         assert!(include_str!("shaders/object.wgsl").contains("shadow_lift(sh), ll_sun_linear(a)"));
     }
 
@@ -973,10 +973,10 @@ mod tests {
         assert!(common.contains("if (!SOFT_PATH || frame_soft().x < 0.5 || screen_share <= 0.0) {"));
         // the terrain's wet glint takes the lift on a classic sky only (the
         // others have it from `sun_shadow`)
-        assert!(include_str!("shaders/env.wgsl").contains("*select(sh, shadow_lift(sh), is_classic_sky()))*wet;"));
+        assert!(crate::env_wgsl().contains("*select(sh, shadow_lift(sh), is_classic_sky()))*wet;"));
         // the snow cover takes the lift too: its glints and sheen under
         // every sky, its PBR shading (the classic one lifts its own)
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         assert!(env.contains("let lifted = shadow_lift(shade);"));
         assert!(env.contains("* sunlit * lifted * bright;"));
         // and the light through it

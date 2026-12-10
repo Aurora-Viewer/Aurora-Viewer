@@ -16,6 +16,19 @@
 //! the frame packet) and `renderer` (the passes, run by the render thread
 //! of `render_thread`); see main_thread.rs for who owns what.
 
+/// `env.wgsl` (the sky and scene shader), included once here. Read it
+/// through [`env_wgsl`]: including it at every user, or reading one
+/// shared static from every module, emits it in every codegen unit that
+/// touches it (it was in the binary twice), so only the accessor below
+/// touches this copy.
+static ENV_WGSL: &str = include_str!("shaders/env.wgsl");
+
+/// The baked `env.wgsl`, from its one copy above.
+#[inline(never)]
+pub(crate) fn env_wgsl() -> &'static str {
+    ENV_WGSL
+}
+
 pub mod adapter_choice;
 #[cfg(test)]
 mod alpha_mask_tests;
@@ -457,7 +470,7 @@ pub(crate) fn object_shader_source(features: wgpu::Features) -> String {
 /// it, as `object_shader_source` does for object.wgsl. Every module made
 /// from env.wgsl takes it from here.
 pub(crate) fn env_shader_source(features: wgpu::Features) -> String {
-    let source = water_shader_source(&["env.wgsl"], include_str!("shaders/env.wgsl"));
+    let source = water_shader_source(&["env.wgsl"], crate::env_wgsl());
     if features.contains(blend_exact::EARLY_TEST) {
         source.into_owned()
     } else {
@@ -540,12 +553,7 @@ mod shader_tests {
 
     #[test]
     fn water_receivers_specialize_for_mask_and_blend_pipelines() {
-        let source = format!(
-            "{}\n{}\n{}",
-            crate::COMMON_SHADER,
-            include_str!("shaders/object.wgsl"),
-            include_str!("shaders/env.wgsl")
-        );
+        let source = format!("{}\n{}\n{}", crate::COMMON_SHADER, include_str!("shaders/object.wgsl"), crate::env_wgsl());
         let module = naga::front::wgsl::parse_str(&source).expect("scene shader parses");
         let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)
@@ -579,12 +587,7 @@ mod shader_tests {
 
     #[test]
     fn scene_shader_is_valid() {
-        let src = format!(
-            "{}\n{}\n{}",
-            crate::COMMON_SHADER,
-            include_str!("shaders/object.wgsl"),
-            include_str!("shaders/env.wgsl")
-        );
+        let src = format!("{}\n{}\n{}", crate::COMMON_SHADER, include_str!("shaders/object.wgsl"), crate::env_wgsl());
         validate(&src);
         // and with the debris drawn as the scene module has them
         validate(&format!("{src}\n{}", include_str!("shaders/debris.wgsl")));
@@ -597,7 +600,7 @@ mod shader_tests {
     fn water_mesh_depth_clamp_preserves_coverage_and_occlusion_on_gpu() {
         // The Windows checkout can use CRLF. Check entry extraction even
         // without an adapter, and keep its source independent of line endings.
-        let env = include_str!("shaders/env.wgsl").replace("\r\n", "\n");
+        let env = crate::env_wgsl().replace("\r\n", "\n");
         let vertex =
             &env[env.find("@vertex\nfn vs_water(").expect("water vertex")..env.find("fn analytic_wave(").expect("end of water vertices")];
         let fragment = &env
@@ -946,7 +949,7 @@ fn water_pixel(surface:WaterOut)->vec4<f32> {{return vec4<f32>(0.0,0.0,1.0,1.0);
             return;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         let depth = &env[env.find("fn water_interface_depth(").expect("depth")..env.find("// Event history").expect("end")];
         let depth = crate::test_gpu::fragment_inv_w(depth, &adapter);
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1157,7 +1160,7 @@ struct VsOut {{@builtin(position) clip:vec4<f32>,@location(0) world_pos:vec3<f32
         let start = common.find("fn camera_water_level(").expect("production waterline function");
         let function = &common[start..];
         let end = function.find("\n// LLDrawPoolWaterExclusion").expect("end of camera/fog functions");
-        let optics = include_str!("shaders/env.wgsl");
+        let optics = crate::env_wgsl();
         let dielectric = &optics[optics.find("fn water_dielectric(").expect("dielectric helper")
             ..optics.find("fn water_underside(").expect("end of dielectric")];
         let source = format!(
@@ -1365,11 +1368,11 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn terrain_position_is_the_depth_prepass_position() {
         let prepass = position_steps(include_str!("shaders/object.wgsl"), "vs_depth");
-        let scene = position_steps(include_str!("shaders/env.wgsl"), "vs_terrain");
+        let scene = position_steps(crate::env_wgsl(), "vs_terrain");
         assert_eq!(prepass.len(), 3, "{prepass:?}");
         assert_eq!(prepass, scene);
         // the opaque PBR terrain shares that prepass
-        assert_eq!(position_steps(include_str!("shaders/env.wgsl"), "vs_terrain_pbr"), scene);
+        assert_eq!(position_steps(crate::env_wgsl(), "vs_terrain_pbr"), scene);
     }
 
     /// The same for the objects: the depth prepasses draw the opaque faces
@@ -1396,7 +1399,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
     #[test]
     fn prepass_and_scene_positions_are_invariant() {
         let object = include_str!("shaders/object.wgsl");
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         for (src, name) in [
             (object, "DepthOut"),
             (object, "DepthNormalOut"),
@@ -1576,7 +1579,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {{
                 "{}\n{}\n{}",
                 common,
                 paths.apply(include_str!("shaders/object.wgsl")),
-                include_str!("shaders/env.wgsl")
+                crate::env_wgsl()
             ));
             validate(&format!("{}\n{}", common, include_str!("shaders/ssr.wgsl")));
         }
