@@ -362,7 +362,7 @@ pub const AVATAR_SOFT_MARK: f32 = -3.0;
 /// bitfields + 6x2 strand splines + 7 GPU body/world collision guard matrices).
 pub const AVATAR_HAIR_PHYSICS: u32 = AVATAR_SOFT_DEFORM + AVATAR_SOFT_MATRICES;
 /// Matrices reserved per skeleton for GPU hair physics deformation.
-pub const AVATAR_HAIR_MATRICES: u32 = 63;
+pub const AVATAR_HAIR_MATRICES: u32 = 65;
 /// Sentinel written into `palettes[base + AVATAR_HAIR_PHYSICS][3][3]` when
 /// hair physics is active on that skeleton.
 pub const AVATAR_HAIR_MARK: f32 = -4.0;

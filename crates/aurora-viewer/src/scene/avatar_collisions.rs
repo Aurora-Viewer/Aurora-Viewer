@@ -1391,6 +1391,7 @@ impl Scene {
                 Vec3::ZERO
             };
             let shaped = super::hair_physics::build_hair_body_capsules(hrig, Some(erig), rig, base, geom, palette);
+            out.front = super::hair_physics::chest_surface(hrig, geom, &shaped, palette);
             for &idx in &[0usize, 1, 2, 3, 4, 5, 6, 7, 12] {
                 if cap_n >= MAX_HAIR_CAPSULES {
                     break;

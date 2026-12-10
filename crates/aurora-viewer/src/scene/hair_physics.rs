@@ -45,6 +45,7 @@ use super::appendage_physics::{
     resolve_chain_collisions, smoothstep,
 };
 use super::enhanced_physics::{EnhancedRig, shaped_targets};
+use super::hair_chest::{ChestSurface, PecFit};
 use super::picking::PickFace;
 use aurora_assets::SkinInfo;
 use aurora_render::{AVATAR_HAIR_MARK, AVATAR_HAIR_MATRICES, AVATAR_HAIR_PHYSICS};
@@ -473,6 +474,7 @@ pub struct HairGeometry {
     pub ponytail_gathered: bool,
     /// Resting lateral offset (`+Y` = left, `-Y` = right) of back hair near the scalp exit.
     pub back_y_bias: f32,
+    pub(super) pec_fit: [Option<PecFit>; 2],
 }
 
 impl Default for HairGeometry {
@@ -486,6 +488,7 @@ impl Default for HairGeometry {
             pending_mesh: false,
             ponytail_gathered: false,
             back_y_bias: 0.0,
+            pec_fit: [None; 2],
         }
     }
 }
@@ -782,6 +785,7 @@ impl HairGeometry {
             pending_mesh,
             ponytail_gathered,
             back_y_bias,
+            pec_fit: [None; 2],
         }
     }
 }
@@ -969,6 +973,7 @@ impl HairPose {
 pub struct HairContacts {
     pub surfaces: [AppendageSurface; MAX_HAIR_SURFACES],
     pub capsules: [AppendageCapsule; MAX_HAIR_CAPSULES],
+    pub(super) front: Option<ChestSurface>,
 }
 
 impl Default for HairContacts {
@@ -976,6 +981,7 @@ impl Default for HairContacts {
         Self {
             surfaces: [AppendageSurface::default(); MAX_HAIR_SURFACES],
             capsules: [AppendageCapsule::default(); MAX_HAIR_CAPSULES],
+            front: None,
         }
     }
 }
@@ -1145,6 +1151,13 @@ pub fn build_hair_body_capsules(
         let r = (base_r * 1.16 + 0.008).clamp(0.060 * bs, 0.128 * bs);
         let fwd_ext = 0.044 * (r / 0.075).clamp(0.75, 1.75);
         if let Some(pp) = jpos(pec_idx) {
+            if let Some(fit) = geom.pec_fit[target_i] {
+                let center = pp + chest_rot * fit.offset;
+                let radius = (fit.radii.y.min(fit.radii.z) * 0.90).min(fit.radii.x);
+                let half_segment = (fit.radii.x - radius).max(0.0);
+                let dir = chest_rot * Vec3::X;
+                return Some((center - dir * half_segment, radius, center + dir * half_segment, radius));
+            }
             let a = pp + chest_rot * Vec3::new(-0.004 * bs, 0.0, 0.004 * bs);
             let b = pp + chest_rot * Vec3::new(fwd_ext, 0.0, -0.012 * bs);
             return Some((a, r * 1.04, b, r * 0.94));
@@ -1204,6 +1217,49 @@ pub fn build_hair_body_capsules(
         lower_torso,
         cranium_cap,
     ]
+}
+
+pub(super) fn chest_surface(
+    hrig: &HairRig,
+    geom: &HairGeometry,
+    caps: &[Option<(Vec3, f32, Vec3, f32)>; 14],
+    palette: &[[[f32; 4]; 4]],
+) -> Option<ChestSurface> {
+    let chest = Mat4::from_cols_array_2d(palette.get(hrig.body_bones[1]?)?);
+    let (_, rotation, origin) = chest.to_scale_rotation_translation();
+    if !(rotation.is_finite() && origin.is_finite()) {
+        return None;
+    }
+    let rotation = rotation.normalize();
+    let (upper, _, lower, rib_radius) = caps[1]?;
+    let scale = rib_radius / 0.114;
+    let mut surface = ChestSurface {
+        center: [
+            upper.lerp(lower, 0.62) + rotation * Vec3::new(0.014 * scale, 0.0, -0.012 * scale),
+            Vec3::ZERO,
+            Vec3::ZERO,
+        ],
+        radii: [
+            Vec3::new(rib_radius * 0.85, 0.143 * scale, 0.5 * upper.distance(lower) + 0.095 * scale),
+            Vec3::ZERO,
+            Vec3::ZERO,
+        ],
+        origin,
+        rotation,
+    };
+    for (side, pec) in [hrig.pec_l, hrig.pec_r].into_iter().enumerate() {
+        if let Some(fit) = geom.pec_fit[side]
+            && let Some(pp) = pec.and_then(|joint| palette.get(joint)).map(|m| Vec4::from_array(m[3]).truncate())
+            && pp.is_finite()
+        {
+            surface.center[side + 1] = pp + rotation * fit.offset;
+            surface.radii[side + 1] = fit.radii;
+        } else if let Some((a, ra, b, rb)) = caps[6 + side] {
+            surface.center[side + 1] = a.lerp(b, 0.62);
+            surface.radii[side + 1] = Vec3::new(rb + a.distance(b) * 0.42, ra * 0.96, ra * 0.96);
+        }
+    }
+    Some(surface)
 }
 
 /// Compute progressive, always-on downward gravity drape local rotations for one 4-link hair
@@ -1466,6 +1522,10 @@ impl HairPhysics {
         }
         self.last_contacts = *contacts;
         self.last_floor_z = pose.floor_z_world;
+        let front_contact = contacts.front.and_then(|surface| {
+            let skel_to_world = Mat4::from_scale_rotation_translation(pose.skel_scale, pose.skel_rot, pose.skel_pos);
+            (skel_to_world.determinant().abs() > 1e-8).then(|| (surface, skel_to_world, skel_to_world.inverse()))
+        });
 
         // Rhythmic femoral walking bob (2x step bounce) + subtle lateral sway (strictly zero when still).
         let inv_h = 1.0 / h.max(1e-4);
@@ -1792,10 +1852,24 @@ impl HairPhysics {
                             ..hair_extras
                         },
                         |link_idx, pivot_w, x_pred, target_tip_w, tip_vel, link_r, bone_len, target_dir_w, wrap_hint| {
-                            resolve_chain_collisions(
+                            let correction = if let Some((front, to_world, to_skel)) = front_contact {
+                                let p = to_skel.transform_point3(x_pred);
+                                let side = front.side(p, to_skel.transform_point3(target_tip_w));
+                                to_world.transform_vector3(front.push(p, side, 0.35)).clamp_length_max(0.018)
+                            } else {
+                                Vec3::ZERO
+                            };
+                            let chest_push = correction.length();
+                            let chest_tip = if chest_push > 1e-5 {
+                                let dir = (x_pred + correction - pivot_w).normalize_or(target_dir_w);
+                                pivot_w + dir * bone_len
+                            } else {
+                                x_pred
+                            };
+                            let mut hit = resolve_chain_collisions(
                                 link_idx,
                                 pivot_w,
-                                x_pred,
+                                chest_tip,
                                 target_tip_w,
                                 tip_vel,
                                 link_r,
@@ -1812,7 +1886,15 @@ impl HairPhysics {
                                 None,
                                 pose.floor_z_world,
                                 HAIR_CONTACT_MARGIN,
-                            )
+                            );
+                            // Count contact with the chest when it was the only
+                            // surface hit, so the chain retains the correction
+                            // and dissipates inward motion between substeps.
+                            if chest_push > 1e-5 && hit.pushed <= 1e-5 {
+                                hit.pushed = chest_push;
+                                hit.normal = correction / chest_push;
+                            }
+                            hit
                         },
                         h,
                     )
@@ -2055,6 +2137,8 @@ impl HairPhysics {
         for ci in 0..7usize {
             palette[h_base + 25 + ci] = pack_cap_pair(body_caps[2 * ci], body_caps[2 * ci + 1]);
         }
+        let front = chest_surface(hrig, geom, &body_caps, palette).map_or([[[0.0; 4]; 4]; 2], ChestSurface::palette);
+        palette[h_base + 63..h_base + 65].copy_from_slice(&front);
 
         // H[32..34]: Closest 3 temporally-smoothed solid world obstacles + floor plane in skeleton space.
         let world_to_skel = if skel_to_world.is_finite() && skel_to_world.determinant().abs() > 1e-8 {
@@ -2316,6 +2400,7 @@ pub fn eval_hair_rigged_vertex_ref(
 
     let p_head_rigid = h_posed.transform_point3(p_head_rest);
     let mut p_skel = p_orig.lerp(p_head_rigid, release_w);
+    let hair_rest = p_skel;
 
     if flex_w > 1e-4 {
         let hair_soft_min = |a: f32, b: f32, k: f32| -> f32 {
@@ -2555,6 +2640,8 @@ pub fn eval_hair_rigged_vertex_ref(
         let prone_w = m33.y_axis.truncate().length();
         let forward = Vec4::from_array(palette[h_base + 62][3]).truncate();
         let chest_fwd = if forward.length_squared() > 0.5 { forward } else { Vec3::X };
+        let front = ChestSurface::from_palette(palette[h_base + 63], palette[h_base + 64], chest_fwd);
+        let front_side = front.map_or(0.0, |surface| surface.side(p_before_col, hair_rest));
         let sh_diff = m26.y_axis.truncate() - m26.w_axis.truncate();
         let chest_left_raw = if m26.y_axis.w > 1e-4 && m26.w_axis.w > 1e-4 && sh_diff.length_squared() > 1e-4 {
             sh_diff.normalize()
@@ -2590,7 +2677,7 @@ pub fn eval_hair_rigged_vertex_ref(
                         anti_tunnel,
                     )
                 } else if ci == 3 {
-                    push_front_cap(p_skel, m.x_axis.truncate(), m.x_axis.w, m.y_axis.truncate(), m.y_axis.w, chest_fwd)
+                    push_front_cap(p_skel, m.x_axis.truncate(), m.x_axis.w, m.y_axis.truncate(), m.y_axis.w, chest_fwd) * (1.0 - front_side)
                 } else {
                     push_cap(p_skel, m.x_axis.truncate(), m.x_axis.w, m.y_axis.truncate(), m.y_axis.w)
                 };
@@ -2608,7 +2695,7 @@ pub fn eval_hair_rigged_vertex_ref(
                         anti_tunnel,
                     )
                 } else if ci == 3 {
-                    push_front_cap(p_skel, m.z_axis.truncate(), m.z_axis.w, m.w_axis.truncate(), m.w_axis.w, chest_fwd)
+                    push_front_cap(p_skel, m.z_axis.truncate(), m.z_axis.w, m.w_axis.truncate(), m.w_axis.w, chest_fwd) * (1.0 - front_side)
                 } else {
                     push_cap(p_skel, m.z_axis.truncate(), m.z_axis.w, m.w_axis.truncate(), m.w_axis.w)
                 };
@@ -2639,6 +2726,9 @@ pub fn eval_hair_rigged_vertex_ref(
             p_skel += (push * ((target_len / sum_len) * 0.85)).clamp_length_max(0.16 * push_w);
         }
         p_skel = p_before_col + (p_skel - p_before_col).clamp_length_max(0.24 * push_w);
+        if let Some(surface) = front {
+            p_skel += surface.push(p_skel, front_side, push_w);
+        }
     }
 
     (p_skel, release_w)

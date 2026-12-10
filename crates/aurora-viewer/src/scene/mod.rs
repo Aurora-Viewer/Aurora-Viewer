@@ -75,6 +75,7 @@ mod foot_scope;
 mod foot_support;
 pub mod geometry_need;
 mod grounding;
+mod hair_chest;
 pub mod hair_physics;
 mod hand_ik;
 pub mod hover;
@@ -8098,6 +8099,7 @@ impl Scene {
                 Option<Arc<GpuGeom>>,
                 Option<Mat4>,
             )> = Vec::new();
+            let mut chest_meshes = Vec::new();
             let mut any_streaming = false;
             for &i in &members {
                 let Some(o) = world.objects.get(i) else {
@@ -8143,6 +8145,17 @@ impl Scene {
                 }
                 if kind != hair_physics::HairKind::None {
                     hair_entries.push((kind, skin, geom, unrigged_to_head));
+                } else if named_hair != Some(true)
+                    && let Some(skin) = skin
+                    && ["LEFT_PEC", "RIGHT_PEC"]
+                        .iter()
+                        .all(|name| skin.joint_names.iter().any(|joint| joint == name))
+                {
+                    if let Some(geom) = geom {
+                        chest_meshes.push((skin, geom));
+                    } else {
+                        any_streaming = true;
+                    }
                 }
             }
             let mut measured = hair_physics::HairGeometry::measure(
@@ -8157,6 +8170,15 @@ impl Scene {
                     unrigged_to_head: *to_h,
                 }),
             );
+            if measured.has_any() && !chest_meshes.is_empty() {
+                let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+                measured.pec_fit = hair_chest::fit_pecs(
+                    &hrig,
+                    &rig,
+                    &neutral,
+                    chest_meshes.iter().map(|(skin, geo)| (skin.as_ref(), geo.joint_bounds.as_slice())),
+                );
+            }
             if any_streaming {
                 measured.pending_mesh = true;
             }
