@@ -683,7 +683,7 @@ impl WeatherSettings {
 }
 
 /// The wind of the Wind sliders at their strongest (m/s, a gale).
-const WIND_MAX: f32 = 18.0;
+pub const WIND_MAX: f32 = 18.0;
 
 /// The weather's wind: wandering between the lulls and the gusts of the
 /// Wind sliders, blowing the region's way or the one chosen. `drift` is how

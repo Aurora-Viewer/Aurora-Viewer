@@ -13,6 +13,7 @@
 //! on that. Aurora's own: no reference viewer has a weather.
 
 pub mod climate;
+pub mod forecast;
 pub mod measure;
 pub mod model;
 
@@ -41,6 +42,9 @@ pub struct AutoSettings {
     pub heaviest: f32,
     /// Drier (0) to wetter (1).
     pub wetness: f32,
+    /// The forecast's temperatures in °F (and its wind in mph), else °C
+    /// (and km/h).
+    pub fahrenheit: bool,
     /// The card's switch was used this session: `AURORA_AUTO_WEATHER` no
     /// longer turns it on (`WeatherSettings::take_over`).
     #[serde(skip)]
@@ -59,6 +63,7 @@ impl Default for AutoSettings {
             thunder: true,
             heaviest: 1.0,
             wetness: 0.5,
+            fahrenheit: false,
             switched: false,
         }
     }
@@ -85,6 +90,10 @@ const FRESH_S: f64 = 90.0;
 const EVAL_EVERY: f32 = 1.0;
 /// How often the look ahead for the window's words is computed (s).
 const TREND_EVERY: f32 = 10.0;
+/// How many heights of the sun the day table holds (`set_sun_table`).
+pub const SUN_TABLE: usize = 48;
+/// How often the forecast is made again (s).
+const FORECAST_EVERY: f32 = 30.0;
 /// How far ahead the window's words look (s).
 const TREND_AHEAD: f64 = 900.0;
 
@@ -138,9 +147,17 @@ pub struct AutoWeather {
     since_trend: f32,
     /// How much heavier the rain will be in a quarter of an hour.
     trend: f32,
-    /// The sun's last height and when, for whether it is rising.
+    /// The sun's last height and when, for whether it is rising (without
+    /// a day table).
     sun_seen: Option<(f32, f64)>,
     sun_rising: bool,
+    /// The sky day's sun heights, evenly spaced from its start
+    /// (`set_sun_table`): the sun at any time, so that the model's clock
+    /// and its forecast take the sky's own sun.
+    sun_table: Vec<f32>,
+    /// The forecast for the window, and how long since it was made.
+    forecast: Option<forecast::Forecast>,
+    since_forecast: f32,
     /// The next update takes the model's weather at once.
     snap: bool,
     /// Until when (grid time) the place's climate is taken as measured,
@@ -158,6 +175,17 @@ fn ease(dt: f32, tau: f32) -> f32 {
 }
 
 impl AutoWeather {
+    /// The sky day's sun heights, evenly spaced over the day from its start
+    /// (empty: none known; the drawn sun is taken).
+    pub fn set_sun_table(&mut self, table: Vec<f32>) {
+        self.sun_table = table;
+    }
+
+    /// The forecast, while the auto mode runs (the Forecast card).
+    pub fn forecast(&self) -> Option<&forecast::Forecast> {
+        self.target.as_ref().and(self.forecast.as_ref())
+    }
+
     /// A region's climate, measured (`measure.rs`; `ground`: its ground
     /// too, not only its particles); kept for the session.
     pub fn set_climate(&mut self, region: u64, climate: Climate, ground: bool) {
@@ -203,6 +231,7 @@ impl AutoWeather {
         let Some((handle, place)) = inputs.place.filter(|_| on) else {
             // off: the next start eases in from the window's weather
             self.target = None;
+            self.forecast = None;
             self.region = inputs.place.map(|(h, _)| h);
             return;
         };
@@ -249,10 +278,19 @@ impl AutoWeather {
             None => self.sun_seen = Some((inputs.sun_height, inputs.unix)),
             _ => {}
         }
-        let sun = Sun {
+        let observed = Sun {
             height: inputs.sun_height,
             rising: self.sun_rising,
         };
+        let table = &self.sun_table;
+        let sun_at = |t: f64| {
+            if table.is_empty() {
+                observed
+            } else {
+                forecast::sun_from_table(table, &inputs.day, t)
+            }
+        };
+        let sun = sun_at(inputs.unix);
         let limits = settings.limits();
         let starting = self.target.is_none();
         self.since_eval += dt;
@@ -268,13 +306,24 @@ impl AutoWeather {
                     inputs.unix + TREND_AHEAD,
                     &inputs.day,
                     &self.climate,
-                    sun,
+                    sun_at(inputs.unix + TREND_AHEAD),
                     &limits,
                     target.snow,
                 );
                 self.trend = ahead.intensity - target.intensity;
             }
             self.target = Some(target);
+        }
+        // the forecast, every half a minute, or once the clock went well
+        // past it (sped up for a demo)
+        self.since_forecast += dt;
+        let stale = self
+            .forecast
+            .as_ref()
+            .is_none_or(|f| (inputs.unix - f.made_at).abs() > forecast::GRAPH_STEP_S);
+        if starting || self.snap || stale || self.since_forecast >= FORECAST_EVERY {
+            self.since_forecast = 0.0;
+            self.forecast = Some(forecast::forecast(&place, inputs.unix, &inputs.day, &self.climate, &limits, sun_at));
         }
         let Some(target) = self.target else { return };
         if self.snap {

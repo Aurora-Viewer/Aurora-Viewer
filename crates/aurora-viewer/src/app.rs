@@ -8141,6 +8141,15 @@ impl App {
             return;
         }
         self.auto_climate_at = Some(now);
+        // the sky day's sun, from the day where the avatar stands: the
+        // model's clock (sped up for a demo) and its forecast take it
+        let table: Option<Vec<f32>> = (0..crate::weather::auto::SUN_TABLE)
+            .map(|i| {
+                let pos = i as f32 / crate::weather::auto::SUN_TABLE as f32;
+                self.world.eep.rlva_daytime_sky(pos).map(|sky| sky.sun_direction().z)
+            })
+            .collect();
+        self.auto_weather.set_sun_table(table.unwrap_or_default());
         let Some(handle) = self.world.main_region else { return };
         let known = self.auto_weather.climate_of(handle).copied();
         let mut ground_known = true;

@@ -97,6 +97,14 @@ pub fn body(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &Auto
             // greyed
             auto_card(ui, p, w, auto);
             ui.add_space(4.0);
+            // what Aurora's weather will do, while it decides
+            if w.enabled
+                && auto_on(w)
+                && let Some(f) = auto.forecast()
+            {
+                forecast_card(ui, p, w, f);
+                ui.add_space(4.0);
+            }
             // the presets set everything together (and turn the weather on):
             // above the cards, never greyed
             presets_card(ui, p, w);
@@ -652,6 +660,250 @@ fn auto_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, auto: &Aut
             w.enabled = true;
         }
     }
+}
+
+/// A forecast's temperature (°C-like) in the user's unit.
+fn degrees(c: f32, fahrenheit: bool) -> String {
+    let v = if fahrenheit { c * 1.8 + 32.0 } else { c };
+    format!("{v:.0}°")
+}
+
+/// The wind's gusts (0..1, the Wind card's scale) as a speed in the
+/// user's unit (km/h, or mph with °F).
+fn wind_speed(gusts: f32, fahrenheit: bool) -> String {
+    let m_s = gusts.clamp(0.0, 1.0) * crate::weather::WIND_MAX;
+    if fahrenheit {
+        aurora_i18n::tr!("ui-weather-forecast-mph", speed = format!("{:.0}", m_s * 2.237))
+    } else {
+        aurora_i18n::tr!("ui-weather-forecast-kmh", speed = format!("{:.0}", m_s * 3.6))
+    }
+}
+
+fn chance_text(chance: f32) -> String {
+    aurora_i18n::tr!("ui-weather-forecast-chance", chance = format!("{:.0}", chance * 100.0))
+}
+
+/// The time of `unix` in SLT, as the clock writes hours (12 or 24).
+fn slt_time(unix: f64) -> String {
+    let u = unix as i64;
+    let t = (u + crate::ui::bars::clock::offset(crate::settings::ClockZone::Slt, u)).rem_euclid(86_400);
+    crate::ui::bars::clock::hour_text(t / 3600, (t / 60) % 60, "", crate::ui::bars::clock::chat_twelve_hours())
+}
+
+/// A sky day's icon and its colour.
+fn day_icon(p: &Palette, d: &crate::weather::auto::forecast::Day) -> (&'static str, egui::Color32) {
+    if d.snow {
+        ("snowflake", p.ink)
+    } else if d.thunder {
+        ("cloud-storm", p.amber)
+    } else if d.chance >= 0.5 {
+        ("cloud-rain", p.indigo_light)
+    } else {
+        match d.day_type {
+            DayType::Clear => ("sun", p.amber),
+            DayType::Fair => ("cloud", p.violet_pale),
+            _ => ("cloud-filled", p.muted),
+        }
+    }
+}
+
+/// "Forecast": the hours ahead as a graph (temperature, rain or wind) and
+/// the sky days ahead as tiles, from the auto weather's model.
+fn forecast_card(ui: &mut egui::Ui, p: &Palette, w: &mut WeatherSettings, f: &crate::weather::auto::forecast::Forecast) {
+    let f_unit = w.auto.fahrenheit;
+    card(
+        ui,
+        p,
+        "chart-area-line-filled",
+        aurora_i18n::tr!("ui-weather-forecast"),
+        None,
+        |ui, _| {
+            let id = egui::Id::unique("weather_forecast_tab");
+            let mut tab: usize = ui.data(|d| d.get_temp(id)).unwrap_or(0);
+            ui.horizontal(|ui| {
+                let tabs = [
+                    (aurora_i18n::tr!("ui-weather-forecast-temperature"), true),
+                    (aurora_i18n::tr!("ui-weather-forecast-rain"), true),
+                    (aurora_i18n::tr!("ui-weather-forecast-wind"), true),
+                ];
+                if widgets::segmented(ui, p, &mut tab, &tabs) {
+                    ui.data_mut(|d| d.insert_temp(id, tab));
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let units = [
+                        (aurora_i18n::tr!("ui-weather-forecast-celsius"), true),
+                        (aurora_i18n::tr!("ui-weather-forecast-fahrenheit"), true),
+                    ];
+                    let mut unit = usize::from(w.auto.fahrenheit);
+                    if widgets::segmented(ui, p, &mut unit, &units) {
+                        w.auto.fahrenheit = unit == 1;
+                    }
+                });
+            });
+            forecast_graph(ui, p, f, tab.min(2), f_unit);
+            ui.add_space(2.0);
+            forecast_days(ui, p, f, f_unit);
+        },
+    );
+}
+
+/// The graph of the hours ahead: `tab` 0 the temperature (a line over an
+/// area), 1 the chance of rain or snow (bars), 2 the wind (a line).
+fn forecast_graph(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::forecast::Forecast, tab: usize, fahrenheit: bool) {
+    let points = &f.points;
+    if points.len() < 2 {
+        return;
+    }
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 120.0), Sense::hover());
+    let painter = ui.painter_at(rect);
+    let plot = egui::Rect::from_min_max(rect.min + Vec2::new(12.0, 18.0), rect.max - Vec2::new(12.0, 18.0));
+    let value = |pt: &crate::weather::auto::forecast::Point| match tab {
+        0 => pt.temperature,
+        1 => pt.chance,
+        _ => pt.wind,
+    };
+    let values: Vec<f32> = points.iter().map(value).collect();
+    let (lo, hi) = match tab {
+        0 => {
+            let lo = values.iter().copied().fold(f32::MAX, f32::min);
+            let hi = values.iter().copied().fold(f32::MIN, f32::max);
+            (lo - 2.0, hi + 2.0)
+        }
+        1 => (0.0, 1.0),
+        _ => (0.0, values.iter().copied().fold(0.3, f32::max)),
+    };
+    let x_of = |i: usize| plot.left() + plot.width() * i as f32 / (points.len() - 1) as f32;
+    let y_of = |v: f32| plot.bottom() - plot.height() * ((v - lo) / (hi - lo).max(1e-3)).clamp(0.0, 1.0);
+    let color = match tab {
+        0 => p.amber,
+        1 => p.indigo_light,
+        _ => p.teal,
+    };
+    // the sky days' starts
+    for d in &f.days {
+        let t = (d.start - points[0].unix) / (points[points.len() - 1].unix - points[0].unix);
+        if t > 0.0 && t < 1.0 {
+            let x = plot.left() + plot.width() * t as f32;
+            painter.line_segment(
+                [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+                Stroke::new(1.0, p.muted.gamma_multiply(0.35)),
+            );
+        }
+    }
+    if tab == 1 {
+        let bar = (plot.width() / points.len() as f32 * 0.6).max(2.0);
+        for (i, v) in values.iter().enumerate() {
+            if *v > 0.0 {
+                let x = x_of(i);
+                let c = if points[i].snow { p.ink } else { color };
+                painter.line_segment(
+                    [egui::pos2(x, plot.bottom()), egui::pos2(x, y_of(*v))],
+                    Stroke::new(bar, c.gamma_multiply(0.8)),
+                );
+            }
+        }
+        painter.line_segment(
+            [egui::pos2(plot.left(), plot.bottom()), egui::pos2(plot.right(), plot.bottom())],
+            Stroke::new(1.0, p.muted.gamma_multiply(0.5)),
+        );
+    } else {
+        let line: Vec<egui::Pos2> = values.iter().enumerate().map(|(i, v)| egui::pos2(x_of(i), y_of(*v))).collect();
+        // the area under the line
+        let mut mesh = egui::Mesh::default();
+        let fill = color.gamma_multiply(0.22);
+        for (i, pt) in line.iter().enumerate() {
+            mesh.colored_vertex(*pt, fill);
+            mesh.colored_vertex(egui::pos2(pt.x, plot.bottom()), fill);
+            if i > 0 {
+                let k = (i * 2) as u32;
+                mesh.add_triangle(k - 2, k - 1, k);
+                mesh.add_triangle(k - 1, k + 1, k);
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+        painter.add(egui::Shape::line(line, Stroke::new(2.0, color)));
+    }
+    // values every hour, times every two
+    let font = egui::FontId::proportional(ENDS_SIZE);
+    for (i, pt) in points.iter().enumerate() {
+        let on_hour = (pt.unix.rem_euclid(3600.0)) < 1.0;
+        if !on_hour {
+            continue;
+        }
+        let x = x_of(i);
+        let text = match tab {
+            0 => degrees(pt.temperature, fahrenheit),
+            1 => chance_text(pt.chance),
+            _ => wind_speed(pt.wind, fahrenheit),
+        };
+        let y = y_of(values[i]) - 3.0;
+        painter.text(
+            egui::pos2(x, y.min(plot.bottom() - 3.0)),
+            egui::Align2::CENTER_BOTTOM,
+            text,
+            font.clone(),
+            p.muted,
+        );
+        if pt.unix.rem_euclid(7200.0) < 1.0 {
+            painter.text(
+                egui::pos2(x, rect.bottom()),
+                egui::Align2::CENTER_BOTTOM,
+                slt_time(pt.unix),
+                font.clone(),
+                p.muted,
+            );
+        }
+    }
+    // the moment under the pointer
+    if let Some(pos) = resp.hover_pos() {
+        let t = ((pos.x - plot.left()) / plot.width()).clamp(0.0, 1.0);
+        let i = (t * (points.len() - 1) as f32).round() as usize;
+        let pt = &points[i];
+        let x = x_of(i);
+        painter.line_segment(
+            [egui::pos2(x, plot.top()), egui::pos2(x, plot.bottom())],
+            Stroke::new(1.0, p.ink.gamma_multiply(0.5)),
+        );
+        resp.on_hover_text_at_pointer(format!(
+            "{} · {} · {} · {}",
+            slt_time(pt.unix),
+            degrees(pt.temperature, fahrenheit),
+            chance_text(pt.chance),
+            wind_speed(pt.wind, fahrenheit)
+        ));
+    }
+}
+
+/// The sky days ahead, a tile each: when it starts, its look, its highest
+/// and lowest temperature, the chance of rain or snow.
+fn forecast_days(ui: &mut egui::Ui, p: &Palette, f: &crate::weather::auto::forecast::Forecast, fahrenheit: bool) {
+    let days = &f.days;
+    if days.is_empty() {
+        return;
+    }
+    ui.columns(days.len(), |cols| {
+        for (i, (col, d)) in cols.iter_mut().zip(days).enumerate() {
+            col.vertical_centered(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                let when = if i == 0 {
+                    aurora_i18n::tr!("ui-weather-forecast-now").to_owned()
+                } else {
+                    slt_time(d.start)
+                };
+                ui.label(RichText::new(when).size(VALUE_SIZE).color(if i == 0 { p.ink } else { p.muted }));
+                let (icon, color) = day_icon(p, d);
+                widgets::glyph(ui, icon, color, 24.0);
+                ui.label(
+                    RichText::new(format!("{} {}", degrees(d.high, fahrenheit), degrees(d.low, fahrenheit)))
+                        .size(VALUE_SIZE)
+                        .color(p.ink),
+                );
+                if d.chance > 0.0 {
+                    ui.label(RichText::new(chance_text(d.chance)).size(ENDS_SIZE).color(p.indigo_light));
+                }
+            });
+        }
+    });
 }
 
 /// The Auto card's switches: what Aurora decides.
