@@ -6660,7 +6660,9 @@ impl Backend {
                 scene_groups: vec![frame_entries.clone(), records_entries.clone(), tex_layout_entries.clone()],
             }
         };
-        let rr = rr_wanted(&device, &lost, external, &start);
+        // (asking starts DLSS, which the main thread's stack may not hold)
+        let rr =
+            start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
         let impostor_layout = Impostors::layout(&device);
         let make = |paths| {
             Self::make_pipelines(
