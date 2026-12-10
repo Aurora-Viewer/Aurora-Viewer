@@ -4739,14 +4739,18 @@ pub fn bottom_bar(
                     }
                     chat.bar_hovered = ui.rect_contains_pointer(egui::Rect::from_min_max(start, handle.max));
                 }
-                // the conversations' thumbnails beside the chat bar (#1134);
-                // the toolbar keeps a narrow button per command
-                let size = super::chat::thumbnails::BAR_SIZE;
-                let room = ui.available_width() - n * (MIN_BTN + 4.0) - 8.0;
-                let thumbs = chat.thumbnails.bar_width(size, 0.0, room);
-                if thumbs > 0.0 {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::new(thumbs, size), egui::Sense::hover());
-                    chat.thumbnails.reserve(rect, size, false, Some(ui.layer_id()));
+                // the conversations' thumbnails beside the legacy chat field
+                // (#1134); the toolbar keeps a narrow button per command. A
+                // composed chat block reserves them beside itself, on the
+                // bar that holds it (#5555).
+                if !toolbar_settings.chat_composed {
+                    let size = super::chat::thumbnails::BAR_SIZE;
+                    let room = ui.available_width() - n * (MIN_BTN + 4.0) - 8.0;
+                    let thumbs = chat.thumbnails.bar_width(size, 0.0, room);
+                    if thumbs > 0.0 {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(thumbs, size), egui::Sense::hover());
+                        chat.thumbnails.reserve(rect, size, false, Some(ui.layer_id()));
+                    }
                 }
 
                 // by default the buttons stretch over the whole remaining
