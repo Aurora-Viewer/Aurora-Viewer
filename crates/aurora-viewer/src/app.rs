@@ -24313,7 +24313,7 @@ impl ApplicationHandler for App {
         sync_auto_render_scale(&mut self.settings, window.scale_factor());
         // without VR when the last start ended in its VR step (#6217)
         self.vr_start_crash_at_start();
-        let created = self.open_first_renderer(&window);
+        let created = self.open_renderer(&window);
         let renderer = match created {
             Ok(r) => r,
             Err(e) => {

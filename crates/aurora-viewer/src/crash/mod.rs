@@ -558,8 +558,9 @@ pub fn take_photo_quality_crash() -> bool {
     std::fs::remove_file(root().join(PHOTO_QUALITY_CRASH)).is_ok()
 }
 
-/// In the session folder while the first renderer opens the graphics
-/// card through the VR runtime, until its shaders (app/vr_start.rs).
+/// In the session folder while a renderer opens the graphics card
+/// through the VR runtime (`aurora_render::start_progress::on_vr_step`,
+/// app/vr_start.rs).
 const VR_START_ON: &str = "vr-start";
 /// Left in the crash root when a session ended there: the next launch
 /// starts without VR once ([`take_vr_start_crash`]). A runtime or a driver
@@ -568,8 +569,8 @@ const VR_START_ON: &str = "vr-start";
 /// then out of reach.
 const VR_START_CRASH: &str = "vr-start-crash";
 
-/// The first renderer opens the card through the VR runtime (`on`), or
-/// that is over, opened or not.
+/// A renderer opens the card through the VR runtime (`on`), or that is
+/// over, opened or not.
 pub fn vr_start(on: bool) {
     if let Some(session) = SESSION.get() {
         let path = session.dir.join(VR_START_ON);
