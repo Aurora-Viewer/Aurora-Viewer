@@ -618,7 +618,14 @@ pub struct GpuCost {
     /// The pixels of a pass the GPU failed to draw, divided by 4: never
     /// more in one pass for the rest of the photo.
     ceiling: Option<u64>,
+    /// The same for a pass whose targets the video memory refused
+    /// ([`GpuCost::refused`]): below the window's frame too.
+    refused: Option<u64>,
 }
+
+/// The fewest pixels a pass is split down to after the video memory
+/// refused one (`GpuCost::refused`): 1 Mpx, well under a 4K live frame.
+pub const MIN_REFUSED_PIXELS: u64 = 1024 * 1024;
 
 impl GpuCost {
     /// A frame's GPU time (`RenderStats::gpu_ms`) and its world pixels.
@@ -636,6 +643,7 @@ impl GpuCost {
     /// black as a pass the driver ended).
     pub fn new_photo(&mut self) {
         self.ceiling = None;
+        self.refused = None;
     }
 
     /// A pass of `pixels` came back blank (the GPU may have been reset
@@ -652,6 +660,21 @@ impl GpuCost {
         true
     }
 
+    /// A pass of `pixels` came back without a frame: the video memory
+    /// refused its targets. Unlike a blank pass ([`GpuCost::failed`]), the
+    /// window's frame is no floor: on a card already over its budget the
+    /// live frame does not fit either (render scale 100 % on a 4K window,
+    /// 7.9 GB used of a 6.9 GB budget). False once the pass is no larger
+    /// than [`MIN_REFUSED_PIXELS`]: the photo is then given up.
+    pub fn refused(&mut self, pixels: u64) -> bool {
+        if pixels <= MIN_REFUSED_PIXELS {
+            return false;
+        }
+        let ceiling = (pixels / 4).max(MIN_REFUSED_PIXELS);
+        self.refused = Some(self.refused.map_or(ceiling, |c| c.min(ceiling)));
+        true
+    }
+
     /// The most pixels one pass may draw within `ms` ([`PASS_GPU_MS`] or
     /// [`OVERLAY_PASS_GPU_MS`]), never fewer than the `window`'s frame,
     /// which is drawn every frame. Unmeasured: [`UNTIMED_PASS_PIXELS`]
@@ -661,7 +684,12 @@ impl GpuCost {
         let timed = self
             .ns
             .map_or(UNTIMED_PASS_PIXELS, |ns| (f64::from(ms) * 1e6 / f64::from(ns.max(1e-3))) as u64);
-        timed.min(self.ceiling.unwrap_or(u64::MAX)).max(window)
+        // (a pass the video memory refused bounds the rest below the
+        // window's frame too)
+        timed
+            .min(self.ceiling.unwrap_or(u64::MAX))
+            .max(window)
+            .min(self.refused.unwrap_or(u64::MAX))
     }
 }
 

@@ -883,17 +883,17 @@ impl App {
         let Some((_, _, pixels)) = answer.filter(|(w, h, _)| (*w, *h) == (pass.draw.width, pass.draw.height)) else {
             // the video memory refused the pass's targets (the renderer
             // draws the interface alone and sends no frame back): drawn
-            // again from the start in smaller parts, like a pass the driver
-            // ended; given up with the device lost, or once the parts are
-            // no larger than the live frame
+            // again from the start in smaller parts, below the live frame's
+            // size if need be (a card over its budget cannot hold that
+            // either); given up with the device lost, or once the parts
+            // are down to `snapshot::MIN_REFUSED_PIXELS`
             let part = (job.next + 1, job.tiles.len());
             let size = job.size;
-            let frame = snapshot::world_frame(renderer.size(), self.settings.render_scale_percent);
             if !renderer.device_lost()
                 && self
                     .snapshots
                     .gpu_cost
-                    .failed(u64::from(pass.draw.width) * u64::from(pass.draw.height), frame)
+                    .refused(u64::from(pass.draw.width) * u64::from(pass.draw.height))
             {
                 let tiles = self.photo_tiles(renderer, size);
                 log::warn!(
