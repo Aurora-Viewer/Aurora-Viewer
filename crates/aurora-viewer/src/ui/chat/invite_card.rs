@@ -357,7 +357,7 @@ pub(super) fn notice(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine) {
         env.want_names,
         &line.text,
         chat_size(ui.ctx(), 12.5),
-        env.p.muted,
+        crate::ui::colors::now_playing_color(line, world).unwrap_or(env.p.muted),
         true,
         None,
     );

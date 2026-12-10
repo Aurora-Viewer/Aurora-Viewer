@@ -642,7 +642,9 @@ pub(super) fn paint_icon(painter: &egui::Painter, icon: &str, rect: egui::Rect, 
 /// a discreet row with an icon.
 fn notice(ui: &mut egui::Ui, env: &mut LineEnv, th: &Thread, line: &ChatLine, mark: Option<Mark>) {
     let p = env.p;
-    let tone = history_tone(p, line.origin).unwrap_or(p.muted);
+    let tone = history_tone(p, line.origin)
+        .or_else(|| crate::ui::colors::now_playing_color(line, env.world))
+        .unwrap_or(p.muted);
     ui.add_space(4.0);
     let top = ui.cursor().top();
     // its time like any line's (FSChatHistory::appendMessage stamps the

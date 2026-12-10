@@ -2561,6 +2561,7 @@ pub struct ColorSettings {
     pub chat_linden: Rgba,
     pub chat_muted: Rgba,
     pub chat_system: Rgba,
+    pub chat_now_playing: Rgba,
     /// Script errors (DEBUG_CHANNEL).
     pub chat_errors: Rgba,
     pub chat_object_im: Rgba,
@@ -2612,6 +2613,7 @@ impl Default for ColorSettings {
             chat_linden: hex(0xF472B6),
             chat_muted: hex(0x6F7BA0),
             chat_system: hex(0x9AA6C6),
+            chat_now_playing: hex(0x9AA6C6),
             chat_errors: hex(0xF87171),
             chat_object_im: hex(0xA78BFA),
             chat_owner: hex(0xFCD34D),
@@ -7461,6 +7463,21 @@ mod tests {
         let mut on = Settings::default();
         on.audio.music_autoplay = true;
         assert!(on.sanitized().audio.music_autoplay);
+    }
+
+    #[test]
+    fn now_playing_color_defaults_and_round_trips_independently() {
+        let defaults = ColorSettings::default();
+        assert_eq!(defaults.chat_now_playing, [0x9A, 0xA6, 0xC6, 0xFF]);
+        let mut file = serde_json::to_value(defaults).expect("serialize colors");
+        file.as_object_mut().expect("colors").remove("chat_now_playing");
+        let mut old: ColorSettings = serde_json::from_value(file).expect("old colors");
+        assert_eq!(old.chat_now_playing, defaults.chat_now_playing);
+        old.chat_now_playing = [255, 0, 0, 255];
+        let saved = serde_json::to_value(old).expect("save colors");
+        let restored: ColorSettings = serde_json::from_value(saved).expect("restore colors");
+        assert_eq!(restored.chat_now_playing, old.chat_now_playing);
+        assert_eq!(restored.chat_system, defaults.chat_system);
     }
 
     #[test]

@@ -473,6 +473,7 @@ fn colors(cx: &mut Cx) {
         cx.color("Linden Lab", "", &field!(colors.chat_linden));
         cx.color(tr!("ui-options-ignored"), "", &field!(colors.chat_muted));
         cx.color(tr!("common-system"), "", &field!(colors.chat_system));
+        cx.color(tr!("stream-title-window"), "", &field!(colors.chat_now_playing));
         cx.color(tr!("ui-options-errors"), "", &field!(colors.chat_errors));
         cx.color(tr!("ui-options-object-ims"), "", &field!(colors.chat_object_im));
         cx.color(tr!("common-owner"), "", &field!(colors.chat_owner));

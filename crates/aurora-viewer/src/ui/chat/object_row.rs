@@ -89,11 +89,11 @@ pub(crate) fn object_glyph(line: &ChatLine, p: &crate::theme::Palette, cube: egu
 }
 
 /// The text of a compact row: muted, a script error in its own colour.
-pub(super) fn text_color(line: &ChatLine, p: &crate::theme::Palette) -> egui::Color32 {
+pub(super) fn text_color(line: &ChatLine, p: &crate::theme::Palette, world: &World) -> egui::Color32 {
     if script_error(line) {
         crate::ui::colors::script_error_color()
     } else {
-        p.muted
+        crate::ui::colors::now_playing_color(line, world).unwrap_or(p.muted)
     }
 }
 
@@ -237,7 +237,7 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
         let (text, italics) = if notice { (&line.text[..], false) } else { body(line) };
         let color = crate::ui::colors::keyword_color(line)
             .or(tone)
-            .unwrap_or_else(|| text_color(line, p));
+            .unwrap_or_else(|| text_color(line, p, world));
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - RIGHT).max(40.0));
             chat_text_bracketed(
