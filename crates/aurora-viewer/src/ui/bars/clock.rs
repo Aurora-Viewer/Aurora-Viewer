@@ -116,6 +116,7 @@ pub(crate) fn set_grid_time(seconds_since_epoch: &str) {
 /// each within a second and a half. What the user sees does not change:
 /// the clock and the stamps are only more exact.
 pub(crate) fn grid_reply_date(reply: &aurora_net::caps::GridDate<'_>) {
+    let at = std::time::Instant::now();
     let Some(date_ms) = http_date_ms(reply.date) else {
         return;
     };
@@ -127,7 +128,7 @@ pub(crate) fn grid_reply_date(reply: &aurora_net::caps::GridDate<'_>) {
         source: reply.source,
     };
     let mut clock = GRID_CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let Some((correction, best)) = clock.reply(std::time::Instant::now(), reading) else {
+    let Some((correction, best)) = clock.reply(at, reading) else {
         return;
     };
     if GRID_CORRECTION.swap(correction, Ordering::Relaxed) != correction {
@@ -203,6 +204,49 @@ impl GridReading {
     }
 }
 
+/// A computer-clock reading paired with its monotonic time. An online IM
+/// captured before the first quick reply can use that reply's correction
+/// only if both clocks remained in step between the two readings (#6215).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReceiptClock {
+    computer_ms: i64,
+    at: std::time::Instant,
+    correction: i64,
+}
+
+impl ReceiptClock {
+    pub(crate) fn refined_timestamp(self, first: Self) -> Option<u32> {
+        let elapsed_ms = i64::try_from(first.at.checked_duration_since(self.at)?.as_millis()).ok()?;
+        let wall_ms = first.computer_ms.checked_sub(self.computer_ms)?;
+        if wall_ms.abs_diff(elapsed_ms) > aurora_net::caps::GRID_CLOCK_STEP_TOLERANCE_MS.unsigned_abs() {
+            return None;
+        }
+        let timestamp = self.computer_ms.div_euclid(1000).checked_add(first.correction)?;
+        u32::try_from(timestamp).ok().filter(|&t| t > 0 && i32::try_from(t).is_ok())
+    }
+}
+
+/// Read the correction and its provisional status together, under the
+/// same lock as the network's clock updates.
+pub(crate) fn capture_history_receipt() -> (std::time::SystemTime, Option<ReceiptClock>) {
+    let clock = GRID_CLOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    clock.capture_receipt(
+        std::time::SystemTime::now(),
+        std::time::Instant::now(),
+        GRID_CORRECTION.load(Ordering::Relaxed),
+    )
+}
+
+/// The first accepted HTTP clock reading of this login, not a later
+/// correction after a possible adjustment to the computer's clock.
+pub(crate) fn first_history_refinement() -> Option<ReceiptClock> {
+    match GRID_CLOCK.try_lock() {
+        Ok(clock) => clock.first_refinement(),
+        Err(std::sync::TryLockError::Poisoned(p)) => p.into_inner().first_refinement(),
+        Err(std::sync::TryLockError::WouldBlock) => None,
+    }
+}
+
 /// The readings of the grid's clock, like NTP's clock filter: the quick
 /// replies of the last minutes, with when each arrived (a monotonic clock,
 /// which a computer clock that jumps does not move); the correction is the
@@ -216,6 +260,7 @@ pub(crate) struct GridClock {
     /// The last correction quick replies gave; kept when they have left
     /// the window, until the next login.
     refined: Option<i64>,
+    first_refinement: Option<ReceiptClock>,
     /// When the current login began: replies to requests sent before
     /// belong to an earlier session.
     since: Option<std::time::Instant>,
@@ -227,6 +272,7 @@ impl GridClock {
             login: None,
             samples: std::collections::VecDeque::new(),
             refined: None,
+            first_refinement: None,
             since: None,
         }
     }
@@ -236,6 +282,7 @@ impl GridClock {
         self.login = None;
         self.samples.clear();
         self.refined = None;
+        self.first_refinement = None;
         self.since = Some(at);
     }
 
@@ -247,6 +294,7 @@ impl GridClock {
         self.prune(at);
         if self.samples.is_empty() {
             self.refined = None;
+            self.first_refinement = None;
         }
         self.refined.unwrap_or(correction)
     }
@@ -292,7 +340,30 @@ impl GridClock {
         let best = self.best()?;
         let correction = rounded_seconds(best.estimate());
         self.refined = Some(correction);
+        self.first_refinement.get_or_insert(ReceiptClock {
+            computer_ms: reading.received_ms,
+            at,
+            correction,
+        });
         Some((correction, best))
+    }
+
+    pub(crate) fn capture_receipt(
+        &self,
+        computer: std::time::SystemTime,
+        at: std::time::Instant,
+        correction: i64,
+    ) -> (std::time::SystemTime, Option<ReceiptClock>) {
+        let provisional = self.first_refinement.is_none().then(|| ReceiptClock {
+            computer_ms: unix_ms(computer),
+            at,
+            correction,
+        });
+        (corrected(computer, correction), provisional)
+    }
+
+    pub(crate) fn first_refinement(&self) -> Option<ReceiptClock> {
+        self.first_refinement
     }
 
     fn prune(&mut self, at: std::time::Instant) {
