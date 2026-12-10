@@ -4,7 +4,7 @@
 //   llwindow/llgamecontrol.cpp, llwindow/llgamecontrol.h,
 //   newview/llmoveview.cpp, newview/llmoveview.h,
 //   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
-//   newview/llviewermenu.cpp
+//   newview/llviewerinput.cpp, newview/llviewermenu.cpp
 //     Copyright (C) 2010-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
