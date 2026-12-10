@@ -1187,6 +1187,13 @@ fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool)
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
 }
 
+// The pipeline that draws the furthest see-through rigged surface of each
+// pixel, before the solid ones, in place of the nearest (`fs_sky_layer`).
+override FAR_LAYER: bool = false;
+// The least opacity that surface has (a hair's own faint edges tell nothing
+// of what it hangs before).
+const FAR_LAYER_ALPHA: f32 = 0.1;
+
 // The nearest fading surface that needs its own probe lighting. This
 // target has its own depth test; the opaque background keeps its lighting.
 @fragment
@@ -1202,6 +1209,14 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     if (!skinned && (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) { discard; }
     let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
     let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
+    if (FAR_LAYER) {
+        if (!fiber || raw < FAR_LAYER_ALPHA) { discard; }
+        // (none of those a solid surface hides)
+        let uv = in.motion_cur.xy / in.motion_cur.w * vec2<f32>(0.5, -0.5) + 0.5;
+        let size = vec2<i32>(textureDimensions(solid_depth));
+        let solid = textureLoad(solid_depth, clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1), 0);
+        if (in.clip.z < solid) { discard; }
+    }
     if (!fiber) {
         if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
         let alpha = receiver_coverage(rec, in.uv, raw);
@@ -2770,6 +2785,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     layer_sun = vec4<f32>(1.0);
     fiber_direct = false;
     layer_confidence = 0.0;
+    layer_lamp_share = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);
@@ -2777,7 +2793,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         let screen = frame_misc().x > 0.5;
         let contact = SHADOW_PATH && frame_contact().x > 0.5 && frame_contact().y > 0.5;
         var on = 0.0;
-        if (in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
+        if (SCREEN_PATH && in_depth && share < 1.0 && (screen || contact) && !in_reflection_pass()) {
             on = on_occlusion_surface(in.clip.xy, in.world_pos);
         }
         screen_share = select(0.0, max(share, on), in_depth);
@@ -2934,8 +2950,9 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         col = water_scene_lit(col, own, in.world_pos);
     }
     col = rez_apply(rec, in, m.n, col);
-    if (!hazed || water_fogs_source(in.world_pos)) {
-        col = apply_fog(col, in.world_pos);
+    let in_water = water_fogs_source(in.world_pos);
+    if (!hazed || in_water) {
+        col = apply_fog_known(col, in.world_pos, in_water);
     } else {
         // a classic sky's haze is ll_haze's: the weather's fog over it
         col = weather_fog(col, in.world_pos);
@@ -2956,7 +2973,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
         alpha = max(alpha, legacy_glare_alpha(m.unlit) * rec.base_color.a);
     }
     s.color = vec4<f32>(finite_hdr(light_tiles_checked(col, in.world_pos, in.clip.xy)), alpha);
-    if ((frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
+    if (DEBUG_PATH && (frame_light_mode_z() & LEGACY_NAN_CHECK) != 0u) {
         // magenta: a legacy term caught by legacy_finite; cyan: the colour
         // is still not a number, from a source the guard does not cover
         if (not_finite(col.x) || not_finite(col.y) || not_finite(col.z)) {
@@ -4880,7 +4897,8 @@ struct ShadowParams {
     vp: mat4x4<f32>,
     anim_clock: vec4<u32>,  // the animation clocks, as Frame's
     // x: 1 for the rain prototype's shelter map; y: the shore map's lowest
-    // height (f32 bits, fs_shore)
+    // height (f32 bits, fs_shore); z: 1 where a one-sided face casts from
+    // its side turned to the light only (shadow_cull::path::SIDES)
     kind: vec4<u32>,
 };
 
@@ -4930,6 +4948,14 @@ fn fs_shadow(in: ShadowOut, @builtin(front_facing) front: bool) {
     // them the cover under a tree broke into bare texels
     let both_ways = (rec.flags.x & (FLAG_DOUBLE_SIDED | FLAG_ALPHA_MASK | FLAG_ALPHA_BLEND)) != 0u;
     if (shadow_params.kind.x == 1u && !both_ways && !front) { discard; }
+    // the sun's, the moon's and the projectors' maps: a one-sided face
+    // seen from behind casts nothing, as LLPipeline::renderShadow culls it
+    // (GL_CULL_FACE; a double-sided material turns it off,
+    // LLRenderPass::pushGLTFBatch): the light comes in through a dome or a
+    // backdrop whose faces look inwards (#3895). `front` is the winding
+    // the map sees, a mirrored face's included, as the rasterizer's cull
+    // of the depth-only casters.
+    if (shadow_params.kind.x == 0u && shadow_params.kind.z == 1u && !front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) { discard; }
     let tex_alpha = sample_tex_unbiased(rec.tex.x, in.uv).a;
     let alpha = tex_alpha * rec.base_color.a;
     // the rain's shelter map: any blended texel that is there at all keeps
@@ -5184,10 +5210,11 @@ fn fs_particle(in: PartOut) -> @location(0) vec4<f32> {
     // particles within centimetres of the body and the ground, where the
     // old 0.5 m fade left them almost invisible.
     let additive = (in.flags & PART_ADDITIVE) != 0u;
+    let in_water = water_fogs_source(in.world_pos);
     if (additive) {
-        col = apply_fog_additive(col, in.world_pos);
+        col = apply_fog_additive(col, in.world_pos, in_water);
     } else {
-        col = apply_fog(col, in.world_pos);
+        col = apply_fog_known(col, in.world_pos, in_water);
     }
     if (alpha < 0.002) {
         discard;
@@ -5284,7 +5311,8 @@ fn impostor_color(in: SpriteOut) -> vec4<f32> {
     // (the picture's own local lights cannot be told from its sunlight:
     // the whole card takes the depth's dimming)
     col*=select(vec3<f32>(1.0),water_scene_light(in.world_pos),in.fullbright==0u);
-    if(!is_classic_sky() || water_fogs_source(in.world_pos)){col=apply_fog(col,in.world_pos);}
+    let in_water=water_fogs_source(in.world_pos);
+    if(!is_classic_sky() || in_water){col=apply_fog_known(col,in.world_pos,in_water);}
     else{col=weather_fog(col,in.world_pos);}
     return vec4<f32>(col, 1.0);
 }

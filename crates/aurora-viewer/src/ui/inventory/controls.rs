@@ -202,7 +202,7 @@ pub fn toolbar(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut
 /// Each tab starts with its own saved finder defaults.
 pub fn init_filters(st: &mut InventoryUi, prefs: &InventoryPreferences) {
     if !st.filters_initialized {
-        st.filters.clone_from(prefs.filters_for(st.tab));
+        st.filters = prefs.start_filters(st.tab);
         st.advanced = st.filters.smart.is_some();
         st.filters_initialized = true;
     }
@@ -213,7 +213,7 @@ fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
         ui,
         p,
         aurora_i18n::tr!("ui-inventory-controls-filters"),
-        st.filters_open || st.filters.active(),
+        st.filters_open || st.filters.active_in(st.tab),
     )
     .clicked()
     {
@@ -339,7 +339,7 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
 /// The filter field and its clear action: a search, the filters, or the
 /// mode listing an item's links. Returns the field.
 pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: &str, width: f32) -> egui::Response {
-    let clear_shown = !st.search.is_empty() || st.filters.active() || st.links_filter.is_some();
+    let clear_shown = !st.search.is_empty() || st.filters.active_in(st.tab) || st.links_filter.is_some();
     let tip = if st.links_filter.is_some() {
         aurora_i18n::tr!("ui-inventory-controls-exit-linked-mode")
     } else {
@@ -356,7 +356,8 @@ pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: 
             st.restore_saved_filters();
         } else {
             st.search.clear();
-            st.filters = Filters::default();
+            // back to this tab's own defaults (the Worn tab leaves links out)
+            st.filters = Filters::for_tab(st.tab);
             st.saved_filters = None;
             if st.advanced {
                 // Clearing empties the rules; the window stays in advanced mode.
@@ -564,7 +565,8 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
                 ui.add_space(7.0);
                 ui.horizontal(|ui| {
                     if flat_button(ui, p, aurora_i18n::tr!("common-reset")).clicked() {
-                        *f = Filters::default();
+                        // this tab's own defaults (the Worn tab leaves links out)
+                        *f = Filters::for_tab(st.tab);
                     }
                     // Recent keeps its filters on its own (`remember_recent_filters`).
                     if st.tab != super::RECENT_TAB
