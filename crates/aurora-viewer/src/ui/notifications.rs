@@ -558,7 +558,14 @@ pub(super) fn card(
                 // selectable: Firestorm shows the body in a read-only
                 // LLTextEditor (lltoastnotifypanel.cpp, "text_editor_box")
                 if script {
+                    // The width the bar leaves, whether it shows or not:
+                    // sized from the narrow width, the body's height never
+                    // depends on the bar, so a long menu cannot jump
+                    // between two layouts frame after frame (#5768, as
+                    // the preview in #4633).
+                    let text_w = super::widgets::scrolled_width(ui).max(1.0);
                     egui::ScrollArea::vertical().max_height(300.0).show(ui, |ui| {
+                        ui.set_width(text_w);
                         let scope = world.notifications.text_of(n);
                         if shown.chars().any(|c| emoji.has(c)) {
                             // Preserve the script's hard line breaks, including empty lines,
@@ -1665,6 +1672,120 @@ mod tests {
                 "{lines:?}: {rects:?}"
             );
         }
+    }
+
+    /// #5768: a script dialog's body keeps its layout whether or not its
+    /// scroll bar shows. The bar's strip is taken only on overflow, so at
+    /// widths where a paragraph wraps to one more row narrow than wide
+    /// (the reporter's long menu, at the widths swept here) the body's
+    /// height depended on the bar, the bar on the height, and the menu
+    /// jumped between the two layouts several times a second. The body
+    /// is laid out at the width the bar leaves, so its height never
+    /// depends on the bar (#4633's fix in a dialog). Measured with the
+    /// bar forced off (room to spare) and on (four points too little), in
+    /// both notification styles.
+    #[test]
+    fn a_script_dialog_keeps_its_layout_with_or_without_its_scroll_bar() {
+        let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        let message = "\u{25c7} Violet Wolf \u{25c7}\n\"Fountain\" Menu! \u{25c7}\n\n(Your settings may look different from others as Violet picks what you can do!)\n\nFind out more about the Fountain & more compatible Items!\n\nhttps://x.invalid/";
+        let mut failures = Vec::new();
+        for aurora in [true, false] {
+            let widths: Vec<f32> = if aurora {
+                (320..=400).step_by(2).map(|n| n as f32).collect()
+            } else {
+                vec![320.0]
+            };
+            for width in widths {
+                let ctx = egui::Context::default();
+                let theme = crate::theme::Theme::default();
+                theme.apply(&ctx, 1.0);
+                let p = theme.palette();
+                let icons = Icons::default();
+                let mut emoji = crate::ui::emoji::Emoji::load();
+                let mut list = Notifications::default();
+                list.push(
+                    Kind::Script,
+                    "Fountain (Violet Wolf)",
+                    message,
+                    Data::Dialog {
+                        sender: ([127, 0, 0, 1], 13000).into(),
+                        object: Uuid::from_u128(3),
+                        object_name: "Fountain".into(),
+                        own_object: false,
+                        channel: -42,
+                        buttons: ["Resize", "Switch Body", "Remove All", "Stand Up", "Pose Menu", "Settings"]
+                            .map(str::to_owned)
+                            .to_vec(),
+                    },
+                );
+                let mut time = 0.0;
+                // The card allotted `cap` points of height, run past the
+                // bar's fade: the body's height and the link's offset in it.
+                let mut render = |cap: f32| {
+                    let (mut seg_top, mut seg_h, mut url_rel, mut url_h) = (0.0f32, 0.0f32, -1.0f32, 0.0f32);
+                    for _ in 0..10 {
+                        time += 0.05;
+                        let mut output = ctx.run_ui(
+                            egui::RawInput {
+                                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 900.0))),
+                                time: Some(time),
+                                ..Default::default()
+                            },
+                            |ui| {
+                                ui.allocate_ui(Vec2::new(width, cap), |ui| {
+                                    card(
+                                        ui,
+                                        &p,
+                                        &icons,
+                                        &world,
+                                        &HashMap::new(),
+                                        &mut emoji,
+                                        &mut HashSet::new(),
+                                        &mut list.list[0],
+                                        !aurora,
+                                        aurora,
+                                    );
+                                });
+                            },
+                        );
+                        output.textures_delta.clear();
+                        let find = |text: &str| {
+                            output.shapes.iter().find_map(|s| match &s.shape {
+                                egui::Shape::Text(t) if t.galley.text().contains(text) => {
+                                    Some(egui::Rect::from_min_size(t.pos, t.galley.size()))
+                                }
+                                _ => None,
+                            })
+                        };
+                        if let Some(seg) = find("Your settings") {
+                            seg_top = seg.top();
+                            seg_h = seg.height();
+                            if let Some(url) = find("https://x.invalid/") {
+                                url_rel = url.top() - seg.top();
+                                url_h = url.height();
+                            }
+                        }
+                    }
+                    (seg_top, seg_h, url_rel, url_h)
+                };
+                let (seg_top, seg_wide, url_wide, url_h) = render(999.0);
+                assert!(
+                    seg_wide > 0.0 && url_wide >= 0.0,
+                    "aurora={aurora} width={width}: the body is drawn"
+                );
+                // The body allotted its own height less four points (its
+                // top offset in the card and the frame's 8-point bottom
+                // margin take the rest): its bar shows.
+                let (_, seg_narrow, url_narrow, _) = render(seg_top + 8.0 + url_wide + url_h - 4.0);
+                if (seg_wide - seg_narrow).abs() > 0.5 || (url_wide - url_narrow).abs() > 0.5 {
+                    failures.push((aurora, width, seg_wide, seg_narrow, url_wide, url_narrow));
+                }
+            }
+        }
+        assert!(
+            failures.is_empty(),
+            "the body's layout depends on its scroll bar at (aurora, width, wide, narrow, link wide, link narrow): {failures:?}"
+        );
     }
 
     /// ToastGap: the Legacy toasts' stack grows by the gap chosen between
