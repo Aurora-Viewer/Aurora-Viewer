@@ -10,9 +10,13 @@
 //   newview/llpanelprofile.h, newview/llpanelprofileclassifieds.cpp,
 //   newview/llpanelprofilepicks.cpp, newview/llpanelprofilepicks.h,
 //   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
-//   newview/llviewermenu.cpp
-//     Copyright (C) 2010-2022, Linden Research, Inc.
+//   newview/llviewermenu.cpp, llui/lltextbase.cpp, llui/lltexteditor.cpp,
+//   llmessage/lltemplatemessagebuilder.cpp
+//     Copyright (C) 2009-2022, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_profile_pick.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
