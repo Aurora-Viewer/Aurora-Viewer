@@ -5293,7 +5293,9 @@ both open states and the selection count. Capture at frame 620.
   sets its clock, for example `1798761600:120` (1 January 2027 at 00:00
   UTC, a sky day of 4 hours in 2 minutes): the clouds gather and darken
   before each rain, the rain gets heavier and eases, days without rain come
-  in spells, dawn fog after still nights. `AURORA_AUTO_CLIMATE` replaces the
+  in spells. The sun stays the sky's own (its day cycle's clock, not sped
+  up), so the day's warmth and the dawn and evening fog follow the real
+  sky. `AURORA_AUTO_CLIMATE` replaces the
   climate measured from the region's ground (the demo's is plain): `snowy`
   snows in any season and lays the snow on arrival, `coast` and `island`
   rain less and bring sea fog in the cool season, `desert` hardly rains and

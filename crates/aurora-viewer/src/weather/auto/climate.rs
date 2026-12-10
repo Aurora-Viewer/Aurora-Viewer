@@ -17,7 +17,8 @@ pub struct Climate {
     pub island: f32,
     /// Sandy ground, no water.
     pub desert: f32,
-    /// Foliage around (not measured yet: 0).
+    /// Foliage around (not measured yet, always 0: the fog's model reads it
+    /// for when it is).
     pub forest: f32,
     /// The land's mean height above the water (m).
     pub altitude_m: f32,
@@ -168,8 +169,10 @@ pub fn ground_climate(samples: &[GroundSample], looks: [Option<GroundLook>; 4], 
         }
     }
     let water_share = water / n;
-    // the layers' looks count once most of the land is known
-    let (snowy, sandy) = if land > 0.0 && known / land >= 0.3 {
+    // the layers' looks count once nearly all the land is known: one
+    // layer measured before the others (a texture another region shares)
+    // would otherwise speak for all of it
+    let (snowy, sandy) = if land > 0.0 && known / land >= 0.9 {
         (snow / known, sand / known)
     } else {
         (0.0, 0.0)
@@ -226,7 +229,8 @@ pub fn particle_falling(p: &ParticleLook) -> Option<Falling> {
     let streak = p.streaks || p.size[1] >= p.size[0] * 2.5;
     if streak || p.fall >= 5.0 {
         Some(Falling::Rain)
-    } else if p.life >= 3.0 && p.fall < 3.0 {
+    } else if p.life >= 3.0 && (0.05..3.0).contains(&p.fall) {
+        // slowly, but down: floating sparkles, bubbles and motes are not snow
         Some(Falling::Snow)
     } else {
         None
@@ -323,6 +327,9 @@ mod tests {
         );
         assert_eq!(particle_falling(&ParticleLook { size: [2.0, 2.0], ..snow }), None);
         assert_eq!(particle_falling(&ParticleLook { per_second: 0.5, ..snow }), None);
+        // floating or rising: not snow
+        assert_eq!(particle_falling(&ParticleLook { fall: 0.0, ..snow }), None);
+        assert_eq!(particle_falling(&ParticleLook { fall: -0.5, ..snow }), None);
     }
 
     #[test]

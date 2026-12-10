@@ -41,6 +41,10 @@ pub struct AutoSettings {
     pub heaviest: f32,
     /// Drier (0) to wetter (1).
     pub wetness: f32,
+    /// The card's switch was used this session: `AURORA_AUTO_WEATHER` no
+    /// longer turns it on (`WeatherSettings::take_over`).
+    #[serde(skip)]
+    pub switched: bool,
 }
 
 impl Default for AutoSettings {
@@ -55,6 +59,7 @@ impl Default for AutoSettings {
             thunder: true,
             heaviest: 1.0,
             wetness: 0.5,
+            switched: false,
         }
     }
 }
@@ -118,8 +123,12 @@ pub struct Shown {
 /// The auto weather's state from frame to frame (`App::auto_weather`).
 #[derive(Debug, Default)]
 pub struct AutoWeather {
-    /// Each region's measured climate (`measure.rs`), by handle.
+    /// Each region's measured climate (`measure.rs`), by handle, and the
+    /// regions whose ground was measured (not only their particles).
     climates: HashMap<u64, Climate>,
+    grounds: std::collections::HashSet<u64>,
+    /// The region's ground was measured at the last update.
+    ground_seen: bool,
     region: Option<u64>,
     /// The climate drawn: the region's, eased in after a crossing.
     climate: Climate,
@@ -149,9 +158,18 @@ fn ease(dt: f32, tau: f32) -> f32 {
 }
 
 impl AutoWeather {
-    /// A region's climate, measured (`measure.rs`); kept for the session.
-    pub fn set_climate(&mut self, region: u64, climate: Climate) {
+    /// A region's climate, measured (`measure.rs`; `ground`: its ground
+    /// too, not only its particles); kept for the session.
+    pub fn set_climate(&mut self, region: u64, climate: Climate, ground: bool) {
         self.climates.insert(region, climate);
+        if ground {
+            self.grounds.insert(region);
+        }
+    }
+
+    /// Whether a region's ground was measured.
+    pub fn ground_of(&self, region: u64) -> bool {
+        self.grounds.contains(&region)
     }
 
     pub fn climate_of(&self, region: u64) -> Option<&Climate> {
@@ -197,13 +215,22 @@ impl AutoWeather {
             // climate is taken as it is for a while after the arrival
             self.fresh_until = inputs.unix + FRESH_S;
             self.filled = false;
+            self.ground_seen = false;
             // a teleport, or the login with the auto mode on: the place's
             // weather as it is (turned on later, it eases in)
             self.snap |= inputs.arrived || self.region.is_none();
         }
+        // its ground measured for the first time just after the arrival
+        // (its land and textures came behind the teleport screen): its
+        // weather at once, as on the arrival
+        let ground = self.grounds.contains(&handle);
+        if ground && !self.ground_seen && inputs.unix < self.fresh_until {
+            self.snap = true;
+        }
+        self.ground_seen = ground;
         if inputs.unix < self.fresh_until {
             self.climate = measured;
-            if !self.filled && self.climate.snowy >= 0.5 && settings.falling && settings.snow != SnowRule::Never {
+            if !self.filled && ground && self.climate.snowy >= 0.5 && settings.falling && settings.snow != SnowRule::Never {
                 self.filled = true;
                 self.fill = true;
             }
@@ -344,10 +371,6 @@ impl AutoWeather {
         if d <= 0.001 {
             return;
         }
-        let grey = |c: glam::Vec3, k: f32| {
-            let l = c.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722));
-            c.lerp(glam::Vec3::splat(l), k)
-        };
         // (the sun's own light is the frame's, `App::auto_sky`)
         sky.cloud_color = grey(sky.cloud_color, 0.5 * d) * (1.0 - 0.55 * d);
         sky.ambient = grey(sky.ambient, 0.3 * d) * (1.0 - 0.3 * d);
@@ -367,6 +390,12 @@ impl AutoWeather {
         }
         self.shown().map_or(0.0, |s| s.darkening * if s.snow { 0.6 } else { 1.0 })
     }
+}
+
+/// `c` greyed by `k` (0..1) toward its own luminance: a rainy day's
+/// colours.
+pub fn grey(c: glam::Vec3, k: f32) -> glam::Vec3 {
+    c.lerp(glam::Vec3::splat(c.dot(glam::Vec3::new(0.2126, 0.7152, 0.0722))), k)
 }
 
 /// The region sky's `cloud_shadow` whose clouds cover `cover` of the sky:
@@ -553,6 +582,7 @@ mod tests {
                 snowy: 1.0,
                 ..Default::default()
             },
+            true,
         );
         a.update(true, &w.auto, &w, &inputs(T0, 1, 10.0), 0.016);
         assert_eq!(a.climate().snowy, 0.0);

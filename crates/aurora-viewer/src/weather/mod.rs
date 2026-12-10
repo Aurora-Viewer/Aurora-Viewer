@@ -499,6 +499,12 @@ impl WeatherSettings {
         if self.precipitation == before.precipitation && before.snowing() {
             self.precipitation = Precipitation::Snow;
         }
+        // `AURORA_AUTO_WEATHER`'s auto mode stays on, unless its switch or
+        // the main one was just used
+        if auto::env_on() && !self.auto.switched && self.enabled == before.enabled {
+            self.enabled = true;
+            self.auto.on = true;
+        }
         // and what they made fall stays on, unless a switch was just used
         if (env_rain().is_some() || env_snow().is_some())
             && self.enabled == before.enabled

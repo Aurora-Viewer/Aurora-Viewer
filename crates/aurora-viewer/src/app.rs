@@ -4335,6 +4335,11 @@ impl App {
         }
         // Autotune ends with the session too, the user's values back
         self.autotune_stop();
+        // the auto weather's climates belong to the grid left (another
+        // grid reuses the same region handles)
+        self.auto_weather = Default::default();
+        self.auto_ground_key = None;
+        self.auto_climate_at = None;
         // the login screen and Preferences say "L$" again, not the last grid's money
         aurora_i18n::set_currency("");
         // Capture the layout before replacing account-specific UI state.
@@ -5572,13 +5577,16 @@ impl App {
                     if self.world.arrived_in_another_region {
                         // (the auto weather's: the new place's own comes,
                         // its snow laid if it is a snowy place)
+                        let auto = &self.weather_now.auto;
                         let clean =
-                            crate::weather::clean_on_arrival(&self.weather_now) || self.weather_now.enabled && self.weather_now.auto.on;
+                            crate::weather::clean_on_arrival(&self.weather_now) || self.weather_now.enabled && auto.on && auto.falling;
                         log::info!("weather: arrival in another region, ground cleaned up {clean}");
                         self.env_ui.weather_clean |= clean;
                         // the auto weather takes the new place's at once,
-                        // behind the teleport screen
+                        // behind the teleport screen, measured from the
+                        // first frame
                         self.auto_weather_arrived = true;
+                        self.auto_climate_at = None;
                     }
                     // a teleport to another place (TELEPORT_MOVING), not the
                     // login nor a teleport inside the region (TELEPORT_LOCAL)
@@ -7920,6 +7928,7 @@ impl App {
         self.auto_climate_at = Some(now);
         let Some(handle) = self.world.main_region else { return };
         let known = self.auto_weather.climate_of(handle).copied();
+        let mut ground_known = true;
         let mut climate = match crate::weather::auto::env_climate() {
             Some(c) => c,
             None => {
@@ -7940,6 +7949,7 @@ impl App {
                     if ground.is_some() {
                         self.auto_ground_key = Some(key);
                     }
+                    ground_known = ground.is_some() || self.auto_weather.ground_of(handle);
                     ground.or(known).unwrap_or_default()
                 }
             }
@@ -7949,7 +7959,7 @@ impl App {
         if known.is_none_or(|k| k.traits() != climate.traits()) {
             log::info!("auto weather: the region's climate {:?} ({climate:?})", climate.traits());
         }
-        self.auto_weather.set_climate(handle, climate);
+        self.auto_weather.set_climate(handle, climate, ground_known);
     }
 
     /// The auto weather's clouds and gloom on the frame (weather/auto):
@@ -7965,7 +7975,7 @@ impl App {
         if d <= 0.001 {
             return;
         }
-        let grey = |c: Vec3, k: f32| c.lerp(Vec3::splat(c.dot(Vec3::new(0.2126, 0.7152, 0.0722))), k);
+        let grey = crate::weather::auto::grey;
         fp.sun_color *= 1.0 - 0.6 * d;
         fp.sky_zenith = grey(fp.sky_zenith, 0.5 * d) * (1.0 - 0.35 * d);
         fp.sky_horizon = grey(fp.sky_horizon, 0.5 * d) * (1.0 - 0.25 * d);
