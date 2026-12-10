@@ -139,7 +139,8 @@ pub(crate) fn quality(level: u8) -> Quality {
 
 /// From this many pixels the occlusion is computed at half the scene's
 /// resolution at every level: a 1080p screen, also maximised short of its
-/// title and task bars (1920 x 1009, 1.9 MP), and anything larger. At
+/// title and task bars (1920 x 1009, 1.9 MP; on macOS short of the menu
+/// bar and the Dock, 1920 x 928, 1.78 MP), and anything larger. At
 /// 1920 x 1080, High took 0.46 ms at full resolution and 0.17 ms at half,
 /// the whole GPU frame 1.67 -> 1.38 ms, and Ultra 1.37 -> 0.44 ms, 2.73 ->
 /// 1.88 ms (demo plaza, RTX 4090, 2026-11-14): a third of what High adds
@@ -153,8 +154,12 @@ pub(crate) fn quality(level: u8) -> Quality {
 /// 1080p pixel, the accumulation spreads the samples over frames, and the
 /// depth-aware upsample (`upsample` in gtao.wgsl) keeps the occlusion from
 /// crossing silhouettes; the frames showed no difference but along them,
-/// where the bilinear stretch of low quality left a thin line.
-const HALF_RES_PIXELS: u64 = 1_800_000;
+/// where the bilinear stretch of low quality left a thin line. The
+/// threshold was 1.8 MP, which the macOS window missed: on an M6 Mac at
+/// 1920 x 928, High drew in 10.28 ms (97 fps) at full resolution and
+/// 8.15 ms (123 fps) at half (demo, 2026-12-02). A 1680 x 1050 screen's
+/// window (1680 x 1009, 1.695 MP) stays at full resolution.
+const HALF_RES_PIXELS: u64 = 1_700_000;
 
 /// The quality of `level` for a scene of `width` x `height`.
 pub(crate) fn quality_for(level: u8, width: u32, height: u32) -> Quality {
@@ -1231,6 +1236,8 @@ mod tests {
             for (w, h) in [
                 (1920, 1080),
                 (1920, 1009),
+                // maximised on a 1080p Mac, short of its menu bar and Dock
+                (1920, 928),
                 (2560, 1080),
                 (2560, 1369),
                 (2560, 1440),
