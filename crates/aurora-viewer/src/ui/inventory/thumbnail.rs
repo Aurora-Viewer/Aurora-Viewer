@@ -125,7 +125,20 @@ impl ThumbnailUi {
             });
             ui.add_space(6.0);
             ui.vertical_centered(|ui| {
-                picture(ui, p, asset, 256.0, images, wanted);
+                let rect = picture(ui, p, asset, 256.0, images, wanted);
+                let drop_ready = ready && !self.photo_open && !self.picker_open && self.choices.is_empty();
+                if let Some(source) = dropped_texture(ui, p, &world.inventory, rect, drop_ready) {
+                    // Pass the inventory item id so fetch_inventory_image checks
+                    // the dropped row's rights before resolving its asset id.
+                    self.request(
+                        item,
+                        Input::Texture {
+                            asset: source,
+                            resize: true,
+                        },
+                        actions,
+                    );
+                }
             });
             ui.add_space(8.0);
             ui.horizontal(|ui| {
@@ -201,14 +214,18 @@ impl ThumbnailUi {
                     p,
                     "copy-filled",
                     aurora_i18n::tr!("ui-inventory-thumbnail-copy-to-clipboard"),
-                    !asset.is_nil(),
+                    !asset.is_nil()
+                        && (private_copy_allowed(&world.inventory, item, asset)
+                            || crate::world::inventory::asset_ids::AssetIds::per_frame(world).shown(&asset)),
                     &mut caption,
                 ) {
                     let clipboard = crate::world::inventory::asset_ids::AssetIds::of(world).shown(&asset);
                     if clipboard {
                         ctx.copy_text(asset.to_string());
                     }
-                    actions.push(InvAction::ThumbnailCopied { asset, clipboard });
+                    if clipboard || private_copy_allowed(&world.inventory, item, asset) {
+                        actions.push(InvAction::ThumbnailCopied { item, asset, clipboard });
+                    }
                 }
                 if toolbar_button(
                     ui,
@@ -572,7 +589,7 @@ pub(super) fn picture(
     size: f32,
     images: &HashMap<Uuid, egui::TextureHandle>,
     wanted: &mut HashSet<Uuid>,
-) {
+) -> egui::Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     ui.painter().rect_filled(rect, 0.0, p.field);
     ui.painter()
@@ -603,7 +620,31 @@ pub(super) fn picture(
             egui::Stroke::new(2.0, p.muted_dim),
         );
     }
+    rect
 }
+
+/// LLFloaterChangeItemThumbnail::handleDragAndDrop / assignAndValidateTexture
+/// (indra/newview/llfloaterchangeitemthumbnail.cpp, LGPL 2.1 only). Use the
+/// shared resource target. Stricter than Firestorm's handleDragAndDrop, which
+/// takes any non-null texture: the drop applies onPasteFromClipboard's copy
+/// and transfer rule (usable), like our picker.
+fn dropped_texture(ui: &egui::Ui, p: &Palette, inv: &Inventory, rect: egui::Rect, ready: bool) -> Option<Uuid> {
+    let target = crate::ui::resource_drop::Target::hovered(ui, rect, false, ready)?;
+    target
+        .receive(ui.ctx(), p, inv, |it| usable(inv, it))
+        .map(|resource| resource.item.id)
+}
+
+/// Firestorm's onCopyToClipboard stores an existing thumbnail as AT_NONE,
+/// not as an inventory texture. Aurora keeps non-exportable ids private and
+/// restricts that route to an actual thumbnail of an editable inventory entry.
+/// Library exclusion follows Firestorm's Image menu; excluding Current Outfit
+/// and Received Items is stricter. The underlying item's asset rights are not
+/// the thumbnail's rights.
+pub(crate) fn private_copy_allowed(inv: &Inventory, item: Uuid, asset: Uuid) -> bool {
+    !asset.is_nil() && rules::mutable(inv, item) && image(inv, item) == asset
+}
+
 /// A texture item whose asset may become an item image: copy and transfer
 /// for the agent (LLFloaterChangeItemThumbnail::onPasteFromClipboard,
 /// allowCopyBy and allowOperationBy(PERM_TRANSFER),
@@ -1046,6 +1087,153 @@ mod tests {
         assert!(image_source_allowed(&inv, &unknown, true, false), "a local texture");
         assert!(image_source_allowed(&inv, &unknown, false, true), "demo mode");
         assert!(!image_source_allowed(&inv, &Uuid::nil(), false, true));
+    }
+
+    #[test]
+    fn thumbnail_copy_accepts_existing_metadata_not_arbitrary_assets() {
+        let mut inv = Inventory::default();
+        crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
+        let item = Uuid::from_u128(8100);
+        let folder = Uuid::from_u128(8000);
+        let snapshot = Uuid::from_u128(0x5719);
+        inv.items.get_mut(&item).unwrap().thumbnail = snapshot;
+        inv.folders.get_mut(&folder).unwrap().info.thumbnail = snapshot;
+        assert!(!image_source_allowed(&inv, &snapshot, false, false));
+        assert!(private_copy_allowed(&inv, item, snapshot));
+        assert!(private_copy_allowed(&inv, folder, snapshot));
+        assert!(!private_copy_allowed(&inv, item, Uuid::from_u128(0x5720)));
+        assert!(!private_copy_allowed(&inv, item, Uuid::nil()));
+        assert!(!private_copy_allowed(&inv, Uuid::from_u128(0x99), snapshot));
+        // Agent inventory has no group-owned or other residents' items.
+        for mask in [
+            rules::FULL,
+            rules::FULL & !rules::COPY,
+            rules::FULL & !rules::TRANSFER,
+            rules::FULL & !rules::MODIFY,
+        ] {
+            inv.items.get_mut(&item).unwrap().owner_mask = mask;
+            assert!(private_copy_allowed(&inv, item, snapshot), "owner mask {mask:#x}");
+        }
+        crate::world::inventory::demo::seed_received(&mut inv, Uuid::from_u128(2));
+        let library_item = Uuid::from_u128(0x5721);
+        let cof_item = Uuid::from_u128(0x5722);
+        let received_item = Uuid::from_u128(8_300_002);
+        let library = inv.lib_root;
+        let library_owner = inv.lib_owner;
+        let cof = rules::system(&inv, 46).unwrap();
+        let owner = inv.owner;
+        inv.add_items(vec![
+            aurora_net::inventory::InvItem {
+                id: library_item,
+                parent: library,
+                owner: library_owner,
+                owner_mask: rules::FULL,
+                everyone_mask: rules::FULL,
+                thumbnail: snapshot,
+                ..Default::default()
+            },
+            aurora_net::inventory::InvItem {
+                id: cof_item,
+                parent: cof,
+                owner,
+                owner_mask: rules::FULL,
+                thumbnail: snapshot,
+                ..Default::default()
+            },
+        ]);
+        inv.items.get_mut(&received_item).unwrap().thumbnail = snapshot;
+        for restricted in [library_item, cof_item, received_item] {
+            assert_eq!(image(&inv, restricted), snapshot);
+            assert!(!private_copy_allowed(&inv, restricted, snapshot));
+        }
+        inv.folders.get_mut(&folder).unwrap().library = true;
+        assert!(!private_copy_allowed(&inv, folder, snapshot));
+    }
+
+    #[test]
+    fn thumbnail_drop_accepts_one_eligible_texture_only_on_release() {
+        for (kind, mask, ready, linked, accepted) in [
+            (0, rules::FULL, true, false, true),
+            (0, rules::COPY | rules::TRANSFER, true, true, true),
+            (0, rules::COPY, true, false, false),
+            (0, rules::TRANSFER, true, false, false),
+            (0, rules::FULL, false, false, false),
+            (6, rules::FULL, true, false, false),
+            (15, rules::FULL, true, false, false),
+        ] {
+            let ctx = egui::Context::default();
+            let p = crate::theme::Theme::default().palette();
+            let mut inv = Inventory {
+                owner: Uuid::from_u128(4),
+                ..Default::default()
+            };
+            let item = Uuid::from_u128(1);
+            inv.items.insert(
+                item,
+                aurora_net::inventory::InvItem {
+                    id: item,
+                    asset_id: Uuid::from_u128(2),
+                    asset_type: kind,
+                    owner: inv.owner,
+                    owner_mask: mask,
+                    ..Default::default()
+                },
+            );
+            let cargo = if linked {
+                let link = Uuid::from_u128(3);
+                inv.items.insert(
+                    link,
+                    aurora_net::inventory::InvItem {
+                        id: link,
+                        asset_id: item,
+                        asset_type: 24,
+                        owner: inv.owner,
+                        ..Default::default()
+                    },
+                );
+                link
+            } else {
+                item
+            };
+            let pos = egui::pos2(40.0, 40.0);
+            let mut received = None;
+            for frame in 0..4 {
+                if frame == 2 {
+                    egui::DragAndDrop::set_payload(&ctx, InvDrag(cargo));
+                }
+                let mut events = vec![egui::Event::PointerMoved(pos)];
+                if frame == 3 {
+                    events.push(egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers: Default::default(),
+                    });
+                }
+                let mut output = ctx.run_ui(
+                    egui::RawInput {
+                        events,
+                        ..Default::default()
+                    },
+                    |ui| {
+                        let rect = picture(ui, &p, Uuid::nil(), 256.0, &HashMap::new(), &mut HashSet::new());
+                        if let Some(source) = dropped_texture(ui, &p, &inv, rect, ready) {
+                            received = Some(source);
+                        }
+                    },
+                );
+                output.textures_delta.clear();
+                if frame < 3 {
+                    assert!(received.is_none(), "hover must not assign the texture");
+                }
+            }
+            assert_eq!(
+                received,
+                accepted.then_some(item),
+                "kind={kind}, mask={mask}, ready={ready}, linked={linked}"
+            );
+            assert!(!egui::DragAndDrop::has_payload_of_type::<InvDrag>(&ctx));
+        }
     }
 
     #[test]

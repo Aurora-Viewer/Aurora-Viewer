@@ -377,10 +377,13 @@ pub struct SnowTrails {
     /// Where each moving linkset's root was last looked at, and how it was
     /// turned.
     objects: HashMap<Uuid, (glam::Vec2, Quat)>,
-    /// The region's footprints (the renderer's `snow_prints`), and their
-    /// generation.
+    /// The region's footprints (the renderer's `snow_prints`), oldest
+    /// first: the last `prints.len()` of the `total` kept so far, the
+    /// oldest dropped first (the renderer draws only those it has not drawn
+    /// yet). `epoch` changes when they all go at once.
     pub prints: std::sync::Arc<Vec<[f32; 8]>>,
-    pub generation: u64,
+    pub total: u64,
+    pub epoch: u64,
     /// How much snow has fallen so far (seconds times how hard).
     pub fallen: f32,
     last: Option<f32>,
@@ -393,7 +396,7 @@ impl SnowTrails {
     /// the next ones are pressed as before.
     pub fn clear(&mut self) {
         self.prints = Default::default();
-        self.generation += 1;
+        self.epoch += 1;
         self.feet.clear();
         self.parts.clear();
         self.objects.clear();
@@ -416,11 +419,12 @@ impl SnowTrails {
             trails.region = region;
             trails.clear();
         }
-        // the buried ones go (checked now and then: they go slowly)
+        // the buried ones go (checked now and then: they go slowly), the
+        // oldest: pressed in order, under the snow fallen so far
         let fallen = trails.fallen;
         if trails.prints.first().is_some_and(|p| fallen - p[5] > BURIED) {
-            std::sync::Arc::make_mut(&mut trails.prints).retain(|p| fallen - p[5] <= BURIED);
-            trails.generation += 1;
+            let gone = trails.prints.partition_point(|p| fallen - p[5] > BURIED);
+            std::sync::Arc::make_mut(&mut trails.prints).drain(..gone);
         }
         let mut pressed: Vec<[f32; 8]> = Vec::new();
         let now = Instant::now();
@@ -653,14 +657,21 @@ impl SnowTrails {
         trails.feet.retain(|k, _| seen.contains(k));
         trails.parts.retain(|k, _| seen_parts.contains(k));
         trails.objects.retain(|k, _| seen_objects.contains(k));
-        if !pressed.is_empty() {
-            let prints = std::sync::Arc::make_mut(&mut trails.prints);
-            prints.extend(pressed);
-            if prints.len() > MAX_PRINTS {
-                let extra = prints.len() - MAX_PRINTS;
-                prints.drain(..extra);
-            }
-            trails.generation += 1;
+        trails.add(pressed);
+    }
+
+    /// Prints pressed now kept after the others, the oldest dropped past
+    /// `MAX_PRINTS`.
+    pub fn add(&mut self, pressed: Vec<[f32; 8]>) {
+        if pressed.is_empty() {
+            return;
+        }
+        self.total += pressed.len() as u64;
+        let prints = std::sync::Arc::make_mut(&mut self.prints);
+        prints.extend(pressed);
+        if prints.len() > MAX_PRINTS {
+            let extra = prints.len() - MAX_PRINTS;
+            prints.drain(..extra);
         }
     }
 }

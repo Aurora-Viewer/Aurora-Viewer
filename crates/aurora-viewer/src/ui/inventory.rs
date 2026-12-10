@@ -343,6 +343,7 @@ pub enum InvAction {
     /// clipboard too (the asset id rule allows it), else the copy stays in
     /// the viewer (LLFloaterChangeItemThumbnail::onCopyToClipboard).
     ThumbnailCopied {
+        item: Uuid,
         asset: Uuid,
         clipboard: bool,
     },
@@ -1402,6 +1403,18 @@ impl InventoryUi {
         self.filters_open = true;
     }
 
+    /// Demo (`AURORA_DEMO_INVENTORY=recent-date-cleared`): the creation
+    /// date filter of the tab shown, and a search typed.
+    pub fn demo_age_filter(&mut self, age: view::Age, hours: u32, search: &str) {
+        self.filters = view::Filters {
+            age,
+            hours,
+            ..view::Filters::default()
+        };
+        self.filters_initialized = true;
+        self.search = search.to_owned();
+    }
+
     /// show_item_original: clear filters, expand ancestors, select and scroll to the original.
     pub fn show_original(&mut self, inv: &Inventory, id: Uuid) {
         self.show_original_in(inv, id, 0);
@@ -1586,7 +1599,7 @@ impl InventoryUi {
         // first: leaving advanced mode puts the quick-search text back
         self.leave_advanced();
         self.search.clear();
-        self.filters = view::Filters::default();
+        self.filters = view::Filters::for_tab(tab);
         self.saved_filters = None;
         self.filters_initialized = true;
         self.links_filter = None;
@@ -1700,6 +1713,32 @@ impl InventoryUi {
             }
         }
     }
+    /// The search field's clear button. Typed text goes alone: the filters
+    /// stay, the creation date included (#5494), as Firestorm keeps them
+    /// (LLPanelMainInventory::onClearSearch, FIRE-5160 "Don't reset inventory
+    /// filter when clearing search term", indra/newview/llpanelmaininventory.cpp).
+    /// Firestorm is followed over Alchemy and the Second Life viewer, whose
+    /// onClearSearch also resets the types and the links: a filter set on
+    /// purpose should outlive a search. Find links mode gives back the
+    /// filters it set aside. With nothing typed, the button (shown while a
+    /// filter is on) resets the filters, as the finder's Reset does.
+    pub(crate) fn clear_search_field(&mut self) {
+        if self.links_filter.take().is_some() {
+            self.restore_saved_filters();
+        } else if !self.search.is_empty() {
+            self.search.clear();
+        } else {
+            // The tab's own defaults: the Worn tab leaves the links out.
+            self.filters = view::Filters::for_tab(self.tab);
+            self.saved_filters = None;
+            if self.advanced {
+                // Clearing empties the rules; the window stays in advanced mode.
+                self.filters.smart = Some(Default::default());
+                self.active_smart = None;
+                self.similar = false;
+            }
+        }
+    }
     /// Show a saved smart search (`id`) or an unsaved query (None) in this
     /// window, over the whole inventory.
     pub(crate) fn open_smart(&mut self, id: Option<u64>, query: smart::SmartQuery) {
@@ -1763,7 +1802,7 @@ impl InventoryUi {
     /// inventory — Received Items included, whose purchases pile up into
     /// thousands of rows.
     fn result_view(&self) -> bool {
-        !self.search.trim().is_empty() || self.filters.active() || self.links_filter.is_some() || self.tab >= RECEIVED_TAB
+        !self.search.trim().is_empty() || self.filters.active_in(self.tab) || self.links_filter.is_some() || self.tab >= RECEIVED_TAB
     }
 
     /// The list shows one folder flat, the Legacy Viewer's single folder
@@ -2147,15 +2186,12 @@ fn item_row(
         let worn = facts.worn_label(inv, *id);
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
-        let mut label = super::widgets::name_with_suffix(shown, "", font_id.clone(), p.ink);
+        let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
         if worn.is_some()
             && let Some(section) = label.sections.first_mut()
         {
             super::widgets::embolden(ui, &mut section.format);
         }
-        let name = worn
-            .filter(|_| super::widgets::faux_bold_offset(ui).is_some())
-            .map(|_| ui.painter().layout_no_wrap(shown.to_owned(), font_id, p.ink));
         // The same worn tag as Aurora's rows and Appearance, before the rights.
         let tag = worn.map(|worn| (p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
@@ -2166,7 +2202,14 @@ fn item_row(
         }
         let r = ui
             .push_id(("inv_item", it.id), |ui| {
-                super::widgets::inventory_item_label_tagged(ui, label, st.selection.contains(id), egui::Sense::click_and_drag(), name, tag)
+                super::widgets::inventory_item_label_tagged(
+                    ui,
+                    label,
+                    st.selection.contains(id),
+                    egui::Sense::click_and_drag(),
+                    worn.is_some(),
+                    tag,
+                )
             })
             .inner;
         ui.set_opacity(opacity);
@@ -2285,7 +2328,7 @@ fn folder_row(
             let text = aurora_i18n::tr!("inventory-pill-protected");
             (p, text, super::widgets::reserve_row_tag(ui, &mut job, text, p), false)
         });
-        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, None, tag);
+        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag);
         ui.set_opacity(opacity);
         if folder_response(ui, p, inv, id, r, Some(lead), open, state, prefs, facts, actions).double_clicked() && (branches || flat) {
             *open = !*open;
@@ -2390,7 +2433,7 @@ fn folder_window_contents(
     next_owner_control(ui, p, st);
     ui.add_space(3.0);
     let q = st.search.trim().to_lowercase();
-    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active();
+    let filtered = !q.is_empty() || st.links_filter.is_some() || st.filters.active_in(st.tab);
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
@@ -4341,7 +4384,8 @@ mod tests {
             let main = st.filters.clone();
             for tab in [2, 3, 4, RECEIVED_TAB] {
                 set_tab(&mut st, &prefs, tab);
-                assert_eq!(&st.filters, prefs.filters_for(tab));
+                // (Worn starts from its own default, links left out)
+                assert_eq!(st.filters, prefs.start_filters(tab));
                 assert_eq!(st.search, if separate_searches { "" } else { "hat" });
                 st.filters.permissions = rules::MODIFY;
                 st.filters.hours = 10 + tab as u32;
@@ -4404,6 +4448,47 @@ mod tests {
         let mut prefs = restored;
         remember_recent_filters(&mut next, &mut prefs);
         assert_eq!(prefs.filters_for(RECENT_TAB), &view::Filters::default());
+    }
+
+    #[test]
+    fn clearing_the_search_keeps_the_creation_date_filter() {
+        // #5494: "newer than 250 days" on Recent, a search, its text cleared.
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        st.filters.age = view::Age::Newer;
+        st.filters.hours = 250 * 24;
+        st.filters.types = 1 << 6;
+        let set = st.filters.clone();
+        remember_recent_filters(&mut st, &mut prefs);
+        st.search = "hat".into();
+        st.clear_search_field();
+        assert!(st.search.is_empty());
+        assert_eq!(st.filters, set, "only the typed text goes");
+        remember_recent_filters(&mut st, &mut prefs);
+        assert_eq!(prefs.filters_for(RECENT_TAB), &set, "and the next session keeps it");
+
+        // Back from another tab, the window still shows it.
+        set_tab(&mut st, &prefs, 0);
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters, set);
+
+        // Find links: clearing gives back the filters it set aside.
+        set_tab(&mut st, &prefs, 0);
+        st.filters.age = view::Age::Older;
+        st.filters.hours = 48;
+        let main = st.filters.clone();
+        st.find_links(Uuid::from_u128(8100));
+        assert_eq!(st.filters.links, view::Links::Only);
+        st.clear_search_field();
+        assert_eq!(st.filters, main);
+        assert!(st.links_filter.is_none());
+
+        // Nothing typed: the button clears the filters, as the finder's Reset.
+        st.clear_search_field();
+        assert_eq!(st.filters, view::Filters::default());
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters, set, "on its own tab only");
     }
 
     #[test]
@@ -6849,7 +6934,8 @@ mod tests {
                         frame(&mut st, vec![]);
                     }
                     assert!(st.search.is_empty());
-                    assert_eq!(st.filters.active(), keep_filter && keyboard);
+                    // the clear button takes the text alone, like the keys (#5494)
+                    assert_eq!(st.filters.active(), keep_filter);
                     assert_eq!(st.selection, HashSet::from([id(target)]));
                     assert!(
                         st.visible.contains(&id(target)),
@@ -7073,6 +7159,11 @@ mod tests {
             st.filters.types = 1 << 6;
             frame(&mut st, &mut prefs, vec![]);
             let clear_pos = field.right_center() - egui::vec2(14.0, 0.0);
+            frame(&mut st, &mut prefs, pointer(clear_pos, true));
+            frame(&mut st, &mut prefs, pointer(clear_pos, false));
+            // the text goes, the filter stays (#5494); a second press, the
+            // field empty, clears the filter
+            assert!(st.search.is_empty() && st.filters.active());
             frame(&mut st, &mut prefs, pointer(clear_pos, true));
             let output = frame(&mut st, &mut prefs, pointer(clear_pos, false));
             assert!(st.search.is_empty() && !st.filters.active());

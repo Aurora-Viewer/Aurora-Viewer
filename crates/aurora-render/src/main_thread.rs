@@ -457,7 +457,19 @@ impl Renderer {
     /// The device is opened with ray queries where the graphics card has
     /// them, whatever the settings ask (`GpuInfo::ray_tracing`): ray
     /// tracing turned on later needs no other device.
-    pub fn new<W>(window: Arc<W>, width: u32, height: u32, vsync: bool, gpu: &str, xr: bool) -> Result<Renderer, RenderError>
+    ///
+    /// `start`: the settings of the first frames, asked once the card is
+    /// known. The scene's pipelines are compiled for them, once;
+    /// `apply_settings` applies the rest of them, or others.
+    pub fn new<W>(
+        window: Arc<W>,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        gpu: &str,
+        xr: bool,
+        start: impl FnOnce(&GpuInfo) -> RenderSettings,
+    ) -> Result<Renderer, RenderError>
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
     {
@@ -705,6 +717,9 @@ impl Renderer {
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
+            // (a frame rejected for a folded pipeline: the generic ones
+            // draw from the next, pipeline_fold.rs)
+            crate::renderer::note_fold_gpu_error(&text);
             if matches!(e, wgpu::Error::OutOfMemory { .. }) {
                 crate::gpu_alloc::note_full();
             }
@@ -861,6 +876,7 @@ impl Renderer {
             tex_layout: textures.layout.clone(),
             tex_layout_entries: textures.layout_entries.clone(),
             instance_flags: desc().flags,
+            start: start(&info),
             scene: scene_gpu(
                 &records,
                 &cull,
@@ -1792,12 +1808,27 @@ impl Renderer {
         // SAFETY: `window` goes with the surface, in the change then in the
         // backend's entry, and both drop the surface first (their field
         // order, outside.rs).
+        #[cfg(not(windows))]
         let surface = unsafe {
             let target =
                 wgpu::SurfaceTargetUnsafe::from_display_and_window(&*window, &*window).map_err(|e| RenderError::Surface(e.to_string()))?;
             self.instance.create_surface_unsafe(target)
         }
         .map_err(|e| RenderError::Surface(e.to_string()))?;
+        // Windows: made by the render thread, which destroys it too
+        // (outside.rs `NewSurface`, #5344), from the handles read here
+        // (winit gives them to this thread alone); a surface that cannot
+        // be made comes back as `Failed`
+        #[cfg(windows)]
+        let surface: crate::outside::NewSurface = {
+            // SAFETY: as above
+            let target = unsafe { wgpu::SurfaceTargetUnsafe::from_display_and_window(&*window, &*window) }
+                .map_err(|e| RenderError::Surface(e.to_string()))?;
+            let handles = crate::outside::Handles(target);
+            let instance = self.instance.clone();
+            // SAFETY: the change's `keep` holds the window past the surface
+            Box::new(move || unsafe { handles.surface(&instance) })
+        };
         self.outside.changes.push(crate::outside::Change::Open {
             key,
             surface,
