@@ -336,12 +336,14 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     });
 }
 
-/// The filter field and its clear action: a search, the filters, or the
-/// mode listing an item's links. Returns the field.
+/// The filter field and its clear action: the text typed, the mode listing
+/// an item's links, or the filters when nothing is typed. Returns the field.
 pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: &str, width: f32) -> egui::Response {
     let clear_shown = !st.search.is_empty() || st.filters.active_in(st.tab) || st.links_filter.is_some();
     let tip = if st.links_filter.is_some() {
         aurora_i18n::tr!("ui-inventory-controls-exit-linked-mode")
+    } else if st.search.is_empty() {
+        aurora_i18n::tr!("ui-inventory-controls-clear-filters")
     } else {
         aurora_i18n::tr!("common-clear")
     };
@@ -352,20 +354,7 @@ pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: 
     }
     super::clipboard::demo_search(&field, st);
     if cleared {
-        if st.links_filter.take().is_some() {
-            st.restore_saved_filters();
-        } else {
-            st.search.clear();
-            // back to this tab's own defaults (the Worn tab leaves links out)
-            st.filters = Filters::for_tab(st.tab);
-            st.saved_filters = None;
-            if st.advanced {
-                // Clearing empties the rules; the window stays in advanced mode.
-                st.filters.smart = Some(Default::default());
-                st.active_smart = None;
-                st.similar = false;
-            }
-        }
+        st.clear_search_field();
     }
     field
 }
