@@ -5244,6 +5244,12 @@ impl App {
                         visits.sort_by(|a, b| a.date.total_cmp(&b.date));
                     }
                     self.world.tp_storage = crate::world::tphistory::HistoryStorage::in_memory(visits);
+                    // AURORA_DEMO_PLACES=…,unmapped: a map of thousands of
+                    // regions, none of them the visits'
+                    let mapped = crate::demo::place::mapped_regions();
+                    if !mapped.is_empty() {
+                        self.world.map.apply_blocks(mapped);
+                    }
                     // earlier places in the session, for the arrows' list
                     if crate::ui::bars::demo::get().open == Some(crate::ui::bars::demo::Open::TpList) {
                         self.world.tp_history = crate::world::tphistory::TeleportHistory::seeded(crate::demo::place::session());
@@ -11665,8 +11671,7 @@ impl App {
                 self.world
                     .map
                     .sims
-                    .entry((ox / 256, oy / 256))
-                    .or_insert_with(|| crate::world::worldmap::SimInfo {
+                    .or_insert_with((ox / 256, oy / 256), || crate::world::worldmap::SimInfo {
                         name: i.name.clone(),
                         access: i.sim_access,
                         flags: i.region_flags,
@@ -19083,7 +19088,6 @@ impl App {
         }
         let ids = self.world.favorites.list(&self.world.inventory).to_vec();
         let mut list = Vec::with_capacity(ids.len());
-        let mut regions = crate::world::worldmap::RegionLookup::default();
         let now = std::time::Instant::now();
         for id in ids {
             let Some(item) = crate::world::landmarks::inventory_item(&self.world.inventory, id) else {
@@ -19099,8 +19103,9 @@ impl App {
                 _ => (None, uuid::Uuid::nil()),
             };
             let sim = global.and_then(|g| {
-                regions
-                    .at_global(&self.world.map, g.x, g.y)
+                self.world
+                    .map
+                    .sim_at_global(g.x, g.y)
                     .map(|(origin, sim)| (origin, sim.name.clone(), sim.access))
             });
             if shown
