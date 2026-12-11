@@ -316,10 +316,29 @@ fn body_map_spline(t: f32) -> (Vec4, Vec4) {
     (weights, slopes)
 }
 
+// Smoothly hand deep penetrations to the common front/back direction.
+// Grazing contacts and outer shoulders retain their fitted normal.
+pub(super) fn hair_core_weight(anchor: f32, offset: f32, transverse: f32, radius: f32, depth: f32) -> f32 {
+    smoothstep(0.15, 0.58, anchor.abs())
+        * (1.0 - smoothstep(0.30, 0.95, anchor.signum() * offset / radius))
+        * (1.0 - smoothstep(0.38, 0.95, transverse / radius))
+        * smoothstep(0.0, 0.014, depth)
+}
+
 impl BodySurfaceMap {
+    // At the front and back seams the cubic basis has weights [1,23,23,1]/48.
+    // Keep these radii available for a deep crossing where the polar angle
+    // of the intruding vertex is unreliable.
+    fn axial_radius(&self, iz: usize, front: bool) -> f32 {
+        let row = &self.radii[iz];
+        let first = if front { BODY_MAP_ANGLES / 2 - 2 } else { BODY_MAP_ANGLES - 2 };
+        let r = |i: usize| row[(first + i) % BODY_MAP_ANGLES];
+        (r(0) + 23.0 * (r(1) + r(2)) + r(3)) / 48.0
+    }
+
     /// Pack all 32 height slices into 32 `SkinBind` entries (1 entry per height slice):
     /// - `inverse_bind`: 16 exact 24-bit integer floats packing 32 x 12-bit radii (`0.15 mm` step).
-    /// - `joint`: `[cx.to_bits(), cy.to_bits(), slice_max_r.to_bits(), 0]`.
+    /// - `joint`: `[cx.to_bits(), cy.to_bits(), slice_max_r.to_bits(), packed axial radii]`.
     pub(super) fn pack_skin_binds(&self) -> [SkinBind; BODY_MAP_SLICES] {
         std::array::from_fn(|iz| {
             let mut mat = [[0.0f32; 4]; 4];
@@ -333,13 +352,18 @@ impl BodySurfaceMap {
                 let packed = q0 | (q1 << 12);
                 mat[w >> 2][w & 3] = packed as f32;
             }
+            let axial = |front| {
+                (self.axial_radius(iz, front) / BODY_MAP_R_STEP)
+                    .round()
+                    .clamp(0.0, BODY_MAP_R_MAX_Q as f32) as u32
+            };
             SkinBind {
                 inverse_bind: mat,
                 joint: [
                     self.centers[iz][0].to_bits(),
                     self.centers[iz][1].to_bits(),
                     self.slice_max_r[iz].to_bits(),
-                    0,
+                    ((axial(false) | (axial(true) << 12)) as f32).to_bits(),
                 ],
             }
         })
@@ -438,26 +462,36 @@ impl BodySurfaceMap {
             return Vec3::ZERO;
         }
 
+        // Deep inside a cross-section, radial projection magnifies a tiny
+        // difference in angle into a large separation. For locked strands
+        // recover toward one measured plane, retaining transverse spacing.
+        // Leave the actual contour, including shoulder glide, to shallow hits.
+        let anchor = front_lock - back_lock;
+        let side = anchor.signum();
+        let core = hair_core_weight(anchor, dx, dy.abs(), r_surf, depth);
+        let mut plane_push = Vec3::ZERO;
+        if core > 0.0 {
+            let radius = Vec4::from_array(slices.map(|iz| self.axial_radius(iz, anchor > 0.0))).dot(height_w);
+            // Follow the curvature near the midline, avoiding a flat patch.
+            let sag = 0.5 * dy * dy / r_max_local.max(0.04);
+            let signed_depth = radius + clearance - sag - side * dx;
+            plane_push = sp.fwd * (side * signed_depth.max(0.0) * end_w);
+        }
         let center_fade = smoothstep(0.05 * r_surf, 0.45 * r_surf, r_cur);
         let eff_fade = center_fade + (1.0 - center_fade) * (0.85 * fl.max(back_lock));
         let push_mag = pen * eff_fade;
         let fwd_n = n_surf.dot(chest_fwd);
-        if fl > 1e-4 && fwd_n < 0.0 {
-            let biased = n_surf + chest_fwd * (-fwd_n * 1.80 * fl);
-            let n_fwd = biased.try_normalize().unwrap_or(chest_fwd);
-            return n_fwd * push_mag;
-        }
-        if back_lock > 1e-4 && fwd_n > 0.0 {
+        let direction = if fl > 1e-4 && fwd_n < 0.0 {
+            (n_surf + chest_fwd * (-fwd_n * 1.80 * fl)).normalize_or(chest_fwd)
+        } else if back_lock > 1e-4 && fwd_n > 0.0 {
             let biased = n_surf - chest_fwd * (fwd_n * 1.65 * back_lock) + escape_dir * (0.45 * back_lock * fwd_n);
-            let n_back = biased.try_normalize().unwrap_or(-chest_fwd);
-            return n_back * push_mag;
-        }
-        if anti_tunnel <= 1e-4 {
-            return n_surf * push_mag;
-        }
-        let tilt = anti_tunnel * smootherstep(-0.10, 0.65, fwd_n);
-        let slide = escape_dir - n_surf * escape_dir.dot(n_surf);
-        (n_surf + slide * (0.72 * tilt)) * push_mag
+            biased.normalize_or(-chest_fwd)
+        } else {
+            let tilt = anti_tunnel * smootherstep(-0.10, 0.65, fwd_n);
+            let slide = escape_dir - n_surf * escape_dir.dot(n_surf);
+            n_surf + slide * (0.72 * tilt)
+        };
+        (direction * push_mag).lerp(plane_push, core)
     }
 }
 
@@ -1757,12 +1791,18 @@ impl ChestSurface {
             let back_scale = (radii.x * 2.8).max(0.26);
             let back_q = (dx / back_scale).min(0.0);
             let eff_r2 = radial2 + back_q * back_q;
-            if eff_r2 >= 1.0 {
+            // Continue sqrt(h2) along its tangent below h=0.40. This
+            // bounds the slope at the rim and stays outside the dome.
+            const H: f32 = 0.40;
+            if eff_r2 >= 1.0 + H * H {
                 continue;
             }
-            let front_height = (1.0 - radial2).max(0.0).sqrt();
-            let shell_height = (1.0 - eff_r2).sqrt();
-            let back_blend = smoothstep(0.0, 0.28, 1.0 - eff_r2);
+            let height = |h2: f32| if h2 > H * H { h2.sqrt() } else { (h2 + H * H) / (2.0 * H) };
+            let front_height = height(1.0 - radial2);
+            let shell_height = height(1.0 - eff_r2);
+            // Keep shallow contacts outside the rim. Widen the transition
+            // for deep crossings where a sharp change would stretch a card.
+            let back_blend = smoothstep(-H * H, 0.13 + 0.15 * smoothstep(0.025, 0.065, -dx), 1.0 - eff_r2);
             let eff_height = if dx >= 0.0 {
                 front_height
             } else {
@@ -1770,8 +1810,7 @@ impl ChestSurface {
             };
             let margin_fade = extra_margin * smoothstep(0.0, 0.14, 1.0 - eff_r2);
             let raw = radii.x * eff_height + margin_fade - dx.max(0.0) - dx.min(0.0) * back_blend;
-            let depth = raw.max(0.0);
-            let hit = depth * smoothstep(0.0, 0.004, depth);
+            let hit = soft_ramp(raw, 0.003) * smoothstep(-H * H, -0.12, 1.0 - eff_r2);
             best = soft_max0(best, hit, 0.005);
             // Glide laterally into the cleavage valley or around the outer curve, and gently
             // downward on the under-curve—ZERO upward lift on top of the breasts!
@@ -2379,6 +2418,12 @@ mod tests {
         for iz in 0..BODY_MAP_SLICES {
             assert_eq!(f32::from_bits(packed[iz].joint[0]), map.centers[iz][0]);
             assert_eq!(f32::from_bits(packed[iz].joint[2]), map.slice_max_r[iz]);
+            let axial = f32::from_bits(packed[iz].joint[3]) as u32;
+            for (shift, theta) in [(0, PI), (12, 0.0)] {
+                let expected = map.sample_profile([iz; 4], Vec4::X, Vec4::ZERO, theta).0;
+                let actual = ((axial >> shift) & 4095u32) as f32 * BODY_MAP_R_STEP;
+                assert!((actual - expected).abs() < 0.51 * BODY_MAP_R_STEP);
+            }
             for it in 0..BODY_MAP_ANGLES {
                 let w = it >> 1;
                 let bits = packed[iz].inverse_bind[w >> 2][w & 3] as u32;
