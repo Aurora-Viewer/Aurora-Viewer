@@ -1622,6 +1622,14 @@ fn ui_font(settings: &Settings) -> String {
         .unwrap_or_else(|| settings.font.clone())
 }
 
+/// Whether a frame draws the sun's shadows at this quality (0: Off): in the
+/// world only. And whether they are off only until the world is on screen
+/// (`FrameParams::shadows_to_come`).
+fn sun_shadows(quality: u8, screen: &Screen) -> (bool, bool) {
+    let (on, world) = (quality > 0, matches!(screen, Screen::World));
+    (on && world, on && !world)
+}
+
 /// The shortcuts of the login screen's menu (menu_login.xml): Preferences
 /// (Ctrl+P) and Exit (Ctrl+Q).
 fn login_shortcut(screen: &Screen, action: Option<Action>) -> bool {
@@ -14354,6 +14362,7 @@ impl App {
             }
         }
         let far_terrain = self.far_terrain_frame(&gfx.renderer, studio_view.is_some());
+        let (sun_shadows, shadows_to_come) = sun_shadows(self.photo_shadow_quality(), &self.screen);
         let mut fp = FrameParams {
             // (a window behind past the driver's budget, or on a card another
             // program keeps busy, pauses its 3D drawing: its 3D targets
@@ -14509,7 +14518,8 @@ impl App {
             },
             water_height: self.world.main_water_height(),
             void_water: self.scene.void_water(),
-            shadows: self.photo_shadow_quality() > 0 && matches!(self.screen, Screen::World),
+            shadows: sun_shadows,
+            shadows_to_come,
             shadow_distance: Settings::shadow_params_of(self.photo_shadow_quality()).1,
             shadow_softness: photo_shadows.0,
             shadow_intensity: photo_shadows.1,
@@ -29160,6 +29170,20 @@ mod tests {
         assert!(clouds_choice(Some("aurora"), false, false));
         assert!(!clouds_choice(Some("legacy"), true, true), "before / after on the same sky");
         assert!(clouds_choice(Some("other"), true, false), "an unknown value changes nothing");
+    }
+
+    #[test]
+    fn the_sun_shadows_wait_for_the_world() {
+        use super::{Screen, sun_shadows};
+        let loading = Screen::Loading {
+            since: std::time::Instant::now(),
+        };
+        for screen in [&Screen::Login, &loading] {
+            assert_eq!(sun_shadows(2, screen), (false, true));
+            assert_eq!(sun_shadows(0, screen), (false, false), "off in the settings");
+        }
+        assert_eq!(sun_shadows(2, &Screen::World), (true, false));
+        assert_eq!(sun_shadows(0, &Screen::World), (false, false));
     }
 
     #[test]

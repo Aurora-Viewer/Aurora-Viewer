@@ -2702,6 +2702,10 @@ pub struct FrameParams {
     /// there once the drawing comes back (its steps' time is capped at a
     /// second, `RainWet::advance`).
     pub scene_paused: bool,
+    /// The sun's shadows are on in the settings, and off in this frame only
+    /// because the world is not on screen yet (the login and loading
+    /// screens): the world's first frame turns them on.
+    pub shadows_to_come: bool,
     /// Aurora Weather: the footprints kept in the region, oldest first, each
     /// x, y (m), heading (rad), half length (m), the sole's height (m), the
     /// snow fallen when it was pressed (`snow_fallen`'s count), how hard it

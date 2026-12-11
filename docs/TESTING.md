@@ -17158,10 +17158,11 @@ What the inventory must show with these scenarios:
   `AURORA_PIPELINE_FOLD` gets an opaque pipeline with a fragment entry
   point its module lacks, which any device refuses: on any PC, what a Mac
   meets when Apple's compiler fails on a folded pipeline (wgpu calls that
-  an internal error). `refused`: the set is refused (the log says
-  `pipeline fold: a folded pipeline was refused`, then `pipeline fold: off
-  for the rest of the session (a set was refused)`), nothing more is
-  compiled, the image stays as it is. `accepted`: the set is drawn
+  an internal error). `refused`: each set is refused (the log says
+  `pipeline fold: a folded pipeline was refused`) and not compiled again;
+  a second one, for other switches, turns the folding off (`pipeline
+  fold: off for the rest of the session (a second set was refused)`). The
+  image stays as it is throughout. `accepted`: the set is drawn
   anyway, as before the refusal caught Metal's failures: about 15 frames
   after the switches settle the frame with the set is rejected (`wgpu
   error: ... RenderPipeline with 'opaque (folded)' label is invalid`), and
