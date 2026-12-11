@@ -16,7 +16,7 @@ fn entry() -> Entry {
 }
 
 fn model(avatars: &AvatarLibrary) -> Arc<Model> {
-    let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let scene = aurora_assets::import_mesh::collada::parse(demo::tail_dae().as_bytes(), &skeleton).expect("tail model");
     prepare("tail.dae".into(), mesh::Draft::new(scene, HashMap::new()), avatars).expect("rigged preview")
 }
@@ -82,7 +82,7 @@ fn custom_animation_model_moves_bento_vertices_and_keeps_the_uploaded_animation_
 #[test]
 fn custom_animation_model_preserves_imported_joint_positions_in_geometry_and_paused_poses() {
     let avatars = AvatarLibrary::load();
-    let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let scene = aurora_assets::import_mesh::collada::parse(demo::tail_dae().as_bytes(), &skeleton).expect("tail");
     let mut draft = mesh::Draft::new(scene, HashMap::new());
     let offset = Vec3::new(-0.4, 0.1, 0.3);

@@ -175,6 +175,9 @@ pub fn rr_untraced() -> bool {
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+// vs_sky is at reverse-Z zero. Only samples left clear by the scene prepass
+// need the sky; when scene A clears depth itself, every sample passes.
+pub(super) const SKY_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::Equal;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -1240,6 +1243,11 @@ struct Targets {
     water_mask: wgpu::TextureView,
     scene_copy_tex: wgpu::Texture,
     scene_copy: wgpu::TextureView,
+    /// The scene again after the wet ground, ice and snow of pass B, for the
+    /// moving water alone: a crest that rises over a low floor refracts the
+    /// floor as wet as around it, not as `scene_copy` has it, dry (#4565).
+    /// Made on its first use (while it rains or snow lies, with waves).
+    water_copy: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// G-buffer (normal, roughness, metallic) for SSR.
     gbuf_msaa: Option<wgpu::TextureView>,
     gbuf: Option<wgpu::TextureView>,
@@ -1485,6 +1493,9 @@ struct Pipelines {
     /// occlusion's depth.
     pre_contact_normal: SidedPipelines,
     pre_sky_layer: SidedPipelines,
+    /// The furthest of the rigged ones, for the image's lower half
+    /// (rt_shadows.rs `LayerTargets`), on a device that can trace.
+    pre_far_layer: Option<SidedPipelines>,
     /// The blended texels solid to the eye (`SCREEN_SOLID_ALPHA`), drawn
     /// first: the solid depth is copied from the result, and `pre_contact`
     /// reads it.
@@ -1561,7 +1572,21 @@ struct Ssao {
 }
 
 struct GpuTimer {
+    /// The frame's timestamps; on Metal its slot's own set (`slot_sets`).
     query_set: wgpu::QuerySet,
+    /// Metal: one set per readback slot, resolved only once the GPU has
+    /// finished that slot's frame. A blit right after the last pass, in the
+    /// same command buffer, read the end-of-fragment sample before the GPU
+    /// wrote it: the frame's end was the frame before's, earlier than its
+    /// start, and no GPU time came out (Apple M6, 2026-12-01). Empty
+    /// elsewhere: Vulkan orders the copy after the passes.
+    slot_sets: Vec<wgpu::QuerySet>,
+    /// Metal: the slots whose frame is submitted, with the GPU's word that
+    /// it is done (`Queue::on_submitted_work_done`).
+    awaiting: Vec<(usize, Arc<AtomicBool>)>,
+    /// Metal: the slots resolved into their readback by this frame's
+    /// commands, mapped once it is submitted.
+    resolved: Vec<usize>,
     resolve: wgpu::Buffer,
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
     next: usize,
@@ -1583,9 +1608,17 @@ struct GpuTimer {
     /// comes back frames later, after ray tracing may have been turned on
     /// or off.
     slot_traced: [std::cell::Cell<bool>; 3],
-    /// Marks between and inside passes are written
-    /// (TIMESTAMP_QUERY_INSIDE_ENCODERS + TIMESTAMP_QUERY_INSIDE_PASSES).
+    /// Marks between passes are written (TIMESTAMP_QUERY_INSIDE_ENCODERS).
     marks: bool,
+    /// Marks inside passes too (TIMESTAMP_QUERY_INSIDE_PASSES). Apple GPUs
+    /// sample only at a pass's boundaries: a mark between passes is the end
+    /// of the pass before it (the Metal backend of `Aurora-Viewer/wgpu`),
+    /// and those inside a pass take the mark before them
+    /// ([`fill_unwritten_marks`]), so a pass's time goes whole to one
+    /// element.
+    pass_marks: bool,
+    /// The marks each slot's frame wrote (bit per timestamp).
+    slot_written: [std::cell::Cell<u64>; 3],
     /// Last breakdown by kind of element (ms), in [`GpuElement::ALL`] order.
     last_elements: Option<[f32; GpuElement::ALL.len()]>,
     /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
@@ -1861,6 +1894,80 @@ const GPU_WEATHER: [(u32, u32); 8] = [
     (MARK_FOG_BEGIN, MARK_FOG_END),
     (MARK_DEBRIS_BEGIN, MARK_FOG_BEGIN),
 ];
+/// The frame's timestamps in the order the GPU writes them (every mark
+/// is written each frame, empty spans included), with the stochastic
+/// transparency off; on, its marks come between `MARK_GLOW_END` and
+/// `MARK_BLEND_END`, inside the same element.
+const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
+    0,
+    MARK_SHADOW_BEGIN,
+    MARK_SHADOW_C0_END,
+    MARK_SHADOW_C1_END,
+    MARK_SHELTER_BEGIN,
+    MARK_SHELTER_END,
+    MARK_SHADOWS_END,
+    MARK_WEATHER_MEMORY_BEGIN,
+    MARK_WEATHER_MEMORY_END,
+    MARK_SNOW_DEPTH_BEGIN,
+    MARK_DEPTH_END,
+    MARK_SSAO_END,
+    MARK_TRACE_BEGIN,
+    MARK_CONTACT_END,
+    MARK_SOFT_END,
+    MARK_WATER_AIR_BEGIN,
+    MARK_WATER_AIR_END,
+    MARK_REFL_END,
+    MARK_SCENE_BEGIN,
+    MARK_WATER_INTERFACE_END,
+    MARK_DEPTH_MSAA_END,
+    MARK_AURORA_END,
+    MARK_CLOUDS_END,
+    MARK_DEBRIS_BEGIN,
+    MARK_FOG_BEGIN,
+    MARK_FOG_END,
+    MARK_SKY_END,
+    MARK_TERRAIN_END,
+    MARK_OBJECTS_END,
+    MARK_FAR_BEGIN,
+    MARK_SCENE_A_END,
+    MARK_SNOW_END,
+    MARK_COPY_END,
+    MARK_WET_BEGIN,
+    MARK_SSR_END,
+    MARK_WATER_END,
+    MARK_GLOW_END,
+    MARK_BLEND_END,
+    MARK_RAIN_BEGIN,
+    MARK_RAIN_END,
+    MARK_ST_BEGIN,
+    MARK_ST_ALPHA_END,
+    MARK_ST_DEPTH_END,
+    MARK_ST_ACCUM_END,
+    MARK_ST_COMPOSITE_END,
+    MARK_SCENE_END,
+    MARK_BLOOM_BEGIN,
+    MARK_BLOOM_END,
+    1,
+];
+
+/// Without the marks inside passes (Apple GPUs, `GpuTimer::pass_marks`):
+/// each timestamp the frame did not write (bit clear in `written`), or one
+/// earlier than the mark before it, takes the mark before it in
+/// [`MARK_ORDER`]. A pass's time then goes whole to the element its range
+/// ends in (`scene a` to the objects, `scene b` to the blended faces), and
+/// no stale value of an earlier frame is read.
+fn fill_unwritten_marks(ts: &mut [u64; GPU_TIMESTAMPS as usize], written: u64) {
+    let mut last = ts[0];
+    for &m in &MARK_ORDER {
+        let at = ts[m as usize];
+        if written & 1 << m != 0 && at >= last && at != u64::MAX {
+            last = at;
+        } else {
+            ts[m as usize] = last;
+        }
+    }
+}
+
 /// GPU time ranges `(from, to)` of each kind of element, in
 /// [`GpuElement::ALL`] order; together they cover the whole frame.
 const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
@@ -1910,12 +2017,18 @@ const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
 ];
 
 impl GpuTimer {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> GpuTimer {
-        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("frame timer"),
-            ty: wgpu::QueryType::Timestamp,
-            count: GPU_TIMESTAMPS,
-        });
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, metal: bool) -> GpuTimer {
+        let new_set = || {
+            device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("frame timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count: GPU_TIMESTAMPS,
+            })
+        };
+        let slot_sets: Vec<wgpu::QuerySet> = if metal { (0..3).map(|_| new_set()).collect() } else { Vec::new() };
+        let query_set = slot_sets.first().cloned().unwrap_or_else(new_set);
+        let marks = device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let pass_marks = marks && device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
         let resolve = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("timestamp resolve"),
             size: GPU_TIMESTAMPS as u64 * 8,
@@ -1959,9 +2072,12 @@ impl GpuTimer {
             last_photo_ms: None,
             slot_rounds: Default::default(),
             slot_traced: Default::default(),
-            marks: device
-                .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
+            marks,
+            pass_marks,
+            slot_written: Default::default(),
+            slot_sets,
+            awaiting: Vec::new(),
+            resolved: Vec::new(),
             last_elements: None,
             last_shadow_parts: None,
             last_depth: None,
@@ -1992,7 +2108,11 @@ impl GpuTimer {
         for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
-                    let ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                    let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                    if self.marks && !self.pass_marks {
+                        fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                    }
+
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
                     self.last_fg = self.slot_fg[slot].get().then(|| {
@@ -2079,6 +2199,9 @@ impl GpuTimer {
             let idx = (self.next + i) % self.readback.len();
             if !self.readback[idx].2 {
                 self.next = (idx + 1) % self.readback.len();
+                if let Some(set) = self.slot_sets.get(idx) {
+                    self.query_set = set.clone();
+                }
                 return Some(idx);
             }
         }
@@ -2436,6 +2559,9 @@ struct FrameGroups {
     a: wgpu::BindGroup,
     /// Scene pass B: everything.
     b: wgpu::BindGroup,
+    /// `b` with `Targets::water_copy` as the scene: the water drawn over
+    /// the wet ground (there while that copy is).
+    b_water: Option<wgpu::BindGroup>,
     /// The blended faces that write the scene depth as they are drawn: `a`
     /// with the occlusion's depth, which their faint texels read to know
     /// whether they lie on the surface it was made for (common.wgsl
@@ -2545,6 +2671,9 @@ pub(crate) struct Backend {
     /// history, made apart, in `taa_bytes`.
     target_bytes: Option<(u64, u64)>,
     taa_bytes: u64,
+    /// Since when `Targets::water_copy` has gone unused (the scene dry, no
+    /// water drawn): released after `WATER_COPY_IDLE`.
+    water_copy_idle: Option<Instant>,
     surface_srgb: bool,
     egui: EguiSlot,
     ui_blur: Option<crate::ui_blur::Blur>,
@@ -2820,6 +2949,9 @@ pub(crate) struct Backend {
     /// The world's labels, drawn behind what the scene has in front of
     /// them (label_depth.rs).
     label_depth: crate::label_depth::LabelDepth,
+    /// The meshes of the interface kept on the GPU between frames (the
+    /// objects of the mini-map, ui_kept.rs).
+    ui_kept: crate::ui_kept::UiKept,
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
@@ -3182,6 +3314,11 @@ pub(crate) struct BackendInit {
     /// The flags the instance was made with (the sample mask shader's debug
     /// information follows them).
     pub instance_flags: wgpu::InstanceFlags,
+    /// The settings the first frames are drawn with, as far as known: the
+    /// pipelines of the start are compiled for them, so that the settings
+    /// applied next need no second set. The rest of the renderer is made
+    /// for the defaults, and follows with the first `apply_settings`.
+    pub start: RenderSettings,
     /// The scene's buffers at the start (first records bind group).
     pub scene: SceneGpu,
     pub anim_clock: crate::tex_anim::AnimClock,
@@ -3606,6 +3743,40 @@ fn begin_scene_b<'a>(
     begin_scene_b_on(encoder, t, label, last, write_depth, t.depth_msaa.as_ref().unwrap_or(&t.depth_ss))
 }
 
+/// [`begin_scene_b`], not writing the depth, multisampled resolving into
+/// `into` when given (`Targets::water_copy`), whatever `last` says.
+fn begin_scene_b_into<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    t: &Targets,
+    label: &'static str,
+    last: bool,
+    into: Option<&'a wgpu::TextureView>,
+) -> wgpu::RenderPass<'a> {
+    match (&t.color_msaa, into) {
+        (Some(msaa), Some(into)) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: msaa,
+                depth_slice: None,
+                resolve_target: Some(into),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: t.depth_msaa.as_ref().unwrap_or(&t.depth_ss),
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }),
+        _ => begin_scene_b(encoder, t, label, last, false),
+    }
+}
+
 /// [`begin_scene_b`] on another depth attachment of the same size and
 /// samples (`Targets::blend_layers`).
 fn begin_scene_b_on<'a>(
@@ -3693,23 +3864,42 @@ fn soft_wanted(s: &RenderSettings) -> bool {
     soft_path(s) && s.shadow_resolution > 0
 }
 
-/// The optional paths of common.wgsl that the settings `s` decide on this
-/// device (shader_paths.rs [`ShaderPaths::SETTINGS`]): the soft shadows'
-/// ([`soft_path`]), the ray tracer's ([`traced_path`]) and the sun shadows'
-/// (`shadow_resolution` above 0; the frame's own flag,
-/// `FrameParams::shadows`, comes from the same shadow quality). A path a
-/// frame never takes still costs the object shaders registers when it is
+/// The optional paths of common.wgsl that the settings `s` draw with, where
+/// `traced` is what they trace on this device (`rt_shadows::traced`): those
+/// they decide (shader_paths.rs [`ShaderPaths::SETTINGS`]), the soft
+/// shadows' ([`soft_path`]), the ray tracer's ([`traced_path`]) and the sun
+/// shadows' (`shadow_resolution` above 0; the frame's own flag,
+/// `FrameParams::shadows`, comes from the same shadow quality); and those
+/// the frames are about to use, compiled before one does: the screen's
+/// passes', the enhanced water's, the probes' (every view of the world has
+/// the default one). A start compiles these and no others (`Backend::make`):
+/// the sea's path, which few have on, was half of what a first start
+/// compiled (#6165). A path a frame never takes also costs the object shaders registers when it is
 /// compiled in: on an integrated GPU, where they already spill, folding the
 /// ray tracer's and the sun shadows' paths at Medium took the frame from
 /// 28.9 to 34.8 fps (Intel Arrow Lake, 2026-12-03, TASKS.md "Integrated
 /// GPUs"). A change of any path builds the pipelines again on their worker,
 /// as a change of MSAA samples does: the frames keep the set of before until
 /// the new one is ready.
-fn settings_paths(device: &wgpu::Device, external: bool, s: &RenderSettings) -> ShaderPaths {
-    ShaderPaths::NONE
+fn paths_of(traced: RayTracing, s: &RenderSettings) -> ShaderPaths {
+    ShaderPaths::PROBE
         .with(ShaderPaths::SOFT, soft_path(s))
-        .with(ShaderPaths::TRACED, traced_path(device, external, s))
+        .with(ShaderPaths::TRACED, traced_path(traced, s))
         .with(ShaderPaths::SHADOW, s.shadow_resolution > 0)
+        .with(
+            ShaderPaths::SCREEN,
+            s.ssao > 0 || s.contact_shadows || s.screen_indirect || traced != RayTracing::default(),
+        )
+        .with(ShaderPaths::WATER_FX, s.water_effects.flags() != 0)
+}
+
+/// The MSAA samples the scene is drawn with under `aa`, on a device that has
+/// the counts of `supported`.
+fn scene_samples(supported: &[u32], aa: AntiAliasing) -> u32 {
+    match aa {
+        AntiAliasing::Msaa(n) => supported.iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
+        _ => 1,
+    }
 }
 
 /// Whether the scene's pipelines carry the ray tracer's path for `s`: the
@@ -3718,15 +3908,15 @@ fn settings_paths(device: &wgpu::Device, external: bool, s: &RenderSettings) -> 
 /// drawn (`rt_now` traces only then). Off, the shaders are compiled without
 /// it: the traced bits of the frame (common.wgsl `traced_mode`,
 /// `local_traced`, the sun's traced mask in `sun_shadow`) are never set then.
-fn traced_path(device: &wgpu::Device, external: bool, s: &RenderSettings) -> bool {
-    crate::rt_shadows::traced(device, external, s.ray_tracing).shadows && s.shadow_resolution > 0
+fn traced_path(traced: RayTracing, s: &RenderSettings) -> bool {
+    traced.shadows && s.shadow_resolution > 0
 }
 
 /// The optional shader paths (shader_paths.rs) the frames use through a
 /// pass drawn with the frame uniform `u`: the runtime tests of common.wgsl
 /// and object.wgsl each path is ANDed into. The settings' paths (the soft
 /// and sun shadows, the ray tracer's) are not noted: the settings decide
-/// them (`settings_paths`). A reflection pass skips some of them; they
+/// them (`paths_of`). A reflection pass skips some of them; they
 /// count anyway, which only keeps a path compiled.
 fn paths_used(u: &FrameU) -> ShaderPaths {
     let mode = u.light_sets.mode;
@@ -4332,6 +4522,13 @@ fn rt_snow_on(secs: u64) -> bool {
 }
 
 impl RainWet {
+    /// Whether the memory changes how the ground looks: wet, or snow lying
+    /// where it may settle ("Snow settles" off hides it, env.wgsl
+    /// `snow_hidden`).
+    fn on_ground(&self, snow_settles: bool) -> bool {
+        self.soak > RAIN_WET_DRY || self.level > RAIN_WET_DRY || (snow_settles && self.snow > RAIN_WET_DRY)
+    }
+
     fn active(&self) -> bool {
         // a fresh start (`step.z` -1: every cell new) is drawn even while
         // all is still dry: skipped, the next frame was no longer fresh and
@@ -4935,6 +5132,10 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
     refused
 }
 
+/// How long `Targets::water_copy` is kept unused before it is let go: a
+/// shower that stops and starts again does not make it anew each time.
+const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// An extra made on first use with `make`, checked: `None` while refused
 /// or waiting.
 fn extra<T>(
@@ -5166,6 +5367,22 @@ type ImpostorPipelines = (
     Option<wgpu::RenderPipeline>,
 );
 
+/// [`ImpostorPipelines`] in the batch that makes them.
+type ImpostorSlots = (
+    pipeline_batch::Slot,
+    pipeline_batch::Slot,
+    pipeline_batch::Slot,
+    pipeline_batch::Slot,
+    Option<pipeline_batch::Slot>,
+);
+
+/// What the impostors' pipelines are made of.
+struct ImpostorParts {
+    module: wgpu::ShaderModule,
+    layout: wgpu::PipelineLayout,
+    capture_layout: wgpu::PipelineLayout,
+}
+
 /// The pipelines that depend on the MSAA samples, SSR and the G-buffer's
 /// format, compiled on a worker thread when one of them changes (#1722,
 /// #1746). Built on the render
@@ -5241,17 +5458,8 @@ struct RtBuild {
 }
 
 impl Impostors {
-    fn new(
-        device: &wgpu::Device,
-        frame_layout: &wgpu::BindGroupLayout,
-        records_layout: &wgpu::BindGroupLayout,
-        tex_layout: &wgpu::BindGroupLayout,
-        samples: u32,
-        gbuf: Option<wgpu::TextureFormat>,
-        albedo: bool,
-        paths: ShaderPaths,
-    ) -> Impostors {
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+    fn layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("impostor atlas"),
             entries: &[
                 wgpu::BindGroupLayoutEntry {
@@ -5271,7 +5479,10 @@ impl Impostors {
                     count: None,
                 },
             ],
-        });
+        })
+    }
+
+    fn new(device: &wgpu::Device, layout: wgpu::BindGroupLayout, pipelines: ImpostorPipelines) -> Impostors {
         let atlas = Self::make_atlas(device, 1);
         let bind_group = Self::bind_atlas(device, &layout, &atlas);
         let tile = wgpu::Extent3d {
@@ -5308,17 +5519,7 @@ impl Impostors {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = Self::make_pipelines(
-            device,
-            &layout,
-            frame_layout,
-            records_layout,
-            tex_layout,
-            samples,
-            gbuf,
-            albedo,
-            paths,
-        );
+        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = pipelines;
         Impostors {
             layout,
             atlas,
@@ -5438,29 +5639,41 @@ impl Impostors {
         )
     }
 
-    fn make_pipelines(
+    /// What the pipelines are made of, `layout` being [`Self::layout`].
+    fn parts(
         device: &wgpu::Device,
         layout: &wgpu::BindGroupLayout,
         frame_layout: &wgpu::BindGroupLayout,
         records_layout: &wgpu::BindGroupLayout,
         tex_layout: &wgpu::BindGroupLayout,
+        paths: ShaderPaths,
+    ) -> ImpostorParts {
+        ImpostorParts {
+            module: crate::shader_prune::create_shader_module(device, "impostors", &Self::shader_source(device.features(), paths)),
+            layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("impostors"),
+                bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(layout)],
+                immediate_size: 0,
+            }),
+            // the pictures do not read the atlas they are copied into
+            capture_layout: device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("impostor capture"),
+                bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
+                immediate_size: 0,
+            }),
+        }
+    }
+
+    /// The pipelines added to the scene's `batch`: one after another on the
+    /// making thread once that batch was done, the two pictures' alone took
+    /// 11 s of a first start.
+    fn describe<'a>(
+        batch: &pipeline_batch::Batch<'a>,
+        parts: &'a ImpostorParts,
         samples: u32,
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
-        paths: ShaderPaths,
-    ) -> ImpostorPipelines {
-        let module = crate::shader_prune::create_shader_module(device, "impostors", &Self::shader_source(device.features(), paths));
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("impostors"),
-            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout), Some(layout)],
-            immediate_size: 0,
-        });
-        // the pictures do not read the atlas they are copied into
-        let capture_pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("impostor capture"),
-            bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
-            immediate_size: 0,
-        });
+    ) -> ImpostorSlots {
         let desc = |label: &'static str, vs: &'static str, fs: &'static str, vb: Vb, samples: u32, gbuf| PipeDesc {
             label,
             vs,
@@ -5484,24 +5697,21 @@ impl Impostors {
             unclipped_depth: false,
         };
         // pictures: alpha 1 where the avatar covers the tile
-        let capture_opaque = make_pipeline(
-            device,
-            &module,
-            &capture_pl,
+        let capture_opaque = batch.add(
+            &parts.module,
+            &parts.capture_layout,
             desc("impostor capture", "vs_main", "fs_impostor_capture", Vb::Mesh, 1, None),
         );
-        let capture_blend = make_pipeline(
-            device,
-            &module,
-            &capture_pl,
+        let capture_blend = batch.add(
+            &parts.module,
+            &parts.capture_layout,
             desc("impostor capture blend", "vs_main", "fs_impostor_capture_blend", Vb::Mesh, 1, None),
         );
         // cards in scene pass A (its sample count and SSR G-buffer); the scene
         // alpha holds the glow: color only
-        let sprite = make_pipeline(
-            device,
-            &module,
-            &pl,
+        let sprite = batch.add(
+            &parts.module,
+            &parts.layout,
             PipeDesc {
                 write_mask: wgpu::ColorWrites::COLOR,
                 ..desc(
@@ -5516,10 +5726,9 @@ impl Impostors {
         );
         // their depth alone for the contact shadows and TAA (single sample,
         // no color)
-        let sprite_depth = make_pipeline(
-            device,
-            &module,
-            &pl,
+        let sprite_depth = batch.add(
+            &parts.module,
+            &parts.layout,
             PipeDesc {
                 format: None,
                 depth_compare: wgpu::CompareFunction::Greater,
@@ -5531,10 +5740,9 @@ impl Impostors {
         // not written); the normal cleared too, so the motion input takes
         // those pixels for ones the prepass left (dlss_motion.wgsl)
         let sprite_still = albedo.then(|| {
-            make_pipeline(
-                device,
-                &module,
-                &pl,
+            batch.add(
+                &parts.module,
+                &parts.layout,
                 PipeDesc {
                     format: Some(crate::gtao::NORMAL_FORMAT),
                     write_mask: wgpu::ColorWrites::ALL,
@@ -5864,6 +6072,7 @@ impl Backend {
             tex_layout,
             tex_layout_entries,
             instance_flags,
+            start,
             scene,
             anim_clock,
             lost,
@@ -6588,21 +6797,21 @@ impl Backend {
                     && gbuf_features.flags.sample_count_supported(*n)
             })
             .collect();
-        let msaa_samples = if msaa_supported.contains(&4) { 4 } else { 1 };
         let settings = RenderSettings::default();
-        // every path at the start, those of the settings too: the first
-        // frames draw whatever they use, and a set without some paths is
-        // compiled once the frames and the settings say which
-        // (`paths_wanted`). A device whose compiler refuses such a set
-        // (Apple's on an M5) keeps this one.
-        let shader_paths = ShaderPaths::ALL;
+        // the pipelines of the settings the first frames draw with, once:
+        // compiled for the defaults with every path, they were compiled
+        // again for the settings, then again without the paths no frame
+        // took (46 s before the first window of a new build instead of
+        // 13, #6165)
+        let msaa_samples = scene_samples(&msaa_supported, start.aa);
+        let mut shader_paths = ShaderPaths::at_start(paths_of(crate::rt_shadows::traced(&device, external, start.ray_tracing), &start));
         let gbuf_wide: Vec<u32> = if device.features().contains(GBUF_WIDE) {
             let wide = adapter.get_texture_format_features(wgpu::TextureFormat::Rgba16Unorm).flags;
             [1u32, 2, 4, 8].into_iter().filter(|n| wide.sample_count_supported(*n)).collect()
         } else {
             Vec::new()
         };
-        let gbuf_pipelines = gbuf_wanted(&device, external, &gbuf_wide, &settings, msaa_samples);
+        let gbuf_pipelines = gbuf_wanted(&device, external, &gbuf_wide, &start, msaa_samples);
         let bloom = crate::bloom::Bloom::new(&device, &post_layout);
         // what the stochastic transparency is made from, the first frame the
         // method is on (`make_st`): nothing of it exists before
@@ -6628,21 +6837,39 @@ impl Backend {
                 scene_groups: vec![frame_entries.clone(), records_entries.clone(), tex_layout_entries.clone()],
             }
         };
-        let rr = rr_wanted(&device, &lost, external, &settings);
-        let pipelines = Self::make_pipelines(
-            &device,
-            &frame_layout,
-            &records_layout,
-            &tex_layout,
-            &shadow_layout,
-            [&post_layout, &bloom.post_layout],
-            &gbuf_layout,
-            msaa_samples,
-            format,
-            gbuf_drawn(gbuf_pipelines, rr),
-            rr,
-            shader_paths,
-        );
+        // (asking starts DLSS, which the main thread's stack may not hold)
+        let rr =
+            start.rr_guides() && crate::render_thread::on_render_stack(|| rr_wanted(&device, &lost, external, &start)).unwrap_or(false);
+        let impostor_layout = Impostors::layout(&device);
+        let make = |paths| {
+            Self::make_pipelines(
+                &device,
+                &frame_layout,
+                &records_layout,
+                &tex_layout,
+                &shadow_layout,
+                [&post_layout, &bloom.post_layout],
+                &gbuf_layout,
+                &impostor_layout,
+                msaa_samples,
+                format,
+                gbuf_drawn(gbuf_pipelines, rr),
+                rr,
+                paths,
+            )
+        };
+        let failed_before = pipelines_failed();
+        let (mut pipelines, mut impostor_pipelines) = make(shader_paths);
+        // (as a set that fails later, `apply_settings`)
+        let keep_all = shader_paths != ShaderPaths::ALL && pipelines_failed() != failed_before && !lost.get();
+        if keep_all {
+            log::warn!(
+                "pipelines with the shader paths {} failed to compile at the start: every path kept from now on",
+                shader_paths.names()
+            );
+            shader_paths = ShaderPaths::ALL;
+            (pipelines, impostor_pipelines) = make(shader_paths);
+        }
         let ssao = Self::make_ssao(&device);
         let gtao = crate::gtao::Gtao::new(&device);
         lost_at_start(&lost, &surface)?;
@@ -6760,6 +6987,7 @@ impl Backend {
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
+        let ui_kept = crate::ui_kept::UiKept::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
@@ -6769,23 +6997,15 @@ impl Backend {
         // (the test modes from the start; the setting's when it is first on)
         let frame_gen =
             crate::frame_gen::mode().map(|mode| crate::frame_gen::FrameGen::new(&device, &queue, mode, crate::frame_gen::presents()));
-        let impostors = Impostors::new(
-            &device,
-            &frame_layout,
-            &records_layout,
-            &tex_layout,
-            msaa_samples,
-            gbuf_drawn(gbuf_pipelines, rr),
-            rr,
-            shader_paths,
-        );
+        let impostors = Impostors::new(&device, impostor_layout, impostor_pipelines);
         let particle_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("particles"),
             size: 4096 * std::mem::size_of::<ParticleInstance>() as u64,
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let timer = timestamps.then(|| GpuTimer::new(&device, &queue));
+        let metal = adapter.get_info().backend == wgpu::Backend::Metal;
+        let timer = timestamps.then(|| GpuTimer::new(&device, &queue, metal));
 
         let mut r = Backend {
             device,
@@ -6813,6 +7033,7 @@ impl Backend {
             snapshot_window: None,
             target_bytes: None,
             taa_bytes: 0,
+            water_copy_idle: None,
             surface_srgb,
             egui,
             ui_blur: None,
@@ -6959,6 +7180,7 @@ impl Backend {
             fit_idle: 0,
             fit_lit: false,
             label_depth,
+            ui_kept,
             impostors,
             motion_history,
             motion_cut: true,
@@ -6974,7 +7196,7 @@ impl Backend {
             rr_latched: false,
             settings_applied: false,
             shader_paths,
-            path_use: PathUse::new(Instant::now()),
+            path_use: PathUse::new(shader_paths, Instant::now(), keep_all),
             gbuf_pipelines,
             gbuf_wide,
             rr_compiled: rr,
@@ -7366,12 +7588,13 @@ impl Backend {
         shadow_layout: &wgpu::BindGroupLayout,
         post_layouts: [&wgpu::BindGroupLayout; 2],
         gbuf_layout: &wgpu::BindGroupLayout,
+        impostor_layout: &wgpu::BindGroupLayout,
         samples: u32,
         surface_format: wgpu::TextureFormat,
         gbuf: Option<wgpu::TextureFormat>,
         albedo: bool,
         paths: ShaderPaths,
-    ) -> Pipelines {
+    ) -> (Pipelines, ImpostorPipelines) {
         let ssr = gbuf.is_some();
         // (without the stochastic transparency's passes: its own module,
         // `make_st`, when the method is first on)
@@ -7380,6 +7603,7 @@ impl Backend {
         // (without the code the paths compiled out leave dead; `read`: for
         // the folded sets' own fragment modules)
         let (module, read) = crate::shader_prune::create_shader_module_read(device, "scene", &src);
+        let impostor_parts = Impostors::parts(device, impostor_layout, frame_layout, records_layout, tex_layout, paths);
         let scene_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("scene"),
             bind_group_layouts: &[Some(frame_layout), Some(records_layout), Some(tex_layout)],
@@ -7418,7 +7642,27 @@ impl Backend {
         };
         let g = |fs: &'static str, fs_g: &'static str| if ssr { fs_g } else { fs };
         // compiled together once every one is described (pipeline_batch.rs)
+        // what only the G-buffer's readers have of their own, made before the
+        // batch they are in: one after another outside it, the three took
+        // 9 s of a first start
+        let rain_wet_g_layout = ssr.then(|| {
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("rain wet ground (G-buffer)"),
+                bind_group_layouts: &[Some(frame_layout), None, Some(tex_layout), Some(gbuf_layout)],
+                immediate_size: 0,
+            })
+        });
+        let ssr_parts = ssr.then(|| {
+            let src = format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
+            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("ssr"),
+                bind_group_layouts: &[Some(frame_layout), None, None, Some(gbuf_layout)],
+                immediate_size: 0,
+            });
+            (crate::shader_prune::create_shader_module(device, "ssr", &src), layout)
+        });
         let batch = pipeline_batch::Batch::default();
+        let impostors = Impostors::describe(&batch, &impostor_parts, samples, gbuf, albedo);
         let pipe = |d: PipeDesc| batch.add(&module, &scene_layout, d);
         // the main view's heaviest pipelines, described once more for the
         // sets compiled for the frame's switches (pipeline_fold.rs)
@@ -7464,7 +7708,7 @@ impl Backend {
                 vb: Vb::None,
                 cull: None,
                 depth_write: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_compare: SKY_DEPTH_COMPARE,
                 gbuf,
                 albedo,
                 ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
@@ -7563,21 +7807,26 @@ impl Backend {
             "water interface depth clamp: {}",
             if hardware_water_depth { "hardware" } else { "portable" }
         );
-        let water = pipe(PipeDesc {
+        let water_pipe = |d: PipeDesc| {
+            fold.note_water(&module, &scene_layout, d);
+            pipe(d)
+        };
+        let [water_label, unclipped_label] = pipeline_fold::WATER_LABELS;
+        let water = water_pipe(PipeDesc {
             cull: None,
             blend: Some(premultiplied()),
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Greater,
             unclipped_depth: hardware_water_depth,
-            ..base("water", "vs_water", "fs_water")
+            ..base(water_label, "vs_water", "fs_water")
         });
         let water_unclipped = (!hardware_water_depth).then(|| {
-            pipe(PipeDesc {
+            water_pipe(PipeDesc {
                 cull: None,
                 blend: Some(premultiplied()),
                 depth_write: false,
                 depth_compare: wgpu::CompareFunction::Greater,
-                ..base("portable water depth clamp", "vs_water_unclipped", "fs_water_unclipped")
+                ..base(unclipped_label, "vs_water_unclipped", "fs_water_unclipped")
             })
         });
         // LLDrawPoolWaterExclusion::render: water wins until a nearer,
@@ -8069,16 +8318,10 @@ impl Backend {
         // and the bindless textures (group 2: the lying snow's detail; the
         // pipeline is invalid without them, and every frame that sets it
         // fails)
-        let rain_wet_g = ssr.then(|| {
-            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("rain wet ground (G-buffer)"),
-                bind_group_layouts: &[Some(frame_layout), None, Some(tex_layout), Some(gbuf_layout)],
-                immediate_size: 0,
-            });
-            make_pipeline(
-                device,
+        let rain_wet_g = rain_wet_g_layout.as_ref().map(|layout| {
+            batch.add(
                 &module,
-                &pl,
+                layout,
                 PipeDesc {
                     vb: Vb::None,
                     cull: None,
@@ -8394,19 +8637,11 @@ impl Backend {
             depth_bias: OVERLAY_DEPTH_BIAS,
             ..base("fit lab body coverage", "vs_part_mask", "fs_fit_body")
         });
-        let ssr_pipes = ssr.then(|| {
-            let src = format!("{}\n{}", common_shader_for(paths), include_str!("shaders/ssr.wgsl"));
-            let m = crate::shader_prune::create_shader_module(device, "ssr", &src);
-            let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("ssr"),
-                bind_group_layouts: &[Some(frame_layout), None, None, Some(gbuf_layout)],
-                immediate_size: 0,
-            });
+        let ssr_pipes = ssr_parts.as_ref().map(|(module, layout)| {
             let composite = |label: &'static str, fs: &'static str| {
-                make_pipeline(
-                    device,
-                    &m,
-                    &pl,
+                batch.add(
+                    module,
+                    layout,
                     PipeDesc {
                         vb: Vb::None,
                         cull: None,
@@ -8567,6 +8802,19 @@ impl Backend {
         });
         let pre_sky_layer =
             std::array::from_fn(|side| pre_n("rt sky layer", "vs_depth_mask_normal", "fs_sky_layer", blend_cull(side != 0)));
+        let pre_far_layer = device.features().contains(crate::rt_shadows::FEATURES).then(|| {
+            std::array::from_fn(|side| {
+                pipe(PipeDesc {
+                    cull: blend_cull(side != 0),
+                    samples: 1,
+                    format: Some(crate::gtao::NORMAL_FORMAT),
+                    write_mask: wgpu::ColorWrites::ALL,
+                    depth_compare: wgpu::CompareFunction::Less,
+                    constants: &[("FAR_LAYER", 1.0)],
+                    ..base("rt far layer", "vs_depth_mask_normal", "fs_sky_layer")
+                })
+            })
+        });
         let pre_solid_normal = std::array::from_fn(|side| {
             pipe(PipeDesc {
                 cull: blend_cull(side != 0),
@@ -8886,7 +9134,7 @@ impl Backend {
             },
         );
         let mut done = batch.run(device);
-        Pipelines {
+        let pipelines = Pipelines {
             fold: fold.finish(pipeline_fold::foldable(&src), read),
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
@@ -8983,6 +9231,7 @@ impl Backend {
             pre_contact: pre_contact.resolve(&mut done),
             pre_contact_normal: pre_contact_normal.resolve(&mut done),
             pre_sky_layer: pre_sky_layer.resolve(&mut done),
+            pre_far_layer: pre_far_layer.map(|p| p.resolve(&mut done)),
             pre_solid: pre_solid.resolve(&mut done),
             pre_solid_normal: pre_solid_normal.resolve(&mut done),
             fsr_blend_normal: fsr_blend_normal.resolve(&mut done),
@@ -9016,7 +9265,16 @@ impl Backend {
             pick_mask_2s: pick_mask_2s.resolve(&mut done),
             pick_left_visible: pick_left_visible.resolve(&mut done),
             pick_overlay: pick_overlay.resolve(&mut done),
-        }
+        };
+        let (capture_opaque, capture_blend, sprite, sprite_depth, sprite_still) = impostors;
+        let impostors = (
+            capture_opaque.resolve(&mut done),
+            capture_blend.resolve(&mut done),
+            sprite.resolve(&mut done),
+            sprite_depth.resolve(&mut done),
+            sprite_still.resolve(&mut done),
+        );
+        (pipelines, impostors)
     }
 
     fn make_ssao(device: &wgpu::Device) -> Ssao {
@@ -9309,6 +9567,7 @@ impl Backend {
             water_mask,
             scene_copy_tex,
             scene_copy,
+            water_copy: None,
             gbuf_msaa,
             gbuf,
             albedo_msaa,
@@ -9716,6 +9975,26 @@ impl Backend {
                 soft,
                 snow_mark,
             ),
+            b_water: t.water_copy.as_ref().map(|(_, copy)| {
+                mk(
+                    "frame b, water over the wet ground",
+                    frame_buffer,
+                    ao,
+                    water,
+                    mirror,
+                    copy,
+                    &t.depth_ss,
+                    occlusion,
+                    contact,
+                    glass,
+                    il,
+                    open,
+                    true,
+                    true,
+                    soft,
+                    snow_mark,
+                )
+            }),
             refl: [
                 mk(
                     "frame water reflection",
@@ -10165,7 +10444,7 @@ impl Backend {
         let (samples, gbuf, paths) = (self.msaa_samples, self.gbuf_pipelines, self.shader_paths);
         log::warn!("snapshot: Ray Reconstruction refused for the captures: compiling super resolution's pipelines for them");
         self.pipeline_build = None;
-        let scene = Self::make_pipelines(
+        let (scene, impostors) = Self::make_pipelines(
             &self.device,
             &self.frame_layout,
             &self.records_layout,
@@ -10173,19 +10452,9 @@ impl Backend {
             &self.shadow_layout,
             [&self.post_layout, &self.bloom.post_layout],
             &self.gbuf_layout,
+            &self.impostors.layout,
             samples,
             self.config.format,
-            gbuf,
-            false,
-            paths,
-        );
-        let impostors = Impostors::make_pipelines(
-            &self.device,
-            &self.impostors.layout,
-            &self.frame_layout,
-            &self.records_layout,
-            &self.tex_layout,
-            samples,
             gbuf,
             false,
             paths,
@@ -10369,6 +10638,9 @@ impl Backend {
     fn drop_first_use_targets(&mut self) {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+        }
         self.rlva_spheres = None;
         self.rlva_scaled = None;
         self.selection = None;
@@ -10404,6 +10676,13 @@ impl Backend {
     /// when the video memory refused the targets only Ray Reconstruction
     /// reads (`make_targets`).
     fn make_targets_now(&mut self, refuse: bool, size: Option<(u32, u32)>) -> bool {
+        // the water's scene copy let go before the new set is asked for (the
+        // new set has none; the next wet frame makes it again): a full-size
+        // texture would otherwise take room the set may need
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+            self.water_copy_idle = None;
+        }
         self.occlusion.invalidate();
         // the soft shadows' pipelines, made when they are wanted and freed
         // with their masks when they no longer are
@@ -10580,10 +10859,7 @@ impl Backend {
     /// Apply quality settings (rebuilds pipelines / targets only when
     /// needed). The anisotropy belongs to the scene's texture table.
     pub fn apply_settings(&mut self, s: RenderSettings) {
-        let samples = match s.aa {
-            AntiAliasing::Msaa(n) => self.msaa_supported.iter().copied().filter(|&m| m <= n).max().unwrap_or(1),
-            _ => 1,
-        };
+        let samples = scene_samples(&self.msaa_supported, s.aa);
         let paths = self.paths_wanted(&s);
         let albedo = self.rr_here(&s);
         let gbuf = gbuf_wanted(&self.device, self.external, &self.gbuf_wide, &s, samples);
@@ -10700,7 +10976,7 @@ impl Backend {
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 log::error!("the pipeline worker stopped: compiling them on the render thread");
                 self.pipeline_build = None;
-                let scene = Self::make_pipelines(
+                let (scene, impostors) = Self::make_pipelines(
                     &self.device,
                     &self.frame_layout,
                     &self.records_layout,
@@ -10708,19 +10984,9 @@ impl Backend {
                     &self.shadow_layout,
                     [&self.post_layout, &self.bloom.post_layout],
                     &self.gbuf_layout,
+                    &self.impostors.layout,
                     samples,
                     self.config.format,
-                    gbuf_drawn(gbuf, albedo),
-                    albedo,
-                    paths,
-                );
-                let impostors = Impostors::make_pipelines(
-                    &self.device,
-                    &self.impostors.layout,
-                    &self.frame_layout,
-                    &self.records_layout,
-                    &self.tex_layout,
-                    samples,
                     gbuf_drawn(gbuf, albedo),
                     albedo,
                     paths,
@@ -10733,18 +10999,14 @@ impl Backend {
     }
 
     /// The optional shader paths the scene's pipelines should have
-    /// (shader_paths.rs): those the frames used within the hold, those the
-    /// settings `s` decide (`settings_paths`), and those the settings turn
-    /// on, compiled before a frame draws with them (a photo's settings are
-    /// applied, and their pipelines waited for, before its frames:
-    /// `settings_applied`). Every path during the first hold and once a set
+    /// (shader_paths.rs): those the frames used within the hold, and those
+    /// the settings `s` draw with (`paths_of`), compiled before a frame
+    /// does (a photo's settings are applied, and their pipelines waited
+    /// for, before its frames: `settings_applied`). Every path once a set
     /// failed (`PathUse::keep_all`).
     fn paths_wanted(&self, s: &RenderSettings) -> ShaderPaths {
-        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing) != RayTracing::default();
-        self.path_use.wanted(Instant::now())
-            | settings_paths(&self.device, self.external, s)
-                .with(ShaderPaths::SCREEN, s.ssao > 0 || s.contact_shadows || s.screen_indirect || traced)
-                .with(ShaderPaths::WATER_FX, s.water_effects.flags() != 0)
+        let traced = crate::rt_shadows::traced(&self.device, self.external, s.ray_tracing);
+        self.path_use.wanted(Instant::now()) | paths_of(traced, s)
     }
 
     /// Compile the pipelines for `samples`, the G-buffer `gbuf` (the
@@ -10777,7 +11039,7 @@ impl Backend {
             let _cache = crate::pipeline_cache::enter(&cache);
             let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
             let failed_before = pipelines_failed();
-            let scene = Self::make_pipelines(
+            let (scene, impostors) = Self::make_pipelines(
                 &device,
                 frame,
                 records,
@@ -10785,19 +11047,9 @@ impl Backend {
                 shadow,
                 [post, bloom],
                 gbuf_layout,
+                impostor,
                 samples,
                 format,
-                gbuf_drawn(gbuf, albedo),
-                albedo,
-                paths,
-            );
-            let impostors = Impostors::make_pipelines(
-                &device,
-                impostor,
-                frame,
-                records,
-                tex,
-                samples,
                 gbuf_drawn(gbuf, albedo),
                 albedo,
                 paths,
@@ -10980,8 +11232,8 @@ impl Backend {
                     // workers (pipeline_batch.rs), or memory
                     let [frame, records, tex, shadow, post, bloom, gbuf_layout, impostor] = &layouts;
                     let drawn = gbuf_drawn(gbuf, albedo);
-                    let (made, refused) = crate::gpu_alloc::scoped_error(&device, || Reloaded {
-                        scene: Self::make_pipelines(
+                    let (made, refused) = crate::gpu_alloc::scoped_error(&device, || {
+                        let (scene, impostors) = Self::make_pipelines(
                             &device,
                             frame,
                             records,
@@ -10989,18 +11241,22 @@ impl Backend {
                             shadow,
                             [post, bloom],
                             gbuf_layout,
+                            impostor,
                             samples,
                             format,
                             drawn,
                             albedo,
                             paths,
-                        ),
-                        impostors: Impostors::make_pipelines(&device, impostor, frame, records, tex, samples, drawn, albedo, paths),
-                        water: worker_water.shaders(&device),
-                        stochastic: stochastic
-                            .as_ref()
-                            .map(|(shared, st_samples)| Self::make_st_pipes(&device, frame, records, tex, shared, *st_samples)),
-                        changed: candidate.changed.clone(),
+                        );
+                        Reloaded {
+                            scene,
+                            impostors,
+                            water: worker_water.shaders(&device),
+                            stochastic: stochastic
+                                .as_ref()
+                                .map(|(shared, st_samples)| Self::make_st_pipes(&device, frame, records, tex, shared, *st_samples)),
+                            changed: candidate.changed.clone(),
+                        }
                     });
                     match refused {
                         Some(report) => Err(crate::shader_reload::device_failure(&report)),
@@ -11085,7 +11341,10 @@ impl Backend {
         rebuilt: Option<(u32, Option<wgpu::TextureFormat>, Pipelines, ImpostorPipelines)>,
     ) {
         let pipelines_dirty = rebuilt.is_some();
+        // (the first settings: what the start made is the defaults', on the
+        // pipelines of those it was given)
         let mut targets_dirty = pipelines_dirty
+            || !self.settings_applied
             || s.render_scale_percent != self.settings.render_scale_percent
             || fsr_ratio(s.aa) != fsr_ratio(self.settings.aa)
             || s.dlss != self.settings.dlss
@@ -12574,6 +12833,7 @@ impl Backend {
                 ui.pixels_per_point,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
+            crate::ui_kept::flatten(&mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
                 pixels_per_point: ui.pixels_per_point,
@@ -12687,6 +12947,10 @@ impl Backend {
         // traced indirect light reads it
         if let (Some(rt), Some(t)) = (&mut self.rt, &self.targets.rt) {
             rt.hold_screen(t, &self.targets.scene_copy, &self.targets.depth_ss);
+        }
+        // and so does its screen-space one
+        if let (Some(t), Some(clip_from_world)) = (&self.targets.gtao, self.prev_view_proj) {
+            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world);
         }
         self.config.width = s.width;
         self.config.height = s.height;
@@ -13094,6 +13358,7 @@ impl Backend {
             &self.lost,
             &mut self.egui,
             &mut self.previews,
+            &mut self.ui_kept,
             second_view,
             self.look_thumbs.as_ref(),
             index,
@@ -13338,6 +13603,7 @@ impl Backend {
         init.height = self.config.height;
         init.output_format = Some(self.config.format);
         init.vsync = self.vsync;
+        init.start = settings;
         init.scene = scene.clone();
         // (the new one configures the window: sl-ngx's presenter, which
         // owns it, stopped first; the new one starts its own. One that
@@ -13382,6 +13648,9 @@ impl Backend {
                 // (the memory was full: the second camera's picture stays
                 // within what it was let have)
                 fresh.second_budget = self.second_budget.clone();
+                // (what was refused before stays remembered: the water's
+                // copy still waits on it, `Refusals::required_quiet`)
+                fresh.oom.keep_required(&self.oom);
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -15015,15 +15284,28 @@ impl Backend {
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
         paths = paths.with(ShaderPaths::PROBE, f.probes.enabled && !probe_list.is_empty());
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
-        // (nor while the 3D drawing is paused, `scene_paused`: its switches,
-        // the shadows off among them, would compile a set no scene is drawn
-        // with)
-        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none() && !f.scene_paused;
+        let remade = self.pipeline_build.is_some() || self.reload_build.is_some();
+        let pipelines_settled = pipeline_fold::settled(remade, f.scene_paused, f.shadows_to_come);
         let folded = self
             .pipelines
             .fold
-            .frame(&self.device, &mut self.pipeline_workers, &fold_words, pipelines_settled);
+            .frame(&self.device, &self.lost, &mut self.pipeline_workers, &fold_words, pipelines_settled);
         let folded = folded.as_deref();
+        // the water's own set (the pass that draws it reads this buffer too)
+        let water_words = pipeline_fold::WaterWords {
+            level: main.cam_up[3],
+            eye: main.camera_pos[2],
+            rain: main.rain[0],
+            rain_look_w: main.rain_look[3],
+        };
+        let folded_water = self.pipelines.fold.frame_water(
+            &self.device,
+            &self.lost,
+            &mut self.pipeline_workers,
+            &fold_words,
+            (!lists.water.is_empty()).then_some(&water_words),
+            pipelines_settled,
+        );
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
@@ -15311,7 +15593,8 @@ impl Backend {
                 previous_camera: self.prev_view_proj.is_some(),
             };
             let normals = self.gtao_normals_now.then_some(f.view);
-            let reproj = crate::gtao::reprojection(f.view, prev);
+            let lit = self.gtao.lit(t, self.cube_step.is_some());
+            let reproj = lit.reprojection(f.view, prev);
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
             self.gtao
@@ -15328,6 +15611,9 @@ impl Backend {
                 params: [500.0, samples, 200.0, 0.3],
             };
             self.queue.write_buffer(&self.ssao.buffer, 0, bytemuck::bytes_of(&u));
+        }
+        if self.snapshot_window.is_none() {
+            self.gtao.release_screen();
         }
 
         // ---- particles
@@ -16011,14 +16297,20 @@ impl Backend {
             .as_ref()
             .filter(|t| t.marks && timer_slot.is_some())
             .map(|t| &t.query_set);
+        let pass_marks = self.timer.as_ref().filter(|t| t.pass_marks).and(marks);
+        // the marks written (bits; 0 and 1 are passes'): without the marks
+        // inside passes, those take the one before them
+        let marks_written = std::cell::Cell::new(0b11u64);
         let mark = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(q) = marks {
                 encoder.write_timestamp(q, i);
+                marks_written.set(marks_written.get() | 1 << i);
             }
         };
         let pass_mark = |pass: &mut wgpu::RenderPass, i: u32| {
-            if let Some(q) = marks {
+            if let Some(q) = pass_marks {
                 pass.write_timestamp(q, i);
+                marks_written.set(marks_written.get() | 1 << i);
             }
         };
         // ---- shadows
@@ -16956,32 +17248,63 @@ impl Backend {
             .map(|t| &t.layer)
             .filter(|_| self.rt_now && blend_in_ao_depth && (rt_blend_receiver || rt_gi_now));
         if let Some(g) = layer {
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("translucent lighting receivers"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &g.surface,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &g.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0.0),
-                        store: wgpu::StoreOp::Discard,
+            let mut draw_layer = |label, color, depth, pipes, range, under| {
+                let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some(label),
+                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                        view: &g.surface,
+                        depth_slice: None,
+                        resolve_target: None,
+                        ops: wgpu::Operations {
+                            load: color,
+                            store: wgpu::StoreOp::Store,
+                        },
+                    })],
+                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                        view: &g.depth,
+                        depth_ops: Some(wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(depth),
+                            store: wgpu::StoreOp::Discard,
+                        }),
+                        stencil_ops: None,
                     }),
-                    stencil_ops: None,
-                }),
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            bind_mesh(&mut pass, &self.groups.a);
-            draw_sided(&mut pass, &self.pipelines.pre_sky_layer, rg.blend, 0);
-            draw_under(&mut pass, &self.pipelines.pre_sky_layer, rg.blend_under);
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                let (width, height) = (g.size.0 as f32, g.size.1 as f32);
+                // (reversed depth: the nearest starts from the sky, the
+                // furthest from the eye)
+                let top = if depth > 0.5 { height } else { 0.0 };
+                pass.set_viewport(0.0, top, width, height, 0.0, 1.0);
+                bind_mesh(&mut pass, &self.groups.a);
+                draw_sided(&mut pass, pipes, range, 0);
+                draw_under(&mut pass, pipes, under);
+            };
+            draw_layer(
+                "translucent lighting receivers",
+                wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                0.0,
+                &self.pipelines.pre_sky_layer,
+                rg.blend,
+                rg.blend_under,
+            );
+            // (the rigged ones come first)
+            let rigged = (lists.blend_depth as u32).min(rg.blend.1);
+            if let Some(pipes) = &self.pipelines.pre_far_layer
+                && rt_blend_receiver
+                && rigged + rg.blend_under.1 > 0
+                && !crate::rt_shadows::ab_strands_off()
+            {
+                draw_layer(
+                    "translucent lighting receivers, furthest",
+                    wgpu::LoadOp::Load,
+                    1.0,
+                    pipes,
+                    (rg.blend.0, rigged),
+                    rg.blend_under,
+                );
+            }
         }
         if let (true, Some(rt), Some(t), Some(faces)) = (self.rt_now, &mut self.rt, &self.targets.rt, &rt_faces) {
             let contact = match (self.contact_now, &self.targets.contact) {
@@ -18523,9 +18846,6 @@ impl Backend {
                     let places = if f.rain_look.snow > 0.0 { 1_200.0 } else { 9_000.0 };
                     pass.draw(0..36, 0..(f.rain.clamp(0.0, 1.0) * places * rain_share(f.rain_look.quality)) as u32);
                 }
-                // beyond the drops' box: the distant rain's layers
-                pass.set_pipeline(&self.pipelines.rain_far);
-                pass.draw(0..3, 0..1);
             }
             // the debris (its GPU time in the drops', `g_drops`)
             if let Some(debris) = debris_draw {
@@ -18541,6 +18861,94 @@ impl Backend {
                 pass.draw(0..6, 0..n_particles);
             }
         };
+        // The moving water over the wet ground, ice or snow refracts a copy
+        // of the scene taken after them (`Targets::water_copy`, #4565): a
+        // crest above a floor just over the water showed it dry, a disc
+        // sweeping over it. Made on first use, with the bind group that
+        // reads it, both checked as an extra: refused or waiting, the water
+        // reads `scene_copy` as before. Made here, after the blend targets,
+        // and not soon after a required target was refused. Released
+        // once the water no longer moves, or after `WATER_COPY_IDLE` unused
+        // (the scene dry again).
+        let water_moves = self.settings.water_effects.flags() & (1 | 16) != 0;
+        let mut water_over_wet =
+            water_moves && !f.cutout && self.rain_wet.active() && self.rain_wet.on_ground(f.rain_look.snow_settles) && rg.water.1 > 0;
+        let now = Instant::now();
+        // (the frame's closures hold `self`: its groups made by field; only
+        // `b_water` is taken from them, the others stay as they are)
+        let frame_groups = |targets: &Targets| {
+            Self::make_frame_groups(
+                &self.device,
+                &self.frame_layout,
+                &self.frame_buffer,
+                &self.refl_buffers,
+                &self.shadow_view,
+                &self.probe_shadow_view,
+                &self.shadow_sampler,
+                &self.lin_clamp,
+                &self.dummies,
+                targets,
+                &self.probes,
+                &self.water_effects,
+                &self.stars,
+                &self.milky_way,
+                self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
+                self.fog.as_ref().map(|f| f.ground_view()),
+                self.aurora_map.as_ref().map(|m| &m.view),
+            )
+        };
+        if water_over_wet {
+            self.water_copy_idle = None;
+        } else if self.targets.water_copy.is_some() {
+            let since = *self.water_copy_idle.get_or_insert(now);
+            if !water_moves || now.duration_since(since) >= WATER_COPY_IDLE {
+                self.targets.water_copy = None;
+                self.groups.b_water = None;
+                self.water_copy_idle = None;
+            }
+        }
+        // (not for `WATER_COPY_IDLE` after a required target was refused:
+        // the copy may have been what left it no room)
+        if water_over_wet
+            && self.targets.water_copy.is_none()
+            && self.oom.water_copy_ready(now)
+            && self.oom.required_quiet(now, WATER_COPY_IDLE)
+        {
+            let size = self.targets.scene_copy_tex.size();
+            let device = self.device.clone();
+            let (copy, copy_refused) = crate::gpu_alloc::scoped(&device, || {
+                make_view(
+                    &device,
+                    "water's scene copy",
+                    size.width,
+                    size.height,
+                    HDR_FORMAT,
+                    1,
+                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+            });
+            self.targets.water_copy = Some(copy);
+            // (a refused copy is bound by nothing: its groups would only
+            // fail again)
+            let (groups, groups_refused) = if copy_refused {
+                (None, false)
+            } else {
+                crate::gpu_alloc::scoped(&device, || frame_groups(&self.targets).b_water)
+            };
+            // (a lost device's refusals are the device-loss path's)
+            let refused = ((copy_refused || groups_refused) && !self.lost.get()) || crate::gpu_alloc::first_use_refused();
+            // (on a wait of its own: the extras after it in the frame, which
+            // may fit where it does not, are not kept waiting by it)
+            if self.oom.water_copy(refused, now) {
+                log::warn!("water's scene copy: out of video memory, drawn without it for now");
+            }
+            if refused {
+                self.targets.water_copy = None;
+            } else {
+                self.groups.b_water = groups;
+            }
+        }
+        water_over_wet &= self.groups.b_water.is_some();
         let exact_glow = glow_on && glow_skip & 8 == 0;
         {
             // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
@@ -18556,7 +18964,18 @@ impl Backend {
                 // twice: an edge's lower side and its upper one
                 pass.draw(0..mesh.vertices(), 0..2);
             }
-            let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b", !split && !st_on, false);
+            let last = !split && !st_on;
+            // the water over the wet ground: the reflections and the wet
+            // pass in a part of their own, then the water's copy of them
+            let water_copy = self
+                .groups
+                .b_water
+                .as_ref()
+                .zip(self.targets.water_copy.as_ref())
+                .filter(|_| water_over_wet && rain_wet && rg.water.1 > 0);
+            // (multisampled, that part resolves straight into the copy)
+            let into = water_copy.map(|(_, (_, copy))| copy);
+            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && water_copy.is_none(), into);
             bind_mesh(&mut pass, &self.groups.b);
             let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
             if let (true, Some(ssr), Some(gbg)) = (self.settings.ssr, ssr_pipe, &self.gbuf_group) {
@@ -18577,14 +18996,30 @@ impl Backend {
                 }
                 pass.draw(0..3, 0..1);
             }
+            // (the wet ground's time ends here: the copy is the water's)
             pass_mark(&mut pass, MARK_SSR_END);
-            let water_pipe = self
-                .pipelines
-                .water_unclipped
-                .as_ref()
-                .filter(|_| water_near)
-                .unwrap_or(&self.pipelines.water);
+            if let Some((water_group, (copy_tex, _))) = water_copy {
+                drop(pass);
+                if self.targets.color_msaa.is_none() {
+                    encoder.copy_texture_to_texture(
+                        self.targets.color_tex.as_image_copy(),
+                        copy_tex.as_image_copy(),
+                        self.targets.scene_copy_tex.size(),
+                    );
+                }
+                pass = begin_scene_b(&mut encoder, &self.targets, "scene b, water on", last, false);
+                bind_mesh(&mut pass, water_group);
+            }
+            let (water_pipe, water_unclipped) = match &folded_water {
+                Some(set) => (&set.water, set.unclipped.as_ref()),
+                None => (&self.pipelines.water, self.pipelines.water_unclipped.as_ref()),
+            };
+            let water_pipe = water_unclipped.filter(|_| water_near).unwrap_or(water_pipe);
             draw(&mut pass, water_pipe, rg.water);
+            if water_copy.is_some() {
+                // what follows reads the scene copy of before, as ever
+                pass.set_bind_group(0, &self.groups.b, &[]);
+            }
             pass_mark(&mut pass, MARK_WATER_END);
             if glow_on {
                 draw(&mut pass, &self.pipelines.glow_max, rg.creation_preview);
@@ -18598,6 +19033,14 @@ impl Backend {
                 }
             }
             pass_mark(&mut pass, MARK_GLOW_END);
+            // beyond the drops' box: the distant rain's layers and veil,
+            // under the blended faces. They take the distance and the
+            // colour of the solid scene: drawn after a soft hair or a
+            // window, they painted what is behind it over it (#4408)
+            if rain_drops > 0 {
+                pass.set_pipeline(&self.pipelines.rain_far);
+                pass.draw(0..3, 0..1);
+            }
             if exact.is_some() {
                 // before the blended faces, which dim it as they dim the
                 // rest of what is drawn
@@ -19161,7 +19604,7 @@ impl Backend {
                 ) =>
             {
                 let dof = self.dof.as_mut().expect("made by dof_targets");
-                post_bg = dof.encode(
+                (post_bg, post_src) = dof.encode(
                     &self.device,
                     &self.queue,
                     &mut encoder,
@@ -19965,6 +20408,9 @@ impl Backend {
                 scale,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
+            // the meshes kept from frame to frame: drawn from buffers of
+            // their own, uploaded when they change and not every frame
+            self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
             // right before the upload, after the glass, labels and previews
             // that can find a loss first; and the upload itself guarded, as
             // its staging writes can be the call that finds it (#3844)
@@ -20237,8 +20683,22 @@ impl Backend {
             calls.set(calls.get() + 2);
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
-            encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+            t.slot_written[slot].set(marks_written.get());
+            // Metal: read later, once the GPU has finished this frame
+            if t.slot_sets.is_empty() {
+                encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+            }
+        }
+        // Metal: the frames the GPU has finished since, read now
+        if let Some(t) = self.timer.as_mut().filter(|t| !t.slot_sets.is_empty()) {
+            let (done, waiting): (Vec<_>, Vec<_>) = t.awaiting.drain(..).partition(|(_, done)| done.load(Ordering::Acquire));
+            t.awaiting = waiting;
+            for (slot, _) in done {
+                encoder.resolve_query_set(&t.slot_sets[slot], 0..GPU_TIMESTAMPS, &t.resolve, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+                t.resolved.push(slot);
+            }
         }
         // ---- egui: the rest of the interface, over the HUD attachments
         if let Some(ui) = &mut ui {
@@ -20353,7 +20813,7 @@ impl Backend {
             match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
                 Ok((commands, generated)) => {
                     fg_ran = true;
-                    fg.runs += 1;
+                    fg.ran();
                     fg.generated += u64::from(generated);
                     fg_generated = generated;
                     if fg.runs == 1 || fg.runs.is_multiple_of(600) {
@@ -20388,9 +20848,10 @@ impl Backend {
                     fg_cmds.push(commands);
                 }
                 Err(e) => {
-                    fg.broken();
-                    if fg.runs == 0 || fg.runs.is_multiple_of(600) {
-                        log::error!("DLSS frame generation failed after {} runs: {e}", fg.runs);
+                    // (the first of a run of failures, then one in 600:
+                    // `runs` does not move while it fails)
+                    if let Some(n) = fg.failed() {
+                        log::error!("DLSS frame generation failed after {} runs ({n} in a row): {e}", fg.runs);
                     }
                 }
             }
@@ -20523,14 +20984,35 @@ impl Backend {
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
 
-        if let (Some(t), Some(slot)) = (&mut self.timer, timer_slot) {
-            let ready = t.readback[slot].1.clone();
-            t.readback[slot].2 = true;
-            t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
-                if r.is_ok() {
-                    ready.store(true, Ordering::Release);
-                }
+        // Metal: this frame's slot waits for the GPU to finish it; on
+        // Vulkan its copy is in this submission
+        let frame_done = self
+            .timer
+            .as_ref()
+            .filter(|t| !t.slot_sets.is_empty() && timer_slot.is_some())
+            .map(|_| {
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = done.clone();
+                self.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+                done
             });
+        if let Some(t) = &mut self.timer {
+            let mut to_map = std::mem::take(&mut t.resolved);
+            if let Some(slot) = timer_slot {
+                t.readback[slot].2 = true;
+                match frame_done {
+                    Some(done) => t.awaiting.push((slot, done)),
+                    None => to_map.push(slot),
+                }
+            }
+            for slot in to_map {
+                let ready = t.readback[slot].1.clone();
+                t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
+                    if r.is_ok() {
+                        ready.store(true, Ordering::Release);
+                    }
+                });
+            }
         }
         if let Some(order) = &self.targets.blend_exact {
             order.after_submit();
@@ -20679,8 +21161,15 @@ impl Backend {
         stats.target_bytes_per_pixel = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
-            .map(|(bytes, pixels)| (bytes + self.taa_bytes) as f32 / pixels as f32);
+            .map(|(bytes, pixels)| {
+                // the water's copy, made on first use, which a photo makes again
+                let water_copy = self.targets.water_copy.as_ref().map_or(0, |(t, _)| {
+                    u64::from(t.width()) * u64::from(t.height()) * u64::from(HDR_FORMAT.block_copy_size(None).unwrap_or(8))
+                });
+                (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
+            });
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
+        stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
         stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
@@ -21036,6 +21525,58 @@ mod tests {
     }
 
     #[test]
+    fn the_start_compiles_the_paths_its_settings_draw() {
+        let mut off = RenderSettings {
+            shadow_resolution: 0,
+            ssao: 0,
+            contact_shadows: false,
+            screen_indirect: false,
+            soft_shadows: false,
+            ..Default::default()
+        };
+        off.water_effects.enabled = false;
+        // (the probes are in every view of the world)
+        let untraced = RayTracing::default();
+        assert_eq!(paths_of(untraced, &off), ShaderPaths::PROBE);
+        let with = |set: &dyn Fn(&mut RenderSettings)| {
+            let mut s = off;
+            set(&mut s);
+            paths_of(untraced, &s)
+        };
+        assert_eq!(with(&|s| s.shadow_resolution = 2048), ShaderPaths::PROBE | ShaderPaths::SHADOW);
+        assert_eq!(with(&|s| s.ssao = 1), ShaderPaths::PROBE | ShaderPaths::SCREEN);
+        assert_eq!(with(&|s| s.contact_shadows = true), ShaderPaths::PROBE | ShaderPaths::SCREEN);
+        // the sea only for who has it on (#6165)
+        let mut sea = off;
+        sea.water_effects.enabled = true;
+        sea.water_effects.waves = true;
+        assert!(sea.water_effects.flags() != 0);
+        assert_eq!(paths_of(untraced, &sea), ShaderPaths::PROBE | ShaderPaths::WATER_FX);
+        // traced, with the screen's passes that show it
+        let traced = RayTracing {
+            shadows: true,
+            ..Default::default()
+        };
+        let mut sun = off;
+        sun.shadow_resolution = 2048;
+        assert_eq!(
+            paths_of(traced, &sun),
+            ShaderPaths::PROBE | ShaderPaths::SHADOW | ShaderPaths::TRACED | ShaderPaths::SCREEN
+        );
+        // (nothing is traced with the shadows off)
+        assert!(!paths_of(traced, &off).contains(ShaderPaths::TRACED));
+    }
+
+    #[test]
+    fn the_scene_takes_the_sample_count_the_device_has() {
+        assert_eq!(scene_samples(&[2, 4, 8], AntiAliasing::Msaa(4)), 4);
+        assert_eq!(scene_samples(&[4], AntiAliasing::Msaa(8)), 4);
+        assert_eq!(scene_samples(&[4], AntiAliasing::Msaa(2)), 1);
+        assert_eq!(scene_samples(&[], AntiAliasing::Msaa(4)), 1);
+        assert_eq!(scene_samples(&[2, 4, 8], AntiAliasing::Taa), 1);
+    }
+
+    #[test]
     fn a_pass_takes_the_shader_paths_of_its_features_only() {
         let none: FrameU = bytemuck::Zeroable::zeroed();
         assert_eq!(paths_used(&none), ShaderPaths::NONE);
@@ -21054,7 +21595,7 @@ mod tests {
         assert_eq!(with(&|u| u.light_sets.mode[2] = 3), ShaderPaths::DEBUG);
         assert_eq!(with(&|u| u.light_sets.mode[1] = 1), ShaderPaths::DEBUG);
         assert_eq!(with(&|u| u.light_sets.mode[2] = 0x40_0000), ShaderPaths::DEBUG);
-        // the settings' paths are the settings' (`settings_paths`)
+        // the settings' paths are the settings' (`paths_of`)
         assert_eq!(with(&|u| u.params[2] = 1.0), ShaderPaths::NONE);
         assert_eq!(with(&|u| u.light_sets.mode[3] = 0x100), ShaderPaths::NONE);
         // a reflection pass (misc.w) with nothing on takes none
@@ -21068,9 +21609,9 @@ mod tests {
     #[test]
     fn the_traced_bits_are_read_through_the_trace_path() {
         let sources = [
-            ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("object.wgsl", include_str!("shaders/object.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
+            ("common.wgsl", crate::common_wgsl()),
+            ("object.wgsl", crate::object_wgsl()),
+            ("env.wgsl", crate::env_wgsl()),
         ];
         for (name, source) in sources {
             for (n, line) in source.lines().enumerate() {
@@ -21716,61 +22257,38 @@ mod tests {
         assert_eq!((records(&rigged), rest.len()), (vec![1, 2], 0));
     }
 
-    /// The frame's timestamps in the order the GPU writes them (every mark
-    /// is written each frame, empty spans included), with the stochastic
-    /// transparency off; on, its marks come between `MARK_GLOW_END` and
-    /// `MARK_BLEND_END`, inside the same element.
-    const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
-        0,
-        MARK_SHADOW_BEGIN,
-        MARK_SHADOW_C0_END,
-        MARK_SHADOW_C1_END,
-        MARK_SHELTER_BEGIN,
-        MARK_SHELTER_END,
-        MARK_SHADOWS_END,
-        MARK_WEATHER_MEMORY_BEGIN,
-        MARK_WEATHER_MEMORY_END,
-        MARK_SNOW_DEPTH_BEGIN,
-        MARK_DEPTH_END,
-        MARK_SSAO_END,
-        MARK_TRACE_BEGIN,
-        MARK_CONTACT_END,
-        MARK_SOFT_END,
-        MARK_WATER_AIR_BEGIN,
-        MARK_WATER_AIR_END,
-        MARK_REFL_END,
-        MARK_SCENE_BEGIN,
-        MARK_WATER_INTERFACE_END,
-        MARK_DEPTH_MSAA_END,
-        MARK_AURORA_END,
-        MARK_CLOUDS_END,
-        MARK_DEBRIS_BEGIN,
-        MARK_FOG_BEGIN,
-        MARK_FOG_END,
-        MARK_SKY_END,
-        MARK_TERRAIN_END,
-        MARK_OBJECTS_END,
-        MARK_FAR_BEGIN,
-        MARK_SCENE_A_END,
-        MARK_SNOW_END,
-        MARK_COPY_END,
-        MARK_WET_BEGIN,
-        MARK_SSR_END,
-        MARK_WATER_END,
-        MARK_GLOW_END,
-        MARK_BLEND_END,
-        MARK_RAIN_BEGIN,
-        MARK_RAIN_END,
-        MARK_ST_BEGIN,
-        MARK_ST_ALPHA_END,
-        MARK_ST_DEPTH_END,
-        MARK_ST_ACCUM_END,
-        MARK_ST_COMPOSITE_END,
-        MARK_SCENE_END,
-        MARK_BLOOM_BEGIN,
-        MARK_BLOOM_END,
-        1,
-    ];
+    #[test]
+    fn unwritten_marks_take_the_one_before_them() {
+        // the scene's sky, terrain and objects are inside its pass: they
+        // take the fog's end, so the opaque scene's time goes to the objects
+        let mut ts = [999u64; GPU_TIMESTAMPS as usize];
+        let mut written = 0u64;
+        for (k, &m) in MARK_ORDER.iter().enumerate() {
+            if ![MARK_SKY_END, MARK_TERRAIN_END, MARK_OBJECTS_END].contains(&m) {
+                ts[m as usize] = 1000 + 10 * k as u64;
+                written |= 1 << m;
+            }
+        }
+        // a mark earlier than the one before it is not taken either
+        ts[MARK_COPY_END as usize] = 5;
+        fill_unwritten_marks(&mut ts, written);
+        let fog_end = ts[MARK_FOG_END as usize];
+        assert_eq!(
+            [
+                ts[MARK_SKY_END as usize],
+                ts[MARK_TERRAIN_END as usize],
+                ts[MARK_OBJECTS_END as usize]
+            ],
+            [fog_end; 3]
+        );
+        let copy = MARK_ORDER.iter().position(|&m| m == MARK_COPY_END).expect("the copy is a mark");
+        assert_eq!(ts[MARK_COPY_END as usize], ts[MARK_ORDER[copy - 1] as usize]);
+        let objects = GPU_ELEMENTS[3].iter().map(|&(a, b)| ts[b as usize] - ts[a as usize]).sum::<u64>();
+        assert_eq!(
+            objects,
+            ts[MARK_SCENE_A_END as usize] - fog_end + ts[MARK_SCENE_BEGIN as usize] - ts[MARK_REFL_END as usize]
+        );
+    }
 
     /// The steps of `MARK_ORDER` a range covers.
     fn steps(range: (u32, u32)) -> std::ops::Range<usize> {
@@ -22656,8 +23174,8 @@ mod tests {
     /// the specular anti-aliasing widened.
     #[test]
     fn the_shading_reflects_with_the_roughness_the_traced_reflections_read() {
-        let object = include_str!("shaders/object.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let object = crate::object_wgsl();
+        let common = crate::common_wgsl();
         assert!(common.contains("const TRACED_REFLECTIONS: u32 = 0x4000u;"));
         for line in [
             "s.roughness = m.own_roughness;",

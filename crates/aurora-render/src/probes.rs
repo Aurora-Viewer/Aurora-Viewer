@@ -834,7 +834,7 @@ mod tests {
             16 + 4 * WORDS + std::mem::size_of::<ProbeSets>()
         );
         assert_eq!(std::mem::size_of::<ProbeHeader>() % 16, 0);
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         let set = &src[src.find("struct ProbeSet {").expect("ProbeSet")..];
         // the header, the mask, the sets (laid out as LightSets), the probes
         let fields = [
@@ -886,7 +886,7 @@ mod tests {
         assert_eq!(bits(false, true), (LIT, LIT | AMBIANCE));
         assert_eq!(bits(true, true), (0, 0));
         assert_eq!(bits(false, false), (0, 0));
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         assert!(src.contains(&format!("const PROBE_CAPTURE_LIT: u32 = {LIT:#x}u;")));
         assert!(src.contains(&format!("const PROBE_CAPTURE_AMBIANCE: u32 = {AMBIANCE:#x}u;")));
     }
@@ -894,7 +894,7 @@ mod tests {
     /// The walks as the shaders name them.
     #[test]
     fn walks_match_the_shaders() {
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         for (walk, list, name) in [
             (ProbeWalk::List, false, "LIST"),
             (ProbeWalk::Alternate, true, "LIST"),

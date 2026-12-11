@@ -18,9 +18,10 @@
 //! the vertex shaders' skinning) into a bottom level each, built again only
 //! when the skeleton moved, in a top level of their own. Every instance
 //! carries its record, so a hit finds its surface (shaders/rt_common.wgsl):
-//! an alpha-masked face lets the ray through under its cutoff. Not yet:
-//! blended faces. The shadow maps still shade those passes the mask does
-//! not cover (blended faces, reflections).
+//! an alpha-masked face lets the ray through under its cutoff, a blended
+//! one is met by the shadow rays alone (`GLASS`, `STRANDS`). The shadow
+//! maps still shade those passes the mask does not cover (blended faces,
+//! reflections).
 
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::{Arc, OnceLock};
@@ -190,6 +191,8 @@ pub struct Posed {
     pub first_index: u32,
     pub index_count: u32,
     pub opaque: bool,
+    /// Whether it is blended, a hair's strands or a sheer top ([`STRANDS`]).
+    pub strands: bool,
 }
 
 /// A skeleton's faces (an avatar with what it wears, or an animated
@@ -1584,12 +1587,23 @@ impl Skeleton {
         self.models.clear();
         self.vertices = 0;
         self.morphed = false;
+        // (its strands last: a level of their own, [`Level::parts`])
+        let mut faces: Vec<_> = faces.collect();
+        faces.sort_by_key(|(face, ..)| face.strands);
         for (face, model, rf) in faces {
             if self.faces.is_empty() {
                 self.first = rf;
             }
             self.morphed |= rf & flags::LIP_SYNC != 0;
-            (face.record, face.base_vertex, face.first_index, face.index_count, face.opaque).hash(&mut hasher);
+            (
+                face.record,
+                face.base_vertex,
+                face.first_index,
+                face.index_count,
+                face.opaque,
+                face.strands,
+            )
+                .hash(&mut hasher);
             self.vertices += face.index_count;
             self.faces.push(face);
             self.models.push(model);
@@ -1792,6 +1806,10 @@ fn mul(a: &[[f32; 4]; 4], b: &[[f32; 4]; 4]) -> [[f32; 4]; 4] {
 /// a ray, and the blended faces, which only colour the shadow rays.
 const SOLID: u32 = 1;
 const GLASS: u32 = 2;
+/// The blended faces an avatar wears: the rays to the sun and to the
+/// projectors alone meet them, and stop where their texture is dense
+/// (rt_common.wgsl `strand_stops`), as in the Second Life viewer's maps.
+const STRANDS: u32 = 4;
 
 /// Whether a face of the records is glass: a blended one
 /// ([`Instance::glass`]).
@@ -2182,8 +2200,7 @@ impl World<'_> {
 impl PoseTracker {
     /// Looks at face `id`: whether it is one to trace (the opaque,
     /// alpha-masked and blended faces of the terrain and of the objects
-    /// that are no HUD and not hidden; the blended faces of a skeleton are
-    /// not traced yet), a skeleton's or a placed one, and where.
+    /// that are no HUD and not hidden), a skeleton's or a placed one, and where.
     fn look(&mut self, id: usize, w: &World) {
         if self.placed.seen(id, w.frame) {
             return;
@@ -2212,9 +2229,7 @@ impl PoseTracker {
             Some(object) => {
                 let solid = matches!(face.bits & pass::BITS, pass::OPAQUE | pass::OPAQUE_2S | pass::MASK | pass::MASK_2S)
                     && rf & flags::ALPHA_BLEND == 0;
-                // (glass: a blended face of a placed object; a worn or
-                // rigged one, posed, is not traced yet)
-                let glass = face.bits & pass::BITS == pass::BLEND && rf & flags::ALPHA_BLEND != 0 && !is_posed(object, rf);
+                let glass = face.bits & pass::BITS == pass::BLEND && rf & flags::ALPHA_BLEND != 0;
                 object.flags & object_flags::ACTIVE != 0
                     && object.flags & (object_flags::HUD | object_flags::HIDDEN) == 0
                     && (solid || glass)
@@ -2229,7 +2244,8 @@ impl PoseTracker {
         if object.is_some_and(|o| is_posed(o, rf)) {
             let key = record.flags[1];
             // (how it is posed and tested is part of what it is)
-            let shape = shape ^ (rf & (flags::ALPHA_MASK | flags::SKINNED | flags::ANCHORED)).wrapping_mul(0x9e37_79b1);
+            let shape =
+                shape ^ (rf & (flags::ALPHA_MASK | flags::ALPHA_BLEND | flags::SKINNED | flags::ANCHORED)).wrapping_mul(0x9e37_79b1);
             let same = was == Some(key) && self.placed.is(id, place, shape);
             self.placed.other(id, w.frame, place, shape, POSED, key);
             if was != Some(key) {
@@ -2399,6 +2415,7 @@ pub(crate) fn gather(
                     first_index: face.first_index,
                     index_count: whole_triangles(face.index_count),
                     opaque,
+                    strands: false,
                 },
             });
         }
@@ -2441,7 +2458,8 @@ pub(crate) fn gather(
                 base_vertex: face.base_vertex as u32,
                 first_index: face.first_index,
                 index_count: whole_triangles(face.index_count),
-                opaque: rf & flags::ALPHA_MASK == 0,
+                opaque: rf & flags::ALPHA_MASK == 0 && !is_glass(record),
+                strands: is_glass(record),
             };
             Some((face, record.model, rf))
         }));
@@ -2893,6 +2911,9 @@ struct Poser {
     /// their levels ([`PosedGroup::place`]), and the moving placed faces
     /// after them.
     placed: Vec<(u32, [f32; 12])>,
+    /// Whether the top level was filled with `hair` taken out
+    /// ([`ab_hair_off`]).
+    bald: bool,
     movers: usize,
     /// The slots of the top level its last build filled.
     filled: usize,
@@ -2908,15 +2929,23 @@ struct Poser {
     heavy: u64,
 }
 
-/// A skeleton's bottom level: a geometry per face, so a hit's geometry index
-/// is its face (`records`).
+/// A skeleton's bottom levels: its solid faces', then its strands'
+/// ([`Posed::strands`]), which only some shadow rays meet, or the one it has.
 struct Level {
-    blas: wgpu::Blas,
-    /// The hash of the faces it was made for.
+    parts: Vec<Part>,
+    /// The hash of the faces they were made for.
     faces: u64,
+    used: u64,
+}
+
+/// One of a skeleton's bottom levels: a geometry per face, so a hit's
+/// geometry index is its face (`records`).
+struct Part {
+    blas: wgpu::Blas,
+    /// [`SOLID`] or [`STRANDS`].
+    mask: u32,
     records: Vec<u32>,
     sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor>,
-    used: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -3063,6 +3092,7 @@ pub(crate) struct LightTargets {
 }
 
 const MID_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba32Uint;
+const LAYER_LAMPS_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 const SHARE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const NOTE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Uint;
 
@@ -3095,6 +3125,10 @@ struct Ab {
     own: bool,
     /// `beside`: the contact shadow of the faces of a pixel's own rounding.
     beside: bool,
+    /// `strands`: the lamps' shadows on blended layers.
+    strands: bool,
+    /// `hair`: the shadows the worn blended faces cast.
+    hair: bool,
     /// `still`, `facing`, `twin`, `glow`, `crease`: the traced indirect
     /// light's parts (`PART_*`).
     parts: u32,
@@ -3115,6 +3149,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
         turned: false,
         own: false,
         beside: false,
+        strands: false,
+        hair: false,
         parts: 0,
         seconds: 5.0,
     };
@@ -3127,6 +3163,8 @@ fn ab_of(asked: &str) -> Result<Ab, &str> {
             "turned" => ab.turned = true,
             "own" => ab.own = true,
             "beside" => ab.beside = true,
+            "strands" => ab.strands = true,
+            "hair" => ab.hair = true,
             "still" => ab.parts |= PART_STILL,
             "facing" => ab.parts |= PART_FACING,
             "twin" => ab.parts |= PART_TWIN,
@@ -3216,6 +3254,19 @@ pub(crate) fn ab_beside_off() -> bool {
 /// (rt_common.wgsl `own_rounding`).
 fn ab_own_off() -> bool {
     ab_out().is_some_and(|ab| ab.own)
+}
+
+/// Whether `strands` is taken out this frame: the lamps' shadows on
+/// blended layers are then picked, read and left unsmoothed as they were
+/// (rt_lights.wgsl `cs_layer_lamps`, common.wgsl `read_layer_direct`).
+pub(crate) fn ab_strands_off() -> bool {
+    ab_out().is_some_and(|ab| ab.strands)
+}
+
+/// Whether `hair` is taken out this frame: the blended faces of an avatar
+/// and of what it wears then cast no traced shadow, as they did.
+fn ab_hair_off() -> bool {
+    ab_out().is_some_and(|ab| ab.hair)
 }
 
 /// The parts a frame runs with: those `AURORA_RT_AB` names (`named`) are on
@@ -3379,6 +3430,10 @@ struct Lights {
     noted: bool,
     layer_layout: wgpu::BindGroupLayout,
     layer: wgpu::ComputePipeline,
+    /// The lamps' rays from the translucent layers, before `layer`
+    /// (rt_lights.wgsl `cs_layer_lamps`).
+    layer_lamps_layout: wgpu::BindGroupLayout,
+    layer_lamps: wgpu::ComputePipeline,
     trace_layout: wgpu::BindGroupLayout,
     reuse_layout: wgpu::BindGroupLayout,
     filter_layout: wgpu::BindGroupLayout,
@@ -3418,12 +3473,17 @@ struct Lights {
     frame: u32,
 }
 
-/// The nearest fading receiver, independent of the opaque background.
+/// The fading receivers, independent of the opaque background: images of
+/// twice `size`'s height, the nearest one of each pixel in the upper half,
+/// the furthest rigged one before the solid surfaces in the lower half
+/// (a top under a hair: object.wgsl `fs_sky_layer`).
 pub(crate) struct LayerTargets {
-    size: (u32, u32),
+    pub size: (u32, u32),
     pub surface: wgpu::TextureView,
     pub depth: wgpu::TextureView,
     pub direct: wgpu::TextureView,
+    /// What arrives there of the lamps' light, before `direct` smooths it.
+    lamps: wgpu::TextureView,
 }
 
 /// The traced indirect light's history, at half resolution (two of each:
@@ -3576,6 +3636,55 @@ const GI_HISTORY_FRAMES: (f32, f32) = (32.0, 128.0);
 /// which nothing was measured for; past 4 the light's detail goes.
 fn gi_grid_step(step: u32) -> u32 {
     step.clamp(2, 4)
+}
+
+/// The world's pixels up to which a quality's grid traces as it says:
+/// 1.4 times 2560 x 1440, so that a 3440 x 1440 screen keeps it.
+const GI_GRID_PIXELS: u64 = 2560 * 1440 * 14 / 10;
+
+/// The grid of the indirect light for a world of `width` x `height`: the
+/// quality's (`gi_grid_step`) up to [`GI_GRID_PIXELS`], coarser past it,
+/// so that a larger world traces about as many rays as that one does. The
+/// indirect light is soft and upsampled through the depth: at 3840 x 2054
+/// a grid of 3 gives each ray the screen's share a grid of 2 gives it at
+/// 2560 x 1369, the same picture, where the grid of 2 traced 1.97 million
+/// rays, half of the frame's ray tracing in a forest with a crowd
+/// (24.4 ms of 42.4 on an RTX 5080 Laptop GPU, 2026-12-03). The fading
+/// receivers' images ([`LayerTargets`]) take the same grid, as they took
+/// the quality's.
+fn gi_grid_step_at(step: u32, width: u32, height: u32) -> u32 {
+    let base = gi_grid_step(step);
+    if gi_grid_kept() {
+        return base;
+    }
+    let pixels = width as u64 * height as u64;
+    // the rays the quality's grid traces at GI_GRID_PIXELS
+    let rays = GI_GRID_PIXELS / (base * base) as u64;
+    (base..=4).find(|s| pixels / (s * s) as u64 <= rays).unwrap_or(4)
+}
+
+/// `AURORA_RT_GI_GRID=quality`: the quality's grid at every size, as
+/// before [`gi_grid_step_at`], to compare the two on the grid.
+fn gi_grid_kept() -> bool {
+    static KEPT: OnceLock<bool> = OnceLock::new();
+    *KEPT.get_or_init(|| gi_grid_kept_named(std::env::var("AURORA_RT_GI_GRID").ok().as_deref()))
+}
+
+fn gi_grid_kept_named(value: Option<&str>) -> bool {
+    value.is_some_and(|v| v.trim().eq_ignore_ascii_case("quality"))
+}
+
+/// The grid the log named last ([`gi_grid_news`]): 0 for the quality's own.
+static GI_GRID_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether the log is to name the grid `step` chosen in place of the
+/// quality's `base`: when it is not the quality's, and not the one `logged`
+/// already holds. A window being resized makes its targets again at each
+/// size it passes through, and the line was written at each of them.
+fn gi_grid_news(logged: &std::sync::atomic::AtomicU32, step: u32, base: u32) -> bool {
+    // both are 2 to 4 (`gi_grid_step`)
+    let now = if step == base { 0 } else { (step << 8) | base };
+    logged.swap(now, std::sync::atomic::Ordering::Relaxed) != now && now != 0
 }
 
 /// The neighbours the indirect light's reuse weighs (rt_gi.wgsl
@@ -4495,6 +4604,13 @@ impl RtShadows {
     }
 }
 
+/// The parts of a skeleton's faces `run`, each with what its rays are met
+/// by ([`Level::parts`]).
+fn posed_parts(run: &[Posed]) -> impl Iterator<Item = (&[Posed], u32)> {
+    let (solid, strands) = run.split_at(run.partition_point(|f| !f.strands));
+    [(solid, SOLID), (strands, STRANDS)].into_iter().filter(|(run, _)| !run.is_empty())
+}
+
 impl Poser {
     fn new(device: &wgpu::Device, scene_layout: &wgpu::BindGroupLayout) -> Self {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -4549,6 +4665,7 @@ impl Poser {
             levels: HashMap::new(),
             tlas: None,
             placed: Vec::new(),
+            bald: false,
             movers: 0,
             filled: 0,
             offsets: Vec::new(),
@@ -4699,16 +4816,27 @@ impl Poser {
                 .posed
                 .get(group.first as usize..(group.first + group.count) as usize)
                 .unwrap_or(&[]);
-            let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
-            let Some(blas) = making.blas(
-                device,
-                "rt shadows skeleton",
-                posed_build_flags(),
-                posed_update(),
-                wgpu::BlasGeometrySizeDescriptors::Triangles {
-                    descriptors: sizes.clone(),
-                },
-            ) else {
+            let parts: Option<Vec<Part>> = posed_parts(run)
+                .map(|(run, mask)| {
+                    let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
+                    let blas = making.blas(
+                        device,
+                        "rt shadows skeleton",
+                        posed_build_flags(),
+                        posed_update(),
+                        wgpu::BlasGeometrySizeDescriptors::Triangles {
+                            descriptors: sizes.clone(),
+                        },
+                    )?;
+                    Some(Part {
+                        blas,
+                        mask,
+                        records: run.iter().map(|f| f.record).collect(),
+                        sizes,
+                    })
+                })
+                .collect();
+            let Some(parts) = parts else {
                 // refused (rt_levels.rs): the skeleton is not traced, nor
                 // its level of other faces built from these, and it is
                 // posed again for a later try
@@ -4719,10 +4847,8 @@ impl Poser {
             self.levels.insert(
                 group.key,
                 Level {
-                    blas,
+                    parts,
                     faces: group.faces,
-                    records: run.iter().map(|f| f.record).collect(),
-                    sizes,
                     used: frame,
                 },
             );
@@ -4741,8 +4867,11 @@ impl Poser {
         // which a skeleton's pace outlasts
         let mut list = std::mem::take(&mut self.record_scratch);
         list.clear();
-        let of_level = |g: &PosedGroup| self.levels.get(&g.key).map_or(&[][..], |l| &l.records[..]);
-        let starts = motion_records(&mut list, held().map(|g| (g.motion, of_level(g))));
+        let parts_of = |key: u32| self.levels.get(&key).map_or(&[][..], |l| &l.parts[..]);
+        let starts = motion_records(
+            &mut list,
+            held().flat_map(|g| parts_of(g.key).iter().map(|p| (g.motion, &p.records[..]))),
+        );
         let mover_starts = motion_records(&mut list, movers.iter().map(|m| (m.motion, std::slice::from_ref(&m.record))));
         if list != self.record_list {
             let bytes = (list.len().max(1) * 4) as u64;
@@ -4755,10 +4884,11 @@ impl Poser {
         self.record_scratch = list;
         // nothing posed, the same skeletons where they were, no face that
         // moves (nor one to take out): the top level stands
-        if self.offsets.is_empty() && placed == self.placed && movers.is_empty() && self.movers == 0 {
+        let bald = ab_hair_off();
+        if self.offsets.is_empty() && placed == self.placed && bald == self.bald && movers.is_empty() && self.movers == 0 {
             return (0, placed.len());
         }
-        let wanted = (placed.len() + movers.len()).max(1).next_power_of_two().max(64);
+        let wanted = (starts.len() + movers.len()).max(1).next_power_of_two().max(64);
         if self.tlas.as_ref().is_none_or(|t| !fits(t.get().len(), wanted)) {
             let Some(tlas) = making.tlas(device, "rt shadows skeletons", wanted as u32) else {
                 // refused (rt_levels.rs): nothing posed is traced until it
@@ -4784,59 +4914,59 @@ impl Poser {
         {
             // this frame's slots, and those the last build filled past
             // them, which would keep its instances
-            let filled = placed.len() + movers.len();
+            let filled = starts.len() + movers.len();
             let slots = filled.max(std::mem::replace(&mut self.filled, filled));
             let slots = tlas.get_mut_slice(0..slots).expect("the top level's own slots");
-            for (n, slot) in slots.iter_mut().enumerate() {
-                *slot = match n.checked_sub(placed.len()) {
-                    None => self
-                        .levels
-                        .get(&placed[n].0)
-                        // a skeleton's faces are met from both sides: its
-                        // level is posed in the world, all its faces
-                        // together (an Aurora difference: the Legacy
-                        // Viewer's maps cull an avatar's backs too, which a
-                        // closed body does not show), and placed where its
-                        // anchor took it since
-                        .map(|l| {
-                            wgpu::TlasInstance::new(&l.blas, placed[n].1, starts[n] & 0xff_ffff, SOLID as u8)
-                                .with_flags(wgpu::TlasInstanceFlags::TRIANGLE_FACING_CULL_DISABLE)
-                        }),
-                    Some(m) => movers.get(m).map(|mover| {
-                        wgpu::TlasInstance::new(mover.blas, mover.transform, mover_starts[m] & 0xff_ffff, mover.mask)
-                            .with_flags(mover.flags)
-                    }),
-                };
+            let parts = placed
+                .iter()
+                .flat_map(|(key, place)| self.levels.get(key).into_iter().flat_map(|l| &l.parts).map(move |p| (p, *place)));
+            // a skeleton's faces are met from both sides: its level is posed
+            // in the world, all its faces together (an Aurora difference: the
+            // Legacy Viewer's maps cull an avatar's backs too, which a closed
+            // body does not show), and placed where its anchor took it since
+            let parts = parts.zip(&starts).map(|((part, place), &start)| {
+                let mask = if bald && part.mask == STRANDS { 0 } else { part.mask as u8 };
+                wgpu::TlasInstance::new(&part.blas, place, start & 0xff_ffff, mask)
+                    .with_flags(wgpu::TlasInstanceFlags::TRIANGLE_FACING_CULL_DISABLE)
+            });
+            let movers = movers.iter().zip(&mover_starts).map(|(mover, &start)| {
+                wgpu::TlasInstance::new(mover.blas, mover.transform, start & 0xff_ffff, mover.mask).with_flags(mover.flags)
+            });
+            let mut instances = parts.chain(movers);
+            for slot in slots {
+                *slot = instances.next();
             }
         }
         let entries: Vec<wgpu::BlasBuildEntry<'_>> = match self.vertices.as_ref() {
             Some(buffer) => self
                 .offsets
                 .iter()
-                .filter_map(|&(g, offset)| {
-                    let level = self.levels.get(&faces.groups[g].key)?;
+                .filter_map(|&(g, offset)| Some((self.levels.get(&faces.groups[g].key)?, offset)))
+                .flat_map(|(level, offset)| {
                     let mut first = offset;
-                    let geometries = level
-                        .sizes
-                        .iter()
-                        .map(|size| {
-                            let geometry = wgpu::BlasTriangleGeometry {
-                                size,
-                                vertex_buffer: buffer,
-                                first_vertex: first,
-                                vertex_stride: POSED_BYTES,
-                                index_buffer: None,
-                                first_index: None,
-                                transform_buffer: None,
-                                transform_buffer_offset: None,
-                            };
-                            first += size.vertex_count;
-                            geometry
-                        })
-                        .collect();
-                    Some(wgpu::BlasBuildEntry {
-                        blas: &level.blas,
-                        geometry: wgpu::BlasGeometries::TriangleGeometries(geometries),
+                    level.parts.iter().map(move |part| {
+                        let geometries = part
+                            .sizes
+                            .iter()
+                            .map(|size| {
+                                let geometry = wgpu::BlasTriangleGeometry {
+                                    size,
+                                    vertex_buffer: buffer,
+                                    first_vertex: first,
+                                    vertex_stride: POSED_BYTES,
+                                    index_buffer: None,
+                                    first_index: None,
+                                    transform_buffer: None,
+                                    transform_buffer_offset: None,
+                                };
+                                first += size.vertex_count;
+                                geometry
+                            })
+                            .collect();
+                        wgpu::BlasBuildEntry {
+                            blas: &part.blas,
+                            geometry: wgpu::BlasGeometries::TriangleGeometries(geometries),
+                        }
                     })
                 })
                 .collect(),
@@ -4846,6 +4976,7 @@ impl Poser {
         let built = entries.len();
         drop(entries);
         self.placed = placed;
+        self.bald = bald;
         self.movers = movers.len();
         (built, self.placed.len())
     }
@@ -4920,7 +5051,16 @@ pub(crate) fn source(parts: &[&str]) -> String {
         include_str!("shaders/rt_common.wgsl")
     );
     for part in parts {
-        src.push_str(part);
+        // A screen bounce traces the same lights as hit_direct, but with its
+        // existing query. Expand the shared selection in both scopes to keep
+        // the two arrays of rays and contributions local to their caller.
+        if let Some((before, after)) = part.split_once("/*HIT_LIGHT_PLAN*/") {
+            src.push_str(before);
+            src.push_str(include_str!("shaders/rt_hit_plan.wgsl"));
+            src.push_str(after);
+        } else {
+            src.push_str(part);
+        }
         src.push('\n');
     }
     src
@@ -5014,7 +5154,15 @@ impl Targets {
                 fed: view("rt reflections denoise fed", half, DENOISE_FORMAT),
             }
         });
-        let step = gi_grid_step(gi_step);
+        let step = gi_grid_step_at(gi_step, size.0, size.1);
+        let base = gi_grid_step(gi_step);
+        if gi_grid_news(&GI_GRID_LOGGED, step, base) {
+            log::info!(
+                "ray tracing: indirect light traced on a grid of {step} at {}x{} (the quality asks {base})",
+                size.0,
+                size.1
+            );
+        }
         let half = (size.0.div_ceil(step), size.1.div_ceil(step));
         let layer = LayerTargets {
             size: half,
@@ -5022,7 +5170,7 @@ impl Targets {
                 device,
                 "rt alpha surface",
                 half.0,
-                half.1,
+                2 * half.1,
                 GI_FORMAT,
                 1,
                 wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
@@ -5032,7 +5180,7 @@ impl Targets {
                 device,
                 "rt alpha depth",
                 half.0,
-                half.1,
+                2 * half.1,
                 wgpu::TextureFormat::Depth32Float,
                 1,
                 wgpu::TextureUsages::RENDER_ATTACHMENT,
@@ -5042,8 +5190,18 @@ impl Targets {
                 device,
                 "rt alpha direct light",
                 half.0,
-                half.1,
+                2 * half.1,
                 MID_FORMAT,
+                1,
+                wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
+            )
+            .1,
+            lamps: crate::renderer::make_view(
+                device,
+                "rt alpha lamps",
+                half.0,
+                2 * half.1,
+                LAYER_LAMPS_FORMAT,
                 1,
                 wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING,
             )
@@ -7124,6 +7282,20 @@ impl Lights {
                 texture_entry(27, unfiltered),
                 storage_texture_entry(28, MID_FORMAT),
                 storage_entry(30, false),
+                texture_entry(32, unfiltered),
+            ],
+        });
+        let layer_lamps_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rt translucent lamps"),
+            entries: &[
+                uniform_entry::<LightsU>(),
+                texture_entry(1, wgpu::TextureSampleType::Depth),
+                lights_entry,
+                tlas_entry(5),
+                tlas_entry(6),
+                texture_entry(27, unfiltered),
+                storage_entry(30, false),
+                storage_texture_entry(31, LAYER_LAMPS_FORMAT),
             ],
         });
         let mut reuse_entries = vec![
@@ -7194,6 +7366,11 @@ impl Lights {
             &[Some(&layer_layout), Some(scene_layout), Some(textures)],
             "cs_layer_direct",
         );
+        let layer_lamps = pipeline(
+            "rt translucent lamps",
+            &[Some(&layer_lamps_layout), Some(scene_layout), Some(textures)],
+            "cs_layer_lamps",
+        );
         // the reuse traces the sun's further rays at a sharp shadow's edge
         // (rt_lights.wgsl `sun_more`), and counts the pixels that ask for
         // them in `sun_asks`: this frame's and last frame's, by share
@@ -7231,6 +7408,8 @@ impl Lights {
             noted,
             layer,
             layer_layout,
+            layer_lamps,
+            layer_lamps_layout,
             trace_layout,
             reuse_layout,
             filter_layout,
@@ -7613,7 +7792,7 @@ impl RtShadows {
                 changed.count as f32,
                 0.0,
                 changed.flags()[2],
-                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart())),
+                f32::from(u8::from(self.glass.lamps_apart()) + 2 * u8::from(self.glass.more_apart()) + 4 * u8::from(ab_strands_off())),
             ],
             sets: [
                 light.light_sets.forward[0],
@@ -7667,6 +7846,43 @@ impl RtShadows {
             binding: 0,
             resource: l.buffer.as_entire_binding(),
         };
+        if layer_drawn && round.first() && !l.listed.is_empty() {
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rt translucent lamps"),
+                layout: &l.layer_lamps_layout,
+                entries: &[
+                    uniform.clone(),
+                    view(1, depth),
+                    wgpu::BindGroupEntry {
+                        binding: 2,
+                        resource: self.lamps.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 5,
+                        resource: wgpu::BindingResource::AccelerationStructure(tlas),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 6,
+                        resource: wgpu::BindingResource::AccelerationStructure(self.poser.traced().unwrap_or(tlas)),
+                    },
+                    view(27, &t.layer.surface),
+                    wgpu::BindGroupEntry {
+                        binding: 30,
+                        resource: self.glass.counts.as_entire_binding(),
+                    },
+                    view(31, &t.layer.lamps),
+                ],
+            });
+            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+                label: Some("rt translucent lamps"),
+                timestamp_writes: None,
+            });
+            pass.set_pipeline(&l.layer_lamps);
+            pass.set_bind_group(0, &group, &[]);
+            pass.set_bind_group(1, &scene_group, &[]);
+            pass.set_bind_group(2, &scene.textures, &[]);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (2 * t.layer.size.1).div_ceil(8), 1);
+        }
         if layer_drawn && round.first() {
             let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("rt translucent direct light"),
@@ -7692,6 +7908,7 @@ impl RtShadows {
                         binding: 30,
                         resource: self.glass.counts.as_entire_binding(),
                     },
+                    view(32, &t.layer.lamps),
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -7702,7 +7919,7 @@ impl RtShadows {
             pass.set_bind_group(0, &group, &[]);
             pass.set_bind_group(1, &scene_group, &[]);
             pass.set_bind_group(2, &scene.textures, &[]);
-            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), t.layer.size.1.div_ceil(8), 1);
+            pass.dispatch_workgroups(t.layer.size.0.div_ceil(8), (2 * t.layer.size.1).div_ceil(8), 1);
         }
         let trace_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rt lights trace"),
@@ -9125,6 +9342,47 @@ mod tests {
         for (asked, step) in [(0, 2), (1, 2), (2, 2), (3, 3), (4, 4), (9, 4)] {
             assert_eq!(gi_grid_step(asked), step);
         }
+        // the quality's grid up to 1.4 times 1440p, coarser past it, never
+        // past 4, and never more rays than that size traces
+        assert!(gi_grid_kept_named(Some(" Quality ")));
+        assert!(!gi_grid_kept_named(Some("auto")) && !gi_grid_kept_named(None));
+        for (asked, (w, h), step) in [
+            (2, (1920, 1080), 2),
+            (2, (2560, 1440), 2),
+            (2, (3440, 1440), 2),
+            (2, (3187, 1704), 3),
+            (2, (3840, 2160), 3),
+            (3, (3840, 2160), 4),
+            (4, (3840, 2160), 4),
+            (2, (7680, 4320), 4),
+            (3, (1920, 1080), 3),
+        ] {
+            assert_eq!(gi_grid_step_at(asked, w, h), step, "quality {asked} at {w}x{h}");
+        }
+        for asked in 2..=4u32 {
+            let base = gi_grid_step(asked);
+            for (w, h) in [(2560u32, 1440u32), (3187, 1704), (3840, 2160), (5120, 2880)] {
+                let step = gi_grid_step_at(asked, w, h);
+                if step < 4 {
+                    assert!((w as u64 * h as u64) / (step * step) as u64 <= GI_GRID_PIXELS / (base * base) as u64);
+                }
+            }
+        }
+        // the log names a coarser grid once: not at each size of a window
+        // being resized, again when the grid or the quality changes, never
+        // for the quality's own
+        let logged = std::sync::atomic::AtomicU32::new(0);
+        for (step, base, news) in [
+            (2, 2, false),
+            (3, 2, true),
+            (3, 2, false),
+            (4, 2, true),
+            (4, 3, true),
+            (4, 4, false),
+            (4, 3, true),
+        ] {
+            assert_eq!(gi_grid_news(&logged, step, base), news, "grid {step} for a quality of {base}");
+        }
         // the traced pixels cover the screen, each the first of its block
         for step in 2..=4u32 {
             let (w, h) = (2561u32, 1369u32);
@@ -9155,7 +9413,7 @@ mod tests {
             src[start..end].to_string()
         };
         let (from, to) = ("const MAX_PROBES: u32", "    probes: array<Probe, MAX_PROBES>,\n};");
-        assert_eq!(block(RT_PROBES, from, to), block(include_str!("shaders/common.wgsl"), from, to));
+        assert_eq!(block(RT_PROBES, from, to), block(crate::common_wgsl(), from, to));
     }
 
     /// The traced copy of a face with live morphs (the system avatar's lip
@@ -9168,7 +9426,7 @@ mod tests {
     #[test]
     fn rt_shadows_the_posed_faces_take_their_live_morphs() {
         let rt = include_str!("shaders/rt_common.wgsl");
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         let line = "fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }";
         assert!(rt.contains(line) && object.contains(line));
         assert!(rt.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
@@ -9197,7 +9455,7 @@ mod tests {
             src[start..end].to_string()
         };
         let rt = include_str!("shaders/rt_common.wgsl");
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         for (from, to) in [
             ("fn planar_st(", "\n}"),
             ("fn ll_xform(", "\n}"),
@@ -9205,7 +9463,7 @@ mod tests {
         ] {
             assert_eq!(block(rt, from, to), block(object, from, to), "{from}");
         }
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         for flag in ["FLAG_PBR", "FLAG_PLANAR", "FLAG_TEX_ANIM", "FLAG_ALPHA_BLEND"] {
             let line = format!("const {flag}: u32 = ");
             assert_eq!(block(rt, &line, ";"), block(common, &line, ";"), "{flag}");
@@ -9290,6 +9548,8 @@ mod tests {
             turned: false,
             own: false,
             beside: false,
+            strands: false,
+            hair: false,
             parts: 0,
             seconds: 5.0,
         };
@@ -9307,6 +9567,8 @@ mod tests {
         assert_eq!(ab_of("turned"), Ok(Ab { turned: true, ..none }));
         assert_eq!(ab_of("own"), Ok(Ab { own: true, ..none }));
         assert_eq!(ab_of("beside"), Ok(Ab { beside: true, ..none }));
+        assert_eq!(ab_of("strands"), Ok(Ab { strands: true, ..none }));
+        assert_eq!(ab_of("hair"), Ok(Ab { hair: true, ..none }));
         assert_eq!(
             ab_of("both+turned+own+beside+glow+crease,8"),
             Ok(Ab {
@@ -9316,6 +9578,8 @@ mod tests {
                 turned: true,
                 own: true,
                 beside: true,
+                strands: false,
+                hair: false,
                 parts: PARTS_DEFAULT,
                 seconds: 8.0,
             })
@@ -9386,7 +9650,9 @@ mod tests {
     /// Vulkan 1.4 device with ray queries (`spirv_fix::writer_options`).
     #[test]
     fn rt_shaders_have_no_null_ray_query() {
+        const OP_TYPE_POINTER: u32 = 32;
         const OP_CONSTANT_NULL: u32 = 46;
+        const OP_VARIABLE: u32 = 59;
         const OP_TYPE_RAY_QUERY: u32 = 4472;
         let vulkan_1_4 = (1 << 22) | (4 << 12);
         let facts = crate::spirv_fix::VulkanFacts {
@@ -9463,11 +9729,17 @@ mod tests {
                     // the instructions after the 5-word header: word count in the
                     // high half of their first word, opcode in the low half
                     let (mut ray_query, mut at) = (None, 5);
+                    let mut query_pointer = None;
+                    let mut queries = 0;
                     while at < words.len() {
                         let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
                         assert!(count > 0, "{name} {}: a broken instruction", entry.name);
                         if op == OP_TYPE_RAY_QUERY {
                             ray_query = Some(words[at + 1]);
+                        } else if op == OP_TYPE_POINTER && Some(words[at + 3]) == ray_query {
+                            query_pointer = Some(words[at + 1]);
+                        } else if op == OP_VARIABLE && Some(words[at + 1]) == query_pointer {
+                            queries += 1;
                         }
                         assert!(
                             !(op == OP_CONSTANT_NULL && Some(words[at + 1]) == ray_query),
@@ -9475,6 +9747,11 @@ mod tests {
                             entry.name
                         );
                         at += count;
+                    }
+                    // The compiled pass has one query for the entire bounce and
+                    // one in follows for a previous hit on a moving surface.
+                    if entry.name == "cs_gi" {
+                        assert_eq!(queries, 2, "{name}: screen bounce with snow={snow}");
                     }
                 }
             }
@@ -9576,6 +9853,7 @@ mod tests {
             ("rt_common", common),
             ("rt_lights", include_str!("shaders/rt_lights.wgsl")),
             ("rt_light", RT_LIGHT),
+            ("rt_hit_plan", include_str!("shaders/rt_hit_plan.wgsl")),
             ("rt_view", RT_VIEW),
             ("rt_gi", include_str!("shaders/rt_gi.wgsl")),
             ("rt_reflect", include_str!("shaders/rt_reflect.wgsl")),
@@ -9655,6 +9933,7 @@ mod tests {
                 first_index: 0,
                 index_count: indices,
                 opaque: true,
+                strands: false,
             };
             (face, model, 0)
         }));
@@ -9714,6 +9993,7 @@ mod tests {
             first_index: 0,
             index_count: 300,
             opaque: true,
+            strands: false,
         };
         let model = glam::Mat4::IDENTITY.to_cols_array_2d();
         t.entry(0)
@@ -10335,6 +10615,7 @@ mod tests {
             first_index: 0,
             index_count: 300,
             opaque: true,
+            strands: false,
         };
         t.entry(key)
             .or_default()
@@ -10820,6 +11101,7 @@ mod tests {
             first_index: 0,
             index_count: triangles * 3,
             opaque,
+            strands: false,
         };
         // the cells' faces come opaque first, in their records' order
         let mut smalls: Vec<Small> = [(7, 2, false), (3, 5, true), (9, 1, true), (4, 4, false), (8, 3, true)]
@@ -11029,6 +11311,7 @@ mod tests {
                 first_index: record * 6,
                 index_count: 6,
                 opaque: true,
+                strands: false,
             },
         }
     }
@@ -11147,6 +11430,47 @@ mod tests {
         let masked = instance_of(2, &solid, &masked);
         assert!(!masked.glass && !masked.opaque);
         assert_eq!(mask_of(&masked), SOLID as u8);
+    }
+
+    /// What an avatar wears blended (hair, a sheer top) is traced apart from
+    /// its solid faces, in whatever order they come: met by the rays that
+    /// look for it alone. It cast no traced shadow.
+    #[test]
+    fn rt_shadows_worn_strands_are_a_level_of_their_own() {
+        let face = |record: u32, strands: bool| Posed {
+            record,
+            base_vertex: 0,
+            first_index: 0,
+            index_count: 3,
+            opaque: !strands,
+            strands,
+        };
+        let model = |x: f32| glam::Mat4::from_translation(glam::Vec3::X * x).to_cols_array_2d();
+        let parts = |worn: &[(u32, bool)]| {
+            let mut skeleton = Skeleton::default();
+            skeleton.read(
+                worn.iter()
+                    .map(|&(record, strands)| (face(record, strands), model(record as f32), 0)),
+            );
+            // each face keeps its own place
+            for (face, at) in skeleton.faces.iter().zip(&skeleton.models) {
+                assert_eq!(at[3][0], face.record as f32);
+            }
+            posed_parts(&skeleton.faces)
+                .map(|(run, mask)| (mask, run.iter().map(|f| f.record).collect::<Vec<_>>()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            parts(&[(1, true), (2, false), (3, true), (4, false)]),
+            [(SOLID, vec![2, 4]), (STRANDS, vec![1, 3])]
+        );
+        assert_eq!(parts(&[(1, false)]), [(SOLID, vec![1])]);
+        assert_eq!(parts(&[(1, true)]), [(STRANDS, vec![1])]);
+        // each mask a bit of its own, the shaders' own
+        let common = include_str!("shaders/rt_common.wgsl");
+        for (name, mask) in [("SOLID", SOLID), ("GLASS", GLASS), ("STRANDS", STRANDS)] {
+            assert!(common.contains(&format!("const {name}: u32 = {mask}u;")), "{name}");
+        }
     }
 
     /// The glass has a traversal of its own where the rays weigh many
@@ -11374,7 +11698,7 @@ mod tests {
     #[test]
     fn rt_shadows_the_fiber_table_is_the_shaders() {
         let gi = include_str!("shaders/rt_gi.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let slots = format!("const FIBER_SLOTS: u32 = {FIBER_SLOTS}u;");
         assert!(gi.contains(&slots) && common.contains(&slots));
         assert!(common.contains(&format!("const FIBER_PROBES: u32 = {FIBER_PROBES}u;")));
@@ -11508,6 +11832,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn the_shares_pooling_takes_the_dots_and_keeps_an_edge() {
+        let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;
@@ -11796,6 +12121,7 @@ mod tests {
             first_index: 0,
             index_count: whole_triangles(index_count),
             opaque: true,
+            strands: false,
         };
         let faces = Faces {
             posed: vec![face(7), face(2), face(9), face(5)],

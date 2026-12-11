@@ -86,6 +86,8 @@ fn click_frame(frame: &[f32; LAPS], render: &RenderStats) -> String {
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(("", 0.0), |(e, ms)| (e.key(), ms));
         line += &format!(" gpu={:.1} g_{top}={ms:.1}", g.iter().sum::<f32>());
+    } else if let Some(ms) = render.gpu_ms {
+        line += &format!(" gpu={ms:.1}");
     }
     line
 }
@@ -450,6 +452,10 @@ struct Period {
     /// debris, deep snow's surface.
     gpu_weather: [f32; 7],
     gpu_frames: u32,
+    /// The frames' whole GPU time, for the GPUs that time a frame but not
+    /// its elements (Apple GPUs: renderer.rs `GpuTimer::marks`).
+    gpu_total: f32,
+    gpu_total_frames: u32,
     /// Parts of the shadows and depth GPU time (`ShadowStats::gpu_ms`).
     gpu_shadow: [f32; 5],
     gpu_shadow_frames: u32,
@@ -736,6 +742,10 @@ impl FrameProfile {
         if let Some(g) = render.gpu_elements {
             add(&mut p.gpu, &g);
             p.gpu_frames += 1;
+        }
+        if let Some(ms) = render.gpu_ms {
+            p.gpu_total += ms;
+            p.gpu_total_frames += 1;
         }
         if let Some(d) = render.gpu_depth {
             add(&mut p.gpu_depth, &d);
@@ -1060,7 +1070,13 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     );
     out.push_str(&outside_text(p.outside_draws, p.outside_ms, p.outside_ms_max, n));
     let gpu_n = p.gpu_frames.max(1) as f32;
-    let _ = write!(out, " | gpu={:.2}", p.gpu.iter().sum::<f32>() / gpu_n);
+    // without the elements, the frames' own time
+    let gpu = if p.gpu_frames > 0 {
+        p.gpu.iter().sum::<f32>() / gpu_n
+    } else {
+        p.gpu_total / p.gpu_total_frames.max(1) as f32
+    };
+    let _ = write!(out, " | gpu={gpu:.2}");
     for (el, ms) in GpuElement::ALL.iter().zip(p.gpu) {
         let _ = write!(out, " g_{}={:.3}", el.key(), ms / gpu_n);
     }
@@ -1167,9 +1183,60 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     out
 }
 
+/// A step of the frame that takes this long is named in the log while
+/// profiling (AURORA_PROFILE): the laps say which part of the frame
+/// stalled, this line says which call.
+pub const SLOW_STEP: Duration = Duration::from_millis(20);
+
+/// Log `name` when the step started at `started` took [`SLOW_STEP`] or
+/// more, while profiling.
+pub fn slow_step(name: &str, started: Instant) {
+    static PROFILING: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*PROFILING.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some()) {
+        return;
+    }
+    let took = started.elapsed();
+    if took >= SLOW_STEP {
+        log::info!("slow step: {name} took {:.1} ms", took.as_secs_f64() * 1000.0);
+    }
+}
+
+/// The start of a value's `Debug` text, at most `max` bytes, without
+/// formatting the rest (an inventory reply can hold thousands of items).
+pub fn debug_head(value: &dyn std::fmt::Debug, max: usize) -> String {
+    struct Head(String, usize);
+    impl Write for Head {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            let room = self.1.saturating_sub(self.0.len());
+            if s.len() <= room {
+                self.0.push_str(s);
+                return Ok(());
+            }
+            let mut cut = room;
+            while !s.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            self.0.push_str(&s[..cut]);
+            Err(std::fmt::Error)
+        }
+    }
+    let mut head = Head(String::new(), max);
+    let _ = write!(head, "{value:?}");
+    head.0
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn debug_head_stops_at_its_length() {
+        let long: Vec<u32> = (0..100_000).collect();
+        let head = debug_head(&long, 12);
+        assert_eq!(head, "[0, 1, 2, 3,");
+        assert_eq!(debug_head(&Some("é"), 7), "Some(\"");
+        assert_eq!(debug_head(&3u8, 40), "3");
+    }
 
     #[test]
     fn the_windows_outside_are_in_the_summary_only_when_one_was_drawn() {

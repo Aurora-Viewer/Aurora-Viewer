@@ -263,6 +263,10 @@ pub mod lod_fade;
 /// (AURORA_DEMO_LOD_REPAIR).
 #[path = "demo_lod_repair.rs"]
 pub mod lod_repair;
+/// Meshes for the maps, which draw them as the ground they cover (`prims`
+/// of AURORA_DEMO_MAP).
+#[path = "demo_map_meshes.rs"]
+pub mod map_meshes;
 /// A market for Area Search and Inspect (`market` of AURORA_DEMO_AREA_SEARCH
 /// and AURORA_DEMO_INSPECT).
 #[path = "demo_market.rs"]
@@ -1120,6 +1124,34 @@ pub fn first_person_eye_animation() -> aurora_assets::Animation {
             .collect(),
         pos_keys: Vec::new(),
     });
+    animation
+}
+
+/// AURORA_DEMO_CAMERA=sit-ml-periscope: a vehicle's sit animation that
+/// raises only the left system eye (mEyeLeft) to its periscope, 1.5 m above
+/// the head, the right eye and the Bento eyes left in it (#4606).
+/// (an id no other demo asset uses)
+pub const PERISCOPE_ANIM: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0000_0000_4606);
+
+/// The animation of PERISCOPE_ANIM: a position key on mEyeLeft, from its
+/// rest place in `rig`.
+pub fn periscope_animation(rig: &crate::scene::anim::Rig) -> aurora_assets::Animation {
+    use aurora_assets::anim::{JointMotion, PosKey};
+    let mut animation = idle_animation();
+    animation.base_priority = 6;
+    animation.ease_in = 0.0;
+    animation.joints.clear();
+    if let Some(rest) = rig.names.get("mEyeLeft").and_then(|&i| rig.local_pos.get(i)) {
+        animation.joints.push(JointMotion {
+            joint_name: "mEyeLeft".into(),
+            priority: 5,
+            rot_keys: Vec::new(),
+            pos_keys: vec![PosKey {
+                time: 0.0,
+                position: *rest + Vec3::Z * 1.5,
+            }],
+        });
+    }
     animation
 }
 
@@ -3132,6 +3164,269 @@ pub fn minimap_name_events(center: Vec3) -> [NetEvent; 3] {
     ]
 }
 
+/// AURORA_DEMO_MAP=mini,marks: a resident for each mark of the maps around
+/// `center`, known by their coarse locations alone: three friends of the
+/// demo's list (level with us, above and below), then three other residents
+/// at the same heights.
+pub fn minimap_mark_event(center: Vec3) -> NetEvent {
+    let at = |east: f32, north: f32, up: f32| {
+        let pos = center + Vec3::new(east, north, up);
+        // a coarse location at height zero has no height
+        pos.with_z(pos.z.max(1.0))
+    };
+    NetEvent::CoarseLocations {
+        handle: HANDLE,
+        positions: vec![
+            (DEMO_FRIEND, at(9.0, 7.0, 0.0)),
+            (u(101), at(-11.0, 12.0, MINIMAP_MARK_HEIGHT)),
+            (u(102), at(14.0, -8.0, -MINIMAP_MARK_HEIGHT)),
+            (u(0x327711), at(-13.0, -3.0, 0.0)),
+            (u(0x327712), at(3.0, 16.0, MINIMAP_MARK_HEIGHT)),
+            (u(0x327713), at(-5.0, -15.0, -MINIMAP_MARK_HEIGHT)),
+        ],
+    }
+}
+
+/// How far above and below us the residents of `mini,marks` stand: past the
+/// maps' 7 m and the camera's own height over the avatar.
+const MINIMAP_MARK_HEIGHT: f32 = 14.0;
+
+/// AURORA_DEMO_MAP=mini,prims: a small estate around `center` for the prims
+/// of the maps, every kind they tell apart. Someone's house north-west (a
+/// floor, its walls with a door and a partition, a roof above our head), a
+/// path, a round tower and two trees; two objects of ours and one of our
+/// group to the south; a scripted box, a physical ball and a phantom shed;
+/// a platform of 60 m in the sky over it all; and, west, a cabin of small
+/// walls linked to its floor, none of them large alone.
+pub fn minimap_prim_event(center: Vec3) -> NetEvent {
+    use crate::build::edits::{FLAGS_PHANTOM, FLAGS_USE_PHYSICS};
+    use crate::ui::context::flags::{OBJECT_GROUP_OWNED, OBJECT_YOU_OWNER, SCRIPTED};
+    let cube = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_SQUARE, 100, 0, 0);
+    let drum = shape(LL_PCODE_PATH_LINE, LL_PCODE_PROFILE_CIRCLE, 100, 0, 0);
+    let ball = shape(LL_PCODE_PATH_CIRCLE, LL_PCODE_PROFILE_CIRCLE_HALF, 100, 0, 0);
+    let ground = center.z - 0.84;
+    let mut objects = Vec::new();
+    // (east, north) of the centre, the height of its base over the ground,
+    // its turn around the vertical in degrees, its size
+    let mut add = |volume: aurora_prim::VolumeParams, at: (f32, f32), base: f32, turn: f32, size: Vec3, owner: u32, color: [f32; 4]| {
+        let pos = Vec3::new(center.x + at.0, center.y + at.1, ground + base + size.z * 0.5);
+        let mut o = prim(
+            MINIMAP_PRIM_IDS.start + objects.len() as u32,
+            pos,
+            Quat::from_rotation_z(turn.to_radians()),
+            size,
+            volume,
+            te(color, 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        );
+        o.update_flags = (o.update_flags & !OBJECT_YOU_OWNER) | owner;
+        objects.push(o);
+    };
+    let (stone, wood, leaf) = ([0.78, 0.76, 0.72, 1.0], [0.62, 0.48, 0.36, 1.0], [0.3, 0.55, 0.3, 1.0]);
+    // the house, turned 18 degrees: its floor, then each wall from the
+    // floor's own (along, across) place
+    let (house, turn) = ((-15.0f32, 11.0f32), 18.0f32);
+    let within = |along: f32, across: f32| {
+        let (sin, cos) = turn.to_radians().sin_cos();
+        (house.0 + along * cos - across * sin, house.1 + along * sin + across * cos)
+    };
+    add(cube, house, 0.0, turn, Vec3::new(12.0, 9.0, 0.2), 0, wood);
+    // (someone's prim is on the maps past 7.5 m from corner to corner: the
+    // east wall leaves its door at one end instead of two short pieces)
+    for (along, across, length, quarter) in [
+        (0.0, 4.4, 12.0, false),
+        (0.0, -4.4, 12.0, false),
+        (-5.9, 0.0, 9.0, true),
+        (5.9, -1.0, 7.0, true),
+        (-1.0, 0.0, 8.6, true),
+    ] {
+        let facing = if quarter { turn + 90.0 } else { turn };
+        add(cube, within(along, across), 0.2, facing, Vec3::new(length, 0.2, 3.0), 0, stone);
+    }
+    add(cube, house, 3.5, turn, Vec3::new(12.6, 9.6, 0.25), 0, wood);
+    // the path, the tower and the trees
+    add(cube, (9.0, -7.0), 0.0, -24.0, Vec3::new(24.0, 2.0, 0.1), 0, stone);
+    add(drum, (17.0, 13.0), 0.0, 0.0, Vec3::new(7.0, 7.0, 12.0), 0, stone);
+    add(ball, (-27.0, 24.0), 2.0, 0.0, Vec3::splat(5.0), 0, leaf);
+    add(ball, (-20.0, 27.0), 2.5, 0.0, Vec3::splat(5.5), 0, leaf);
+    // ours, and our group's
+    let (ours, group) = (OBJECT_YOU_OWNER, OBJECT_YOU_OWNER | OBJECT_GROUP_OWNED);
+    add(cube, (-9.0, -11.0), 0.0, 12.0, Vec3::new(4.0, 2.4, 1.5), ours, [0.4, 0.8, 0.9, 1.0]);
+    add(drum, (-3.0, -14.0), 0.0, 0.0, Vec3::new(2.0, 2.0, 1.0), ours, [0.4, 0.8, 0.9, 1.0]);
+    add(
+        cube,
+        (19.0, -1.0),
+        0.0,
+        -30.0,
+        Vec3::new(3.5, 3.5, 2.0),
+        group,
+        [0.9, 0.6, 0.95, 1.0],
+    );
+    // the kinds the map's options accent, and a phantom shed
+    add(cube, (5.0, -16.0), 0.0, 0.0, Vec3::splat(1.0), SCRIPTED, [1.0, 0.6, 0.2, 1.0]);
+    add(
+        ball,
+        (9.0, 16.0),
+        0.0,
+        0.0,
+        Vec3::splat(1.5),
+        FLAGS_USE_PHYSICS,
+        [0.4, 0.9, 0.5, 1.0],
+    );
+    add(
+        cube,
+        (-24.0, -6.0),
+        0.0,
+        35.0,
+        Vec3::new(9.0, 6.0, 4.0),
+        FLAGS_PHANTOM,
+        [0.8, 0.8, 0.9, 0.5],
+    );
+    // a sky platform: a ghost over everything
+    add(cube, (22.0, 22.0), 30.0, 0.0, Vec3::new(60.0, 60.0, 0.5), 0, stone);
+    // a cabin: a floor of 5 m and its four walls linked to it, the east
+    // one short for the door. No part is large alone, the whole is: the
+    // maps draw the parts of a large object (ObjectStore::map_part)
+    add(cube, (-37.0, 5.0), 0.0, -12.0, Vec3::new(5.0, 5.0, 0.2), 0, wood);
+    let floor = MINIMAP_PRIM_IDS.start + objects.len() as u32 - 1;
+    for (along, across, length, quarter) in [
+        (0.0, 2.4, 5.0, false),
+        (0.0, -2.4, 5.0, false),
+        (-2.4, 0.0, 5.0, true),
+        (2.4, -1.0, 3.0, true),
+    ] {
+        let mut wall = prim(
+            MINIMAP_PRIM_IDS.start + objects.len() as u32,
+            Vec3::new(along, across, 1.35),
+            Quat::from_rotation_z(if quarter { std::f32::consts::FRAC_PI_2 } else { 0.0 }),
+            Vec3::new(length, 0.2, 2.5),
+            cube,
+            te(stone, 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        );
+        wall.parent_id = floor;
+        wall.update_flags &= !OBJECT_YOU_OWNER;
+        objects.push(wall);
+    }
+    NetEvent::ObjectUpdates { handle: HANDLE, objects }
+}
+
+/// AURORA_DEMO_MAP=mini,marks,voice: the friend level with us and the
+/// resident beside them speak in turn, a few words then a pause, for the
+/// ring the maps draw around the dot of who speaks.
+pub fn minimap_voice(levels: &mut std::collections::HashMap<Uuid, (f32, bool)>, time: f64) {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let on = ON.get_or_init(|| std::env::var("AURORA_DEMO_MAP").is_ok_and(|words| words.split(',').any(|word| word.trim() == "voice")));
+    if !*on {
+        return;
+    }
+    let time = time as f32;
+    for (turn, id) in [DEMO_FRIEND, u(0x327711)].into_iter().enumerate() {
+        let speaking = (time * 0.2 + turn as f32 * 0.5).fract() < 0.55;
+        let level = if speaking {
+            0.3 + 0.35 * (time * 7.0 + turn as f32).sin().abs()
+        } else {
+            0.0
+        };
+        levels.insert(id, (level, speaking));
+    }
+}
+
+/// The local ids of `minimap_prim_event`'s objects.
+const MINIMAP_PRIM_IDS: std::ops::Range<u32> = 9800..9840;
+
+#[cfg(test)]
+mod minimap_prim_tests {
+    use super::*;
+
+    /// Every kind the maps tell apart is there, near the centre, the roof
+    /// over our head and the platform far above it.
+    #[test]
+    fn the_prims_scenario_holds_every_kind_of_prim_the_maps_tell_apart() {
+        use crate::ui::context::flags::{OBJECT_GROUP_OWNED, OBJECT_YOU_OWNER, SCRIPTED};
+        let center = Vec3::new(132.0, 126.0, 22.0);
+        let NetEvent::ObjectUpdates { handle, objects } = minimap_prim_event(center) else {
+            panic!("object updates expected");
+        };
+        assert_eq!(handle, HANDLE);
+        assert!(
+            objects
+                .iter()
+                .all(|o| MINIMAP_PRIM_IDS.contains(&o.local_id) && o.pcode == LL_PCODE_VOLUME)
+        );
+        let ids: std::collections::HashSet<u32> = objects.iter().map(|o| o.local_id).collect();
+        assert_eq!(ids.len(), objects.len());
+        let count = |keep: &dyn Fn(&ObjectUpdate) -> bool| objects.iter().filter(|o| keep(o)).count();
+        let owner = |o: &ObjectUpdate| o.update_flags & (OBJECT_YOU_OWNER | OBJECT_GROUP_OWNED);
+        assert_eq!(count(&|o| owner(o) == OBJECT_YOU_OWNER), 2);
+        assert_eq!(count(&|o| owner(o) == (OBJECT_YOU_OWNER | OBJECT_GROUP_OWNED)), 1);
+        assert_eq!(count(&|o| o.update_flags & SCRIPTED != 0), 1);
+        assert_eq!(count(&|o| o.update_flags & crate::build::edits::FLAGS_USE_PHYSICS != 0), 1);
+        assert_eq!(count(&|o| o.update_flags & crate::build::edits::FLAGS_PHANTOM != 0), 1);
+        assert_eq!(count(&|o| o.volume.profile.curve_type == LL_PCODE_PROFILE_CIRCLE), 2);
+        assert_eq!(count(&|o| o.volume.profile.curve_type == LL_PCODE_PROFILE_CIRCLE_HALF), 3);
+        // the cabin: four walls linked to its floor, none large enough
+        // alone for the maps, the five of them spanning more than that
+        let walls: Vec<&ObjectUpdate> = objects.iter().filter(|o| o.parent_id != 0).collect();
+        assert_eq!(walls.len(), 4);
+        let floor = objects
+            .iter()
+            .find(|o| o.local_id == walls[0].parent_id)
+            .expect("the cabin's floor");
+        assert!(walls.iter().all(|o| o.parent_id == floor.local_id && owner(o) == 0));
+        assert!(
+            walls
+                .iter()
+                .chain([&floor])
+                .all(|o| o.scale.length() <= 7.5 && o.scale.length() > 1.5)
+        );
+        let across = walls
+            .iter()
+            .map(|o| o.position.truncate().length() + o.scale.x * 0.5)
+            .fold(0.0, f32::max);
+        assert!(across * 2.0 > 7.5);
+        // someone's other objects are all large enough for the maps
+        let others = |o: &ObjectUpdate| {
+            owner(o) == 0
+                && o.update_flags & (SCRIPTED | crate::build::edits::FLAGS_USE_PHYSICS) == 0
+                && o.parent_id == 0
+                && o.local_id != floor.local_id
+        };
+        assert!(objects.iter().filter(|o| others(o)).all(|o| o.scale.length() > 7.5));
+        // the roof starts over our head, the platform far above it
+        let overhead = count(&|o| o.parent_id == 0 && o.position.z - o.scale.z * 0.5 > center.z + 2.0);
+        assert_eq!(overhead, 2);
+        let roots = || objects.iter().filter(|o| o.parent_id == 0);
+        assert!(roots().all(|o| o.position.truncate().distance(center.truncate()) < 45.0));
+    }
+}
+
+#[cfg(test)]
+mod minimap_mark_tests {
+    use super::*;
+
+    /// Three friends of the demo's list and three others, each trio level
+    /// with us, above and below, every height known.
+    #[test]
+    fn the_marks_scenario_places_a_friend_and_another_resident_at_each_height() {
+        let center = Vec3::new(132.0, 126.0, 22.0);
+        let NetEvent::CoarseLocations { handle, positions } = minimap_mark_event(center) else {
+            panic!("coarse locations expected");
+        };
+        assert_eq!(handle, HANDLE);
+        let side = |z: f32| ((z - center.z) / 7.0).clamp(-1.0, 1.0) as i32;
+        let sides: Vec<(bool, i32)> = positions
+            .iter()
+            .map(|(id, pos)| ((100..104).any(|n| u(n) == *id), side(pos.z)))
+            .collect();
+        assert_eq!(sides, [(true, 0), (true, 1), (true, -1), (false, 0), (false, 1), (false, -1)]);
+        assert!(positions.iter().all(|(_, pos)| pos.z > 0.0 && pos.z < 1020.0));
+        assert!(positions.iter().all(|(_, pos)| pos.truncate().distance(center.truncate()) < 20.0));
+    }
+}
+
 #[cfg(test)]
 mod minimap_name_tests {
     use super::*;
@@ -3678,6 +3973,8 @@ fn demo_folder(f: Uuid, owner: Uuid) -> aurora_net::inventory::FolderContents {
 }
 
 pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
+    // AURORA_DEMO_CHATLOG=service:recvim: the service keeps what we send Nova
+    chatlog::keep_sent(cmd);
     if let aurora_net::NetCommand::FetchInventoryOrphans { request } = cmd {
         let contents = if std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode == "lost") {
             crate::world::inventory::demo::lost_reply(DEMO_AGENT)
@@ -5107,8 +5404,16 @@ pub fn face_mapping_events() -> Vec<NetEvent> {
     events
 }
 
-/// AURORA_DEMO_BAN: the south-east lot (x >= 192 m, y < 64 m) is banned.
-pub fn ban_collision() -> NetEvent {
+/// AURORA_DEMO_BAN: the south-east lot (x >= 192 m, y < 64 m) refuses the
+/// agent: banned from it, or `group` (not in its group), `list` (not on its
+/// access list), `pass` (not on its list, and it sells passes).
+pub fn ban_collision(mode: &str) -> NetEvent {
+    let (kind, use_pass) = match mode.split(':').next().unwrap_or_default() {
+        "group" => (2, false),
+        "list" => (3, false),
+        "pass" => (3, true),
+        _ => (1, false),
+    };
     let mut bitmap = vec![0u8; 64 * 64 / 8];
     for j in 0..16usize {
         for i in 48..64usize {
@@ -5118,10 +5423,17 @@ pub fn ban_collision() -> NetEvent {
     }
     NetEvent::ParcelCollision {
         handle: HANDLE,
-        kind: 1,
-        use_pass: false,
+        kind,
+        use_pass,
         bitmap,
     }
+}
+
+/// AURORA_DEMO_BAN=<reason>:<metres>: how far above where it stands our
+/// avatar is put in flight, along the wall.
+pub fn ban_lift(mode: &str) -> Option<f32> {
+    let metres = mode.split_once(':')?.1.trim().parse::<f32>().ok()?;
+    (metres.is_finite() && metres > 0.0).then(|| metres.min(4000.0))
 }
 
 /// Offline world map: (grid x, grid y, name, access).
@@ -9407,6 +9719,7 @@ pub fn lights_events(n: u32) -> Vec<NetEvent> {
 /// mesh whose single face holds `n` strand cards hanging around the back of
 /// the head, overlapping in a shuffled order, their strands fading softly
 /// (#935: the triangles of one face, not drawn back to front).
+/// AURORA_DEMO_HAIR_CARDS=<n>,long: they hang to the waist.
 /// AURORA_DEMO_HAIR_CARDS=<n>,layered: the cards of a hair as it is made:
 /// listed from the head outwards, the inner ones dark, the outer ones light,
 /// strands mostly opaque with a short soft edge and nothing between them,
@@ -9433,6 +9746,8 @@ pub struct HairDemo {
     pub cards: u32,
     pub layered: bool,
     pub outer_first: bool,
+    /// Whether they hang to the waist.
+    pub long: bool,
     pub sheer: bool,
     pub soft_mask: bool,
 }
@@ -9444,6 +9759,7 @@ pub fn hair_demo() -> Option<HairDemo> {
     let cards_args: Vec<&str> = cards_args.collect();
     let layered = cards > 0 && cards_args.contains(&"layered");
     let outer_first = layered && cards_args.contains(&"outer");
+    let long = cards > 0 && cards_args.contains(&"long");
     let sheer = std::env::var("AURORA_DEMO_SHEER").is_ok_and(|v| v.trim() == "1") || sheer_skin().is_some();
     let soft_mask = std::env::var("AURORA_DEMO_SOFT_MASK").is_ok_and(|v| v.trim() == "1");
     let demo = match std::env::var("AURORA_DEMO_HAIR").ok() {
@@ -9459,6 +9775,7 @@ pub fn hair_demo() -> Option<HairDemo> {
         cards,
         layered,
         outer_first,
+        long,
         sheer,
         soft_mask,
         ..demo
@@ -9479,6 +9796,7 @@ fn hair_demo_from(v: &str) -> HairDemo {
         cards: 0,
         layered: false,
         outer_first: false,
+        long: false,
         sheer: false,
         soft_mask: false,
     }

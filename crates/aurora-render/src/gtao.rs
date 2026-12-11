@@ -36,7 +36,9 @@
 //! (`scene_copy`, reprojected) gathered on a visibility bitmask with a
 //! thickness per sample (Therrien et al. 2023), blurred like the occlusion
 //! into `Targets::indirect`, which the shading adds to the diffuse light
-//! (`screen_indirect` in common.wgsl). The occlusion stays the main pass's:
+//! (`screen_indirect` in common.wgsl). A photo, drawn into targets of its
+//! own, reads the view's last frame, kept for it (`Gtao::keep_screen`). The
+//! occlusion stays the main pass's:
 //! the same image with the light on or off. `AURORA_SSIL=0|1|alt`
 //! overrides the setting (`alt`: on every other second).
 
@@ -535,6 +537,48 @@ pub(crate) fn mip_count(w: u32, h: u32) -> u32 {
     (32 - w.max(h).max(1).leading_zeros()).min(MIP_LEVELS)
 }
 
+/// The view's last lit frame, kept through a photo (`Gtao::keep_screen`).
+struct KeptScreen {
+    view: wgpu::TextureView,
+    clip_from_world: Mat4,
+}
+
+/// Where a frame's indirect light reads the lit colour it bounces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Lit {
+    /// The frame before, in the targets' own scene copy.
+    Previous,
+    /// The view's last frame, drawn with this camera, kept for new targets.
+    Kept(Mat4),
+    /// Nowhere: no bounce light.
+    None,
+}
+
+impl Lit {
+    /// `drawn`: the targets have had a frame, so that their scene copy holds
+    /// it; `cube_face`: a face of a 360° capture, where that frame is the
+    /// face before and the kept one shows a part of the round view only.
+    fn choose(drawn: bool, cube_face: bool, kept: Option<Mat4>) -> Self {
+        match kept {
+            _ if cube_face => Lit::None,
+            _ if drawn => Lit::Previous,
+            Some(clip_from_world) => Lit::Kept(clip_from_world),
+            None => Lit::None,
+        }
+    }
+
+    /// The matrix that takes the pass's view space, seen through `view`, to
+    /// the frame read; `previous` is the frame before's camera.
+    pub(crate) fn reprojection(self, view: Mat4, previous: Mat4) -> Mat4 {
+        match self {
+            Lit::Previous => reprojection(view, previous),
+            Lit::Kept(clip_from_world) => reprojection(view, clip_from_world),
+            // (no point lands in it: gtao.wgsl `previous_radiance`)
+            Lit::None => Mat4::ZERO,
+        }
+    }
+}
+
 /// Pipelines and the constants buffer, made once.
 pub(crate) struct Gtao {
     prefilter0: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
@@ -557,6 +601,9 @@ pub(crate) struct Gtao {
     /// During a photo frame, the whole photo's size: the targets' half
     /// resolution follows it, the same in every tile.
     pub(crate) photo: Option<(u32, u32)>,
+    /// What the indirect light of a photo, and of the view's first frame
+    /// after one, bounces.
+    kept: Option<KeptScreen>,
 }
 
 /// One turn of the occlusion's blur.
@@ -573,6 +620,8 @@ enum Blur {
 /// The screen-space indirect light's targets and bind groups.
 pub(crate) struct IndirectTargets {
     main: wgpu::BindGroup,
+    /// `main` reading the kept screen, for the targets' first frame.
+    main_kept: Option<wgpu::BindGroup>,
     /// In order; the last one writes `result` (at half resolution the
     /// half-resolution light, which `upsample` takes to `result`).
     denoise: Vec<(wgpu::BindGroup, bool)>,
@@ -608,6 +657,8 @@ pub(crate) struct Targets {
     history: History,
     /// This frame's history target, when it accumulates (set by `write`).
     accumulate: Option<usize>,
+    /// A frame has been drawn with them (set by `lit`).
+    drawn: bool,
     /// The visibility in `.r` and the view-space bent normal in `.gba`
     /// (0..1), sampled by the shading.
     pub result: wgpu::TextureView,
@@ -819,6 +870,7 @@ impl Gtao {
             }),
             context: None,
             photo: None,
+            kept: None,
             no_context: device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("gtao no photo context"),
@@ -1054,10 +1106,14 @@ impl Gtao {
             let result = full_texture("gtao light", LIGHT_FORMAT);
             let low = q.half_res.then(|| view(texture("gtao light half", LIGHT_FORMAT, 1)));
             let blurred = low.as_ref().unwrap_or(&result);
-            let main = group(
-                &self.main_bitmask.1,
-                &[(4, &all_mips), (11, &normals), (13, scene), (14, &light[0]), (21, context)],
-            );
+            let main_reading = |scene| {
+                group(
+                    &self.main_bitmask.1,
+                    &[(4, &all_mips), (11, &normals), (13, scene), (14, &light[0]), (21, context)],
+                )
+            };
+            let main = main_reading(scene);
+            let main_kept = self.kept.as_ref().map(|k| main_reading(&k.view));
             // four turns more than the occlusion's blur: one bounce from a few
             // samples is grainy, and the light has no sharp detail to keep
             let il_passes = passes + INDIRECT_EXTRA_BLUR;
@@ -1076,6 +1132,7 @@ impl Gtao {
                 .map(|low| group(&self.upsample_il.1, &[(1, depth), (4, &all_mips), (10, low), (20, &result)]));
             IndirectTargets {
                 main,
+                main_kept,
                 denoise,
                 upsample,
                 result,
@@ -1101,14 +1158,48 @@ impl Gtao {
             full,
             history: History::default(),
             accumulate: None,
+            drawn: false,
             result,
             normals,
             indirect,
         }
     }
 
+    /// Before a photo's targets are made: keeps `scene_copy`, the view's last
+    /// lit frame, and the camera it was drawn with, for the photo's indirect
+    /// light (its own scene copy holds nothing yet). The first call of a
+    /// photo counts (its tiles follow one another with no frame of the view
+    /// between them); nothing is kept unless the view's frame, drawn with
+    /// `t`, had the indirect light's targets.
+    pub(crate) fn keep_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, clip_from_world: Mat4) {
+        if self.kept.is_none() && t.drawn && t.indirect.is_some() {
+            self.kept = Some(KeptScreen {
+                view: scene_copy.clone(),
+                clip_from_world,
+            });
+        }
+    }
+
+    /// After a frame of the view: the screen kept for a photo is let go.
+    pub(crate) fn release_screen(&mut self) {
+        self.kept = None;
+    }
+
+    /// Where this frame's indirect light reads the lit colour, once a frame
+    /// before [`Gtao::write`].
+    pub(crate) fn lit(&self, t: &mut Targets, cube_face: bool) -> Lit {
+        let drawn = std::mem::replace(&mut t.drawn, true);
+        let kept = t.indirect.as_mut().and_then(|il| {
+            if drawn {
+                il.main_kept = None;
+            }
+            il.main_kept.as_ref().and(self.kept.as_ref())
+        });
+        Lit::choose(drawn, cube_face, kept.map(|k| k.clip_from_world))
+    }
+
     /// The constants of this frame (before the encoder runs): `proj` its
-    /// projection, `reproj` from [`reprojection`], `intensity` the indirect
+    /// projection, `reproj` from [`Lit::reprojection`], `intensity` the indirect
     /// light's strength, `frame` what it knows of the frames before,
     /// `normals` the view when the depth prepass draws the mesh normals,
     /// `photo` a photo tile's part of the photo (`photo_part`), `context`
@@ -1165,7 +1256,7 @@ impl Gtao {
         let il = t.indirect.as_ref().filter(|_| indirect);
         if let Some(il) = il {
             pass.set_pipeline(&self.main_bitmask.0);
-            pass.set_bind_group(0, &il.main, &[]);
+            pass.set_bind_group(0, il.main_kept.as_ref().unwrap_or(&il.main), &[]);
             dispatch(&mut pass, groups(t.size));
         }
         let denoise = match t.accumulate {
@@ -1371,6 +1462,25 @@ mod tests {
         let mut h = History::default();
         h.next(frame(u64::MAX, true, true));
         assert_eq!(h.next(frame(0, true, true)), Some((1, true)));
+    }
+
+    /// #3451: a photo is drawn into new targets, whose scene copy holds
+    /// nothing yet: its bounce light is read from the view's last frame.
+    #[test]
+    fn new_targets_take_their_bounce_light_from_the_kept_frame() {
+        let view = Mat4::from_translation(glam::Vec3::X);
+        assert_eq!(Lit::choose(true, false, Some(view)), Lit::Previous, "the view, frame after frame");
+        assert_eq!(Lit::choose(true, false, None), Lit::Previous);
+        assert_eq!(
+            Lit::choose(false, false, Some(view)),
+            Lit::Kept(view),
+            "a photo, or the view's first frame after one"
+        );
+        assert_eq!(Lit::choose(false, false, None), Lit::None, "nothing drawn yet");
+        // a 360° capture's faces share their targets: the scene copy of the
+        // second holds the first, which looked elsewhere
+        assert_eq!(Lit::choose(false, true, Some(view)), Lit::None);
+        assert_eq!(Lit::choose(true, true, Some(view)), Lit::None);
     }
 
     #[test]

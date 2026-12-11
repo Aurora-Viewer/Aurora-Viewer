@@ -88,6 +88,7 @@ mod list_index;
 pub(crate) mod live_morphs;
 pub mod loading;
 pub mod lod_fade;
+mod lod_hold;
 mod lod_watch;
 pub mod mat_changes;
 pub mod mesh_bytes;
@@ -507,6 +508,10 @@ pub struct ObjGpu {
     pub material_ids: Vec<Uuid>,
     pub geom: Option<GeomKey>,
     pub wanted_geom: Option<GeomKey>,
+    /// The level as uploaded it shows while the generated geometry it
+    /// wants is not made yet (`Scene::stand_in`, lod_hold.rs); `geom` once
+    /// bound.
+    pub stand_in: Option<GeomKey>,
     pub lod: u8,
     pub center: Vec3,
     pub radius: f32,
@@ -613,12 +618,20 @@ impl ObjGpu {
     }
 
     /// Its wanted geometry is bound, or the sphere placeholder stands in
-    /// for a sculpt whose map is missing (nothing more is coming).
+    /// for a sculpt whose map is missing (nothing more is coming), or the
+    /// level as uploaded for a generated one made later (`stand_in`: the
+    /// object is shown, as with the setting off).
     pub fn geometry_built(&self) -> bool {
         match (self.wanted_geom, self.geom) {
             (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l })) => hash == h && lod == l,
-            (wanted, geom) => wanted.is_none_or(|k| geom == Some(k)) && self.sculpt_wait.is_none(),
+            (wanted, geom) => (wanted.is_none_or(|k| geom == Some(k)) || self.stands_in()) && self.sculpt_wait.is_none(),
         }
+    }
+
+    /// It draws the level as uploaded while the generated geometry it
+    /// wants is not made yet (`stand_in`): shown, as with the setting off.
+    pub fn stands_in(&self) -> bool {
+        self.stand_in.is_some() && self.geom == self.stand_in
     }
 
     /// Culling sphere: the bounds, or for an avatar its posed body (2.5 m
@@ -1288,6 +1301,8 @@ pub struct Scene {
     pub rez: rez::Rez,
     /// The objects whose level of detail is fading (lod_fade.rs).
     pub lod_fade: lod_fade::LodFades,
+    /// Holds the generated levels of detail back while the scene loads.
+    lod_hold: lod_hold::LodHold,
     /// The bakes drawn: the last good one while a new one loads.
     shown_bakes: shown_bakes::ShownBakes,
     /// Hide loading avatars (shown as clouds) until they are complete.
@@ -2391,6 +2406,7 @@ impl Scene {
             loading: Default::default(),
             rez: Default::default(),
             lod_fade: Default::default(),
+            lod_hold: lod_hold::LodHold::new(),
             shown_bakes: Default::default(),
             hide_loading: true,
             loading_bars: true,
@@ -2889,6 +2905,8 @@ impl Scene {
                         self.geom_pending = self.geom_pending.saturating_sub(1);
                     }
                 }
+                JobResult::GeometrySame { key } => self.geometry_same(key),
+                JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
                 JobResult::Material { id, material } => self.materials.on_material(id, material),
@@ -2996,6 +3014,7 @@ impl Scene {
         }
         g.morph_pending = false;
         g.wanted_geom = None;
+        g.stand_in = None;
         g.material_ids.clear();
     }
 
@@ -3557,7 +3576,7 @@ impl Scene {
             && !o.is_avatar()
             && let Some((heave, tilt, pivot)) = world.water_ride.pose(&o.full_id)
         {
-            // (turned about its hull's centre, where the sea was read)
+            // (turned about its waterline under its hull's middle)
             let (p, r) = crate::movement::water_ride::place(p, r, heave, tilt, pivot);
             return Some((p, r, hud));
         }
@@ -4806,6 +4825,7 @@ impl Scene {
         }
         let previous_geom = self.gpu[idx].geom;
         let mut bind_new = None;
+        let mut stand_in = None;
         if let Some(k @ GeomKey::Grass { .. }) = wanted {
             self.request_grass(renderer, world, idx, k, pos);
         }
@@ -4820,10 +4840,18 @@ impl Scene {
                 if self.gpu[idx].geom != Some(k) {
                     bind_new = Some(k);
                 }
+            } else if let Some(shown) = self.stand_in(k, self.gpu[idx].geom) {
+                // a generated level not made yet: the level as uploaded
+                // meanwhile (lod_hold.rs)
+                stand_in = Some(shown);
+                if self.gpu[idx].geom != Some(shown) && world.objects.get(idx).is_some_and(|obj| self.request_geom(shown, obj, need)) {
+                    bind_new = Some(shown);
+                }
             } else if self.geom_failed(&k) {
                 // fall back to any other LOD already loaded
             }
         }
+        self.gpu[idx].stand_in = stand_in;
         if let Some(st) = sculpt_wait {
             // sculpt textures are fetched at full resolution and kept on the CPU
             if !self.gpu[idx].tex_ids.contains(&st) {
@@ -7098,6 +7126,8 @@ impl Scene {
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
+        // (after the visit: what was asked for at this frame counts)
+        self.hold_generated_levels(Instant::now());
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
         self.materials.update(&self.jobs, &net.fetcher, va);
@@ -7668,9 +7698,20 @@ impl Scene {
         }
     }
 
-    /// Animated eyes relative to the avatar root, before its world transform.
-    /// Camera placement can then apply the hover-camera preference directly.
+    /// The animated left system eye relative to the avatar root, before its
+    /// world transform: the mouselook camera's eye point
+    /// (`anim::Controller::camera_eye_pos`, LLVOAvatar::mHeadOffset), never
+    /// the Bento eyes of a mesh head, which the look-at line follows
+    /// (`eyes_world`). Camera placement can then apply the hover-camera
+    /// preference directly.
     pub fn eyes_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
+        Some(self.motions.get(id)?.camera_eye_pos()? - world.avatar_lib.pelvis)
+    }
+
+    /// The animated point between the eyes relative to the avatar root,
+    /// before its world transform: the standing mouselook eye of "Attach the
+    /// camera between the eyes" (`FrameInput::eye_midpoint`).
+    pub fn eyes_midpoint_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
         Some(self.motions.get(id)?.eyes_pos()? - world.avatar_lib.pelvis)
     }
 
@@ -9213,7 +9254,7 @@ mod tests {
             });
             let now = now + std::time::Duration::from_secs(i as u64);
             scene.update_poses(&mut world, Vec3::ZERO, now);
-            let eyes = scene.eyes_world(&world, &owner, now).expect("posed eyes");
+            let eyes = scene.joint_world(&world, &owner, "mEyeLeft", now).expect("posed left eye");
             let input = FrameInput {
                 dt: 1.0,
                 now,
@@ -9221,6 +9262,7 @@ mod tests {
                 build_mode: false,
                 edit_tracking: None,
                 eye_offset: scene.eyes_offset(&world, &owner),
+                eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
                 follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
                 head_offset: scene.head_offset(&world, &owner),
                 draw_distance: 128.0,
@@ -9234,7 +9276,7 @@ mod tests {
             let aim = camera.forward();
             settings.mouselook_follow_eyes = true;
             camera.update(&mut world, &settings, &input);
-            assert!(camera.position.abs_diff_eq(eyes, 2e-5), "follow the actual posed midpoint");
+            assert!(camera.position.abs_diff_eq(eyes, 2e-5), "follow the actual posed left eye");
             assert!(camera.forward().abs_diff_eq(aim, 2e-5), "head motion must not rotate the camera");
             settings.mouselook_follow_eyes = false;
             if let Some(previous) = previous {
@@ -9242,6 +9284,118 @@ mod tests {
             }
             previous = Some(eyes);
         }
+    }
+
+    #[test]
+    fn seated_mouselook_follows_the_left_system_eye_raised_by_the_seat() {
+        use crate::camera::{Camera, CameraSettings, FrameInput};
+
+        // A vehicle's sit animation raises only the left system eye to its
+        // periscope; the right one and the Bento eyes stay in the head
+        // (#4606). The midpoint of the two system eyes would rise half way.
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for frame in [650, 700] {
+            for event in crate::camera::demo::sit_events("sit-ml-periscope", frame) {
+                if let NetEvent::ObjectUpdates { handle, .. } = &event {
+                    world.main_region = Some(*handle);
+                }
+                world.apply(event);
+            }
+        }
+        let owner = world.agent_id;
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        scene.palette_base(owner);
+        let mut seat = crate::demo::seat_animation();
+        seat.ease_in = 0.0;
+        scene
+            .anims
+            .insert(crate::demo::SEAT_ANIM, Arc::new(anim::BoundAnim::bind(seat, &lib.rig)));
+        scene.anims.insert(
+            crate::demo::PERISCOPE_ANIM,
+            Arc::new(anim::BoundAnim::bind(crate::demo::periscope_animation(&lib.rig), &lib.rig)),
+        );
+        let now = Instant::now() + std::time::Duration::from_secs(1);
+        scene.update_poses(&mut world, Vec3::ZERO, now);
+        let head = scene.head_offset(&world, &owner).expect("posed head");
+        let eyes = scene.eyes_offset(&world, &owner).expect("posed left eye");
+        assert!(eyes.z - head.z > 1.4, "the camera follows the raised left eye: {eyes} / {head}");
+        // the look-at line keeps the eyes of the head (the Bento ones)
+        let look = scene.eyes_world(&world, &owner, now).expect("look-at eyes");
+        let head_world = scene.head_world(&world, &owner, now).expect("head");
+        assert!(look.distance(head_world) < 0.3, "{look} / {head_world}");
+
+        let settings = CameraSettings::default();
+        let mut camera = Camera::default();
+        camera.change_to_mouselook(&mut world.agent, &settings, false);
+        let input = FrameInput {
+            dt: 1.0,
+            now,
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: Some(eyes),
+            eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
+            follow_joint_offset: None,
+            head_offset: Some(head),
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 1.0,
+        };
+        camera.update(&mut world, &settings, &input);
+        assert!(camera.position.z - head_world.z > 1.4, "{} / {head_world}", camera.position);
+    }
+
+    #[test]
+    fn standing_eye_following_keeps_the_point_between_the_eyes() {
+        use crate::camera::{Camera, CameraSettings, FrameInput};
+
+        // "Attach the camera between the eyes" is Aurora's own option: the
+        // Legacy Viewer's standing camera takes no eye X/Y, so the left
+        // system eye of the seated path (#4606) does not apply to it
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for event in crate::demo::events() {
+            if let NetEvent::ObjectUpdates { handle, .. } = &event {
+                world.main_region = Some(*handle);
+            }
+            world.apply(event);
+        }
+        assert!(!world.agent.is_sitting());
+        let owner = world.agent_id;
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        scene.palette_base(owner);
+        let now = Instant::now();
+        scene.update_poses(&mut world, Vec3::ZERO, now);
+        let left = scene.joint_world(&world, &owner, "mEyeLeft", now).expect("left eye");
+        let right = scene.joint_world(&world, &owner, "mEyeRight", now).expect("right eye");
+        let between = (left + right) * 0.5;
+        assert!(left.distance(between) > 0.02, "{left} / {between}");
+        let settings = CameraSettings {
+            mouselook_follow_eyes: true,
+            hover_affects_camera: true,
+            ..Default::default()
+        };
+        let mut camera = Camera::default();
+        camera.change_to_mouselook(&mut world.agent, &settings, false);
+        let input = FrameInput {
+            dt: 1.0,
+            now,
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: scene.eyes_offset(&world, &owner),
+            eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
+            follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
+            head_offset: scene.head_offset(&world, &owner),
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 1.0,
+        };
+        camera.update(&mut world, &settings, &input);
+        assert!(camera.position.abs_diff_eq(between, 2e-4), "{} / {between}", camera.position);
     }
 
     #[test]
@@ -9273,7 +9427,7 @@ mod tests {
         assert!(world.agent.ground_sit && !world.agent.seated);
         let now = Instant::now();
         scene.update_poses(&mut world, Vec3::ZERO, now);
-        let eyes = scene.eyes_world(&world, &owner, now).unwrap();
+        let eyes = scene.joint_world(&world, &owner, "mEyeLeft", now).unwrap();
         let mut settings = CameraSettings {
             hover_affects_camera: true,
             ..Default::default()
@@ -9287,6 +9441,7 @@ mod tests {
             build_mode: false,
             edit_tracking: None,
             eye_offset: scene.eyes_offset(&world, &owner),
+            eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
             follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
             head_offset: scene.head_offset(&world, &owner),
             draw_distance: 128.0,

@@ -1187,6 +1187,13 @@ fn fs_depth_contact_normal(in: DepthMaskOut, @builtin(front_facing) front: bool)
     return depth_normal(in.normal, front, in.motion_cur, in.motion_prev, normal_composition(records[in.record]));
 }
 
+// The pipeline that draws the furthest see-through rigged surface of each
+// pixel, before the solid ones, in place of the nearest (`fs_sky_layer`).
+override FAR_LAYER: bool = false;
+// The least opacity that surface has (a hair's own faint edges tell nothing
+// of what it hangs before).
+const FAR_LAYER_ALPHA: f32 = 0.1;
+
 // The nearest fading surface that needs its own probe lighting. This
 // target has its own depth test; the opaque background keeps its lighting.
 @fragment
@@ -1202,6 +1209,14 @@ fn fs_sky_layer(in: DepthMaskOut, @builtin(front_facing) front: bool) -> @locati
     if (!skinned && (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA)) { discard; }
     let texture_mean = sample_tex_level(rec.tex.x, in.uv, 32.0).a;
     let fiber = skinned && texture_mean < SCREEN_SOLID_ALPHA && traced_mode(TRACED_BLEND_DEPTH);
+    if (FAR_LAYER) {
+        if (!fiber || raw < FAR_LAYER_ALPHA) { discard; }
+        // (none of those a solid surface hides)
+        let uv = in.motion_cur.xy / in.motion_cur.w * vec2<f32>(0.5, -0.5) + 0.5;
+        let size = vec2<i32>(textureDimensions(solid_depth));
+        let solid = textureLoad(solid_depth, clamp(vec2<i32>(uv * vec2<f32>(size)), vec2<i32>(0), size - 1), 0);
+        if (in.clip.z < solid) { discard; }
+    }
     if (!fiber) {
         if (raw >= 1.0 || rec.base_color.a <= SCREEN_BLEND_ALPHA) { discard; }
         let alpha = receiver_coverage(rec, in.uv, raw);
@@ -2770,6 +2785,7 @@ fn shade_material(in: VsOut, m: Material) -> Shaded {
     layer_sun = vec4<f32>(1.0);
     fiber_direct = false;
     layer_confidence = 0.0;
+    layer_lamp_share = 0.0;
     if ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) {
         let in_depth = (frame_light_mode_z() & BLEND_SCREEN_DEPTH) != 0u;
         let coverage = receiver_coverage(rec, in.uv, m.color.a);

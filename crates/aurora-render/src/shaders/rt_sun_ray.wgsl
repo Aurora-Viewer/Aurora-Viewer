@@ -86,7 +86,7 @@ fn sun_ray(
     // meets the same panes.
     let own_ray = curved || apart;
     glass_rode = !own_ray;
-    let ray = RayDesc(flags, select(SOLID | GLASS, SOLID, own_ray), 0.0, reach, origin, dir);
+    let ray = RayDesc(flags, select(SOLID | GLASS, SOLID, own_ray) | STRANDS, 0.0, reach, origin, dir);
     // the masked and blended layers lying on the pixel's surface cast
     // nothing on it, as in the shadow maps (rt_view.wgsl `lies_on`); none
     // for a curved pixel, turned from the sun
@@ -130,8 +130,7 @@ fn sun_ray(
                 glass *= glass_passes(c, false, dir);
             }
         }
-        // the moving faces are the posed level's (a pane being carried);
-        // worn glass is not traced yet
+        // the moving faces are the posed level's (a pane being carried)
         if (posed) {
             rayQueryInitialize(&rq, posed_tlas, pane);
             while (rayQueryProceed(&rq)) {
@@ -173,11 +172,18 @@ fn glass_tile_counts(id: vec2<u32>, frame: u32) -> bool {
 }
 
 fn sun_meets(c: RayIntersection, posed: bool, dir: vec3<f32>, flat: vec3<f32>, lying: f32, curved: bool, glass: ptr<function, vec3<f32>>) -> bool {
-    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE || lies_on(c, posed, dir, flat, lying)) {
+    if (c.kind != RAY_QUERY_INTERSECTION_TRIANGLE) {
         return false;
     }
     let h = hit_of(posed, c.instance_custom_data, c.geometry_index, c.primitive_index);
-    if ((record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u) {
+    let blended = (record_vec(h.record, RECORD_FLAGS).x & FLAG_ALPHA_BLEND) != 0u;
+    if (blended && is_strand(h)) {
+        return strand_stops(c, h, lying);
+    }
+    if (lies_on(c, posed, dir, flat, lying)) {
+        return false;
+    }
+    if (blended) {
         *glass *= glass_passes(c, posed, dir);
         glass_weighed += 1u;
         return false;

@@ -706,6 +706,13 @@ pub struct Refusals {
     /// targets are remade, since a required target can refuse right after.
     said: bool,
     extras: Backoff,
+    /// The water's scene copy (`Targets::water_copy`), an extra with a wait
+    /// of its own: a full-size texture, tried before the others in a
+    /// frame, it would keep them waiting on its refusals while they fit.
+    water_copy: Backoff,
+    /// When a render target or a required target was last refused
+    /// ([`Self::required_quiet`]).
+    required_refused: Option<Instant>,
 }
 
 impl Refusals {
@@ -716,6 +723,7 @@ impl Refusals {
 
     /// The render targets were refused; true the first time (to say so).
     pub fn targets_failed(&mut self, now: Instant) -> bool {
+        self.required_refused = Some(now);
         let first = !self.said;
         self.said = true;
         self.targets = true;
@@ -740,6 +748,7 @@ impl Refusals {
         if !refused {
             return false;
         }
+        self.required_refused = Some(now);
         let first = !self.said;
         self.said = true;
         self.targets = true;
@@ -758,6 +767,19 @@ impl Refusals {
         back
     }
 
+    /// No render target or required target refused for `quiet`: a large
+    /// extra that may be what left them no room waits that long after
+    /// (`Targets::water_copy`), so they are made first.
+    pub fn required_quiet(&self, now: Instant, quiet: std::time::Duration) -> bool {
+        self.required_refused.is_none_or(|at| now.duration_since(at) >= quiet)
+    }
+
+    /// The last refusal of a render target or required target `old` knew
+    /// of, kept by these refusals of a renderer made in its place.
+    pub fn keep_required(&mut self, old: &Refusals) {
+        self.required_refused = self.required_refused.max(old.required_refused);
+    }
+
     /// An extra may be made now.
     pub fn extras_ready(&self, now: Instant) -> bool {
         self.extras.ready(now)
@@ -766,21 +788,37 @@ impl Refusals {
     /// The outcome of an extra made on first use; true the first time it
     /// is refused (to say so).
     pub fn extra(&mut self, refused: bool, now: Instant) -> bool {
-        if !refused {
-            self.extras.succeeded();
-            return false;
-        }
-        // Nothing tried for a whole wait after it was due: no extra was
-        // needed meanwhile, and the memory may have come back and gone
-        // again. Without a success to clear it, a refusal then went
-        // unsaid and waited twice as long as a first one.
-        if self.extras.next.is_some_and(|due| now >= due + self.extras.wait) {
-            self.extras.succeeded();
-        }
-        let first = !self.extras.waiting();
-        self.extras.failed_try(now);
-        first
+        extra_outcome(&mut self.extras, refused, now)
     }
+
+    /// The water's scene copy may be made now (`Self::water_copy`).
+    pub fn water_copy_ready(&self, now: Instant) -> bool {
+        self.water_copy.ready(now)
+    }
+
+    /// The outcome of the water's scene copy, as [`Self::extra`]'s but on
+    /// its own wait: the other extras are not kept waiting by it.
+    pub fn water_copy(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.water_copy, refused, now)
+    }
+}
+
+/// The outcome of an extra on `wait`; true the first time it is refused.
+fn extra_outcome(wait: &mut Backoff, refused: bool, now: Instant) -> bool {
+    if !refused {
+        wait.succeeded();
+        return false;
+    }
+    // Nothing tried for a whole wait after it was due: no extra was
+    // needed meanwhile, and the memory may have come back and gone
+    // again. Without a success to clear it, a refusal then went
+    // unsaid and waited twice as long as a first one.
+    if wait.next.is_some_and(|due| now >= due + wait.wait) {
+        wait.succeeded();
+    }
+    let first = !wait.waiting();
+    wait.failed_try(now);
+    first
 }
 
 /// Grow a buffer whose contents the caller uploads again in full. Retain
@@ -1125,6 +1163,53 @@ mod tests {
         assert!(r.targets_failed(t6));
         assert!(r.targets_due(t6 + s(2)));
         assert!(!r.targets_failed(t6 + s(1)));
+    }
+
+    #[test]
+    fn the_water_copy_waits_apart_from_the_other_extras() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // the copy refused: it waits, the other extras do not
+        assert!(r.water_copy(true, t0), "said the first time");
+        assert!(!r.water_copy_ready(t0 + s(1)));
+        assert!(r.extras_ready(t0 + s(1)));
+        // an extra refused: the copy's wait is its own
+        assert!(r.extra(true, t0 + s(1)));
+        assert!(!r.extras_ready(t0 + s(2)));
+        assert!(r.water_copy_ready(t0 + s(2)));
+        // refused again when due: not said again, the wait doubles
+        assert!(!r.water_copy(true, t0 + s(2)));
+        assert!(!r.water_copy_ready(t0 + s(5)));
+        assert!(r.water_copy_ready(t0 + s(6)));
+        // made: no wait left
+        assert!(!r.water_copy(false, t0 + s(6)));
+        assert!(r.water_copy_ready(t0 + s(6)));
+    }
+
+    #[test]
+    fn a_large_extra_waits_after_a_required_refusal() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        assert!(r.required_quiet(t0, s(60)), "nothing refused yet");
+        // a required target refused, then made: the quiet runs from the refusal
+        r.first_use(true, t0);
+        r.targets_made();
+        assert!(!r.required_quiet(t0 + s(59), s(60)));
+        assert!(r.required_quiet(t0 + s(60), s(60)));
+        // the render targets refused (a resize) start it again
+        r.targets_failed(t0 + s(70));
+        assert!(!r.required_quiet(t0 + s(100), s(60)));
+        assert!(r.required_quiet(t0 + s(130), s(60)));
+        // an extra's refusal does not
+        r.extra(true, t0 + s(140));
+        assert!(r.required_quiet(t0 + s(140), s(60)));
+        // a renderer made in its place keeps the last one
+        let mut fresh = Refusals::default();
+        fresh.keep_required(&r);
+        assert!(!fresh.required_quiet(t0 + s(100), s(60)));
+        assert!(fresh.required_quiet(t0 + s(130), s(60)));
     }
 
     #[test]
