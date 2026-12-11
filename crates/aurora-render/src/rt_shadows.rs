@@ -5051,7 +5051,16 @@ pub(crate) fn source(parts: &[&str]) -> String {
         include_str!("shaders/rt_common.wgsl")
     );
     for part in parts {
-        src.push_str(part);
+        // A screen bounce traces the same lights as hit_direct, but with its
+        // existing query. Expand the shared selection in both scopes to keep
+        // the two arrays of rays and contributions local to their caller.
+        if let Some((before, after)) = part.split_once("/*HIT_LIGHT_PLAN*/") {
+            src.push_str(before);
+            src.push_str(include_str!("shaders/rt_hit_plan.wgsl"));
+            src.push_str(after);
+        } else {
+            src.push_str(part);
+        }
         src.push('\n');
     }
     src
@@ -9404,7 +9413,7 @@ mod tests {
             src[start..end].to_string()
         };
         let (from, to) = ("const MAX_PROBES: u32", "    probes: array<Probe, MAX_PROBES>,\n};");
-        assert_eq!(block(RT_PROBES, from, to), block(include_str!("shaders/common.wgsl"), from, to));
+        assert_eq!(block(RT_PROBES, from, to), block(crate::common_wgsl(), from, to));
     }
 
     /// The traced copy of a face with live morphs (the system avatar's lip
@@ -9417,7 +9426,7 @@ mod tests {
     #[test]
     fn rt_shadows_the_posed_faces_take_their_live_morphs() {
         let rt = include_str!("shaders/rt_common.wgsl");
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         let line = "fn palette_vector(i: u32) -> vec4<f32> { return palettes[i >> 2u][i & 3u]; }";
         assert!(rt.contains(line) && object.contains(line));
         assert!(rt.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
@@ -9446,7 +9455,7 @@ mod tests {
             src[start..end].to_string()
         };
         let rt = include_str!("shaders/rt_common.wgsl");
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         for (from, to) in [
             ("fn planar_st(", "\n}"),
             ("fn ll_xform(", "\n}"),
@@ -9454,7 +9463,7 @@ mod tests {
         ] {
             assert_eq!(block(rt, from, to), block(object, from, to), "{from}");
         }
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         for flag in ["FLAG_PBR", "FLAG_PLANAR", "FLAG_TEX_ANIM", "FLAG_ALPHA_BLEND"] {
             let line = format!("const {flag}: u32 = ");
             assert_eq!(block(rt, &line, ";"), block(common, &line, ";"), "{flag}");
@@ -9641,7 +9650,9 @@ mod tests {
     /// Vulkan 1.4 device with ray queries (`spirv_fix::writer_options`).
     #[test]
     fn rt_shaders_have_no_null_ray_query() {
+        const OP_TYPE_POINTER: u32 = 32;
         const OP_CONSTANT_NULL: u32 = 46;
+        const OP_VARIABLE: u32 = 59;
         const OP_TYPE_RAY_QUERY: u32 = 4472;
         let vulkan_1_4 = (1 << 22) | (4 << 12);
         let facts = crate::spirv_fix::VulkanFacts {
@@ -9718,11 +9729,17 @@ mod tests {
                     // the instructions after the 5-word header: word count in the
                     // high half of their first word, opcode in the low half
                     let (mut ray_query, mut at) = (None, 5);
+                    let mut query_pointer = None;
+                    let mut queries = 0;
                     while at < words.len() {
                         let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
                         assert!(count > 0, "{name} {}: a broken instruction", entry.name);
                         if op == OP_TYPE_RAY_QUERY {
                             ray_query = Some(words[at + 1]);
+                        } else if op == OP_TYPE_POINTER && Some(words[at + 3]) == ray_query {
+                            query_pointer = Some(words[at + 1]);
+                        } else if op == OP_VARIABLE && Some(words[at + 1]) == query_pointer {
+                            queries += 1;
                         }
                         assert!(
                             !(op == OP_CONSTANT_NULL && Some(words[at + 1]) == ray_query),
@@ -9730,6 +9747,11 @@ mod tests {
                             entry.name
                         );
                         at += count;
+                    }
+                    // The compiled pass has one query for the entire bounce and
+                    // one in follows for a previous hit on a moving surface.
+                    if entry.name == "cs_gi" {
+                        assert_eq!(queries, 2, "{name}: screen bounce with snow={snow}");
                     }
                 }
             }
@@ -9831,6 +9853,7 @@ mod tests {
             ("rt_common", common),
             ("rt_lights", include_str!("shaders/rt_lights.wgsl")),
             ("rt_light", RT_LIGHT),
+            ("rt_hit_plan", include_str!("shaders/rt_hit_plan.wgsl")),
             ("rt_view", RT_VIEW),
             ("rt_gi", include_str!("shaders/rt_gi.wgsl")),
             ("rt_reflect", include_str!("shaders/rt_reflect.wgsl")),
@@ -11675,7 +11698,7 @@ mod tests {
     #[test]
     fn rt_shadows_the_fiber_table_is_the_shaders() {
         let gi = include_str!("shaders/rt_gi.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let slots = format!("const FIBER_SLOTS: u32 = {FIBER_SLOTS}u;");
         assert!(gi.contains(&slots) && common.contains(&slots));
         assert!(common.contains(&format!("const FIBER_PROBES: u32 = {FIBER_PROBES}u;")));
@@ -11809,6 +11832,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn the_shares_pooling_takes_the_dots_and_keeps_an_edge() {
+        let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;

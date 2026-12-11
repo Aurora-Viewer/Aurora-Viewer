@@ -162,6 +162,7 @@ fn gi_note(kind: u32) {}
 fn gi_note_add(kind: u32, n: u32) {}
 fn gi_count_start(pass_index: u32, group: vec3<u32>) {}
 fn gi_count_flush() {}
+fn gi_note_candidate(c: RayIntersection) {}
 fn gi_probe_ray(origin: vec3<f32>, dir: vec3<f32>, reach: f32) -> bool {
     return unblocked(origin, dir, reach, false);
 }

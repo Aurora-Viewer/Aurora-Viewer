@@ -121,31 +121,6 @@ mod layer {
     pub const LABEL: u8 = 7;
 }
 
-/// Why the parcel refuses the agent (LLViewerParcelMgr::mCollisionBanned,
-/// BA_*). renderCollisionSegments has two looks: the pass image when the
-/// parcel sells passes and the agent is only missing from its access list,
-/// the blocked image for the rest. Aurora tells the four cases apart.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Reason {
-    Banned,
-    Group,
-    List,
-    Pass,
-}
-
-impl Reason {
-    /// `kind`: 1 banned, 2 not in the group, 3 not on the access list;
-    /// `use_pass`: PF_USE_PASS_LIST.
-    pub fn of(kind: u8, use_pass: bool) -> Self {
-        match kind {
-            1 => Self::Banned,
-            2 => Self::Group,
-            _ if use_pass => Self::Pass,
-            _ => Self::List,
-        }
-    }
-}
-
 /// The pictures the pieces are drawn with (`art.rs`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Art {
@@ -691,18 +666,6 @@ mod tests {
         corners
             .iter()
             .fold((f32::MAX, f32::MIN), |(low, high), c| (low.min(c.z), high.max(c.z)))
-    }
-
-    #[test]
-    fn the_reason_follows_the_collision_and_the_pass_list() {
-        assert_eq!(Reason::of(1, false), Reason::Banned);
-        // a ban stays a ban on a parcel that sells passes
-        assert_eq!(Reason::of(1, true), Reason::Banned);
-        assert_eq!(Reason::of(2, false), Reason::Group);
-        assert_eq!(Reason::of(2, true), Reason::Group);
-        assert_eq!(Reason::of(3, false), Reason::List);
-        // the pass look only when the agent is just missing from the list
-        assert_eq!(Reason::of(3, true), Reason::Pass);
     }
 
     #[test]

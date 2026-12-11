@@ -23,9 +23,9 @@ fn pbr_terrain_samples_all_layers_maps_and_triplanar_normals_on_gpu() {
         return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("terrain GPU device");
-    let common = include_str!("shaders/common.wgsl");
-    let env = include_str!("shaders/env.wgsl");
-    let object = include_str!("shaders/object.wgsl");
+    let common = crate::common_wgsl();
+    let env = crate::env_wgsl();
+    let object = crate::object_wgsl();
     let declaration = |source: &str, name: &str| {
         let start = source.find(&format!("struct {name} {{")).unwrap();
         let end = source[start..].find("};").unwrap() + start + 2;
@@ -513,9 +513,9 @@ fn pbr_terrain_shadow_depth_and_paintmap_holes_agree_on_gpu() {
         return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("terrain masks GPU");
-    let common = include_str!("shaders/common.wgsl");
-    let env = include_str!("shaders/env.wgsl");
-    let object = include_str!("shaders/object.wgsl");
+    let common = crate::common_wgsl();
+    let env = crate::env_wgsl();
+    let object = crate::object_wgsl();
     let structure = |source: &str, name: &str| {
         let start = source.find(&format!("struct {name} {{")).unwrap();
         let end = source[start..].find("};").unwrap() + start + 2;
