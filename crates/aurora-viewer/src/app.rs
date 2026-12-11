@@ -12512,6 +12512,12 @@ impl App {
             {
                 self.world.apply(event);
             }
+            // AURORA_DEMO_CHATLOG=restore:echo: one message by both paths (#6319)
+            if self.demo {
+                for event in crate::demo::chatlog::restore_echo_events(self.frame_count, self.world.agent_id) {
+                    self.world.apply(event);
+                }
+            }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
             if self.demo
                 && let Some(event) = crate::demo::chatlog::recvim_burst(self.world.agent_id)
@@ -26228,6 +26234,9 @@ impl ApplicationHandler for App {
                 }
                 match mode {
                     Mode::Restore => {
+                        if let Some(dir) = self.world.chat_log.dir() {
+                            chatlog::clear_restore_echo(dir, self.world.agent_id);
+                        }
                         chatlog::seed_restore(&mut self.world);
                         self.world.restore_open_ims(true);
                     }

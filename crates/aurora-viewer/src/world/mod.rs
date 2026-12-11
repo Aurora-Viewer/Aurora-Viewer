@@ -261,6 +261,8 @@ mod flash_tests;
 #[cfg(test)]
 mod god_mode_tests;
 #[cfg(test)]
+mod group_echo_tests;
+#[cfg(test)]
 mod group_notice_tests;
 #[cfg(test)]
 mod last_speaker_tests;
