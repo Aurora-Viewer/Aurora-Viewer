@@ -304,7 +304,9 @@ fn main() -> anyhow::Result<()> {
     logging::drain(logging::DRAIN_WAIT);
     crash::finished(result.is_ok());
     // on Linux, ended here without the libraries' exit handlers, where the
-    // NVIDIA driver crashed after the session was marked closed
+    // NVIDIA driver crashed after the session was marked closed; on Windows
+    // too once a lost device of Virtual Desktop's runtime was kept, where a
+    // close ended with a fast fail in the runtime (#5440)
     crash::end_process(result)
 }
 
