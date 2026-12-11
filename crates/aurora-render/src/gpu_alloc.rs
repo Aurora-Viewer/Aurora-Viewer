@@ -706,6 +706,10 @@ pub struct Refusals {
     /// targets are remade, since a required target can refuse right after.
     said: bool,
     extras: Backoff,
+    /// The water's scene copy (`Targets::water_copy`), an extra with a wait
+    /// of its own: a full-size texture, tried before the others in a
+    /// frame, it would keep them waiting on its refusals while they fit.
+    water_copy: Backoff,
     /// When a render target or a required target was last refused
     /// ([`Self::required_quiet`]).
     required_refused: Option<Instant>,
@@ -784,21 +788,37 @@ impl Refusals {
     /// The outcome of an extra made on first use; true the first time it
     /// is refused (to say so).
     pub fn extra(&mut self, refused: bool, now: Instant) -> bool {
-        if !refused {
-            self.extras.succeeded();
-            return false;
-        }
-        // Nothing tried for a whole wait after it was due: no extra was
-        // needed meanwhile, and the memory may have come back and gone
-        // again. Without a success to clear it, a refusal then went
-        // unsaid and waited twice as long as a first one.
-        if self.extras.next.is_some_and(|due| now >= due + self.extras.wait) {
-            self.extras.succeeded();
-        }
-        let first = !self.extras.waiting();
-        self.extras.failed_try(now);
-        first
+        extra_outcome(&mut self.extras, refused, now)
     }
+
+    /// The water's scene copy may be made now (`Self::water_copy`).
+    pub fn water_copy_ready(&self, now: Instant) -> bool {
+        self.water_copy.ready(now)
+    }
+
+    /// The outcome of the water's scene copy, as [`Self::extra`]'s but on
+    /// its own wait: the other extras are not kept waiting by it.
+    pub fn water_copy(&mut self, refused: bool, now: Instant) -> bool {
+        extra_outcome(&mut self.water_copy, refused, now)
+    }
+}
+
+/// The outcome of an extra on `wait`; true the first time it is refused.
+fn extra_outcome(wait: &mut Backoff, refused: bool, now: Instant) -> bool {
+    if !refused {
+        wait.succeeded();
+        return false;
+    }
+    // Nothing tried for a whole wait after it was due: no extra was
+    // needed meanwhile, and the memory may have come back and gone
+    // again. Without a success to clear it, a refusal then went
+    // unsaid and waited twice as long as a first one.
+    if wait.next.is_some_and(|due| now >= due + wait.wait) {
+        wait.succeeded();
+    }
+    let first = !wait.waiting();
+    wait.failed_try(now);
+    first
 }
 
 /// Grow a buffer whose contents the caller uploads again in full. Retain
@@ -1143,6 +1163,28 @@ mod tests {
         assert!(r.targets_failed(t6));
         assert!(r.targets_due(t6 + s(2)));
         assert!(!r.targets_failed(t6 + s(1)));
+    }
+
+    #[test]
+    fn the_water_copy_waits_apart_from_the_other_extras() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut r = Refusals::default();
+        // the copy refused: it waits, the other extras do not
+        assert!(r.water_copy(true, t0), "said the first time");
+        assert!(!r.water_copy_ready(t0 + s(1)));
+        assert!(r.extras_ready(t0 + s(1)));
+        // an extra refused: the copy's wait is its own
+        assert!(r.extra(true, t0 + s(1)));
+        assert!(!r.extras_ready(t0 + s(2)));
+        assert!(r.water_copy_ready(t0 + s(2)));
+        // refused again when due: not said again, the wait doubles
+        assert!(!r.water_copy(true, t0 + s(2)));
+        assert!(!r.water_copy_ready(t0 + s(5)));
+        assert!(r.water_copy_ready(t0 + s(6)));
+        // made: no wait left
+        assert!(!r.water_copy(false, t0 + s(6)));
+        assert!(r.water_copy_ready(t0 + s(6)));
     }
 
     #[test]

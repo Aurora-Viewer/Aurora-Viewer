@@ -10502,6 +10502,13 @@ impl Backend {
     /// when the video memory refused the targets only Ray Reconstruction
     /// reads (`make_targets`).
     fn make_targets_now(&mut self, refuse: bool, size: Option<(u32, u32)>) -> bool {
+        // the water's scene copy let go before the new set is asked for (the
+        // new set has none; the next wet frame makes it again): a full-size
+        // texture would otherwise take room the set may need
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+            self.water_copy_idle = None;
+        }
         self.occlusion.invalidate();
         // the soft shadows' pipelines, made when they are wanted and freed
         // with their masks when they no longer are
@@ -18720,7 +18727,7 @@ impl Backend {
         // the copy may have been what left it no room)
         if water_over_wet
             && self.targets.water_copy.is_none()
-            && self.oom.extras_ready(now)
+            && self.oom.water_copy_ready(now)
             && self.oom.required_quiet(now, WATER_COPY_IDLE)
         {
             let size = self.targets.scene_copy_tex.size();
@@ -18744,9 +18751,14 @@ impl Backend {
             } else {
                 crate::gpu_alloc::scoped(&device, || frame_groups(&self.targets).b_water)
             };
-            let refused = copy_refused || groups_refused;
             // (a lost device's refusals are the device-loss path's)
-            if first_use(&mut self.oom, "water's scene copy", false, refused && !self.lost.get()) {
+            let refused = ((copy_refused || groups_refused) && !self.lost.get()) || crate::gpu_alloc::first_use_refused();
+            // (on a wait of its own: the extras after it in the frame, which
+            // may fit where it does not, are not kept waiting by it)
+            if self.oom.water_copy(refused, now) {
+                log::warn!("water's scene copy: out of video memory, drawn without it for now");
+            }
+            if refused {
                 self.targets.water_copy = None;
             } else {
                 self.groups.b_water = groups;
