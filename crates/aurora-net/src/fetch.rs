@@ -737,7 +737,8 @@ const MESH_WHOLE_XFER_TIMEOUT: Duration = Duration::from_secs(600);
 /// (`scene/meshes.rs` in the viewer), so the range stands for the size: a
 /// bounded range is a small request, a mesh without one may be large. Its
 /// 2 connections for large meshes (`AP_LARGE_MESH`) are left out: every
-/// whole mesh would wait behind them.
+/// whole mesh would wait behind them. What bounds a stalled request here is
+/// [`STALL_TIMEOUT`].
 fn transfer_timeout(kind: HttpKind, range: Option<ByteRange>) -> Duration {
     if kind != HttpKind::Mesh {
         return ASSET_XFER_TIMEOUT;
@@ -749,6 +750,27 @@ fn transfer_timeout(kind: HttpKind, range: Option<ByteRange>) -> Duration {
     }
 
     MESH_WHOLE_XFER_TIMEOUT
+}
+
+/// How long an asset answer may send nothing, headers or body, before the
+/// attempt is given up and tried again.
+///
+/// **Different from the Second Life viewer**, which has no such guard:
+/// llcorehttp sets the transfer and the connect timeouts only
+/// (`_httpoprequest.cpp`, `CURLOPT_TIMEOUT` and `CURLOPT_CONNECTTIMEOUT`),
+/// and the 2 connections of `AP_LARGE_MESH` bound what its stalled large
+/// requests can hold. Here a mesh asked whole has 600 s on any fetch slot:
+/// an answer that stopped arriving (a link that dropped, a PC back from
+/// sleep) would hold its slot for ten minutes. 60 s is what an attempt had
+/// in all before the mesh timeouts: a stalled answer is given up 60 s after
+/// its last byte, and a slow one that still arrives has its whole transfer
+/// timeout.
+pub(crate) const STALL_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The stall guard of the asset client: reqwest's read timeout, which runs
+/// until the headers are there, then starts again at each read of the body.
+pub(crate) fn cut_when_stalled(builder: reqwest::ClientBuilder, stall: Duration) -> reqwest::ClientBuilder {
+    builder.read_timeout(stall)
 }
 
 async fn attempt(http: &reqwest::Client, req: &FetchRequest, attempts: u32, paced: Option<&Paced>) -> Attempt {
@@ -1160,6 +1182,64 @@ mod tests {
         let mut r = r.into_bytes();
         r.extend_from_slice(body);
         r
+    }
+
+    /// A server whose answer stalls: it takes the request, sends `sent`,
+    /// then nothing more, and keeps the connection until the client leaves.
+    async fn serve_stalled(sent: &'static [u8]) -> (String, tokio::task::JoinHandle<()>) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("local server");
+        let base = format!("http://{}", listener.local_addr().expect("local address"));
+        let handle = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.expect("client");
+            let mut request = Vec::new();
+            let mut buf = [0; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = socket.read(&mut buf).await.expect("read request");
+                assert_ne!(n, 0, "incomplete request");
+                request.extend_from_slice(&buf[..n]);
+            }
+            socket.write_all(sent).await.expect("write what the answer has");
+            // the client hangs up when it gives the attempt up
+            while matches!(socket.read(&mut buf).await, Ok(n) if n > 0) {}
+        });
+        (base, handle)
+    }
+
+    /// A mesh asked whole has 600 s to arrive, but an answer that stops
+    /// arriving is given up by the stall guard and tried again, whether it
+    /// stops in its body or never sends its headers.
+    #[tokio::test]
+    async fn a_stalled_answer_is_given_up_long_before_the_transfer_timeout() {
+        let stall = Duration::from_millis(200);
+        let http = cut_when_stalled(reqwest::Client::builder().no_proxy().gzip(false), stall)
+            .build()
+            .expect("HTTP client");
+        let body_stops: &'static [u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nabc";
+        let no_headers: &'static [u8] = b"";
+        for (what, sent) in [("the body stops", body_stops), ("no headers", no_headers)] {
+            let (base, server) = serve_stalled(sent).await;
+            let req = FetchRequest {
+                key: 7,
+                url: format!("{base}/cap/?mesh_id=1"),
+                range: None,
+                priority: 1.0,
+                lane: Lane::Bulk,
+                accept: "application/vnd.ll.mesh",
+            };
+            assert_eq!(
+                transfer_timeout(HttpKind::of_asset(&req.url, req.accept), req.range),
+                MESH_WHOLE_XFER_TIMEOUT,
+                "{what}: a whole mesh, with the longest transfer timeout"
+            );
+            let outcome = tokio::time::timeout(Duration::from_secs(5), attempt(&http, &req, 1, None))
+                .await
+                .unwrap_or_else(|_| panic!("{what}: the attempt still waits after 25 times the stall timeout"));
+            match outcome {
+                Attempt::Retry { why, .. } => assert!(why.contains("timeout"), "{what}: {why}"),
+                Attempt::Done(r) => panic!("{what}: not tried again: {:?}", r.data),
+            }
+            server.await.expect("server");
+        }
     }
 
     fn client() -> reqwest::Client {
