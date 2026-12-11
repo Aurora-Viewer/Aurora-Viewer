@@ -145,7 +145,7 @@ apple-native-keyring-store = { version = "1", features = ["protected"] }
 objc2 = "0.6.5"
 block2 = "0.6.2"
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "block2", "NSString", "NSNotification", "NSOperation", "NSDictionary", "NSValue", "NSData", "NSArray", "NSSet", "NSEnumerator", "NSRange", "NSObjCRuntime", "NSAttributedString"] }
-objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "UIResponder", "UIView", "UIWindow", "UIGeometry", "UIFeedbackGenerator", "UIImpactFeedbackGenerator", "UIPasteboard", "UIDevice", "UIApplication", "UIScene", "UIWindowScene", "UIWindowSceneGeometry", "UIImage", "UIFont", "UITextInput", "UITextInputTraits", "UIPress", "UIPressesEvent", "UIEvent", "UIKey", "UIKeyConstants", "UICommand", "UIMenuElement", "NSText"] }
+objc2-ui-kit = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation", "objc2-core-graphics", "objc2-quartz-core", "UIResponder", "UIView", "UIViewController", "UIWindow", "UIGeometry", "UIFeedbackGenerator", "UIImpactFeedbackGenerator", "UIPasteboard", "UIDevice", "UIApplication", "UIScene", "UIWindowScene", "UIWindowSceneGeometry", "UIImage", "UIFont", "UITextInput", "UITextInputTraits", "UIPress", "UIPressesEvent", "UIEvent", "UIKey", "UIKeyConstants", "UICommand", "UIMenuElement", "NSText"] }
 # The start's cover (ios/cover.rs): Core Animation layers over the window
 # while the renderer's start holds the main thread; already in the tree
 # through wgpu's Metal backend (MIT / Apache-2.0 / Zlib)

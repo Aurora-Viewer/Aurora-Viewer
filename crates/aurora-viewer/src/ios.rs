@@ -134,14 +134,28 @@ fn main_window() -> Option<Retained<UIWindow>> {
 }
 
 /// `window` in `scene`, filling it: a window made at another size keeps that
-/// size in its scene, and winit makes it at the screen's.
+/// size in its scene, and winit makes it at the screen's. A window made
+/// outside of a scene also keeps the safe area of an upright phone, whose
+/// app only runs on its side: its view controller, put in again once it is
+/// in the scene, makes UIKit work it out anew.
 fn join(window: &UIWindow, scene: &UIWindowScene) {
     if window.windowScene().is_some_and(|s| std::ptr::eq(&*s, scene)) {
         return;
     }
+    let controller = window.rootViewController();
+    window.setRootViewController(None);
     window.setWindowScene(Some(scene));
     window.setFrame(scene.effectiveGeometry().coordinateSpace(MainThreadMarker::from(window)).bounds());
+    window.setRootViewController(controller.as_deref());
     window.makeKeyAndVisible();
+    let i = window.safeAreaInsets();
+    log::info!(
+        "iPadOS: the window is in its scene, safe area top {} left {} bottom {} right {}",
+        i.top,
+        i.left,
+        i.bottom,
+        i.right
+    );
 }
 
 /// The audio session plays and records: without a category that records,

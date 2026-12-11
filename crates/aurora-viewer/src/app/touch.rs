@@ -649,9 +649,9 @@ impl App {
         let test = *TEST.get_or_init(|| std::env::var("AURORA_SAFE_AREA").ok().and_then(|v| touch::safe_area(&v)));
         #[cfg(target_os = "ios")]
         {
-            // Every frame: egui-winit reads the insets as the window turns,
-            // before UIKit has its new ones, and egui keeps the last it was
-            // given, the keyboard's too once it is away.
+            // Every frame: egui keeps the last insets it was given, the
+            // keyboard's too once it is away, and egui-winit gives them
+            // only at a few events, unscaled.
             let [top, right, bottom, left] =
                 touch::window_insets(crate::ios::safe_insets(), crate::ios::keyboard_inset(), self.egui_ctx.zoom_factor());
             raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left, right, top, bottom }));
