@@ -17600,3 +17600,7 @@ vehicle-no-region = Aucune région devant
 vehicle-next-region = Région suivante
 vehicle-radar-restricted = Restriction RLVa
 vehicle-radar-risk = ROUTE DE COLLISION
+world-ban-wall-banned = Accès interdit
+world-ban-wall-group = Réservé au groupe
+world-ban-wall-list = Accès sur liste
+world-ban-wall-pass = Pass disponible

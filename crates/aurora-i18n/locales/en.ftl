@@ -17594,3 +17594,7 @@ vehicle-no-region = No region ahead
 vehicle-next-region = Next region
 vehicle-radar-restricted = RLVa restriction
 vehicle-radar-risk = COLLISION COURSE
+world-ban-wall-banned = Access denied
+world-ban-wall-group = Group members only
+world-ban-wall-list = Access list only
+world-ban-wall-pass = Pass available

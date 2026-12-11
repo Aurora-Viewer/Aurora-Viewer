@@ -8096,7 +8096,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
-| `AURORA_DEMO_BAN=1` | Ban lines |
+| `AURORA_DEMO_BAN=1\|group\|list\|pass[:<metres>]` | Ban lines: the wall of a parcel that refuses the avatar, for each reason, from the ground or in flight |
 | `AURORA_DEMO_RESTRICTED=1` | Parcel that forbids everything |
 | `AURORA_DEMO_FREEZE=1` or `<seconds>` | The avatar frozen by an estate manager, then released |
 | `AURORA_DEMO_SIM_CONSOLE=1` or `open` | The region console of estate managers (Advanced › Region console) |
@@ -12959,6 +12959,21 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   (Preferences › Interface › Teleport "Ask before teleporting")
   is disabled; checking the box then "Teleport" disables it in the
   settings of the demo, separate from those of the connected viewer.
+- **`AURORA_DEMO_BAN`**: the south-east lot (x from 192 m, y under 64 m)
+  refuses the avatar and its wall stays shown: `1` banned (red, 5000 m
+  high), `group` not in its group (blue), `list` not on its access list
+  (amber), `pass` not on the list of a parcel that sells passes (green);
+  the last three are 50 m high. Start next to it with
+  `AURORA_DEMO_POS="189,30"`. `:<metres>` after the reason (`group:40`)
+  puts the avatar in flight that far above where it stands, at frame
+  240; the keys fly it up and down the wall too. Look for: the grid lit around the avatar,
+  fixed in the world, which follows the avatar when it flies up; the
+  ribbon at its waist with the reason's icon and words, in the
+  interface's language, read from left to right from both sides of the
+  wall; the line of light on the ground, alone between 7.5 m and 13 m
+  from the wall, then nothing; nothing of a 50 m wall once above it, and
+  its top edge as a bright line; with reduced motion, no pulse and words
+  that stay in place.
 - **`AURORA_DEMO_RESTRICTED=1`**: red parcel icons, damage
   enabled, health at 72%. Voice is forbidden too: the microphone button
   is greyed and does not switch on (its arrow still opens the options);
