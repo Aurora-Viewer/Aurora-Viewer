@@ -454,6 +454,10 @@ layouts and the Open item menu create one folder named after the object,
 retain the shared no-copy move warning and observe actual item arrivals.
 Only selected items are copied; drag and drop keeps its explicit destination.
 This menu command is Aurora's addition to LLFloaterOpenObject's folder copy.
+Deleting from an object's contents, in the editor or the Open window, asks first
+through `build/ui/contents_delete.rs` (Firestorm's DeleteItems question, the
+shared `inventory.confirm_delete` setting); the app draws that question each
+frame, so the Open window has it without the editor.
 
 `aurora-media/src/file_picker.rs` handles CEF's blocking file requests with the
 same `rfd` native picker as the viewer, on a worker. The plugin host polls its

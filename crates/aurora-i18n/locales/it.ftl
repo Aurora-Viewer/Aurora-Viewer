@@ -11241,7 +11241,6 @@ ui-context-do-not-show-again = Non mostrare più
 ui-options-confirm-teleports = Conferma i teleport
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Chiedere conferma prima di teletrasportarsi a un segnaposto, a una voce della cronologia o a un link di teleport
 ui-options-confirm-inventory-delete = Conferma l'eliminazione degli oggetti dell'inventario
-ui-options-confirm-inventory-delete-help = Chiede conferma prima di spostare oggetti nel Cestino. Le eliminazioni definitive dal Cestino chiedono sempre conferma.
 ui-options-warn-hypergrid-suitcase = Avvisa degli oggetti indossati lasciati indietro
 ui-options-warn-hypergrid-suitcase-help = Prima di un teleport Hypergrid, elenca gli oggetti indossati che non sono in My Suitcase: l'altra grid non può caricarli
 ui-hypergrid-suitcase-title = Alcuni oggetti indossati restano qui

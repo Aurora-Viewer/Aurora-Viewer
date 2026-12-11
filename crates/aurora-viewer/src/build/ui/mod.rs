@@ -42,6 +42,7 @@ mod common;
 pub(crate) use common::swatch as texture_swatch;
 mod compact;
 pub(crate) mod contents;
+pub(crate) mod contents_delete;
 pub(crate) mod contents_permissions;
 mod contents_selection;
 mod detach;
@@ -339,6 +340,8 @@ pub struct FloaterState {
     pub group_picker_open: bool,
     pub media_settings: Option<MediaSettingsState>,
     pub confirm: Option<Confirm>,
+    /// Items of an object's contents waiting for the DeleteItems answer.
+    pub contents_delete: Option<contents_delete::ContentsDelete>,
     pub link_error: Option<String>,
     pub picker: TexturePicker,
     pub pick_target: Option<PickTarget>,
@@ -449,6 +452,19 @@ fn press_takes_build_field_focus(ctx: &egui::Context) {
         return;
     }
     ctx.memory_mut(|m| m.surrender_focus(focused));
+}
+
+/// Demo `contents-delete`: Delete on the Contents selection, as the key and
+/// the menu do (`contents_selection::delete_selected`).
+pub(crate) fn demo_delete_contents(tool: &mut BuildTool, world: &World) {
+    if let Some(object) = tool
+        .contents_target(world)
+        .and_then(|idx| world.objects.get(idx))
+        .map(|o| o.full_id)
+    {
+        tool.ui.contents_selection.object = Some(object);
+    }
+    contents_selection::delete_selected(tool, world);
 }
 
 /// Build shortcuts (menu_viewer.xml): Ctrl+B, Ctrl+1..5, delete, duplicate,

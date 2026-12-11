@@ -42,6 +42,7 @@
 //!   contents-multi | contents-rename-ready: show task multi-selection or rename.
 //!   contents-move-many: drop every item into inventory at once (two no-copy
 //!   items share one move warning).
+//!   contents-delete: select two items, then Delete: the DeleteItems question.
 //!   contents-perf: open one object's Contents and its listing, doing
 //!   nothing else; with `AURORA_DEMO_CONTENTS_ITEMS=<n>` the object holds
 //!   `n` items, to profile the list at scale (one against a thousand).
@@ -112,6 +113,8 @@ pub enum Step {
     ContentsSelection(bool),
     /// "New notecard" then "New script" in the Contents tab.
     ContentsNew,
+    /// Delete on the Contents selection: the DeleteItems question opens.
+    ContentsDelete,
     TakeTask(bool),
     /// Every item, selected and dropped together on the inventory root.
     TakeAll,
@@ -642,7 +645,9 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             }
             260 if parts[0] == "contents-move-many" => vec![Step::TakeAll],
             260 if parts[0] == "contents-new" => vec![Step::ContentsNew],
-            260 if !matches!(parts[0], "contents-ready" | "contents-new" | "contents-perf") => {
+            260 if parts[0] == "contents-delete" => vec![Step::ContentsSelection(false)],
+            270 if parts[0] == "contents-delete" => vec![Step::ContentsDelete],
+            260 if !matches!(parts[0], "contents-ready" | "contents-new" | "contents-delete" | "contents-perf") => {
                 vec![Step::TakeTask(parts[0] == "contents-copy")]
             }
             _ => Vec::new(),

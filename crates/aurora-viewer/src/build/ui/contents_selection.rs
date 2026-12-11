@@ -187,10 +187,21 @@ pub(super) fn delete_selected(tool: &mut BuildTool, world: &World) {
     if !valid {
         return;
     }
-    for id in ids {
-        tool.remove_item(world, idx, id);
+    // LLInventoryAction::doToSelected "delete": the DeleteItems question first
+    let name = match &ids[..] {
+        [one] => tool
+            .contents
+            .objects
+            .get(&object)
+            .and_then(|inv| inv.items.iter().find(|it| it.item_id == *one))
+            .map(|it| it.name.clone())
+            .unwrap_or_default(),
+        _ => String::new(),
+    };
+    let delete = super::contents_delete::ContentsDelete::new(object, ids, name, false);
+    if let Some(now) = super::contents_delete::ask(tool, delete) {
+        super::contents_delete::delete_now(tool, world, now.object, &now.items);
     }
-    tool.ui.contents_selection.items.clear();
 }
 
 /// The list owns Delete even when empty/read-only. Dispatch before global

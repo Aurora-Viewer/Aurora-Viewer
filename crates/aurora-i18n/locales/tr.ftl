@@ -11252,7 +11252,6 @@ ui-context-do-not-show-again = Bir daha gösterme
 ui-options-confirm-teleports = Işınlanmaları onayla
 ui-options-ask-before-teleporting-to-a-landmark-a-history-entry = Bir yer imine, geçmiş kaydına veya ışınlama bağlantısına ışınlanmadan önce sor
 ui-options-confirm-inventory-delete = Envanter öğelerini silmeyi onayla
-ui-options-confirm-inventory-delete-help = Öğeleri Çöp'e taşımadan önce sor. Çöp'ten kalıcı silme her zaman sorar.
 ui-options-warn-hypergrid-suitcase = Geride kalan giyili öğeler hakkında uyar
 ui-options-warn-hypergrid-suitcase-help = Bir Hypergrid ışınlanmasından önce My Suitcase içinde olmayan giyili öğeleri adlandırır: diğer grid bunları yükleyemez
 ui-hypergrid-suitcase-title = Giydiklerinizin bir kısmı burada kalıyor

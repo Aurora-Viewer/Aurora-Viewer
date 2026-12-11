@@ -36,6 +36,9 @@ fn fixture() -> (Inspector, uuid::Uuid, Vec<uuid::Uuid>) {
         inspector.show(vec![]);
     }
     inspector.tool.out.clear();
+    // the keyboard routing below deletes at once; the DeleteItems question
+    // has its own tests (contents_delete_asks_first…)
+    inspector.tool.confirm_contents_delete = false;
     (inspector, object, ids)
 }
 
@@ -296,6 +299,61 @@ fn contents_delete_removes_only_selected_items_and_repeated_keys_never_delete_th
     key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
     assert_eq!(removed(&inspector).len(), 2);
     assert_no_object_delete(&inspector);
+}
+
+/// LLInventoryAction::doToSelected "delete": the DeleteItems question
+/// before anything leaves the object, then only the confirmed items go.
+#[test]
+fn contents_delete_asks_first_and_removes_the_items_only_once_confirmed() {
+    let (mut inspector, object, ids) = fixture();
+    inspector.tool.confirm_contents_delete = true;
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    click(&mut inspector, 2, egui::Modifiers::CTRL);
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert!(removed(&inspector).is_empty(), "nothing removed before the answer");
+    assert_no_object_delete(&inspector);
+    let pending = inspector.tool.ui.contents_delete.clone().expect("the question is asked");
+    assert_eq!(
+        (pending.object, pending.items.clone(), pending.open_window),
+        (object, vec![ids[0], ids[2]], false)
+    );
+    // the context menu's Delete asks the same question, never deletes directly
+    inspector.tool.ui.contents_delete = None;
+    click(&mut inspector, 1, egui::Modifiers::NONE);
+    click_text(&mut inspector, "Entry 001", egui::Modifiers::NONE, egui::PointerButton::Secondary);
+    click_text(
+        &mut inspector,
+        aurora_i18n::tr!("common-delete"),
+        egui::Modifiers::NONE,
+        egui::PointerButton::Primary,
+    );
+    assert!(removed(&inspector).is_empty());
+    let single = inspector.tool.ui.contents_delete.take().expect("the menu asks too");
+    assert_eq!((single.items.clone(), single.name.as_str()), (vec![ids[1]], "Entry 001"));
+    // confirmed: only the items still listed go, and the selection empties
+    inspector
+        .tool
+        .contents
+        .objects
+        .get_mut(&object)
+        .unwrap()
+        .items
+        .retain(|it| it.item_id != ids[2]);
+    super::super::super::contents_delete::delete_now(&mut inspector.tool, &inspector.world, object, &pending.items);
+    assert_eq!(removed(&inspector), [ids[0]]);
+    assert!(inspector.tool.ui.contents_selection.items.is_empty());
+    assert_no_object_delete(&inspector);
+}
+
+/// No modify right on the object: a confirmed question removes nothing.
+#[test]
+fn contents_confirmed_delete_still_needs_the_right_to_modify_the_object() {
+    let (mut inspector, object, ids) = fixture();
+    inspector.tool.props.get_mut(&object).unwrap().owner_mask &= !perm::MODIFY;
+    let idx = inspector.world.objects.index_of_uuid(&object).unwrap();
+    inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MODIFY;
+    super::super::super::contents_delete::delete_now(&mut inspector.tool, &inspector.world, object, &ids);
+    assert!(removed(&inspector).is_empty());
 }
 
 #[test]
