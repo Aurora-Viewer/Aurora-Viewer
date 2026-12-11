@@ -1506,6 +1506,37 @@ mod tests {
         total
     }
 
+    /// The waves' test stays a function of its own on Metal, called and not
+    /// copied into each fragment that takes fog: Apple's compiler crashed
+    /// (XPC_ERROR_CONNECTION_INTERRUPTED) on some of those fragments with
+    /// the waves' code in them, and the ones it took drew slower. naga
+    /// writes a function whose name ends in `_noinline` so, in our fork.
+    #[test]
+    fn the_waves_test_is_never_inlined_on_metal() {
+        use naga::back::msl;
+        let module = parsed(&crate::renderer::scene_shader_source(
+            wgpu::Features::empty(),
+            crate::shader_paths::ShaderPaths::ALL,
+        ));
+        let info = naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+            .validate(&module)
+            .expect("the scene's module is valid");
+        let entry = module.entry_points.iter().find(|e| e.name == "fs_opaque").expect("fs_opaque");
+        let options = msl::Options {
+            lang_version: (3, 0),
+            fake_missing_bindings: true,
+            ..Default::default()
+        };
+        let pipeline = msl::PipelineOptions {
+            entry_point: Some((entry.stage, entry.name.clone())),
+            ..Default::default()
+        };
+        let (module, info) =
+            naga::back::pipeline_constants::process_overrides(&module, &info, None, &Default::default()).expect("the constants' defaults");
+        let (text, _) = msl::write_string(&module, &info, &options, &pipeline).expect("Metal's shader");
+        assert!(text.contains("__attribute__((noinline)) bool water_fx_under_waves_noinline("));
+    }
+
     /// The wind's waves (`water_fx_wave`, some 1,900 lines once inlined) are
     /// worked out where a fragment asks whether the water fogs it
     /// (`water_fogs_source`). The test is asked once for a point and the wave
@@ -1527,7 +1558,7 @@ mod tests {
         let (wave, _) = named("water_fx_wave");
         let mut known = std::collections::HashMap::new();
         for name in [
-            "water_fx_under_waves",
+            "water_fx_under_waves_noinline",
             "water_fogs_source",
             "apply_fog",
             "shade_material",
