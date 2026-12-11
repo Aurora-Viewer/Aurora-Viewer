@@ -12733,6 +12733,10 @@ impl Backend {
         if let (Some(rt), Some(t)) = (&mut self.rt, &self.targets.rt) {
             rt.hold_screen(t, &self.targets.scene_copy, &self.targets.depth_ss);
         }
+        // and so does its screen-space one
+        if let (Some(t), Some(clip_from_world)) = (&self.targets.gtao, self.prev_view_proj) {
+            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world);
+        }
         self.config.width = s.width;
         self.config.height = s.height;
         // (a run of captures drawn without Ray Reconstruction's guides
@@ -15357,7 +15361,8 @@ impl Backend {
                 previous_camera: self.prev_view_proj.is_some(),
             };
             let normals = self.gtao_normals_now.then_some(f.view);
-            let reproj = crate::gtao::reprojection(f.view, prev);
+            let lit = self.gtao.lit(t, self.cube_step.is_some());
+            let reproj = lit.reprojection(f.view, prev);
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
             self.gtao
@@ -15374,6 +15379,9 @@ impl Backend {
                 params: [500.0, samples, 200.0, 0.3],
             };
             self.queue.write_buffer(&self.ssao.buffer, 0, bytemuck::bytes_of(&u));
+        }
+        if self.snapshot_window.is_none() {
+            self.gtao.release_screen();
         }
 
         // ---- particles
