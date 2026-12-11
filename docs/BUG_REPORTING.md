@@ -115,14 +115,16 @@ What each part tells the one who fixes it:
   watcher outlives the viewer, a kernel line `Killed process <pid>` of the
   out-of-memory killer, for the session's own process and among the kernel
   records read for "OS GPU reset records" (`journalctl`, or `dmesg` when
-  the journal gives no kernel line),
+  the journal gives no kernel line and the system has not restarted since),
   makes it read "seen in the kernel log: the out-of-memory killer ended the
-  viewer", "at its memory limit (control group)" when the kernel names one;
-  after a restart only the session's own boot is read, and the kernel line
-  stays local. No such line says nothing: the journal may be unreadable to
-  the user with `dmesg` restricted, the line pushed out by 1,000 later kernel lines or outside the
-  window, the viewer in a container with its own process numbers, and
-  systemd-oomd's kills are not kernel lines.
+  viewer", "at its memory limit (control group)" when the kernel names one.
+  After a restart only the journal is read, up to the next boot's start,
+  and with systemd 251 or later only the session's own boot; the kernel
+  line stays local. No such line says nothing: the journal may be
+  unreadable to the user with `dmesg` restricted, the line pushed out by
+  1,000 later kernel lines or outside the window, the viewer in a container
+  with its own process numbers, and systemd-oomd's kills are not kernel
+  lines.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows
@@ -188,7 +190,7 @@ What each part tells the one who fixes it:
   something): what the operating system noted of a GPU reset from two
   minutes before to five minutes after the session's end. Linux: the kernel
   lines of a GPU driver (`journalctl`, or `dmesg` when the journal gives
-  no kernel line), published as fixed
+  no kernel line and the system has not restarted since), published as fixed
   labels (`amdgpu timeout`, `DRM reset`). Windows: Display 4101 and
   LiveKernelEvent 141 / 117 / 1a8, with their times. The row also says
   whether the query worked: collected, partial (one event channel

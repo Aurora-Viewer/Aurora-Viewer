@@ -143,11 +143,13 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
     let journal = result.ok().filter(|output| output.status.success());
     // dmesg too when the journal gave no kernel line: journalctl cannot start
     // (a system without systemd), or the user may not read the system's
-    // journal, where it prints "-- No entries --" and exits 0.
+    // journal, where it prints "-- No entries --" and exits 0. Never after a
+    // restart: dmesg holds the current boot only, and its first second falls
+    // inside a window that ends at that boot's start.
     let read_journal = journal
         .as_ref()
         .is_some_and(|output| has_dated_line(&String::from_utf8_lossy(&output.stdout)));
-    let dmesg = (!read_journal)
+    let dmesg = (!read_journal && restarted.is_none())
         .then(|| output_before(std::process::Command::new("dmesg").args(["--time-format=raw"]), deadline).ok())
         .flatten()
         .filter(|output| output.status.success());
@@ -155,10 +157,7 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
     let (lines, records_capped) = if let Some(output) = dmesg {
         capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
         let text = String::from_utf8_lossy(&output.stdout);
-        // dmesg holds this boot only.
-        if restarted.is_none() {
-            note_oom_kill(dir, dmesg_in_window(&text, boot, since, until), pid);
-        }
+        note_oom_kill(dir, dmesg_in_window(&text, boot, since, until), pid);
         parse_dmesg(&text, boot, since, until)
     } else if let Some(output) = journal {
         capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
@@ -479,9 +478,11 @@ fn has_dated_line(text: &str) -> bool {
 
 /// The id of the boot the session ran in, from the journal's list of boots
 /// (`journalctl --list-boots --output=json`, systemd 251 and later). None
-/// when the list cannot be read: the query then ends at the current boot.
+/// when the list or the current boot's id cannot be read: the query then
+/// ends at the current boot.
 #[cfg(target_os = "linux")]
 fn session_boot_id(unix: u64, deadline: Instant) -> Option<String> {
+    let current = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
     // Half a second at most: the kernel query needs the rest of the budget.
     let deadline = deadline.min(Instant::now() + Duration::from_millis(500));
     let output = output_before(
@@ -492,19 +493,23 @@ fn session_boot_id(unix: u64, deadline: Instant) -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    session_boot(&String::from_utf8_lossy(&output.stdout), unix)
+    session_boot(&String::from_utf8_lossy(&output.stdout), unix, &current)
 }
 
 /// The last boot of the list that started at or before the last sign of
-/// life (`first_entry` in microseconds). Its id is 32 hexadecimal digits;
-/// anything else is not passed to the query.
+/// life (`first_entry` in microseconds), never the current one (`current`,
+/// the kernel's `boot_id`, with dashes): a clock set right only after the
+/// journal started can date the current boot's first entry before the
+/// session's end. Its id is 32 hexadecimal digits; anything else is not
+/// passed to the query.
 #[cfg(target_os = "linux")]
-fn session_boot(list: &str, unix: u64) -> Option<String> {
+fn session_boot(list: &str, unix: u64, current: &str) -> Option<String> {
+    let current: String = current.trim().chars().filter(|c| *c != '-').collect();
     let boots: Vec<serde_json::Value> = serde_json::from_str(list).ok()?;
     boots
         .iter()
         .filter_map(|boot| Some((boot.get("first_entry")?.as_u64()?, boot.get("boot_id")?.as_str()?)))
-        .filter(|(first, _)| first / 1_000_000 <= unix)
+        .filter(|(first, id)| first / 1_000_000 <= unix && !id.eq_ignore_ascii_case(&current))
         .max_by_key(|(first, _)| *first)
         .map(|(_, id)| id)
         .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
@@ -632,13 +637,20 @@ mod tests {
                 {{"index":0,"boot_id":"{c}","first_entry":90000000000,"last_entry":90000000001}}]"#,
             c = "c".repeat(32)
         );
+        let current = "cccccccc-cccc-cccc-cccc-cccccccccccc\n";
         // Two restarts since the last sign of life: the first boot is the session's.
-        assert_eq!(session_boot(&list, 1_000), Some(a));
-        assert_eq!(session_boot(&list, 1_060), Some(b));
-        assert_eq!(session_boot(&list, 100), None);
+        assert_eq!(session_boot(&list, 1_000, current), Some(a.clone()));
+        assert_eq!(session_boot(&list, 1_060, current), Some(b.clone()));
+        assert_eq!(session_boot(&list, 100, current), None);
+        // The current boot dated before the end by a clock set late is never the session's.
+        assert_eq!(session_boot(&list, 90_000_000, current), Some(b));
+        assert_eq!(session_boot(&list, 90_000_000, "dddd"), Some("c".repeat(32)));
         // systemd before 251 prints a table, not JSON; an id that is not one stays out.
-        assert_eq!(session_boot("IDX BOOT ID FIRST ENTRY LAST ENTRY\n  0 5c2c Thu", 1_000), None);
-        assert_eq!(session_boot(r#"[{"boot_id":"-n","first_entry":0}]"#, 1_000), None);
+        assert_eq!(
+            session_boot("IDX BOOT ID FIRST ENTRY LAST ENTRY\n  0 5c2c Thu", 1_000, current),
+            None
+        );
+        assert_eq!(session_boot(r#"[{"boot_id":"-n","first_entry":0}]"#, 1_000, current), None);
     }
 
     #[test]
