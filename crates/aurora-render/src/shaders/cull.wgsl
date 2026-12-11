@@ -117,6 +117,8 @@ const F_SHADOW_STATS: u32 = 64u;
 const F_SHADOW_ALPHA_ALL: u32 = 128u;
 // the shadow map of the probe being captured is drawn this frame
 const F_PROBE_SHADOW: u32 = 256u;
+// one-sided faces cast from their lit side only (shadow_cull::path::SIDES)
+const F_SHADOW_SIDES: u32 = 512u;
 // projector shadow map k is drawn
 const F_SPOT: u32 = 65536u;
 const F_WATER_AIR: u32 = 1024u;
@@ -507,8 +509,11 @@ fn face_mask(i: u32) -> u32 {
     let caster = casts && (fp != PASS_BLEND || rigged || (fl & F_BLEND_CASTS) != 0u);
     if (caster) {
         // fs_shadow only tests the alpha of masked and blended faces: the
-        // others are drawn without a fragment shader
-        let depth_only = (fp == PASS_OPAQUE || fp == PASS_OPAQUE_2S) && (fl & F_SHADOW_ALPHA_ALL) == 0u;
+        // others are drawn without a fragment shader, which culls their
+        // back faces (F_SHADOW_SIDES); a double-sided opaque face casts
+        // from both its sides, through fs_shadow
+        let depth_only = (fp == PASS_OPAQUE || (fp == PASS_OPAQUE_2S && (fl & F_SHADOW_SIDES) == 0u))
+            && (fl & F_SHADOW_ALPHA_ALL) == 0u;
         let bin = select(BIN_SHADOW_ALPHA, BIN_SHADOW, depth_only);
         for (var k = 0u; k < 3u; k++) {
             if (in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r) && !(depth_only && merged_from_finer(k, c, r))) {

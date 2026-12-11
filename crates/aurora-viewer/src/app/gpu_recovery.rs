@@ -73,7 +73,11 @@ impl App {
         // (the device takes a second queue for frame generation's presents
         // only while it is on)
         aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
-        let renderer = Renderer::new(window.clone(), size.width, size.height, self.settings.vsync, &gpu, self.vr_set_up)?;
+        let (vsync, vr) = (self.settings.vsync, self.vr_set_up);
+        let renderer = Renderer::new(window.clone(), size.width, size.height, vsync, &gpu, vr, |info| {
+            self.first_graphics_level(info);
+            self.photo_render_settings()
+        })?;
         log::info!(
             "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {})",
             renderer.info.name,
@@ -83,6 +87,35 @@ impl App {
             renderer.info.timestamps
         );
         Ok(renderer)
+    }
+
+    /// A first launch: the graphics level from the card, like Firestorm's
+    /// recommended settings; the test overrides still win.
+    fn first_graphics_level(&mut self, info: &aurora_render::GpuInfo) {
+        if !std::mem::take(&mut self.settings.new_profile) {
+            return;
+        }
+        let system_mb = {
+            use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+            let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+            Some(system.total_memory() / 1024 / 1024).filter(|&mb| mb > 0)
+        };
+        let level = crate::graphics_presets::Preset::for_machine(info.integrated, info.vram_mb, system_mb);
+        log::info!(
+            "new profile: graphics level {level:?} (integrated {}, video memory {}, system memory {:?} MB)",
+            info.integrated,
+            info.memory_label(),
+            system_mb
+        );
+        level.apply(&mut self.settings);
+        if cfg!(target_os = "macos") && level == crate::graphics_presets::Preset::Medium {
+            // a Mac starts where the Second Life viewer's Mac table puts
+            // Apple GPUs (GPU class 3, MidHigh)
+            crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
+            log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
+        }
+        super::apply_test_overrides(&mut self.settings);
+        self.settings.save();
     }
 
     /// What Preferences › Graphics shows of the GPUs, from the renderer's

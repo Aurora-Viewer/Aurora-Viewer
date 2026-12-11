@@ -44,6 +44,9 @@ struct Metrics {
     /// is raised by. The dock says so (`raise_chat`), for the side bars
     /// (`side_room`).
     chat_raised: Option<(egui::Rangef, f32)>,
+    /// The place island's natural width (`place::natural_width`), 0 while
+    /// the address is hidden.
+    place_natural: f32,
 }
 
 #[derive(Clone)]
@@ -122,6 +125,11 @@ fn system_item(command: &str) -> Option<islands::Item> {
 pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSettings, editing: bool) {
     let shown = ToolbarUi::layout_configuration(ui.ctx());
     let settings = shown.as_deref().unwrap_or(settings);
+    let place_natural = if settings.address_visible.unwrap_or(true) {
+        super::place::natural_width(ui, st)
+    } else {
+        0.0
+    };
     // Side toolbars follow LLToolBarEnums::getOrientation (indra/llui/lltoolbar.cpp).
     // Extending that orientation to conversation icons is a human-requested improvement.
     let mut widths = [
@@ -193,11 +201,18 @@ pub fn prepare(ui: &egui::Ui, p: &Palette, st: &StatusInfo, settings: &ToolbarSe
                 chat_field: false,
                 chat_lift: None,
                 chat_raised: None,
+                place_natural,
             },
         );
         data.insert_temp(slots_id(), Vec::<Slot>::new());
         data.remove_temp::<f32>(Id::unique("bars_favorites_row_bottom"));
     });
+}
+
+/// The place island's natural width, for the navigation block (#5338).
+pub fn place_natural(ctx: &egui::Context) -> f32 {
+    ctx.data(|data| data.get_temp::<Metrics>(metrics_id()))
+        .map_or(0.0, |metrics| metrics.place_natural)
 }
 
 pub fn width(ctx: &egui::Context, command: &str) -> Option<f32> {

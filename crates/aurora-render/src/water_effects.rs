@@ -886,16 +886,14 @@ pub(crate) fn sim_source() -> std::borrow::Cow<'static, str> {
     crate::water_shader_source(&["water_sim.wgsl"], include_str!("shaders/water_sim.wgsl"))
 }
 
-/// The caustics' source (water_spectrum.wgsl, water_caustics.wgsl).
+/// The caustics' source (water_spectrum.wgsl, water_caustics.wgsl):
+/// built once from the spectrum's one copy (lib.rs) and the caustics
+/// file's, so neither is stored twice in the binary.
+static CAUSTICS_SOURCE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{}\n{}", crate::water_spectrum_wgsl(), include_str!("shaders/water_caustics.wgsl")));
+
 pub(crate) fn caustics_source() -> std::borrow::Cow<'static, str> {
-    crate::water_shader_source(
-        &["water_spectrum.wgsl", "water_caustics.wgsl"],
-        concat!(
-            include_str!("shaders/water_spectrum.wgsl"),
-            "\n",
-            include_str!("shaders/water_caustics.wgsl")
-        ),
-    )
+    crate::water_shader_source(&["water_spectrum.wgsl", "water_caustics.wgsl"], &CAUSTICS_SOURCE)
 }
 
 /// Tells the [`WaterGpu`]s apart: a resize makes a new one.
@@ -1769,9 +1767,9 @@ mod tests {
     fn the_shared_shader_gives_each_slot_to_one_resource() {
         let mut seen = std::collections::HashMap::new();
         let sources = [
-            ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
-            ("object.wgsl", include_str!("shaders/object.wgsl")),
+            ("common.wgsl", crate::common_wgsl()),
+            ("env.wgsl", crate::env_wgsl()),
+            ("object.wgsl", crate::object_wgsl()),
         ];
         for (file, source) in sources {
             for line in source.lines() {
@@ -2072,7 +2070,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
         let sea_buffer = crate::gpu_alloc::buffer_init(&device, "sea", bytemuck::bytes_of(&sea), wgpu::BufferUsages::UNIFORM);
         let source = format!(
             "{}\n{}",
-            include_str!("shaders/water_spectrum.wgsl"),
+            crate::water_spectrum_wgsl(),
             r#"
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
 @group(0) @binding(1) var<uniform> sea:WaterSea;

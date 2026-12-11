@@ -22,16 +22,19 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// The files a reload reads, with the copy baked into the build: the scene
 /// (common + spectrum, object, env) and the water (simulation, caustics,
-/// swept wake). The other shaders keep their baked copy.
-pub const FILES: &[(&str, &str)] = &[
-    ("common.wgsl", include_str!("shaders/common.wgsl")),
-    ("water_spectrum.wgsl", include_str!("shaders/water_spectrum.wgsl")),
-    ("object.wgsl", include_str!("shaders/object.wgsl")),
-    ("env.wgsl", include_str!("shaders/env.wgsl")),
-    ("water_sim.wgsl", include_str!("shaders/water_sim.wgsl")),
-    ("water_caustics.wgsl", include_str!("shaders/water_caustics.wgsl")),
-    ("water_wake.wgsl", include_str!("shaders/water_wake.wgsl")),
-];
+/// swept wake). The other shaders keep their baked copy. A function, not
+/// a const table, so `env` is the one copy `crate::env_wgsl()` reads.
+fn files() -> [(&'static str, &'static str); 7] {
+    [
+        ("common.wgsl", crate::common_wgsl()),
+        ("water_spectrum.wgsl", crate::water_spectrum_wgsl()),
+        ("object.wgsl", crate::object_wgsl()),
+        ("env.wgsl", crate::env_wgsl()),
+        ("water_sim.wgsl", include_str!("shaders/water_sim.wgsl")),
+        ("water_caustics.wgsl", include_str!("shaders/water_caustics.wgsl")),
+        ("water_wake.wgsl", include_str!("shaders/water_wake.wgsl")),
+    ]
+}
 
 static DEVELOPMENT: AtomicBool = AtomicBool::new(false);
 /// The reloadable shaders come from the checkout, not from the build:
@@ -117,10 +120,10 @@ pub(crate) fn active() -> bool {
     FROM_CHECKOUT.load(Ordering::Relaxed) || CANDIDATE.with(|c| c.borrow().is_some())
 }
 
-/// Whether a reload reads `file` ([`FILES`]): the others keep their baked
+/// Whether a reload reads `file` ([`files`]): the others keep their baked
 /// copy (outside the demo's `AURORA_DEMO_WATER_SHADERS`).
 pub(crate) fn reloadable(file: &str) -> bool {
-    FILES.iter().any(|(name, _)| *name == file)
+    files().iter().any(|(name, _)| *name == file)
 }
 
 /// A file's text as the next module made on this thread takes it: a
@@ -162,12 +165,12 @@ impl std::fmt::Display for Failure {
     }
 }
 
-/// Reads every file of [`FILES`] from the checkout.
+/// Reads every file of [`files`] from the checkout.
 pub(crate) fn load() -> Result<Candidate, Failure> {
     let before = VALIDATED.lock().clone();
     let mut texts = HashMap::new();
     let mut changed = Vec::new();
-    for &(file, baked) in FILES {
+    for &(file, baked) in &files() {
         let text: Arc<str> = std::fs::read_to_string(folder().join(file))
             .map_err(|e| Failure {
                 place: Some(file.to_string()),
@@ -261,7 +264,7 @@ fn place_of(source: &str, line: usize, files: &HashMap<&'static str, Arc<str>>) 
         return None;
     }
     let mut found = None;
-    for &(file, _) in FILES {
+    for &(file, _) in &crate::shader_reload::files() {
         let Some(text) = files.get(file) else { continue };
         for (n, l) in text.lines().enumerate() {
             if l.trim() == wanted {
@@ -302,7 +305,7 @@ pub fn take_outcome() -> Option<Outcome> {
 }
 
 /// `AURORA_SHADER_RELOAD=watch`: asks for a reload when a file of
-/// [`FILES`] was saved since the last look (twice a second at most, from
+/// [`files`] was saved since the last look (twice a second at most, from
 /// any backend's frame).
 pub(crate) fn watch_tick() {
     if !WATCH.load(Ordering::Relaxed) {
@@ -317,7 +320,7 @@ pub(crate) fn watch_tick() {
         return;
     }
     let dir = folder();
-    let times: Vec<_> = FILES
+    let times: Vec<_> = files()
         .iter()
         .map(|(file, _)| std::fs::metadata(dir.join(file)).and_then(|m| m.modified()).ok())
         .collect();
