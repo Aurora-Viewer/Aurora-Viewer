@@ -354,10 +354,19 @@ pub fn thread_died() -> Option<&'static str> {
 }
 
 pub fn finished(success: bool) {
-    // a loss only the renderer saw, after the last frame (while the close
-    // waits, or as the renderer is let go of): reported as the loss it is,
-    // not as a clean close the next start deletes. A loss of a renderer
-    // replaced since is not this one (`aurora_render::loss_details`).
+    report_loss_only_the_renderer_saw();
+    if let Some(session) = SESSION.get() {
+        end_session(&session.dir, success, GPU_LOST.get().map(Vec::as_slice));
+    }
+}
+
+/// A loss only the renderer saw, after the last frame (while the close
+/// waits, or as the renderer is let go of): reported as the loss it is, not
+/// as a clean close the next start deletes. A loss of a renderer replaced
+/// since is not this one (`aurora_render::loss_details`). Once more at the
+/// end of `main` ([`end_process`]), for a loss recorded after [`finished`]
+/// marked the session: its `failed` marker outweighs `normal`.
+fn report_loss_only_the_renderer_saw() {
     if GPU_LOST.get().is_none() && aurora_render::loss_details().is_some() {
         // it begins a run of its own unless the viewer saw a loss within
         // `LOSS_CHAIN_S` before it: an earlier run's state is not its own,
@@ -367,9 +376,6 @@ pub fn finished(success: bool) {
             forget_state_at_loss();
         }
         gpu_lost();
-    }
-    if let Some(session) = SESSION.get() {
-        end_session(&session.dir, success, GPU_LOST.get().map(Vec::as_slice));
     }
 }
 
@@ -1036,6 +1042,7 @@ fn demo_end(code: u32) -> ! {
 /// and on Windows after a session the card never troubled, the result goes
 /// back to `main`.
 pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
+    report_loss_only_the_renderer_saw();
     #[cfg(target_os = "linux")]
     end_at_once(exit_code(&result));
     #[cfg(windows)]
@@ -1220,8 +1227,8 @@ mod tests {
 
     /// The end of `main` on Windows, in a test process of its own that gets
     /// the way to end in this variable: `calm` (no trouble with the card),
-    /// `stalled`, `recovered`, `closing` and `lost` (each marker the app
-    /// sets), or
+    /// `stalled`, `recovered`, `closing` and `lost` (each way the app marks
+    /// the card; `new_device_lost` sets the mark `closing` sets), or
     /// `lost-error` (a loss and an error).
     #[cfg(windows)]
     const END_WINDOWS: &str = "AURORA_TEST_END_WINDOWS";

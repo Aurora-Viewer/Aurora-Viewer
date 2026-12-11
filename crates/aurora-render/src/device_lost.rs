@@ -860,18 +860,24 @@ mod tests {
     #[test]
     fn a_replaced_renderer_s_late_loss_is_not_the_running_one_s() {
         let _turn = DETAILS.lock().unwrap_or_else(|e| e.into_inner());
+        // the tests that lose a device all hold `DETAILS`: the mark starts
+        // clear here, so the replaced renderer's loss must set it
+        EVER_LOST.store(false, Ordering::Relaxed);
         let old = DeviceLost::for_new_renderer();
         let new = DeviceLost::for_new_renderer();
         assert!(new.is_current() && !old.is_current());
         assert_eq!(loss_details(), None);
+        assert!(!ever_lost());
         old.note_reason(wgpu::DeviceLostReason::Unknown, "device lost");
         old.set_by("callback");
         assert!(old.get() && !new.get());
         assert_eq!(loss_details(), None);
         assert!(ever_lost());
-        // the running renderer's own loss is recorded as before
+        // the running renderer's own loss is recorded as before, with its
+        // reason and cause
+        new.note_reason(wgpu::DeviceLostReason::Unknown, "Device lost: timed out");
         new.set_by("wait");
-        assert_eq!(loss_details(), Some(("none", "none", "wait")));
+        assert_eq!(loss_details(), Some(("unknown", "timeout", "wait")));
         let _next = DeviceLost::for_new_renderer();
         assert_eq!(loss_details(), None);
         assert!(ever_lost());
