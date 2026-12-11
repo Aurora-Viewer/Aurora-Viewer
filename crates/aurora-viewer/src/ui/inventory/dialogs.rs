@@ -1132,6 +1132,9 @@ fn notecard_description(
     });
 }
 
+/// The animation preview's width, the window's and its body's.
+const ANIMATION_WIDTH: f32 = 430.0;
+
 fn animation(
     ctx: &egui::Context,
     p: &Palette,
@@ -1150,11 +1153,16 @@ fn animation(
         &format!("inventory_preview_{}_{}", st.ui_id, it.id),
         aurora_i18n::tr!("ui-inventory-dialogs-animation", value0 = it.name.to_string()),
         ctx.content_rect().center() - egui::vec2(215.0, 85.0),
-        Vec2::new(430.0, 170.0),
+        Vec2::new(ANIMATION_WIDTH, 170.0),
     )
     .cascade(crate::ui::widgets::CascadeGroup::Animation)
     .fixed()
     .show(ctx, p, &mut open, |ui| {
+        // The description field fills the row, and the row filled whatever
+        // room the window had: a content-sized window measured wide the
+        // first time kept that width for good (#6179). The body stays at the
+        // window's own width.
+        ui.set_max_width(ui.available_width().min(ANIMATION_WIDTH));
         ui.horizontal(|ui| {
             ui.label(aurora_i18n::tr!("common-description"));
             if let Some((_, description)) = &mut st.animation_description {
@@ -1390,6 +1398,56 @@ mod tests {
                 );
             },
         );
+    }
+
+    /// An animation's preview keeps the width it opens at (#6179), with its
+    /// statistics loading and loaded, at the scales of the steady-window check.
+    #[test]
+    fn an_animation_preview_keeps_its_size() {
+        let item = Uuid::from_u128(8103);
+        let ui_id = Uuid::from_u128(77);
+        for stats in [false, true] {
+            crate::ui::widgets::steady_tests::assert_window_steady(
+                &format!("inventory_preview_{ui_id}_{item}"),
+                &[egui::vec2(super::ANIMATION_WIDTH, 170.0)],
+                aurora_i18n::tr!("common-description"),
+                || {
+                    let (mut inv, mut st) = note_fixture();
+                    inv.items.get_mut(&item).expect("item").asset_type = 20;
+                    st.ui_id = ui_id;
+                    if stats {
+                        st.animation_stats = Some((
+                            item,
+                            AnimationStats {
+                                priority: 4,
+                                duration: 2.5,
+                                looping: true,
+                                entry: 0.25,
+                                exit: 0.25,
+                                joints: 21,
+                            },
+                        ));
+                    }
+                    (inv, st)
+                },
+                |(inv, st), ctx, p| {
+                    let mut actions = Vec::new();
+                    preview(
+                        ctx,
+                        p,
+                        &Icons::default(),
+                        inv,
+                        inv,
+                        st,
+                        &Default::default(),
+                        &mut InventoryPreferences::default(),
+                        &Default::default(),
+                        0,
+                        &mut actions,
+                    );
+                },
+            );
+        }
     }
 
     #[test]

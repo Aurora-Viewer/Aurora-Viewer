@@ -6,6 +6,9 @@
 //   newview/llmoveview.h
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/lltoolmgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -23,6 +26,11 @@ use aurora_net::{NetCommand, control};
 
 impl App {
     pub(super) fn controls_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let build = (self.build.open, self.build.tool);
+        if object_view_ends(self.object_view_build, build) {
+            self.object_view = false;
+        }
+        self.object_view_build = build;
         self.joystick_status(ctx, p);
         self.controls_demo();
         let flight = self.snapshots.ui.free;
@@ -391,6 +399,15 @@ impl App {
     }
 }
 
+/// Opening the build tools, or choosing another of their tools, ends the
+/// object view: LLToolMgr::setCurrentTool drops the transient LLToolCamera
+/// that the Object view button set (indra/newview/lltoolmgr.cpp,
+/// llfloatercamera.cpp), so the handles take the drag again (#6225). The
+/// object view turned on with the tools already open keeps the camera.
+fn object_view_ends(last: (bool, crate::build::Tool), now: (bool, crate::build::Tool)) -> bool {
+    now.0 && last != now
+}
+
 /// AURORA_DEMO_CONTROLS=compact | compact-move | compact-move-back |
 /// compact-close | classic-compact | movement-compact: the run keeps its own compact forms
 /// (`DemoCompact`), whatever the saved choices; `Some(true)` when the camera
@@ -512,5 +529,16 @@ mod tests {
             },
             "the title button again"
         );
+    }
+
+    #[test]
+    fn the_object_view_ends_when_the_build_tools_open_or_change_tool() {
+        use super::object_view_ends;
+        use crate::build::Tool;
+        assert!(object_view_ends((false, Tool::Edit), (true, Tool::Edit)), "the tools open");
+        assert!(object_view_ends((true, Tool::Edit), (true, Tool::Focus)), "another tool");
+        assert!(!object_view_ends((true, Tool::Edit), (true, Tool::Edit)), "nothing changed");
+        assert!(!object_view_ends((true, Tool::Edit), (false, Tool::Edit)), "the tools close");
+        assert!(!object_view_ends((false, Tool::Edit), (false, Tool::Edit)), "closed");
     }
 }

@@ -44,6 +44,8 @@ pub struct Sidebar {
     /// The explorer's folder last shown: a new one opens its ancestors and
     /// scrolls into sight.
     pub(super) shown: Uuid,
+    /// `persist` has read the layout, and the revision it last wrote.
+    keep: super::super::rows::OpenKeep,
     #[cfg(test)]
     pub(super) drawn: std::collections::HashMap<Uuid, Rect>,
     #[cfg(test)]
@@ -64,6 +66,12 @@ impl Sidebar {
             id = rules::parent(inv, parent);
         }
         true
+    }
+
+    /// The main window's open folders, shared with the plain tree
+    /// (`rows::OpenKeep`).
+    fn persist(&mut self, ctx: &egui::Context, id: egui::Id) {
+        self.keep.sync(ctx, id, &mut self.open, &mut self.revision);
     }
 
     fn set_open(&mut self, id: Uuid, open: bool) {
@@ -527,7 +535,17 @@ pub(super) fn show(
         }
         collapsed = !open;
     }
+    // the main window's folders come back as they were left
+    if st.is_main() && !scoped {
+        st.side.persist(ui.ctx(), egui::Id::unique("inventory_open_folders"));
+    }
     st.side.prepare(&st.view, inv, base, prefs.show_library);
+    // a folder restored open asks for its contents, as opening it does
+    for row in &st.side.rows {
+        if row.open && inv.folders.get(&row.id).is_some_and(|f| matches!(f.state, FetchState::Unknown)) {
+            inv.open_folder(row.id);
+        }
+    }
     let trash = rules::system(inv, 14).filter(|_| !scoped);
     let foot = if trash.is_some() { ROW + 8.0 } else { 0.0 };
     let height = (ui.available_height() - foot).max(ROW);
@@ -653,6 +671,39 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn the_column_and_the_plain_tree_share_their_open_folders() {
+        let key = egui::Id::unique("test_shared_open");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        side.set_open(id(2), true);
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(2)), "opened in the column, open in the list");
+        plain.set_open(id(3), true);
+        plain.persist(&ctx, key);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(3)]));
+    }
+
+    #[test]
+    fn the_open_folders_come_back_in_a_new_session() {
+        let key = egui::Id::unique("test_side_open");
+        let ctx = egui::Context::default();
+        let mut first = Sidebar::default();
+        first.persist(&ctx, key);
+        first.set_open(id(2), true);
+        first.set_open(id(3), true);
+        first.set_open(id(3), false);
+        first.persist(&ctx, key);
+        let mut second = Sidebar::default();
+        second.persist(&ctx, key);
+        assert_eq!(second.open, HashSet::from([id(2)]));
     }
 
     #[test]
