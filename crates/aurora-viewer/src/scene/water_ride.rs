@@ -10,7 +10,9 @@
 
 use super::Scene;
 use crate::frame_par::Grain;
-use crate::movement::water_ride::{Hull, HullBox, HullSea, box_reach, fit_hull, hull_box, hull_points, waterline_pivot};
+use crate::movement::water_ride::{
+    HULL_POINTS, Hull, HullBox, HullSea, box_reach, fit_hull, footprint, hull_box, hull_points, waterline_pivot,
+};
 use crate::world::World;
 use aurora_render::water_sea::Sea;
 use aurora_render::{WaterEffects, WaterGround};
@@ -36,10 +38,9 @@ struct Afloat {
     hull: HullBox,
     level: f32,
     forward: Vec2,
+    /// Its half size along `forward` and across it (`footprint`).
+    flat: Vec2,
 }
-
-/// The most points `hull_points` gives.
-const HULL_POINTS: usize = 15;
 
 /// Advance the rides to `time` on `sea`, around `eye`. Objects that start
 /// or stop riding are touched, so the scene places them every frame while
@@ -58,24 +59,24 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
     // case, every object of the scene was looked through each frame)
     if !(0.0..SCAN).contains(&(time - world.water_ride.scan_at)) {
         world.water_ride.scan_at = time;
-        let mut near: Vec<(f32, usize)> = world
+        let now = Instant::now();
+        let mut near: Vec<(f32, usize, Vec3, glam::Quat)> = world
             .objects
             .iter()
             .filter(|(_, o)| {
                 o.parent_id == 0 && !o.is_avatar() && !o.is_attachment() && o.update_flags & crate::build::edits::FLAGS_USE_PHYSICS != 0
             })
             .filter_map(|(i, _)| {
-                let (p, _, _) = Scene::object_transform_raw(world, i, Instant::now(), 0, None)?;
+                let (p, r, _) = Scene::object_transform_raw(world, i, now, 0, None)?;
                 let d = p.truncate().distance_squared(eye.truncate());
-                (d < RANGE * RANGE).then_some((d, i))
+                (d < RANGE * RANGE).then_some((d, i, p, r))
             })
             .collect();
         near.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
         world.water_ride.candidates = near
             .into_iter()
             .take(MAX_RIDERS)
-            .filter_map(|(_, i)| {
-                let (p, r, _) = Scene::object_transform_raw(world, i, Instant::now(), 0, None)?;
+            .filter_map(|(_, i, p, r)| {
                 // (the region's water where the ground grid has none: by
                 // the linkset's lowest prim alone, a deep keel was the hull)
                 let level = ground.sample(p.truncate()).map_or(world.main_water_height(), |g| g[1]);
@@ -111,13 +112,15 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
         if middle.z - box_reach(r, hull.half) > level + 0.5 || middle.z < level - 4.0 {
             continue;
         }
+        let (forward, flat) = footprint(r, hull.half);
         afloat.push(Afloat {
             id: o.full_id,
             root: p,
             turn: r,
             hull,
             level,
-            forward: (r * Vec3::X).truncate().normalize_or(Vec2::X),
+            forward,
+            flat,
         });
     }
     // the sea under each hull, over its whole footprint (with the hull's
@@ -132,7 +135,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
         };
         let mut samples = [(0.0, 0.0, 0.0); HULL_POINTS];
         let mut n = 0;
-        for (along, across) in hull_points(a.hull.half.truncate()).take(HULL_POINTS) {
+        for (along, across) in hull_points(a.flat).take(HULL_POINTS) {
             samples[n] = (along, across, sea_at(c + a.forward * along + side * across));
             n += 1;
         }
@@ -145,9 +148,10 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
         // (turning about its waterline under the hull's middle, not the
         // middle of the linkset's box: a mast set that metres up)
         let pivot = waterline_pivot(a.root, a.turn, a.hull.centre, a.hull.half, a.level);
+        // (along `forward` and across it: `motions` goes by its long side)
         let size = Hull {
-            length: 2.0 * a.hull.half.x,
-            beam: 2.0 * a.hull.half.y,
+            length: 2.0 * a.flat.x,
+            beam: 2.0 * a.flat.y,
         };
         targets.push((a.id, under, a.forward.extend(0.0), pivot, size));
         hulls.push((a.id, a.root, a.turn, a.hull.whole_centre, a.hull.whole_half));

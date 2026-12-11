@@ -32,10 +32,11 @@ const SETTLE_DAMPING: f32 = 1.0;
 /// stability at the shortest period.
 const SUBSTEP: f32 = 1.0 / 120.0;
 
-/// A floating hull's footprint on the water (m, `hull_box`): its size
-/// along its root's x (`length`) and along its y (`beam`). Most boats are
-/// built with their bow along x, not all (a vehicle can take another
-/// reference frame): `motions` goes by which side is the longer.
+/// A floating hull's footprint on the water (m, `hull_box`, `footprint`):
+/// its size along the way it heads (`length`, its root's first axis on the
+/// water) and across it (`beam`). Most boats are built with their bow along
+/// their root's x, not all (a vehicle can take another reference frame):
+/// `motions` goes by which side is the longer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hull {
     pub length: f32,
@@ -44,7 +45,8 @@ pub struct Hull {
 
 impl Hull {
     /// Each motion's natural period (s) and damping: the heave, the turn
-    /// about the root's y and the turn about its x. The turn about the
+    /// about the side (across the way it heads) and the turn about the way
+    /// it heads. The turn about the
     /// hull's long side is its roll, about 0.8 B / √GM (the usual rule for
     /// ships), a small craft's metacentric height some 12 % of its beam
     /// B: 2.3 √B, some 2.3 s for a 1 m dinghy, 4 s for a 3 m motorboat,
@@ -95,11 +97,32 @@ pub struct HullSea {
     pub roll: f32,
 }
 
+/// The most points `hull_points` gives.
+pub const HULL_POINTS: usize = 15;
+
+/// A hull's footprint on the water from its box's `half` size in its
+/// root's frame, the root turned `turn`: which way its first horizontal
+/// side heads (world, horizontal unit), and its half size along that side
+/// and across it. The root's up is its axis nearest the world's (`hull_box`
+/// picks the same); the other two lie on the water, x before y before z. (By
+/// the root's x and y alone, a root built with its y up read its height as
+/// its beam.)
+pub fn footprint(turn: Quat, half: Vec3) -> (Vec2, Vec2) {
+    let up = (0..3)
+        .max_by(|&a, &b| (turn * Vec3::AXES[a]).z.abs().total_cmp(&(turn * Vec3::AXES[b]).z.abs()))
+        .unwrap_or(2);
+    let flat: Vec<usize> = (0..3).filter(|&k| k != up).collect();
+    let (along, across) = (flat[0], flat[1]);
+    let forward = (turn * Vec3::AXES[along]).truncate().normalize_or(Vec2::X);
+    (forward, Vec2::new(half[along], half[across]))
+}
+
 /// Where the sea is read under a hull `half` m long and wide, from its
 /// centre (along it, toward its bow; across it, toward its port side): a
 /// grid over its whole footprint, five along a hull longer than 3 m, three
 /// across.
 pub fn hull_points(half: Vec2) -> impl Iterator<Item = (f32, f32)> {
+    // (5 x 3 at most: HULL_POINTS)
     let along = if half.x >= 1.5 { 5 } else { 3 };
     (0..along).flat_map(move |i| {
         (0..3).map(move |j| {
@@ -607,6 +630,31 @@ mod tests {
         assert!((high.half - Vec3::new(5.0, 1.5, 1.0)).length() < 1e-4, "{high:?}");
         assert!(hull_box(&[], 20.0, Quat::IDENTITY, Some(20.0)).is_none());
         assert!(hull_box(&prims[..1], 20.0, Quat::IDENTITY, Some(f32::NAN)).is_some());
+    }
+
+    /// A hull's footprint lies on the water whichever of its root's axes is
+    /// up: a root built with its y up has its z across the water.
+    #[test]
+    fn a_hull_s_footprint_is_on_the_water_whatever_its_root_s_up() {
+        let half = Vec3::new(5.0, 1.0, 1.5);
+        let (forward, flat) = footprint(Quat::from_rotation_z(0.4), half);
+        assert!(
+            (forward - Vec2::from_angle(0.4)).length() < 1e-5 && flat == Vec2::new(5.0, 1.0),
+            "{forward:?} {flat:?}"
+        );
+        // y up (turned a quarter about x): x along, z across
+        let (forward, flat) = footprint(Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), half);
+        assert!(
+            (forward - Vec2::X).length() < 1e-5 && flat == Vec2::new(5.0, 1.5),
+            "{forward:?} {flat:?}"
+        );
+        // x up: y along, z across
+        let (forward, flat) = footprint(Quat::from_rotation_y(std::f32::consts::FRAC_PI_2), half);
+        assert!(
+            (forward - Vec2::Y).length() < 1e-5 && flat == Vec2::new(1.0, 1.5),
+            "{forward:?} {flat:?}"
+        );
+        assert_eq!(hull_points(Vec2::new(5.0, 1.0)).count(), HULL_POINTS);
     }
 
     /// A plane under the hull gives its slopes; a wave a little shorter than
