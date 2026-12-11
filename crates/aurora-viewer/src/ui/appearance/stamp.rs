@@ -231,15 +231,28 @@ fn folder_key(inv: &Inventory, id: Uuid) -> u64 {
     h.finish()
 }
 
-/// What marks an original broken or still loading.
+/// A hash of `entries` whatever their order (a map's).
+fn unordered(entries: impl Iterator<Item = impl Hash>) -> u64 {
+    entries.fold(0_u64, |sum, entry| {
+        let mut h = DefaultHasher::new();
+        entry.hash(&mut h);
+        sum.wrapping_add(h.finish())
+    })
+}
+
+/// What marks an original broken or still loading. A read that fails again
+/// changes no record and no length, only its count of attempts
+/// (`Inventory::items_failed`): the count is part of the key, so that the
+/// open window takes the retry each failure leaves and sees the last one
+/// mark the original unreadable.
 fn loading_key(inv: &Inventory) -> u64 {
     let mut h = DefaultHasher::new();
     (
         inv.root,
         inv.background_idle,
         inv.missing_items.len(),
-        inv.item_failures.len(),
-        inv.give_up_rounds.len(),
+        unordered(inv.item_failures.iter()),
+        unordered(inv.give_up_rounds.iter()),
     )
         .hash(&mut h);
     h.finish()
@@ -337,6 +350,26 @@ mod tests {
         assert_eq!(checked(&mut stamps, &mut inv), before);
         // and nothing changed at all
         assert_eq!(checked(&mut stamps, &mut inv), before);
+    }
+
+    #[test]
+    fn a_read_failing_again_moves_both() {
+        let mut inv = wardrobe();
+        let mut stamps = Stamps::default();
+        let mut last = checked(&mut stamps, &mut inv);
+        // an original asked for and not read: each failure leaves a retry
+        // to take, and the last one marks it unreadable
+        let ghost = Uuid::from_u128(950);
+        for attempt in 1..=crate::world::inventory::ITEM_FETCH_ATTEMPTS {
+            inv.items_failed(&[ghost]);
+            let now = checked(&mut stamps, &mut inv);
+            assert!(now.0 != last.0 && now.1 != last.1, "failure {attempt}");
+            last = now;
+        }
+        // the next round of reads starts
+        inv.expire_given_up(std::time::Instant::now() + crate::world::inventory::ITEM_GIVE_UP);
+        let now = checked(&mut stamps, &mut inv);
+        assert!(now.0 != last.0 && now.1 != last.1, "a new round");
     }
 
     #[test]
