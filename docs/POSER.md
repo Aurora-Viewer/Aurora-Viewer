@@ -248,6 +248,20 @@ which apply to the destination's own pose (the Legacy Viewer's "Save Diff").
 Files saved before this are read as complete. BVH and uploads write the same
 changes on the rest skeleton: an untouched capture exports a T-pose.
 
+The screen shows what such an export writes (#5275). While **Also .bvh** is
+ticked, a joint drops the rotation the captured animation gave it as soon
+as you change it and keeps your change on the rest skeleton, as in Firestorm
+(`FSJointPose::setPublicRotation` with its base zeroed while "Also save BVH"
+is on): a handle turns it about the ring you drag, a moved joint stays under
+the pointer, a slider keeps its value until you let go. The joints you leave
+alone keep following the animation and are not exported; Reset joint gives a
+joint back to the animation. Ticking the option shows the joints you had
+already changed the same way, at once. With the option off, posing over an
+animation looks as before, and **Upload as animation…** makes the same
+change at the click, so that the pose on screen is the one the preview and
+the uploaded animation show. Each is one undo step, and the window says what
+happened. Save names the `.bvh` it wrote next to the pose file.
+
 BVH export writes the actual skeleton hierarchy in inches and Y-up, with
 a reference frame and two identical posed frames. The pelvis-unlock setting
 controls root rotation and translation. Native animations and BVH have no
@@ -331,7 +345,7 @@ runtime errors.
 This does not validate real two-client LSL delivery.
 
 Offline demos use `AURORA_DEMO=1` and `AURORA_DEMO_POSER=` with `self`, `frame`,
-`connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `animesh`,
+`connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `arm`, `bvh`, `animesh`,
 `consent-accept`, `consent-refuse`, `consent-timeout` or `consent-withdraw`.
 Capture frame 620. The synthetic answers exercise the real consent state
 machine; they are not a substitute for the real dialog between two

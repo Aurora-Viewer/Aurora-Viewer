@@ -302,6 +302,7 @@ impl Editor {
         } else {
             // the joints selected with it follow the change (`together`)
             let followers = self.followers();
+            let release = self.poser.export_on_screen();
             let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
                 return;
             };
@@ -309,8 +310,11 @@ impl Editor {
                 session.checkpoint();
                 self.poser.drag_checkpoint = true;
             }
-            let before = session.pose.clone();
-            let pose = Arc::make_mut(&mut session.pose);
+            // a slider dragged goes on with the pose its drag builds
+            // (`data::Gesture`), which `joint_value` read its value from
+            let before = data::editing(&self.poser.gesture, self.poser.subject, session);
+            let mut edited = (*before).clone();
+            let pose = &mut edited;
             let change = match self.poser.transform {
                 0 => {
                     let q = Quat::from_euler(EulerRot::ZYX, value.z.to_radians(), value.y.to_radians(), value.x.to_radians());
@@ -339,6 +343,7 @@ impl Editor {
                     }
                 }
             }
+            data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, release);
             self.refresh = true;
         }
         if let Some(rotation) = set_angles {
@@ -357,7 +362,10 @@ impl Editor {
     /// fields and the compact window's readout.
     pub(super) fn joint_value(&self, rig: &Rig, frame: &Frame, bone: usize) -> Option<Vec3> {
         let session = self.poser.sessions.get(&self.poser.subject)?;
-        let (pose, base) = (&session.pose, &session.base);
+        // while a slider is dragged, the pose its drag builds: the value
+        // stays under the pointer (`data::Gesture`)
+        let pose = &data::editing(&self.poser.gesture, self.poser.subject, session);
+        let base = &session.base;
         Some(match self.poser.transform {
             0 => {
                 let q = if self.poser.delta {
@@ -499,7 +507,7 @@ impl Editor {
         let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return;
         };
-        let pose = session.pose.clone();
+        let pose = data::editing(&self.poser.gesture, self.poser.subject, session);
         let base = session.base.clone();
         let base_point = (self.poser.transform == 1).then(|| base.matrices(rig, frame.model)[bone].w_axis.truncate());
         let Some(mut value) = self.joint_value(rig, frame, bone) else {

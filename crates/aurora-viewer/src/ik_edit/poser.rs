@@ -167,6 +167,15 @@ pub(super) struct State {
     storage: storage::Service,
     preset: usize,
     drag_checkpoint: bool,
+    /// The drag whose joints are shown as the export writes them while it
+    /// still builds the pose it began on (`data::Gesture`).
+    gesture: Option<data::Gesture>,
+    /// Also .bvh was on at the last look: turning it on releases the joints
+    /// already changed, as one undo step (`keep_export_shown`).
+    export_shown: bool,
+    /// AURORA_DEMO_POSER=bvh: Also .bvh counts as ticked for this launch,
+    /// without touching the setting, which is saved for every viewer.
+    demo_bvh: bool,
     name: String,
     priority: i32,
     pub(super) group: usize,
@@ -276,6 +285,12 @@ pub(super) struct Angles {
     delta: bool,
     rotation: Quat,
     degrees: Vec3,
+}
+impl State {
+    /// Whether the poses show what an export writes: Also .bvh.
+    fn export_on_screen(&self) -> bool {
+        self.config.also_bvh || self.demo_bvh
+    }
 }
 impl Deref for State {
     type Target = Config;
@@ -734,7 +749,25 @@ impl Editor {
             self.poser.joint_open = mode == "poser-compact-sliders";
             // compact-options: the gear's popover open
             self.poser.options_open = mode == "poser-compact-options";
+            self.poser.demo_bvh = mode == "poser-bvh";
             self.pose_layers(world);
+        }
+        // arm / bvh: the left shoulder turned over the animation that plays;
+        // with `bvh` the head (450) and the arm show what an export writes
+        if frame == 470
+            && (mode == "poser-arm" || mode == "poser-bvh")
+            && let Some(pose) = self.editor_frame(world)
+        {
+            let rig = &world.avatar_lib.rig;
+            let shoulder = rig.names["mShoulderLeft"];
+            // the head's drag is over
+            self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
+            self.select(shoulder, rig, &pose);
+            if let Some((local, _)) = authoring::local_pose(rig, &pose) {
+                let turned = local.rotations[shoulder] * Quat::from_rotation_y(-0.5);
+                self.poser_transform(rig, &pose, local.positions[shoulder], turned, true);
+            }
         }
         // compact-save: a name typed for Save's form (opened by the app)
         if mode == "poser-compact-save" && frame == 480 {

@@ -2245,6 +2245,270 @@ fn poser_touching_or_mirroring_joints_exports_the_change_and_not_the_captured_ro
         "a preset is the user's"
     );
 }
+/// The drag of a rotation handle, as the handle gives it: every frame the
+/// joint's whole rotation in its parent's frame, read from where the joint
+/// stood when the drag began.
+fn drag_rotation(editor: &mut Editor, world: &World, bone: usize, targets: &[Quat]) {
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(world).unwrap();
+    let at = editor.poser.sessions[&world.agent_id].base.positions[bone];
+    for target in targets {
+        editor.poser_transform(&rig, &frame, at, *target, true);
+    }
+    // the button is up: what `poser_ui` does on the next frame
+    editor.poser.drag_checkpoint = false;
+    editor.poser.gesture = None;
+}
+#[test]
+fn poser_with_also_bvh_an_edited_joint_shows_what_the_export_writes() {
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let head = rig.names["mHead"];
+    editor.poser.also_bvh = true;
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    // two frames of one drag: the second target still counts from the
+    // captured rotation, as the handle's does
+    let (first, second) = (Quat::from_rotation_z(0.1), Quat::from_rotation_z(0.2));
+    drag_rotation(&mut editor, &world, left, &[played * first, played * second]);
+    let session = &editor.poser.sessions[&world.agent_id];
+    // the drag's turn, about the axis its ring shows, on the rest skeleton
+    let turned = played * second * played.inverse() * rig.local_rot[left];
+    assert!(
+        near(session.pose.rotations[left], turned),
+        "the joint shows the change on the rest skeleton, from the first frame to the last"
+    );
+    assert!(
+        !near(session.pose.rotations[left], played * second),
+        "and no longer the animation under it"
+    );
+    let authored = session.authored(&rig, frame.model).unwrap();
+    for bone in 0..rig.len() {
+        if session.edited(bone) {
+            assert!(
+                near(authored.rotations[bone], session.pose.rotations[bone]),
+                "{}: on screen as exported",
+                rig.canonical_names[bone]
+            );
+        }
+    }
+    assert!(!session.pose.shows_more_than_export(&rig));
+    assert!(
+        near(session.pose.rotations[head], Quat::from_rotation_x(0.8)),
+        "a joint left alone keeps following the animation"
+    );
+    assert!(
+        near(authored.rotations[head], rig.local_rot[head]),
+        "and the export has nothing of it"
+    );
+    assert_eq!(session.undo.len(), 1, "one drag, one undo step");
+    // the next drag starts from what is shown, and is the user's in full
+    let third = turned * Quat::from_rotation_x(0.3);
+    drag_rotation(&mut editor, &world, left, &[third]);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], third));
+    assert!(near(session.authored(&rig, frame.model).unwrap().rotations[left], third));
+    // undo: the first drag's result, then the captured pose with its origin
+    editor.step_history(&rig, false);
+    assert!(near(editor.poser.sessions[&world.agent_id].pose.rotations[left], turned));
+    editor.step_history(&rig, false);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], played) && near(session.pose.origin[left], played));
+    assert!(storage::native(&rig, &session.authored(&rig, frame.model).unwrap(), "Pose".into(), 4).is_err());
+}
+#[test]
+fn poser_with_also_bvh_sliders_moves_and_operations_show_the_export_too() {
+    let (world, mut editor, left, right, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.also_bvh = true;
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    editor.poser.transform = 0;
+    // a slider dragged over three frames: its value stays where the pointer
+    // put it while the joint already shows the export
+    let start = editor.joint_value(&rig, &frame, left).unwrap();
+    let mut set = start;
+    for _ in 0..3 {
+        set.x += 4.0;
+        editor.apply_joint_value(&rig, &frame, left, set);
+        let read = editor.joint_value(&rig, &frame, left).unwrap();
+        assert!((read - set).length() < 1e-3, "the slider keeps its value during the drag: {read:?}");
+        assert!(!editor.poser.sessions[&world.agent_id].pose.shows_more_than_export(&rig));
+    }
+    let dragged = Quat::from_euler(EulerRot::ZYX, set.z.to_radians(), set.y.to_radians(), set.x.to_radians());
+    let shown = dragged * played.inverse() * rig.local_rot[left];
+    editor.poser.drag_checkpoint = false;
+    editor.poser.gesture = None;
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], shown));
+    assert_eq!(session.undo.len(), 1);
+    // Mirror hands the change over, shown as exported on the other side too
+    editor.pose_operation(&rig, &frame, controls::Operation::Mirror);
+    editor.pose_layers(&world);
+    let session = &editor.poser.sessions[&world.agent_id];
+    let mirrored = data::mirrored(&rig, shown, left, right);
+    assert!(near(session.pose.rotations[right], mirrored));
+    assert!(near(session.authored(&rig, frame.model).unwrap().rotations[right], mirrored));
+    // Flip turns every joint over: the ones left alone still follow the
+    // (flipped) animation, and the export still has nothing of them
+    editor.pose_operation(&rig, &frame, controls::Operation::Flip);
+    editor.pose_layers(&world);
+    let session = &editor.poser.sessions[&world.agent_id];
+    let head = rig.names["mHead"];
+    assert!(!near(session.pose.rotations[head], rig.local_rot[head]));
+    assert!(near(
+        session.authored(&rig, frame.model).unwrap().rotations[head],
+        rig.local_rot[head]
+    ));
+    // a reset gives the joint back to the animation
+    editor.select(left, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetJoint);
+    editor.pose_layers(&world);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], played) && near(session.pose.origin[left], played));
+    assert!(near(
+        session.authored(&rig, frame.model).unwrap().rotations[left],
+        rig.local_rot[left]
+    ));
+}
+#[test]
+fn poser_with_also_bvh_a_moved_joint_stays_where_the_pointer_put_it() {
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.also_bvh = true;
+    let wrist = rig.names["mWristLeft"];
+    editor.select(wrist, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    let session = &editor.poser.sessions[&world.agent_id];
+    let matrices = session.pose.matrices(&rig, frame.model);
+    let (at, shoulder) = (
+        matrices[wrist].w_axis.truncate(),
+        matrices[rig.names["mShoulderLeft"]].w_axis.truncate(),
+    );
+    // dragged toward the shoulder, within reach: the solve bends the elbow,
+    // which drops the animation's rotation at the first frame
+    for step in 1..=3 {
+        let target = at.lerp(shoulder, 0.1 * step as f32);
+        editor.position = target;
+        assert!(editor.commit_poser_manipulation(&rig, &frame, false));
+        let session = &editor.poser.sessions[&world.agent_id];
+        assert!(!session.pose.shows_more_than_export(&rig), "step {step}");
+        assert!(!near(session.pose.rotations[left], played), "the elbow left the animation");
+        let reached = session.pose.matrices(&rig, frame.model)[wrist].w_axis.truncate();
+        assert!(
+            reached.distance(target) < 0.005,
+            "step {step}: the wrist is {reached:?}, aimed at {target:?}"
+        );
+        let authored = session.authored(&rig, frame.model).unwrap();
+        for bone in 0..rig.len() {
+            if session.edited(bone) {
+                assert!(
+                    near(authored.rotations[bone], session.pose.rotations[bone]),
+                    "{}",
+                    rig.canonical_names[bone]
+                );
+            }
+        }
+    }
+    assert_eq!(editor.poser.sessions[&world.agent_id].undo.len(), 1, "one drag, one undo step");
+}
+#[test]
+fn poser_turning_also_bvh_on_shows_the_joints_already_changed_as_exported() {
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let change = Quat::from_rotation_z(0.2);
+    // posed with the option off: the screen keeps the animation under it
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    drag_rotation(&mut editor, &world, left, &[played * change]);
+    editor.pose_layers(&world);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(
+        near(session.pose.rotations[left], played * change),
+        "nothing changes while the option is off"
+    );
+    let exported = session.authored(&rig, frame.model).unwrap();
+    assert!(near(exported.rotations[left], rig.local_rot[left] * change));
+    assert!(editor.poser.storage.message.is_none());
+    // ticked: the same export, now on screen, as one undo step
+    editor.poser.also_bvh = true;
+    editor.pose_layers(&world);
+    editor.pose_layers(&world);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], rig.local_rot[left] * change));
+    let after = session.authored(&rig, frame.model).unwrap();
+    assert!(
+        (0..rig.len()).all(|b| near(after.rotations[b], exported.rotations[b])),
+        "the export itself is the same"
+    );
+    assert_eq!(session.undo.len(), 2, "the drag, then the option");
+    assert!(editor.poser.storage.message.is_some(), "and the window says what happened");
+    // undo with the option still on: back to the captured pose in one step,
+    // not to the same pose shown again
+    editor.step_history(&rig, false);
+    editor.pose_layers(&world);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], played) && near(session.pose.origin[left], played));
+    // unticked, redo brings back the pose as it was posed on the animation
+    editor.poser.also_bvh = false;
+    editor.step_history(&rig, true);
+    editor.pose_layers(&world);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], played * change) && near(session.pose.origin[left], played));
+}
+#[test]
+fn poser_upload_as_animation_shows_the_pose_it_uploads() {
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let change = Quat::from_rotation_z(0.2);
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    drag_rotation(&mut editor, &world, left, &[played * change]);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], played * change));
+    let before = storage::native(&rig, &session.authored(&rig, frame.model).unwrap(), "Pose".into(), 4).unwrap();
+    editor.import_pose(&rig, &frame);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(
+        near(session.pose.rotations[left], rig.local_rot[left] * change),
+        "the screen shows the uploaded pose"
+    );
+    assert!(
+        matches!(editor.poser.storage.job, Some(storage::Job::Import(..))),
+        "and the upload still starts"
+    );
+    assert!(editor.poser.storage.message.is_some());
+    let after = storage::native(&rig, &session.authored(&rig, frame.model).unwrap(), "Pose".into(), 4).unwrap();
+    assert_eq!(before.animation.joints.len(), after.animation.joints.len());
+    for (a, b) in before.animation.joints.iter().zip(&after.animation.joints) {
+        assert_eq!(a.joint_name, b.joint_name);
+        assert!(
+            near(a.rot_keys[0].rotation, b.rot_keys[0].rotation),
+            "the upload itself is the same"
+        );
+    }
+    // one undo step brings the view on the animation back
+    assert_eq!(session.undo.len(), 2);
+    editor.step_history(&rig, false);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], played * change) && near(session.pose.origin[left], played));
+    // nothing to show again once the pose is the export: no step, no notice
+    let (world, mut editor, _, _, _) = captured_animation();
+    editor.import_pose(&rig, &frame);
+    assert!(editor.poser.sessions[&world.agent_id].undo.is_empty());
+}
+#[test]
+fn poser_save_names_the_bvh_it_wrote() {
+    let pose = std::path::Path::new("poses").join("Portrait.aurora-pose.json");
+    assert!(storage::saved_message(&pose, true).contains("Portrait.bvh"));
+    let alone = storage::saved_message(&pose, false);
+    assert!(alone.contains("Portrait.aurora-pose.json") && !alone.contains(".bvh"));
+}
 #[test]
 fn poser_t_pose_makes_the_whole_pose_the_users_until_undo_or_reset() {
     let (world, mut editor, left, _, played) = captured_animation();

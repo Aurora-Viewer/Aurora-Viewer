@@ -83,6 +83,7 @@ impl Editor {
             self.drag = None;
             if !ctx.input(|i| i.pointer.primary_released()) {
                 self.poser.drag_checkpoint = false;
+                self.poser.gesture = None;
             }
         }
         let Some(frame) = self.editor_frame(world) else {

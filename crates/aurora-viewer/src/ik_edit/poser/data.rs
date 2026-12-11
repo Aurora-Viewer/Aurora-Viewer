@@ -1,7 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
-//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.cpp,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
+//   newview/fsposeranimator.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -15,7 +16,7 @@ use super::*;
 use crate::scene::anim::SkeletonBase;
 use std::collections::HashMap;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Pose {
     pub rotations: Vec<Quat>,
     pub positions: Vec<Vec3>,
@@ -78,6 +79,64 @@ impl Pose {
     pub(super) fn authored_rotation(&self, rig: &Rig, bone: usize) -> Quat {
         (rig.local_rot[bone] * self.origin[bone].inverse() * self.rotations[bone]).normalize()
     }
+    /// Whether `bone` carries a change of the user on a rotation it took
+    /// from the capture: what `release_changed` releases. The measure is the
+    /// export's own (`storage::native` writes a track from the same distance).
+    fn holds_captured(&self, rig: &Rig, bone: usize) -> bool {
+        let apart = |a: Quat, b: Quat| (a - b).length_squared().min((a + b).length_squared()) > 1e-10;
+        apart(self.origin[bone], rig.local_rot[bone]) && apart(self.rotations[bone], self.origin[bone])
+    }
+    pub(super) fn shows_more_than_export(&self, rig: &Rig) -> bool {
+        (0..rig.len()).any(|bone| self.holds_captured(rig, bone))
+    }
+    /// Put on screen what an export writes: every joint the user changed
+    /// drops the rotation the captured animation gave it and keeps the
+    /// change, on the rest skeleton (`authored_rotation`). A joint left as
+    /// captured, or put back by a reset, keeps following the capture: an
+    /// export writes nothing of it. True when a joint changed.
+    ///
+    /// Firestorm does it joint by joint as each is edited while its "Also
+    /// save BVH" is ticked: FSFloaterPoser hands getSavingToBvh() to
+    /// FSPoserAnimator::setJointRotation and updateJointRotationFromManip as
+    /// resetBaseRotationToZero, and FSJointPose::setPublicRotation then calls
+    /// zeroBaseRotation (indra/newview/fsfloaterposer.cpp,
+    /// fsposeranimator.cpp, fsjointpose.cpp, originally LGPL 2.1; Alchemy
+    /// ships the same poser with the same rule). Aurora
+    /// also does it for the joints changed before the option was ticked and
+    /// when Upload as animation is asked (#5275): its exports write those
+    /// joints' changes, where Firestorm's leave them out, so the screen has
+    /// to show them the same way.
+    pub(super) fn release_changed(&mut self, rig: &Rig) -> bool {
+        let mut released = false;
+        for bone in 0..rig.len() {
+            if self.holds_captured(rig, bone) {
+                self.rotations[bone] = self.authored_rotation(rig, bone);
+                self.origin[bone] = rig.local_rot[bone];
+                released = true;
+            }
+        }
+        released
+    }
+    /// `release_changed` while a drag goes on, `start` being the pose it
+    /// began on. A joint the drag turns keeps that turn as its handle shows
+    /// it, in its parent's frame, on what the joint showed released before
+    /// the drag: under the pointer it turns about the ring that is dragged.
+    /// A joint whose origin the drag replaced (a mirrored counterpart) is
+    /// released as everywhere else.
+    fn release_dragged(&mut self, rig: &Rig, start: &Self) {
+        for bone in 0..rig.len() {
+            if !self.holds_captured(rig, bone) {
+                continue;
+            }
+            self.rotations[bone] = if self.origin[bone] == start.origin[bone] {
+                let turn = self.rotations[bone] * start.rotations[bone].inverse();
+                (turn * start.authored_rotation(rig, bone)).normalize()
+            } else {
+                self.authored_rotation(rig, bone)
+            };
+            self.origin[bone] = rig.local_rot[bone];
+        }
+    }
     pub fn matrices(&self, rig: &Rig, model: Mat4) -> Vec<Mat4> {
         if self.locks.is_empty() {
             return rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
@@ -98,6 +157,52 @@ pub(super) fn scale_valid(scale: Vec3) -> bool {
 /// An edited scale held within the poser's bounds, keeping each axis's sign.
 pub(super) fn bounded_scale(scale: Vec3) -> Vec3 {
     scale.signum() * scale.abs().clamp(Vec3::splat(0.001), Vec3::splat(10.0))
+}
+
+/// A drag (a handle, a marker, a slider) whose joints dropped their captured
+/// rotations while it goes on. Its handle and its values were read from the
+/// pose as it stood when the drag began, so the drag keeps building that
+/// pose (`raw`), and the session shows the same pose released (`shown`,
+/// `Pose::release_dragged` from `start`, the pose the drag began on).
+/// It ends with the drag, and no longer counts once the session's pose is
+/// another one (an undo, an operation, a loaded file).
+pub(super) struct Gesture {
+    subject: Uuid,
+    shown: Arc<Pose>,
+    raw: Arc<Pose>,
+    start: Arc<Pose>,
+}
+/// The pose an edit starts from: the session's, or the one the drag in
+/// progress is building.
+pub(super) fn editing(gesture: &Option<Gesture>, subject: Uuid, session: &Session) -> Arc<Pose> {
+    match gesture {
+        Some(gesture) if gesture.subject == subject && Arc::ptr_eq(&gesture.shown, &session.pose) => gesture.raw.clone(),
+        _ => session.pose.clone(),
+    }
+}
+/// Store an edit made on `editing`'s pose. With `release` (Also .bvh), the
+/// session shows it as an export writes it: every joint the edit leaves
+/// with a change on a captured rotation drops that rotation
+/// (`Pose::release_dragged`).
+pub(super) fn store(gesture: &mut Option<Gesture>, subject: Uuid, session: &mut Session, rig: &Rig, edited: Pose, release: bool) {
+    let start = match gesture.take() {
+        Some(gesture) if gesture.subject == subject && Arc::ptr_eq(&gesture.shown, &session.pose) => gesture.start,
+        _ => session.pose.clone(),
+    };
+    if release && edited.shows_more_than_export(rig) {
+        let mut shown = edited.clone();
+        shown.release_dragged(rig, &start);
+        let shown = Arc::new(shown);
+        session.pose = shown.clone();
+        *gesture = Some(Gesture {
+            subject,
+            shown,
+            raw: Arc::new(edited),
+            start,
+        });
+    } else {
+        session.pose = Arc::new(edited);
+    }
 }
 
 #[derive(Clone)]

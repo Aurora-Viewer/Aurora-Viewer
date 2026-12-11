@@ -171,6 +171,7 @@ impl Editor {
             self.poser.together.clear();
             self.refresh = true;
         }
+        self.keep_export_shown(&world.avatar_lib.rig);
         if !self.poser.sessions.contains_key(&self.poser.subject)
             && let Some(frame) = Frame::subject(world, self.poser.subject)
             && let Some(pose) = SubjectPose::capture(&world.avatar_lib.rig, &frame)
@@ -245,10 +246,69 @@ impl Editor {
             self.poser.requests.push(Request::ObjectName(id));
         }
     }
+    /// While Also .bvh is on, every pose shows what an export writes
+    /// (`Pose::release_changed`), whatever made it: an operation, a loaded
+    /// file, an undo. The drags do it themselves (`data::store`). Turning
+    /// the option on is one undo step, and says what happened.
+    fn keep_export_shown(&mut self, rig: &Rig) {
+        let on = self.poser.export_on_screen();
+        let turned_on = !std::mem::replace(&mut self.poser.export_shown, on) && on;
+        if !on {
+            return;
+        }
+        for session in self.poser.sessions.values_mut() {
+            if !session.pose.valid(rig) || !session.pose.shows_more_than_export(rig) {
+                continue;
+            }
+            if turned_on {
+                session.checkpoint();
+                self.poser.storage.message = Some(aurora_i18n::text("poser-export-shown").to_owned());
+            }
+            Arc::make_mut(&mut session.pose).release_changed(rig);
+            self.refresh = true;
+        }
+    }
+    /// One undo or redo step on the subject's pose. With Also .bvh on, a
+    /// step that would show the pose already on screen is passed: the one
+    /// that only turned the option on, which `keep_export_shown` shows
+    /// released again.
+    pub(super) fn step_history(&mut self, rig: &Rig, redo: bool) {
+        let release = self.poser.export_on_screen();
+        let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
+            return;
+        };
+        let shown = session.pose.clone();
+        session.history(redo);
+        if release {
+            let mut step = (*session.pose).clone();
+            if step.valid(rig) {
+                step.release_changed(rig);
+                if step == *shown {
+                    session.history(redo);
+                }
+            }
+        }
+        self.poser.gesture = None;
+        self.refresh = true;
+    }
+    /// Upload as animation with Also .bvh off: the joints changed on the
+    /// captured animation show what the animation will hold from the click
+    /// on, as one undo step. False when the pose already showed it.
+    pub(super) fn show_export(&mut self, rig: &Rig) -> bool {
+        let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
+            return false;
+        };
+        if !session.pose.valid(rig) || !session.pose.shows_more_than_export(rig) {
+            return false;
+        }
+        session.checkpoint();
+        Arc::make_mut(&mut session.pose).release_changed(rig);
+        self.poser.gesture = None;
+        self.refresh = true;
+        true
+    }
     pub(in crate::ik_edit) fn commit_poser_manipulation(&mut self, rig: &Rig, frame: &Frame, rotate: bool) -> bool {
         let Some(bone) = self.selected else { return false };
-        let followers = self.followers();
-        let selected = self.selected;
         let rotation = Quat::from_euler(
             EulerRot::ZYX,
             self.degrees.z.to_radians(),
@@ -258,15 +318,69 @@ impl Editor {
         if !self.position.is_finite() || self.position.abs().max_element() > 100.0 || !rotation.is_finite() {
             return true;
         }
-        let move_joint_only = self.poser.move_joint_only;
-        let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
+        let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return false;
         };
         if !session.enabled {
             return true;
         }
-        let before = session.pose.resolved(rig, frame.model);
-        let mut edited = (*session.pose).clone();
+        let release = self.poser.export_on_screen();
+        let base = session.base.clone();
+        // a rotation was read from the joint as it stood when the drag
+        // began: it goes on the pose that drag builds (`data::Gesture`). A
+        // move aims at a place, which holds on whatever pose is shown.
+        let raw = if rotate {
+            data::editing(&self.poser.gesture, self.poser.subject, session)
+        } else {
+            session.pose.clone()
+        };
+        let Some(mut edited) = self.manipulated(rig, frame, &raw, &base, rotation, rotate) else {
+            return true;
+        };
+        if !rotate && release && edited.release_changed(rig) {
+            // the joints the move turned dropped their captured rotations,
+            // and the moved joint left its target with them: solve once more
+            // from what is shown, so that it stays under the pointer
+            if let Some(mut again) = self.manipulated(rig, frame, &edited, &base, rotation, false) {
+                again.release_changed(rig);
+                edited = again;
+            }
+        }
+        let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
+            return false;
+        };
+        if !self.poser.drag_checkpoint {
+            session.checkpoint();
+            self.poser.drag_checkpoint = true;
+        }
+        data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, release);
+        if self.clip.active && self.clip.document.as_ref().is_some_and(|document| document.auto_keyframe) {
+            self.clip.modified.insert(bone);
+            if !rotate {
+                self.clip.translations.insert(bone);
+            }
+            self.clip.auto_key_pending = true;
+        }
+        true
+    }
+    /// `raw` with the selected joint turned to `rotation` (avatar frame) or
+    /// moved to the editor's position, the joints selected with it following
+    /// and, in Mirror, their counterparts. None when the move cannot be made.
+    fn manipulated(
+        &self,
+        rig: &Rig,
+        frame: &Frame,
+        raw: &SubjectPose,
+        base: &SubjectPose,
+        rotation: Quat,
+        rotate: bool,
+    ) -> Option<SubjectPose> {
+        let bone = self.selected?;
+        let followers = self.followers();
+        let selected = self.selected;
+        let move_joint_only = self.poser.move_joint_only;
+        let before = raw.resolved(rig, frame.model);
+        let mut edited = raw.clone();
         edited.rotations.clone_from(&before.rotations);
         edited.positions.clone_from(&before.positions);
         edited.locks.remove(&bone);
@@ -275,7 +389,7 @@ impl Editor {
             let parent_q = rig.parent[bone].map_or(Quat::IDENTITY, |p| matrices[p].to_scale_rotation_translation().1);
             edited.rotations[bone] = (parent_q.inverse() * rotation).normalize();
         } else if !edited.move_joint(rig, bone, self.position, move_joint_only) {
-            return true;
+            return None;
         }
         // the joints this drag changed itself (the leader, the followers and
         // the chains their moves bend): Mirror reflects them onto their
@@ -284,7 +398,7 @@ impl Editor {
         // with the sliders
         let mut dragged = vec![false; rig.len()];
         if !followers.is_empty() {
-            let mut start = (*session.pose).clone();
+            let mut start = raw.clone();
             start.rotations.clone_from(&before.rotations);
             start.positions.clone_from(&before.positions);
             let change = if rotate { together::Change::Rotate } else { together::Change::Move };
@@ -310,7 +424,7 @@ impl Editor {
                     && !dragged[other]
                 {
                     edited.positions[other] =
-                        session.base.positions[other] + crate::ik_edit::rig_controls::reflect(position - session.base.positions[changed]);
+                        base.positions[other] + crate::ik_edit::rig_controls::reflect(position - base.positions[changed]);
                     edited.locks.remove(&other);
                 }
             }
@@ -329,19 +443,7 @@ impl Editor {
                 }
             }
         }
-        if !self.poser.drag_checkpoint {
-            session.checkpoint();
-            self.poser.drag_checkpoint = true;
-        }
-        session.pose = Arc::new(edited);
-        if self.clip.active && self.clip.document.as_ref().is_some_and(|document| document.auto_keyframe) {
-            self.clip.modified.insert(bone);
-            if !rotate {
-                self.clip.translations.insert(bone);
-            }
-            self.clip.auto_key_pending = true;
-        }
-        true
+        Some(edited)
     }
     /// The subject button: picture, name and kind, opening the subject menu
     /// (you and your animesh, then the nearby avatars with their consent

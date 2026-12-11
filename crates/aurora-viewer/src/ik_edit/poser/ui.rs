@@ -41,6 +41,7 @@ impl Editor {
     pub(in crate::ik_edit) fn poser_ui(&mut self, ctx: &egui::Context, p: &Palette, world: &World, frame: &Frame) {
         if !ctx.input(|i| i.pointer.primary_down() || i.pointer.primary_released()) {
             self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
         }
         let rig = &world.avatar_lib.rig;
         self.mirrors.initialize(rig);
@@ -110,11 +111,8 @@ impl Editor {
             undo |= history == EditHistory::Undo;
             redo |= history == EditHistory::Redo;
         }
-        if let Some(session) = self.poser.sessions.get_mut(&self.poser.subject)
-            && (undo || redo)
-        {
-            session.history(redo);
-            self.refresh = true;
+        if undo || redo {
+            self.step_history(rig, redo);
         }
         if let Some((document, pose, bvh, unlock)) = self.poser.storage.overwrite.clone() {
             widgets::Modal::new(egui::Id::unique("poser-overwrite-confirm")).show(ctx, |ui| {
@@ -567,6 +565,8 @@ impl Editor {
         }));
     }
     pub(super) fn import_pose(&mut self, rig: &Rig, frame: &Frame) {
+        // the pose on screen becomes the one the animation holds (#5275)
+        let shown = self.show_export(rig);
         let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return;
         };
@@ -579,6 +579,9 @@ impl Editor {
             self.poser.name.clone(),
             self.poser.priority,
         ));
+        if shown {
+            self.poser.storage.message = Some(aurora_i18n::text("poser-export-shown").to_owned());
+        }
     }
     /// The library in the joints column's place: the window keeps its size.
     fn pose_library_ui(&mut self, ui: &mut egui::Ui, p: &Palette, world: &World) {
