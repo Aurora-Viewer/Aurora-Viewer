@@ -1478,7 +1478,8 @@ fn gpu_work_row(text: &str) -> Option<String> {
     };
     let verdict = aurora_render::GPU_WORK_VERDICTS.iter().find(|v| **v == verdict)?;
     // a watchdog's latency, unmeasured; not after the stalled GPU's hang,
-    // whose line already gives how long the card finished nothing
+    // which the viewer saw itself: its ending says the card finished
+    // nothing for 0.5 s or more before the loss
     let stalled = *verdict == aurora_render::GPU_WORK_VERDICTS[4];
     let detection_note = if (verdict.starts_with("a hang") && !stalled) || verdict.starts_with("undecided") {
         "; noticed after about 1 s (detection latency; actual hang duration unknown)"
@@ -1903,8 +1904,8 @@ mod tests {
 
     /// A GPU that finished nothing while the render thread went on
     /// submitting (#3240): its hang ending names no frame, and is
-    /// published as it is, without the watchdog's latency note: its line
-    /// gives how long the card finished nothing.
+    /// published as it is, without the watchdog's latency note: the viewer
+    /// saw that hang itself, and its ending says so.
     #[test]
     fn a_stalled_gpu_s_hang_is_published() {
         const STALL: &str = "last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, a hang (the card had finished nothing for 0.5 s or more)";

@@ -338,6 +338,12 @@ impl Work {
         }
     }
 
+    /// News of finished work from a call that began at `began`
+    /// ([`Work::checked`]); older news never moves it back.
+    fn news(&mut self, began: Instant) {
+        self.checked = Some(self.checked.map_or(began, |c| c.max(began)));
+    }
+
     fn at_loss(&self, now: Instant) -> String {
         let age = |at: Instant| now.saturating_duration_since(at);
         let done = match (self.submitted, self.finished) {
@@ -490,7 +496,7 @@ impl DeviceLost {
     /// under.
     fn news(&self, w: &mut Work, began: Instant) {
         if !self.get() {
-            w.checked = Some(w.checked.map_or(began, |c| c.max(began)));
+            w.news(began);
         }
     }
 
@@ -636,11 +642,13 @@ impl DeviceLost {
             Some(r) if poll_read_progress(r) => r,
             Some(_) => return,
         };
-        if let Ok(mut w) = self.work.lock() {
-            self.news(&mut w, read_at(r, began, timeout, now));
-            if let (Ok(wgpu::PollStatus::QueueEmpty), Some(submission)) = (r, returned)
-                && !self.get()
-            {
+        // (the loss read once, under the lock: one marked between two reads
+        // would keep the news and drop the work it saw finished)
+        if let Ok(mut w) = self.work.lock()
+            && !self.get()
+        {
+            w.news(read_at(r, began, timeout, now));
+            if let (Ok(wgpu::PollStatus::QueueEmpty), Some(submission)) = (r, returned) {
                 w.finished(submission, now);
             }
         }
@@ -1667,6 +1675,30 @@ mod tests {
         let (_, _) = tracked(&lost, 1, || queue.submit([empty]));
         assert!(lost.work.lock().is_ok_and(|w| w.outstanding.len() == 1));
         assert!(lost.wait(&device));
+        assert!(lost.work.lock().is_ok_and(|w| w.outstanding.is_empty() && w.finished.is_some()));
+    }
+
+    /// On the GPU: a swapchain configuration waits for the device without
+    /// the record (wgpu's own wait, whose callbacks a refused swapchain
+    /// drops); the poll after it finishes in the record the work that wait
+    /// saw done.
+    #[test]
+    fn a_swapchain_configuration_finishes_the_work_its_wait_saw_done() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let lost = DeviceLost::default();
+        let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
+        let (_, _) = tracked(&lost, 1, || queue.submit([empty]));
+        crate::present::settled(&device, &lost, || {
+            // (wgpu's wait inside `Surface::configure`, the record not told)
+            let _ = device.poll(wgpu::PollType::wait_indefinitely());
+            assert!(lost.work.lock().is_ok_and(|w| w.outstanding.len() == 1));
+        });
         assert!(lost.work.lock().is_ok_and(|w| w.outstanding.is_empty() && w.finished.is_some()));
     }
 

@@ -323,9 +323,10 @@ pub fn enclosing() -> Option<Arc<WorkerRefusals>> {
     ENCLOSING.with(|e| e.borrow().clone())
 }
 
-/// Whether this thread is inside a [`scoped_apart`] (or a worker's
-/// [`on_worker`]): what the device refuses there goes to its scopes, not
-/// to the device's handler (device_lost.rs `submit_tracked`).
+/// Whether this thread is inside a [`scoped`], [`scoped_apart`] or
+/// [`scoped_error`] (or a worker's [`on_worker`]): what the device refuses
+/// there goes to its scopes, not to the device's handler (device_lost.rs
+/// `submit_tracked`).
 pub fn in_scope() -> bool {
     ENCLOSING.with(|e| e.borrow().is_some())
 }
