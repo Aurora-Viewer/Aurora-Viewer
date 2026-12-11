@@ -19,7 +19,7 @@
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
-//   llappearance/llavatarappearance.cpp
+//   [Firestorm] llappearance/llavatarappearance.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -1234,7 +1234,10 @@ impl App {
             }
             if c.behaviour == "adjustheight" {
                 if self.world.hover_height_available()
-                    && let Some(pelvis_to_foot) = shape_pelvis_to_foot(&self.world)
+                    && let Some(pelvis_to_foot) = self
+                        .scene
+                        .pelvis_to_foot(&self.world.agent_id)
+                        .or_else(|| shape_pelvis_to_foot(&self.world))
                     && let Some(height) = crate::world::rlva::camera::height_offset(&c.option, pelvis_to_foot)
                 {
                     self.settings.auto_hover_height = false;
@@ -1319,7 +1322,9 @@ impl App {
     }
 }
 
-/// Our avatar's shape pelvis-to-foot, for `@adjustheight`'s extended form:
+/// Our avatar's shape pelvis-to-foot, the fallback for `@adjustheight`'s
+/// extended form before a skeleton is built (the caller prefers
+/// `Scene::pelvis_to_foot`, which also takes mesh leg-joint overrides):
 /// `LLAvatarAppearance::getPelvisToFoot` (Firestorm,
 /// indra/llappearance/llavatarappearance.cpp, computeBodySize), as
 /// `scene::shape::body_size` ports it, read on the worn shape's visual
