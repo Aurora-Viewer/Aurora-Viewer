@@ -288,14 +288,20 @@ fn show_children(
         } else {
             entry.checked
         };
-        let response = if entry.group {
-            menu::command_submenu(ui, p, icon, label, true, |ui| {
-                show_children(ui, p, toolbar, settings, catalogue, &button.command, visited);
-            })
-            .interact(egui::Sense::click_and_drag())
-        } else {
-            menu::command_row(ui, p, icon, label, entry.enabled, checked, !settings.locked)
-        };
+        // the last part of the command's path is its own key
+        // (`world-property-lines`): its menus give theirs around it
+        let key = button.command.strip_prefix(PREFIX).unwrap_or(&button.command);
+        let key = key.rsplit('/').next().unwrap_or(key);
+        let response = menu::keyed(key, || {
+            if entry.group {
+                menu::command_submenu(ui, p, icon, label, true, |ui| {
+                    show_children(ui, p, toolbar, settings, catalogue, &button.command, visited);
+                })
+                .interact(egui::Sense::click_and_drag())
+            } else {
+                menu::command_row(ui, p, icon, label, entry.enabled, checked, !settings.locked)
+            }
+        });
         if response.rect.is_positive() {
             rects.push(response.rect);
             ranks.push(rank);

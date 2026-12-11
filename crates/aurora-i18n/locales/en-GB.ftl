@@ -934,3 +934,5 @@ import-adv-show-weights-help = Colours a rigged model by the bones that move it
 import-try-look-full-tip = The file's whole materials: normal, metal and roughness, glow. The mesh upload keeps only colours and textures: its materials are uploaded and applied on their own.
 
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
+
+menu-keywords-ui-bars-reset-camera-esc = camera stuck, recentre camera, camera behind avatar
