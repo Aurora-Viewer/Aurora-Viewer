@@ -14,6 +14,32 @@
 use super::*;
 use crate::ik_edit::segments;
 
+/// Seconds the markers take to give way to a drag, and to come back.
+const MOVING_FADE: f32 = 0.1;
+
+/// AURORA_DEMO_POSER=drag: the full window's trackball, where the demo
+/// places it, pressed at frame 600 and dragged right until 660.
+const DEMO_TRACKBALL: egui::Pos2 = egui::pos2(1045.0, 397.0);
+
+/// AURORA_DEMO_POSER=drag: a trackball drag held from 600 to 660, the
+/// head turning: capture 630 shows the markers gone, the gizmo there.
+pub(crate) fn drag_demo_events(frame: u64) -> Vec<egui::Event> {
+    if !(600..=660).contains(&frame) || std::env::var("AURORA_DEMO_POSER").as_deref() != Ok("drag") {
+        return Vec::new();
+    }
+    let at = DEMO_TRACKBALL + egui::vec2((frame - 600) as f32 * 1.5, 0.0);
+    let mut events = vec![egui::Event::PointerMoved(at)];
+    if frame == 600 || frame == 660 {
+        events.push(egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: frame == 600,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    events
+}
+
 impl Editor {
     pub(in crate::ik_edit) fn select_pose_bone(&mut self, bone: usize, rig: &Rig, frame: &Frame) {
         self.mirrors.initialize(rig);
@@ -220,6 +246,11 @@ impl Editor {
         self.poser.markers_near = near;
         near || now - self.poser.markers_seen_at < compact::REVEAL_LINGER
     }
+    /// A drag is changing the pose: a marker's, the gizmo's, the scale
+    /// handles', or the trackball's and sliders' (`drag_checkpoint`).
+    pub(super) fn pose_moving(&self) -> bool {
+        self.drag.is_some() || self.gizmo.dragging() || self.poser.scale_gizmo.dragging() || self.poser.drag_checkpoint
+    }
     /// The skeleton, the joints and the gizmo; `fade` is the markers'
     /// opacity (0 hides them, the selected joint's gizmo stays).
     fn pose_overlay(&mut self, ctx: &egui::Context, p: &Palette, world: &World, proj: &Projector, frame: &Frame, fade: f32) {
@@ -227,8 +258,13 @@ impl Editor {
         let layer = egui::LayerId::new(egui::Order::Background, egui::Id::unique("poser-skeleton"));
         let mut painter = ctx.layer_painter(layer);
         let segments = self.skeleton_segments(world, proj, frame);
-        if fade > 0.0 {
-            painter.multiply_opacity(fade);
+        // while a drag moves the pose, the markers and shafts give way so
+        // that the body shows moving; their areas stay, so the dragged
+        // marker keeps its drag (an Aurora addition)
+        let still = ctx.animate_bool_with_time(egui::Id::unique("poser-markers-still"), !self.pose_moving(), MOVING_FADE);
+        let ink = fade * still;
+        if ink > 0.0 {
+            painter.multiply_opacity(ink);
             self.draw_segments(&painter, p, &segments);
         }
         let gizmo_owns = if !self.poser.gizmo {
@@ -271,7 +307,7 @@ impl Editor {
                 .movable(false)
                 .interactable(!gizmo_owns)
                 .show(ctx, |ui| {
-                    ui.multiply_opacity(fade);
+                    ui.multiply_opacity(ink);
                     let sense = if gizmo_owns {
                         Sense::hover()
                     } else if self.poser.transform == 2 {

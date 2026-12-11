@@ -105,7 +105,13 @@ cancels), Accepted (a click poses them), Declined or No answer.
 **Markers on hover** (Settings › Handling, and the compact window's eye /
 hand button): the joints and shafts fade in while the pointer is over the
 avatar being posed, and out when it leaves; the selected joint's gizmo
-stays, and a drag keeps them.
+stays, and they are back after a drag even if the pointer left.
+
+**Markers out of the way while posing**, in both modes: while a drag
+changes the pose (a marker, the gizmo, the scale handles, the trackball or
+a slider), the joints and shafts fade out in a tenth of a second, so the
+body shows moving, and come back on release. The gizmo stays, and the
+dragged marker keeps its drag (Aurora's own).
 
 **Clicks in the world**, in both windows (Aurora's own: the Legacy Viewer
 changes joint from its list only): a click that no joint, shaft or gizmo
