@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llscreenchannel.cpp, newview/llscreenchannel.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's notification center (Preferences › Aurora › Notifications,
 //! "Animated bell"): a new notification unrolls from the bell at the right
 //! end of the navigation bar, stays a few seconds (a fine bar shows the time
@@ -17,7 +28,7 @@ use crate::world::chat_log::format::Slt;
 use crate::world::notification_history::{self as history, Entry, Follow, History, Outcome};
 use crate::world::notifications::{Data, Kind, Notification, Notifications, Response};
 use aurora_i18n::UiUpper;
-use egui::{Rect, RichText, Vec2};
+use egui::{Rangef, Rect, RichText, Vec2};
 
 /// Width of the panel under the bell (the mockup's 360 px), with
 /// Firestorm's bars; the islands give it theirs (`NotifUi::column`).
@@ -25,6 +36,14 @@ pub const WIDTH: f32 = 360.0;
 /// What the panel's overlay adds around its content: 6 px of margin and the
 /// 1 px border on each side.
 const PANEL_FRAME: f32 = 14.0;
+/// Points from the window's top right corner to the stand-in for a bell
+/// not drawn yet (`bell_anchor`).
+const BELL_INSET: f32 = 8.0;
+/// The room the panel keeps from the screen's sides, widened or not.
+const SCREEN_INSET: f32 = 6.0;
+/// The width of the grip along the panel's left edge (inside it: a press
+/// just outside would close the list).
+const GRIP: f32 = 5.0;
 /// Seconds a card stays rolled out: information / waiting for an answer.
 pub const SHOW_INFO: f64 = 6.0;
 pub const SHOW_ANSWER: f64 = 12.0;
@@ -97,8 +116,11 @@ pub struct Moment {
     pub hovered: bool,
     /// Do not disturb: the bell is paused.
     pub dnd: bool,
-    /// Mouselook or the photo's full frame: nothing over the view.
+    /// Mouselook or the photo's full frame: nothing over the view...
     pub hidden: bool,
+    /// ...but what awaits an answer, in mouselook
+    /// (`notifications::clear_view_shows`, #4363).
+    pub scripts_in_view: bool,
     /// The full list is open.
     pub open: bool,
     /// The friends' toasts stand at the top right, where the cards unroll:
@@ -126,10 +148,10 @@ pub fn dnd_shows(n: &Notification) -> bool {
     matches!(n.data, Data::Dialog { .. } | Data::TextBox { .. })
 }
 
-/// A scripted object's window out of the way of the list, the clear view or
-/// do not disturb, which can be shown now.
+/// A scripted object's window out of the way of the list, the clear view
+/// (mouselook lets it out) or do not disturb, which can be shown now.
 fn may_show(n: &Notification, m: &Moment) -> bool {
-    !m.open && !m.hidden && (!m.dnd || dnd_shows(n))
+    !m.open && super::notifications::clear_view_shows(n, m.hidden, m.scripts_in_view) && (!m.dnd || dnd_shows(n))
 }
 
 /// Rolls out as a card: what is listed, and a message kept out of the bell
@@ -183,13 +205,19 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     if let Some(last) = list.list.iter().map(|n| n.id).max() {
         c.last_seen = c.last_seen.max(last);
     }
-    if m.open || m.hidden {
+    if m.open || (m.hidden && !m.scripts_in_view) {
         // the list shows everything / the view stays clear: no card stays out
         c.peek.clear();
-    } else if m.dnd {
-        // the bell is paused: only the script menus stay out (#491)
-        c.peek
-            .retain(|p| p.pinned && list.list.iter().find(|n| n.id == p.id).is_none_or(dnd_shows));
+    } else {
+        if m.hidden {
+            // mouselook: only what awaits an answer stays out (#4363)
+            c.peek.retain(|p| p.pinned);
+        }
+        if m.dnd {
+            // the bell is paused: only the script menus stay out (#491)
+            c.peek
+                .retain(|p| p.pinned && list.list.iter().find(|n| n.id == p.id).is_none_or(dnd_shows));
+        }
     }
     // a scripted object's window stays out until answered: when it arrives,
     // and again once the list closes, the view clears or do not disturb
@@ -241,6 +269,20 @@ pub fn update(list: &Notifications, c: &mut CenterUi, m: Moment, message_seconds
     !c.peek.is_empty() || !c.presence.is_empty() || bell_moves
 }
 
+/// Where the cards unroll: under the bell the bars drew last, or, while
+/// they have drawn none this session (one that starts in mouselook, where
+/// the bars are hidden: #4363), under the top right corner, where the bell
+/// island stands.
+pub fn bell_anchor(bell: Option<Rect>, screen: Rect) -> Rect {
+    bell.unwrap_or_else(|| {
+        let slot = super::bars::islands::SLOT;
+        Rect::from_min_size(
+            egui::pos2(screen.right() - BELL_INSET - slot, screen.top() + BELL_INSET),
+            Vec2::splat(slot),
+        )
+    })
+}
+
 /// The cards shown rolled out (the newest three) and how many wait behind.
 pub fn visible(c: &CenterUi) -> (Vec<Peek>, usize) {
     // the script menus waiting for an answer first (the newest three), the
@@ -278,7 +320,7 @@ pub fn bell(
     } else {
         Vec2::new(26.0, 22.0)
     };
-    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::click());
+    let (rect, resp) = super::notifications::bell_button(ui, size);
     if resp.hovered() || open {
         let radius = if island {
             ui.visuals().window_corner_radius
@@ -377,6 +419,7 @@ pub fn show(
             hovered,
             dnd,
             hidden: env.hidden,
+            scripts_in_view: env.scripts_in_view,
             open: nui.open,
             under_bell: env.presence_at == PresencePosition::TopRight,
         },
@@ -392,23 +435,27 @@ pub fn show(
         nui.open = false;
     }
     nui.was_listed = listed_now;
-    let Some(bell) = nui.bell else {
-        return (answers, asks);
-    };
-    presence_toasts(ctx, p, list, nui, env, column, now, &mut answers);
     let screen = ctx.content_rect();
+    let bell = bell_anchor(nui.bell, screen);
     // with the islands, exactly under the system and bell islands, the
     // overlay's margins and border within that width; with Firestorm's bars
-    // its own width, ending under the bell
-    let (x, inner) = match column {
-        Some(c) => (c.left(), c.width() - PANEL_FRAME),
-        None => (
-            ((bell.right() + 4.0).min(screen.right() - 6.0) - WIDTH).max(screen.left() + 6.0),
-            WIDTH - 12.0,
-        ),
+    // its own width, ending under the bell. Either widens to the left to the
+    // width the user dragged it to (`NotifUi::width`), the friends' toasts
+    // under the bell with it.
+    let (base, frame) = match column {
+        Some(c) => (c.x_range(), PANEL_FRAME),
+        None => {
+            let left = ((bell.right() + 4.0).min(screen.right() - SCREEN_INSET) - WIDTH).max(screen.left() + SCREEN_INSET);
+            (Rangef::new(left, left + WIDTH), 12.0)
+        }
     };
+    let span = widened(base, nui.width, screen.x_range(), SCREEN_INSET);
+    let column = column.map(|c| Rect::from_x_y_ranges(span, c.y_range()));
+    presence_toasts(ctx, p, list, nui, env, column, now, &mut answers);
+    let (x, inner) = (span.min, span.span() - frame);
     nui.center.inner_width = inner;
-    let pos = egui::pos2(x, bell.bottom() + 6.0);
+    let (anchor_y, above, available) = super::widgets::popup_vertical(screen, bell, screen.height() * 0.65 + 80.0, 6.0);
+    let pos = egui::pos2(x, anchor_y);
     let unroll = ctx.animate_bool_with_time_and_easing(
         egui::Id::unique("notification_center_unroll"),
         nui.open || !nui.center.peek.is_empty(),
@@ -430,23 +477,32 @@ pub fn show(
     let area = egui::Area::new(egui::Id::unique("notification_center"))
         .fade_in(false)
         .order(egui::Order::Foreground)
+        .pivot(if above { egui::Align2::LEFT_BOTTOM } else { egui::Align2::LEFT_TOP })
         .fixed_pos(pos)
         .constrain(false)
         .show(ctx, |ui| {
             // unroll from the bell: the panel is revealed from its top
             if unroll < 1.0 {
-                let clip = Rect::from_min_size(pos, Vec2::new(inner + PANEL_FRAME, (height * unroll).max(1.0)));
+                let shown = (height * unroll).max(1.0);
+                let top = if above { pos - Vec2::new(0.0, shown) } else { pos };
+                let clip = Rect::from_min_size(top, Vec2::new(inner + PANEL_FRAME, shown));
                 ui.set_clip_rect(clip.intersect(ui.clip_rect()));
                 ui.multiply_opacity(unroll);
             }
-            super::widgets::overlay(ui, p, egui::Margin::same(6), |ui| {
+            let panel = super::widgets::overlay(ui, p, egui::Margin::same(6), |ui| {
                 ui.set_width(inner);
+                ui.set_max_height((available - PANEL_FRAME).max(1.0));
                 if nui.open {
                     full_list(ui, p, icons, world, list, hist, nui, env, dnd, &mut answers, &mut asks);
                 } else {
                     rolled_out(ui, p, icons, world, list, nui, env, now, &mut answers);
                 }
-            });
+            })
+            .response
+            .rect;
+            if unroll >= 1.0 {
+                width_grip(ui, panel, base.span(), nui);
+            }
         });
     nui.center.panel = Some(area.response.rect);
     if unroll >= 1.0 {
@@ -458,7 +514,11 @@ pub fn show(
             .fade_in(false)
             .order(egui::Order::Foreground)
             .pivot(egui::Align2::RIGHT_TOP)
-            .fixed_pos(pos + Vec2::new(-6.0, 4.0))
+            .fixed_pos(if above {
+                pos + Vec2::new(-6.0, 4.0 - height)
+            } else {
+                pos + Vec2::new(-6.0, 4.0)
+            })
             .interactable(false)
             .show(ctx, |ui| {
                 super::widgets::overlay(ui, p, egui::Margin::symmetric(7, 3), |ui| {
@@ -484,6 +544,56 @@ pub fn show(
         ctx.request_repaint();
     }
     (answers, asks)
+}
+
+/// The panel's span across the screen: `base` (the islands' column, or the
+/// default width under the bell) widened to the left to the user's `wanted`
+/// width, never narrower than `base` (0 or less: `base` itself), and kept
+/// `inset` from the screen's sides; out of room on the left, it grows to the
+/// right.
+fn widened(base: Rangef, wanted: f32, screen: Rangef, inset: f32) -> Rangef {
+    if !wanted.is_finite() || wanted <= base.span() {
+        return base;
+    }
+    let room = (screen.span() - inset * 2.0).max(base.span());
+    let width = wanted.min(room);
+    let left = (base.max - width).max(screen.min + inset).min(base.min);
+    let right = (left + width).min(screen.max - inset).max(base.max);
+    Rangef::new(left, right)
+}
+
+/// The width a drag of the grip asks for: the panel's width this frame less
+/// the pointer's move (to the left widens), 0 (the default) when it comes
+/// back to `base` or below; the screen bounds it on the next frame
+/// (`widened`), so a drag past the edge leaves no dead stretch on return.
+fn dragged_width(panel: f32, delta: f32, base: f32) -> f32 {
+    let width = panel - delta;
+    if !width.is_finite() || width <= base + 0.5 { 0.0 } else { width }
+}
+
+/// The grip along the panel's left edge: dragged, the panel widens or
+/// narrows back (saved when released, `NotifUi::width_committed`);
+/// double-clicked, it takes its default width again. An Aurora addition:
+/// the Legacy Viewer's notification well has a fixed width.
+fn width_grip(ui: &mut egui::Ui, panel: Rect, base: f32, nui: &mut NotifUi) {
+    let grip = Rect::from_min_max(
+        egui::pos2(panel.left(), panel.top() + 6.0),
+        egui::pos2(panel.left() + GRIP, panel.bottom() - 6.0),
+    );
+    let h = ui.interact(grip, egui::Id::unique("notification_center_width"), egui::Sense::click_and_drag());
+    if h.hovered() || h.dragged() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    if h.dragged() {
+        nui.width = dragged_width(panel.width(), h.drag_delta().x, base);
+    }
+    if h.drag_stopped() {
+        nui.width_committed = true;
+    }
+    if h.double_clicked() {
+        nui.width = 0.0;
+        nui.width_committed = true;
+    }
 }
 
 /// The new cards under the bell, each with its time left, folding away.
@@ -544,7 +654,7 @@ fn rolled_out(
             answers.push((peek.id, r));
         }
     }
-    if behind > 0 {
+    if cards::more_link_shows(behind, env.hidden) {
         let more = ui
             .add(
                 egui::Label::new(
@@ -666,7 +776,7 @@ fn full_list(
     ui.add_space(4.0);
     tabs(ui, p, &mut nui.center.tab);
     ui.add_space(4.0);
-    let max_h = ui.ctx().content_rect().height() * 0.65;
+    let max_h = (ui.ctx().content_rect().height() * 0.65).min(ui.available_height().max(0.0));
     match nui.center.tab {
         Tab::ToDo => {
             if list.listed().next().is_none() {
@@ -833,7 +943,7 @@ fn center_card(
         if matches!(n.data, Data::Message { .. }) {
             cards::person_card(ui, p, icons, world, env, wanted, n, false)
         } else {
-            cards::card(ui, p, icons, world, env.images, wanted_images, n, false, true)
+            cards::card(ui, p, icons, world, env.images, env.emoji, wanted_images, n, false, true)
         }
     });
     // a new version of Aurora: the aurora's edge, read or not

@@ -1,3 +1,23 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llbutton.cpp, llui/llbutton.h, newview/llfloatertools.cpp,
+//   newview/llfloatertools.h, llui/lllineeditor.cpp, llui/lllineeditor.h,
+//   newview/llpanelface.cpp, newview/llpanelface.h, newview/llpanelobject.cpp,
+//   newview/llpanelobject.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelobjectinventory.h, llui/llspinctrl.cpp, llui/llspinctrl.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h, newview/lltool.cpp,
+//   newview/lltool.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_tools_texture.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Native presentation regressions: actual panel content and pointer selection.
 use super::*;
 use aurora_net::build::{ObjectProps, perm};
@@ -1174,6 +1194,196 @@ fn general_name_edit_commits_to_each_selected_object_root() {
     assert_eq!(changed[0].0, &keys.iter().map(|key| key.local_id).collect::<Vec<_>>());
 }
 
+/// Edit Linked Parts, root and child selected: the General tab says the
+/// selection is multiple, and a committed name (and description) updates
+/// both prims. Children alone, and a linkset with linked editing off, stay
+/// on the previous rule (#5442).
+#[test]
+fn general_name_edit_renames_root_and_child_when_linked_parts_are_on() {
+    use aurora_net::{NetCommand, build::BuildCmd};
+
+    let (mut world, mut tool, _) = fixture();
+    let root_idx = tool.roots(&world)[0];
+    let root = world.objects.get(root_idx).unwrap();
+    let (root_key, root_id) = (root.key, root.full_id);
+    let child_idx = world
+        .objects
+        .iter()
+        .find(|(idx, object)| *idx != root_idx && !object.is_avatar() && object.key.region == root_key.region)
+        .expect("a second prim in the root's region")
+        .0;
+    // linked through an update, so the linkset knows its child
+    let mut update = crate::build::replace::demo_update(world.objects.get(child_idx).unwrap());
+    update.parent_id = root_key.local_id;
+    let child_idx = world.objects.upsert(root_key.region, update);
+    let child = world.objects.get(child_idx).unwrap();
+    let (child_key, child_id) = (child.key, child.full_id);
+    assert_eq!(crate::build::root_of(&world, child_idx), root_idx);
+    let full = perm::COPY | perm::MODIFY | perm::MOVE | perm::TRANSFER;
+    for (id, local_id) in [(root_id, root_key.local_id), (child_id, child_key.local_id)] {
+        tool.props.insert(
+            id,
+            ObjectProps {
+                object_id: id,
+                full: true,
+                name: format!("Part {local_id}"),
+                description: format!("About {local_id}"),
+                owner_id: world.agent_id,
+                creator_id: world.agent_id,
+                owner_mask: full,
+                base_mask: full,
+                ..Default::default()
+            },
+        );
+    }
+    tool.selection_linked = true;
+    tool.selection = vec![root_key, child_key];
+    assert_eq!(tool.prop_targets(&world), vec![root_idx], "permissions stay on the root");
+    assert_eq!(tool.sel_prims(&world), vec![root_idx, child_idx]);
+    tool.out.clear();
+
+    let p = crate::theme::Theme::default().palette();
+    let ctx = egui::Context::default();
+    let mut show = |events| frame(&ctx, events, |ui| general::show(ui, &p, &mut tool, &mut world, false));
+    let mut texts = show(vec![]);
+    for _ in 0..3 {
+        texts = show(vec![]);
+    }
+    let name_field = texts
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("build-ui-general-multiple-selection"))
+        .expect("root plus child is a multiple selection")
+        .1
+        .center();
+    show(vec![egui::Event::PointerMoved(name_field)]);
+    for pressed in [true, false] {
+        show(vec![egui::Event::PointerButton {
+            pos: name_field,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }]);
+    }
+    let select_all = egui::Modifiers {
+        ctrl: true,
+        command: true,
+        ..Default::default()
+    };
+    show(vec![
+        egui::Event::ModifiersChanged(select_all),
+        egui::Event::Key {
+            key: egui::Key::A,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: select_all,
+        },
+    ]);
+    show(vec![
+        egui::Event::ModifiersChanged(egui::Modifiers::NONE),
+        egui::Event::Text("Both parts".into()),
+    ]);
+    show(vec![egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: Default::default(),
+    }]);
+
+    let changed: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|command| match command {
+            NetCommand::Build(BuildCmd::SetName { local_ids, name, .. }) => Some((local_ids.clone(), name.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(changed.len(), 1, "one region packet: {:?}", tool.out);
+    assert_eq!(changed[0].1, "Both parts");
+    assert_eq!(changed[0].0, vec![root_key.local_id, child_key.local_id]);
+    assert_eq!(tool.props.get(&root_id).unwrap().name, "Both parts");
+    assert_eq!(tool.props.get(&child_id).unwrap().name, "Both parts");
+
+    tool.out.clear();
+    tool.set_name(&world, "Both notes", true);
+    let described: Vec<_> = tool
+        .out
+        .iter()
+        .filter_map(|command| match command {
+            NetCommand::Build(BuildCmd::SetDescription {
+                local_ids, description, ..
+            }) => Some((local_ids.clone(), description.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(described, vec![(vec![root_key.local_id, child_key.local_id], "Both notes".into())]);
+
+    tool.selection = vec![child_key];
+    tool.out.clear();
+    tool.set_name(&world, "Child only", false);
+    assert!(matches!(
+        tool.out.as_slice(),
+        [NetCommand::Build(BuildCmd::SetName { local_ids, name, .. })]
+            if local_ids == &[child_key.local_id] && name == "Child only"
+    ));
+
+    // The linkset as a worn attachment: its item follows only a single
+    // selected node (LLPanelPermissions' getNumNodes() == 1).
+    let item = uuid::Uuid::from_u128(6072);
+    world.objects.get_mut(root_idx).unwrap().name_values = format!("AttachItemID STRING RW SV {item}");
+    tool.selection_linked = false;
+    tool.selection = vec![root_key];
+    assert_eq!(tool.sel_prims(&world), vec![root_idx, child_idx], "two nodes");
+    tool.out.clear();
+    tool.set_name(&world, "Root only", false);
+    assert!(
+        matches!(
+            tool.out.as_slice(),
+            [NetCommand::Build(BuildCmd::SetName { local_ids, name, .. })]
+                if local_ids == &[root_key.local_id] && name == "Root only"
+        ),
+        "linked editing off renames the root: {:?}",
+        tool.out
+    );
+    assert!(tool.worn_item_edits.is_empty(), "a whole linkset keeps its item's name");
+
+    tool.selection_linked = true;
+    tool.set_name(&world, "Root alone", false);
+    assert_eq!(
+        tool.worn_item_edits,
+        vec![(item, false, "Root alone".to_owned())],
+        "the root selected alone renames its item"
+    );
+}
+
+/// #6072, LLPanelPermissions::onCommitName / onCommitDesc: a worn attachment
+/// selected alone gives its new name and description to its inventory item;
+/// a selection of several prims, or an empty name, does not.
+#[test]
+fn a_worn_attachment_renamed_alone_renames_its_inventory_item() {
+    let (mut world, mut tool, _) = fixture();
+    let item = uuid::Uuid::from_u128(6072);
+    let idx = world.objects.index_of_uuid(&crate::demo::action_id(118)).unwrap();
+    world.objects.get_mut(idx).unwrap().name_values = format!("AttachItemID STRING RW SV {item}");
+    assert_eq!(tool.sel_prims(&world), vec![idx], "one node selected");
+
+    tool.set_name(&world, "Worn name", false);
+    tool.set_name(&world, "Worn notes", true);
+    tool.set_name(&world, "", false);
+    assert_eq!(
+        tool.worn_item_edits,
+        vec![(item, false, "Worn name".to_owned()), (item, true, "Worn notes".to_owned())]
+    );
+
+    tool.worn_item_edits.clear();
+    let other = world.objects.index_of_uuid(&crate::demo::action_id(151)).unwrap();
+    world.objects.get_mut(other).unwrap().update_flags |= crate::ui::context::flags::OBJECT_MODIFY;
+    tool.selection.push(world.objects.get(other).unwrap().key);
+    tool.set_name(&world, "Two objects", false);
+    assert!(tool.worn_item_edits.is_empty(), "two nodes: the item keeps its name");
+}
+
 #[test]
 fn megaprim_edit_keeps_server_dimensions_until_a_size_edit() {
     for legacy in [false, true] {
@@ -1401,6 +1611,11 @@ struct Inspector {
     escape_taken_first: bool,
     /// The keys the build tools are given as held.
     mods: Mods,
+    /// Object > Profile, drawn after the build tools when open: its General
+    /// is a second copy of the build window's rows.
+    profile: Option<crate::ui::context::ObjectProfileUi>,
+    /// The camera's zoom the Focus tool's slider shows.
+    zoom_fraction: f32,
 }
 
 impl Inspector {
@@ -1432,9 +1647,11 @@ impl Inspector {
             numeric_drag: None,
             escape_taken_first: false,
             mods: Mods::default(),
+            zoom_fraction: 0.0,
             native_pixels_per_point: 1.0,
             screen: egui::vec2(1280.0, 900.0),
             text_fonts: Vec::new(),
+            profile: None,
         }
     }
 
@@ -1469,7 +1686,7 @@ impl Inspector {
                 images: &Default::default(),
                 media: &mut self.media,
                 scene: &mut self.scene,
-                zoom_fraction: 0.0,
+                zoom_fraction: self.zoom_fraction,
                 property_lines: &mut false,
                 demo: false,
             };
@@ -1482,6 +1699,10 @@ impl Inspector {
                 self.mods,
                 &mut env,
             );
+            if let Some(profile) = &mut self.profile {
+                let facts = Default::default();
+                profile.show(ui.ctx(), &crate::theme::Theme::default().palette(), &mut self.world, &facts);
+            }
         });
         if let Some(drag) = &mut self.numeric_drag {
             drag.after(&self.ctx, &output.platform_output.events, true);
@@ -1629,24 +1850,30 @@ fn construction_large_keeps_each_section_and_tool_inside_a_stable_window() {
 }
 
 #[test]
-fn create_panel_holds_still_at_every_width_around_its_scroll_bar() {
+fn create_window_holds_still_at_every_width() {
     // #1092: the shape grid sized itself from the width left by the scroll
-    // bar, so at widths where only the wider grid overflowed the bar came
-    // and went on every frame and the whole panel jittered.
+    // bar, and the panel jittered where the bar came and went. The Create
+    // window (tool_floaters.rs) now has no scroll bar: its height follows
+    // the grid at every width, and nothing moves from frame to frame.
     let mut inspector = Inspector::new();
-    inspector.tool.set_tool(Tool::Create);
-    let label = aurora_i18n::tr!("build-ui-tools-keep-selection-tool");
+    inspector.tool.open_build(Tool::Create);
+    let label = aurora_i18n::tr!("build-create-keep-creating");
     let place = |texts: &[(String, egui::Rect)]| texts.iter().find(|(text, _)| text == label).map(|(_, rect)| rect.min);
-    // Horizontal navigation and the fixed options reduce the scrolling
-    // viewport. Keep the marker visible while the shape grid crosses the
-    // scroll-bar threshold at the current construction layout's height.
     for width in (300..=450).step_by(3) {
-        resize_inspector(&mut inspector, vec2(width as f32, 850.0));
+        crate::ui::widgets::size_floater(&inspector.ctx, "build_tool_create", vec2(width as f32, 420.0));
+        for _ in 0..5 {
+            inspector.show(vec![]);
+        }
         let first = place(&inspector.show(vec![]).1);
         assert!(first.is_some(), "Create options missing at width {width}");
         for _ in 0..4 {
             assert_eq!(place(&inspector.show(vec![]).1), first, "Create panel moved at width {width}");
         }
+        let window = inspector
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("build_tool_create")))
+            .expect("the Create window");
+        assert!((window.width() - width as f32).abs() < 1.0, "{width}: {window:?}");
     }
 }
 
@@ -1762,6 +1989,30 @@ fn material_inspector() -> Inspector {
     inspector.settings.transform_expanded = false;
     crate::ui::widgets::size_floater(&inspector.ctx, super::super::INSPECTOR_ID, vec2(350.0, 1500.0));
     inspector
+}
+
+#[test]
+fn pbr_tab_clears_and_disables_planar_alignment_in_both_editors() {
+    let label = aurora_i18n::tr!("build-ui-texture-align-planar-faces");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.ui.tex_tab = 0;
+        let idx = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(idx).unwrap();
+        for face in &mut Arc::make_mut(object.te.as_mut().unwrap()).faces {
+            face.media_flags = 0x02; // planar texture generation
+        }
+        for tab in [0, 1] {
+            inspector.tool.ui.tex_tab = tab;
+            let (_, texts) = resize_inspector(&mut inspector, vec2(430.0, 1500.0));
+            let check = texts.iter().find(|(text, _)| text == label).unwrap().1.center();
+            assert!(!inspector.tool.ui.planar_align);
+            click_at(&mut inspector, check);
+            assert_eq!(inspector.tool.ui.planar_align, tab == 0, "legacy={legacy}, tab={tab}");
+        }
+    }
 }
 
 #[test]
@@ -3927,6 +4178,61 @@ fn a_value_typed_for_one_selection_lands_on_it_not_on_the_next() {
     }
 }
 
+/// A value typed, then a drag in the world with the move tool: the press
+/// takes the keyboard and waits for one interface pass (`press_while_typing`,
+/// app/click_pick.rs), where the field commits, and only then does the world
+/// hold the mouse and the build windows step aside (held.rs). The value
+/// stays committed while they are off screen and after they come back,
+/// as Firestorm's field commits when the world takes its focus. Both styles.
+#[test]
+fn a_value_typed_before_a_world_drag_is_kept_while_the_windows_step_aside() {
+    let caption = aurora_i18n::tr!("build-ui-texture-transparency");
+    for legacy in [false, true] {
+        let mut inspector = material_inspector();
+        inspector.settings.legacy_window = legacy;
+        inspector.tool.tab = 3;
+        inspector.tool.edit_mode = EditMode::Move;
+        let a = inspector.tool.sel_prims(&inspector.world)[0];
+        let object = inspector.world.objects.get_mut(a).unwrap();
+        object.update_flags |= crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY;
+        Arc::make_mut(object.te.as_mut().unwrap()).faces[2].color[3] = 0.5;
+        for _ in 0..5 {
+            inspector.show(vec![]);
+        }
+        let (_, texts) = inspector.show(vec![]);
+        let (_, field) = row_field(&texts, caption).expect("transparency field");
+        press(&mut inspector, field.center());
+        inspector.show(vec![egui::Event::Text("0".into())]);
+        // the raw press in the world takes the keyboard, then waits for a pass
+        inspector.ctx.memory_mut(|m| {
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
+        inspector.show(vec![]);
+        // the world holds the mouse: the windows step aside
+        inspector.tool.ui.world_hold = crate::build::ui::held::WorldHold {
+            press: true,
+            ..Default::default()
+        };
+        for _ in 0..3 {
+            let (_, texts) = inspector.show(vec![]);
+            assert!(row_field(&texts, caption).is_none(), "legacy={legacy}: off screen while held");
+        }
+        let te = inspector.world.objects.get(a).unwrap().te.clone().unwrap();
+        assert_eq!(
+            te.faces[2].color[3], 1.0,
+            "legacy={legacy}: committed before the windows stepped aside"
+        );
+        inspector.tool.ui.world_hold = crate::build::ui::held::WorldHold::default();
+        inspector.show(vec![]);
+        let (_, texts) = inspector.show(vec![]);
+        assert!(row_field(&texts, caption).is_some(), "legacy={legacy}: back on release");
+        let te = inspector.world.objects.get(a).unwrap().te.clone().unwrap();
+        assert_eq!(te.faces[2].color[3], 1.0, "legacy={legacy}: kept after the release");
+    }
+}
+
 /// A press on the build window outside the typing field takes its focus at
 /// once, as LLButton::handleMouseDown does: the field commits to the face it
 /// was typed for before the release, where the next part / face button, the
@@ -4278,4 +4584,572 @@ fn one_selected_object_has_its_contents_listed_whatever_the_tab() {
     inspector.show(vec![]);
     inspector.show(vec![]);
     assert_eq!(asked(&inspector.tool, object) + asked(&inspector.tool, other_id), 0);
+}
+
+/// Two objects, different diffuse textures, Blinn-Phong. The picker opens
+/// with the first texture highlighted and OK applies it to both, as
+/// LLFloaterTexturePicker::onSelectionChange does for the row postBuild
+/// selected (user_action false, then onBtnSelect).
+#[test]
+fn a_highlighted_diffuse_texture_enables_ok_for_two_objects() {
+    use super::super::PickTarget;
+    let _inline = crate::scene::jobs::execute_inline_on_this_thread();
+    let mut inspector = material_inspector();
+    inspector.tool.tab = 3;
+    inspector.tool.ui.tex_tab = 0;
+    inspector.settings.warn_live_preview = true;
+    let first = inspector.tool.sel_prims(&inspector.world)[0];
+    let second = (0..inspector.world.objects.len())
+        .find(|&i| {
+            i != first
+                && crate::build::root_of(&inspector.world, i) == i
+                && inspector.world.objects.get(i).is_some_and(|o| o.pcode == 9 && o.te.is_some())
+        })
+        .expect("a second prim");
+    inspector.world.objects.get_mut(second).unwrap().update_flags |=
+        crate::ui::context::flags::OBJECT_MOVE | crate::ui::context::flags::OBJECT_MODIFY | crate::ui::context::flags::OBJECT_YOU_OWNER;
+    inspector.world.objects.get_mut(first).unwrap().update_flags |= crate::ui::context::flags::OBJECT_YOU_OWNER;
+    inspector
+        .tool
+        .click_select(&mut inspector.world, &inspector.settings, Some(second), true);
+    assert_eq!(inspector.tool.roots(&inspector.world).len(), 2, "both cubes stay selected");
+    let asset_a = uuid::Uuid::from_u128(0x4199_000a);
+    let asset_b = uuid::Uuid::from_u128(0x4199_000b);
+    for (idx, asset) in [(first, asset_a), (second, asset_b)] {
+        let object = inspector.world.objects.get_mut(idx).unwrap();
+        object.extra.render_materials.clear();
+        let mut te = object.te.as_deref().unwrap().clone();
+        for face in &mut te.faces {
+            face.texture = asset;
+        }
+        object.te = Some(std::sync::Arc::new(te));
+    }
+    let root = uuid::Uuid::from_u128(0x4199_0001);
+    inspector.world.inventory.root = root;
+    inspector.world.inventory.created_folders(vec![aurora_net::inventory::InvFolder {
+        id: root,
+        name: "Inventory".into(),
+        type_default: -1,
+        ..Default::default()
+    }]);
+    let full = crate::world::inventory::actions::FULL;
+    let agent = inspector.world.agent_id;
+    for (id, asset, name) in [
+        (uuid::Uuid::from_u128(0x4199_0010), asset_a, "First texture"),
+        (uuid::Uuid::from_u128(0x4199_0011), asset_b, "Second texture"),
+    ] {
+        inspector.world.inventory.add_items(vec![aurora_net::inventory::InvItem {
+            id,
+            parent: root,
+            asset_id: asset,
+            name: name.into(),
+            inv_type: 0,
+            asset_type: 0,
+            owner: agent,
+            owner_mask: full,
+            base_mask: full,
+            everyone_mask: full,
+            next_owner_mask: full,
+            group_mask: full,
+            ..Default::default()
+        }]);
+    }
+
+    fn step(inspector: &mut Inspector, events: Vec<egui::Event>) -> Vec<(String, egui::Rect)> {
+        inspector.tool.update(
+            &mut inspector.world,
+            &inspector.settings,
+            Some(&inspector.scene),
+            (0.0, 0.0),
+            true,
+            crate::build::Mods::default(),
+        );
+        inspector.show(events).1
+    }
+    fn click(inspector: &mut Inspector, pos: egui::Pos2) {
+        let pressed_at = pos - egui::vec2(3.0, 2.0);
+        step(
+            inspector,
+            vec![
+                egui::Event::PointerMoved(pressed_at),
+                egui::Event::PointerButton {
+                    pos: pressed_at,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: Default::default(),
+                },
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: false,
+                    modifiers: Default::default(),
+                },
+            ],
+        );
+    }
+    fn diffuse(inspector: &Inspector, idx: usize) -> uuid::Uuid {
+        inspector.world.objects.get(idx).unwrap().te.as_ref().unwrap().face(0).texture
+    }
+
+    for _ in 0..6 {
+        step(&mut inspector, vec![]);
+    }
+    inspector.tool.ui.tex_tab = 0;
+    step(&mut inspector, vec![]);
+    let swatch = inspector.ctx.data(|d| {
+        d.get_temp::<egui::Rect>(egui::Id::unique(("material_preview", format!("{:?}", PickTarget::Diffuse))))
+            .expect("the Diffuse swatch is on the Texture tab")
+    });
+    click(&mut inspector, swatch.center());
+    let mut row = None;
+    for _ in 0..12 {
+        step(&mut inspector, vec![]);
+        row = inspector
+            .ctx
+            .data(|d| d.get_temp::<(egui::Rect, egui::Rect)>(egui::Id::unique("picker_selected_row")));
+        if row.is_some() && inspector.tool.ui.picker.open {
+            break;
+        }
+    }
+    let (row, clip) = row.expect("the first object's texture is highlighted");
+    assert!(clip.contains(row.center()), "highlighted row is on screen");
+    assert!(inspector.tool.ui.picker.open);
+    assert_eq!(diffuse(&inspector, first), asset_a, "opening does not apply the texture");
+    assert_eq!(diffuse(&inspector, second), asset_b);
+    let highlighted = inspector.tool.ui.picker.shown().expect("the first face's texture");
+    assert!(
+        highlighted == asset_a || highlighted == asset_b,
+        "the highlight is one of the two textures"
+    );
+    assert!(
+        !inspector.tool.ui.picker.tentative(),
+        "OK is enabled for the texture the picker already highlights"
+    );
+    let labels = step(&mut inspector, vec![]);
+    let ok = labels
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("common-ok"))
+        .map(|(_, rect)| rect.center())
+        .expect("OK is drawn");
+    click(&mut inspector, ok);
+    assert!(!inspector.tool.ui.picker.open, "OK applies the highlighted texture");
+    assert_eq!(diffuse(&inspector, first), highlighted);
+    assert_eq!(diffuse(&inspector, second), highlighted);
+}
+
+/// One click of the primary button at `pos`, as the pointer gives it.
+fn click_at(inspector: &mut Inspector, pos: egui::Pos2) {
+    inspector.show(vec![egui::Event::PointerMoved(pos)]);
+    for pressed in [true, false] {
+        inspector.show(vec![egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        }]);
+    }
+    inspector.show(vec![]);
+}
+
+/// The Create window's shape picker (human request, 2026-11-24): its
+/// button arms and puts it down without taking the tool in use, a shape
+/// clicked puts it down, and the shapes captured follow the grass, chosen
+/// by a click and removed from their right-click menu.
+#[test]
+fn the_shape_picker_arms_alone_and_the_captured_shapes_are_chosen_and_removed() {
+    use crate::build::shapes::{CapturedShape, shapes};
+    let mut inspector = Inspector::new();
+    inspector.settings.captured_shapes = vec![CapturedShape {
+        shape: shapes()[10].raw(),
+        scale: [1.0; 3],
+    }];
+    inspector.tool.open_build(Tool::Create);
+    inspector.tool.activate(Tool::Edit);
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let rect = |inspector: &Inspector, key: &str| inspector.ctx.data(|d| d.get_temp::<egui::Rect>(egui::Id::unique(key))).expect(key);
+    let grid = rect(&inspector, "build-create-shapes");
+    let capture = rect(&inspector, "build-create-capture");
+    let cell = (grid.width() - 24.0) / 5.0;
+    assert!(
+        (grid.height() - (cell * 4.0 + 18.0)).abs() < 0.5,
+        "a fourth row for the captured shape and the picker"
+    );
+    assert!(grid.expand(0.5).contains_rect(capture), "{grid:?} {capture:?}");
+    click_at(&mut inspector, capture.center());
+    assert!(inspector.tool.capturing_shape(), "armed");
+    assert_eq!(inspector.tool.tool, Tool::Edit, "the picker leaves Edit in use");
+    click_at(&mut inspector, capture.center());
+    assert!(!inspector.tool.shape_capture, "the button again puts it down");
+    click_at(&mut inspector, capture.center());
+    click_at(&mut inspector, grid.left_top() + vec2(10.0, 10.0));
+    assert!(!inspector.tool.shape_capture, "a shape clicked puts it down");
+    assert_eq!(inspector.tool.tool, Tool::Create);
+    // the captured shape, first of the fourth row
+    let captured = grid.left_top() + vec2(cell * 0.5, (cell + 6.0) * 3.0 + cell * 0.5);
+    click_at(&mut inspector, captured);
+    assert_eq!(inspector.settings.create_shape, shapes().len() + 2);
+    assert_eq!(inspector.tool.tool, Tool::Create);
+    inspector.show(vec![egui::Event::PointerMoved(captured)]);
+    for pressed in [true, false] {
+        inspector.show(vec![egui::Event::PointerButton {
+            pos: captured,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        }]);
+    }
+    let remove = aurora_i18n::tr!("build-capture-shape-remove");
+    let item = inspector
+        .show(vec![])
+        .1
+        .into_iter()
+        .find(|(text, _)| text == remove)
+        .expect("the captured shape's menu")
+        .1;
+    click_at(&mut inspector, item.center());
+    assert!(inspector.settings.captured_shapes.is_empty());
+    assert_eq!(inspector.settings.create_shape, 0, "its removal chooses the cube");
+}
+
+/// The Focus tool's zoom slider sends a zoom only when the user moves it:
+/// a camera zoom off its 0.01 step was rounded and sent back at every
+/// frame, and a zoom drag went by notches (2026-11-24).
+#[test]
+fn the_focus_zoom_slider_leaves_the_camera_zoom_alone_until_moved() {
+    let mut inspector = Inspector::new();
+    inspector.tool.open_build(Tool::Focus);
+    for zoom in [0.3337, 0.71, 0.0049] {
+        inspector.zoom_fraction = zoom;
+        for _ in 0..4 {
+            inspector.show(vec![]);
+        }
+        assert!(
+            !inspector
+                .tool
+                .ui
+                .requests
+                .iter()
+                .any(|r| matches!(r, super::super::Request::ZoomFraction(_))),
+            "zoom {zoom}: nothing sent"
+        );
+    }
+}
+
+/// The Aurora style's tools in windows of their own (human request,
+/// 2026-11-24): the rail's Create button opens its window beside the main
+/// one, which keeps its section; a press picks the tool in use; the button
+/// again closes the window.
+#[test]
+fn the_rail_tool_buttons_open_and_close_their_own_windows() {
+    use crate::build::layout::Item;
+    let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let button = |inspector: &Inspector, item: Item| {
+        inspector
+            .tool
+            .ui
+            .layout
+            .targets
+            .iter()
+            .find(|(target, _, _)| *target == item)
+            .map(|(_, _, rect)| rect.center())
+            .expect("rail button")
+    };
+    let create = button(&inspector, Item::Create);
+    let section = inspector.tool.tab;
+    click_at(&mut inspector, create);
+    assert!(inspector.tool.tool_window_open(Tool::Create));
+    assert_eq!(inspector.tool.tool, Tool::Create);
+    assert!(inspector.tool.main_open, "the main window stays");
+    assert_eq!(inspector.tool.tab, section);
+    let window = inspector
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("build_tool_create")))
+        .expect("the Create window");
+    let (main, texts) = inspector.show(vec![]);
+    let options = texts
+        .iter()
+        .find(|(text, _)| text == aurora_i18n::tr!("build-create-keep-creating"))
+        .expect("the Create panel")
+        .1;
+    assert!(window.contains_rect(options), "the panel is in the Create window");
+    assert!(!main.intersects(window), "the window opens beside the main one");
+    assert!(
+        texts
+            .iter()
+            .any(|(text, rect)| text == aurora_i18n::tr!("build-tool-in-use") && window.contains_rect(*rect)),
+        "its title says its tool is the one in use"
+    );
+    // a press in the main window: Edit; in the Create window, a shape
+    // clicked: Create (its title bar leaves Edit)
+    click_at(&mut inspector, main.left_top() + vec2(40.0, 12.0));
+    assert_eq!(inspector.tool.tool, Tool::Edit);
+    assert!(inspector.tool.tool_window_open(Tool::Create));
+    click_at(&mut inspector, window.left_top() + vec2(40.0, 12.0));
+    assert_eq!(inspector.tool.tool, Tool::Edit);
+    let shapes = inspector
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("build-create-shapes")))
+        .expect("the shapes");
+    click_at(&mut inspector, shapes.left_top() + vec2(10.0, 10.0));
+    assert_eq!(inspector.tool.tool, Tool::Create);
+    // lit, the rail button closes the window; Edit is back
+    click_at(&mut inspector, create);
+    assert!(!inspector.tool.tool_window_open(Tool::Create));
+    assert_eq!(inspector.tool.tool, Tool::Edit);
+    assert!(inspector.tool.open && inspector.tool.main_open);
+}
+
+/// The Create window (human request, 2026-11-24): no "Click in the world
+/// to build" line; the caret at its bottom hides its whole options part, as
+/// the Legacy style's window folds, and shows it again. The window has no
+/// scroll bar: its height follows what it shows, and its left and right
+/// edges resize its width only. The choice is kept in the build settings.
+#[test]
+fn the_create_window_fits_its_content_and_hides_its_options_part() {
+    let mut inspector = Inspector::new();
+    inspector.tool.open_build(Tool::Create);
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    let window = |inspector: &Inspector| {
+        inspector
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique("build_tool_create")))
+            .expect("the Create window")
+    };
+    let shows = |inspector: &mut Inspector, label: &str| {
+        let rect = window(inspector);
+        inspector
+            .show(vec![])
+            .1
+            .iter()
+            .any(|(text, at)| text == label && rect.contains_rect(*at))
+    };
+    let caret = |inspector: &Inspector| {
+        inspector
+            .ctx
+            .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("build-create-options-toggle")))
+            .expect("the caret")
+    };
+    // as tall as its content: the caret, last, ends just above its bottom
+    let fits = |inspector: &Inspector| {
+        let (rect, caret) = (window(inspector), caret(inspector));
+        let gap = rect.bottom() - caret.bottom();
+        assert!(
+            (0.0..24.0).contains(&gap),
+            "the window ends at its content: {rect:?}, caret {caret:?}"
+        );
+    };
+    let drag = |inspector: &mut Inspector, start: egui::Pos2, target: egui::Pos2| {
+        inspector.show(vec![egui::Event::PointerMoved(start)]);
+        inspector.show(vec![egui::Event::PointerButton {
+            pos: start,
+            button: egui::PointerButton::Primary,
+            pressed: true,
+            modifiers: Default::default(),
+        }]);
+        inspector.show(vec![egui::Event::PointerMoved(target)]);
+        inspector.show(vec![egui::Event::PointerMoved(target)]);
+        inspector.show(vec![egui::Event::PointerButton {
+            pos: target,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }]);
+        for _ in 0..3 {
+            inspector.show(vec![]);
+        }
+    };
+    let keep = aurora_i18n::tr!("build-create-keep-creating");
+    assert!(!shows(
+        &mut inspector,
+        aurora_i18n::tr!("build-ui-tools-click-in-the-world-to-build")
+    ));
+    assert!(shows(&mut inspector, keep), "shown by default");
+    fits(&inspector);
+    let open = window(&inspector);
+    // its bottom edge resizes nothing
+    drag(
+        &mut inspector,
+        open.center_bottom() - vec2(0.0, 1.0),
+        open.center_bottom() + vec2(0.0, 120.0),
+    );
+    assert!(
+        (window(&inspector).size() - open.size()).length() < 1.0,
+        "the bottom edge is no handle"
+    );
+    let at = caret(&inspector).center();
+    click_at(&mut inspector, at);
+    for _ in 0..6 {
+        inspector.show(vec![]);
+    }
+    assert!(!inspector.settings.create_options_shown);
+    assert!(!shows(&mut inspector, keep), "the options part is hidden");
+    let folded = window(&inspector);
+    assert!(folded.height() < open.height() - 40.0, "the window shrinks: {open:?} -> {folded:?}");
+    assert!((folded.width() - open.width()).abs() < 1.0, "at the width it had");
+    fits(&inspector);
+    // folded, its right edge still widens it, its height following
+    let edge = folded.right_center() - vec2(1.0, 0.0);
+    drag(&mut inspector, edge, edge + vec2(80.0, 40.0));
+    let wide = window(&inspector);
+    assert!(
+        wide.width() > folded.width() + 60.0,
+        "its width follows the edge: {folded:?} -> {wide:?}"
+    );
+    assert!(!inspector.settings.create_options_shown, "the drag shows no options");
+    fits(&inspector);
+    let at = caret(&inspector).center();
+    click_at(&mut inspector, at);
+    for _ in 0..6 {
+        inspector.show(vec![]);
+    }
+    assert!(inspector.settings.create_options_shown);
+    assert!(shows(&mut inspector, keep), "shown again");
+    assert!((window(&inspector).width() - wide.width()).abs() < 1.0, "at the width it was given");
+    fits(&inspector);
+    // and its edges narrow it again, down to its minimum, with its options
+    // shown or hidden (the human's report of 2026-11-24)
+    for shown in [true, false] {
+        if inspector.settings.create_options_shown != shown {
+            let at = caret(&inspector).center();
+            click_at(&mut inspector, at);
+            for _ in 0..6 {
+                inspector.show(vec![]);
+            }
+        }
+        let before = window(&inspector);
+        let edge = before.right_center() - vec2(1.0, 0.0);
+        drag(&mut inspector, edge, edge - vec2(70.0, 0.0));
+        let narrow = window(&inspector);
+        assert!(
+            narrow.width() < before.width() - 50.0,
+            "options shown {shown}: the right edge narrows it: {before:?} -> {narrow:?}"
+        );
+        fits(&inspector);
+        let edge = narrow.left_center() + vec2(1.0, 0.0);
+        drag(&mut inspector, edge, edge + vec2(400.0, 0.0));
+        let least = window(&inspector);
+        assert!(
+            (least.width() - 240.0).abs() < 1.0,
+            "options shown {shown}: the left edge narrows it to its minimum: {narrow:?} -> {least:?}"
+        );
+        fits(&inspector);
+        let edge = least.right_center() - vec2(1.0, 0.0);
+        drag(&mut inspector, edge, edge + vec2(120.0, 0.0));
+    }
+}
+
+/// The Create window (human request, 2026-11-24): opened, its tool is the
+/// one in use, its last shape under the pointer in the world; once another
+/// tool took over, only a click on a shape gives it back, not a press
+/// elsewhere in the window (its options, its caret, its title bar).
+#[test]
+fn only_a_shape_clicked_makes_create_the_tool_in_use_again() {
+    let mut inspector = Inspector::new();
+    inspector.tool.open_build(Tool::Create);
+    assert_eq!(inspector.tool.tool, Tool::Create, "in use once opened");
+    inspector.tool.activate(Tool::Edit);
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    assert_eq!(inspector.tool.tool, Tool::Edit);
+    let window = inspector
+        .ctx
+        .memory(|m| m.area_rect(egui::Id::unique("build_tool_create")))
+        .expect("the Create window");
+    let caret = inspector
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("build-create-options-toggle")))
+        .expect("the caret");
+    let shapes = inspector
+        .ctx
+        .data(|d| d.get_temp::<egui::Rect>(egui::Id::unique("build-create-shapes")))
+        .expect("the shapes");
+    let keep = aurora_i18n::tr!("build-create-keep-creating");
+    let option = inspector
+        .show(vec![])
+        .1
+        .into_iter()
+        .find(|(text, at)| text == keep && window.contains_rect(*at))
+        .expect("the options")
+        .1;
+    // between two shapes, beside the options, on the title bar
+    let gap = egui::pos2(shapes.left() + shapes.width() / 5.0 - 2.0, shapes.top() + 4.0);
+    for at in [gap, option.right_center() + vec2(60.0, 0.0), window.center_top() + vec2(0.0, 14.0)] {
+        click_at(&mut inspector, at);
+        assert_eq!(inspector.tool.tool, Tool::Edit, "a press at {at:?} leaves Edit in use");
+    }
+    let shown = inspector.settings.create_options_shown;
+    click_at(&mut inspector, caret.center());
+    assert_ne!(inspector.settings.create_options_shown, shown, "the caret still works");
+    assert_eq!(inspector.tool.tool, Tool::Edit, "the caret leaves Edit in use");
+    // a shape: Create again, with that shape
+    let third = egui::pos2(shapes.left() + shapes.width() * 0.5, shapes.top() + 10.0);
+    click_at(&mut inspector, third);
+    assert_eq!(inspector.tool.tool, Tool::Create);
+    assert_eq!(inspector.settings.create_shape, 2);
+    // that shape clicked again while in use: Create ends, the shape stays
+    // chosen and the window open; clicked once more, Create is back
+    click_at(&mut inspector, third);
+    assert_eq!(inspector.tool.tool, Tool::Edit);
+    assert_eq!(inspector.settings.create_shape, 2);
+    assert!(inspector.tool.tool_window_open(Tool::Create));
+    click_at(&mut inspector, third);
+    assert_eq!(inspector.tool.tool, Tool::Create);
+    // another shape while in use: Create stays, with it
+    let first = shapes.left_top() + vec2(10.0, 10.0);
+    click_at(&mut inspector, first);
+    assert_eq!(inspector.tool.tool, Tool::Create);
+    assert_eq!(inspector.settings.create_shape, 0);
+}
+
+/// The build tools' Delete key closes the menus in the frame it sends the
+/// delete, the world's pie menu included, which leaves the key to them while
+/// it shows over the build window (the Second Life viewer's, Firestorm's and
+/// Alchemy's handle_object_delete, llviewermenu.cpp). A Delete that sends
+/// nothing (a worn object, an empty selection) closes nothing.
+#[test]
+fn the_delete_key_closes_the_menus_once_the_delete_is_sent() {
+    let delete = |inspector: &mut Inspector| -> bool {
+        inspector.tool.out.clear();
+        let frame = inspector.ctx.cumulative_frame_nr_for(egui::ViewportId::ROOT);
+        inspector.show(
+            [true, false]
+                .into_iter()
+                .map(|pressed| egui::Event::Key {
+                    key: egui::Key::Delete,
+                    physical_key: Some(egui::Key::Delete),
+                    pressed,
+                    repeat: false,
+                    modifiers: egui::Modifiers::NONE,
+                })
+                .collect(),
+        );
+        let sent = inspector
+            .tool
+            .out
+            .iter()
+            .any(|cmd| matches!(cmd, aurora_net::NetCommand::Build(aurora_net::build::BuildCmd::DeRez { .. })));
+        let hidden = crate::ui::menu::hidden_through(&inspector.ctx) == Some(frame);
+        assert_eq!(sent, hidden, "the menus close exactly when a delete is sent");
+        sent
+    };
+    let mut inspector = Inspector::new();
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    assert!(crate::ui::menu::hidden_through(&inspector.ctx).is_none());
+    assert!(delete(&mut inspector), "Delete sends the selection to the trash");
+    // nothing left selected: Delete sends nothing and the menus stay
+    inspector.tool.deselect_all(&inspector.world);
+    let before = crate::ui::menu::hidden_through(&inspector.ctx);
+    assert!(!delete(&mut inspector));
+    assert_eq!(crate::ui::menu::hidden_through(&inspector.ctx), before);
 }

@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventorybridge.cpp, newview/llinventorybridge.h
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Shared hierarchy for floaters: navigation, inset surfaces and summaries.
 
 use super::*;
@@ -18,22 +29,30 @@ pub(crate) fn inventory_item_label(
     label: egui::text::LayoutJob,
     selected: bool,
     sense: Sense,
-    bold_name: Option<std::sync::Arc<egui::Galley>>,
+    bold: bool,
 ) -> egui::Response {
-    inventory_item_label_tagged(ui, label, selected, sense, bold_name, None)
+    inventory_item_label_tagged(ui, label, selected, sense, bold, None)
 }
 
 /// `inventory_item_label` with a row tag (`paint_row_tag`), such as "Worn" (active),
 /// in the room `reserve_row_tag` left in `label` before the character `at`.
+///
+/// `bold` says the label's first section is a bold name (`embolden`): when
+/// the interface font has no semi-bold face, that name is painted a second
+/// time, `faux_bold_offset` to the right.
 pub(crate) fn inventory_item_label_tagged(
     ui: &mut egui::Ui,
     label: egui::text::LayoutJob,
     selected: bool,
     sense: Sense,
-    bold_name: Option<std::sync::Arc<egui::Galley>>,
+    bold: bool,
     tag: Option<(&Palette, &str, usize, bool)>,
 ) -> egui::Response {
     inventory_spacing(ui);
+    let bold_name = bold
+        .then(|| faux_bold_offset(ui))
+        .flatten()
+        .and_then(|offset| Some((offset, faux_bold_name(ui, &label)?)));
     let text_id = egui::IdSalt::new("label");
     let tag = tag.map(|(p, text, at, active)| {
         let galley = ui.fonts_mut(|fonts| fonts.layout_job(label.clone()));
@@ -49,9 +68,7 @@ pub(crate) fn inventory_item_label_tagged(
         // LLItemBridge::getLabelStyle: only the worn name is bold; `label`
         // has it in semi-bold, and `bold_name` is its faux bold second pass
         // when the font has no semi-bold face
-        if let Some((name, rect)) = bold_name.zip(response.rect(text_id))
-            && let Some(offset) = faux_bold_offset(ui)
-        {
+        if let Some(((offset, name), rect)) = bold_name.zip(response.rect(text_id)) {
             let color = ui.visuals().text_color();
             ui.painter().galley(rect.min + offset, name, color);
         }
@@ -60,6 +77,21 @@ pub(crate) fn inventory_item_label_tagged(
         }
         response.response
     })
+}
+
+/// The faux bold second pass of `label`'s bold name: its first section, laid
+/// out with that section's own format, so that both passes have the same
+/// glyphs and advances and only the offset tells them apart (#3624: a copy
+/// laid out in the regular face drifted away from the semi-bold name).
+fn faux_bold_name(ui: &egui::Ui, label: &egui::text::LayoutJob) -> Option<std::sync::Arc<egui::Galley>> {
+    let section = label.sections.first()?;
+    let text = label.text.get(section.byte_range.start.0..section.byte_range.end.0)?.to_owned();
+    let mut job = egui::text::LayoutJob::single_section(text, section.format.clone());
+    job.wrap = label.wrap.clone();
+    job.halign = label.halign;
+    job.justify = label.justify;
+    job.round_output_to_gui = label.round_output_to_gui;
+    Some(ui.fonts_mut(|fonts| fonts.layout_job(job)))
 }
 
 /// The Tabler caret of something that unfolds: down when open.
@@ -218,6 +250,42 @@ pub fn surface<R>(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::U
         .corner_radius(ui.visuals().window_corner_radius)
         .inner_margin(10)
         .show(ui, body)
+        .inner
+}
+
+/// What a notice says: a warning (a refusal, an error), or a question the
+/// user answers with the buttons of its body.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoticeKind {
+    Warning,
+    Question,
+}
+
+/// A notice inside a page or a panel: a surface tinted by its kind, with
+/// the theme's radius and its icon at the left of `body` (the text, then
+/// any buttons below it).
+pub fn notice<R>(ui: &mut egui::Ui, p: &Palette, kind: NoticeKind, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let (tint, icon) = match kind {
+        NoticeKind::Warning => (p.warn, "alert-triangle-filled"),
+        NoticeKind::Question => (p.violet, "info-circle-filled"),
+    };
+    egui::Frame::new()
+        .fill(tint.gamma_multiply(0.16))
+        .stroke(Stroke::new(1.0, tint.gamma_multiply(0.75)))
+        .corner_radius(ui.visuals().window_corner_radius)
+        .inner_margin(egui::Margin::symmetric(10, 8))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                glyph(ui, icon, tint, 16.0);
+                ui.vertical(|ui| {
+                    ui.spacing_mut().item_spacing.y = 6.0;
+                    body(ui)
+                })
+                .inner
+            })
+            .inner
+        })
         .inner
 }
 
@@ -538,6 +606,9 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         return "photo-filled";
     }
     // the tools of a script editor carry its egui id and their own suffix
+    if id == super::super::area_search::WINDOW {
+        return "radar-2";
+    }
     if id.ends_with("_search") {
         return "search-filled";
     }
@@ -576,6 +647,13 @@ pub(super) fn window_icon(id: &str) -> &'static str {
     if id.starts_with("task_item_props") {
         return "file-info-filled";
     }
+    // One window per group: group_profile-<group>, group_invite-<group>.
+    if id.starts_with("group_profile-") {
+        return "users-group";
+    }
+    if id.starts_with("group_invite-") {
+        return "user-plus";
+    }
     if id == super::super::animation_explorer::WINDOW {
         return "run";
     }
@@ -586,7 +664,7 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         // the toolbar's conversation_log command
         "conversation_log" => "file-text-filled",
         "people" | "group_picker" | "group_profile" | "contact_set_config" => "users-group",
-        "group_invite" | "group_invite_choice" => "user-plus",
+        "group_invite_choice" => "user-plus",
         "group_titles" => "tags-filled",
         "region_tracker" => "location-filled",
         "wearable_favorites" => "hanger-2-filled",
@@ -594,6 +672,7 @@ pub(super) fn window_icon(id: &str) -> &'static str {
         "options" => "settings-filled",
         "worldmap" | "minimap" => "map",
         "beacons" => "radar-filled",
+        "inspect" => "scan-eye",
         "environment_selector" | "personal_lighting" => "sun-filled",
         "perf" | "performance" => "gauge-filled",
         "photo" | "photo_classic" => "camera-filled",
@@ -682,10 +761,9 @@ pub(crate) fn island_shape(ctx: &egui::Context, p: &Palette, rect: egui::Rect) -
         ..visuals.window_shadow
     }
     .as_shape(rect, radius);
-    let border = super::border_stroke(p, Stroke::new(1.0, p.ink.gamma_multiply(0.07)));
+    let border = island_border(p);
     let face = if p.panel_alpha < 255 {
-        let alpha = (f32::from(p.panel_alpha) * ISLAND_TINT).round() as u8;
-        faded_glass(rect.shrink(1.0), f32::from(radius.nw), p.bar, alpha, opacity)
+        faded_glass(rect.shrink(1.0), f32::from(radius.nw), p.bar, island_alpha(p), opacity)
     } else {
         egui::Shape::rect_filled(rect, radius, p.bar.gamma_multiply(opacity))
     };
@@ -698,6 +776,20 @@ pub(crate) fn island_shape(ctx: &egui::Context, p: &Palette, rect: egui::Rect) -
 
 /// The islands' tint against the bars' (0.80 / 0.90).
 const ISLAND_TINT: f32 = 0.8 / 0.9;
+
+/// The alpha of an island's tint (an opaque skin keeps its own).
+pub(crate) fn island_alpha(p: &Palette) -> u8 {
+    if p.panel_alpha < 255 {
+        (f32::from(p.panel_alpha) * ISLAND_TINT).round() as u8
+    } else {
+        p.panel_alpha
+    }
+}
+
+/// An island's hairline border.
+pub(crate) fn island_border(p: &Palette) -> Stroke {
+    super::border_stroke(p, Stroke::new(1.0, p.ink.gamma_multiply(0.07)))
+}
 
 /// Content-sized island sharing the top bars' glass and vertical inset,
 /// with room for the first and last labels at its sides.
@@ -812,16 +904,17 @@ impl ModalGround {
 /// Modal dialogs use the same surface and spacing as regular windows. Enter
 /// clicks their main button and their first text field takes the focus
 /// (`modal_keys`).
-pub struct Modal(egui::Modal, Option<(Palette, f32)>);
+/// The egui modal, the login glass, and whether it can be dragged.
+pub struct Modal(egui::Modal, Option<(Palette, f32)>, bool);
 
 impl Modal {
     pub fn new(id: egui::Id) -> Self {
-        Self(egui::Modal::new(id), None)
+        Self(egui::Modal::new(id), None, false)
     }
     /// For a modal that blurs what is behind it (`aurora_render::blurred_backdrop`)
     /// instead of dimming it.
     pub fn transparent_backdrop(self) -> Self {
-        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1)
+        Self(self.0.backdrop_color(Color32::TRANSPARENT), self.1, self.2)
     }
 
     /// Login glass includes the sky and account cards, drawn below the modal.
@@ -833,6 +926,16 @@ impl Modal {
         self
     }
 
+    /// A modal that can be dragged by its free space (its margins, title and
+    /// labels; its own controls keep their drags), kept on the screen. It
+    /// opens centred, then where it was last dropped (human request,
+    /// 2026-12-03, for the import image preview). egui's modal senses drags
+    /// over its whole frame, so its area cannot be `movable`: the drag moves
+    /// the anchor's offset instead.
+    pub fn movable(self) -> Self {
+        Self(self.0, self.1, true)
+    }
+
     /// A denser tint for editors with many fields, keeping the skin's glass.
     pub fn stronger_tint(mut self) -> Self {
         if let Some((_, tint)) = &mut self.1 {
@@ -841,7 +944,39 @@ impl Modal {
         self
     }
 
+    /// Asked from a window outside the viewer's (the focus there when it
+    /// opened), it is drawn over that window, in a pass of its own on
+    /// that window's events (`outside::modal_window`); otherwise where it
+    /// is asked. The prompts over the whole viewer (the login screen's,
+    /// and those over a blurred viewer: quit, update, media pack) stay in
+    /// the viewer's window, whose pass holds their backdrop and keys.
     pub fn show<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        let of_viewer = self.1.is_some() || self.0.backdrop_color == Color32::TRANSPARENT;
+        let window = if of_viewer {
+            None
+        } else {
+            crate::outside::modal_window(ctx, self.0.area.layer().id)
+        };
+        let Some(window) = window else {
+            return self.show_here(ctx, body);
+        };
+        let viewport = crate::outside::overlay(ctx, window);
+        let mut once = Some((self, body));
+        let shown = ctx.show_viewport_immediate(viewport, egui::ViewportBuilder::default(), |ui, _| {
+            once.take().map(|(modal, body)| modal.show_here(ui.ctx(), body))
+        });
+        shown.expect("an immediate viewport runs its pass once")
+    }
+
+    fn show_here<T>(self, ctx: &egui::Context, body: impl FnOnce(&mut egui::Ui) -> T) -> egui::ModalResponse<T> {
+        let layer = self.0.area.layer();
+        let (offset_id, rect_id) = (layer.id.with("modal_offset"), layer.id.with("modal_rect"));
+        let mut modal = self.0;
+        let movable = self.2;
+        if movable {
+            let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_id)).unwrap_or_default();
+            modal = modal.area(egui::Modal::default_area(layer.id).anchor(egui::Align2::CENTER_CENTER, offset));
+        }
         // Theme supplies skin colors and radii; per-modal frames remain local.
         let mut frame = egui::Frame::popup(&ctx.global_style())
             .inner_margin(18)
@@ -849,16 +984,45 @@ impl Modal {
         if let Some((p, tint)) = self.1.filter(|(p, _)| p.panel_alpha < 255) {
             // The world sampler cannot include egui cards. The existing modal
             // backdrop blurs lower UI layers on the GPU before drawing this frame.
-            aurora_render::blurred_backdrop(ctx, self.0.area.layer());
+            aurora_render::blurred_backdrop(ctx, layer);
             frame.fill = Color32::from_rgba_unmultiplied(p.panel.r(), p.panel.g(), p.panel.b(), (f32::from(p.panel_alpha) * tint) as u8);
         }
         let mut glass_slot = None;
-        let keys = super::modal_keys::begin(ctx, self.0.area.layer());
-        let response = self.0.frame(frame).show(ctx, |ui| {
+        let keys = super::modal_keys::begin(ctx, layer);
+        let response = modal.frame(frame).show(ctx, |ui| {
+            // made before the contents: their own widgets keep their drags
+            if movable && let Some(rect) = ctx.data(|d| d.get_temp::<egui::Rect>(rect_id)) {
+                let drag = ui.interact(rect, layer.id.with("modal_drag"), egui::Sense::drag());
+                let start_id = layer.id.with("modal_drag_start");
+                if drag.drag_started() {
+                    let offset = ctx.data(|d| d.get_temp::<Vec2>(offset_id)).unwrap_or_default();
+                    ctx.data_mut(|d| d.insert_temp(start_id, offset));
+                }
+                if drag.dragged() {
+                    // from where it was grabbed, by the whole drag: stopped at
+                    // an edge, it comes back under the cursor only when the
+                    // cursor does. Read before the data lock: the delta takes
+                    // the context's.
+                    let room = ((ctx.content_rect().size() - rect.size()) / 2.0).max(Vec2::ZERO);
+                    let moved = drag.total_drag_delta().unwrap_or_default();
+                    ctx.data_mut(|d| {
+                        let start = d.get_temp::<Vec2>(start_id).unwrap_or_default();
+                        d.insert_temp(offset_id, (start + moved).clamp(-room, room));
+                    });
+                    ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    // a modal never leaves the viewer: the cursor stays in
+                    // its window, as for a window dragged by its title
+                    // (app/window_drag_cursor.rs)
+                    super::super::layout::window_dragged(ctx);
+                }
+            }
             glass_slot = Some((ui.painter().clone(), ui.painter().add(egui::Shape::Noop)));
             body(ui)
         });
         super::modal_keys::end(ctx, keys);
+        if movable {
+            ctx.data_mut(|d| d.insert_temp(rect_id, response.response.rect));
+        }
         if let Some((painter, slot)) = glass_slot {
             let style = ctx.global_style();
             if self.1.is_none() && style.visuals.window_fill.a() < 255 {
@@ -880,12 +1044,91 @@ impl Modal {
 mod tests {
     use super::*;
 
+    /// #3624: a worn row's faux bold second pass is the name exactly as the
+    /// label lays it out (same format, same advances), one offset to the
+    /// right, whatever the display scale.
+    #[test]
+    fn a_worn_row_faux_bold_pass_matches_the_bold_name() {
+        fn collect<'a>(shape: &'a egui::Shape, name: &str, out: &mut Vec<&'a egui::epaint::TextShape>) {
+            match shape {
+                egui::Shape::Text(text) if text.galley.text().starts_with(name) => out.push(text),
+                egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, name, out)),
+                _ => {}
+            }
+        }
+        let name = "Jane Doe's worn jacket (Legacy fitted) v2.6";
+        for ppp in [0.75, 0.9, 1.0, 1.25, 1.5, 2.0] {
+            let ctx = egui::Context::default();
+            ctx.set_pixels_per_point(ppp);
+            crate::theme::Theme::default().apply(&ctx, ppp);
+            assert!(!crate::ui::fonts::has_semibold(&ctx), "fresh context uses faux bold at {ppp}");
+            let p = crate::theme::Theme::default().palette();
+            let mut offset = Vec2::ZERO;
+            let mut output = egui::FullOutput::default();
+            for _ in 0..2 {
+                output = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(800.0, 400.0))),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        offset = faux_bold_offset(ui).expect("faux bold");
+                        // built as inventory::item_row builds a worn item's label
+                        let mut label = name_with_suffix(name, "", egui::FontId::proportional(13.0), p.ink);
+                        embolden(ui, &mut label.sections[0].format);
+                        let at = reserve_row_tag(ui, &mut label, "Worn", &p);
+                        label.append(" C M T", 0.0, egui::TextFormat::simple(egui::FontId::proportional(12.0), p.muted));
+                        inventory_item_label_tagged(ui, label, false, Sense::click(), true, Some((&p, "Worn", at, true)));
+                    },
+                );
+                // Headless tests do not submit texture uploads to a renderer.
+                output.textures_delta.clear();
+            }
+            let mut texts = Vec::new();
+            for shape in &output.shapes {
+                collect(&shape.shape, name, &mut texts);
+            }
+            assert_eq!(texts.len(), 2, "the label and its faux bold pass at {ppp}");
+            let (label, bold) = if texts[0].galley.text() == name {
+                (texts[1], texts[0])
+            } else {
+                (texts[0], texts[1])
+            };
+            assert_eq!(bold.galley.text(), name, "the second pass is the name only at {ppp}");
+            assert_ne!(label.galley.text(), name, "the label keeps its tag room and rights at {ppp}");
+            assert_eq!(
+                bold.galley.job.sections[0].format, label.galley.job.sections[0].format,
+                "both passes use the bold name's format at {ppp}"
+            );
+            // every character starts at the same advance (the label's next
+            // section opens with the tag's room, past the name's end)
+            for i in 0..name.chars().count() {
+                let a = label.galley.pos_from_cursor(egui::text::CCursor::new(i)).min.x;
+                let b = bold.galley.pos_from_cursor(egui::text::CCursor::new(i)).min.x;
+                assert!((a - b).abs() < 0.001, "character {i} at the same advance at {ppp}: {a} vs {b}");
+            }
+            assert!(
+                ((bold.pos.x - label.pos.x) - offset.x).abs() < 0.001,
+                "one faux bold offset apart at {ppp}"
+            );
+            assert!((bold.pos.y - label.pos.y).abs() < 0.001, "same baseline at {ppp}");
+        }
+    }
+
     #[test]
     fn every_contents_item_properties_window_keeps_its_icon() {
         let object = uuid::Uuid::from_u128(0xa1);
         let item = uuid::Uuid::from_u128(0xb2);
         assert_eq!(window_icon(&format!("task_item_props_{object}_{item}")), "file-info-filled");
         assert_eq!(window_icon("task_item_props"), "file-info-filled");
+    }
+
+    #[test]
+    fn every_group_window_keeps_the_group_icon() {
+        let group = uuid::Uuid::from_u128(0xc3);
+        assert_eq!(window_icon(&format!("group_profile-{group}")), "users-group");
+        assert_eq!(window_icon("group_profile"), "users-group");
+        assert_eq!(window_icon(&format!("group_invite-{group}")), "user-plus");
     }
 
     #[test]

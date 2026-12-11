@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llwindow/llwindowwin32.cpp, llwindow/llwindowwin32.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Presentation mode of the swapchain: one rule for the creation of the
 //! surface and for every later change of the vertical synchronization, so a
 //! session presents the same way whether the setting was read at launch or
@@ -21,10 +32,16 @@ use wgpu::PresentMode;
 /// - vsync on: `FifoRelaxed` (a late frame is shown at once instead of
 ///   waiting one more refresh), else `Fifo`, which every surface has;
 /// - vsync off: `Mailbox` (never waits for the screen, no tearing), else
-///   `Immediate` (never waits, tears), else `Fifo`.
+///   `Immediate` (never waits, tears), else `Fifo`; `Immediate` first while
+///   NVIDIA's Streamline hooks the swapchains ([`unpaced_order`]).
 ///
 /// `forced` (AURORA_PRESENT_MODE) wins when the surface supports it.
 pub(crate) fn choose(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>) -> PresentMode {
+    choose_with(supported, vsync, forced, crate::dlss::hooks_swapchains())
+}
+
+/// [`choose`], with Streamline's hooks on the swapchains or not (`hooked`).
+fn choose_with(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>, hooked: bool) -> PresentMode {
     let has = |m: PresentMode| supported.contains(&m);
     if let Some(mode) = forced.filter(|m| has(*m)) {
         return mode;
@@ -32,9 +49,30 @@ pub(crate) fn choose(supported: &[PresentMode], vsync: bool, forced: Option<Pres
     let wanted: &[PresentMode] = if vsync {
         &[PresentMode::FifoRelaxed]
     } else {
-        &[PresentMode::Mailbox, PresentMode::Immediate]
+        unpaced_order(hooked)
     };
     wanted.iter().copied().find(|m| has(*m)).unwrap_or(PresentMode::Fifo)
+}
+
+/// The modes that never wait for the screen, in the order vsync off takes
+/// them: `Mailbox` first, unless Streamline hooks the swapchains (`hooked`,
+/// Windows builds with the `dlss` feature and NVIDIA's files).
+///
+/// Streamline's frame generation plugin (`sl.dlss_g`, 2.14.16) makes every
+/// swapchain itself once it is loaded at its start, and paces a `Mailbox`
+/// one as vsync on ("VSync interval 1" in its log), frame generation on or
+/// off: the present waited for the screen, 60 FPS at most on a 60 Hz screen
+/// under SMAA with the frame rate limit off, against about 770 under
+/// `Immediate` (RTX 4080 SUPER, demo). Without that plugin, its interposer
+/// still held each `Mailbox` acquire (120 FPS, against 600 under
+/// `Immediate`). `Immediate` is the mode it takes as vsync off, as
+/// Firestorm's vsync off (`wglSwapIntervalEXT(0)`) is: it may tear.
+fn unpaced_order(hooked: bool) -> &'static [PresentMode] {
+    if hooked {
+        &[PresentMode::Immediate, PresentMode::Mailbox]
+    } else {
+        &[PresentMode::Mailbox, PresentMode::Immediate]
+    }
 }
 
 /// AURORA_PRESENT_MODE value (diagnostics): `immediate`, `mailbox`, `fifo`
@@ -62,6 +100,74 @@ pub(crate) fn forced() -> Option<PresentMode> {
     })
 }
 
+/// Whether the window's surface is made again before a switch from `old` to
+/// `new`, for DLSS frame generation (`fg`): from a mode that never waits for
+/// the screen to Fifo, on Wayland ([`WindowHandles`]).
+///
+/// NVIDIA's Vulkan driver (620.73.04) paces Fifo through the compositor's
+/// commit timing (`wp_commit_timer_v1`, one for each Vulkan surface, which
+/// lives as long as the surface, not the swapchain). Mailbox sends it no
+/// times, so after a while without frame generation its first targets are
+/// as old as that while, then one is as far ahead, which the compositor
+/// obeys: no swapchain image comes back for that long (seen at 15 s, the
+/// time frame generation had been off). A new surface starts a new timer
+/// (8 switches out of 8 without a stall, against 6 stalls in 14 switches
+/// without).
+pub(crate) fn renews_surface(old: PresentMode, new: PresentMode, fg: bool) -> bool {
+    fg && new == PresentMode::Fifo && matches!(old, PresentMode::Mailbox | PresentMode::Immediate)
+}
+
+/// What the window's surface is made from again ([`renews_surface`]): the
+/// instance and the window's raw handles, kept by the window's renderer
+/// alone. Wayland only: the driver's commit timer is a Wayland object.
+#[derive(Clone)]
+pub(crate) struct WindowHandles {
+    instance: wgpu::Instance,
+    display: wgpu::rwh::RawDisplayHandle,
+    window: wgpu::rwh::RawWindowHandle,
+}
+
+// SAFETY: the handles are plain pointers to the window's `wl_display` and
+// `wl_surface`. They are only used on the render thread, by the window's
+// renderer, to make the window's surface again; the host keeps the window
+// until that renderer is dropped (`Renderer::new`'s surface, main_thread.rs),
+// as for the surface first made from them.
+unsafe impl Send for WindowHandles {}
+// SAFETY: as above; nothing is written through them.
+unsafe impl Sync for WindowHandles {}
+
+impl WindowHandles {
+    /// None off Wayland, or without the handles.
+    pub(crate) fn wayland(
+        instance: &wgpu::Instance,
+        window: &(impl wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle),
+    ) -> Option<Self> {
+        let window_handle = window.window_handle().ok()?.as_raw();
+        let display = window.display_handle().ok()?.as_raw();
+        matches!(window_handle, wgpu::rwh::RawWindowHandle::Wayland(_)).then(|| Self {
+            instance: instance.clone(),
+            display,
+            window: window_handle,
+        })
+    }
+
+    /// A new surface on the window. The old one must be gone first: the
+    /// driver's `wp_fifo_v1` and `wp_commit_timer_v1` exist once for each
+    /// `wl_surface`, and a second of either is a protocol error.
+    ///
+    /// # Safety
+    /// The window must still be alive (the caller is its renderer).
+    pub(crate) unsafe fn surface(&self) -> Result<wgpu::Surface<'static>, wgpu::CreateSurfaceError> {
+        // SAFETY: the caller's promise, and the handles are the window's own.
+        unsafe {
+            self.instance.create_surface_unsafe(wgpu::SurfaceTargetUnsafe::RawHandle {
+                raw_display_handle: Some(self.display),
+                raw_window_handle: self.window,
+            })
+        }
+    }
+}
+
 /// Swapchain recreations since the start (every `configure` below).
 static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 
@@ -71,9 +177,116 @@ static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 /// almost every frame, 33 ms each in demo at 3200 x 1800 (RTX 3060 Laptop). The
 /// crash reports say how many there were just before the end (#1701, a
 /// device lost while the window was being resized).
+///
+/// sl-ngx's presenter, if one runs, is paused through it (dlss.rs
+/// `pause_presenter`): wgpu waits for the whole device when it makes a
+/// swapchain again, which no queue may be used beside.
 pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+    let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    configure_locked(surface, device, config);
+}
+
+/// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
+/// paused, the surface configured (also [`configure_main`]'s).
+fn configure_locked(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
     RECREATIONS.fetch_add(1, Ordering::Relaxed);
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    let _paused = crate::dlss::pause_presenter();
     surface.configure(device, config);
+}
+
+/// [`configure`], and whether wgpu took the configuration. A surface whose
+/// first configuration failed must never be drawn: wgpu gives it no error
+/// handler, and `get_current_texture` on it then panics instead of returning
+/// an error (wgpu `CoreSurface::configure` sets the surface's error sink only
+/// on success; #5341, #5343). Only a refusal on a working device is an error
+/// here: wgpu-core's `ConfigureSurfaceError` gives a validation error for a
+/// swapchain the surface will not take (`InvalidSurface`, its format, view
+/// formats, colour space, size, presentation or alpha mode, usage, queue
+/// family) and for `GpuWaitTimeout`, work another thread submitted during
+/// its wait, which a later try could pass: the window goes back inside all
+/// the same. Every other refusal, out-of-memory included, loses the device
+/// (wgpu-core `handle_hal_error`) and gives `Ok`:
+/// the device-lost flag then stops every draw, and the recovery leaves the
+/// surface to the process (`Surfaces::leak`). That surface must not be
+/// dropped here, as a swapchain made before the refusal may still hold it.
+///
+/// wgpu waits for the device inside `configure`, and when it then refuses
+/// the swapchain, it drops the buffer-map and work-done callbacks that wait
+/// made due instead of calling them (wgpu-core `configure_surface`): a
+/// readback the viewer goes on with would wait for ever. The same wait made
+/// first calls them, and leaves `configure`'s own only what another thread
+/// submits in between (the whole fix is in wgpu). That wait goes through
+/// [`DeviceLost::poll_with`](crate::device_lost::DeviceLost::poll_with), as
+/// wgpu panics in `poll` on a lost device: a device lost before or during it
+/// gives `Ok` without a configuration, left to the recovery as above.
+pub(crate) fn try_configure(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) -> Result<(), String> {
+    match lost.poll_with(device, wgpu::PollType::wait_indefinitely()) {
+        None => return Ok(()),
+        Some(Err(e)) => log::warn!("the wait before a swapchain: {e}"),
+        Some(Ok(_)) => {}
+    }
+    let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    configure(surface, device, config);
+    match pollster::block_on(refused.pop()) {
+        None => Ok(()),
+        Some(e) => Err(format!("its swapchain could not be made: {e}")),
+    }
+}
+
+/// [`configure`] for the main window's surface (the renderer's own; not the
+/// interface windows shown outside it nor the VR mirror): its size and
+/// recreations are what frame generation's pacing thread checks before
+/// presenting on that swapchain (frame_gen_present.rs).
+pub(crate) fn configure_main(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+    let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+    MAIN_RECREATIONS.fetch_add(1, Ordering::Relaxed);
+    MAIN_SIZE.store((u64::from(config.width) << 32) | u64::from(config.height), Ordering::Relaxed);
+    MAIN_OUTDATED.store(false, Ordering::Relaxed);
+    configure_locked(surface, device, config);
+}
+
+/// Held while a surface is configured, and by frame generation's pacing
+/// thread while it presents on the main window's swapchain itself
+/// (frame_gen_present.rs): the swapchain is never replaced under it.
+pub(crate) static SWAPCHAIN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The main window's size as last configured (width << 32 | height).
+static MAIN_SIZE: AtomicU64 = AtomicU64::new(0);
+
+/// The main window's swapchain recreations.
+static MAIN_RECREATIONS: AtomicU64 = AtomicU64::new(0);
+
+/// The main window's swapchain said it is out of date to a present the
+/// render thread does not make (frame generation's pacing thread): the
+/// render thread configures it again (`take_main_outdated`).
+static MAIN_OUTDATED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The main window's size as last configured.
+pub(crate) fn main_size() -> (u32, u32) {
+    let v = MAIN_SIZE.load(Ordering::Relaxed);
+    ((v >> 32) as u32, v as u32)
+}
+
+/// The main window's swapchain recreations since the start.
+pub(crate) fn main_recreations() -> u64 {
+    MAIN_RECREATIONS.load(Ordering::Relaxed)
+}
+
+/// The main window's swapchain is out of date (a present elsewhere saw it).
+pub(crate) fn main_outdated() {
+    MAIN_OUTDATED.store(true, Ordering::Relaxed);
+}
+
+/// Whether the main window's swapchain was said out of date since its last
+/// configuration (and the flag taken).
+pub(crate) fn take_main_outdated() -> bool {
+    MAIN_OUTDATED.swap(false, Ordering::Relaxed)
 }
 
 /// Swapchain recreations since the start.
@@ -111,6 +324,19 @@ mod tests {
     }
 
     #[test]
+    fn streamline_hooks_take_immediate_for_vsync_off() {
+        assert_eq!(choose_with(&ALL, false, None, true), Immediate);
+        // a surface without it: the other mode that never waits
+        assert_eq!(choose_with(&[Fifo, Mailbox], false, None, true), Mailbox);
+        assert_eq!(choose_with(&[Fifo], false, None, true), Fifo);
+        // vsync on and AURORA_PRESENT_MODE are left as they are
+        assert_eq!(choose_with(&ALL, true, None, true), FifoRelaxed);
+        assert_eq!(choose_with(&ALL, false, Some(Mailbox), true), Mailbox);
+        // without the hooks, Mailbox as before
+        assert_eq!(choose_with(&ALL, false, None, false), Mailbox);
+    }
+
+    #[test]
     fn vsync_on_is_always_synchronized() {
         assert_eq!(choose(&ALL, true, None), FifoRelaxed);
         assert_eq!(choose(&[Fifo, Mailbox, Immediate], true, None), Fifo);
@@ -137,6 +363,19 @@ mod tests {
         // not offered by the surface: the usual rule
         assert_eq!(choose(&[Fifo, Mailbox], false, Some(Immediate)), Mailbox);
         assert_eq!(choose(&[Fifo], true, Some(Mailbox)), Fifo);
+    }
+
+    #[test]
+    fn surface_made_again_only_for_frame_generation_from_an_unpaced_mode() {
+        assert!(renews_surface(Mailbox, Fifo, true));
+        assert!(renews_surface(Immediate, Fifo, true));
+        // the timer was kept fed: vsync on, or Fifo already
+        assert!(!renews_surface(FifoRelaxed, Fifo, true));
+        assert!(!renews_surface(Fifo, Fifo, true));
+        // frame generation off, or AURORA_PRESENT_MODE keeping another mode
+        assert!(!renews_surface(Mailbox, Fifo, false));
+        assert!(!renews_surface(Fifo, Mailbox, false));
+        assert!(!renews_surface(Mailbox, Immediate, true));
     }
 
     #[test]

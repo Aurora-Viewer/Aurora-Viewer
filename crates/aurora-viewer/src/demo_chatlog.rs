@@ -27,11 +27,16 @@
 //!   History, `import:again` imports twice, `import:login` as the import at
 //!   login does, `import:same` with the folder Aurora writes to, `import:none`
 //!   with no Legacy Viewer found);
+//! - `shared`: a synthetic Legacy Viewer folder picked as the transcripts'
+//!   folder, for the run only: Preferences › Chat › History asks whether to
+//!   share it (`shared:on` answers Share at once, so Nova's conversation
+//!   shows the Legacy Viewer's lines before the new message; `shared:on:log`
+//!   opens the Conversation Log window too);
 //! - `long:<n>`: a conversation of `n` lines, nothing written (to measure
 //!   the cost of the conversation view); `long:<n>:scroll` scrolls it up
 //!   with the wheel from frame 320 to 380, through lines never laid out.
 
-use crate::world::chat_log::{format, names, store};
+use crate::world::chat_log::{conversations, format, names, store};
 use aurora_net::{InstantMessage, NetEvent};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -40,6 +45,9 @@ use uuid::Uuid;
 /// The resident of the scenario's conversation ("Nova" for the demo's name
 /// service).
 pub const PEER: Uuid = Uuid::from_u128(0xA0E0_A6E1_0000_0000_0000_0000_0000_0020);
+/// A second resident of the synthetic Legacy Viewer's `conversation.log`
+/// (`shared`), listed in the Conversation Log window beside Nova.
+const LEGACY_PEER: Uuid = Uuid::from_u128(0xA0E0_A6E1_0000_0000_0000_0000_0000_0021);
 
 /// Messages of the History window's transcript.
 const LONG_MESSAGES: u64 = 19_949;
@@ -55,10 +63,12 @@ pub enum Mode {
     Service,
     Restore,
     Import(ImportStage),
-    /// The Legacy layout: a synthetic Legacy Viewer folder chosen for the
-    /// session only; `on`, the option turned on too.
+    /// The Legacy layout: a synthetic Legacy Viewer folder picked for the
+    /// session only, which asks whether to share it; `on`, Share answered
+    /// at once; `log`, the Conversation Log window opened too.
     Shared {
         on: bool,
+        log: bool,
     },
     Long {
         lines: usize,
@@ -85,7 +95,10 @@ pub fn mode() -> Option<Mode> {
         "history" => Mode::History { find: arg == "find" },
         "offline" => Mode::Offline,
         "service" => Mode::Service,
-        "shared" => Mode::Shared { on: arg == "on" },
+        "shared" => Mode::Shared {
+            on: arg.split(':').any(|part| part == "on"),
+            log: arg.split(':').any(|part| part == "log"),
+        },
         "restore" => Mode::Restore,
         "import" => Mode::Import(match arg {
             "run" => ImportStage::Run,
@@ -135,6 +148,82 @@ pub fn skewed_live_message(agent: Uuid) -> NetEvent {
         *live = Some(u64::try_from(grid).unwrap_or(0));
     }
     new_message(agent)
+}
+
+/// `service:recvim` (#5246): `service` under RLVa's `@recvim=n`. Nova sends
+/// an IM before the restriction, then a burst the viewer masks, and the
+/// demo service keeps them as the grid does: their real text, and our busy
+/// reply (dialog 20) to each masked one.
+pub fn service_recvim() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:recvim")
+}
+
+/// A live row the demo service keeps: grid seconds, sender, name, body,
+/// dialog.
+type LiveRow = (u64, Uuid, String, String, i32);
+
+/// `service:recvim`'s live traffic with Nova, oldest first.
+static LIVE_ROWS: std::sync::Mutex<Vec<LiveRow>> = std::sync::Mutex::new(Vec::new());
+
+fn keep_live_row(from: Uuid, name: String, text: String, dialog: i32) {
+    let now = u64::try_from(crate::ui::bars::clock::now_unix()).unwrap_or(0);
+    if let Ok(mut rows) = LIVE_ROWS.lock() {
+        rows.push((now, from, name, text, dialog));
+    }
+}
+
+/// A live IM of Nova's, kept by the demo service with its real text when
+/// it is sent.
+fn live_message(agent: Uuid, text: &str) -> NetEvent {
+    keep_live_row(PEER, peer_name(), text.to_owned(), 0);
+    im(agent, text, false, 0)
+}
+
+/// `service:recvim`: Nova's IM before the restriction, shown as sent.
+pub fn recvim_before(agent: Uuid) -> NetEvent {
+    if let Ok(mut start) = RECVIM_START.lock() {
+        *start = Some(std::time::Instant::now());
+    }
+    live_message(agent, sentences()[1])
+}
+
+/// When `service:recvim`'s first IM was sent; the burst follows it.
+static RECVIM_START: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+/// The burst's IMs sent so far.
+static RECVIM_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// `service:recvim`'s burst under `@recvim=n`, one IM at a time when it is
+/// due: three IMs 2 s apart, 8 s after the first one, as the grid test of
+/// #5246 sent them (the last one showed while the earlier IM took the first
+/// mask).
+pub fn recvim_burst(agent: Uuid) -> Option<NetEvent> {
+    use std::sync::atomic::Ordering;
+    let start = (*RECVIM_START.lock().ok()?)?;
+    let sent = RECVIM_SENT.load(Ordering::Relaxed);
+    let s = sentences();
+    let text = [s[2], s[3], s[4]].get(sent).copied()?;
+    if start.elapsed() < Duration::from_secs(8 + 2 * sent as u64) {
+        return None;
+    }
+    RECVIM_SENT.store(sent + 1, Ordering::Relaxed);
+    Some(live_message(agent, text))
+}
+
+/// `service:recvim`: an IM we send Nova is kept by the demo service too,
+/// the RLVa busy reply (dialog 20) included, as the grid keeps it.
+pub fn keep_sent(command: &aurora_net::NetCommand) {
+    if !service_recvim() {
+        return;
+    }
+    if let aurora_net::NetCommand::SendImDialog {
+        to: PEER,
+        dialog: dialog @ (0 | 20),
+        message,
+        ..
+    } = command
+    {
+        keep_live_row(super::DEMO_AGENT, "Aurora Demo".to_owned(), message.clone(), i32::from(*dialog));
+    }
 }
 
 static DELAYED_MUTES: std::sync::Mutex<Option<NetEvent>> = std::sync::Mutex::new(None);
@@ -214,15 +303,16 @@ pub fn legacy_root(dir: &Path) -> PathBuf {
     dir.with_file_name("demo-legacy-viewer")
 }
 
-/// The synthetic Legacy Viewer folder of `shared`, beside the demo's
-/// transcripts: `<root>/<account folder>/<peer>.txt` holds what the Legacy
-/// Viewer wrote, rewritten at each launch, and a file of its own that Aurora
-/// must leave as it is.
-pub fn seed_shared(root: &Path, folder: &str, own_name: &str) -> std::io::Result<()> {
+/// The synthetic Legacy Viewer of `shared`, beside the demo's transcripts:
+/// `<root>/<account folder>/<peer>.txt` holds what the Legacy Viewer wrote,
+/// rewritten at each launch, and a `conversation.log` with Nova and a second
+/// resident, Tess, that Aurora lists and leaves as it is.
+pub fn seed_shared(root: &Path, folder: &str, me: Uuid, own_name: &str) -> std::io::Result<()> {
     let _ = std::fs::remove_dir_all(root);
     let dir = root.join(folder);
     std::fs::create_dir_all(&dir)?;
     let peer = peer_name();
+    let legacy_peer = format!("Tess {}", aurora_i18n::tr!("demo-example"));
     let now = SystemTime::now();
     let day = Duration::from_secs(86_400);
     let s = sentences();
@@ -233,9 +323,37 @@ pub fn seed_shared(root: &Path, folder: &str, own_name: &str) -> std::io::Result
         text.push_str(&format::format_line(Some(&stamp), from, sentence).replace('\n', store::EOL));
         text.push_str(store::EOL);
     }
-    let path = names::file_path(&dir, &names::resident(&peer), None);
+    let stem = names::resident(&peer);
+    let path = names::file_path(&dir, &stem, None);
     std::fs::write(path.ok_or_else(|| std::io::Error::other("no file name"))?, text)?;
-    std::fs::write(dir.join("conversation.log"), "kept as written\n")
+    let legacy_stem = names::resident(&legacy_peer);
+    let legacy_stamp = format::stamp(now - day * 3, true);
+    let legacy_line = format::format_line(Some(&legacy_stamp), &legacy_peer, s[0]).replace('\n', store::EOL) + store::EOL;
+    if let Some(legacy_path) = names::file_path(&dir, &legacy_stem, None) {
+        std::fs::write(legacy_path, legacy_line)?;
+    }
+    let then = conversations::now() - 3 * 86_400;
+    let log = conversations::format_file(&[
+        conversations::Conversation {
+            time: then,
+            kind: conversations::Kind::Private,
+            name: peer,
+            history_file: stem,
+            session: conversations::private_session(me, PEER),
+            participant: PEER,
+            offline: false,
+        },
+        conversations::Conversation {
+            time: then,
+            kind: conversations::Kind::Private,
+            name: legacy_peer,
+            history_file: legacy_stem,
+            session: conversations::private_session(me, LEGACY_PEER),
+            participant: LEGACY_PEER,
+            offline: false,
+        },
+    ]);
+    std::fs::write(dir.join(conversations::FILE), log)
 }
 
 /// What a Legacy Viewer left for the demo account: the conversation Aurora
@@ -552,6 +670,13 @@ fn service_history(agent: Uuid, resident: Uuid) -> Vec<aurora_net::chat_service:
             n += 1;
             let text = aurora_i18n::tr!("demo-chatlog-new");
             rows.push(service_row_at(agent, resident, PEER, &peer, Duration::from_secs(at), text, n));
+        }
+        // service:recvim's live traffic, as the grid keeps it
+        for (at, from, name, text, dialog) in LIVE_ROWS.lock().map(|rows| rows.clone()).unwrap_or_default() {
+            n += 1;
+            let mut row = service_row_at(agent, resident, from, &name, Duration::from_secs(at), &text, n);
+            row.dialog = dialog;
+            rows.push(row);
         }
     } else if resident == ORION {
         let name = format!("Orion {}", aurora_i18n::tr!("demo-example"));

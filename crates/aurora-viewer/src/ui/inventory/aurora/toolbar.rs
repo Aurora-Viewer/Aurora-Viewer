@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The bars of Aurora's inventory window: the narrow width's icon tabs,
 //! the toolbar (where it is, filters, details, rights, "New", folder controls),
 //! a separate quick/advanced search row with its Ctrl+F hint, the wide
@@ -255,13 +266,7 @@ fn quick_search(
         field.request_focus();
     }
     if layout == Layout::Wide && st.search.is_empty() && !field.has_focus() {
-        let binding = crate::keybinds::Binding {
-            input: crate::keybinds::Input::Key("KeyF".into()),
-            ctrl: true,
-            shift: false,
-            alt: false,
-        };
-        let caps = widgets::keycap::caps(ui, &binding, p.field);
+        let caps = widgets::keycap::find_caps(ui, p);
         let left = field.rect.right() - 8.0 - widgets::keycap::row_width(&caps);
         widgets::keycap::paint_row(ui, p, &caps, Pos2::new(left, field.rect.center().y), p.field);
     }
@@ -456,7 +461,7 @@ pub(super) fn search_row(
 ) {
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
-        let lit = st.filters_open || st.filters.active();
+        let lit = st.filters_open || st.filters.active_in(st.tab);
         if tool_button(ui, p, "adjustments-horizontal-filled", filters_tip(st), lit).clicked() {
             st.filters_open = !st.filters_open;
         }
@@ -741,18 +746,19 @@ pub(super) fn chip_list(st: &InventoryUi) -> Vec<Chip> {
             });
         }
     }
-    match f.links {
-        Links::Include => {}
-        Links::Only => chips.push(Chip {
-            text: aurora_i18n::tr!("ui-inventory-controls-links-only").to_owned(),
+    // against the tab's own default: the Worn tab leaves links out unasked
+    // (`Filters::for_tab`), so there it is including them that shows a chip
+    if f.links != super::super::view::Filters::for_tab(st.tab).links {
+        let text = match f.links {
+            Links::Include => aurora_i18n::tr!("ui-inventory-controls-include-links"),
+            Links::Only => aurora_i18n::tr!("ui-inventory-controls-links-only"),
+            Links::Exclude => aurora_i18n::tr!("ui-inventory-controls-hide-links"),
+        };
+        chips.push(Chip {
+            text: text.to_owned(),
             types: Vec::new(),
-            remove: |st| st.filters.links = Links::Include,
-        }),
-        Links::Exclude => chips.push(Chip {
-            text: aurora_i18n::tr!("ui-inventory-controls-hide-links").to_owned(),
-            types: Vec::new(),
-            remove: |st| st.filters.links = Links::Include,
-        }),
+            remove: |st| st.filters.links = super::super::view::Filters::for_tab(st.tab).links,
+        });
     }
     match f.creator {
         Creator::All => {}

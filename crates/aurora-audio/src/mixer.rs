@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llvieweraudio.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Volume channels and the real-time mixer.
 //!
 //! The channel model (master gain multiplied by a per-type secondary gain,
@@ -6,7 +17,7 @@
 //!
 //! Portions derived from the Second Life / Firestorm viewer source code,
 //! Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project,
-//! licensed under the GNU Lesser General Public License, version 2.1.
+//! originally LGPL 2.1, distributed here under GPL-3.0-or-later (NOTICE.md).
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};

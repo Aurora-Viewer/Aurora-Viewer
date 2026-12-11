@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llchatservicehistory.cpp,
+//   newview/llfloaterconversationpreview.cpp,
+//   newview/llfloaterconversationpreview.h, newview/llimview.cpp,
+//   newview/lllogchat.cpp, newview/lllogchat.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The stitched read of a direct conversation: the resident's archive, its
 //! plaintext transcripts older than the archive and the head page not
 //! written yet, in one oldest-first history. Port of readStitched,
@@ -16,6 +30,16 @@ use aurora_net::chat_service::{HistoryRow, UUID_EPOCH, created_at_seconds};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 use uuid::Uuid;
+
+/// Which local plaintext transcript family backs a direct conversation's
+/// stitched read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TranscriptFamily {
+    pub dir: PathBuf,
+    pub peer: Option<Uuid>,
+    pub stem: String,
+    pub shared: bool,
+}
 
 /// The rows an IM session shows (LLIMModel's 200).
 pub const SESSION_LIMIT: usize = 200;
@@ -108,7 +132,8 @@ impl Scan<'_> {
 }
 
 /// A service row as a history message (serviceMessage): shown at its SLT
-/// time with the date, its id kept for the dedup.
+/// time with the date, its id kept for the dedup, and its dialog for how
+/// it reads (`super::offers`, an Aurora addition: #4891).
 pub fn service_message(row: &HistoryRow) -> HistoryMessage {
     // static_cast<U32> of the seconds: whole seconds, never negative
     let secs = created_at_seconds(&row.created_at).unwrap_or(0.0).max(0.0) as u32;
@@ -122,6 +147,7 @@ pub fn service_message(row: &HistoryRow) -> HistoryMessage {
         timestamp: Some(secs as i32),
         is_history: true,
         msg_id: Some(row.msg_id.clone()),
+        dialog: Some(row.dialog),
         ..HistoryMessage::default()
     }
 }
@@ -209,13 +235,15 @@ pub fn stitch(legacy: Messages, archive_rows: &[HistoryRow], preview: &[HistoryR
 }
 
 /// The whole read of one resident (readStitched). `family`: the transcript
-/// folder and cleaned stem, `None` when the account keeps none or the name
-/// is not known yet.
+/// folder and stem inputs, `None` when the account keeps none or the folder
+/// or name is not known yet. Shared Legacy Viewer folders resolve all Legacy,
+/// username, dated, and `conversation.log`-mapped variants and deduplicate
+/// overlapping lines across split files.
 pub fn read_stitched(
     storage: &Storage,
     agent: Uuid,
     resident: Uuid,
-    family: Option<(PathBuf, String)>,
+    family: Option<TranscriptFamily>,
     read: &ViewRead,
     limit: usize,
 ) -> ReadResult {
@@ -233,21 +261,41 @@ pub fn read_stitched(
         if scan.state == ArchiveState::Valid {
             oldest_epoch = scan.oldest.map(|k| k.ticks.saturating_sub(UUID_EPOCH) as f64 / 10_000_000.0);
             archive_rows = scan.display_rows;
+            // RLVa's busy replies an archive kept before #5246 (masks.rs);
+            // the preview never holds one
+            archive_rows.retain(|row| !super::masks::rlva_reply(row, agent));
         }
     }
-    let mut legacy = Vec::new();
-    if let Some((dir, stem)) = family {
-        for path in transcript_family(&dir, &stem) {
-            if let Ok(bytes) = std::fs::read(&path) {
-                crate::disk_io::read(crate::disk_io::Origin::Logs, bytes.len());
-                legacy.extend(
-                    crate::world::chat_log::store::parse(&bytes, false)
-                        .iter()
-                        .map(|e| legacy_message(e, agent)),
-                );
+    let legacy = match family {
+        None => Vec::new(),
+        // every spelling, whole; a line without a date still goes after the
+        // dated ones (mergeDirectHistory), not by its file's modification
+        // time as in the other conversations' reads (human decision,
+        // 2026-11-18)
+        Some(family) if family.shared => {
+            let paths = crate::world::chat_log::names::all_candidate_files(&family.dir, family.peer, &family.stem);
+            crate::world::chat_log::store::read_combined_files(&paths)
+                .iter()
+                .map(|e| legacy_message(e, agent))
+                .collect()
+        }
+        // Aurora's own folder holds Aurora's spelling only: the LL viewer's
+        // family, not every candidate (human decision, 2026-11-18)
+        Some(family) => {
+            let mut out = Vec::new();
+            for path in transcript_family(&family.dir, &family.stem) {
+                if let Ok(bytes) = std::fs::read(&path) {
+                    crate::disk_io::read(crate::disk_io::Origin::Logs, bytes.len());
+                    out.extend(
+                        crate::world::chat_log::store::parse(&bytes, false)
+                            .iter()
+                            .map(|e| legacy_message(e, agent)),
+                    );
+                }
             }
+            out
         }
-    }
+    };
     let legacy = admit_legacy(legacy, oldest_epoch);
     // the preview is newest first, as the snapshot holds it
     let preview: Vec<HistoryRow> = if read.include_service {
@@ -352,6 +400,48 @@ mod tests {
         assert_eq!(newest.iter().map(|m| m.message.as_str()).collect::<Vec<_>>(), ["b", "c"]);
     }
 
+    /// A service row of `from` recorded at `created` (RFC 3339 UTC), `tail`
+    /// telling apart rows of the same second.
+    fn row_from(from: Uuid, created: &str, text: &str, tail: i8) -> HistoryRow {
+        let secs = created_at_seconds(created).unwrap() as u64;
+        let key = TimeUuidKey {
+            ticks: UUID_EPOCH + secs * 10_000_000,
+            tail: [i8::MIN, tail, 0, 0, 0, 0, 0, 0],
+        };
+        HistoryRow {
+            msg_id: format_time_uuid(&key),
+            key,
+            from_id: from,
+            created_at: created.into(),
+            ..row(0, text)
+        }
+    }
+
+    #[test]
+    fn a_long_sent_line_reopened_is_covered_by_the_rows_of_its_parts() {
+        let agent = Uuid::from_u128(1);
+        // ~1,428 bytes: two IMs on the wire, two service rows
+        let text = (0..238).map(|i| format!("w{i:04}")).collect::<Vec<_>>().join(" ");
+        let parts = aurora_net::message_split::message_parts(&text);
+        assert_eq!(parts.len(), 2);
+        // winter (SLT = PST): the transcript line, ten minutes after the
+        // archive's oldest row, is admitted beside the archive
+        let archive = [
+            row_from(Uuid::from_u128(7), "2026-11-24T19:00:00Z", "the oldest row", 0),
+            row_from(agent, "2026-11-24T19:10:05Z", parts[0], 1),
+            row_from(agent, "2026-11-24T19:10:05Z", parts[1], 2),
+        ];
+        let oldest = created_at_seconds("2026-11-24T19:00:00Z");
+        let legacy = admit_legacy(vec![legacy_message(&entry("2026/11/24 11:10", "You", &text), agent)], oldest);
+        assert_eq!(legacy.len(), 1, "the line is admitted");
+        let all = stitch(legacy, &archive, &[], 0);
+        let texts: Vec<&str> = all.iter().map(|m| m.message.as_str()).collect();
+        assert_eq!(texts, ["the oldest row", parts[0], parts[1]], "the message once, as its parts");
+        // one part missing: the line is not covered and stays
+        let legacy = admit_legacy(vec![legacy_message(&entry("2026/11/24 11:10", "You", &text), agent)], oldest);
+        assert_eq!(stitch(legacy, &archive[..2], &[], 0).len(), 3);
+    }
+
     #[test]
     fn the_family_is_the_undated_file_then_the_months() {
         let dir = std::env::temp_dir().join(format!("aurora-stitch-{}", Uuid::new_v4()));
@@ -370,6 +460,72 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_string_lossy().into_owned())
             .collect();
         assert_eq!(names, ["Some One.txt", "Some One-2025-12.txt", "Some One-2026-02.txt"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shared_family_combines_username_legacy_and_conversation_log_without_duplicates() {
+        let dir = std::env::temp_dir().join(format!("aurora-stitch-shared-{}", Uuid::new_v4()));
+        let transcripts = dir.join("transcripts");
+        let service_dir = dir.join("service");
+        std::fs::create_dir_all(&transcripts).unwrap();
+        std::fs::create_dir_all(&service_dir).unwrap();
+
+        let agent = Uuid::from_u128(1);
+        let peer = Uuid::from_u128(2);
+        std::fs::write(
+            transcripts.join("conversation.log"),
+            format!("[1767261600] 0 0 0 Some One| {peer} {peer} custom_alias|\n"),
+        )
+        .unwrap();
+        std::fs::write(
+            transcripts.join("Some One.txt"),
+            "[2020/01/01 10:00]  Some One: from legacy\n[2020/01/01 10:01]  You: shared copy\n",
+        )
+        .unwrap();
+        std::fs::write(
+            transcripts.join("some_one.txt"),
+            "[2020/01/01 10:01]  You: shared copy\n[2020/01/01 10:02]  Some One: from username\n",
+        )
+        .unwrap();
+        std::fs::write(
+            transcripts.join("custom_alias.txt"),
+            "[2020/01/01 10:03]  Some One: from conversation log alias\n",
+        )
+        .unwrap();
+
+        let storage = Storage::new(service_dir, agent);
+        let read = ViewRead {
+            epoch: 1,
+            archive_serial: 0,
+            deleted_before_ticks: 0,
+            include_service: true,
+            preview: vec![row(1, "from the service")],
+        };
+        let result = read_stitched(
+            &storage,
+            agent,
+            peer,
+            Some(TranscriptFamily {
+                dir: transcripts,
+                peer: Some(peer),
+                stem: "Some One".into(),
+                shared: true,
+            }),
+            &read,
+            0,
+        );
+        let texts: Vec<&str> = result.messages.iter().map(|m| m.message.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "from legacy",
+                "shared copy",
+                "from username",
+                "from conversation log alias",
+                "from the service",
+            ]
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llreflectionmap.cpp, newview/llreflectionmap.h,
+//   newview/llreflectionmapmanager.cpp, newview/llreflectionmapmanager.h,
+//   newview/llviewerdisplay.cpp, newview/llviewerdisplay.h,
+//   newview/pipeline.cpp, newview/pipeline.h,
+//   newview/app_settings/shaders/class3/deferred/reflectionProbeF.glsl
+//     Copyright (C) 2010-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Reflection probes, after LLReflectionMapManager / LLReflectionMap and
 //! class3/deferred/reflectionProbeF.glsl of the Second Life / Firestorm viewer
 //! (originally LGPL 2.1, Copyright (C) 2022-2024 Linden Research, Inc. and the Firestorm
@@ -341,6 +356,14 @@ pub(crate) struct Probes {
     irradiance: wgpu::Texture,
 }
 
+/// The `enabled` word of the probes' set (`probe_set.enabled` in the
+/// shaders) for a frame with `probes` probes: what [`Probes::upload`] writes,
+/// and what the main view's folded pipelines take as a constant
+/// (pipeline_fold.rs).
+pub(crate) fn enabled_word(enabled: bool, probes: usize) -> u32 {
+    u32::from(enabled && probes > 0)
+}
+
 impl Probes {
     /// The cube slots a device can hold of the `slots` asked: six layers
     /// per cube, 256 probes want 1536 (desktop GPUs allow 2048).
@@ -638,7 +661,7 @@ impl Probes {
         let header = ProbeHeader {
             count: n as u32,
             max_lod: (PROBE_MIPS - 1) as f32,
-            enabled: u32::from(enabled && n > 0),
+            enabled: enabled_word(enabled, probes.len()),
             _pad: 0,
             boxes: box_mask(&probes[..n]),
             sets: *sets,
@@ -811,7 +834,7 @@ mod tests {
             16 + 4 * WORDS + std::mem::size_of::<ProbeSets>()
         );
         assert_eq!(std::mem::size_of::<ProbeHeader>() % 16, 0);
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         let set = &src[src.find("struct ProbeSet {").expect("ProbeSet")..];
         // the header, the mask, the sets (laid out as LightSets), the probes
         let fields = [
@@ -863,7 +886,7 @@ mod tests {
         assert_eq!(bits(false, true), (LIT, LIT | AMBIANCE));
         assert_eq!(bits(true, true), (0, 0));
         assert_eq!(bits(false, false), (0, 0));
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         assert!(src.contains(&format!("const PROBE_CAPTURE_LIT: u32 = {LIT:#x}u;")));
         assert!(src.contains(&format!("const PROBE_CAPTURE_AMBIANCE: u32 = {AMBIANCE:#x}u;")));
     }
@@ -871,7 +894,7 @@ mod tests {
     /// The walks as the shaders name them.
     #[test]
     fn walks_match_the_shaders() {
-        let src = include_str!("shaders/common.wgsl");
+        let src = crate::common_wgsl();
         for (walk, list, name) in [
             (ProbeWalk::List, false, "LIST"),
             (ProbeWalk::Alternate, true, "LIST"),

@@ -89,7 +89,7 @@ pub struct DevToolboxUi {
     pub edit: bool,
     pub query: String,
     pub target: Target,
-    /// "Hide residents' names" (on by default: copies end up in public issues).
+    /// "Hide residents’ names" (on by default: copies end up in public issues).
     pub hide_names: bool,
     /// "Attach the system configuration (J4)".
     pub with_system: bool,
@@ -148,6 +148,7 @@ fn what(id: &str) -> &'static str {
         "L2" => tr!("dev-toolbox-what-l2"),
         "L3" => tr!("dev-toolbox-what-l3"),
         "N2" => tr!("dev-toolbox-what-n2"),
+        "N4" => tr!("dev-toolbox-what-n4"),
         "N3" => tr!("dev-toolbox-what-n3"),
         _ => "",
     }

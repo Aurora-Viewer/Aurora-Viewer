@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   llinventory/llparcel.cpp, llinventory/llparcel.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Parcel abilities of the navigation bar: voice, fly, push, build, scripts,
 //! damage and avatar visibility, one icon each at the right end of the
 //! location field; a frozen avatar (ViewerFrozenMessage) gets one more in
@@ -257,7 +270,9 @@ pub fn headline(tip: &str) -> &str {
     tip[..cut].trim_end_matches('.')
 }
 
-const GAP: f32 = 2.0;
+/// Between two icons, and after what the bar puts in front of them (the
+/// shader notice's spinner).
+pub const GAP: f32 = 2.0;
 /// Height of an icon's slot in the location field, the side of its glyph
 /// and the width of a slot without a label: the landmark star of the bar
 /// (`bars.rs`) uses the same ones to line up with these icons.

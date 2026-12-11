@@ -84,6 +84,8 @@ pub(super) fn title(item: Item) -> &'static str {
         Item::OwnedOnly => aurora_i18n::tr!("build-compact-owned-only"),
         Item::MovableOnly => aurora_i18n::tr!("build-compact-movable-only"),
         Item::Surrounding => aurora_i18n::tr!("build-compact-surrounding"),
+        Item::ShowDetailedSelection => aurora_i18n::tr!("build-show-detailed-selection"),
+        Item::OccludeSelection => aurora_i18n::tr!("build-occlude-selection"),
         Item::LandGroup => aurora_i18n::tr!("rez-under-land-group"),
         Item::FollowEdit => aurora_i18n::tr!("build-ui-tools-follow-edit-object"),
         Item::WheelOnHover => aurora_i18n::tr!("build-wheel-on-hover"),
@@ -227,12 +229,20 @@ pub(super) fn row(
             let detached = block.filter(|block| super::detach::is_detached(s, *block));
             let (active, tip) = match detached {
                 Some(block) => {
-                    let shown = tool.tool == Tool::Edit && s.detached.get(&block).copied().unwrap_or(false);
+                    let shown = tool.main_tool() == Some(Tool::Edit) && s.detached.get(&block).copied().unwrap_or(false);
                     (shown, super::detach::toggle_hint(block, shown))
                 }
                 None => (
-                    section(item).is_some_and(|tab| tool.tool == Tool::Edit && tool.tab == tab)
-                        || mode(item).is_some_and(|mode| tool.tool == mode),
+                    section(item).is_some_and(|tab| tool.main_tool() == Some(Tool::Edit) && tool.tab == tab)
+                        // the Aurora style's Camera, Move, Create and Land:
+                        // their window is shown; Edit: the tool in use
+                        || mode(item).is_some_and(|mode| {
+                            if s.legacy_window || mode == Tool::Edit {
+                                tool.tool == mode
+                            } else {
+                                tool.tool_window_open(mode)
+                            }
+                        }),
                     title(item).to_owned(),
                 ),
             };
@@ -266,10 +276,14 @@ pub(super) fn row(
                     } else {
                         super::second_tab::click(tool, tab, mods.shift);
                     }
-                } else if let Some(mode) = mode(item)
-                    && tool.tool != mode
-                {
-                    tool.set_tool(mode);
+                } else if let Some(mode) = mode(item) {
+                    if s.legacy_window || mode == Tool::Edit {
+                        tool.activate(mode);
+                    } else {
+                        // a window of its own, opened or closed
+                        let can_build = world.rlva_can_build();
+                        tool.bar_click(Some(mode), true, can_build, world, s);
+                    }
                 }
             }
             // Inventory held over a section's button opens that section,
@@ -807,6 +821,8 @@ pub(super) fn control(
         Item::OwnedOnly => s.select_owned_only,
         Item::MovableOnly => s.select_movable_only,
         Item::Surrounding => s.select_surrounding,
+        Item::ShowDetailedSelection => s.show_detailed_selection && tool.wireframe_supported,
+        Item::OccludeSelection => s.occlude_selection,
         Item::LandGroup => s.rez_under_land_group,
         Item::FollowEdit => s.follow_edit_object,
         Item::WheelOnHover => s.wheel_on_hover,
@@ -832,7 +848,18 @@ pub(super) fn control(
             ),
             None => title(item).to_string(),
         };
+        if item == Item::ShowDetailedSelection && !tool.wireframe_supported {
+            ui.disable();
+        }
         let response = widgets::checkbox(ui, p, &mut value, RichText::new(label).size(common::BODY));
+        let response = match item {
+            Item::ShowDetailedSelection if !tool.wireframe_supported => {
+                response.on_disabled_hover_text(aurora_i18n::tr!("build-selection-wireframe-unavailable"))
+            }
+            Item::ShowDetailedSelection => response.on_hover_text(aurora_i18n::tr!("build-show-detailed-selection-tip")),
+            Item::OccludeSelection => response.on_hover_text(aurora_i18n::tr!("build-occlude-selection-tip")),
+            _ => response,
+        };
         if let Some(number) = link {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
@@ -872,6 +899,8 @@ pub(super) fn control(
                 Item::OwnedOnly => s.select_owned_only = value,
                 Item::MovableOnly => s.select_movable_only = value,
                 Item::Surrounding => s.select_surrounding = value,
+                Item::ShowDetailedSelection => s.show_detailed_selection = value,
+                Item::OccludeSelection => s.occlude_selection = value,
                 Item::LandGroup => s.rez_under_land_group = value,
                 Item::FollowEdit => s.follow_edit_object = value,
                 Item::WheelOnHover => s.wheel_on_hover = value,
@@ -1274,6 +1303,8 @@ pub(super) fn settings(
                             Item::OwnedOnly,
                             Item::MovableOnly,
                             Item::Surrounding,
+                            Item::ShowDetailedSelection,
+                            Item::OccludeSelection,
                             Item::LandGroup,
                             Item::FollowEdit,
                             Item::WheelOnHover,

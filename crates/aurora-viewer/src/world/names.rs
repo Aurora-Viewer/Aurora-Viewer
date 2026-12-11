@@ -1,3 +1,42 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h, newview/llavatarlist.cpp,
+//   newview/llavatarlist.h, llmessage/llavatarname.cpp,
+//   llmessage/llavatarname.h, llmessage/llavatarnamecache.cpp,
+//   llmessage/llavatarnamecache.h, newview/llblocklist.cpp,
+//   newview/llblocklist.h, llmessage/llcachename.cpp, llmessage/llcachename.h,
+//   newview/llconversationloglist.cpp, newview/llconversationloglist.h,
+//   newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, newview/llfloaterinspect.cpp,
+//   newview/llfloaterinspect.h, newview/llimprocessing.cpp,
+//   newview/llinspectobject.cpp, newview/llinspectobject.h,
+//   newview/llnetmap.cpp, newview/llnetmap.h, newview/llpanelgrouproles.cpp,
+//   newview/llpanelpermissions.cpp, newview/llpanelpermissions.h,
+//   newview/llpanelprofile.cpp, newview/llpanelprofile.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, llui/llurlentry.cpp,
+//   newview/llviewermessage.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llworld.cpp, newview/llworld.h
+//     Copyright (C) 2001-2022, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloatersearch.cpp, newview/fsfloatersearch.h
+//     Copyright (C) 2012, Cinder Roxley
+//     originally LGPL 2.1 only
+//   newview/lggcontactsets.cpp, newview/lggcontactsets.h
+//     Copyright (C) 2011 Greg Hendrickson (LordGregGreg Back)
+//     originally LGPL 2.1 or later
+//   newview/rlvactions.cpp, newview/rlvactions.h, newview/rlvcommon.cpp,
+//   newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar display names, ported from LLAvatarName / LLAvatarNameCache
 //! (Second Life viewer and Firestorm, originally LGPL 2.1, Linden Research, Inc.):
 //! People API names through the GetDisplayNames capability, legacy names
@@ -283,6 +322,17 @@ impl AvatarName {
         } else {
             format!("{f} {l}")
         }
+    }
+
+    /// `name`, a legacy name ("Jane Doe", "Jane Resident", "Jane"), is this
+    /// resident's user name, whatever its case, with a "Resident" last name
+    /// written out or not: the test LLAvatarNameCache::findIdByName finds a
+    /// transcript's sender by (`AvatarNames::find_id_by_name`, on the
+    /// `build_legacy_name` of what the file wrote).
+    pub fn has_user_name(&self, name: &str) -> bool {
+        let name = name.trim();
+        let bare = name.strip_suffix(" Resident").unwrap_or(name);
+        !name.is_empty() && self.user_name().eq_ignore_ascii_case(bare)
     }
 
     /// LLAvatarName::getLegacyName: "Firstname Lastname" with the last name
@@ -608,15 +658,22 @@ impl AvatarNames {
     /// what a transcript wrote in lower case, and user names are unique
     /// whatever their case). Queues nothing: a name not cached stays unknown.
     pub fn find_id_by_name(&self, name: &str) -> Option<Uuid> {
-        let name = name.trim();
-        if name.is_empty() {
+        if name.trim().is_empty() {
             return None;
         }
-        let bare = name.strip_suffix(" Resident").unwrap_or(name);
-        self.cache
-            .iter()
-            .find(|(_, n)| n.user_name().eq_ignore_ascii_case(bare))
-            .map(|(id, _)| *id)
+        self.cache.iter().find(|(_, n)| n.has_user_name(name)).map(|(id, _)| *id)
+    }
+
+    /// `from`, given as `id`'s complete name ("Jane Doe (janedoe)"),
+    /// without its username: the display name alone, as chat shows it while
+    /// Preferences › Chat hides usernames (`World::chat_name`). None when
+    /// `from` is not that complete name (the stand-in of RLVa's
+    /// `@shownames`, a name written before the cache knew it) or names no
+    /// username: a stand-in is never told by the id behind it.
+    pub fn without_username(&self, id: &Uuid, from: &str) -> Option<String> {
+        let n = self.get_in(NameScope::Roster, id)?;
+        n.chat_username(&self.options)?;
+        (n.complete(&self.options) == from).then(|| n.display(&self.options))
     }
 
     /// Complete name ("Jane Doe (janedoe)") if known.

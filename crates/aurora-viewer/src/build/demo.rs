@@ -42,6 +42,9 @@
 //!   contents-multi | contents-rename-ready: show task multi-selection or rename.
 //!   contents-move-many: drop every item into inventory at once (two no-copy
 //!   items share one move warning).
+//!   contents-perf: open one object's Contents and its listing, doing
+//!   nothing else; with `AURORA_DEMO_CONTENTS_ITEMS=<n>` the object holds
+//!   `n` items, to profile the list at scale (one against a thousand).
 //!   shared | shared-denied: another resident's object with granted / denied editing.
 //!   place: `place,object:<id>,<target id>[,click][,rotate:<side>]` turns
 //!   "Place on surface" on and holds the cursor over the target's top
@@ -65,7 +68,10 @@
 //! `:media` (e.g. `texture:bp`); `:bp-alpha` paints the selection with the
 //! built-in Transparent texture; `:bp-normal` / `:bp-specular` select empty
 //! legacy map channels, and opens `+weights`, `+grid`, `+media`
-//! (e.g. `general+weights+grid`); `contents+permissions` opens bulk rights.
+//! (e.g. `general+weights+grid`); `contents+permissions` opens bulk rights;
+//! `+camera`, `+move`, `+create`, `+land` open those tools' windows (the
+//! Aurora style; the last one is the tool in use), `+edit` gives the tool
+//! back to Edit, their windows staying.
 //! `AURORA_DEMO_BUILD_HANDLES=<percent>` sets the edit handle size.
 //! `AURORA_DEMO_BUILD_FOCUS=off|on` focuses the selected object before the
 //! drag, with edit camera tracking disabled/enabled.
@@ -259,6 +265,11 @@ pub fn apply_tab(tool: &mut BuildTool) {
             "media" => tool.ui.media_settings = Some(super::ui::MediaSettingsState::new(None)),
             "permissions" => tool.ui.bulk_perms_open = true,
             "next-owner" => tool.ui.contents_rights = crate::ui::inventory::permissions::Rights::Both,
+            "camera" => tool.open_build(Tool::Focus),
+            "move" => tool.open_build(Tool::Grab),
+            "create" => tool.open_build(Tool::Create),
+            "land" => tool.open_build(Tool::Land),
+            "edit" => tool.activate(Tool::Edit),
             _ => {}
         }
     }
@@ -631,7 +642,9 @@ pub fn steps(spec: &str, frame: u64, tool: &BuildTool, world: &World, s: &BuildS
             }
             260 if parts[0] == "contents-move-many" => vec![Step::TakeAll],
             260 if parts[0] == "contents-new" => vec![Step::ContentsNew],
-            260 if !matches!(parts[0], "contents-ready" | "contents-new") => vec![Step::TakeTask(parts[0] == "contents-copy")],
+            260 if !matches!(parts[0], "contents-ready" | "contents-new" | "contents-perf") => {
+                vec![Step::TakeTask(parts[0] == "contents-copy")]
+            }
             _ => Vec::new(),
         };
     }

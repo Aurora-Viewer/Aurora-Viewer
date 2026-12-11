@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fschathistory.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The lines of a conversation, laid out only where they are in sight.
 //!
 //! A conversation holds up to a few thousand lines and its window shows
@@ -22,9 +38,9 @@
 //! - Rows are numbered by `LineClock`, so heights survive lines added at
 //!   either end and lines dropped by the bound.
 
-use crate::world::ChatLine;
 use crate::world::chat_log::format::Slt;
 use crate::world::transcripts::LineClock;
+use crate::world::{ChatLine, Origin};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::time::{Duration, Instant};
 
@@ -232,6 +248,9 @@ pub struct View {
     /// Closing a menu at the live end places rows there in the same frame;
     /// the scroll area receives the finite content height after layout.
     resume_following: bool,
+    /// A live line of ours was appended since the last sync. The end is
+    /// followed on the next real frame, once no menu holds the view (#5590).
+    own_send: bool,
     /// Visible row positions relative to the viewport's top, for holding
     /// the selected message when an older New marker moves away.
     positions: Vec<(u64, f32)>,
@@ -379,6 +398,12 @@ impl<'a> Grouping<'a> {
     }
 }
 
+/// The look that decides a row's height: the "New" line is drawn over the
+/// space already there, so it changes none (#5335).
+fn height_look(look: Look) -> Look {
+    Look { new: false, ..look }
+}
+
 /// Height of a row before it is measured.
 fn estimate(line: &ChatLine, look: Look, width: f32) -> f32 {
     let per_row = (width / 7.0).max(8.0);
@@ -388,6 +413,31 @@ fn estimate(line: &ChatLine, look: Look, width: f32) -> f32 {
         .map(|l| (l.chars().count() as f32 / per_row).ceil().max(1.0))
         .sum::<f32>();
     rows * 18.0 + if look.header { 36.0 } else { 0.0 } + if look.marker.is_some() { 22.0 } else { 0.0 } + GAP
+}
+
+/// The viewport's top on screen. The scroll area rounds its content's
+/// origin (`rect`, egui's `content_max_rect`) to the pixel, not its offset:
+/// `rect.top() + viewport.top()` is up to half a pixel off the area's top,
+/// by an amount that changes with every fractional offset. Rows placed from
+/// it bobbed by a pixel on each frame that measured rows out of sight (a
+/// conversation just opened: the human's report of 2026-11-17). The area
+/// clips its content to its exact top; that one is used when it is the
+/// same place (a window pushed past the screen's top clips higher).
+fn exact_top(ui: &egui::Ui, rect: egui::Rect, viewport: egui::Rect) -> f32 {
+    let rounded = rect.top() + viewport.top();
+    let clip = ui.clip_rect().top();
+    if (clip - rounded).abs() <= 0.5 / ui.pixels_per_point() + 0.01 {
+        clip
+    } else {
+        rounded
+    }
+}
+
+/// `y` on the nearest physical pixel: a row stands on whole pixels, like
+/// the scroll area's own content, and on the same one as long as its exact
+/// place does not move.
+fn snap(y: f32, pixels_per_point: f32) -> f32 {
+    (y * pixels_per_point).round() / pixels_per_point
 }
 
 impl View {
@@ -446,6 +496,50 @@ impl View {
             let resume = self.paused.take().is_some_and(|p| p.following);
             self.resume_following |= resume;
             self.resume_following
+        }
+    }
+
+    /// Remember a live line of ours appended since the last sync. On a real
+    /// frame, with no menu holding the conversation, follow the end again
+    /// (#5590), as Firestorm does at the end of
+    /// `FSChatHistory::appendMessage` (indra/newview/fschathistory.cpp):
+    /// "automatically scroll to end when receiving chat from myself"
+    /// (`if (from_me) setCursorAndScrollToEnd()`). Someone else's line, a
+    /// notice, and a line read from a log leave the reader where they
+    /// scrolled. True when this frame should put the scroll offset back on
+    /// the end.
+    pub(super) fn note_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock, apply: bool) -> bool {
+        self.observe_own_send(lines, clock);
+        if !apply || self.paused.is_some() {
+            return false;
+        }
+        if self.own_send {
+            self.own_send = false;
+            self.resume_following = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn observe_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock) {
+        // A new list, or a view that has not synced yet: the lines already
+        // there are not a send.
+        if self.token == 0 || self.token != clock.token {
+            self.own_send = false;
+            return;
+        }
+        let end = clock.first.saturating_add(lines.len() as u64);
+        if end <= self.next || self.next < clock.first {
+            return;
+        }
+        let start = (self.next - clock.first) as usize;
+        if lines
+            .iter()
+            .skip(start)
+            .any(|line| line.kind.is_own() && line.origin == Origin::Live)
+        {
+            self.own_send = true;
         }
     }
 
@@ -548,7 +642,7 @@ impl View {
             let line = &s.lines[i];
             let seq = first + i as u64;
             let (h, measured) = match self.heights.get(&seq) {
-                Some(&(h, l)) if l == look => (h, true),
+                Some(&(h, l)) if l == height_look(look) => (h, true),
                 _ => (
                     self.estimates.get(&seq).copied().unwrap_or_else(|| estimate(line, look, width)),
                     false,
@@ -595,7 +689,7 @@ impl View {
             self.unmeasured -= 1;
         }
         r.h = h;
-        self.heights.insert(seq, (h, r.look));
+        self.heights.insert(seq, (h, height_look(r.look)));
         delta
     }
 
@@ -786,16 +880,19 @@ impl View {
                 self.left_end.get_or_insert(first + self.len as u64);
             }
         }
+        // the content's top on screen, unrounded: rows are placed from it
+        let origin = exact_top(ui, rect, viewport) - viewport.top();
         let (base, view_top) = if anchored {
             // the viewport's top once at the end, where the scroll area
             // will be at the next frame
             let top = height - viewport.height();
             self.anchored_top = Some(top);
-            (rect.top() + lift + viewport.top() - top, self.total - viewport.height())
+            (origin + lift + viewport.top() - top, self.total - viewport.height())
         } else {
             self.anchored_top = None;
-            (rect.top() + lift - correction, viewport.top() + correction)
+            (origin + lift - correction, viewport.top() + correction)
         };
+        let ppp = ui.pixels_per_point();
         let view_bottom = view_top + viewport.height();
         if let Some(r) = target.and_then(|t| self.rows.get(t)) {
             // at once: an animated scroll would run over the corrections of
@@ -814,9 +911,10 @@ impl View {
         positions.clear();
         while i < self.rows.len() && self.rows[i].y < view_bottom {
             let row = self.rows[i];
-            let row_rect = egui::Rect::from_min_size(egui::pos2(rect.left(), base + row.y), egui::vec2(width, row.h));
+            let top = base + row.y;
+            let row_rect = egui::Rect::from_min_size(egui::pos2(rect.left(), snap(top, ppp)), egui::vec2(width, row.h));
             if real_pass && row_rect.intersects(ui.clip_rect()) {
-                positions.push((first + row.line as u64, row_rect.top() - rect.top() - viewport.top()));
+                positions.push((first + row.line as u64, top - origin - viewport.top()));
             }
             let mut child = ui.new_child(
                 egui::UiBuilder::new()
@@ -888,6 +986,7 @@ mod tests {
             blocked: false,
             beyond_range: false,
             speaker: Default::default(),
+            private_history: false,
         }
     }
 
@@ -1129,6 +1228,36 @@ mod tests {
         assert_eq!(sync(None), [false; 5]);
     }
 
+    /// The "New" line is drawn over the space already there: marking a row
+    /// takes no height, so nothing around it moves when it appears or goes
+    /// (#5335).
+    #[test]
+    fn the_new_line_takes_no_height() {
+        let lines: VecDeque<ChatLine> = (0..6).map(|i| line("Jane", &format!("line {i}"), i * 60)).collect();
+        let clock = LineClock::default();
+        let mut view = View::default();
+        let mut sync = |first_unread| {
+            view.sync(
+                &Source {
+                    lines: &lines,
+                    clock,
+                    filter: "",
+                    find: "",
+                    layout: Layout::Aurora,
+                    first_unread,
+                    blocked: Blocked::default(),
+                },
+                300.0,
+            );
+            view.rows.iter().map(|r| (r.look.new, r.h)).collect::<Vec<_>>()
+        };
+        let plain = sync(None);
+        let marked = sync(Some(clock.first + 3));
+        assert!(marked.iter().any(|&(new, _)| new), "a row is marked");
+        let heights = |rows: &[(bool, f32)]| rows.iter().map(|&(_, h)| h).collect::<Vec<_>>();
+        assert_eq!(heights(&plain), heights(&marked));
+    }
+
     #[test]
     fn a_group_ends_before_a_header_a_day_or_a_system_line() {
         let day = 86_400;
@@ -1266,6 +1395,67 @@ mod tests {
         }
         let first = bottoms[1];
         assert!(bottoms[1..].iter().all(|b| (b - first).abs() < 0.5), "{bottoms:?}");
+    }
+
+    /// A conversation just opened measures its rows out of sight a few per
+    /// frame, each a fraction of a point off its estimate, and the scroll
+    /// area follows the end by as much: the messages in sight must stay on
+    /// the same pixels, at the end as away from it. They bobbed by one pixel
+    /// for about a second, the scroll area rounding its content's origin at
+    /// each new fractional offset (the human's report of 2026-11-17).
+    #[test]
+    fn rows_measured_out_of_sight_leave_those_in_sight_on_their_pixels() {
+        measure_rows_per_frame(Some(2));
+        let lines: VecDeque<ChatLine> = (0..120).map(|i| line("Jane", &format!("line {i}"), i * 600)).collect();
+        let clock = LineClock::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        // (`scroll_to`: away from the end, row 60 brought in sight)
+        for scroll_to in [None, Some(60)] {
+            let mut view = View::default();
+            if let Some(row) = scroll_to {
+                view.scroll_to(row);
+            }
+            let mut tops = Vec::new();
+            for _ in 0..100 {
+                let mut watched = None;
+                frames.run(Vec::new(), |ui| {
+                    ui.set_max_width(400.0);
+                    crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("measure", scroll_to))
+                        .stick_to_bottom(true)
+                        .animated(false)
+                        .auto_shrink([false, false])
+                        .max_height(300.0)
+                        .min_scrolled_height(300.0)
+                        .show_viewport(ui, |ui, viewport| {
+                            let source = Source {
+                                lines: &lines,
+                                clock,
+                                filter: "",
+                                find: "",
+                                layout: Layout::Classic,
+                                first_unread: None,
+                                blocked: Blocked::default(),
+                            };
+                            view.sync(&source, 400.0);
+                            view.show(ui, viewport, clock.first, &mut |ui, row, painted| {
+                                // a text line's height, between two pixels
+                                let h = 20.0 + (row.line % 7) as f32 * 0.13;
+                                let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.max_rect().width(), h), egui::Sense::hover());
+                                if painted && row.line == scroll_to.unwrap_or(119) {
+                                    watched = Some(rect.top());
+                                }
+                            });
+                        });
+                });
+                tops.push(watched);
+            }
+            assert!(view.unmeasured == 0, "every row measured within the frames");
+            // (from the second frame: the first brings the row in sight)
+            let settled = tops[2];
+            assert!(settled.is_some());
+            assert!(tops[2..].iter().all(|t| *t == settled), "{scroll_to:?}: {tops:?}");
+        }
+        measure_rows_per_frame(None);
     }
 
     /// Away from the end, the view says how far it is and counts the lines

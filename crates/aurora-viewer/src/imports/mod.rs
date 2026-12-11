@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbvhpreview.cpp, newview/llfloaterimagepreview.cpp,
+//   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
+//   newview/lllocalbitmaps.cpp, newview/llmaterialeditor.cpp,
+//   newview/llviewermenufile.cpp; and the Alchemy viewer's
+//   newview/llmaterialeditor.cpp (https://github.com/AlchemyViewer/Alchemy)
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Asset import controller. Firestorm reference: llviewermenufile.cpp,
 //! llfloaterimagepreview.cpp, llfloaterbvhpreview.cpp, llmaterialeditor.cpp.
 //! Pure codecs live in aurora-assets; filesystem work and conversion are
@@ -18,6 +33,7 @@ pub mod mesh;
 pub mod permissions;
 pub mod persistence;
 pub mod preview;
+pub mod quick;
 pub mod sound;
 mod stage;
 #[cfg(test)]
@@ -116,7 +132,6 @@ impl ImageSizeLimit {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preferences {
-    pub icon_bar: bool,
     /// Shared by texture uploads, material maps and mesh images. Keep the
     /// serialized name so an existing explicit 1K choice survives the change.
     pub limit_texture_size: bool,
@@ -128,6 +143,13 @@ pub struct Preferences {
     pub everyone_copy: bool,
     pub permissions_by_type: permissions::ByType,
     pub show_payment: bool,
+    /// The toolbar's quick import sends free images at 2048 × 2048 without
+    /// asking the size (human request, 2026-11-25; off by default).
+    pub quick_free_full_size: bool,
+    /// "Import textures" opens the image preview (`quick::Ask::Preview`)
+    /// before every upload, free ones too (human request, 2026-12-03; off by
+    /// default, the maintainers' choice: off, free images go up at once).
+    pub quick_preview: bool,
     pub use_default_folders: bool,
     pub include_source_folder: bool,
     pub batch_folder: Uuid,
@@ -156,7 +178,6 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
-            icon_bar: false,
             limit_texture_size: false,
             lossless_small: true,
             next_modify: false,
@@ -166,6 +187,8 @@ impl Default for Preferences {
             everyone_copy: false,
             permissions_by_type: Default::default(),
             show_payment: true,
+            quick_free_full_size: false,
+            quick_preview: false,
             use_default_folders: true,
             include_source_folder: true,
             batch_folder: Uuid::nil(),
@@ -200,6 +223,7 @@ impl Preferences {
             max_height: maximum,
             lossless_small: self.lossless_small,
             strip_alpha: true,
+            ..Default::default()
         }
     }
     pub fn permissions(&self) -> Permissions {
@@ -237,8 +261,9 @@ impl LocalImage {
         hash.update(w.to_le_bytes());
         hash.update(h.to_le_bytes());
         hash.update([
-            u8::from(options.lossless_small && w * h <= 128 * 128),
+            u8::from(import_texture::lossless(w, h, options)),
             u8::from(options.strip_alpha && self.empty_alpha),
+            options.content as u8,
         ]);
         let digest = hash.finalize();
         let mut bytes = [0u8; 16];
@@ -556,6 +581,39 @@ struct Step {
     permissions: Permissions,
 }
 
+/// The maps of a material still to upload, with their slot (base colour,
+/// normal, metallic-roughness, emissive: `files::texture_names::SLOT_TYPES`).
+fn map_images(images: &[Option<LocalImage>; 4]) -> impl Iterator<Item = (usize, &LocalImage)> {
+    images
+        .iter()
+        .enumerate()
+        .filter_map(|(slot, image)| image.as_ref().filter(|image| image.asset.is_none()).map(|image| (slot, image)))
+}
+
+/// The upload options of a material's map in `slot`: what it holds, which
+/// the upload is resized and encoded by, as the Alchemy viewer's
+/// `LLMaterialEditor` passes it (`convertToUploadFile(normal_img,
+/// EJ2CContent::Normal, …)` and `(mr_img, EJ2CContent::Data)`,
+/// llmaterialeditor.cpp there): the normal map as a normal map, coded
+/// lossless as every Second Life viewer uploads it (`force_lossless`); the
+/// metallic-roughness map as data; base colour and emissive as colour.
+fn map_options(mut options: import_texture::Options, slot: usize) -> import_texture::Options {
+    options.content = match slot {
+        1 => aurora_assets::j2k::TextureContent::Normal,
+        2 => aurora_assets::j2k::TextureContent::Data,
+        _ => aurora_assets::j2k::TextureContent::Colour,
+    };
+    options
+}
+
+/// The window id that keeps the quick import bar's place on the screen.
+pub const LAUNCHER_WINDOW: &str = "import_launcher";
+
+struct Estimate {
+    cost: i32,
+    sound_pieces: Option<usize>,
+}
+
 pub struct Imports {
     pub open: bool,
     pub launcher_open: bool,
@@ -583,6 +641,11 @@ pub struct Imports {
     queue: VecDeque<Step>,
     current: Option<(Uuid, Step)>,
     pending_confirmed: Option<automatic::Confirmed>,
+    /// The toolbar's quick import under way (`quick`).
+    pub quick: Option<quick::Quick>,
+    /// The entries an upload is for, when not all the selected ones
+    /// (a quick import's).
+    only: Option<Vec<Uuid>>,
     uploaded: HashMap<Uuid, Receipt>,
     pub play_request: Option<Uuid>,
     pub sound_playing: Option<Uuid>,
@@ -645,6 +708,8 @@ impl Default for Imports {
             queue: VecDeque::new(),
             current: None,
             pending_confirmed: None,
+            quick: None,
+            only: None,
             uploaded: HashMap::new(),
             play_request: None,
             sound_playing: None,
@@ -704,13 +769,38 @@ impl Imports {
         self.entries.push(entry);
         self.open(Choice::Animation);
     }
-    /// The shortcut and menu use the same saved entry point.
-    pub fn toggle_import(&mut self, ctx: &egui::Context, prefs: &Preferences) {
-        if prefs.icon_bar {
-            crate::ui::widgets::toggle_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
-        } else {
-            self.toggle_window(ctx);
+    /// Import (Build › Import, its shortcut, the toolbar's "Import"): the
+    /// import window. The quick import bar it could open is the import
+    /// floating block now, with its own Ctrl+U (human request, 2026-11-25).
+    pub fn toggle_import(&mut self, ctx: &egui::Context) {
+        self.toggle_window(ctx);
+    }
+
+    /// The import floating block, shown or hidden (its button, its Ctrl+U).
+    pub fn toggle_bar(&mut self, ctx: &egui::Context) {
+        crate::ui::widgets::toggle_floater(ctx, ui::launcher::WINDOW, &mut self.launcher_open);
+    }
+
+    /// The quick import bar's Folder and the toolbar's "Advanced import": the
+    /// import window on its batch, for files of every type. True when a
+    /// folder may be chosen now (nothing being read, sent or waiting for a
+    /// confirmation).
+    pub fn open_folder_import(&mut self, ctx: &egui::Context) -> bool {
+        let free = !self.busy() && self.pending_files.is_none() && !self.confirm;
+        if free {
+            self.select_type(Choice::Bulk);
+            self.type_filters = [true; 5];
+            self.tab = ui::Tab::Batch;
         }
+        self.open_window(ctx);
+        free
+    }
+
+    /// The quick import bar's Settings: the import window on its
+    /// permissions and options.
+    pub fn open_import_settings(&mut self, ctx: &egui::Context) {
+        self.tab = ui::Tab::Permissions;
+        self.open_window(ctx);
     }
 
     /// Open the queue without requesting a native file picker.
@@ -828,10 +918,12 @@ impl Imports {
         }
         actions::system(&world.inventory, kind.asset_type()).unwrap_or(world.inventory.root)
     }
-    /// The demo server's upload prices. `texture-free` plays an account whose
-    /// benefits make every upload free (L$0).
+    /// The demo server's upload prices. `texture-free` and the quick imports'
+    /// `quick-texture…-free` play an account whose benefits make every upload
+    /// free (L$0).
     pub fn demo_prices(&self) -> Prices {
-        let (price, large) = if self.demo_mode == "texture-free" { (0, 0) } else { (10, 40) };
+        let free = self.demo_mode == "texture-free" || (self.demo_mode.starts_with("quick-texture") && self.demo_mode.ends_with("-free"));
+        let (price, large) = if free { (0, 0) } else { (10, 40) };
         Prices {
             texture: Some(price),
             large_texture: Some(large),
@@ -840,6 +932,10 @@ impl Imports {
         }
     }
     pub fn total(&self, prices: &Prices) -> Option<i32> {
+        self.estimate(prices).map(|estimate| estimate.cost)
+    }
+
+    fn estimate(&self, prices: &Prices) -> Option<Estimate> {
         if self
             .entries
             .iter()
@@ -848,6 +944,8 @@ impl Imports {
             return None;
         }
         let mut total: i32 = 0;
+        let mut sound_pieces = 0_usize;
+        let mut splitting_sounds = false;
         let mut images = HashSet::new();
         for entry in self
             .entries
@@ -860,7 +958,10 @@ impl Imports {
                 if !entry.sound.options.importable(sound, self.sound_limit) {
                     return None;
                 }
-                i32::try_from(entry.sound.pending(sound).ok()?).ok()?
+                let pending = entry.sound.pending(sound).ok()?;
+                sound_pieces = sound_pieces.checked_add(pending)?;
+                splitting_sounds |= entry.sound.options.segment.is_some();
+                i32::try_from(pending).ok()?
             } else {
                 1
             };
@@ -869,7 +970,8 @@ impl Imports {
                 _ => self.price(prices, source.kind(), source.dimensions(options))?,
             })?)?;
             if let Source::Material { images: textures, .. } = source {
-                for image in textures.iter().flatten().filter(|i| i.asset.is_none()) {
+                for (slot, image) in map_images(textures) {
+                    let options = map_options(options, slot);
                     let key = image.upload_key(options);
                     if images.insert(key) && !self.uploaded.contains_key(&key) {
                         total = total.checked_add(self.price(
@@ -881,7 +983,10 @@ impl Imports {
                 }
             }
         }
-        Some(total)
+        Some(Estimate {
+            cost: total,
+            sound_pieces: splitting_sounds.then_some(sound_pieces),
+        })
     }
     pub fn has_shared_textures(&self) -> bool {
         let mut images = HashSet::new();
@@ -893,8 +998,8 @@ impl Imports {
                     return false;
                 };
                 let options = self.options(entry);
-                textures.iter().flatten().filter(|image| image.asset.is_none()).any(|image| {
-                    let key = image.upload_key(options);
+                map_images(textures).any(|(slot, image)| {
+                    let key = image.upload_key(map_options(options, slot));
                     !images.insert(key) || self.uploaded.contains_key(&key)
                 })
             })
@@ -951,7 +1056,8 @@ impl Imports {
             };
             let options = self.options(entry);
             if let Source::Material { images: textures, .. } = source {
-                for image in textures.iter().flatten().filter(|i| i.asset.is_none()) {
+                for (slot, image) in map_images(textures) {
+                    let options = map_options(options, slot);
                     let key = image.upload_key(options);
                     if images.insert(key) && !self.uploaded.contains_key(&key) {
                         self.queue.push_back(Step {
@@ -1175,7 +1281,7 @@ impl Imports {
                     let depends_on_failed_texture = matches!(
                         &entry.source,
                         Some(Source::Material { images, .. })
-                            if images.iter().flatten().any(|image| image.asset.is_none() && image.upload_key(options) == step.key)
+                            if map_images(images).any(|(slot, image)| image.upload_key(map_options(options, slot)) == step.key)
                     );
                     depends_on_failed_texture.then_some(entry.id)
                 })
@@ -1247,6 +1353,7 @@ impl Imports {
                     let failed = std::mem::take(&mut self.picker_files)
                         .then(|| entries.iter().find(|e| matches!(e.status, Status::Error(_))).map(|e| e.id))
                         .flatten();
+                    self.quick_loaded(request, &entries);
                     self.entries.extend(entries);
                     if let Some(choice) = loaded_choice {
                         self.reconcile_window(choice);
@@ -1595,7 +1702,7 @@ impl Imports {
                     if let Some(image) = image
                         && image.asset.is_none()
                     {
-                        let Some(receipt) = self.uploaded.get(&image.upload_key(step.options)) else {
+                        let Some(receipt) = self.uploaded.get(&image.upload_key(map_options(step.options, slot))) else {
                             let reason = aurora_i18n::tr!("import-unverified").into();
                             if step.cost == 0 {
                                 self.fail_material_batch_step(&step, reason);

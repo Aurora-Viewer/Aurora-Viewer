@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llresizebar.cpp,
+//   llui/llresizebar.h, llui/llresizehandle.cpp, llui/llresizehandle.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Floater edges follow LLResizeBar::handleHover (indra/llui/llresizebar.cpp):
 //! clamp the size before moving the dragged edge, keeping its opposite fixed.
 //! egui 0.36's window edges move the area before applying the size constraint.
@@ -39,11 +51,22 @@ pub(super) fn active(ctx: &Context) -> bool {
 /// outside the area. egui's area hit test and pointer still describe the last
 /// frame when winit delivers a move followed by a press before the next frame.
 pub(super) fn contains_pointer(ctx: &Context, pos: Pos2) -> bool {
+    owner_at(ctx, pos).is_some()
+}
+
+/// The window whose edge or corner grip holds `pos`, the topmost first. The
+/// grips reach outside their window (`CORNER_OUT`, `SIDE_OUT`), where egui
+/// finds no layer: a press there still belongs to that window (#5211).
+pub(super) fn owner_at(ctx: &Context, pos: Pos2) -> Option<egui::LayerId> {
     // Match egui's hit_test distance, including its rounded tolerance around
     // each grip: the raw interact_rect alone leaves that margin to the world.
     let radius = ctx.global_style().interaction.interact_radius;
-    let layers = ctx.memory(|memory| memory.areas().visible_layer_ids());
-    layers.into_iter().any(|layer| {
+    let layers: Vec<egui::LayerId> = ctx.memory(|memory| {
+        let visible = memory.areas().visible_layer_ids();
+        memory.layer_ids().filter(|layer| visible.contains(layer)).collect()
+    });
+    // back to front: the last one is on top
+    layers.into_iter().rev().find(|layer| {
         Edge::ALL.into_iter().any(|edge| {
             ctx.read_response(edge.id(layer.id)).is_some_and(|response| {
                 response.enabled()
@@ -103,18 +126,25 @@ impl Edge {
         }
     }
 
-    /// The edges a window resized in height only offers: the top and the
-    /// bottom, along the whole width (no corner).
-    fn moves_height_only(self) -> bool {
-        matches!(self, Self::Top | Self::Bottom)
+    /// Whether a window resized along `axes` offers this edge: in height
+    /// only the top and the bottom, in width only the left and the right,
+    /// each along its whole side (no corner).
+    fn offered(self, axes: Axes) -> bool {
+        match axes {
+            Axes::Both => true,
+            Axes::Height => matches!(self, Self::Top | Self::Bottom),
+            Axes::Width => matches!(self, Self::Left | Self::Right),
+        }
     }
 
     /// Where this edge of the window `rect` (its outline) is grabbed; along
     /// the whole side for a window resized in height only.
-    fn hit_rect_of(self, rect: Rect, height_only: bool) -> Rect {
-        match self {
-            Self::Top if height_only => Rect::from_x_y_ranges(rect.x_range(), rect.top() - SIDE_OUT..=rect.top() + SIDE_IN),
-            Self::Bottom if height_only => Rect::from_x_y_ranges(rect.x_range(), rect.bottom() - SIDE_IN..=rect.bottom() + SIDE_OUT),
+    fn hit_rect_of(self, rect: Rect, axes: Axes) -> Rect {
+        match (self, axes) {
+            (Self::Top, Axes::Height) => Rect::from_x_y_ranges(rect.x_range(), rect.top() - SIDE_OUT..=rect.top() + SIDE_IN),
+            (Self::Bottom, Axes::Height) => Rect::from_x_y_ranges(rect.x_range(), rect.bottom() - SIDE_IN..=rect.bottom() + SIDE_OUT),
+            (Self::Left, Axes::Width) => Rect::from_x_y_ranges(rect.left() - SIDE_OUT..=rect.left() + SIDE_IN, rect.y_range()),
+            (Self::Right, Axes::Width) => Rect::from_x_y_ranges(rect.right() - SIDE_IN..=rect.right() + SIDE_OUT, rect.y_range()),
             _ => self.hit_rect(rect),
         }
     }
@@ -306,12 +336,23 @@ fn aspect_rect(start: Rect, rect: Rect, edge: Edge, ratio: f32, chrome: Vec2, mi
 /// `violet_light` meanwhile (as egui's own windows light theirs,
 /// `paint_frame_interaction`), both faded in and out.
 pub(super) fn handles(ctx: &Context, p: &Palette, response: &egui::Response) {
-    handles_of(ctx, p, response, false);
+    handles_of(ctx, p, response, Axes::Both);
 }
 
-/// [`handles`]; `height_only`: the top and bottom edges alone, without the
-/// corner's mark (a window whose width is set by what it lines up with).
-pub(super) fn handles_of(ctx: &Context, p: &Palette, response: &egui::Response, height_only: bool) {
+/// What a window's edges resize.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Axes {
+    Both,
+    /// The top and bottom edges alone, without the corner's mark (a window
+    /// whose width is set by what it lines up with).
+    Height,
+    /// The left and right edges alone, without the corner's mark (a window
+    /// whose height follows its content).
+    Width,
+}
+
+/// [`handles`], resizing along `axes`.
+pub(super) fn handles_of(ctx: &Context, p: &Palette, response: &egui::Response, axes: Axes) {
     let window = response.layer_id.id;
     let mut ui = Ui::new(
         ctx.clone(),
@@ -321,10 +362,10 @@ pub(super) fn handles_of(ctx: &Context, p: &Palette, response: &egui::Response, 
     ui.set_clip_rect(ctx.content_rect());
     ui.set_min_size(response.rect.size());
     let (mut hovered, mut dragged, mut corner) = ([false; 4], [false; 4], false);
-    for edge in Edge::ALL.into_iter().filter(|edge| !height_only || edge.moves_height_only()) {
+    for edge in Edge::ALL.into_iter().filter(|edge| edge.offered(axes)) {
         let response = ui
             .interact_opt(
-                edge.hit_rect_of(response.rect, height_only),
+                edge.hit_rect_of(response.rect, axes),
                 edge.id(window),
                 Sense::DRAG,
                 egui::InteractOptions { move_to_top: true },
@@ -359,7 +400,7 @@ pub(super) fn handles_of(ctx: &Context, p: &Palette, response: &egui::Response, 
     let lit = std::array::from_fn(|side| strength * ctx.animate_bool(window.with(("floater_edge_lit", side)), lit[side]));
     let painter = ui.painter();
     outline(painter, p, response.rect, lit);
-    if !height_only {
+    if axes == Axes::Both {
         corner_arc(
             painter,
             p,
@@ -654,6 +695,13 @@ mod tests {
         assert!(overlap.is_positive() && on_top(&ctx) == Some(Id::unique("order_front")));
         let grip = pos2(front.right() + 2.0, front.center().y);
         assert!(back.contains(grip) && !front.contains(grip), "{back:?} {front:?}");
+        // #5211: a press there makes the front window active, not the one
+        // behind that egui finds under it; a press on the back window's
+        // body still goes to it, and one on nothing to no window
+        let target = |pos| crate::ui::surface_opacity::press_target(&ctx, pos).map(|layer| layer.id);
+        assert_eq!(target(grip), Some(Id::unique("order_front")));
+        assert_eq!(target(pos2(back.right() - 40.0, back.center().y)), Some(Id::unique("order_back")));
+        assert!(target(pos2(1200.0, 860.0)).is_none_or(|id| id != Id::unique("order_front") && id != Id::unique("order_back")));
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,

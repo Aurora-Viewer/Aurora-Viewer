@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llaisapi.cpp, newview/llfolderviewmodelinventory.cpp,
+//   newview/llinventorymodel.cpp, newview/llinventorymodel.h,
+//   newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h,
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h,
+//   newview/llviewerinventory.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Client-side inventory model: login skeleton + lazily fetched folders.
 
 use aurora_llsd::Llsd;
@@ -10,6 +26,7 @@ mod action_tests;
 pub mod actions;
 pub mod asset_ids;
 pub mod background;
+mod common_folders;
 pub mod demo;
 pub mod items;
 mod lost;
@@ -55,14 +72,23 @@ pub struct Inventory {
     pub(crate) outgoing: outgoing::Outgoing,
     /// Folders waiting to be fetched (id, library).
     pub queue: Vec<(Uuid, bool)>,
+    /// Background reads cooling down. Automatic UI requests cannot bypass
+    /// their retry owner; that owner releases them when the retry is due.
+    pub(crate) retrying_folders: HashSet<Uuid>,
     /// Folders asked for while the cache file is being read (`hold_requests`).
     pub held: Option<Vec<Uuid>>,
+    /// The common system folders were looked for this login (`take_common_folders`).
+    pub(crate) common_folders_checked: bool,
     /// Bumped whenever folders or items change (cached views rebuild).
     pub generation: u64,
-    /// Link originals the server answered do not exist, or still unreadable
-    /// after `ITEM_FETCH_ATTEMPTS`: broken links, which outfits skip instead
+    /// Link originals the server answered do not exist: broken links, which outfits skip instead
     /// of waiting for them (LLViewerInventoryItem::getIsBrokenLink).
     pub missing_items: HashSet<Uuid>,
+    /// When an unreadable original exhausted its current retry round.
+    pub gave_up_at: HashMap<Uuid, std::time::Instant>,
+    /// How many times each unreadable item was given up this session
+    /// ([`ITEM_GIVE_UP_ROUNDS`]).
+    pub give_up_rounds: HashMap<Uuid, u32>,
     /// Folders the server refuses even at depth 0: over its per-folder reply
     /// limit (the Legacy Viewer's InventoryLimitReachedAIS). Their direct
     /// items cannot be read; search and refresh do not ask again in a loop.
@@ -71,8 +97,18 @@ pub struct Inventory {
     pub(crate) failed_at: HashMap<Uuid, std::time::Instant>,
     /// Failed item reads (network, server error), by attempt.
     pub item_failures: HashMap<Uuid, u8>,
-    /// Failed item reads to ask for again (`take_item_retries`).
+    /// The background walk has nothing left to read (`set_background_idle`).
+    pub(crate) background_idle: bool,
+    /// Items first learnt from the last accepted folder snapshot, for the
+    /// session to drop its duplicate reads (`take_accepted_snapshot_items`).
+    pub(crate) accepted_snapshot_items: Vec<Uuid>,
+    /// Failed item reads to ask for again (`take_item_retry`).
     pub item_retries: HashSet<Uuid>,
+    /// Items not in the inventory with a read on its way, and until when
+    /// (`claim_item_reads`): one read such an item at a time, so a failure
+    /// counts once. Keyed with whether it is a worn attachment's read,
+    /// whose answer is filed differently (`AttachmentInventoryItems`).
+    pub items_reading: HashMap<(Uuid, bool), std::time::Instant>,
     /// The listing folders the Marketplace data holds in place, set by the
     /// listings every frame (`marketplace::Holds`).
     pub listing_holds: super::marketplace::Holds,
@@ -93,10 +129,21 @@ pub struct Inventory {
     pub trash_origins: trash_origins::TrashOrigins,
 }
 
-/// Reads of one item before it counts as a broken link's original. A failed
-/// read proves nothing; the Legacy Viewer treats a link still unresolved once
-/// its background fetch ended as broken (LLAppearanceMgr::updateAppearanceFromCOF).
+/// Failed read results before the automatic producer's retry budget ends.
+/// Exhaustion does not establish that the original was deleted.
 pub const ITEM_FETCH_ATTEMPTS: u8 = 3;
+/// An item read unanswered this long no longer stops another read of it,
+/// for each chunk of the read before the item's own: the chunks go one
+/// after the other (session.rs `fetch_items`), each answered within its
+/// timeout (AIS: AISAPI::HTTP_TIMEOUT, 180 s; FetchInventory2: 300 s), so
+/// a claim outlasts its read and a failure counts once.
+pub const ITEM_READ_DEADLINE: std::time::Duration = std::time::Duration::from_secs(320);
+/// An item unreadable after its attempts (never answered missing) is read
+/// again after this pause.
+pub const ITEM_GIVE_UP: std::time::Duration = std::time::Duration::from_secs(600);
+/// How many times a session an unreadable item is given up and then read
+/// again; after the last, it stays unreadable until valid data arrives.
+pub const ITEM_GIVE_UP_ROUNDS: u32 = 6;
 
 /// The pause before a folder shown open whose read failed is asked for
 /// again (`Inventory::shown_needs_fetch`).
@@ -252,8 +299,11 @@ impl Inventory {
         self.held.is_some()
     }
 
-    /// Queue a folder fetch if not fetched yet.
+    /// Automatic demand: failures are owned by recovery, not by frame-by-frame UI callers.
     pub fn request(&mut self, id: Uuid) {
+        if self.retrying_folders.contains(&id) || self.too_big.contains(&id) {
+            return;
+        }
         if let Some(held) = &mut self.held {
             if !held.contains(&id) {
                 held.push(id);
@@ -261,10 +311,72 @@ impl Inventory {
             return;
         }
         if let Some(f) = self.folders.get_mut(&id)
-            && matches!(f.state, FetchState::Unknown | FetchState::Failed)
+            && f.state == FetchState::Unknown
         {
             f.state = FetchState::Fetching;
             self.queue.push((id, f.library));
+            // (a folder changed state: the background walk's idle sweep
+            // looks again and times this read, even when its pump did not
+            // run before the app took the queue, e.g. while the region has
+            // no capabilities yet)
+            self.generation += 1;
+        }
+    }
+
+    /// Set folders back to unread, to be read again. Changes the
+    /// generation when one changes, so the background walk's idle sweep
+    /// looks at them again, like a read the user asks for
+    /// ([`Self::request`]).
+    pub fn mark_unread(&mut self, ids: impl IntoIterator<Item = Uuid>) {
+        let mut changed = false;
+        for id in ids {
+            if let Some(f) = self.folders.get_mut(&id)
+                && f.state != FetchState::Unknown
+            {
+                f.state = FetchState::Unknown;
+                changed = true;
+            }
+        }
+        if changed {
+            self.generation += 1;
+        }
+    }
+
+    /// An explicit recovery request (e.g. new region capabilities). It may
+    /// re-arm a failed folder, but cannot steal an existing retry owner.
+    pub fn retry(&mut self, id: Uuid) {
+        if self.retrying_folders.contains(&id) || self.too_big.contains(&id) {
+            return;
+        }
+        if let Some(folder) = self.folders.get_mut(&id)
+            && folder.state == FetchState::Failed
+        {
+            folder.state = FetchState::Unknown;
+        }
+        self.request(id);
+    }
+
+    /// A deliberate open can take over a failed background read. Leave the
+    /// retry owner in place so it can reconcile the interactive result.
+    pub fn open_folder(&mut self, id: Uuid) {
+        if self.too_big.contains(&id) || self.requests_held() {
+            self.request(id);
+            return;
+        }
+        if let Some(folder) = self.folders.get_mut(&id)
+            && matches!(folder.state, FetchState::Unknown | FetchState::Failed)
+        {
+            folder.state = FetchState::Fetching;
+            self.queue.push((id, folder.library));
+            self.generation += 1;
+        }
+    }
+
+    /// A shown folder keeps main's paced retry without bypassing background
+    /// ownership. Other automatic producers still only request unknown folders.
+    pub fn request_shown(&mut self, id: Uuid, now: std::time::Instant) {
+        if self.shown_needs_fetch(id, now) {
+            self.retry(id);
         }
     }
 
@@ -274,6 +386,9 @@ impl Inventory {
     /// (a large link creation still running) or refuses at once was asked
     /// again and again, and stayed "loading" for good.
     pub fn shown_needs_fetch(&self, id: Uuid, now: std::time::Instant) -> bool {
+        if self.retrying_folders.contains(&id) || self.too_big.contains(&id) {
+            return false;
+        }
         match self.folders.get(&id).map(|f| f.state) {
             Some(FetchState::Unknown) => true,
             Some(FetchState::Failed) => self.failed_at.get(&id).is_none_or(|at| now.duration_since(*at) >= SHOWN_RETRY),
@@ -286,13 +401,24 @@ impl Inventory {
     /// AISUpdate::parseCategory's stale-folder refetch (llaisapi.cpp).
     /// Returns the folders that were stale and queued.
     pub fn apply(&mut self, contents: Vec<FolderContents>) -> Vec<Uuid> {
+        self.apply_snapshots(contents, false)
+    }
+
+    pub(super) fn apply_snapshots(&mut self, contents: Vec<FolderContents>, acknowledge: bool) -> Vec<Uuid> {
+        if acknowledge {
+            self.accepted_snapshot_items.clear();
+        }
         self.generation += 1;
         let mut refreshed: HashMap<Uuid, HashSet<Uuid>> = HashMap::new();
         let mut stale = Vec::new();
         for mut c in contents {
             // Inventory versions advance as copies arrive (Firestorm's
             // LLInventoryModel::accountForUpdate). A delayed pre-copy HTTP
-            // snapshot must not replace the newer, populated folder.
+            // snapshot must not replace the newer, populated folder. The
+            // refetch's own answer is taken as it comes (the server's version
+            // is canonical: AISUpdate::parseCategory resets the version to
+            // unknown before it refetches), or a folder whose local version
+            // ran ahead of the server's would be read again forever.
             if self
                 .folders
                 .get(&c.folder_id)
@@ -345,10 +471,21 @@ impl Inventory {
                 f.state = FetchState::Fetched;
                 f.info.version = c.version;
             }
+            self.retrying_folders.remove(&c.folder_id);
             // A folder that fits again (the resident split it, or a later read
             // succeeded) is no longer over the limit.
             self.too_big.remove(&c.folder_id);
             self.repair_item_parents(&mut c.items, parents::ItemSource::Snapshot);
+            if acknowledge && !library {
+                for item in &c.items {
+                    // A request for an item already in the model may be an
+                    // explicit refresh. Folder versions don't order those reads.
+                    if !self.items.contains_key(&item.id) {
+                        self.accepted_snapshot_items.push(item.id);
+                    }
+                    self.items_reading.remove(&(item.id, false));
+                }
+            }
             self.add_items_inner(c.items);
             self.sort_children(c.folder_id);
         }
@@ -413,6 +550,11 @@ impl Inventory {
     fn add_items_inner(&mut self, items: Vec<InvItem>) {
         self.generation += 1;
         for mut it in items {
+            self.item_failures.remove(&it.id);
+            self.item_retries.remove(&it.id);
+            self.missing_items.remove(&it.id);
+            self.gave_up_at.remove(&it.id);
+            self.give_up_rounds.remove(&it.id);
             self.preserve_favorite(&mut it);
             calling_card_target(&mut it);
             if !it.parent.is_nil() && self.repaired_parents.get(&it.id).is_some_and(|parent| *parent != it.parent) {
@@ -567,17 +709,122 @@ impl Inventory {
         }
     }
 
+    pub fn take_accepted_snapshot_items(&mut self) -> Vec<Uuid> {
+        std::mem::take(&mut self.accepted_snapshot_items)
+    }
+
+    /// Skip confirmed missing originals and unreadable originals that
+    /// exhausted this retry round. The latter may resume after
+    /// [`ITEM_GIVE_UP`] and are never classified as broken.
+    pub fn drop_broken(&mut self, items: &mut Vec<Uuid>) {
+        self.expire_given_up(std::time::Instant::now());
+        items.retain(|id| !self.broken(id) && !self.read_exhausted(id));
+    }
+
+    /// Temporarily unavailable items can start another read round after
+    /// [`ITEM_GIVE_UP`]. The outfits and attachments that need them ask again (the
+    /// generation changes, so their views look again). Called every frame
+    /// by the inventory's pump; nothing to do most of the time.
+    pub fn expire_given_up(&mut self, now: std::time::Instant) {
+        if self.gave_up_at.is_empty() {
+            return;
+        }
+        let expired: Vec<Uuid> = self
+            .gave_up_at
+            .iter()
+            .filter(|(_, at)| now.saturating_duration_since(**at) >= ITEM_GIVE_UP)
+            .map(|(id, _)| *id)
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        for id in expired {
+            self.gave_up_at.remove(&id);
+            *self.give_up_rounds.entry(id).or_insert(0) += 1;
+            self.item_failures.remove(&id);
+            if !self.broken(&id) && !self.items.contains_key(&id) {
+                self.item_retries.insert(id);
+            }
+        }
+        self.generation += 1;
+    }
+
+    /// Leaves out of an item read the broken links' originals and the
+    /// items not in the inventory already on their way (asked again by
+    /// another window or the outfit code before the first answer came: on a
+    /// huge inventory the same dead link was read twenty times at once, each
+    /// failure counted as an attempt), and marks those as on their way. An
+    /// item already in the inventory is a refresh (a script saved, a gesture
+    /// or an AO item changed): it is always sent, as on main (two such reads
+    /// are sent apart, so their replies may land in either order, as there).
+    /// A read never answered frees its item after [`ITEM_READ_DEADLINE`]
+    /// for each chunk up to its own.
+    pub fn claim_item_reads(&mut self, items: &mut Vec<Uuid>, attachment: bool, now: std::time::Instant) {
+        self.drop_broken(items);
+        let mut seen = HashSet::new();
+        items.retain(|id| seen.insert(*id) && (self.items.contains_key(id) || !self.item_reading(*id, attachment, now)));
+        let chunk = aurora_net::inventory::ais::ITEM_CHUNK;
+        for (index, id) in items.iter().enumerate() {
+            if !self.items.contains_key(id) {
+                let chunks = u32::try_from(index / chunk + 1).unwrap_or(u32::MAX);
+                self.items_reading
+                    .insert((*id, attachment), now + ITEM_READ_DEADLINE.saturating_mul(chunks));
+            }
+        }
+    }
+
+    /// A read of this item is on its way (and not past its deadline).
+    pub fn item_reading(&self, id: Uuid, attachment: bool, now: std::time::Instant) -> bool {
+        self.items_reading.get(&(id, attachment)).is_some_and(|until| now < *until)
+    }
+
+    /// These items' reads of this kind answered (or failed): they may be
+    /// asked again. The other kind's claim stays: its read is its own.
+    pub fn items_answered(&mut self, ids: &[Uuid], attachment: bool) {
+        for id in ids {
+            self.items_reading.remove(&(*id, attachment));
+        }
+    }
+
+    /// Links' originals unreadable after their attempts, not answered gone
+    /// (Dev Toolbox N4); the confirmed-gone ones are counted apart.
+    pub fn unreadable_items(&self) -> usize {
+        self.item_failures.keys().filter(|id| self.read_exhausted(id)).count()
+    }
+
     /// A broken link's original: confirmed gone, and not received since.
     pub fn broken(&self, id: &Uuid) -> bool {
         self.missing_items.contains(id) && !self.items.contains_key(id)
+    }
+
+    pub(crate) fn set_background_idle(&mut self, idle: bool) {
+        if self.background_idle != idle {
+            self.background_idle = idle;
+            self.generation += 1;
+        }
+    }
+
+    /// Only a wear may skip an exhausted original. Other consumers still
+    /// distinguish unknown metadata from a confirmed missing record.
+    pub(crate) fn can_skip_wear_original(&self, id: &Uuid) -> bool {
+        self.background_idle && !self.items.contains_key(id) && (self.read_exhausted(id) || self.give_up_rounds.contains_key(id))
+    }
+
+    pub(crate) fn read_exhausted(&self, id: &Uuid) -> bool {
+        !self.items.contains_key(id) && self.item_failures.get(id).is_some_and(|attempts| *attempts >= ITEM_FETCH_ATTEMPTS)
     }
 
     /// The server answered that these items do not exist.
     pub fn items_missing(&mut self, ids: Vec<Uuid>) {
         self.generation += 1;
         for id in ids {
+            if self.items.contains_key(&id) {
+                continue;
+            }
             self.item_failures.remove(&id);
             self.item_retries.remove(&id);
+            self.gave_up_at.remove(&id);
+            self.give_up_rounds.remove(&id);
             self.missing_items.insert(id);
         }
     }
@@ -585,20 +832,37 @@ impl Inventory {
     /// These item reads failed: asked again, up to `ITEM_FETCH_ATTEMPTS`.
     pub fn items_failed(&mut self, ids: &[Uuid]) {
         self.generation += 1;
+        let mut exhausted = 0;
         for id in ids {
+            if self.items.contains_key(id) || self.broken(id) || self.read_exhausted(id) {
+                continue;
+            }
             let attempts = self.item_failures.entry(*id).or_insert(0);
-            *attempts += 1;
+            *attempts = attempts.saturating_add(1).min(ITEM_FETCH_ATTEMPTS);
             if *attempts >= ITEM_FETCH_ATTEMPTS {
-                log::warn!("inventory item {id} still unreadable after {attempts} attempts: treated as a broken link");
+                exhausted += 1;
                 self.item_retries.remove(id);
-                self.missing_items.insert(*id);
+                // Retry rounds preserve the distinction between unreadable
+                // and confirmed missing, even after their budget is used.
+                if self.give_up_rounds.get(id).copied().unwrap_or(0) < ITEM_GIVE_UP_ROUNDS {
+                    self.gave_up_at.insert(*id, std::time::Instant::now());
+                }
             } else {
                 self.item_retries.insert(*id);
             }
         }
+        if exhausted > 0 {
+            log::debug!("{exhausted} inventory originals still unreadable after {ITEM_FETCH_ATTEMPTS} attempts");
+        }
+    }
+
+    /// Claims a retry for an original still needed by the caller.
+    pub(crate) fn take_item_retry(&mut self, id: &Uuid) -> bool {
+        self.item_retries.remove(id)
     }
 
     /// The failed item reads to send again, once each.
+    #[cfg(test)]
     pub fn take_item_retries(&mut self) -> HashSet<Uuid> {
         std::mem::take(&mut self.item_retries)
     }
@@ -610,7 +874,9 @@ impl Inventory {
     fn failed_at_time(&mut self, folders: &[Uuid], now: std::time::Instant) {
         self.generation += 1;
         for id in folders {
-            if let Some(f) = self.folders.get_mut(id) {
+            if let Some(f) = self.folders.get_mut(id)
+                && f.state != FetchState::Fetched
+            {
                 f.state = FetchState::Failed;
                 self.failed_at.insert(*id, now);
             }
@@ -628,7 +894,7 @@ impl Inventory {
             .map(|(id, _)| *id)
             .collect();
         for id in failed {
-            self.request(id);
+            self.retry(id);
         }
     }
 
@@ -644,7 +910,20 @@ impl Inventory {
     }
 
     /// AIS deletions remove descendants too; retain no stale search results.
+    ///
+    /// Only the folders that held a removed record have their lists
+    /// trimmed: taking entries out of a sorted list leaves it sorted, as
+    /// LLInventoryModel::deleteObject (indra/newview/llinventorymodel.cpp)
+    /// only takes the object out of its parent's list. Sorting every folder
+    /// again here cost one frame of 100 to 170 ms per wear or detach with
+    /// 17,000 folders, and every AIS reply runs this, with nothing to
+    /// remove when it only created links: the inventory is then only marked
+    /// changed, as before (callers that edited records count on it).
     pub fn remove(&mut self, ids: &[Uuid]) {
+        if ids.is_empty() {
+            self.generation += 1;
+            return;
+        }
         let mut removed: HashSet<_> = ids.iter().copied().collect();
         loop {
             let old = removed.len();
@@ -657,7 +936,31 @@ impl Inventory {
                 break;
             }
         }
-        self.items.retain(|id, it| !removed.contains(id) && !removed.contains(&it.parent));
+        // the folders whose lists named a removed record
+        let mut touched: HashSet<Uuid> = removed
+            .iter()
+            .filter_map(|id| self.folders.get(id).map(|f| f.info.parent))
+            .collect();
+        let folders_removed = removed.iter().any(|id| self.folders.contains_key(id));
+        if !folders_removed {
+            // no folder (unlinking from the outfit, a delete, a reply about
+            // links already taken out here): records sit only in folders,
+            // and every folder of the account is known from the login's
+            // skeleton on, so they go one by one, without reading every record
+            for id in &removed {
+                if let Some(it) = self.items.remove(id) {
+                    touched.insert(it.parent);
+                }
+            }
+        } else {
+            self.items.retain(|id, it| {
+                let keep = !removed.contains(id) && !removed.contains(&it.parent);
+                if !keep {
+                    touched.insert(it.parent);
+                }
+                keep
+            });
+        }
         self.repaired_parents
             .retain(|id, parent| self.items.contains_key(id) && !removed.contains(parent));
         self.pending_parent_repairs.retain(|id| self.repaired_parents.contains_key(id));
@@ -666,80 +969,81 @@ impl Inventory {
             .retain(|id, parent| !removed.contains(id) && !removed.contains(parent));
         self.pending_folder_repairs
             .retain(|id| self.repaired_folder_parents.contains_key(id));
-        self.folders.retain(|id, _| !removed.contains(id));
-        self.sort_all();
+        if folders_removed {
+            self.folders.retain(|id, _| !removed.contains(id));
+        }
+        for id in &touched {
+            if let Some(folder) = self.folders.get_mut(id) {
+                folder.children.retain(|child| !removed.contains(child));
+                folder.items.retain(|item| !removed.contains(item));
+            }
+        }
         self.generation += 1;
     }
 
     /// Write fetched folders and their items (LLInventoryModel::saveToFile).
     pub fn save_cache(&self, path: &std::path::Path) {
-        use aurora_llsd::llsd_map;
-        let mut folders = Vec::new();
-        let mut items = Vec::new();
-        let excluded = self.outgoing.uncached_folders(&self.items);
-        for f in self
-            .folders
-            .values()
-            .filter(|f| f.state == FetchState::Fetched && !excluded.contains(&f.info.id))
-        {
-            folders.push(llsd_map! {
-                "id" => f.info.id,
-                "parent" => f.info.parent,
-                "name" => f.info.name.clone(),
-                "type" => f.info.type_default,
-                "version" => f.info.version,
-                "favorite" => f.info.favorite,
-                "thumbnail" => f.info.thumbnail,
-            });
-            for id in &f.items {
-                if let Some(it) = self.items.get(id) {
-                    items.push(llsd_map! {
-                            "id" => it.id,
-                            "parent" => it.parent,
-                            "name" => it.name.clone(),
-                            "desc" => it.desc.clone(),
-                            "asset_type" => it.asset_type,
-                            "inv_type" => it.inv_type,
-                            "asset_id" => it.asset_id,
-                            "flags" => it.flags as i32,
-                    "favorite" => it.favorite,
-                        "thumbnail" => it.thumbnail,
-                        "base_mask" => it.base_mask as i32,
-                        "owner_mask" => it.owner_mask as i32,
-                        "last_owner" => it.last_owner, "group_id" => it.group_id, "group_owned" => it.group_owned,
-                        "sale_type" => i32::from(it.sale_type), "sale_price" => it.sale_price,
-                            "creator" => it.creator,
-                            "created_at" => it.created_at as i32,
-                            "owner" => it.owner,
-                            "group_mask" => it.group_mask as i32,
-                            "everyone_mask" => it.everyone_mask as i32,
-                            "next_owner_mask" => it.next_owner_mask as i32,
-                        });
-                }
-            }
-        }
-        if folders.is_empty() && excluded.is_empty() {
+        let Some(bytes) = self.cache_bytes() else {
             return;
-        }
-        let doc = llsd_map! {
-            "version" => CACHE_VERSION,
-            "folders" => Llsd::Array(folders),
-            "items" => Llsd::Array(items),
         };
-        // The document is the snapshot; its encoding, sealing and writing
-        // go to a save thread (saves.rs): a large inventory on a slow disk
-        // held the frame for over a minute at exit (#3466). The exit waits
-        // for it with a bound, and the next login's read waits for it.
+        // The encoding is the snapshot; its sealing and writing go to a
+        // save thread (saves.rs): a large inventory on a slow disk held the
+        // frame for over a minute at exit (#3466). The exit waits for it
+        // with a bound, and the next login's read waits for it. It is
+        // sealed as it is written, without a sealed copy in memory: on a
+        // PC out of memory, the save of before failed at logout while its
+        // encoding grew by doubling (#5389).
         let path = path.to_path_buf();
         crate::saves::replace(path.clone(), move || {
             if let Some(dir) = path.parent() {
                 let _ = std::fs::create_dir_all(dir);
             }
             let tmp = path.with_extension("tmp");
-            if crate::cache::write(&tmp, &aurora_llsd::to_binary(&doc)).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
+            let saved = crate::cache::write_streamed(&tmp, &bytes).and_then(|()| std::fs::rename(&tmp, &path));
+            if let Err(e) = saved {
+                log::warn!("inventory cache not saved: {e}");
             }
         });
+    }
+
+    /// The cache file's plain bytes, None when there is nothing to save.
+    /// Written as binary LLSD straight from the folders and items, without
+    /// the [`Llsd`] tree of before: that tree took about five times the
+    /// size of its encoding (555 MB for 200,000 items, 105 MB encoded), all
+    /// of it allocated on the frame thread at logout, where #4806 stood
+    /// still in its copies of the names. A first pass counts the bytes, so
+    /// the buffer is allocated once at its size; when the allocator refuses
+    /// that memory, the save is skipped instead of ending the viewer. In
+    /// #5389 mimalloc faulted inside the allocation instead of refusing it:
+    /// what helps there is the smaller peak, not the skip.
+    fn cache_bytes(&self) -> Option<Vec<u8>> {
+        use aurora_llsd::binary::{Count, Writer};
+        let excluded = self.outgoing.uncached_folders(&self.items);
+        let folders: Vec<&Folder> = self
+            .folders
+            .values()
+            .filter(|f| f.state == FetchState::Fetched && !excluded.contains(&f.info.id))
+            .collect();
+        if folders.is_empty() && excluded.is_empty() {
+            return None;
+        }
+        let items: Vec<&InvItem> = folders
+            .iter()
+            .flat_map(|f| f.items.iter().filter_map(|id| self.items.get(id)))
+            .collect();
+        let mut count = Writer::new(Count::default());
+        write_cache(&mut count, &folders, &items);
+        let len = count.into_inner().0;
+        let mut buffer = Vec::new();
+        if let Err(e) = buffer.try_reserve_exact(len) {
+            log::warn!("inventory cache not saved: no memory for its {len} bytes: {e}");
+            return None;
+        }
+        let mut out = Writer::new(buffer);
+        write_cache(&mut out, &folders, &items);
+        let bytes = out.into_inner();
+        debug_assert_eq!(bytes.len(), len);
+        Some(bytes)
     }
 
     /// Restore cached folders whose version still matches the login
@@ -828,6 +1132,91 @@ struct CachedFolder {
 /// An inventory cache file, read and decoded ([`read_cache`]).
 pub struct CachedInventory {
     folders: Vec<CachedFolder>,
+}
+
+/// The document of the cache file, `{version, folders, items}`, read back by
+/// [`read_cache`]. Each map is opened with its count of keys: a key added
+/// here raises the count, and `CACHE_VERSION` when [`read_cache`] needs it.
+fn write_cache<S: aurora_llsd::binary::Sink>(w: &mut aurora_llsd::binary::Writer<S>, folders: &[&Folder], items: &[&InvItem]) {
+    w.begin_map(3);
+    w.key("version");
+    w.integer(CACHE_VERSION);
+    w.key("folders");
+    w.begin_array(folders.len());
+    for f in folders {
+        let f = &f.info;
+        w.begin_map(7);
+        w.key("id");
+        w.uuid(&f.id);
+        w.key("parent");
+        w.uuid(&f.parent);
+        w.key("name");
+        w.string(&f.name);
+        w.key("type");
+        w.integer(f.type_default);
+        w.key("version");
+        w.integer(f.version);
+        w.key("favorite");
+        w.boolean(f.favorite);
+        w.key("thumbnail");
+        w.uuid(&f.thumbnail);
+        w.end_map();
+    }
+    w.end_array();
+    w.key("items");
+    w.begin_array(items.len());
+    for it in items {
+        w.begin_map(23);
+        w.key("id");
+        w.uuid(&it.id);
+        w.key("parent");
+        w.uuid(&it.parent);
+        w.key("name");
+        w.string(&it.name);
+        w.key("desc");
+        w.string(&it.desc);
+        w.key("asset_type");
+        w.integer(it.asset_type);
+        w.key("inv_type");
+        w.integer(it.inv_type);
+        w.key("asset_id");
+        w.uuid(&it.asset_id);
+        w.key("flags");
+        w.integer(it.flags as i32);
+        w.key("favorite");
+        w.boolean(it.favorite);
+        w.key("thumbnail");
+        w.uuid(&it.thumbnail);
+        w.key("base_mask");
+        w.integer(it.base_mask as i32);
+        w.key("owner_mask");
+        w.integer(it.owner_mask as i32);
+        w.key("last_owner");
+        w.uuid(&it.last_owner);
+        w.key("group_id");
+        w.uuid(&it.group_id);
+        w.key("group_owned");
+        w.boolean(it.group_owned);
+        w.key("sale_type");
+        w.integer(i32::from(it.sale_type));
+        w.key("sale_price");
+        w.integer(it.sale_price);
+        w.key("creator");
+        w.uuid(&it.creator);
+        w.key("created_at");
+        w.integer(it.created_at as i32);
+        w.key("owner");
+        w.uuid(&it.owner);
+        w.key("group_mask");
+        w.integer(it.group_mask as i32);
+        w.key("everyone_mask");
+        w.integer(it.everyone_mask as i32);
+        w.key("next_owner_mask");
+        w.integer(it.next_owner_mask as i32);
+        w.end_map();
+    }
+    w.end_array();
+    w.end_map();
 }
 
 /// Read a cache file written by [`Inventory::save_cache`]. Everything that
@@ -921,6 +1310,35 @@ pub fn read_cache_in_background(path: std::path::PathBuf) -> crossbeam_channel::
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_transient_item_failures_are_not_confirmation_of_a_broken_link() {
+        let mut inv = Inventory::default();
+        let item = Uuid::from_u128(2);
+        for _ in 0..300 {
+            inv.items_failed(&[item]);
+        }
+        assert!(!inv.broken(&item));
+        assert!(!inv.missing_items.contains(&item));
+        assert!(
+            inv.take_item_retries().is_empty(),
+            "retry budget is finite without declaring deletion"
+        );
+    }
+
+    #[test]
+    fn recovery_a_late_item_failure_does_not_override_a_successful_read() {
+        let mut inv = Inventory::default();
+        let id = Uuid::from_u128(2);
+        inv.add_items(vec![InvItem {
+            id,
+            name: "Recovered".into(),
+            ..Default::default()
+        }]);
+        inv.items_failed(&[id]);
+        assert!(!inv.item_failures.contains_key(&id));
+        assert!(inv.take_item_retries().is_empty());
+    }
 
     #[test]
     fn inventory_total_counts_folders_library_trash_and_links() {
@@ -1020,6 +1438,65 @@ mod tests {
         );
         super::super::appearance::seed_demo(&mut inv, Uuid::from_u128(1));
         inv
+    }
+
+    /// Every folder's lists of subfolders and items, in their order.
+    fn lists(inv: &Inventory) -> HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> {
+        inv.folders
+            .iter()
+            .map(|(id, f)| (*id, (f.children.clone(), f.items.clone())))
+            .collect()
+    }
+
+    #[test]
+    fn removing_nothing_leaves_every_list_as_it_was() {
+        let mut inv = fixture();
+        let before = lists(&inv);
+        let generation = inv.generation;
+        // what the reply of a new outfit link asks
+        inv.remove(&[]);
+        assert_eq!(inv.generation, generation + 1, "still marked changed");
+        assert_eq!(lists(&inv), before);
+    }
+
+    #[test]
+    fn removing_a_link_takes_it_out_of_its_folder_only() {
+        let mut inv = fixture();
+        let cof = super::super::appearance::cof(&inv).expect("COF");
+        assert!(inv.folders[&cof].items.len() >= 3, "the demo outfit links several items");
+        let link = inv.folders[&cof].items[1];
+        let mut expected = lists(&inv);
+        expected.get_mut(&cof).expect("COF").1.retain(|id| *id != link);
+        let generation = inv.generation;
+        inv.remove(&[link]);
+        assert!(!inv.items.contains_key(&link));
+        assert_eq!(lists(&inv), expected, "the other entries keep their order");
+        assert_eq!(inv.generation, generation + 1);
+    }
+
+    #[test]
+    fn removing_a_folder_takes_its_tree_and_keeps_its_parents_order() {
+        let mut inv = fixture();
+        // a folder with items, among several subfolders of its parent
+        let (folder, parent) = inv
+            .folders
+            .values()
+            .filter(|f| !f.items.is_empty() && f.children.is_empty())
+            .filter_map(|f| {
+                let parent = inv.folders.get(&f.info.parent)?;
+                (parent.children.len() >= 2).then_some((f.info.id, parent.info.id))
+            })
+            .min()
+            .expect("a folder with items and siblings");
+        let inside = inv.folders[&folder].items.clone();
+        let mut expected = lists(&inv);
+        expected.remove(&folder);
+        expected.get_mut(&parent).expect("parent").0.retain(|id| *id != folder);
+        // (with an id the inventory does not know, already taken out here)
+        inv.remove(&[folder, Uuid::from_u128(0xdead)]);
+        assert!(!inv.folders.contains_key(&folder));
+        assert!(inside.iter().all(|id| !inv.items.contains_key(id)), "its items went with it");
+        assert_eq!(lists(&inv), expected);
     }
 
     #[test]
@@ -1309,6 +1786,89 @@ mod tests {
         let cache = read_cache(&path).expect("synthetic cache");
         std::fs::remove_file(path).expect("synthetic cache cleanup");
         cache
+    }
+
+    /// The cache document as `save_cache` built it before it wrote the
+    /// binary LLSD itself: the encoding must read back as this tree.
+    fn document_built_as_before(inv: &Inventory) -> Llsd {
+        use aurora_llsd::llsd_map;
+        let excluded = inv.outgoing.uncached_folders(&inv.items);
+        let mut folders = Vec::new();
+        let mut items = Vec::new();
+        for f in inv
+            .folders
+            .values()
+            .filter(|f| f.state == FetchState::Fetched && !excluded.contains(&f.info.id))
+        {
+            folders.push(llsd_map! {
+                "id" => f.info.id, "parent" => f.info.parent, "name" => f.info.name.clone(),
+                "type" => f.info.type_default, "version" => f.info.version,
+                "favorite" => f.info.favorite, "thumbnail" => f.info.thumbnail,
+            });
+            for it in f.items.iter().filter_map(|id| inv.items.get(id)) {
+                items.push(llsd_map! {
+                    "id" => it.id, "parent" => it.parent, "name" => it.name.clone(), "desc" => it.desc.clone(),
+                    "asset_type" => it.asset_type, "inv_type" => it.inv_type, "asset_id" => it.asset_id,
+                    "flags" => it.flags as i32, "favorite" => it.favorite, "thumbnail" => it.thumbnail,
+                    "base_mask" => it.base_mask as i32, "owner_mask" => it.owner_mask as i32,
+                    "last_owner" => it.last_owner, "group_id" => it.group_id, "group_owned" => it.group_owned,
+                    "sale_type" => i32::from(it.sale_type), "sale_price" => it.sale_price,
+                    "creator" => it.creator, "created_at" => it.created_at as i32, "owner" => it.owner,
+                    "group_mask" => it.group_mask as i32, "everyone_mask" => it.everyone_mask as i32,
+                    "next_owner_mask" => it.next_owner_mask as i32,
+                });
+            }
+        }
+        llsd_map! { "version" => CACHE_VERSION, "folders" => Llsd::Array(folders), "items" => Llsd::Array(items) }
+    }
+
+    #[test]
+    fn the_cache_encoding_reads_back_as_the_document_of_before() {
+        let mut inv = fixture();
+        // every encoded field of a folder and an item away from its default,
+        // and no two numbers, ids or strings of the item equal, so a field
+        // written under another's key fails (its two booleans differ on a
+        // second item); a listed item twice (an old cache's duplicate
+        // membership), and a name that is not ASCII
+        let folder = inv.folders.get_mut(&Uuid::from_u128(704)).expect("outfit");
+        folder.info.favorite = true;
+        folder.info.thumbnail = Uuid::from_u128(999);
+        let listed = *folder.items.first().expect("an item in the outfit");
+        let second = folder
+            .items
+            .iter()
+            .copied()
+            .find(|id| *id != listed)
+            .expect("a second item in the outfit");
+        folder.items.push(listed);
+        inv.items.get_mut(&second).expect("second item").group_owned = true;
+        let item = inv.items.get_mut(&listed).expect("listed item");
+        item.name = "Robe \u{e9}t\u{e9} \u{2728}".to_owned();
+        item.desc = "a description".to_owned();
+        item.asset_type = 24;
+        item.inv_type = 18;
+        item.asset_id = Uuid::from_u128(1006);
+        item.flags = u32::MAX;
+        item.favorite = true;
+        item.thumbnail = Uuid::from_u128(1001);
+        item.last_owner = Uuid::from_u128(1002);
+        item.group_id = Uuid::from_u128(1003);
+        item.creator = Uuid::from_u128(1004);
+        item.owner = Uuid::from_u128(1005);
+        item.base_mask = 0x7fff_ffff;
+        item.owner_mask = 0x000f_e000;
+        item.group_mask = 0x0000_2000;
+        item.everyone_mask = 0x8000_0000;
+        item.next_owner_mask = 0x0008_a000;
+        item.group_owned = true;
+        item.sale_type = 3;
+        item.sale_price = 250;
+        item.created_at = 1_700_000_000;
+        let bytes = inv.cache_bytes().expect("fetched folders to save");
+        let (read, used) = aurora_llsd::from_binary_local(&bytes).expect("the encoding parses");
+        assert_eq!(used, bytes.len());
+        assert_eq!(read, document_built_as_before(&inv));
+        assert!(skeleton().cache_bytes().is_none(), "nothing fetched, nothing to save");
     }
 
     #[test]

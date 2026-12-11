@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h, newview/llfloateropenobject.cpp,
+//   newview/llfloateropenobject.h, newview/llpanelcontents.cpp,
+//   newview/llpanelcontents.h, newview/llpanelobjectinventory.cpp,
+//   newview/llpanelobjectinventory.h, llinventory/llpermissionsflags.h,
+//   newview/llpreview.cpp, newview/llpreview.h, newview/llpreviewscript.cpp,
+//   newview/llsidepaneliteminfo.cpp, newview/llsidepaneliteminfo.h,
+//   newview/lltooldraganddrop.cpp, newview/lltooldraganddrop.h,
+//   newview/llviewerassettype.cpp, newview/llviewerassettype.h,
+//   newview/llviewermenu.cpp, newview/llviewerobject.cpp,
+//   newview/llviewerobject.h, newview/roles_constants.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvlocks.cpp, newview/rlvlocks.h
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object inventories for the Contents tab (LLPanelContents,
 //! LLPanelObjectInventory, LLViewerObject::requestInventory / saveScript /
 //! removeInventory / updateInventory / moveInventory, LLToolDragAndDrop::
@@ -10,7 +33,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// GP_OBJECT_MANIPULATE (llroles.h).
+/// GP_OBJECT_MANIPULATE (roles_constants.h).
 const GP_OBJECT_MANIPULATE: u64 = 1 << 38;
 /// AT_LSL_TEXT / IT_LSL.
 pub const AT_LSL_TEXT: i8 = 10;
@@ -41,6 +64,9 @@ pub struct TaskInventory {
     /// Reset every script once the listing comes ("Reset scripts"
     /// pressed before it was known).
     pub reset_pending: bool,
+    /// Bumped when the listing is replaced or changed on our side; the
+    /// Contents list rebuilds its cached order when it moves.
+    pub generation: u64,
 }
 
 #[derive(Debug, Default)]
@@ -79,8 +105,14 @@ pub(crate) fn item_renameable(world: &World, item: &TaskItem) -> bool {
     if world.god_level > 0 {
         return true;
     }
-    let member = !item.group_id.is_nil() && world.groups.is_member(&item.group_id);
-    crate::world::inventory::actions::task_script_mask(item, world.agent_id, member) & perm::MODIFY != 0
+    let group = world.groups.group(&item.group_id).filter(|_| !item.group_id.is_nil());
+    crate::world::inventory::actions::task_script_mask(
+        item,
+        world.agent_id,
+        group.is_some(),
+        group.is_some_and(|g| g.powers & GP_OBJECT_MANIPULATE != 0),
+    ) & perm::MODIFY
+        != 0
 }
 
 impl BuildTool {
@@ -124,6 +156,7 @@ impl BuildTool {
         }
         inv.items = items;
         inv.loading = false;
+        inv.generation = inv.generation.wrapping_add(1);
         // A newer successful listing supersedes an earlier request error.
         if let Some(job) = self.replacement.job.as_mut()
             && job.inventory_error.as_ref().is_some_and(|(id, _)| *id == object_id)
@@ -492,6 +525,7 @@ impl BuildTool {
         if let Some(inv) = self.contents.objects.get_mut(&object_id) {
             inv.loading = false;
             inv.requested = None;
+            inv.generation = inv.generation.wrapping_add(1);
         }
     }
 }
@@ -499,6 +533,18 @@ impl BuildTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Our own change (a rename, a removal, a new item) moves the generation,
+    /// so the Contents list rebuilds its cached order.
+    #[test]
+    fn our_own_change_bumps_the_listing_generation() {
+        let mut tool = BuildTool::default();
+        let object = Uuid::from_u128(7);
+        tool.contents.objects.entry(object).or_default();
+        let before = tool.contents.objects[&object].generation;
+        tool.contents_changed(object);
+        assert_eq!(tool.contents.objects[&object].generation, before.wrapping_add(1));
+    }
 
     #[test]
     fn script_description_date() {
@@ -622,8 +668,14 @@ mod tests {
         item.group_mask = 0;
         assert!(!item_renameable(&world, &item));
 
-        // Group-owned contents use owner rights for a member.
+        // Group-owned contents use owner rights only for a member with the
+        // object-manipulation power (LLAgent::allowOperation with
+        // GP_OBJECT_MANIPULATE); a member without it keeps the group's.
         item.group_owned = true;
+        item.owner_id = group;
+        item.owner_mask = perm::MODIFY;
+        assert!(!item_renameable(&world, &item));
+        world.groups.groups[0].powers = GP_OBJECT_MANIPULATE;
         assert!(item_renameable(&world, &item));
         world.groups.groups.clear();
         assert!(!item_renameable(&world, &item));

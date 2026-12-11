@@ -1,3 +1,30 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/llfloater.cpp, llui/llfloater.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llfloatersidepanelcontainer.cpp,
+//   newview/llfloatersidepanelcontainer.h, newview/llfloaterworldmap.cpp,
+//   newview/llfloaterworldmap.h, newview/llinspectavatar.cpp,
+//   newview/llinspectavatar.h, newview/llinventoryfunctions.cpp,
+//   newview/llinventoryfunctions.h, newview/llselectmgr.cpp,
+//   newview/llselectmgr.h, newview/lltoolmgr.cpp, newview/lltoolmgr.h,
+//   newview/lltoolpie.cpp, newview/lltoolpie.h, newview/lltoolselect.cpp,
+//   newview/lltoolselect.h, newview/llviewermenu.cpp, newview/llweb.cpp,
+//   newview/llweb.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/menu_attachment_other.xml,
+//   newview/skins/default/xui/en/menu_attachment_self.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Right-click menus: opening the world menu on what is under the cursor
 //! (LLToolPie::handleRightClickPick), what its entries depend on, and the
 //! actions chosen in any menu of the interface (ui/context.rs).
@@ -77,7 +104,7 @@ impl App {
         if let Some((idx, point, _)) = self.scene.hud_edit_pick(&self.world, (x, y)) {
             // (a HUD does not need the depth of the world behind it)
             let ray = self.gfx.as_ref().and_then(|g| g.renderer.cursor_ray(x, y));
-            self.object_menu_pick(Some(idx), ray, Vec::new(), false);
+            self.object_menu_pick(Some(idx), ray, None, Vec::new(), false);
             return Some((Some(idx), point));
         }
         let picked = self.click_pick()?;
@@ -90,6 +117,12 @@ impl App {
             self.settings.build.select_probes,
             self.settings.draw_distance,
         );
+        // the ray its touch is read on: to a far face taken where it is
+        // drawn, beside the cursor's (`Scene::surface_ray`); Sit keeps the
+        // cursor's
+        let mut touch_ray = None;
+        // (an object's face, not an avatar's point)
+        let on_face = target.filter(|&idx| self.scene.gpu.get(idx).is_some_and(|g| !g.is_avatar));
         let surface = match self.pick_name_tag(hit, ray) {
             Some((idx, p)) => Some((
                 Some(idx),
@@ -99,9 +132,14 @@ impl App {
             // poses it, an attachment in front of its wearer
             // (LLToolPie::handleRightMouseDown picks rigged meshes and
             // transparent faces)
-            None => match self.designate(crate::scene::drawn::Gesture::Menu, &picked, hit) {
+            None => match self.designate(crate::scene::drawn::Gesture::Menu, &picked, hit, on_face) {
                 Some(d) => Some((Some(d.idx), d.hit.point)),
-                None => hit.map(|p| (target, p)),
+                None => {
+                    if on_face.is_some() {
+                        touch_ray = ray.zip(hit).map(|(r, p)| Scene::surface_ray(r, p));
+                    }
+                    hit.map(|p| (target, p))
+                }
             },
         };
         let particles: Vec<_> = picked
@@ -114,7 +152,7 @@ impl App {
             .collect();
         let particle_only = surface.is_none();
         let (object, point) = surface.or_else(|| particles.first().map(|p| (None, p.point)))?;
-        self.object_menu_pick(object, ray, particles, particle_only);
+        self.object_menu_pick(object, ray, touch_ray, particles, particle_only);
         self.object_menu.near = object
             .filter(|_| point.is_finite() && point.distance(self.world.agent.position) <= 1.5)
             .and_then(|idx| self.world.objects.get(linkset_root(&self.world, idx)))
@@ -362,9 +400,8 @@ impl App {
                     .and_then(|idx| Some((*self.scene.avatar_complexity.get(id)?, self.scene.too_complex.contains(&idx))));
                 f.render = self.settings.render_exception(id);
                 f.blocked = w.is_avatar_blocked(id);
-                let name = w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id));
-                f.voice_blocked = w.voice_blocked(id);
-                f.can_block_voice = !crate::world::mutes::is_linden(&name);
+                f.voice_muted = w.voice_blocked(id);
+                f.voice_mute_refused = crate::world::mutes::is_linden(&w.legacy_name(id).unwrap_or_else(|| w.social.name_of(id)));
                 f.particles_blocked = self.settings.particle_filters.blocked(*id, true);
                 f.sound_blocks = w.derender.owner_sound_flags(*id);
                 f.contact_sets = w.contact_sets.set_names();
@@ -1087,7 +1124,7 @@ impl App {
             }
             // LLToolMgr::canEdit: not under @edit and @rez together
             CtxAction::Build if !self.build.open && !self.world.rlva_can_build() => {}
-            CtxAction::Build => self.build.open_build(crate::build::Tool::Create),
+            CtxAction::Build => self.build.open_by_user(crate::build::Tool::Create, &self.settings.build),
             CtxAction::EditTerrain => self.build.open_build(crate::build::Tool::Land),
             CtxAction::SetRender(id, mode) => {
                 self.set_avatar_render_settings(&[id], mode);
@@ -1219,8 +1256,8 @@ impl App {
             CtxAction::ClearMarks(ids) => self.world.avatar_marks.clear(&ids),
             CtxAction::ClearAllMarks => self.world.avatar_marks.clear_all(),
             CtxAction::ShowHistory(conversation) => {
-                let (title, file) = self.world.transcript_of(conversation);
-                self.open_history(conversation, title, file);
+                let (title, source) = self.world.transcript_of(conversation);
+                self.open_history(conversation, title, source);
             }
         }
     }

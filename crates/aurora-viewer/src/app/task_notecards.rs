@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagent.cpp, newview/llagent.h,
+//   newview/llpanelobjectinventory.cpp, newview/llpreviewnotecard.cpp,
+//   newview/llpreviewnotecard.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvui.cpp
+//     Copyright (c) 2009-2011, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLPreviewNotecard for task inventory: the same document editor, with
 //! object-scoped permissions, downloads and uploads (Firestorm, LGPL 2.1).
 //! The same windows preview a texture, a sound or an animation of an
@@ -29,8 +45,22 @@ fn editor_item(mut item: InvItem, agent: Uuid, member: bool, manipulate: bool, o
         mask &= !rules::MODIFY;
     }
     let read = if god_level > 0 { rules::COPY } else { 0 };
-    item.owner_mask = mask | read | (rules::with_god(0, god_level) & (rules::COPY | rules::MODIFY));
+    held_as(
+        &mut item,
+        mask | read | (rules::with_god(0, god_level) & (rules::COPY | rules::MODIFY)),
+    );
     item
+}
+
+/// The window's own rules (`preview::can_edit`, the notecard editor and its
+/// embedded items) read the item through a one-item inventory that has no
+/// agent, so `actions::held` falls on the everyone mask: the item carries
+/// the rights computed for the agent in both, or a notecard the agent may
+/// modify opened read-only whenever everyone could not (#6038). The
+/// window's copy is never sent: its saves read the object's item again.
+fn held_as(item: &mut InvItem, mask: u32) {
+    item.owner_mask = mask;
+    item.everyone_mask = mask;
 }
 
 impl TaskNotecard {
@@ -230,7 +260,7 @@ impl App {
                 .as_ref()
                 .is_some_and(|it| it.owner_mask & (rules::COPY | rules::MODIFY) == rules::COPY | rules::MODIFY);
             if let Some(model) = d.inventory.items.get_mut(&item) {
-                model.owner_mask = metadata.as_ref().map_or(0, |it| it.owner_mask);
+                held_as(model, metadata.as_ref().map_or(0, |it| it.owner_mask));
                 if let Some(metadata) = &metadata {
                     model.desc.clone_from(&metadata.desc);
                 }
@@ -485,6 +515,27 @@ mod tests {
         }
         let god = editor_item(foreign, agent, false, false, false, rules::GOD_MAINTENANCE).owner_mask;
         assert_eq!(god & (rules::COPY | rules::MODIFY), rules::COPY | rules::MODIFY);
+    }
+
+    /// #6038: the agent's own notecard, dropped into its own object, keeps
+    /// no rights for everyone; the window reads it editable all the same.
+    /// Someone else's notecard the agent may only read stays read-only.
+    #[test]
+    fn own_notecard_without_everyone_rights_opens_editable() {
+        let agent = Uuid::from_u128(2);
+        let mut own = item();
+        own.asset_id = Uuid::from_u128(4);
+        own.everyone_mask = 0;
+        let mut note = TaskNotecard::new(editor_item(own.clone(), agent, false, false, true, 0));
+        assert!(crate::world::inventory::preview::can_edit(&note.inventory, own.id, 0));
+        note.load(own.id, own.asset_id, Ok(Vec::new()));
+        assert!(note.state.preview_can_edit);
+
+        let mut foreign = own;
+        foreign.owner = Uuid::from_u128(8);
+        foreign.everyone_mask = rules::COPY;
+        let note = TaskNotecard::new(editor_item(foreign.clone(), agent, false, false, true, 0));
+        assert!(!crate::world::inventory::preview::can_edit(&note.inventory, foreign.id, 0));
     }
 
     #[test]

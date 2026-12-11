@@ -1,3 +1,43 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsblocklistmenu.cpp, newview/fsblocklistmenu.h
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fscontactsfriendsmenu.cpp, newview/fscontactsfriendsmenu.h
+//     Copyright (c) 2014 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaterradar.cpp, newview/fsfloaterradar.h, newview/fsradar.cpp,
+//   newview/fsradar.h
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/llavatarlist.cpp, newview/llavatarlist.h,
+//   newview/llfloateravatarpicker.cpp, newview/llfloateravatarpicker.h,
+//   newview/llgroupactions.cpp, newview/llgroupactions.h,
+//   newview/llgrouplist.cpp, newview/llgrouplist.h, newview/llgroupmgr.cpp,
+//   newview/llgroupmgr.h, newview/llnetmap.cpp, newview/llnetmap.h,
+//   newview/llpanelblockedlist.cpp, newview/llpanelblockedlist.h,
+//   newview/llpanelpeople.cpp, newview/llpanelpeople.h
+//     Copyright (C) 2001-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "People" floater. In Aurora's look (the People mock-up v2) it holds every
 //! person: Near you (`nearby.rs`), Friends, Groups, Contact sets, Recent and
 //! Blocked (`friends.rs`, `groups.rs`, `sets.rs`, `recent.rs`,
@@ -166,6 +206,9 @@ pub(super) struct Ctx<'a> {
     pub embedded_contacts: bool,
     /// A row click can open the sheet when the inline pane fits both sides.
     pub contact_sheet_on_click: bool,
+    /// The embedded Contacts pane is wide enough for the list and the sheet
+    /// side by side, whether or not the sheet is collapsed.
+    pub contact_sheet_room: bool,
 }
 
 /// A tab's list side: (ui, context, radar, state, beside a sheet).
@@ -182,7 +225,14 @@ fn split(ui: &mut egui::Ui, c: &mut Ctx, data: &RadarData, st: &mut PeopleUi, sa
         let beside = sheet_rect.is_some();
         list(&mut nearby::list_ui(ui, rect, salt, beside), c, data, st, beside);
     }
-    if let Some(rect) = sheet_rect {
+    if let Some(mut rect) = sheet_rect {
+        // the pills of Conversations › Contacts open the list's toolbar: a
+        // sheet that takes the whole pane hides the list, so they stay above it
+        if list_rect.is_none() && c.embedded_contacts {
+            let mut head = nearby::list_ui(ui, rect, "people-pane-pills", false);
+            head.horizontal(|ui| pane_pills(ui, c.p, c.world, st));
+            rect.min.y = (head.min_rect().bottom() + PANE_PILLS_BELOW).min(rect.max.y);
+        }
         let mut child = nearby::list_ui(ui, rect, "people-sheet", false);
         if let Some(id) = st.sheet {
             if sheet(&mut child, c, data, st, id) {
@@ -190,6 +240,10 @@ fn split(ui: &mut egui::Ui, c: &mut Ctx, data: &RadarData, st: &mut PeopleUi, sa
             }
         } else if persistent_sheet {
             sheet::empty(&mut child, c.p, st.shown_tab == Some(TAB_GROUPS));
+        }
+        if persistent_sheet {
+            let groups = st.shown_tab == Some(TAB_GROUPS);
+            friends::sheet_toggle(&mut sheet::toggle_ui(ui, rect), c, groups);
         }
     }
 }
@@ -238,6 +292,10 @@ pub struct FriendsSettings {
     pub pictures: bool,
     /// FriendsListShowPermissions: the rights each friend gave us.
     pub permissions: bool,
+    /// Conversations › Contacts keeps its sheet collapsed, under the Friends
+    /// and the Groups pills alike: the list takes the whole pane, as in a
+    /// pane too narrow for both.
+    pub sheet_collapsed: bool,
 }
 
 impl Default for FriendsSettings {
@@ -249,6 +307,7 @@ impl Default for FriendsSettings {
             sort: SORT_STATUS,
             pictures: true,
             permissions: true,
+            sheet_collapsed: false,
         }
     }
 }
@@ -348,6 +407,14 @@ impl PeopleUi {
     /// Open the sheet of `id` in Near you (Aurora's look).
     pub fn open_sheet(&mut self, id: Uuid) {
         nearby::open_sheet(self, id);
+    }
+
+    /// The residents Near you shows as selected, the one whose sheet is open
+    /// included (`nearby.rs`): the People window's mini-map rings them
+    /// (`MiniMap::set_selected`).
+    pub fn map_selection(&self) -> impl Iterator<Item = Uuid> + '_ {
+        let sheet = self.sheet.filter(|id| !self.sheet_group && !self.radar_selected.contains(id));
+        self.radar_selected.iter().copied().chain(sheet)
     }
 
     /// Return from a person's sheet to the list, as its cross does.
@@ -501,6 +568,7 @@ pub fn people_window(
                 actions: &mut actions,
                 embedded_contacts: false,
                 contact_sheet_on_click: false,
+                contact_sheet_room: false,
             };
             match panels.people_tab {
                 TAB_NEARBY => {
@@ -576,9 +644,13 @@ pub struct FriendsPane<'a, 'r> {
     pub images: &'a HashMap<Uuid, egui::TextureHandle>,
 }
 
-/// The friends or groups tab drawn in `ui` (Conversations › Contacts),
-/// under their pills. No window widens for a sheet there: it shows beside
-/// the list when the pane has room, alone otherwise.
+/// The friends or groups tab drawn in `ui` (Conversations › Contacts). Their
+/// pills open the list's toolbar (`friends::pane_header`,
+/// `groups::pane_header`), or stay above a sheet that hides the list
+/// (`split`). No window widens for a sheet there: it shows beside the list
+/// when the pane has room and the sheet is not collapsed
+/// (`FriendsSettings::sheet_collapsed`, one choice for both pills), alone
+/// otherwise.
 pub fn friends_pane(ui: &mut egui::Ui, p: &Palette, world: &World, pane: FriendsPane, contacts: &mut ContactsUi) -> Vec<PeopleAction> {
     let FriendsPane {
         st,
@@ -586,11 +658,11 @@ pub fn friends_pane(ui: &mut egui::Ui, p: &Palette, world: &World, pane: Friends
         settings,
         images,
     } = pane;
-    st.pane_groups = pane_tabs(ui, p, world, st.pane_groups);
     let tab = if st.pane_groups { TAB_GROUPS } else { TAB_FRIENDS };
     st.tab_shown(tab);
     st.sheet_grow = false;
-    let wide = nearby::sheet_fits(ui.available_width());
+    let room = nearby::sheet_fits(ui.available_width());
+    let wide = room && !settings.sheet_collapsed;
     if st.inline_friends_wide && !wide {
         nearby::close_sheet(st);
     }
@@ -605,6 +677,7 @@ pub fn friends_pane(ui: &mut egui::Ui, p: &Palette, world: &World, pane: Friends
         actions: &mut actions,
         embedded_contacts: true,
         contact_sheet_on_click: wide,
+        contact_sheet_room: room,
     };
     if tab == TAB_GROUPS {
         groups::tab(ui, &mut c, data, st);
@@ -620,26 +693,53 @@ pub fn friends_pane(ui: &mut egui::Ui, p: &Palette, world: &World, pane: Friends
     actions
 }
 
-/// The Friends and Groups pills over Conversations › Contacts, the open
-/// one's count in the accent as People's tabs show it. Returns whether
-/// Groups is open.
-fn pane_tabs(ui: &mut egui::Ui, p: &Palette, world: &World, groups: bool) -> bool {
-    let mut open = groups;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        for (is_groups, label, count) in [
-            (false, aurora_i18n::tr!("common-friends"), world.social.friends.len()),
-            (true, aurora_i18n::tr!("common-groups"), world.groups.groups.len()),
-        ] {
-            let selected = is_groups == groups;
-            let count = selected.then(|| aurora_i18n::integer(count as i64));
-            if widgets::pill_tab(ui, p, "", label, count, true, selected, true).clicked() {
-                open = is_groups;
-            }
+/// Gap between the Friends and Groups pills of Conversations › Contacts.
+const PANE_PILLS_GAP: f32 = 2.0;
+/// Gap under those pills when they have a line of their own.
+const PANE_PILLS_BELOW: f32 = 6.0;
+/// The least width the search field keeps on the single line of
+/// Conversations › Contacts: under it the line breaks in two.
+const PANE_SEARCH_MIN: f32 = 140.0;
+
+/// The Friends and Groups pills of Conversations › Contacts and their
+/// counts: (is Groups, label, count).
+fn pane_pill_entries(world: &World) -> [(bool, &'static str, usize); 2] {
+    [
+        (false, aurora_i18n::tr!("common-friends"), world.social.friends.len()),
+        (true, aurora_i18n::tr!("common-groups"), world.groups.groups.len()),
+    ]
+}
+
+/// The Friends and Groups pills of Conversations › Contacts, the open one's
+/// count in the accent as People's tabs show it. `ui` is a row laid out from
+/// the left: they are drawn straight in it, so that the row centers them as
+/// it does its other controls, and the row's own gap follows them. A click
+/// opens the other one from the next frame on.
+fn pane_pills(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi) {
+    let groups = st.pane_groups;
+    let row_gap = ui.spacing().item_spacing.x;
+    let entries = pane_pill_entries(world);
+    let last = entries.len() - 1;
+    for (i, (is_groups, label, count)) in entries.into_iter().enumerate() {
+        ui.spacing_mut().item_spacing.x = if i == last { row_gap } else { PANE_PILLS_GAP };
+        let selected = is_groups == groups;
+        let count = selected.then(|| aurora_i18n::integer(count as i64));
+        if widgets::pill_tab(ui, p, "", label, count, true, selected, true).clicked() {
+            st.pane_groups = is_groups;
         }
-    });
-    ui.add_space(6.0);
-    open
+    }
+}
+
+/// The width `pane_pills` takes.
+fn pane_pills_width(ui: &egui::Ui, world: &World, groups: bool) -> f32 {
+    pane_pill_entries(world)
+        .into_iter()
+        .map(|(is_groups, label, count)| {
+            let count = (is_groups == groups).then(|| aurora_i18n::integer(count as i64));
+            pill_tab_width(ui, label, count.as_deref())
+        })
+        .sum::<f32>()
+        + PANE_PILLS_GAP
 }
 
 /// The six tabs in pills, the open one's count in the accent; a window too
@@ -1135,7 +1235,7 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
                 };
                 // menu_fs_block_list.xml
                 menu::context_menu(&r, p, |ui| {
-                    if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-stop-ignoring")) {
+                    if menu::item(ui, p, "circle-check-filled", aurora_i18n::tr!("common-unblock")) {
                         actions.push(PeopleAction::Unblock(m.id, m.name.clone()));
                     }
                     if m.kind != MuteType::ByName {
@@ -1182,6 +1282,23 @@ fn blocked_tab(ui: &mut egui::Ui, p: &Palette, world: &World, st: &mut PeopleUi,
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The map rings the rows shown as selected: the list's selection and
+    /// the person whose sheet is open, once; never a group's sheet.
+    #[test]
+    fn the_map_selection_is_the_rows_shown_selected() {
+        let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut st = PeopleUi::default();
+        assert_eq!(st.map_selection().count(), 0);
+        st.radar_selected = vec![a];
+        st.open_sheet(b);
+        assert_eq!(st.map_selection().collect::<Vec<_>>(), [a, b]);
+        st.open_sheet(a);
+        assert_eq!(st.map_selection().collect::<Vec<_>>(), [a]);
+        st.radar_selected.clear();
+        st.open_group_sheet(b);
+        assert_eq!(st.map_selection().count(), 0);
+    }
 
     /// However narrow the window, the tabs shown and the "…" of the others
     /// fit in it, the open tab is among them, and a wide window shows them

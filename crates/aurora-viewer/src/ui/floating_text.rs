@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llhudrender.cpp, newview/llhudtext.cpp, newview/llhudtext.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Baseline placement of llSetText, for world objects and HUD attachments.
 //! Behaviour of LLHUDText::addLine/updateSize/renderText and hud_render_text
 //! (indra/newview/llhudtext.cpp, llhudrender.cpp, originally LGPL 2.1).
@@ -9,6 +20,8 @@ use std::sync::Arc;
 
 const MAX_WIDTH: f32 = 1000.0;
 const VERTICAL_PADDING: f32 = 12.0;
+/// The text size of a world object's floating text (a HUD's is scaled).
+pub(super) const WORLD_SIZE: f32 = 12.0;
 
 fn normalize(text: String) -> String {
     if text.contains('\r') || text.contains("\n\n") || text.starts_with('\n') || text.ends_with('\n') {
@@ -21,6 +34,21 @@ fn normalize(text: String) -> String {
     } else {
         text
     }
+}
+
+/// How far above its anchor a world object's text reaches (`paint` at a
+/// projection scale of 1): its rows, the padding under the last and the
+/// background's margin. The bubbles above objects rise over it.
+pub(super) fn height(ctx: &egui::Context, text: String, size: f32) -> f32 {
+    let text = normalize(text);
+    if text.is_empty() {
+        return 0.0;
+    }
+    let metrics = super::fonts::baseline_metrics(ctx, size);
+    let mut job = LayoutJob::simple(text, FontId::proportional(size), Color32::PLACEHOLDER, MAX_WIDTH);
+    job.halign = egui::Align::Center;
+    let rows = super::bidi::galley(ctx, job, super::bidi::Base::Auto).rows.len().max(1);
+    VERTICAL_PADDING + 1.0 + rows as f32 * metrics.advance + 2.0
 }
 
 /// `projection_scale` affects the positions of HUD text, not its glyphs:
