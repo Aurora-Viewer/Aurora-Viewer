@@ -117,10 +117,11 @@ pub(crate) fn subfolders(inv: &Inventory, folder: Uuid) -> Vec<(Uuid, String)> {
     list
 }
 
-/// `text` without its head `name`, ignoring case, if it starts with it.
+/// Strip a complete leading path component, ignoring case.
 fn strip_name<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let head = text.get(..name.len())?;
-    (head.to_lowercase() == name.to_lowercase()).then(|| &text[name.len()..])
+    let after = &text[name.len()..];
+    ((after.is_empty() || after.starts_with(SEPARATOR)) && head.to_lowercase() == name.to_lowercase()).then_some(after)
 }
 
 /// The folder a typed path names, read from `base` (its own name may lead
@@ -140,29 +141,45 @@ pub(crate) fn resolve(inv: &Inventory, base: Uuid, text: &str) -> Option<Uuid> {
     }
     // a top's own name may lead the path: the window's top, or the Library
     for top in tops(inv, base) {
-        if let Some(after) = strip_name(rest, &folder_name(inv, top)).filter(|after| after.is_empty() || after.starts_with(SEPARATOR)) {
+        let after = strip_name(rest, &folder_name(inv, top));
+        // A folder window can start at a system folder with a translated label.
+        let after = after.or_else(|| {
+            if top == inv.root || top == inv.lib_root {
+                return None;
+            }
+            strip_name(rest, &rules::name(inv, top))
+        });
+        if let Some(after) = after {
             rest = after;
             at = top;
             break;
         }
     }
-    loop {
-        rest = rest.trim_start_matches(SEPARATOR);
+    let mut pending = vec![(at, rest)];
+    while let Some((at, rest)) = pending.pop() {
+        let rest = rest.trim_start_matches(SEPARATOR);
         if rest.is_empty() {
             return Some(at);
         }
-        // the longest name that ends where a level ends
-        let next = subfolders(inv, at)
+        // Try longer matches first. At equal lengths an actual stored name
+        // takes precedence over another folder's translated alias.
+        let mut matches: Vec<_> = subfolders(inv, at)
             .into_iter()
-            .filter_map(|(id, name)| {
-                strip_name(rest, &name)
-                    .filter(|after| after.is_empty() || after.starts_with(SEPARATOR))
-                    .map(|after| (id, name.len(), after))
+            .flat_map(|(id, label)| {
+                let stored = rules::name(inv, id);
+                let alias = (label != stored).then(|| strip_name(rest, &label)).flatten();
+                [
+                    alias.map(|after| ((label.len(), false), id, after)),
+                    strip_name(rest, &stored).map(|after| ((stored.len(), true), id, after)),
+                ]
+                .into_iter()
+                .flatten()
             })
-            .max_by_key(|(_, len, _)| *len)?;
-        at = next.0;
-        rest = next.2;
+            .collect();
+        matches.sort_by_key(|(rank, _, _)| *rank);
+        pending.extend(matches.into_iter().map(|(_, id, rest)| (id, rest)));
     }
+    None
 }
 
 /// A typed path whose last name is that of several folders side by side
@@ -527,6 +544,7 @@ mod tests {
                     id,
                     parent,
                     name: name.into(),
+                    type_default: -1,
                     ..Default::default()
                 },
                 children: Vec::new(),
@@ -586,6 +604,46 @@ mod tests {
         // a folder window has no ~ above its top
         assert_eq!(resolve(&inv, Uuid::from_u128(2), "~/Shirts"), None);
         assert_eq!(resolve(&inv, root, "Clothing/Hats"), None);
+    }
+
+    #[test]
+    fn a_system_folder_path_accepts_the_displayed_and_stored_names() {
+        let (mut inv, root) = tree();
+        let clothing = Uuid::from_u128(2);
+        let shirts = Uuid::from_u128(3);
+        let folder = inv.folders.get_mut(&clothing).expect("clothing fixture");
+        folder.info.type_default = 5;
+        folder.info.name = "Stored clothing".into();
+
+        let displayed = path_text(&inv, root, shirts);
+        assert_ne!(displayed, "~/Stored clothing/Shirts");
+        assert_eq!(resolve(&inv, root, &displayed), Some(shirts));
+        assert_eq!(resolve(&inv, root, "~/Stored clothing/Shirts"), Some(shirts));
+        let scoped = path_text(&inv, clothing, shirts);
+        assert_eq!(resolve(&inv, clothing, &scoped), Some(shirts));
+        assert_eq!(resolve(&inv, clothing, "Stored clothing/Shirts"), Some(shirts));
+        assert_eq!(resolve(&inv, clothing, "Shirts"), Some(shirts));
+    }
+
+    #[test]
+    fn a_translated_folder_does_not_shadow_a_stored_path() {
+        let mut inv = Inventory::default();
+        let root = folder(&mut inv, 1, 0, "My Inventory");
+        inv.root = root;
+        let custom = folder(&mut inv, 2, 1, "Custom");
+        let archive = folder(&mut inv, 3, 2, "Archive");
+        let custom_shared = folder(&mut inv, 4, 2, "Shared");
+        let system = folder(&mut inv, 5, 1, "Stored clothing");
+        inv.folders.get_mut(&system).unwrap().info.type_default = 5;
+        let shirts = folder(&mut inv, 6, 5, "Shirts");
+        folder(&mut inv, 7, 5, "Shared");
+        let alias = folder_name(&inv, system);
+        inv.folders.get_mut(&custom).unwrap().info.name = alias.clone();
+
+        assert_eq!(resolve(&inv, root, &format!("~/{alias}/Archive")), Some(archive));
+        assert_eq!(resolve(&inv, root, &format!("~/{alias}/Shared")), Some(custom_shared));
+        assert_eq!(resolve(&inv, root, &format!("~/{alias}/Shirts")), Some(shirts));
+        assert_eq!(resolve(&inv, root, "~/Stored clothing/Shirts"), Some(shirts));
     }
 
     #[test]
