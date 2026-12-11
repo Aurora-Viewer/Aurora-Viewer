@@ -854,7 +854,12 @@ impl Editor {
                 self.save_form(&save, p, rig, frame);
                 let tag = (aurora_i18n::text("poser-tip-load"), aurora_i18n::text("poser-tip-load-detail"));
                 let load = square(ui, p, "folder-open-filled", tag, false, free);
-                self.load_list(&load, p);
+                // AURORA_DEMO_POSER=compact-load: the list opens by itself
+                let demo = egui::Id::unique("poser-load-open");
+                if ui.ctx().data_mut(|d| d.remove_temp::<bool>(demo)).unwrap_or(false) {
+                    egui::Popup::open_id(ui.ctx(), egui::Popup::default_response_id(&load));
+                }
+                self.load_list(&load, p, rig);
                 let tag = (aurora_i18n::text("poser-upload"), aurora_i18n::text("poser-export-hint"));
                 if square(ui, p, "file-upload-filled", tag, false, free).clicked() {
                     self.import_pose(rig, frame);
@@ -987,7 +992,7 @@ impl Editor {
 
     /// Load's list: the poses of the library (a click loads one, in the
     /// mode chosen under them), then another file.
-    fn load_list(&mut self, anchor: &egui::Response, p: &Palette) {
+    fn load_list(&mut self, anchor: &egui::Response, p: &Palette, rig: &Rig) {
         menu::dropdown(anchor, p, egui::PopupCloseBehavior::CloseOnClickOutside, |ui| {
             ui.set_min_width(260.0);
             let mut load = None;
@@ -1039,6 +1044,7 @@ impl Editor {
                     }
                 },
             );
+            self.load_part_menu(ui, p);
             if menu::item(ui, p, "folder-filled", aurora_i18n::text("poser-open-file")) {
                 load = Some(None);
             }
@@ -1048,8 +1054,12 @@ impl Editor {
             }
             if let Some(path) = load {
                 // another file loads whole, as the full window's Open file
-                let mode = if path.is_some() { self.poser.load_mode } else { LoadMode::All };
-                self.poser.storage.job = Some(storage::Job::Load(path, mode, self.poser.subject));
+                let load = if path.is_some() {
+                    self.load_choice(rig, self.poser.load_mode)
+                } else {
+                    LoadMode::All.into()
+                };
+                self.poser.storage.job = Some(storage::Job::Load(path, load, self.poser.subject));
                 ui.close();
             }
         });

@@ -16,7 +16,21 @@
 use super::*;
 use crate::keybinds::EditHistory;
 use crate::ui::menu;
-use document::LoadMode;
+use document::{Load, LoadMode, Part};
+
+/// Where "Joints to load" was drawn, for the compact-load demo's pointer.
+const DEMO_PART_ROW: &str = "poser-demo-load-part";
+
+/// AURORA_DEMO_POSER=compact-load: the pointer over "Joints to load" from
+/// frame 520, so that its choices show.
+pub(crate) fn load_demo_events(ctx: &egui::Context, frame: u64) -> Vec<egui::Event> {
+    if frame < 520 || std::env::var("AURORA_DEMO_POSER").as_deref() != Ok("compact-load") {
+        return Vec::new();
+    }
+    ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(DEMO_PART_ROW)))
+        .map(|pos| vec![egui::Event::PointerMoved(pos)])
+        .unwrap_or_default()
+}
 
 const DEFAULT_SIZE: egui::Vec2 = egui::vec2(880.0, 760.0);
 const MIN_SIZE: egui::Vec2 = egui::vec2(720.0, 480.0);
@@ -496,12 +510,14 @@ impl Editor {
                 ] {
                     if menu::item(ui, p, "folder-open-filled", aurora_i18n::text(key)) {
                         let path = self.selected_library_path();
-                        self.poser.storage.job = Some(storage::Job::Load(path, mode, self.poser.subject));
+                        let load = self.load_choice(rig, mode);
+                        self.poser.storage.job = Some(storage::Job::Load(path, load, self.poser.subject));
                     }
                 }
+                self.load_part_menu(ui, p);
                 menu::separator(ui, p);
                 if menu::item(ui, p, "folder-filled", aurora_i18n::text("poser-open-file")) {
-                    self.poser.storage.job = Some(storage::Job::Load(None, LoadMode::All, self.poser.subject));
+                    self.poser.storage.job = Some(storage::Job::Load(None, LoadMode::All.into(), self.poser.subject));
                 }
                 if menu::item(ui, p, "file-import", aurora_i18n::text("poser-import-legacy")) {
                     self.poser.storage.job = Some(storage::Job::ImportLegacyFolder(None));
@@ -530,6 +546,31 @@ impl Editor {
         if let Some(message) = &self.poser.storage.message {
             ui.label(message);
         }
+    }
+    /// A Load menu's load in `mode`, on the joints chosen in "Joints to load".
+    pub(super) fn load_choice(&self, rig: &Rig, mode: LoadMode) -> Load {
+        let chosen: Vec<usize> = self.selected.into_iter().chain(self.followers()).collect();
+        Load::part(mode, self.poser.load_part, rig, &chosen)
+    }
+    /// The Load menus' "Joints to load": the whole pose, or a part of it.
+    pub(super) fn load_part_menu(&mut self, ui: &mut egui::Ui, p: &Palette) {
+        let selection = self.selected.is_some();
+        let row = menu::submenu_heading(ui, p, "stretching", aurora_i18n::text("poser-load-part"), true, |ui| {
+            for (part, icon, key, enabled) in [
+                (Part::Whole, "stretching", "poser-whole-pose", true),
+                (Part::Body, "stretching", "poser-load-part-body", true),
+                (Part::Face, "mood-smile-filled", "poser-face", true),
+                (Part::Hands, "hand-stop", "poser-hands", true),
+                (Part::Selected, "bone-filled", "poser-load-part-selected", selection),
+            ] {
+                if menu::check(ui, p, icon, aurora_i18n::text(key), self.poser.load_part == part, enabled) {
+                    self.poser.load_part = part;
+                }
+            }
+        });
+        // AURORA_DEMO_POSER=compact-load: the demo's pointer rests here
+        ui.ctx()
+            .data_mut(|d| d.insert_temp(egui::Id::unique(DEMO_PART_ROW), row.rect.center()));
     }
     fn selected_library_path(&self) -> Option<std::path::PathBuf> {
         if !self.poser.library_open {
@@ -655,7 +696,7 @@ impl Editor {
                 }
             });
         if let Some(path) = load {
-            self.poser.storage.job = Some(storage::Job::Load(Some(path), LoadMode::All, self.poser.subject));
+            self.poser.storage.job = Some(storage::Job::Load(Some(path), LoadMode::All.into(), self.poser.subject));
         }
         ui.label(
             egui::RichText::new(aurora_i18n::text("poser-library-hint"))

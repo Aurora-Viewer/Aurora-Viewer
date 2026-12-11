@@ -12,7 +12,7 @@
 
 //! Pose library, native animations and BVH files use the background job pool.
 use super::*;
-use document::{Document, LoadMode};
+use document::{Document, Load};
 use std::{
     io::Read,
     path::{Path, PathBuf},
@@ -42,8 +42,8 @@ impl Entry {
     }
 }
 pub(super) enum Loaded {
-    Pose(Document, LoadMode),
-    Animation(aurora_assets::Animation, LoadMode),
+    Pose(Document, Load),
+    Animation(aurora_assets::Animation, Load),
 }
 enum Output {
     Listed(Vec<Entry>),
@@ -60,7 +60,7 @@ enum Output {
 }
 pub(super) enum Job {
     List,
-    Load(Option<PathBuf>, LoadMode, Uuid),
+    Load(Option<PathBuf>, Load, Uuid),
     Save(Save),
     Import(Arc<SubjectPose>, String, i32),
     /// Convert a folder of Legacy Viewer or Alchemy poses into the library:
