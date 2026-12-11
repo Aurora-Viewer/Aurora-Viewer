@@ -537,7 +537,6 @@ pub(crate) fn mip_count(w: u32, h: u32) -> u32 {
     (32 - w.max(h).max(1).leading_zeros()).min(MIP_LEVELS)
 }
 
-/// Pipelines and the constants buffer, made once.
 /// The view's last lit frame, kept through a photo (`Gtao::keep_screen`).
 struct KeptScreen {
     view: wgpu::TextureView,
@@ -580,6 +579,7 @@ impl Lit {
     }
 }
 
+/// Pipelines and the constants buffer, made once.
 pub(crate) struct Gtao {
     prefilter0: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
     prefilter: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
