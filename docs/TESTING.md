@@ -7957,7 +7957,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_PACKAGED=1` | A distribution package's launcher: its package manager installs the updates |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
-| `AURORA_DEMO_MAP=1`, `mini`, `mini,names` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
+| `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
 | `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
@@ -11504,6 +11504,27 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   open her custom marker colour. In the open RLVa console submit `@shownames=n`:
   the picker closes, the dot becomes neutral and its marker controls are
   unavailable. Submit `@shownames=y` to see her name and blue mark again.
+- **`AURORA_DEMO_MAP=mini,marks`**: the mini-map opens beside People › Near
+  you, with six residents within 20 m of the plaza's start point (do not
+  combine with `AURORA_DEMO_POS`), known by their coarse locations:
+  three friends of the demo's list (level with us, 14 m above, 14 m below)
+  and three other residents at the same heights. Expect gold for the
+  friends and green for the others (the default colours), a ringed dot for
+  the two level ones, a chevron pointing up for the two above and down for
+  the two below, each tooltip of a chevron naming the height under the
+  distance. Our own mark is a dot with a nose along the avatar's heading, at
+  the centre of the map, over the camera cone: turn the camera around the
+  avatar, the cone turns and the map stays still. Alt+click a far object or
+  the ground: the map glides to the camera, a camera icon marks it, and an
+  arrow on the border points back at us once we are out of the frame;
+  Escape brings the map back. With `AURORA_DEMO_CAMERA=close,1180,380,60`
+  and a capture at frame 720 (a 1600 by 900 window), the camera has left:
+  its icon is at the centre of both maps and our mark beside it. The scale
+  bar sits in the bottom left corner; with the pointer on the map, four
+  buttons show in the bottom right corner (zoom out, zoom in, north up,
+  world map). People's own map draws the same marks when its option is on
+  (People › Near you › options › "Show the mini-map"); the scenario does
+  not change that setting.
 - **`AURORA_DEMO_MAP=search:<text>`**: the world map with the search
   already typed (`search:o` lists several demo regions). What to see: in the
   full-frame layout (the default), the suggestions grouped under the search:
