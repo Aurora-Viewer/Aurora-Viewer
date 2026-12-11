@@ -243,7 +243,6 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     &field!(plate_badges),
                     &[
                         (tr!("ui-options-plate-badge-voice"), |b: &mut PlateBadges| &mut b.voice),
-                        (tr!("ui-options-plate-badge-typing"), |b: &mut PlateBadges| &mut b.typing),
                         (tr!("ui-options-plate-badge-friend"), |b: &mut PlateBadges| &mut b.friend),
                         (tr!("ui-options-plate-badge-complexity"), |b: &mut PlateBadges| &mut b.complexity),
                         (tr!("ui-options-plate-badge-blocked"), |b: &mut PlateBadges| &mut b.blocked),

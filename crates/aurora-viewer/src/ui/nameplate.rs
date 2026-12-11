@@ -71,7 +71,8 @@ pub const FULL_RANK_MARGIN: usize = 2;
 /// the others (and the far pills) only tint it.
 pub const MAX_GLASS: usize = 16;
 /// Opacity of an icon only plate where the other styles end in the far
-/// pill (beyond `COMPACT_DISTANCE`): it keeps its picture, dimmed, so the
+/// pill (beyond Preferences › Avatars › "Compact plates up to",
+/// `COMPACT_DISTANCE` by default): it keeps its picture, dimmed, so the
 /// near ones stand out (the human's request of 2026-11-28).
 pub const FAR_ICON_OPACITY: f32 = 0.5;
 /// Pictures asked per second (profile, then texture): like the radar's
@@ -98,7 +99,7 @@ pub enum Level {
     Name,
 }
 
-/// The plates' look (Preferences › Aurora › "Plate style"), the human's
+/// The plates' look (Preferences › Avatars › "Plate style"), the human's
 /// request of 2026-11-21: the complete plate, the picture alone, or the
 /// name alone. Icon only keeps its picture at every distance, dimmed where
 /// the others end in the far pill (`FAR_ICON_OPACITY`; the human's request
@@ -510,7 +511,8 @@ pub fn badges_shown(level: Level, c: &Content, shown: &crate::settings::PlateBad
     for (on, badge) in [
         (c.in_voice && shown.voice, Some(Badge::Voice)),
         (true, staff),
-        (c.typing && shown.typing, Some(Badge::Typing)),
+        // the typing dots follow "Show typing in name tags" (`Content::typing`)
+        (c.typing, Some(Badge::Typing)),
         (c.friend && !c.appearance.replace_friend && shown.friend, Some(Badge::Friend)),
         (
             c.too_complex && shown.complexity,
@@ -1032,11 +1034,11 @@ pub struct Plates {
     /// The icon only plates beyond the compact distance.
     far: Vec<bool>,
     waiting: Vec<Uuid>,
-    /// Preferences › Aurora › "Full plates for friends only".
+    /// Preferences › Avatars › "Full plates for friends only".
     pub friends_only_full: bool,
-    /// Preferences › Aurora › "Plate style": complete, icon or name only.
+    /// Preferences › Avatars › "Plate style": complete, icon or name only.
     pub style: crate::settings::PlateStyle,
-    /// Preferences › Aurora › "Plate style for friends" (None: `style`).
+    /// Preferences › Avatars › "Plate style for friends" (None: `style`).
     pub style_friends: Option<crate::settings::PlateStyle>,
     /// Preferences › Avatars › "Badges on plates".
     pub badges: crate::settings::PlateBadges,
@@ -1057,7 +1059,7 @@ pub struct Plates {
     /// Preferences › Avatars › "Tint friends’ plates": the friends' color
     /// of Preferences › Colors, read each frame so a new color shows at once.
     pub friend_tint: bool,
-    /// Preferences › Aurora › "Expand a plate on hover".
+    /// Preferences › Avatars › "Expand a plate on hover".
     pub expand_on_hover: bool,
     /// The avatar whose plate is under the pointer this frame (set by the
     /// viewer from the plates of the last frame, outside the windows).
@@ -1130,7 +1132,10 @@ impl Plates {
         env.badges = self.badges;
         env.picture = !self.no_picture;
         let or = |v: f32, default: f32| if v > 0.0 { v } else { default };
-        let (full_at, compact_at) = (or(self.full_distance, FULL_DISTANCE), or(self.compact_distance, COMPACT_DISTANCE));
+        let full_at = or(self.full_distance, FULL_DISTANCE);
+        // as `Settings::sanitized` bounds them, already while Preferences
+        // are being dragged: the compact range never closes
+        let compact_at = or(self.compact_distance, COMPACT_DISTANCE).max(full_at + crate::settings::PLATE_COMPACT_MIN_SPAN);
         let max_full = if self.max_full > 0 { self.max_full } else { MAX_FULL };
         // nearest first (`tags` ends with them): the level of each plate,
         // the complete ones limited in number, and the blur for the first ones

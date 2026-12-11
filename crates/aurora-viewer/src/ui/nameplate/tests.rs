@@ -1688,14 +1688,16 @@ fn the_badge_picker_hides_only_what_it_unticks() {
     assert_eq!(all.len(), 6);
     let none = PlateBadges {
         voice: false,
-        typing: false,
         friend: false,
         complexity: false,
         blocked: false,
         contact_sets: false,
         status_dot: false,
     };
-    assert_eq!(badges_shown(Level::Full, &c, &none).len(), 0);
+    // the typing dots follow "Show typing in name tags", not the picker
+    let left = badges_shown(Level::Full, &c, &none);
+    assert_eq!(left.len(), 1);
+    assert!(left.iter().all(|b| b == Badge::Typing));
     let no_voice = PlateBadges {
         voice: false,
         ..PlateBadges::default()

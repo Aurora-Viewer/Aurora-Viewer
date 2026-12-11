@@ -118,8 +118,6 @@ pub const PLATE_MAX_FULL_RANGE: std::ops::RangeInclusive<u32> = 1..=32;
 pub struct PlateBadges {
     /// The green microphone in the voice channel.
     pub voice: bool,
-    /// The bouncing typing dots.
-    pub typing: bool,
     /// The friends' green heart.
     pub friend: bool,
     /// Too complex, or never fully rendered by their own setting.
@@ -136,7 +134,6 @@ impl Default for PlateBadges {
     fn default() -> Self {
         PlateBadges {
             voice: true,
-            typing: true,
             friend: true,
             complexity: true,
             blocked: true,
@@ -151,9 +148,10 @@ fn finite_or(value: f32, fallback: f32) -> f32 {
     if value.is_finite() { value } else { fallback }
 }
 
-/// What an avatar's name plate shows at close range (`ui::nameplate`):
-/// the complete plate, the picture alone in a round plate, or the display
-/// name with its group title. The classic name tags (`classic_name_tags`) ignore it.
+/// What an avatar's name plate shows (`ui::nameplate`, Preferences ›
+/// Avatars › "Plate style"): the complete plate, the picture alone in a
+/// round plate, or the display name with its group title. The classic name
+/// tags (`classic_name_tags`) ignore it.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum PlateStyle {
     #[default]

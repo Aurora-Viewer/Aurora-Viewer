@@ -15836,12 +15836,14 @@ What the inventory must show with these scenarios:
   `simulator bandwidth:` lines, which tell what is asked at first and at
   each change (losses, or the viewer falling behind).
 - **`AURORA_PLATE_OPTIONS`**: a comma list, for the whole run, without
-  saving: `friends=plates|icon|name|same` (Preferences › Aurora › "Plate
-  style for friends"), `badges=-voice-typing-friend-complexity-blocked-sets-dot`
-  (the badges hidden, Preferences › Avatars › "Badges on plates"),
-  `full=<m>` and `compact=<m>` ("Full plates up to", "Compact plates up
-  to"), `max=<n>` ("Most full plates") and `picture=0` ("Picture on full
-  plates" off). An unknown key or badge is warned about in the log and
+  saving: `friends=plates|icon|name|same` (Preferences › Avatars › "Plate
+  style for friends"), `badges=-voice+dot…` (Preferences › Avatars ›
+  "Badges on plates": each of `voice`, `friend`, `complexity`, `blocked`,
+  `sets`, `dot` hidden with `-` or shown with `+`; the typing dots follow
+  "Show typing in name tags"), `full=<m>` and `compact=<m>` ("Full plates
+  up to", "Compact plates up to"; compact stays at least 3 m beyond full),
+  `max=<n>` ("Most full plates") and `picture=0|1` ("Picture on full
+  plates"). Anything it cannot read is warned about in the log and
   skipped.
 - **`AURORA_NAME_TAG_SIZE`** and **`AURORA_NAME_TAG_OFFSET`**: Preferences ›
   Avatars › "Name tag size" and "Name tag height" for the whole run,
@@ -15853,11 +15855,11 @@ What the inventory must show with these scenarios:
 - **`AURORA_PLATE_STYLE`**: `icon` draws every name plate as the profile
   picture in a round plate with its status dot and voice ring, `name` as
   the display name and group title in the compact pill, without touching
-  Preferences › Aurora › "Plate style".
+  Preferences › Avatars › "Plate style".
   Both keep every badge of the other plates (`icon` shows the Aurora team's or
   Linden Lab's mark as a badge after the microphone). `icon` keeps its picture at
-  every distance, at half opacity beyond 40 m (full again under the
-  pointer); beyond 40 m `name` becomes the
+  every distance, at half opacity beyond "Compact plates up to" (40 m by
+  default; full again under the pointer); beyond it `name` becomes the
   far pill. Like `AURORA_NAME_TAGS`, it overrides the setting for the
   whole run (a change made in Preferences shows only after a launch
   without it). With "Expand a plate on hover", the hovered plate shows

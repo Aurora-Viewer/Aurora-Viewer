@@ -76,40 +76,61 @@ pub fn plate_style() -> Option<crate::settings::PlateStyle> {
 
 /// AURORA_PLATE_OPTIONS=<key=value,…>: the plates' other Preferences for
 /// this run, without touching the shared settings (docs/TESTING.md):
-/// `friends=plates|icon|name|same`, `badges=-voice-typing-friend-complexity
-/// -blocked-sets-dot` (the ones hidden), `full=<m>`, `compact=<m>`,
-/// `max=<n>`, `picture=0|1`. Unknown keys are warned about and skipped.
+/// `friends=plates|icon|name|same`, `badges=-voice+friend…` (each of
+/// `voice`, `friend`, `complexity`, `blocked`, `sets`, `dot` hidden with `-`
+/// or shown with `+`), `full=<m>`, `compact=<m>`, `max=<n>`,
+/// `picture=0|1`. Anything it cannot read is warned about and skipped.
 pub fn apply_plate_options(plates: &mut crate::ui::nameplate::Plates) {
     static OPTIONS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
     let Some(options) = OPTIONS.get_or_init(|| std::env::var("AURORA_PLATE_OPTIONS").ok()) else {
         return;
     };
     use crate::settings::PlateStyle;
-    for (key, value) in options.split(',').filter_map(|kv| kv.trim().split_once('=')) {
+    fn number<T: std::str::FromStr>(key: &str, value: &str, into: &mut T) {
+        match value.parse() {
+            Ok(v) => *into = v,
+            Err(_) => log::warn!("AURORA_PLATE_OPTIONS: {key}={value} is not a number"),
+        }
+    }
+    for item in options.split(',').map(str::trim).filter(|i| !i.is_empty()) {
+        let Some((key, value)) = item.split_once('=') else {
+            log::warn!("AURORA_PLATE_OPTIONS: {item:?} has no value");
+            continue;
+        };
         match (key.trim(), value.trim()) {
             ("friends", "same") => plates.style_friends = None,
             ("friends", "plates" | "full") => plates.style_friends = Some(PlateStyle::Plates),
             ("friends", "icon") => plates.style_friends = Some(PlateStyle::Icon),
             ("friends", "name") => plates.style_friends = Some(PlateStyle::Name),
-            ("badges", hidden) => {
-                for badge in hidden.split('-').filter(|b| !b.is_empty()) {
+            ("badges", list) => {
+                // "-voice+friend": a sign, then a name, again
+                let mut rest = list;
+                while let Some(sign) = rest.chars().next() {
+                    let body = &rest[1..];
+                    let end = body.find(['-', '+']).unwrap_or(body.len());
+                    let (name, on) = (&body[..end], sign == '+');
+                    rest = &body[end..];
+                    if sign != '+' && sign != '-' {
+                        log::warn!("AURORA_PLATE_OPTIONS: badges={list} needs - or + before each badge");
+                        break;
+                    }
                     let b = &mut plates.badges;
-                    match badge {
-                        "voice" => b.voice = false,
-                        "typing" => b.typing = false,
-                        "friend" => b.friend = false,
-                        "complexity" => b.complexity = false,
-                        "blocked" => b.blocked = false,
-                        "sets" => b.contact_sets = false,
-                        "dot" => b.status_dot = false,
+                    match name {
+                        "voice" => b.voice = on,
+                        "friend" => b.friend = on,
+                        "complexity" => b.complexity = on,
+                        "blocked" => b.blocked = on,
+                        "sets" => b.contact_sets = on,
+                        "dot" => b.status_dot = on,
                         other => log::warn!("AURORA_PLATE_OPTIONS: unknown badge {other:?}"),
                     }
                 }
             }
-            ("full", v) => plates.full_distance = v.parse().unwrap_or(plates.full_distance),
-            ("compact", v) => plates.compact_distance = v.parse().unwrap_or(plates.compact_distance),
-            ("max", v) => plates.max_full = v.parse().unwrap_or(plates.max_full),
-            ("picture", v) => plates.no_picture = v == "0",
+            ("full", v) => number("full", v, &mut plates.full_distance),
+            ("compact", v) => number("compact", v, &mut plates.compact_distance),
+            ("max", v) => number("max", v, &mut plates.max_full),
+            ("picture", "0") => plates.no_picture = true,
+            ("picture", "1") => plates.no_picture = false,
             (key, value) => log::warn!("AURORA_PLATE_OPTIONS: unknown option {key}={value}"),
         }
     }
