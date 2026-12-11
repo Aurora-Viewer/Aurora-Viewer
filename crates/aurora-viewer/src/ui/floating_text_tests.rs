@@ -85,6 +85,47 @@ fn block(text: &str, font: &str, scale: f32, native: f32, zoom: f32, color: Colo
 }
 
 #[test]
+fn scripted_whitespace_shifts_floating_text_horizontally() {
+    for scale in [1.0, 1.5] {
+        for native in [1.0, 1.5, 2.0] {
+            for zoom in [1.0, 0.5, 0.63] {
+                let (shapes, _) = block(
+                    "Text\n          Text\nText          \n          Text          \n    ",
+                    fonts::INTER,
+                    scale,
+                    native,
+                    zoom,
+                    Color32::WHITE,
+                );
+                let text = shapes.iter().find(|text| text.override_text_color.is_none()).expect("text painted");
+                let rows = &text.galley.rows;
+                assert_eq!(rows.len(), 5);
+                let plain = text.pos.x + rows[0].pos.x + rows[0].glyphs[0].pos.x;
+
+                for row in &rows[1..4] {
+                    let first = row.glyphs.iter().find(|g| !g.chr.is_whitespace()).expect("visible text");
+                    let last = row.glyphs.iter().rev().find(|g| !g.chr.is_whitespace()).expect("visible text");
+                    let left = first.pos.x - row.glyphs[0].pos.x;
+                    let right = row.glyphs.last().expect("last glyph").max_x() - last.max_x();
+                    let actual = text.pos.x + row.pos.x + first.pos.x;
+                    let expected = plain + left - (left + right) * zoom * 0.5;
+
+                    assert!(
+                        (actual - expected).abs() <= 2.0,
+                        "scale={scale}, DPI={native}, zoom={zoom}, left={left}, right={right}: {actual} vs {expected}"
+                    );
+
+                    let full_width = row.glyphs.last().expect("last glyph").max_x() - row.glyphs[0].pos.x;
+                    assert!((row.size.x - full_width).abs() <= 1.0);
+                }
+
+                assert!(rows[4].size.x > 0.0, "a whitespace-only row keeps its width");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_single_line_uses_the_legacy_baseline_not_the_bottom_of_its_box() {
     // LLHUDText updateSize/renderText leaves 12 after subtracting its rows;
     // hud_render_text draws at y=1. Baseline: 500 - (12 + 1) = 487.
