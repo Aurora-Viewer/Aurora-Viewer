@@ -14761,6 +14761,11 @@ impl App {
         // ---- UI
         let t_ui = Instant::now();
         self.world.objects.refresh_labelled();
+        // the footprints the maps asked for, made away from the frame
+        let scene = &self.scene;
+        self.world
+            .footprints
+            .refresh(t_ui, |mesh| scene.meshes.finest_held(mesh), |job| scene.jobs.run(job));
         if self.system_fonts_pending && ui::fonts::fallback::ready().is_some() {
             self.system_fonts_pending = !ui::fonts::apply(&self.egui_ctx, &ui_font(&self.settings));
         }
@@ -18048,6 +18053,11 @@ impl App {
             if let Some(old) = crate::scene::impostors::alternate_poses(self.sync_alt) {
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
             }
+            // AURORA_MAP_PRIMS=alt: the objects of the mini-maps handed to
+            // egui as shapes one second in three
+            if let Some(old) = ui::minimap::alternate_prims(self.sync_alt) {
+                self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+            }
             // AURORA_WRITE_STAGING=alt: the journal's buffer writes through
             // the queue one second in three
             if let Some(old) = aurora_render::write_staging::alternate(self.sync_alt) {
@@ -20638,6 +20648,7 @@ impl App {
                     crate::demo::tags::voice(&mut levels, ctx.input(|i| i.time));
                     crate::demo::people::voice(&mut levels, ctx.input(|i| i.time));
                     crate::demo::voice_controls::voice(&mut levels, ctx.input(|i| i.time));
+                    crate::demo::minimap_voice(&mut levels, ctx.input(|i| i.time));
                     levels
                 } else {
                     self.voice.levels(self.world.agent_id)
@@ -20646,6 +20657,10 @@ impl App {
                 let me = self.world.agent_id;
                 self.world.calls.voice_peers.clear();
                 self.world.calls.voice_peers.extend(voice_levels.keys().filter(|id| **id != me));
+                // the ring of the dots of those who speak, on both maps
+                let time = ctx.input(|i| i.time);
+                self.minimap_ui.hear(&voice_levels, time);
+                self.people_map_ui.hear(&voice_levels, time);
                 let audio = &self.settings.audio;
                 self.scene.live_morphs.set_levels(
                     &voice_levels,
@@ -25734,6 +25749,25 @@ impl ApplicationHandler for App {
                     self.panels.people_tab = ui::people::TAB_NEARBY;
                     self.panels.inventory = false;
                     self.panels.chat = false;
+                }
+                // mini,prims: a small estate around the same place, with
+                // every kind of prim the maps tell apart
+                if mode == "mini" && scenario.split(',').any(|word| word.trim() == "prims") {
+                    let start = crate::demo::action_avatar(false).position;
+                    self.world.apply(crate::demo::minimap_prim_event(start));
+                    // and two meshes, drawn as the ground they cover
+                    for event in crate::demo::map_meshes::events(&mut self.scene, start) {
+                        self.world.apply(event);
+                    }
+                }
+                // mini,zoom:<px>: both mini-maps at that many pixels per
+                // region for this launch, the saved zoom left alone
+                if mode == "mini" {
+                    let zoom = scenario
+                        .split(',')
+                        .find_map(|word| word.trim().strip_prefix("zoom:")?.parse::<f32>().ok());
+                    self.minimap_ui.demo_zoom = zoom;
+                    self.people_map_ui.demo_zoom = zoom;
                 }
                 self.panels.perf = false;
                 let (x, y, z) = match mode {

@@ -7985,7 +7985,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_PACKAGED=1` | A distribution package's launcher: its package manager installs the updates |
 | `AURORA_DEMO_BUG_REPORT=<mode>` | Public bug report with demo data, nothing sent (no effect while the form is disabled) |
 | `AURORA_DEMO_REPORT_ABUSE=<mode>` | Report Abuse window, its checks and its sending, nothing sent |
-| `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
+| `AURORA_DEMO_MAP=1`, `mini`, `mini,names`, `mini,marks`, `mini,marks,voice`, `mini,prims`, `mini,zoom:<px>` or words among `search:<text>`, `drawer:<tab>`, `landmarks`, `friend`, `legacy`, `globe[-terminator]`, `globe-zoom:<zoom>`, `keep-place`, `scale:<px>`, `switch`, `show-on-map`, `show-link`, `minimized`, `coordinates`, `beacon[-click|-offscreen]` | Maps, search, drawer, landmarks, followed friend, side panel layout, layout switched with the map open, Show on map, a minimized map expanded by Show on map, coordinate entry and clickable 3D beacon |
 | `AURORA_DEMO_NOTIF=1`, `AURORA_DEMO_STATUSMENU=1` or `invisible`, `AURORA_DEMO_MICMENU=1`, `AURORA_DEMO_NAVEDIT=1` | Notification list, status menu, microphone panel, location field |
 | `AURORA_DEMO_PARCEL_NAME=<text>` | Any parcel name in the place island (odd names, line breaks) |
 | `AURORA_DEMO_BARS=<words>` | Top and bottom bars: islands and dock, Legacy bars, place island, favourites, menus, balance, clock, hidden interface, immersive mode, chat bar autohide / Conversations window only; `profiles` / `fpspresets`: saved graphics fixtures / FPS hover card |
@@ -11566,7 +11566,44 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   buttons show in the bottom right corner (zoom out, zoom in, north up,
   world map). People's own map draws the same marks when its option is on
   (People › Near you › options › "Show the mini-map"); the scenario does
-  not change that setting.
+  not change that setting. With the word `voice` (`mini,marks,voice`), the
+  level friend and the level resident speak in turn, a few words then a
+  pause: the dot of who speaks gets a ring in the colour of the voice
+  outline of the name tags, wider and warmer as the voice gets louder, and
+  it fades when they stop. `AURORA_DEMO_VOICE=speaking` rings our own dot.
+- **`AURORA_DEMO_MAP=mini,prims`**: the mini-map opens over a small estate
+  around the plaza's start point (do not combine with `AURORA_DEMO_POS`).
+  Expect each prim as the ground it covers: north-west, someone's house
+  turned 18 degrees, its floor darker than its walls, the walls as light
+  lines with a door at the north-east corner and a partition, each with a
+  short shadow to the south-east, and its roof as a ghost (a faint fill and
+  a rim) since it is above our head; a long path, a round tower with the
+  longest shadow and two round trees; to the south a box and a disc of
+  ours in cyan and a box of our group in pink; west, a phantom shed, faint
+  and without a shadow; over it all the rim of a 60 m platform in the sky,
+  the map showing through. Turn the camera: the outlines turn with the
+  map and stay sharp; zoom in and out: their rim keeps its width. Map
+  menu › Show: "Scripted objects" adds an orange box south of us,
+  "Physical objects" a green ball north of us, at once; "Objects" hides
+  them all. Walk onto the house's roof (fly up): once we stand on it, it
+  is solid and hides the rooms. The plaza's own objects are ours, so they
+  are cyan. Further west, a cabin of 5 m: its floor and four walls, the
+  east one short for the door, are each too small for the maps alone and
+  are drawn because they are linked into an object that is large. Two
+  meshes are drawn as the ground they cover a moment after the scene
+  holds them (their box until then): south-east, a house around a
+  courtyard open to the south, a U with the map showing in its middle;
+  south-west, the fence of a garden turned 30 degrees, a thin square line
+  with the map showing inside. Zoom far out: the cabin's walls then the
+  fence leave the map, and the house is a box again once it is a few
+  points wide. Fly well above the estate (30 m and more): what is on the
+  ground steps back, greyer and fainter as we climb, and loses its shadow.
+- **`AURORA_DEMO_MAP=mini,zoom:<px>`** (with the other `mini` words, for
+  example `mini,prims,zoom:1024`): the mini-map and the map of People ›
+  Near you open at that many pixels per region (32 to 4096; 256 is one
+  point per metre) for this launch. The wheel, the buttons and the menu
+  still zoom; the saved zoom, which every viewer of the PC shares, is
+  never changed while the word is there.
 - **`AURORA_DEMO_MAP=search:<text>`**: the world map with the search
   already typed (`search:o` lists several demo regions). What to see: in the
   full-frame layout (the default), the suggestions grouped under the search:
@@ -15291,6 +15328,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
+| `AURORA_MAP_PRIMS=shapes` or `alt` | The objects of the mini-maps handed to the interface as triangles at every frame, as before, instead of kept on the GPU |
 | `AURORA_J2K=openjpeg\|aurora-j2k` | Textures decoded by OpenJPEG, or by the Rust decoder before pnj2k |
 | `AURORA_J2K_THREADS=<n>` | Threads a large texture's decode is shared between at most (16; `1` for one thread a texture) |
 | `AURORA_TEXTURE_BC7=0` | Textures never compressed to BC7 |
@@ -15869,6 +15907,16 @@ What the inventory must show with these scenarios:
   scene is in front of a label. Scene: `AURORA_DEMO_TAGS=wall`; cost:
   `r_egui`, `gpu=` and `draws=` of `perf summary` in a crowd
   (`AURORA_DEMO_CROWD=40`, `AURORA_DEMO_POS="129,134"`).
+- **`AURORA_MAP_PRIMS=shapes`**: the outlines of the objects of the
+  mini-map and of the map of People › Near you go to egui as a shape, the
+  triangles in view copied at every frame, as before; by default the
+  renderer keeps them in buffers of its own and a frame carries where they
+  go (`aurora-render/src/ui_kept.rs`). The picture is the same. `alt`: the
+  old way one second in three, `xmode=old` / `xmode=new` at the end of the
+  `perf summary` lines. Compare `r_tessellate`, `r_egui`, `ui_vertices` and
+  the frame time with the map's objects shown, in a busy region seen whole
+  (a wide zoom): the old way copied 61 000 vertices twice a frame there,
+  0.37 ms of each. Scene in demo: `AURORA_DEMO_MAP=mini,prims`.
 - **`AURORA_TEXTURE_SIZING=screen`**: the textures of a face are loaded for
   the diameter of its object on screen times the face's repeats, as before
   the Legacy Viewer's sizing (`scene/texture_importance.rs`: the circle
@@ -18558,6 +18606,26 @@ their grid coordinates (`1000,1003`).
   queues.
 - The demo's remote teleport (`AURORA_DEMO_TP=remote`) writes a timeline
   with its simulated steps only (no simulator: no messages).
+
+### Prims of the mini-map
+
+With `AURORA_PROFILE=1`, one `map prims:` line every 10 s for each map
+that draws its objects (the mini-map, the map of People › Near you):
+the prims outlined around the frame, how many times their outlines were
+redone since the last line, and the longest of those in ms: what it took
+on the frame (the copy of the prims to outline) and away from it (the
+outlines themselves, made by a background job while the map keeps
+drawing the last ones) (`ui/minimap/prims.rs`). Standing still with the
+zoom left alone, expect 0 in a place where nothing large moves: an
+update that changes neither where a prim is, how it is turned, its size
+nor its kind redoes nothing. A prim that moves redoes them at most four
+times a second (40 per line), a zoom or a flight at most ten times a
+second; the footprint of a mesh that has just been made redoes them
+once. The cost of the maps per frame is `u_maps` in `perf summary`: the
+part on the frame must stay well under a millisecond in a busy region.
+The outlines themselves cost the frame nothing: the renderer keeps them
+(`AURORA_MAP_PRIMS` above gives the way before, for a comparison), so
+`ui_vertices` must not grow with the number of prims outlined.
 
 ### Object under the cursor
 
