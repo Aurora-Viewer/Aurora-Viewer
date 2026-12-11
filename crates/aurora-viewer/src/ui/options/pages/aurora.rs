@@ -537,6 +537,11 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         (false, tr!("ui-options-aurora-animation-clock-legacy"), false),
                     ],
                 );
+                cx.toggle(
+                    tr!("ui-options-aurora-match-walk-speed"),
+                    tr!("ui-options-aurora-match-walk-speed-help"),
+                    &field!(match_walk_speed),
+                );
             });
         }
     }

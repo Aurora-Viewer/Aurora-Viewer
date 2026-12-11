@@ -31,6 +31,7 @@
 //! bones), animation asset streaming and per-avatar pose evaluation into
 //! joint palettes (joint world matrices; meshes apply their inverse binds).
 
+mod gait;
 mod ground_sit;
 pub(crate) use ground_sit::lowest_contact;
 pub(super) mod grounding;
@@ -320,6 +321,9 @@ pub struct BoundAnim {
     /// position and rotation bits, `0xff >> (7 - priority)` when keyed.
     signature: Vec<(usize, [u8; 2])>,
     constraints: Vec<PelvisConstraint>,
+    /// The ground speed (m/s) at which this loop's planted foot stays still
+    /// at its authored pace, or None when it does not walk (gait.rs).
+    gait: Option<f32>,
 }
 
 /// How far a pelvis constraint may carry the body. The Legacy Viewer's sum has
@@ -418,6 +422,7 @@ impl BoundAnim {
                     .reduce(f32::max)
             })
             .collect();
+        let gait = gait::natural_speed(&anim, &joints, rig);
         BoundAnim {
             anim,
             joints,
@@ -425,6 +430,7 @@ impl BoundAnim {
             max_priority,
             signature,
             constraints: Vec::new(),
+            gait,
         }
     }
 }
@@ -471,6 +477,11 @@ struct Motion {
     /// by the simulator: it ends on its own.
     internal: bool,
     recovery: Option<legacy_grounding::Recovery>,
+    /// Walk speed matching (gait.rs): the smoothed rate magnitude, and the
+    /// loop time (s) it added to or took from the clock's, kept within one
+    /// loop.
+    gait_rate: f32,
+    gait_phase: f64,
 }
 
 /// Maps wall time to a continuous animation timeline. Re-anchoring keeps the
@@ -566,7 +577,7 @@ impl Motion {
         if !a.looping || a.loop_out == a.duration {
             return stop;
         }
-        let elapsed = stop.saturating_duration_since(self.continuous_activation).as_secs_f64();
+        let elapsed = stop.saturating_duration_since(self.continuous_activation).as_secs_f64() + self.gait_phase;
         let span = f64::from(a.loop_out - a.loop_in);
         // fmod, as setStopTime: reversed loop points give a negative span
         let fraction = if span == 0.0 {
@@ -583,11 +594,14 @@ impl Motion {
     fn local_time(&self, now: Instant) -> f64 {
         let a = &self.anim.anim;
         let start = if a.looping { self.continuous_activation } else { self.activation };
+        // walk speed matching shifts a loop's phase (gait.rs); a one-shot's
+        // stays zero
+        let phase_shift = if a.looping { self.gait_phase } else { 0.0 };
         if let Some(stop) = self.stop.filter(|stop| a.looping && now >= *stop) {
-            let phase = a.local_time(stop.saturating_duration_since(start).as_secs_f64());
+            let phase = a.local_time(stop.saturating_duration_since(start).as_secs_f64() + phase_shift);
             (phase + now.duration_since(stop).as_secs_f64()).min(f64::from(a.duration))
         } else {
-            a.local_time(now.saturating_duration_since(start).as_secs_f64())
+            a.local_time(now.saturating_duration_since(start).as_secs_f64() + phase_shift)
         }
     }
 }
@@ -648,6 +662,15 @@ pub struct Controller {
     pub(super) ik: super::ik::Pose,
     /// LLControlAvatar disables default head / eye motions.
     pub control: bool,
+    /// The avatar's horizontal velocity in its own frame (+X ahead), for
+    /// walk speed matching (gait.rs); None when unknown.
+    pub(super) gait_velocity: Option<Vec3>,
+    /// Match the pace of any walking loop, an animation override's
+    /// included, not only the built-in walk, run and crouch-walk
+    /// (Preferences › Aurora › Animations).
+    pub(super) gait_overrides: bool,
+    /// The animation-clock time walk speed matching last stepped.
+    gait_last: Option<Instant>,
     pub(super) ground: Option<grounding::Frame>,
     pub(super) legacy_ground: Option<grounding::Frame>,
     /// Ownership is the saved option, never the availability of a support hit.
@@ -1065,6 +1088,7 @@ impl Controller {
                     m.continuous_activation = self.animation_clock.map(m.signal.continuous_start);
                     m.activation_real = m.signal.sequence_start;
                     m.continuous_activation_real = m.signal.continuous_start;
+                    m.gait_phase = 0.0;
                 }
             }
         }
@@ -1076,6 +1100,43 @@ impl Controller {
     pub fn set_time_factor(&mut self, factor: f32, now: Instant) {
         let factor = if self.preview_start.is_some() { 1.0 } else { factor };
         self.animation_clock.set_factor(factor, now);
+    }
+
+    /// Walk speed matching (gait.rs, after LLWalkAdjustMotion): step each
+    /// walking loop's rate from the ground speed and advance its phase by
+    /// the difference from the clock. The built-in walk, run and crouch-walk
+    /// (AGENT_WALK_ANIMS, by their signalled UUID) always match, within the
+    /// Second Life viewer's 1.5; any other walking loop, an override's,
+    /// only with `gait_overrides`, within Aurora's limit. Edits, previews,
+    /// the poser and sits keep the authored pace.
+    fn match_gait(&mut self, animation_now: Instant) {
+        // MAX_TIME_DELTA is 2 s; a quarter keeps a hitch from jumping a step
+        let dt = self
+            .gait_last
+            .map_or(0.0, |t| animation_now.saturating_duration_since(t).as_secs_f32())
+            .min(0.25);
+        self.gait_last = Some(animation_now);
+        let frozen = self.sitting || self.preview_start.is_some() || self.poser.is_some() || self.ik.edit.active;
+        let ground = if frozen { None } else { self.gait_velocity };
+        for m in self.motions.iter_mut().filter(|m| m.stop.is_none() && !m.internal) {
+            let Some(natural) = m.anim.gait else {
+                continue;
+            };
+            let built_in = default_motions::walk_adjusted(m.id);
+            let ground = if built_in || self.gait_overrides { ground } else { None };
+            let max = if built_in {
+                gait::BUILT_IN_RATE_MAX
+            } else {
+                gait::OVERRIDE_RATE_MAX
+            };
+            let (magnitude, rate) = gait::step(m.gait_rate, ground, natural, max, dt);
+            m.gait_rate = magnitude;
+            let Some((loop_in, loop_out)) = m.anim.anim.loop_range() else {
+                continue;
+            };
+            let span = f64::from(loop_out - loop_in);
+            m.gait_phase = (m.gait_phase + f64::from(dt) * f64::from(rate - 1.0)).rem_euclid(span);
+        }
     }
 
     /// Motions playing (`avatar summary`, AURORA_PROFILE).
@@ -1117,6 +1178,8 @@ impl Controller {
             motion.weight = 0.0;
             motion.residual = 0.0;
             motion.recovery = None;
+            motion.gait_rate = 1.0;
+            motion.gait_phase = 0.0;
         }
         self.last_eval = None;
     }
@@ -1564,6 +1627,8 @@ impl Controller {
                         weight: 0.0,
                         internal: false,
                         recovery: None,
+                        gait_rate: 1.0,
+                        gait_phase: 0.0,
                     },
                 );
                 self.signals.insert(signal.id, *signal);
@@ -1588,6 +1653,8 @@ impl Controller {
                             weight: 0.0,
                             internal: true,
                             recovery: None,
+                            gait_rate: 1.0,
+                            gait_phase: 0.0,
                         },
                     );
                 }
@@ -1751,6 +1818,9 @@ impl Controller {
         self.legacy_held = blend_native;
         if blend_native && self.legacy_rot.len() != rig.len() {
             self.legacy_rot.clone_from(&self.rot);
+        }
+        if !hold_pose {
+            self.match_gait(animation_now);
         }
         let mut pelvis_steps: Vec<(i32, Vec3)> = Vec::new();
         for m in self.motions.iter_mut().filter(|_| !hold_pose) {

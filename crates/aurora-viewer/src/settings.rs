@@ -1748,6 +1748,11 @@ pub struct Settings {
     /// elapsed time, including late loading and edit release. Off by default:
     /// the Legacy Viewer starts at asset activation and suspends during edits.
     pub synchronize_animations: bool,
+    /// Preferences › Aurora › Animations: an animation override's walk or
+    /// run plays faster or slower with the avatar's ground speed so that its
+    /// feet do not slide (scene/anim/gait.rs), as the Second Life viewer
+    /// does for its own walk only. On by default.
+    pub match_walk_speed: bool,
     /// Preferences › Aurora › Behavior: make, wear and use the Aurora bridge
     /// (`world/bridge.rs`). On by default, as the Legacy Viewer's UseLSLBridge.
     pub use_bridge: bool,
@@ -3233,6 +3238,7 @@ impl Default for Settings {
             classic_hover_tips: false,
             predict_own_motion: false,
             synchronize_animations: false,
+            match_walk_speed: true,
             use_bridge: true,
             sort_received_items: false,
             received_items_since: 0,

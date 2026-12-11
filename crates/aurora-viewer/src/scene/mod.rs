@@ -1108,6 +1108,9 @@ pub struct Scene {
     pub ground_sit_max_height: f32,
     /// Dynamic ground sit's experimental hand, knee and back fits.
     pub ground_sit_experimental_limbs: bool,
+    /// Match an animation override's walk to the ground speed
+    /// (`Settings::match_walk_speed`, anim/gait.rs).
+    pub match_walk_speed: bool,
     /// Verified native Movelock standing pose, not a manually requested seat.
     pub(crate) ground_feet_native_stand: bool,
     /// Current movement input/AO semantics, before simulator velocity arrives.
@@ -2314,6 +2317,7 @@ impl Scene {
             ground_sit_height: false,
             ground_sit_max_height: crate::settings::DEFAULT_GROUND_SIT_HEIGHT,
             ground_sit_experimental_limbs: false,
+            match_walk_speed: true,
             ground_feet_native_stand: false,
             ground_feet_own_moving: false,
             avatar_complexity: HashMap::new(),
@@ -7369,6 +7373,14 @@ impl Scene {
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
+            // walk speed matching (anim/gait.rs): the ground velocity in the
+            // avatar's own frame (LLWalkAdjustMotion's avatar_velocity)
+            motions.gait_velocity = world.objects.get(idx).and_then(|o| {
+                let (_, rot, _) = Self::object_transform(world, idx, now, 0)?;
+                let local = rot.inverse() * Vec3::new(o.velocity.x, o.velocity.y, 0.0);
+                local.is_finite().then_some(local)
+            });
+            motions.gait_overrides = self.match_walk_speed;
             let preview = if owner == world.agent_id && !self.ik_edit.active {
                 world.animation_preview_clock
             } else {
