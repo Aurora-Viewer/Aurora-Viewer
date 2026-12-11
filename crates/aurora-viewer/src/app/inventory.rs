@@ -124,7 +124,12 @@ impl App {
         if !matches!(self.screen, Screen::World) {
             return;
         }
+        let first = START.get().is_none();
         let elapsed = START.get_or_init(Instant::now).elapsed();
+        if first && big.appearance {
+            self.panels.appearance = true;
+            self.panels.inventory = false;
+        }
         if big.toggle > 0.0 {
             let open = ((elapsed.as_secs_f32() / big.toggle) as u64).is_multiple_of(2);
             if open != self.panels.inventory {
@@ -140,6 +145,57 @@ impl App {
                 item.desc = format!("Update {due}");
                 self.world.inventory.server_updated(Vec::new(), vec![item]);
             }
+        }
+        // `menu`: the item menu on nine objects of the loose folder, once
+        // the window has shown them a moment, held open as long as the
+        // window is (a pointer that leaves it does not close it)
+        static MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if big.menu && self.panels.inventory && elapsed.as_secs() >= 4 {
+            let ids: Vec<Uuid> = (0..9_u128)
+                .map(|n| Uuid::from_u128(21_000_000 + n))
+                .filter(|id| self.world.inventory.items.contains_key(id))
+                .collect();
+            if let Some(first) = ids.first().copied() {
+                if !MENU.swap(true, Ordering::Relaxed) {
+                    log::info!("demo inventory menu on {} items", ids.len());
+                }
+                self.inventory_ui.demo_menu_on(first, ids);
+            }
+        }
+        // `wear`: an outfit link made then taken away, as the replies of a
+        // wear and a detach apply them (`remove` of what the reply removed,
+        // nothing for a new link, then the new records)
+        static WEARS: AtomicU64 = AtomicU64::new(0);
+        if let Some(due) = (elapsed.as_millis() as u64).checked_div(big.wear_ms)
+            && WEARS.swap(due, Ordering::Relaxed) != due
+            && let Some(folder) = crate::world::appearance::cof(&self.world.inventory).or(Some(self.world.inventory.root))
+            && let Some(target) = self.world.inventory.items.get(&crate::world::inventory::demo::BIG_LINKED).cloned()
+        {
+            let link_id = Uuid::from_u128(29_000_000);
+            let started = Instant::now();
+            let what = if self.world.inventory.items.contains_key(&link_id) {
+                self.world.inventory.remove(&[link_id]);
+                "taken off"
+            } else {
+                let link = aurora_net::inventory::InvItem {
+                    id: link_id,
+                    parent: folder,
+                    asset_id: target.id,
+                    asset_type: 24,
+                    inv_type: target.inv_type,
+                    name: target.name.clone(),
+                    ..target
+                };
+                self.world.inventory.remove(&[]);
+                self.world.inventory.server_updated(Vec::new(), vec![link]);
+                "worn"
+            };
+            log::info!(
+                "demo inventory {what}: {:.1} ms for {} items in {} folders",
+                started.elapsed().as_secs_f64() * 1000.0,
+                self.world.inventory.items.len(),
+                self.world.inventory.folders.len()
+            );
         }
     }
 

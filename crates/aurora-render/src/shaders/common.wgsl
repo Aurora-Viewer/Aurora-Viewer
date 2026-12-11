@@ -351,6 +351,10 @@ const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
 const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
+// The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
+// eye is over the water, and no rain falls on it. Off, the uniforms are read.
+const FOLD_WATER_ABOVE: bool = false;
+const FOLD_WATER_DRY: bool = false;
 
 fn frame_light_mode_w() -> u32 {
     if (FOLD_FRAME) { return FOLD_LIGHT_MODE_W; }
@@ -1734,6 +1738,7 @@ fn water_fog_view(pos_rel:vec3<f32>,kd:f32)->WaterFog {
 }
 
 fn camera_underwater() -> bool {
+    if (FOLD_WATER_ABOVE) { return false; }
     if(frame_water_air().y > 0.5 || in_reflection_pass()) { return false; }
     let depth = frame.cam_up.w-frame.camera_pos.z;
     // Outside the bounded wake height the side is already known. Ordinary
@@ -2413,48 +2418,80 @@ var<private> layer_sun: vec4<f32> = vec4<f32>(1.0);
 var<private> has_layer_direct: bool;
 var<private> layer_ao: f32 = 1.0;
 // A fiber that misses the foreground guide falls back to the sun's shadow
-// maps at its fragment and to unshadowed local lighting.
+// maps at its fragment (`layer_confidence`), and to the lamps' shadow of the
+// nearest strand in its pixel, then to unshadowed local lighting
+// (`layer_lamp_share`).
 var<private> fiber_direct: bool;
 var<private> layer_confidence: f32;
+var<private> layer_lamp_share: f32;
 
+// How far behind the strand the guide holds another one takes its lamps'
+// shadow whole, and where it takes none of it (m): a hair's depth. And how
+// little it counts beside a texel that is the fragment's own.
+const STRAND_REACH: vec2<f32> = vec2<f32>(0.2, 0.4);
+const STRAND_LEAST: f32 = 1e-3;
+
+// The guide holds two see-through surfaces a pixel: the nearest one in its
+// upper half and, of the rigged ones, the furthest in its lower half
+// (rt_lights.wgsl `cs_layer_direct`): the top a hair hangs before, the
+// strands against a neck. A fragment takes what was traced on the one it
+// is of; one between the two, theirs by how near each is.
 fn read_layer_direct(frag: vec2<f32>, dist: f32) {
-    let size = vec2<i32>(textureDimensions(layer_direct_tex));
+    let size = vec2<i32>(textureDimensions(layer_direct_tex)) / vec2<i32>(1, 2);
     let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
     let f = fract(at);
     var sun = vec4<f32>(0.0);
     var lamps = vec3<f32>(0.0);
     var weights = 0.0;
+    var lamp_weights = 0.0;
+    var lamp_share = 0.0;
     var ao = 0.0;
     var ao_weights = 0.0;
     // The legacy AO buffer is spatially filtered. Filter its samples on this
     // receiver too, including near its edge where the next pixel is the floor.
     let border = select(0, 1, !fiber_direct && frame_misc().x > 0.5 && frame_misc().x < 1.5);
-    for (var y = -border; y <= 1+border; y++) {
-        for (var x = -border; x <= 1+border; x++) {
-            let pos = vec2<i32>(x,y);
-            let q = clamp(base + pos, vec2<i32>(0), size - 1);
-            let packed = textureLoad(layer_direct_tex, q, 0);
-            if (packed.x == 0u || (packed.w != 0u) != fiber_direct) { continue; }
-            let on = layer_on_surface(dist, bitcast<f32>(packed.x));
-            let offset = abs(vec2<f32>(pos) - f);
-            let local = unpack4x8unorm(packed.z);
-            let wide = max(vec2<f32>(0.0), 2.0 - offset);
-            let aw = wide.x * wide.y * on;
-            ao += local.w * aw;
-            ao_weights += aw;
-            let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
-            let w = bilinear.x * bilinear.y * on;
-            sun += unpack4x8unorm(packed.y) * w;
-            lamps += local.rgb * w;
-            weights += w;
+    let side = 2 + 2 * border;
+    let near = side * side;
+    for (var k = 0; k < near + select(0, near, fiber_direct); k++) {
+        // (most fragments lie on the nearest surface)
+        if (k == near && weights > 0.999) { break; }
+        let pos = vec2<i32>(k % side, (k / side) % side) - border;
+        let q = clamp(base + pos, vec2<i32>(0), size - 1) + vec2<i32>(0, select(0, size.y, k >= near));
+        let packed = textureLoad(layer_direct_tex, q, 0);
+        if (packed.x == 0u || ((packed.w & 1u) != 0u) != fiber_direct) { continue; }
+        let there = bitcast<f32>(packed.x);
+        let on = layer_on_surface(dist, there);
+        let offset = abs(vec2<f32>(pos) - f);
+        let local = unpack4x8unorm(packed.z);
+        let wide = max(vec2<f32>(0.0), 2.0 - offset);
+        let aw = wide.x * wide.y * on;
+        ao += local.w * aw;
+        ao_weights += aw;
+        let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
+        let w = bilinear.x * bilinear.y * on;
+        sun += unpack4x8unorm(packed.y) * w;
+        weights += w;
+        // (the second bit: `AURORA_RT_AB`'s `strands` taken out)
+        var strand = 0.0;
+        if (fiber_direct && (packed.w & 2u) == 0u && bilinear.x * bilinear.y > 0.0) {
+            let gap = abs(there - dist);
+            strand = 1.0 - smoothstep(STRAND_REACH.x, STRAND_REACH.y, gap);
+            lamp_share = max(lamp_share, strand);
+            strand *= SCREEN_LAYER_REACH / max(gap, SCREEN_LAYER_REACH);
         }
+        let lw = bilinear.x * bilinear.y * max(on, STRAND_LEAST * strand);
+        lamps += local.rgb * lw;
+        lamp_weights += lw;
+    }
+    layer_lamp_share = max(lamp_share, min(weights, 1.0));
+    if (lamp_weights > 0.0) {
+        layer_lamps = lamps / lamp_weights;
     }
     if (weights > 1e-5) {
         // Transmission is conditional on the sun ray arriving, as it is
         // for the primary shadow history. Keep the shadow factor separate.
         layer_sun = vec4<f32>(sun.rgb / max(sun.w, 1e-6), sun.w / weights);
-        layer_lamps = lamps / weights;
         layer_ao = ao / max(ao_weights, 1e-5);
         has_layer_direct = true;
         layer_confidence = min(weights, 1.0);
@@ -2588,7 +2625,7 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
     if (fiber_direct) {
         // The solid-depth pixel can be the shirt or arm behind a curl. Its
         // lamp visibility stays with that surface even if their depths nearly match.
-        return mix(vec3<f32>(1.0), layer_lamps, layer_confidence);
+        return mix(vec3<f32>(1.0), layer_lamps, layer_lamp_share);
     }
     return mix(layer_lamps, textureLoad(contact_tex, p, 0).gba, traced_room_share);
 }
@@ -4292,16 +4329,20 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         let row=320+c*384;
         let d00=textureLoad(water_ground,vec2<i32>(i.x,row+i.y),0);let d10=textureLoad(water_ground,vec2<i32>(j.x,row+i.y),0);
         let d01=textureLoad(water_ground,vec2<i32>(i.x,row+j.y),0);let d11=textureLoad(water_ground,vec2<i32>(j.x,row+j.y),0);
-        let s00=textureLoad(water_ground,vec2<i32>(i.x,row+128+i.y),0);let s10=textureLoad(water_ground,vec2<i32>(j.x,row+128+i.y),0);
-        let s01=textureLoad(water_ground,vec2<i32>(i.x,row+128+j.y),0);let s11=textureLoad(water_ground,vec2<i32>(j.x,row+128+j.y),0);
         let d=mix(mix(d00,d10,f.x),mix(d01,d11,f.x),f.y);
-        let s=mix(mix(s00,s10,f.x),mix(s01,s11,f.x),f.y);
         // (the long chop's shortest waves are 10 m, the ripples' and the
         // lakes' chop's ~2 m on the whole: a pixel past a fraction of them
         // aliases them)
         let k=select(2.5,0.63,c==0);
         let att=(1.0-smoothstep(0.5,2.0,k*footprint))*w;
         o.offset+=d.xyz*w;
+        // (not read where they have faded out)
+        var s=vec4<f32>(0.0);
+        if(att>0.0){
+            let s00=textureLoad(water_ground,vec2<i32>(i.x,row+128+i.y),0);let s10=textureLoad(water_ground,vec2<i32>(j.x,row+128+i.y),0);
+            let s01=textureLoad(water_ground,vec2<i32>(i.x,row+128+j.y),0);let s11=textureLoad(water_ground,vec2<i32>(j.x,row+128+j.y),0);
+            s=mix(mix(s00,s10,f.x),mix(s01,s11,f.x),f.y);
+        }
         if(!(fine && c==1 && water_fine_on())){o.slope+=s.xy*att;}
         // The fold the whitecaps are cut from, read as a Catmull-Rom spline
         // where a texel spans more than a pixel (the surface's own reading,
@@ -4323,23 +4364,25 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         let near=1.0-smoothstep(texel*0.5,texel*1.5,footprint);
         // (low quality keeps the bilinear one. The spline is read with the
         // foam's, from the foam map, which holds the fold's terms too:
-        // water_fft.rs `pack_fold`)
+        // water_fft.rs `pack_fold`. Only the long chop leaves any foam,
+        // water_fft.rs `linger`: the others' spline is read for their
+        // fold alone, and their foam never)
         var spline=vec4<f32>(0.0);
-        if(fine && water_fx.counts.w>0u){spline=water_fx_ocean_fold_foam(row+256,i,f);}
+        if(fine && water_fx.counts.w>0u && (c==0 || (near>0.0 && att>0.0))){spline=water_fx_ocean_fold_foam(row+256,i,f);}
         if(fine && near>0.0 && water_fx.counts.w>0u){even=mix(jac,spline.xyz,near);}
         o.jacobian+=jac*att;
         o.fold+=even*att;
         // (the foam is the drawn surface's alone, `fine`: the waves' shape
         // and what floats on it do not read it. Low quality takes it
         // bilinear, 4 reads for 16)
-        if(fine){
+        if(fine && c==0){
             var foam=0.0;
             if(water_fx.counts.w>0u){foam=spline.w;}
             else{
                 foam=mix(mix(textureLoad(water_ground,vec2<i32>(i.x,row+256+i.y),0).x,textureLoad(water_ground,vec2<i32>(j.x,row+256+i.y),0).x,f.x),
                     mix(textureLoad(water_ground,vec2<i32>(i.x,row+256+j.y),0).x,textureLoad(water_ground,vec2<i32>(j.x,row+256+j.y),0).x,f.x),f.y);
             }
-            o.foam=max(o.foam,foam*select(att,w,c==0));
+            o.foam=max(o.foam,foam*w);
         }
     }
     return o;

@@ -40,9 +40,9 @@ pub const OPEN_DYSLEXIC: &str = "OpenDyslexic";
 pub const DEFAULT: &str = INTER;
 
 static INTER_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-Regular.ttf");
-pub(crate) static INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
+static INTER_SEMIBOLD_TTF: &[u8] = include_bytes!("../../assets/fonts/Inter-SemiBold.ttf");
 static NOTO_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSans-Regular.ttf");
-pub(crate) static NOTO_SEMIBOLD_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSans-SemiBold.ttf");
+static NOTO_SEMIBOLD_TTF: &[u8] = include_bytes!("../../assets/fonts/NotoSans-SemiBold.ttf");
 static ROBOTO_TTF: &[u8] = include_bytes!("../../assets/fonts/Roboto-Regular.ttf");
 // Roboto has no static SemiBold: Medium is its emphasis weight
 static ROBOTO_MEDIUM_TTF: &[u8] = include_bytes!("../../assets/fonts/Roboto-Medium.ttf");
@@ -51,7 +51,30 @@ static OPEN_DYSLEXIC_OTF: &[u8] = include_bytes!("../../assets/fonts/OpenDyslexi
 static OPEN_DYSLEXIC_BOLD_OTF: &[u8] = include_bytes!("../../assets/fonts/OpenDyslexic-Bold.otf");
 // the LL viewer 26.5's SecondLife-game-control family is based on it
 // (fonts.xml), with the same codepoints
-pub(crate) static PROMPTFONT_TTF: &[u8] = include_bytes!("../../assets/fonts/Promptfont.ttf");
+static PROMPTFONT_TTF: &[u8] = include_bytes!("../../assets/fonts/Promptfont.ttf");
+
+// The embedded faces, read through these accessors only: a static read
+// from several modules (or through the BUILTINS const) was emitted twice
+// in the binary, so each face had two copies. The accessors are const
+// (for the BUILTINS table) and never inlined (so no other codegen unit
+// touches the statics above).
+macro_rules! face_accessor {
+    ($name:ident, $data:ident) => {
+        #[inline(never)]
+        pub(crate) const fn $name() -> &'static [u8] {
+            $data
+        }
+    };
+}
+face_accessor!(inter_regular, INTER_TTF);
+face_accessor!(inter_semibold, INTER_SEMIBOLD_TTF);
+face_accessor!(noto_regular, NOTO_TTF);
+face_accessor!(noto_semibold, NOTO_SEMIBOLD_TTF);
+face_accessor!(roboto_regular, ROBOTO_TTF);
+face_accessor!(roboto_medium, ROBOTO_MEDIUM_TTF);
+face_accessor!(open_dyslexic, OPEN_DYSLEXIC_OTF);
+face_accessor!(open_dyslexic_bold, OPEN_DYSLEXIC_BOLD_OTF);
+face_accessor!(promptfont, PROMPTFONT_TTF);
 
 /// An embedded interface font: its regular face and the face of its
 /// semi-bold texts.
@@ -61,27 +84,29 @@ pub struct Builtin {
     semibold: &'static [u8],
 }
 
-/// The embedded fonts, in the order of the Preferences.
-pub const BUILTINS: [Builtin; 4] = [
+/// The embedded fonts, in the order of the Preferences. A static, not a
+/// const: the const was inlined at every reader, each time with the
+/// faces it points at.
+pub static BUILTINS: [Builtin; 4] = [
     Builtin {
         name: INTER,
-        regular: INTER_TTF,
-        semibold: INTER_SEMIBOLD_TTF,
+        regular: inter_regular(),
+        semibold: inter_semibold(),
     },
     Builtin {
         name: NOTO,
-        regular: NOTO_TTF,
-        semibold: NOTO_SEMIBOLD_TTF,
+        regular: noto_regular(),
+        semibold: noto_semibold(),
     },
     Builtin {
         name: ROBOTO,
-        regular: ROBOTO_TTF,
-        semibold: ROBOTO_MEDIUM_TTF,
+        regular: roboto_regular(),
+        semibold: roboto_medium(),
     },
     Builtin {
         name: OPEN_DYSLEXIC,
-        regular: OPEN_DYSLEXIC_OTF,
-        semibold: OPEN_DYSLEXIC_BOLD_OTF,
+        regular: open_dyslexic(),
+        semibold: open_dyslexic_bold(),
     },
 ];
 
@@ -522,7 +547,7 @@ fn definitions_for(choice: &str, system: &[fallback::SystemFace]) -> egui::FontD
     if let Some(semibold) = semibold {
         let mut face = egui::FontData::from_static(semibold);
         face.tweak.y_offset_factor = optical_center_offset(face.bytes());
-        let semibold_is_noto = same_static(&face, NOTO_SEMIBOLD_TTF);
+        let semibold_is_noto = same_static(&face, noto_semibold());
         defs.font_data.insert(SEMIBOLD.into(), Arc::new(face));
         if let Some(f) = defs.families.get_mut(&semibold_family()) {
             f.insert(0, SEMIBOLD.into());
@@ -661,7 +686,7 @@ fn definitions(mut primary: egui::FontData, system: &[fallback::SystemFace]) -> 
     let row = ttf_parser::Face::parse(primary.bytes(), 0)
         .ok()
         .and_then(|face| fallback::RowMetrics::of(&face));
-    let primary_is_noto = same_static(&primary, NOTO_TTF);
+    let primary_is_noto = same_static(&primary, noto_regular());
     let mut defs = egui::FontDefinitions::default();
     defs.font_data.insert(MAIN.into(), Arc::new(primary));
     if let Some(f) = defs.families.get_mut(&egui::FontFamily::Proportional) {
@@ -672,7 +697,7 @@ fn definitions(mut primary: egui::FontData, system: &[fallback::SystemFace]) -> 
         f.insert(before_icons, MAIN.into());
     }
     if !primary_is_noto {
-        install_fallback(&mut defs, NOTO_FALLBACK, NOTO_TTF, row, shift);
+        install_fallback(&mut defs, NOTO_FALLBACK, noto_regular(), row, shift);
     }
     // the semi-bold family starts as the proportional one: `apply` puts
     // its own face first when it has one
@@ -682,7 +707,7 @@ fn definitions(mut primary: egui::FontData, system: &[fallback::SystemFace]) -> 
     semibold.insert(1.min(semibold.len()), NOTO_SEMIBOLD_FALLBACK.into());
     defs.font_data.insert(
         NOTO_SEMIBOLD_FALLBACK.into(),
-        Arc::new(aligned_fallback(NOTO_SEMIBOLD_TTF, row, shift)),
+        Arc::new(aligned_fallback(noto_semibold(), row, shift)),
     );
     defs.families.insert(semibold_family(), semibold);
     for face in system {
@@ -694,7 +719,7 @@ fn definitions(mut primary: egui::FontData, system: &[fallback::SystemFace]) -> 
     }
     // (after the system faces, which join every family before it)
     defs.font_data
-        .insert(GAME_CONTROL.into(), Arc::new(egui::FontData::from_static(PROMPTFONT_TTF)));
+        .insert(GAME_CONTROL.into(), Arc::new(egui::FontData::from_static(promptfont())));
     defs.families
         .insert(egui::FontFamily::Name(GAME_CONTROL.into()), vec![GAME_CONTROL.into()]);
     defs
@@ -902,7 +927,7 @@ mod tests {
             set_scale(&ctx, 1.0);
         }
         // a static system font: its regular face only, no weight axis
-        install(&ctx, definitions(egui::FontData::from_static(INTER_TTF), &[]));
+        install(&ctx, definitions(egui::FontData::from_static(inter_regular()), &[]));
         assert!(!has_semibold(&ctx));
     }
 
@@ -1018,7 +1043,7 @@ mod tests {
     /// Noto Sans with these system faces: the default font when the
     /// baseline and right-to-left tests below were written.
     fn noto(system: &[fallback::SystemFace]) -> egui::FontDefinitions {
-        definitions(egui::FontData::from_static(NOTO_TTF), system)
+        definitions(egui::FontData::from_static(noto_regular()), system)
     }
 
     /// Text the interface font must draw without a square, script by
@@ -1257,9 +1282,9 @@ mod tests {
             .or_else(|| defaults.families.get(&egui::FontFamily::Proportional));
         let own = own.into_iter().flatten();
         let mut embedded: Vec<&[u8]> = own.filter_map(|name| defaults.font_data.get(name)).map(|d| d.bytes()).collect();
-        embedded.extend([b.regular, NOTO_TTF]);
+        embedded.extend([b.regular, noto_regular()]);
         if *family == semibold_family() {
-            embedded.extend([b.semibold, NOTO_SEMIBOLD_TTF]);
+            embedded.extend([b.semibold, noto_semibold()]);
         }
         let faces: Vec<_> = embedded
             .into_iter()

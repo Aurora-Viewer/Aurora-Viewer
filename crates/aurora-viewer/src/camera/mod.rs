@@ -688,6 +688,15 @@ impl Camera {
         self.focus_on_avatar
     }
 
+    /// The camera has left our avatar: locked on something else (alt-camera
+    /// on land, on an object, on another resident), flying free, or the
+    /// photo window's free camera. Locked on our own avatar, the view that
+    /// turns around us, it has not: the mini-map then stays on the avatar.
+    pub fn away_from_avatar(&self) -> bool {
+        let own = (!self.own.is_nil()).then_some(self.own);
+        self.flycam.is_some() || self.free.is_some() || (!self.focus_on_avatar && own.is_some() && self.focus_object != own)
+    }
+
     pub fn mouselook(&self) -> bool {
         self.mode == CameraMode::Mouselook
     }
@@ -4733,6 +4742,27 @@ mod tests {
         for _ in 0..300 {
             cam.update(w, s, &frame(1.0 / 60.0));
         }
+    }
+
+    /// The mini-map follows the camera once it has left our avatar: locked
+    /// on land or flying free, not while it turns around ourselves.
+    #[test]
+    fn the_camera_is_away_once_it_is_locked_elsewhere_or_flies() {
+        let s = CameraSettings::default();
+        let mut w = world_at(Vec3::new(128.0, 128.0, 25.0));
+        w.agent_id = Uuid::from_u128(7);
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        assert!(!cam.away_from_avatar(), "the follow camera");
+        cam.unlock_view(&mut w.agent, &s);
+        assert!(!cam.focus_on_avatar() && !cam.away_from_avatar(), "alt-camera on ourselves");
+        let ray = (cam.position, Vec3::X);
+        cam.alt_focus(Vec3::new(180.0, 128.0, 22.0), None, ray, &mut w.agent, &s);
+        assert!(cam.away_from_avatar(), "alt-camera on land");
+        let mut cam = Camera::default();
+        settle(&mut cam, &mut w, &s);
+        cam.start_free(&mut w.agent, &s);
+        assert!(cam.away_from_avatar(), "the photo window's free camera");
     }
 
     #[test]

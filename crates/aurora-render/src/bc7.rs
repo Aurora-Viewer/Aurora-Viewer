@@ -77,26 +77,48 @@ pub fn encode_opaque(mips: &[(u32, u32, Vec<u8>)]) -> Chain {
         .collect()
 }
 
-/// The chain encoded with `settings`, unless a level comes out harmed. Every
-/// level is checked, not only the first: what is on screen is most often a
-/// reduced level, and the reduced levels are the harder ones (more detail
-/// per block). Level 0 first, which settles most refusals at once.
+/// Reduced levels pack more detail per block and often fail the quality
+/// check. Try one that is cheap to encode but still checked by `harmed`.
+fn probe_level(mips: &[(u32, u32, Vec<u8>)]) -> Option<usize> {
+    const MAX_SIDE: u32 = 128;
+    let (w, h, _) = mips.first()?;
+    if (*w).max(*h) <= MAX_SIDE {
+        return None;
+    }
+    mips.iter().position(|(w, h, _)| {
+        (*w).max(*h) <= MAX_SIDE && w.is_multiple_of(4) && h.is_multiple_of(4) && (*w as usize / 4) * (*h as usize / 4) >= MIN_BLOCKS
+    })
+}
+
+/// One failed level rules out this profile. On success, keep the probe's
+/// blocks in their original position and check every other level as usual.
 fn try_chain(settings: &bc7::EncodeSettings, mips: &[(u32, u32, Vec<u8>)], alpha: bool) -> Option<Chain> {
     let mut out = Vec::with_capacity(mips.len());
-    for (w, h, rgba) in mips {
-        let mut blocks = encode_level(settings, *w, *h, rgba);
-        if alpha && !mend_alpha_ends(rgba, &mut blocks, *w as usize, *h as usize) {
-            return None;
+    let rest = if let Some(i) = probe_level(mips) {
+        let tested = checked_level(settings, &mips[i], alpha)?;
+        for level in &mips[..i] {
+            out.push(checked_level(settings, level, alpha)?);
         }
-        if !alpha {
-            seal_opaque(&mut blocks);
-        }
-        if harmed(rgba, &blocks, *w, *h, alpha) {
-            return None;
-        }
-        out.push((*w, *h, blocks));
+        out.push(tested);
+        &mips[i + 1..]
+    } else {
+        mips
+    };
+    for level in rest {
+        out.push(checked_level(settings, level, alpha)?);
     }
     Some(out)
+}
+
+fn checked_level(settings: &bc7::EncodeSettings, (w, h, rgba): &(u32, u32, Vec<u8>), alpha: bool) -> Option<(u32, u32, Vec<u8>)> {
+    let mut blocks = encode_level(settings, *w, *h, rgba);
+    if alpha && !mend_alpha_ends(rgba, &mut blocks, *w as usize, *h as usize) {
+        return None;
+    }
+    if !alpha {
+        seal_opaque(&mut blocks);
+    }
+    (!harmed(rgba, &blocks, *w, *h, alpha)).then_some((*w, *h, blocks))
 }
 
 /// Sets the alpha of every mode 6 block to 255. The encoder, told to ignore
@@ -476,6 +498,38 @@ mod tests {
         v ^= v >> 15;
         v = v.wrapping_mul(0x2C1B_3C6D);
         (v >> 24) as u8
+    }
+
+    #[test]
+    fn probing_a_reduced_level_preserves_every_block_in_order() {
+        for alpha in [false, true] {
+            let rgba = image(512, 256, |x, y| [(x / 2) as u8, y as u8, 90, if alpha { 180 } else { 255 }]);
+            let mips = build_mips(512, 256, rgba, 16);
+            assert_eq!(probe_level(&mips), Some(2));
+            assert_eq!(probe_level(&mips[2..]), None);
+            let settings = bc7::EncodeSettings {
+                channels: if alpha { 4 } else { 3 },
+                ..bc7::opaque_ultra_fast_settings()
+            };
+            let ordered: Option<Chain> = mips.iter().map(|level| checked_level(&settings, level, alpha)).collect();
+            let chain = try_chain(&settings, &mips, alpha).expect("smooth texture");
+            assert_eq!(chain, ordered.expect("level order"));
+        }
+    }
+
+    #[test]
+    fn one_bad_level_before_at_or_after_the_probe_refuses_the_chain() {
+        let rgba = image(256, 256, |_, _| [80, 90, 100, 255]);
+        let mut mips = build_mips(256, 256, rgba, 16);
+        assert_eq!(probe_level(&mips), Some(1));
+        assert!(encode_chain(&mips, false).is_some());
+        for i in 0..3 {
+            let (w, h, pixels) = &mut mips[i];
+            let noise = image(*w, *h, |x, y| [hash(x, y, 0), hash(x, y, 1), hash(x, y, 2), 255]);
+            let original = std::mem::replace(pixels, noise);
+            assert!(encode_chain(&mips, false).is_none(), "level {i}");
+            mips[i].2 = original;
+        }
     }
 
     #[test]

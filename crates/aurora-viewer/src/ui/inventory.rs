@@ -905,6 +905,13 @@ pub struct InventoryUi {
     pub(super) column_fit: aurora::ColumnFit,
     fetch_poll: Option<std::time::Instant>,
     fetch_generation: Option<(Uuid, u64, bool, bool, bool)>,
+    /// The search walk's inventory generation and request queue length
+    /// (`request_search`): while a load runs, the walk is redone only when
+    /// one of them moved, or once a second.
+    fetch_walked: Option<(u64, usize)>,
+    /// The last `load_tree` walk: its root, inventory generation, request
+    /// queue length and time.
+    tree_walked: Option<(Uuid, u64, usize, std::time::Instant)>,
     /// The clipboard's folders were all loaded at this inventory generation.
     clipboard_loaded: Option<(u64, Vec<Uuid>)>,
     pub ui_id: Uuid,
@@ -1374,6 +1381,15 @@ impl InventoryUi {
         self.reveal_path.clear();
     }
 
+    /// AURORA_DEMO_INVENTORY's `menu`: the item menu of `first`, open on a
+    /// selection of `ids`, as a right click on a selected row leaves it.
+    pub fn demo_menu_on(&mut self, first: Uuid, ids: Vec<Uuid>) {
+        self.selection = ids.into_iter().collect();
+        self.selected = Some(first);
+        self.row_menu = Some((first, egui::pos2(300.0, 300.0)));
+        self.background_menu = false;
+    }
+
     /// Demo: `id` selected and scrolled to in the folder that holds it.
     pub fn demo_reveal(&mut self, id: Uuid) {
         self.selection.clear();
@@ -1397,6 +1413,18 @@ impl InventoryUi {
         };
         self.filters_initialized = true;
         self.filters_open = true;
+    }
+
+    /// Demo (`AURORA_DEMO_INVENTORY=recent-date-cleared`): the creation
+    /// date filter of the tab shown, and a search typed.
+    pub fn demo_age_filter(&mut self, age: view::Age, hours: u32, search: &str) {
+        self.filters = view::Filters {
+            age,
+            hours,
+            ..view::Filters::default()
+        };
+        self.filters_initialized = true;
+        self.search = search.to_owned();
     }
 
     /// show_item_original: clear filters, expand ancestors, select and scroll to the original.
@@ -1697,6 +1725,32 @@ impl InventoryUi {
             }
         }
     }
+    /// The search field's clear button. Typed text goes alone: the filters
+    /// stay, the creation date included (#5494), as Firestorm keeps them
+    /// (LLPanelMainInventory::onClearSearch, FIRE-5160 "Don't reset inventory
+    /// filter when clearing search term", indra/newview/llpanelmaininventory.cpp).
+    /// Firestorm is followed over Alchemy and the Second Life viewer, whose
+    /// onClearSearch also resets the types and the links: a filter set on
+    /// purpose should outlive a search. Find links mode gives back the
+    /// filters it set aside. With nothing typed, the button (shown while a
+    /// filter is on) resets the filters, as the finder's Reset does.
+    pub(crate) fn clear_search_field(&mut self) {
+        if self.links_filter.take().is_some() {
+            self.restore_saved_filters();
+        } else if !self.search.is_empty() {
+            self.search.clear();
+        } else {
+            // The tab's own defaults: the Worn tab leaves the links out.
+            self.filters = view::Filters::for_tab(self.tab);
+            self.saved_filters = None;
+            if self.advanced {
+                // Clearing empties the rules; the window stays in advanced mode.
+                self.filters.smart = Some(Default::default());
+                self.active_smart = None;
+                self.similar = false;
+            }
+        }
+    }
     /// Show a saved smart search (`id`) or an unsaved query (None) in this
     /// window, over the whole inventory.
     pub(crate) fn open_smart(&mut self, id: Option<u64>, query: smart::SmartQuery) {
@@ -1754,6 +1808,8 @@ impl InventoryUi {
         self.tab_filters[self.tab.min(4)] = next;
         self.tab = tab;
         self.fetch_generation = None;
+        self.fetch_walked = None;
+        self.tree_walked = None;
     }
     /// The list is the flattened result tree, drawn row by row in sight only
     /// (`search_scroll`): a search or a filter, and every tab but the plain
@@ -2144,15 +2200,12 @@ fn item_row(
         let worn = facts.worn_label(inv, *id);
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
-        let mut label = super::widgets::name_with_suffix(shown, "", font_id.clone(), p.ink);
+        let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
         if worn.is_some()
             && let Some(section) = label.sections.first_mut()
         {
             super::widgets::embolden(ui, &mut section.format);
         }
-        let name = worn
-            .filter(|_| super::widgets::faux_bold_offset(ui).is_some())
-            .map(|_| ui.painter().layout_no_wrap(shown.to_owned(), font_id, p.ink));
         // The same worn tag as Aurora's rows and Appearance, before the rights.
         let tag = worn.map(|worn| (p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
@@ -2163,7 +2216,14 @@ fn item_row(
         }
         let r = ui
             .push_id(("inv_item", it.id), |ui| {
-                super::widgets::inventory_item_label_tagged(ui, label, st.selection.contains(id), egui::Sense::click_and_drag(), name, tag)
+                super::widgets::inventory_item_label_tagged(
+                    ui,
+                    label,
+                    st.selection.contains(id),
+                    egui::Sense::click_and_drag(),
+                    worn.is_some(),
+                    tag,
+                )
             })
             .inner;
         ui.set_opacity(opacity);
@@ -2282,7 +2342,7 @@ fn folder_row(
             let text = aurora_i18n::tr!("inventory-pill-protected");
             (p, text, super::widgets::reserve_row_tag(ui, &mut job, text, p), false)
         });
-        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, None, tag);
+        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag);
         ui.set_opacity(opacity);
         if folder_response(ui, p, inv, id, r, Some(lead), open, state, prefs, facts, actions).double_clicked() && (branches || flat) {
             *open = !*open;
@@ -2391,7 +2451,7 @@ fn folder_window_contents(
     if filtered {
         request_search(inv, root, st, prefs);
     } else if st.fetch_all {
-        st.fetch_all = !rules::request_tree(inv, root);
+        load_tree(inv, root, st);
     }
     if filtered {
         st.view.search(
@@ -2622,6 +2682,18 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     {
         return;
     }
+    // A load still running: walk again only when a reply moved the tree or
+    // emptied a request slot. The walk visits every folder of the scope
+    // (17,000 on a large account), and a folder that never loads (too big,
+    // the Marketplace's) kept it going four times a second. Once a second
+    // whatever happens, for a read that failed and is asked again.
+    if st.fetch_all
+        && st.fetch_generation == Some(key)
+        && st.fetch_walked == Some((inv.generation, inv.queue.len()))
+        && st.fetch_poll.is_some_and(|poll| poll.elapsed() < std::time::Duration::from_secs(1))
+    {
+        return;
+    }
     // Same bounded FetchInventoryDescendents2 batches as request_tree, with
     // explicit search scopes. Hidden trash/outfit subtrees aren't fetched.
     let mut todo = if received {
@@ -2660,6 +2732,7 @@ fn request_search(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi, prefs: 
     }
     st.fetch_all = !complete;
     st.fetch_generation = Some(key);
+    st.fetch_walked = Some((inv.generation, inv.queue.len()));
     st.fetch_poll = Some(std::time::Instant::now());
 }
 
@@ -3044,7 +3117,7 @@ fn list_scope(inv: &mut Inventory, st: &mut InventoryUi, prefs: &InventoryPrefer
     } else if !filtered && st.fetch_all && !st.scope.is_nil() {
         // a folder window loads its whole tree when an operation asks (the
         // main window does it for the root in `show`)
-        st.fetch_all = !rules::request_tree(inv, root);
+        load_tree(inv, root, st);
     } else if filtered {
         request_search(inv, root, st, prefs);
         st.view.search(
@@ -3317,8 +3390,24 @@ fn inventory_contents(
 /// search scopes.
 fn fetch_whole_inventory(inv: &mut Inventory, st: &mut InventoryUi) {
     if st.fetch_all && st.search.trim().is_empty() && !st.filters.active() && st.links_filter.is_none() && st.tab == 0 {
-        st.fetch_all = !rules::request_tree(inv, inv.root);
+        let root = inv.root;
+        load_tree(inv, root, st);
     }
+}
+
+/// `rules::request_tree` while a window loads its whole tree, walked again
+/// only when it can find something new: a reply that changed the inventory,
+/// a request slot freed, another root, or a second gone by (a failed read
+/// asked again). It walked every folder each frame before, 17,000 on a large
+/// account, for as long as one folder stayed unloaded.
+fn load_tree(inv: &mut Inventory, root: Uuid, st: &mut InventoryUi) {
+    if st.tree_walked.is_some_and(|(at, generation, queued, when)| {
+        at == root && generation == inv.generation && queued == inv.queue.len() && when.elapsed() < std::time::Duration::from_secs(1)
+    }) {
+        return;
+    }
+    st.fetch_all = !rules::request_tree(inv, root);
+    st.tree_walked = Some((root, inv.generation, inv.queue.len(), std::time::Instant::now()));
 }
 
 /// The additional window first opens on the left of the main one, so that
@@ -4402,6 +4491,47 @@ mod tests {
         let mut prefs = restored;
         remember_recent_filters(&mut next, &mut prefs);
         assert_eq!(prefs.filters_for(RECENT_TAB), &view::Filters::default());
+    }
+
+    #[test]
+    fn clearing_the_search_keeps_the_creation_date_filter() {
+        // #5494: "newer than 250 days" on Recent, a search, its text cleared.
+        let mut prefs = InventoryPreferences::default();
+        let mut st = InventoryUi::default();
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        st.filters.age = view::Age::Newer;
+        st.filters.hours = 250 * 24;
+        st.filters.types = 1 << 6;
+        let set = st.filters.clone();
+        remember_recent_filters(&mut st, &mut prefs);
+        st.search = "hat".into();
+        st.clear_search_field();
+        assert!(st.search.is_empty());
+        assert_eq!(st.filters, set, "only the typed text goes");
+        remember_recent_filters(&mut st, &mut prefs);
+        assert_eq!(prefs.filters_for(RECENT_TAB), &set, "and the next session keeps it");
+
+        // Back from another tab, the window still shows it.
+        set_tab(&mut st, &prefs, 0);
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters, set);
+
+        // Find links: clearing gives back the filters it set aside.
+        set_tab(&mut st, &prefs, 0);
+        st.filters.age = view::Age::Older;
+        st.filters.hours = 48;
+        let main = st.filters.clone();
+        st.find_links(Uuid::from_u128(8100));
+        assert_eq!(st.filters.links, view::Links::Only);
+        st.clear_search_field();
+        assert_eq!(st.filters, main);
+        assert!(st.links_filter.is_none());
+
+        // Nothing typed: the button clears the filters, as the finder's Reset.
+        st.clear_search_field();
+        assert_eq!(st.filters, view::Filters::default());
+        set_tab(&mut st, &prefs, RECENT_TAB);
+        assert_eq!(st.filters, set, "on its own tab only");
     }
 
     #[test]
@@ -6847,7 +6977,8 @@ mod tests {
                         frame(&mut st, vec![]);
                     }
                     assert!(st.search.is_empty());
-                    assert_eq!(st.filters.active(), keep_filter && keyboard);
+                    // the clear button takes the text alone, like the keys (#5494)
+                    assert_eq!(st.filters.active(), keep_filter);
                     assert_eq!(st.selection, HashSet::from([id(target)]));
                     assert!(
                         st.visible.contains(&id(target)),
@@ -7071,6 +7202,11 @@ mod tests {
             st.filters.types = 1 << 6;
             frame(&mut st, &mut prefs, vec![]);
             let clear_pos = field.right_center() - egui::vec2(14.0, 0.0);
+            frame(&mut st, &mut prefs, pointer(clear_pos, true));
+            frame(&mut st, &mut prefs, pointer(clear_pos, false));
+            // the text goes, the filter stays (#5494); a second press, the
+            // field empty, clears the filter
+            assert!(st.search.is_empty() && st.filters.active());
             frame(&mut st, &mut prefs, pointer(clear_pos, true));
             let output = frame(&mut st, &mut prefs, pointer(clear_pos, false));
             assert!(st.search.is_empty() && !st.filters.active());
