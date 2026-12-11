@@ -144,7 +144,9 @@ pub fn on_vr_step(watch: fn(bool)) {
 }
 
 /// The VR step of `Renderer::new` while it lives: from OpenXR's start to
-/// the graphics card opened through it; over when dropped, on every path.
+/// the graphics card opened through it and the runtime's eye size read;
+/// over when dropped, on every path but a panic, which ends the start there
+/// as a crash would.
 pub(crate) struct VrStep(());
 
 impl VrStep {
@@ -158,9 +160,19 @@ impl VrStep {
 
 impl Drop for VrStep {
     fn drop(&mut self) {
-        if let Some(watch) = VR_STEP.get() {
-            watch(false);
+        // unwinding from a panic in the step: the mark stays, or the next
+        // start would try the runtime again and panic the same way
+        if !std::thread::panicking() {
+            vr_step_over();
         }
+    }
+}
+
+/// The VR step is over: also said by a renderer start whose panic was
+/// caught and the run goes on (`device_lost::start_guarded`).
+pub(crate) fn vr_step_over() {
+    if let Some(watch) = VR_STEP.get() {
+        watch(false);
     }
 }
 

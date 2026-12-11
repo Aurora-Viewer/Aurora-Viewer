@@ -583,13 +583,12 @@ pub fn vr_start(on: bool) {
 }
 
 /// Once per session: the Windows watcher and the next start may both look
-/// at it, and only the one that takes the step's mark away writes the
-/// crash's, or a start that used it would be followed by another.
+/// at it, and only the one that moves the step's mark out writes the
+/// crash's, or a start that used it would be followed by another. One
+/// rename, so a start that looks meanwhile always finds one of the two.
 fn note_vr_start(dir: &Path) {
-    if std::fs::remove_file(dir.join(VR_START_ON)).is_ok()
-        && let Some(root) = dir.parent()
-    {
-        let _ = std::fs::write(root.join(VR_START_CRASH), []);
+    if let Some(root) = dir.parent() {
+        let _ = std::fs::rename(dir.join(VR_START_ON), root.join(VR_START_CRASH));
     }
 }
 
