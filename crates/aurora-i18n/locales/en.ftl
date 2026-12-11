@@ -14480,6 +14480,8 @@ poser-stopped-status = Stopped · { $count ->
    *[other] { $count } edited joints
     }
 poser-t-pose = T-pose
+poser-starting-point = Set as starting point
+poser-starting-point-tip = This pose becomes the one resets return to, and no joint counts as edited. Saves still keep every change since posing started.
 poser-start = Start posing
 poser-photo-notice = Only you can see these poses. To show a pose to others, upload it as an animation.
 poser-visible-you = Visible to you only
@@ -14730,10 +14732,16 @@ poser-tip-sliders-show-detail = Show a slider for each axis.
 poser-tip-sliders-hide = Fine-tune
 poser-tip-sliders-hide-detail = Hide the sliders.
 poser-tip-reset = Reset joint
-poser-tip-reset-detail = Shift+click resets the whole pose. Ctrl+Z undoes either.
+poser-tip-reset-detail = Shift+click resets the whole pose, Ctrl+click the open tab's joints. Ctrl+Z undoes any.
 poser-tip-reset-joint = Reset { $joint }
 poser-tip-reset-pose = Reset the whole pose
 poser-tip-reset-pose-detail = Every joint goes back to where it started. Ctrl+Z undoes it.
+poser-tip-reset-group-detail = The open tab's joints go back to where they started. Ctrl+Z undoes it.
+poser-reset-body = Reset the body
+poser-reset-face = Reset the face
+poser-reset-hands = Reset the hands
+poser-reset-misc = Reset the other bones
+poser-reset-physics = Reset the physics joints
 poser-options-closing = When the window closes
 poser-options-stop = Stop posing
 poser-options-confirm-close = Ask before losing the pose

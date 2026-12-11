@@ -14485,6 +14485,8 @@ poser-stopped-status = Arrêté · { $count ->
    *[other] { $count } articulations modifiées
     }
 poser-t-pose = Pose en T
+poser-starting-point = Définir comme point de départ
+poser-starting-point-tip = Cette pose devient celle où ramènent les réinitialisations, et plus aucune articulation n'est modifiée. Les enregistrements gardent tous les changements depuis le début de la pose.
 poser-start = Démarrer la pose
 poser-photo-notice = Vous seul voyez ces poses. Pour montrer une pose aux autres, importez-la comme animation.
 poser-visible-you = Visible par vous seul
@@ -14735,10 +14737,16 @@ poser-tip-sliders-show-detail = Afficher un curseur pour chaque axe.
 poser-tip-sliders-hide = Réglage fin
 poser-tip-sliders-hide-detail = Masquer les curseurs.
 poser-tip-reset = Réinitialiser l'articulation
-poser-tip-reset-detail = Maj+clic réinitialise toute la pose. Ctrl+Z annule l'un ou l'autre.
+poser-tip-reset-detail = Maj+clic réinitialise toute la pose, Ctrl+clic les articulations de l'onglet ouvert. Ctrl+Z annule chacun.
 poser-tip-reset-joint = Réinitialiser { $joint }
 poser-tip-reset-pose = Réinitialiser toute la pose
 poser-tip-reset-pose-detail = Chaque articulation revient à sa position de départ. Ctrl+Z l'annule.
+poser-tip-reset-group-detail = Les articulations de l'onglet ouvert reviennent à leur départ. Ctrl+Z l'annule.
+poser-reset-body = Réinitialiser le corps
+poser-reset-face = Réinitialiser le visage
+poser-reset-hands = Réinitialiser les mains
+poser-reset-misc = Réinitialiser les autres os
+poser-reset-physics = Réinitialiser les articulations physiques
 poser-options-closing = À la fermeture de la fenêtre
 poser-options-stop = Arrêter la pose
 poser-options-confirm-close = Demander avant de perdre la pose

@@ -706,7 +706,7 @@ impl Editor {
                         }
                         current.locks.remove(&bone);
                     }
-                    current.keep_offsets(&world.avatar_lib.rig, &session.base);
+                    current.keep_offsets(&world.avatar_lib.rig, &session.capture);
                 }
             }
             self.refresh = true;

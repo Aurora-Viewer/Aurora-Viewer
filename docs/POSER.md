@@ -54,8 +54,8 @@ this one; Reset acts on all of them, as in the full window.
 - **Last row**, three groups of one kind each: picking (markers Always or
   On hover, Ctrl + click body parts, Ctrl + click avatars), going back
   (undo, redo, reset) and files (Save, Load, Upload). The reset greys out
-  when it would change nothing; its tip names the joint; with Shift it
-  resets the whole pose. Save is a small form: the name, BVH, pelvis,
+  when it would change nothing; its tip names the joint; with Ctrl it
+  resets the open tab's joints, with Shift the whole pose. Save is a small form: the name, BVH, pelvis,
   priority, Save to the library, and Save as… (the file chosen in the
   system dialog). Load lists the library, with the load mode in a submenu
   and Open file.
@@ -199,14 +199,25 @@ non-root displacement is retargeted through joint rotations.
 
 The joint's header holds its own actions: the world pin (lit while locked),
 Mirror (copies the joint to its counterpart) and Reset joint. The **Whole
-pose** group holds Flip, Left → right, Right → left, T-pose and Reset all.
+pose** group holds the open tab's reset (Reset the body, the face, the
+hands, the other bones or the physics joints), Flip, Left → right,
+Right → left, T-pose, Reset all and Set as starting point. The tab's reset takes back every joint
+of the tab, shown or not, and keeps the rest of the pose: a face redone
+without losing the body (Aurora's own, after Anamnesis's Reset Body and
+Reset Expression). Ctrl + click on a joint's reset button does the same.
+**Set as starting point** makes the pose as it is the one every reset
+returns to: no joint counts as edited from there, and the markers lose their
+violet dots. Saves, exports and loads still measure from the pose captured
+when posing started, so a save keeps every change; a T-pose starts from that
+capture too. It is not an undo step (the pose does not change); greyed out
+while no joint is edited (Aurora's own, after Anamnesis's Update baseline).
 Mirror on the Side selector mirrors ongoing edits. The hand presets
 Relaxed, Fist, Open, Point and Pinch follow the Side selector. Undo/redo is independent per subject and retains 64 checkpoints;
 a continuous drag creates one checkpoint. The title bar's curved arrows undo
 and redo, as do Ctrl+Z and Ctrl+Y (or Ctrl+Shift+Z), unless a text field has
 the keyboard or the build tools' window is in front of the poser's (their
-Undo then). Gestures bound to these keys wait while the poser is open. Reset joint / Reset all restore
-the captured initial channels. T-pose restores the rig's neutral rotations.
+Undo then). Gestures bound to these keys wait while the poser is open. Reset joint, the tab's reset and
+Reset all restore the captured initial channels. T-pose restores the rig's neutral rotations.
 
 Stop releases a subject's pose while retaining its edits for Start. Closing
 stops posing by default; disable that setting to keep poses with the window
