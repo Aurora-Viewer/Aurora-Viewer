@@ -285,7 +285,8 @@ fn new_menu(
     let (to, in_all) = st.new_folder_target(inv, super::base(inv, st), Some(layout));
     let enabled = st.pending.is_none() && rules::destination(inv, to);
     // outside the explorer, its new folder on the All tab, as doCreate
-    context::new_menu(ui, p, to, enabled, in_all, st, prefs, actions);
+    let purchases = crate::world::purchases::holds(inv, to);
+    context::new_menu(ui, p, to, enabled, purchases, in_all, st, prefs, actions);
 }
 
 /// The "Sort" menu: the order, Collapse / Expand for the tree, what the

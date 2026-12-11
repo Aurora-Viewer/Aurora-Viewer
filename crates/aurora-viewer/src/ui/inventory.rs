@@ -2599,6 +2599,7 @@ fn status(
                 p,
                 to,
                 st.pending.is_none() && rules::destination(inv, to),
+                crate::world::purchases::holds(inv, to),
                 in_all,
                 st,
                 prefs,
