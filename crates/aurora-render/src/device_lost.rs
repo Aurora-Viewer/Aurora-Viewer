@@ -264,14 +264,18 @@ struct Work {
     /// The newest submission the GPU finished and its time.
     finished: Option<(Submission, Instant)>,
     /// The submissions not seen finished yet, oldest first, each with its
-    /// time; at most [`OUTSTANDING_MAX`], the oldest kept: it is the one
-    /// that says how long the GPU went without finishing anything.
+    /// time; at most [`OUTSTANDING_MAX`]. Past it the last entry stands for
+    /// every submission since its own: it takes the newest one's token and
+    /// keeps its own time, so that no unfinished work goes uncounted.
     outstanding: std::collections::VecDeque<(Submission, Instant)>,
-    /// The last time wgpu handed over its news of finished work: the end of
-    /// a `queue.submit` (which polls the device and runs the callbacks of
-    /// the work done, wgpu-core 30 `Queue::submit`) or of a poll. A
-    /// submission still outstanding then was really unfinished then, not
-    /// only waiting for its news.
+    /// The start of the last wgpu call that handed over its news of
+    /// finished work: a `queue.submit` (which polls the device and runs the
+    /// callbacks of the work done, wgpu-core 30 `Queue::submit`) or a poll,
+    /// a timed-out wait included. The call read the GPU's progress after it
+    /// began, so a submission still outstanding after it was really
+    /// unfinished at that time, not only waiting for its news; the time it
+    /// returned would count a call that blocked, or a thread paused in it,
+    /// as the GPU's.
     checked: Option<Instant>,
 }
 
@@ -286,6 +290,8 @@ impl Work {
         self.submitted = Some((submission, now));
         if self.outstanding.len() < OUTSTANDING_MAX {
             self.outstanding.push_back((submission, now));
+        } else if let Some(last) = self.outstanding.back_mut() {
+            last.0 = submission;
         }
         submission
     }
@@ -307,10 +313,16 @@ impl Work {
             (Some((s, _)), Some((f, _))) => f.token >= s.token,
             _ => false,
         };
-        // how long the oldest unfinished submission had been in the GPU's
-        // hands, as of the last news of finished work that still left it out
+        // how long the GPU had gone without finishing anything, as of the
+        // last news of finished work that still left a submission out: from
+        // the oldest unfinished submission, or from the last finish when
+        // that came later (a GPU working through a queue of slow frames
+        // has not stalled)
         let stalled = match (self.outstanding.front(), self.checked) {
-            (Some((_, at)), Some(checked)) => checked.saturating_duration_since(*at),
+            (Some((_, at)), Some(checked)) => {
+                let since = self.finished.map_or(*at, |(_, done)| done.max(*at));
+                checked.saturating_duration_since(since)
+            }
             _ => Duration::ZERO,
         };
         hang_or_fault(
@@ -425,11 +437,11 @@ impl DeviceLost {
         }
     }
 
-    /// wgpu just handed over its news of finished work (a submit or a poll
-    /// returned): see [`Work::checked`].
-    fn checked(&self) {
+    /// wgpu just handed over its news of finished work, in a submit or a
+    /// poll that began at `began`: see [`Work::checked`].
+    fn checked(&self, began: Instant) {
         if let Ok(mut w) = self.work.lock() {
-            w.checked = Some(Instant::now());
+            w.checked = Some(w.checked.map_or(began, |c| c.max(began)));
         }
     }
 
@@ -454,8 +466,9 @@ pub fn submit_tracked(
     commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
 ) -> wgpu::SubmissionIndex {
     let submission = lost.submitting(frame);
+    let began = Instant::now();
     let index = queue.submit(commands);
-    lost.checked();
+    lost.checked(began);
     let lost = lost.clone();
     queue.on_submitted_work_done(move || lost.finished(submission));
     index
@@ -494,14 +507,23 @@ impl DeviceLost {
         if self.get() {
             return None;
         }
+        let began = Instant::now();
         let result = poll_guarded(device, poll);
         match &result {
             None => self.set_by("wait"),
-            Some(Ok(_)) => self.checked(),
-            Some(Err(_)) => {}
+            Some(r) if poll_read_progress(r) => self.checked(began),
+            Some(_) => {}
         }
         result
     }
+}
+
+/// Whether a poll read the GPU's progress and handed over its news: a wait
+/// that timed out did too (wgpu-core 30 `Device::maintain` reads the fence
+/// and runs the finished work's callbacks before it returns `Timeout`); the
+/// other errors return before reading it.
+fn poll_read_progress(result: &Result<wgpu::PollStatus, wgpu::PollError>) -> bool {
+    matches!(result, Ok(_) | Err(wgpu::PollError::Timeout))
 }
 
 /// A submission the GPU had not finished this long after it, when the
@@ -530,8 +552,11 @@ const FAULT_WITHIN: Duration = Duration::from_millis(100);
 /// submitting while the GPU finishes nothing (a frame's uploads, the
 /// journal's copies) made the newest one a few ms old, and the reports
 /// called such hangs faults: Intel UHD losses with the GPU finishing
-/// nothing for 2 to 23 s before them (#3240). The words of the line do not
-/// change: its last finished frame and age show the stall.
+/// nothing for 2 to 23 s before them (#3240). Under it, a stall past
+/// [`FAULT_WITHIN`] leaves the loss undecided, however fresh the newest
+/// submission: the stuck work may have hung or faulted, or the fresh one
+/// faulted. The words of the line do not change: its last finished frame
+/// and age show the stall.
 fn hang_or_fault(submitted: Option<(u64, Duration)>, finished: Option<(u64, Duration)>, done: bool, stalled: Duration) -> String {
     let secs = |d: Duration| format!("{:.3} s", d.as_secs_f64());
     let Some((frame, age)) = submitted else {
@@ -547,7 +572,7 @@ fn hang_or_fault(submitted: Option<(u64, Duration)>, finished: Option<(u64, Dura
         GPU_WORK_VERDICTS[0]
     } else if age >= HANG_AFTER || stalled >= HANG_AFTER {
         GPU_WORK_VERDICTS[1]
-    } else if age < FAULT_WITHIN {
+    } else if age < FAULT_WITHIN && stalled < FAULT_WITHIN {
         GPU_WORK_VERDICTS[2]
     } else {
         GPU_WORK_VERDICTS[3]
@@ -1059,8 +1084,32 @@ mod tests {
         assert!(replay(ms(739), ms(4), 3, ms(0)).ends_with(GPU_WORK_VERDICTS[1]));
         // a fault within a frame stays a fault: 1 frame, lost at once
         assert!(replay(ms(0), ms(0), 1, ms(0)).ends_with(GPU_WORK_VERDICTS[2]));
-        // and under HANG_AFTER (an RX 7600 at 157 fps: 2 frames, 0.472 s) too
-        assert!(replay(ms(472), ms(6), 2, ms(0)).ends_with(GPU_WORK_VERDICTS[2]));
+        // under HANG_AFTER the stall leaves it undecided (an RX 7600 at
+        // 157 fps: 2 frames, nothing finished for 0.472 s), as the same
+        // stall without the fresh submission is
+        assert!(replay(ms(472), ms(6), 2, ms(0)).ends_with(GPU_WORK_VERDICTS[3]));
+        assert!(replay(ms(472), ms(6), 1, ms(466)).ends_with(GPU_WORK_VERDICTS[3]));
+    }
+
+    /// A GPU working through a queue of slow frames finishes one now and
+    /// then: the time since the last finish is the stall, not the age of
+    /// the oldest submission waiting behind it.
+    #[test]
+    fn a_gpu_still_finishing_work_has_not_stalled() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut w = Work::default();
+        let first = w.submitting(1, t0);
+        w.checked = Some(t0);
+        w.submitting(2, t0 + ms(10));
+        w.checked = Some(t0 + ms(10));
+        // the first frame took 0.6 s; its news comes with the next submit,
+        // which finds the loss of a fault in its own work
+        w.finished(first, t0 + ms(600));
+        w.checked = Some(t0 + ms(600));
+        w.submitting(3, t0 + ms(605));
+        let line = w.at_loss(t0 + ms(606));
+        assert!(line.ends_with(GPU_WORK_VERDICTS[2]), "{line}");
     }
 
     /// Work finished during a render thread stall has no news until the next
@@ -1092,26 +1141,52 @@ mod tests {
         assert!(line.ends_with(GPU_WORK_VERDICTS[2]), "{line}");
     }
 
-    /// The oldest unfinished submission is kept when too many wait: it is
-    /// the evidence. One finish ends them all.
+    /// Past the limit the oldest unfinished submission is kept, and the
+    /// last entry stands for the work beyond it: a GPU that finishes the
+    /// first ones and stops on the next is still seen stalled. One finish
+    /// of the newest ends them all.
     #[test]
-    fn the_oldest_unfinished_submission_is_kept_past_the_limit() {
+    fn the_unfinished_work_is_kept_past_the_limit() {
         let ms = Duration::from_millis;
         let t0 = Instant::now();
         let mut w = Work::default();
-        let mut last = None;
-        for i in 0..(OUTSTANDING_MAX as u64 + 10) {
-            last = Some(w.submitting(i, t0 + ms(i)));
-            w.checked = Some(t0 + ms(i));
-        }
+        let sent: Vec<Submission> = (0..(OUTSTANDING_MAX as u64 + 10))
+            .map(|i| {
+                let s = w.submitting(i, t0 + ms(i));
+                w.checked = Some(t0 + ms(i));
+                s
+            })
+            .collect();
         assert_eq!(w.outstanding.len(), OUTSTANDING_MAX);
         assert_eq!(w.outstanding.front().map(|(s, _)| s.frame), Some(0));
         assert_eq!(w.submitted.map(|(s, _)| s.frame), Some(OUTSTANDING_MAX as u64 + 9));
-        let line = w.at_loss(t0 + ms(600));
+        // a check 0.6 s after the oldest still finds it unfinished, and a
+        // fresh submission finds the loss: a hang by the stall alone
+        w.checked = Some(t0 + ms(600));
+        w.submitting(1000, t0 + ms(600));
+        let line = w.at_loss(t0 + ms(601));
+        assert!(line.contains("0.001 s before") && line.ends_with(GPU_WORK_VERDICTS[1]), "{line}");
+        // the GPU finishes the tracked ones and stops on the first beyond:
+        // that one is still counted
+        w.finished(sent[OUTSTANDING_MAX - 1], t0 + ms(650));
+        assert_eq!(w.outstanding.len(), 1);
+        w.checked = Some(t0 + ms(1300));
+        let newest = w.submitting(1001, t0 + ms(1300));
+        let line = w.at_loss(t0 + ms(1301));
         assert!(line.ends_with(GPU_WORK_VERDICTS[1]), "{line}");
-        w.finished(last.expect("submitted"), t0 + ms(601));
+        w.finished(newest, t0 + ms(1302));
         assert!(w.outstanding.is_empty());
-        assert!(w.at_loss(t0 + ms(602)).ends_with(GPU_WORK_VERDICTS[0]));
+        assert!(w.at_loss(t0 + ms(1303)).ends_with(GPU_WORK_VERDICTS[0]));
+    }
+
+    /// A wait that timed out read the GPU's progress too; an error before
+    /// the read did not.
+    #[test]
+    fn a_timed_out_wait_is_news_of_the_work() {
+        assert!(poll_read_progress(&Ok(wgpu::PollStatus::Poll)));
+        assert!(poll_read_progress(&Ok(wgpu::PollStatus::QueueEmpty)));
+        assert!(poll_read_progress(&Err(wgpu::PollError::Timeout)));
+        assert!(!poll_read_progress(&Err(wgpu::PollError::WrongSubmissionIndex(2, 1))));
     }
 
     #[test]
