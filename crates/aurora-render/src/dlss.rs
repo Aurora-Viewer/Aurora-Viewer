@@ -1942,6 +1942,21 @@ mod imp {
     #[cfg(windows)]
     static FG_LOADED: AtomicBool = AtomicBool::new(false);
 
+    /// Windows: an `slInit` of this process was asked to load frame
+    /// generation, even one shut down since, or one that failed: a failed
+    /// start only keeps a device more at exit ([`fg_ever_loaded`]).
+    #[cfg(windows)]
+    static FG_EVER_LOADED: AtomicBool = AtomicBool::new(false);
+
+    /// Windows: whether Streamline was ever asked to load frame generation in
+    /// this process: the device then stays to the process at the viewer's
+    /// exit once a window outside had a swapchain, as it does by itself after
+    /// a render thread was left behind (`outside::device_kept_at_exit`).
+    #[cfg(windows)]
+    pub(crate) fn fg_ever_loaded() -> bool {
+        FG_EVER_LOADED.load(Ordering::Relaxed)
+    }
+
     /// The frame generation setting as the renderer is made: on Windows,
     /// whether Streamline loads frame generation at its start.
     pub(crate) fn set_fg_at_start(setting: bool) {
@@ -2129,6 +2144,14 @@ mod imp {
         }
     }
 
+    /// Windows: Streamline's interposer is loaded, so every swapchain of the
+    /// device is made and presented through its hooks, frame generation's
+    /// included once its plugin is loaded, whatever the anti-aliasing
+    /// (present.rs `choose`). Linux's sl-ngx hooks no swapchain.
+    pub(crate) fn hooks_swapchains() -> bool {
+        cfg!(windows) && sl::loaded().is_some()
+    }
+
     /// Reflex can run on the device DLSS started on. Windows: Streamline
     /// loaded it and said it is supported there. Linux: the device has
     /// `VK_NV_low_latency2` for sl-ngx's presenter, the only swapchain it
@@ -2197,6 +2220,21 @@ mod imp {
     /// presenter's swapchain.
     #[cfg(target_os = "linux")]
     const PRESENTER_LOW_LATENCY2: u32 = 1 << 0;
+
+    /// Linux: sl-ngx was asked to make a presenter in this process (frame
+    /// generation, or Reflex alone), even one ended since, or one that
+    /// failed: a failed start only keeps a device more at exit
+    /// ([`presenter_ever_started`]).
+    #[cfg(target_os = "linux")]
+    static PRESENTER_EVER: AtomicBool = AtomicBool::new(false);
+
+    /// Linux: whether sl-ngx's presenter was ever asked to start in this
+    /// process: the device then stays to the process at the viewer's exit
+    /// once a window outside had a swapchain (`outside::device_kept_at_exit`).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn presenter_ever_started() -> bool {
+        PRESENTER_EVER.load(Ordering::Relaxed)
+    }
 
     /// Linux: what the device opened with for sl-ngx's presenter: None
     /// without its queue, else the `SlngxPresenterDeviceBits` enabled.
@@ -2647,6 +2685,7 @@ mod imp {
             let fg = FG_AT_START.load(Ordering::Relaxed);
             let reflex = fg || REFLEX_AT_START.load(Ordering::Relaxed);
             FG_LOADED.store(fg, Ordering::Relaxed);
+            FG_EVER_LOADED.fetch_or(fg, Ordering::Relaxed);
             REFLEX_LOADED.store(reflex, Ordering::Relaxed);
             (fg, reflex)
         };
@@ -3020,7 +3059,10 @@ mod imp {
     /// still works (renderer.rs, `Backend`'s drop: the viewer's exit, or a
     /// switch to or from VR): Streamline is let go there now, as when the next
     /// device opens, and the device is no longer held here, so the Vulkan
-    /// device is destroyed with its renderer and Streamline shut down before it.
+    /// device is destroyed with its renderer and Streamline shut down before
+    /// it; at the exit, after frame generation and a window outside, or a
+    /// render thread left behind, the device is left to the process instead
+    /// (`outside::device_kept_at_exit`).
     /// Bounded as [`let_go`] is: an exit never waits on Streamline for longer.
     ///
     /// Only `device`'s own: this may come late, from a render thread left
@@ -3192,6 +3234,94 @@ mod imp {
     #[cfg(windows)]
     pub(crate) fn forget_instance() {
         INSTANCE.store(false, Ordering::Relaxed);
+    }
+
+    /// Windows: `surface`, a window outside the viewer's (outside.rs), makes
+    /// its swapchains past Streamline, when `instance` was made through its
+    /// interposer ([`made`]): with automatic hooking the interposer hooks
+    /// every swapchain the device makes, and frame generation supports one,
+    /// the main window's (DLSS-G programming guide §4.0, *Handle multiple
+    /// swap-chains*; ProgrammingGuide §2.16; #5344). The surface's swapchain
+    /// functions (make, images, acquire, present, destroy) are loaded for the
+    /// same `VkInstance` through the system's loader, `vulkan-1.dll`, which the
+    /// interposer itself passes the calls on to: the interposer wraps no
+    /// handle, so the device, its queue and the surface are the same, and
+    /// Streamline never sees those swapchains. Its plugins stay loaded: the
+    /// main window keeps frame generation and Reflex, and nothing is let go
+    /// of. wgpu's waits for the device (before a swapchain is made again or
+    /// destroyed) still go through the interposer, as the device's do.
+    ///
+    /// Ok(true): the surface makes its swapchains past Streamline; Ok(false):
+    /// Streamline is not loaded, or the instance is not the interposer's
+    /// (logged), nothing to keep apart.
+    /// Err when it is and the swapchain cannot be kept from it (the system's
+    /// loader cannot be loaded, the surface takes no other functions): frame
+    /// generation would take the swapchain, so the window must not be opened
+    /// outside. Before the surface is first configured.
+    #[cfg(windows)]
+    pub(crate) fn swapchains_past_streamline(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>) -> Result<bool, String> {
+        use wgpu::hal::api::Vulkan;
+        let Some(lib) = sl::loaded() else {
+            return Ok(false);
+        };
+        // SAFETY: read only, the instance lives through the call
+        let Some(hal) = (unsafe { instance.as_hal::<Vulkan>() }) else {
+            log::warn!("DLSS frame generation: window outside: not a Vulkan instance, its swapchain made as usual");
+            return Ok(false);
+        };
+        let shared = hal.shared_instance();
+        // (the entry `interposer_entry` gives is the interposer's own
+        // vkGetInstanceProcAddr, compared by address)
+        if shared.entry().static_fn().get_instance_proc_addr as usize != lib.get_instance_proc_addr as usize {
+            log::info!("DLSS frame generation: window outside: the instance is not Streamline's, its swapchain made as usual");
+            return Ok(false);
+        }
+        let Some(entry) = system_loader() else {
+            return Err(String::from(
+                "the system's Vulkan loader (vulkan-1.dll) could not be loaded to keep its swapchain from DLSS frame generation",
+            ));
+        };
+        // SAFETY: the interposer made this `VkInstance` through the system's
+        // loader and hands its handle on unwrapped, so that loader's
+        // functions take it, and its device's handles
+        let functions = unsafe { ash::Instance::load(entry.static_fn(), shared.raw_instance().handle()) };
+        // SAFETY: read only, the surface lives through the call
+        let Some(hal_surface) = (unsafe { surface.as_hal::<Vulkan>() }) else {
+            return Err(String::from(
+                "its surface is not a Vulkan one, frame generation would take its swapchain",
+            ));
+        };
+        // SAFETY: `functions` is loaded for the instance the surface was
+        // made from (`instance`'s), and the caller has not configured it yet
+        if unsafe { hal_surface.set_swapchain_instance(functions) } {
+            Ok(true)
+        } else {
+            Err(String::from(
+                "its surface takes no other swapchain functions, frame generation would take its swapchain",
+            ))
+        }
+    }
+
+    /// Windows: the system's Vulkan loader, loaded once and kept for the
+    /// process (the swapchains [`swapchains_past_streamline`] gives it
+    /// call its functions until they go). The interposer loaded it already:
+    /// a module of that name already in the process is the one Windows
+    /// gives back.
+    #[cfg(windows)]
+    fn system_loader() -> Option<&'static ash::Entry> {
+        static LOADER: std::sync::OnceLock<Option<ash::Entry>> = std::sync::OnceLock::new();
+        LOADER
+            .get_or_init(|| {
+                // SAFETY: the system's loader, as wgpu-hal loads it, kept loaded
+                match unsafe { ash::Entry::load() } {
+                    Ok(entry) => Some(entry),
+                    Err(e) => {
+                        log::error!("DLSS frame generation: vulkan-1.dll: {e}");
+                        None
+                    }
+                }
+            })
+            .as_ref()
     }
 
     /// A Vulkan instance with the DLSS extensions, when DLSS is wanted.
@@ -4248,6 +4378,7 @@ mod imp {
                 // renderer's DLSS work) is no setup of this thread's
                 let _setup = crate::setup_work::begin("DLSS frame generation's presenter");
                 let mut raw = std::ptr::null_mut();
+                PRESENTER_EVER.store(true, Ordering::Relaxed);
                 let r = (fns.create)(&desc, &mut raw);
                 if r != vk::Result::SUCCESS || raw.is_null() {
                     return Err(format!("slngxPresenterCreate: {r}"));
@@ -7447,6 +7578,10 @@ mod imp {
         false
     }
 
+    pub(crate) fn hooks_swapchains() -> bool {
+        false
+    }
+
     pub(crate) fn wanted(_: bool) -> bool {
         false
     }
@@ -7510,6 +7645,16 @@ mod imp {
 
     #[cfg(windows)]
     pub(crate) fn forget_instance() {}
+
+    #[cfg(windows)]
+    pub(crate) fn fg_ever_loaded() -> bool {
+        false
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn swapchains_past_streamline(_: &wgpu::Instance, _: &wgpu::Surface<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
 
     pub(crate) fn request_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor, _: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
         None
@@ -7746,15 +7891,15 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
 #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
 pub(crate) use imp::win_reflex_sleep;
 pub(crate) use imp::{
-    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, reflex_ready,
-    reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe,
-    rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start,
-    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
+    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size,
+    reflex_ready, reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device,
+    rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex,
+    set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
+pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
 #[cfg(windows)]
-pub(crate) use imp::{forget_instance, reflex_rest, xr_entry};
+pub(crate) use imp::{fg_ever_loaded, forget_instance, reflex_rest, swapchains_past_streamline, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
 
@@ -7783,7 +7928,7 @@ fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "80ffa641e83e8127f44a14b07cbafbc37b6065d1";
+pub(crate) const SL_NGX_COMMIT: &str = "15093dbcb0309a375a64f448748caad1f84e743c";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]

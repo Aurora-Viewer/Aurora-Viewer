@@ -350,7 +350,7 @@ impl WorldMapUi {
     /// A globe on the place the map shows, around the grid's land.
     fn new_globe(&self, world: &World, cam: &MapCamera, pinned: bool) -> globe::Globe {
         let focus = self.view_center_grid(world, cam);
-        globe::Globe::new(focus, globe::middle_for(self.second_life, focus), pinned)
+        globe::Globe::new(focus, self.second_life, pinned)
     }
 
     /// Where a globe that takes over starts (regions): the flat map's
@@ -646,8 +646,9 @@ impl WorldMapUi {
             // it
             if scale != old_scale {
                 let at = rect.center() + self.zoom_pivot.unwrap_or(Vec2::ZERO);
-                if let Some(under) = g.view(rect, old_zoom).to_grid(at) {
-                    g.zoom_about(under, (scale / old_scale) as f64);
+                let v = g.view(rect, old_zoom);
+                if let Some(under) = v.to_grid(at) {
+                    g.zoom_about(&v, under, (scale / old_scale) as f64);
                 }
             }
             if resp.dragged() {
@@ -1991,6 +1992,7 @@ mod coordinate_tests {
             dir: glam::Vec3::X,
             hfov: 1.0,
             far: 64.0,
+            detached: false,
         }
     }
 
@@ -2202,6 +2204,7 @@ mod size_tests {
                 dir: glam::Vec3::X,
                 hfov: 1.2,
                 far: 128.0,
+                detached: false,
             };
             let images = HashMap::new();
             let pictures = MapPictures {
@@ -2481,6 +2484,7 @@ mod focus_tests {
                     dir: glam::Vec3::X,
                     hfov: 1.0,
                     far: 128.0,
+                    detached: false,
                 },
                 settings: MapSettings::default(),
                 images: HashMap::new(),
@@ -2777,6 +2781,7 @@ mod privacy_tests {
             dir: glam::Vec3::X,
             hfov: 1.2,
             far: 128.0,
+            detached: false,
         };
         let images = HashMap::new();
         let pictures = MapPictures {

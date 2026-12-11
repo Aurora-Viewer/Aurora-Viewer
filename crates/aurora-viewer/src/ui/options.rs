@@ -345,6 +345,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "ray-tracing" => row(Page::Graphics, 7, tr!("ui-options-ray-traced-shadows")),
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
+        "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
         // the software renderer's note above the choice (#3740)
         "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
@@ -652,7 +653,7 @@ pub struct OptionsUi {
     /// A Legacy Viewer's folder was picked: whether to share it, asked with
     /// Share and Cancel until answered (set by the app).
     pub chat_log_share_offer: Option<ShareOffer>,
-    /// "Erase this account's history?" confirmation open.
+    /// "Erase this account’s history?" confirmation open.
     confirm_erase_logs: bool,
     /// Preferences › Network › Proxy: the credentials being typed and the
     /// direct voice confirmation.

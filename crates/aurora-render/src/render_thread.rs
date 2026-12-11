@@ -390,7 +390,7 @@ impl Host {
         // that comes back after a recovery never takes the next renderer's
         // cache, whose device has the same id (#5387)
         let cache = slot.lock().as_ref().map(|(backend, _)| backend.pipeline_cache());
-        let spawned = std::thread::Builder::new().name("aurora-render".into()).spawn(move || {
+        let spawned = render_thread().spawn(move || {
             let _cache = cache.as_ref().map(crate::pipeline_cache::enter);
             let _setup = crate::setup_work::enter(worker.setup());
             let (backend, keep) = for_thread.lock().take()?;
@@ -436,6 +436,53 @@ impl Host {
 /// stopped answering keeps it in a driver call for ever: the viewer then
 /// closes without it (the process ends it) instead of hanging at exit.
 const LEAVE_WAIT: Duration = Duration::from_secs(3);
+
+/// A render thread of this process was left behind in the GPU (`Host`'s
+/// drop), even one that returned since: it drops its own reference to the
+/// device when its frame ends, and that frame might still start frame
+/// generation (Windows) or sl-ngx's presenter (Linux with DLSS), or make a
+/// window outside's first swapchain, after the exit looked, so the device
+/// stays to the process (`outside::device_kept_at_exit`).
+#[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+static LEFT_BEHIND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a render thread of this process was ever left behind.
+#[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+pub(crate) fn ever_left_behind() -> bool {
+    LEFT_BEHIND.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// The render thread's stack. DLSS starts at the bottom of `render_frame`
+/// (`dlss::optimal_size` from `make_targets_now`), and NVIDIA's start
+/// (`NVSDK_NGX_VULKAN_Init_ProjectID_Ext`, under `slSetVulkanInfo`) clears a
+/// 1 MB frame of its own under the renderer's, about 0.9 MB in December 2026
+/// and growing: Rust's default 2 MB overflowed (#5946). This much leaves the
+/// renderer room to grow; only the pages the thread touches are used.
+const RENDER_STACK: usize = 16 << 20;
+
+fn render_thread() -> std::thread::Builder {
+    std::thread::Builder::new().name("aurora-render".into()).stack_size(RENDER_STACK)
+}
+
+/// Runs `f` on a thread with the render thread's stack and waits for it:
+/// for what the render thread does that a renderer's start needs before
+/// there is one. The main thread's is 1 MB on Windows, all of it NVIDIA's
+/// frame (see [`RENDER_STACK`]). `None` when no thread could be made.
+pub(crate) fn on_render_stack<T: Send>(f: impl FnOnce() -> T + Send) -> Option<T> {
+    std::thread::scope(|scope| {
+        let thread = std::thread::Builder::new()
+            .name("aurora-render-start".into())
+            .stack_size(RENDER_STACK)
+            .spawn_scoped(scope, f);
+        match thread {
+            Ok(thread) => Some(thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))),
+            Err(e) => {
+                log::warn!("no thread for the renderer's start: {e}");
+                None
+            }
+        }
+    })
+}
 
 /// Drops the backend; a lost device's through `drop_guarded`, where wgpu's
 /// queue may panic on its last wait (#3915, device_lost.rs).
@@ -484,6 +531,8 @@ impl Drop for Host {
                     // result (the backend) is dropped as it ends, and the
                     // backend's drop shuts Streamline down there (dlss::closing)
                     crate::dlss::left_behind();
+                    #[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+                    LEFT_BEHIND.store(true, std::sync::atomic::Ordering::Relaxed);
                     return;
                 }
                 match t.join() {
@@ -568,6 +617,35 @@ mod tests {
     use std::sync::mpsc;
 
     const TICK: Duration = Duration::from_millis(40);
+
+    /// The start's own use of it (Ray Reconstruction asked for before there
+    /// is a render thread) has the same stack, and gives its answer back.
+    #[test]
+    fn a_start_borrows_the_render_threads_stack() {
+        const DEEP: usize = 3 << 20;
+        let held = 7u8;
+        let read = on_render_stack(|| {
+            let mut frame = [0u8; DEEP];
+            std::hint::black_box(&mut frame)[DEEP - 1] = held;
+            std::hint::black_box(&frame)[DEEP - 1]
+        });
+        assert_eq!(read, Some(7));
+    }
+
+    /// #5946: DLSS's start (a 1 MB frame of NVIDIA's) under the renderer's
+    /// own frames overflowed the default 2 MB. A 3 MB frame on the render
+    /// thread aborts the test run if its stack shrinks back.
+    #[test]
+    fn render_thread_stack_holds_dlss_start_under_the_renderer() {
+        const DEEP: usize = 3 << 20;
+        fn deep() -> usize {
+            let mut frame = [0u8; DEEP];
+            std::hint::black_box(&mut frame);
+            frame.len()
+        }
+        let thread = render_thread().spawn(deep).expect("spawn");
+        assert_eq!(thread.join().expect("no overflow"), DEEP);
+    }
 
     /// #5092: a render thread `Host`'s drop stopped waiting for drops its
     /// backend itself, and one that gave it back just as the wait ended is

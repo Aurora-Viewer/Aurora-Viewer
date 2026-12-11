@@ -103,28 +103,40 @@ pub(super) fn draw(
     if let Some(day) = look.marker {
         day_separator(ui, p, &super::bubbles::day_text(day));
     }
-    if look.new {
-        new_separator(ui, p);
-    }
     let indent = if th.compact { time_w(ui.ctx()) + 8.0 } else { GUTTER };
     if let ChatKind::Invite(invite) = line.kind {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         super::invite_card::draw_card(ui, env, line, invite, indent);
         return;
     }
     if let ChatKind::InventoryOffer(offer) = line.kind {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         super::offer_card::draw_card(ui, env, line, offer, indent);
         return;
     }
     if let ChatKind::Payment(payment) = line.kind {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         super::payment_card::draw_card(ui, env, line, payment, indent);
         return;
     }
     if line.kind == ChatKind::System {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         notice(ui, env, th, line, mark);
         return;
     }
     // (the notices above are compact rows already)
     if super::object_row::compact_in(line, env) {
+        if look.new {
+            new_separator(ui, p, 0.0);
+        }
         // the cube under the pictures, or after the compact rows' times
         let place = if th.compact {
             super::object_row::Place {
@@ -146,10 +158,16 @@ pub(super) fn draw(
         return;
     }
     let head = look.header;
-    if head && !look.first && look.marker.is_none() && !look.new {
-        ui.add_space(if th.compact { ROW_GAP } else { GROUP_GAP });
+    if head && !look.first && look.marker.is_none() {
+        let gap = if th.compact { ROW_GAP } else { GROUP_GAP };
+        if look.new {
+            new_separator(ui, p, gap);
+        }
+        ui.add_space(gap);
     } else if look.first {
         ui.add_space(6.0);
+    } else if look.new {
+        new_separator(ui, p, 0.0);
     }
     let left = ui.max_rect().left();
     let width = ui.available_width();
@@ -259,8 +277,8 @@ fn name_color(env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) -> Color32
 }
 
 /// The text of a message and how it reads: an emote is the name and its
-/// action in italics, a whisper in grey italics; the user's chat colours
-/// for all of them.
+/// action in italics, a whisper in italics and a shout in bold, each in its
+/// sender's colour (the volume changes the font only, #6040).
 /// The lines drawn pass `shown_name` ("(You)" with the option); a quote
 /// passes the real name, since it is pasted for others to read.
 fn body(env: &LineEnv, line: &ChatLine, name: &str) -> (String, Color32, bool) {
@@ -324,7 +342,10 @@ fn name_label(ui: &mut egui::Ui, env: &LineEnv, line: &ChatLine, name: &str, col
     if super::moderator_look(env, line).is_some_and(|(n, _)| n.italics) {
         text = text.italics();
     }
+    // the head of the line, selected as the rest of it (`select::head_end`)
+    let behind = super::select::head_begin(ui);
     let r = ui.add(crate::ui::widgets::elided_label(ui, text, max).sense(egui::Sense::click()));
+    super::select::head_end(ui, behind, r.rect);
     if who.object {
         super::line_object_sender(r, env.p, env.world, line, env.menu);
         return;
@@ -395,7 +416,9 @@ fn roomy_row(
                     tags(ui, p, th, line, who);
                     let time = when(line);
                     if th.times && !time.is_empty() {
-                        ui.label(RichText::new(time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+                        let behind = super::select::head_begin(ui);
+                        let r = ui.label(RichText::new(time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+                        super::select::head_end(ui, behind, r.rect);
                     }
                 });
             }
@@ -467,13 +490,15 @@ fn compact_row(
             // the column grows with the chat's text size
             let k = chat_size(ui.ctx(), 1.0);
             let (r, _) = ui.allocate_exact_size(egui::vec2(time_w(ui.ctx()), 20.0 * k), egui::Sense::hover());
-            ui.painter().text(
+            let behind = super::select::head_begin(ui);
+            let at = ui.painter().text(
                 egui::pos2(r.right(), r.top() + 10.5 * k),
                 egui::Align2::RIGHT_CENTER,
                 hhmm(line.time),
                 egui::FontId::proportional(10.5 * k),
                 p.muted_dim,
             );
+            super::select::head_end(ui, behind, at);
         }
         let emote = line.text.starts_with("/me ") || line.text.starts_with("/me'");
         let (text, color, italics) = body(env, line, super::shown_name(line, name));
@@ -638,13 +663,15 @@ fn notice(ui: &mut egui::Ui, env: &mut LineEnv, th: &Thread, line: &ChatLine, ma
             // the column grows with the chat's text size, as the lines'
             let k = chat_size(ui.ctx(), 1.0);
             let (r, _) = ui.allocate_exact_size(egui::vec2(time_w(ui.ctx()), 18.0), egui::Sense::hover());
-            ui.painter().text(
+            let behind = super::select::head_begin(ui);
+            let at = ui.painter().text(
                 egui::pos2(r.right(), r.top() + 9.0),
                 egui::Align2::RIGHT_CENTER,
                 &time,
                 egui::FontId::proportional(10.5 * k),
                 p.muted_dim,
             );
+            super::select::head_end(ui, behind, at);
         }
         // compact: the icon where the names start after the time column
         // (its own 4 px margin without one), the text at the object rows'
@@ -667,7 +694,9 @@ fn notice(ui: &mut egui::Ui, env: &mut LineEnv, th: &Thread, line: &ChatLine, ma
         };
         paint_icon(ui.painter(), name, icon, p.muted_dim);
         if !th.compact && !time.is_empty() {
-            ui.label(RichText::new(&time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+            let behind = super::select::head_begin(ui);
+            let r = ui.label(RichText::new(&time).size(chat_size(ui.ctx(), 11.0)).color(p.muted_dim));
+            super::select::head_end(ui, behind, r.rect);
         }
         ui.vertical(|ui| {
             ui.set_width((ui.available_width() - RIGHT).max(40.0));
@@ -713,28 +742,35 @@ fn day_separator(ui: &mut egui::Ui, p: &Palette, text: &str) {
 }
 
 /// The line above the first message that was unread when the conversation
-/// opened: "NEW" at its right end, in the colour of the unread counts.
-fn new_separator(ui: &mut egui::Ui, p: &Palette) {
-    ui.add_space(6.0);
+/// opened: "NEW" at its right end, in the colour of the unread counts. It
+/// is drawn over the space already there and takes none of its own, so a
+/// line that appears or goes never moves the messages around it (the
+/// report of 2026-11-29, #5335). `gap` is the space the row already keeps
+/// above it: the line goes in its middle.
+fn new_separator(ui: &mut egui::Ui, p: &Palette, gap: f32) {
     let k = chat_size(ui.ctx(), 1.0);
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 14.0 * k), egui::Sense::hover());
-    let galley = ui.painter().layout_no_wrap(
-        aurora_i18n::tr!("ui-chat-new-messages").ui_upper(),
-        egui::FontId::proportional(10.0 * k),
-        p.danger,
-    );
-    let y = rect.center().y;
+    let font = egui::FontId::proportional(10.0 * k);
+    let rect = ui.max_rect();
+    let y = ui.cursor().top() + gap * 0.5;
+    let galley = ui
+        .painter()
+        .layout_no_wrap(aurora_i18n::tr!("ui-chat-new-messages").ui_upper(), font.clone(), p.danger);
     let text_left = rect.right() - 16.0 - galley.size().x;
+    // a pill keeps the label legible over the end of a line it overlaps
+    let pill = egui::Rect::from_center_size(
+        egui::pos2(text_left + galley.size().x * 0.5, y),
+        galley.size() + egui::vec2(8.0, 2.0),
+    );
+    ui.painter()
+        .rect_filled(pill, crate::ui::widgets::inner_radius(ui.visuals()), p.bar);
     ui.painter().hline(
-        rect.left() + 16.0..=text_left - 8.0,
+        rect.left() + 16.0..=pill.left() - 8.0,
         y,
         egui::Stroke::new(1.0, p.danger.gamma_multiply(0.6)),
     );
     // capitals only: their middle on the line
-    let font = egui::FontId::proportional(10.0 * k);
     let baseline = crate::ui::widgets::centered_baseline(ui.painter(), font, y);
     crate::ui::widgets::paint_on_baseline(ui.painter(), galley, text_left, baseline, p.danger);
-    ui.add_space(2.0);
 }
 
 /// Actions for the menu's retained message, even after its row leaves the

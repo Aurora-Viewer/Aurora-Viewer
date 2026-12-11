@@ -554,6 +554,17 @@ pub fn original(inv: &Inventory, mut id: Uuid) -> Option<Uuid> {
     }
     None
 }
+/// The texture an inventory entry dragged into a texture swatch carries: a
+/// texture or a snapshot, through its link (LLTextureCtrl::handleDragAndDrop
+/// takes DAD_TEXTURE cargo, indra/newview/lltexturectrl.cpp). Folders and
+/// other assets give nothing.
+pub fn texture_asset(inv: &Inventory, item: Uuid) -> Option<Uuid> {
+    let id = original(inv, item)?;
+    inv.items
+        .get(&id)
+        .filter(|item| matches!(item.asset_type, 0 | 15))
+        .map(|item| item.asset_id)
+}
 pub fn default_folder(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     let item = original(inv, id).and_then(|id| inv.items.get(&id));
     // a snapshot goes to the Photo Album, not to Textures
@@ -1558,6 +1569,104 @@ mod task_operation_tests {
         for (case, item, member, manipulate, granted, rights) in cases {
             assert_eq!(task_operation_mask(&item, agent, member, manipulate, granted), rights, "{case}");
         }
+    }
+}
+
+#[cfg(test)]
+mod texture_asset_tests {
+    use super::*;
+    use crate::world::inventory::Folder;
+
+    fn item(id: Uuid, asset_type: i32, asset_id: Uuid) -> InvItem {
+        InvItem {
+            id,
+            asset_type,
+            asset_id,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_dragged_texture_or_snapshot_gives_its_asset() {
+        let mut inv = Inventory::default();
+        let texture = Uuid::from_u128(1);
+        let snapshot = Uuid::from_u128(2);
+        let texture_id = Uuid::from_u128(11);
+        let snapshot_id = Uuid::from_u128(12);
+        inv.items.insert(texture, item(texture, 0, texture_id));
+        inv.items.insert(snapshot, item(snapshot, 15, snapshot_id));
+        assert_eq!(texture_asset(&inv, texture), Some(texture_id));
+        assert_eq!(texture_asset(&inv, snapshot), Some(snapshot_id));
+    }
+
+    #[test]
+    fn links_follow_to_their_texture() {
+        let mut inv = Inventory::default();
+        let original = Uuid::from_u128(3);
+        let link = Uuid::from_u128(4);
+        let asset = Uuid::from_u128(13);
+        inv.items.insert(original, item(original, 0, asset));
+        inv.items.insert(link, item(link, 24, original));
+        assert_eq!(texture_asset(&inv, link), Some(asset));
+    }
+
+    #[test]
+    fn any_texture_or_snapshot_fits_whatever_its_owner_or_rights() {
+        // Firestorm's LLTextureCtrl DND filter is PERM_NONE: the profile
+        // stores sl_image_id as a reference, not a copy of the pixels, so
+        // the strictest reference rule is that every item fits.
+        let agent = Uuid::from_u128(0xA);
+        let library = Uuid::from_u128(0xB);
+        let cases = [
+            ("owned, full", agent, false, FULL, 0),
+            ("owned, no copy", agent, false, MODIFY | TRANSFER, 0),
+            ("owned, no modify", agent, false, COPY | TRANSFER, 0),
+            ("owned, no transfer", agent, false, COPY | MODIFY, 0),
+            ("group-owned", agent, true, 0, 0),
+            ("someone else's", Uuid::from_u128(0xC), false, 0, 0),
+            ("Library", library, false, 0, FULL),
+            ("none", agent, false, 0, 0),
+        ];
+        for (case, owner, group_owned, owner_mask, everyone_mask) in cases {
+            let mut inv = Inventory::default();
+            let item = Uuid::from_u128(20);
+            let asset = Uuid::from_u128(21);
+            inv.items.insert(
+                item,
+                InvItem {
+                    id: item,
+                    asset_id: asset,
+                    asset_type: 0,
+                    owner,
+                    group_owned,
+                    owner_mask,
+                    everyone_mask,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(texture_asset(&inv, item), Some(asset), "{case}");
+        }
+    }
+
+    #[test]
+    fn folders_and_other_assets_give_nothing() {
+        let mut inv = Inventory::default();
+        let folder = Uuid::from_u128(5);
+        let notecard = Uuid::from_u128(6);
+        inv.folders.insert(
+            folder,
+            Folder {
+                info: Default::default(),
+                children: Vec::new(),
+                items: Vec::new(),
+                state: super::FetchState::Unknown,
+                library: false,
+            },
+        );
+        inv.items.insert(notecard, item(notecard, 7, Uuid::from_u128(17)));
+        assert_eq!(texture_asset(&inv, folder), None);
+        assert_eq!(texture_asset(&inv, notecard), None);
+        assert_eq!(texture_asset(&inv, Uuid::from_u128(99)), None);
     }
 }
 
