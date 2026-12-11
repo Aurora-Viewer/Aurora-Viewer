@@ -6128,7 +6128,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_REZ_EFFECT=1\|loop\|styles\|cold` | The rez effect: objects and an avatar appearing, dressing and leaving in front of the camera; `styles`: its three looks side by side; `cold`: a cold arrival with slow textures |
 | `AURORA_REZ_EFFECT=0\|1` | The rez effect off or on, whatever the setting (Preferences › Aurora) |
 | `AURORA_REZ_STYLE=1\|2\|3` | The rez effect's look: grid, scanlines, wireframe (3, the one chosen, by default) |
-| `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
+| `AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]` | Arrival test: objects, meshes and animated avatars all around, every asset downloaded from a local server |
 | `AURORA_DEMO_HAIR=<layers>[,<segments>[,<empty>[,<period>]]]` | Transparent face load: stacked shells on the avatars |
 | `AURORA_DEMO_HALO=1` | A wide translucent pane 3 m ahead of the start position, facing the camera (#556) |
 | `AURORA_DEMO_ALPHA_PLANES=<n>[,<alpha>[,<spacing>]]` | `n` translucent panes filling the view ahead of the start position: `n` blended layers on every pixel; spacing 0: coplanar |
@@ -6547,7 +6547,16 @@ both open states and the selection count. Capture at frame 620.
   and kept, the triangles
   uploaded and drawn, the time of the jobs, then the same for the lighter
   high levels, and the objects drawn at the high level as uploaded and
-  from each of its lighter versions).
+  from each of its lighter versions). Two more lines time the arrival of
+  the objects (frame 120): `every object drawn N ms after the 24 objects
+  arrived`, with how many of them draw the level as uploaded while their
+  generated one is not made and the meshes whose generated levels are held
+  back, then `every object draws the geometry it asked for N ms after`,
+  once the scene has been calm for two seconds: between the two, the far
+  rows of the repaired columns show the levels as uploaded (flat sheets,
+  balls), like the columns next to them. With `AURORA_LOD_AFTER_LOAD=off`
+  both lines come at the same frame, later than the first one: the
+  objects are drawn only once their generated levels are made.
   `field` shows the lighter versions of a dense high level instead: one
   mesh 1.5 m across, six in each of twelve rows from 2.5 to 14 m along the
   start view, just under the eye, each row a little higher than the one
@@ -7260,7 +7269,7 @@ both open states and the selection count. Capture at frame 620.
     shown again … s after the GPU recovery`; the objects show their
     checkers again instead of the loading look. After `,leave`, the
     released textures are not brought back.
-- **`AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>]`**:
+- **`AURORA_DEMO_ARRIVAL=<folder>[,net=<ms>][,bw=<Mb/s>][,n=<objects>][,turn=<s>][,avatars=<n>][,worn=<m>][,pbr=1][,meshfail=<s>][,run=<number>]`**:
   an arrival in a busy region, to measure what the loading shows first.
   With `meshfail=`, the server answers 403 to every mesh request for that
   many seconds, then serves them: the meshes that failed four times are
@@ -7293,7 +7302,13 @@ both open states and the selection count. Capture at frame 620.
   are those of the `tex` (`.j2c`), `mesh` (`.mesh`, static ones only) and
   `anim` (`.anim`) subfolders of `<folder>`, only read, under ids proper
   to the run so that no disk cache holds them (the run's files are left
-  in `cache\demo`, named `dea221a0-…`). `turn` seconds after the first
+  in `cache\demo`, named `dea221a0-…`). With `run=<number>` the ids are those
+  of that number: a second launch given the same one finds in the demo's
+  disk cache what the first downloaded and made, the generated levels of
+  detail among them, as a place seen again (with the settings of "Mesh
+  optimization" on, the `mesh load:` line of the second launch counts the
+  lighter high levels taken from the disk cache while the scene loaded).
+  `turn` seconds after the first
   objects (3 by default) the avatar turns round: what was behind is now in
   front, and the loading must follow.
   - The log tells when half, nine tenths and all of what is in front after
@@ -15312,6 +15327,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LOD_HIGH_BANDS=<n>` | How many lighter versions of a dense high level are drawn, the finest first, 0 to 3 (3 by default): 0 draws the high levels as uploaded; with `AURORA_LOD_OBJECT_BANDS=2`, 1 is the single version of before, for an A/B measurement |
 | `AURORA_LOD_OBJECT_BANDS=<n>` | How many lighter versions of a dense high level objects have, each for half the size of the one before, 1 to 3 (3 by default, under about 1,500 pixels): 2 is the layout of before (under about 750 pixels), for an A/B measurement |
 | `AURORA_LOD_CACHE=off` | The generated levels of detail are made again each time, neither read from nor written to the disk cache (`scene/level_cache.rs`): to time the jobs, or compare |
+| `AURORA_LOD_AFTER_LOAD=off` or `<seconds>` | With "Repair poor levels of detail" or "Lighten dense meshes seen from a distance" on: `off` draws a mesh only once its generated level is made, as before, in place of as uploaded first; a number is the longest the generated levels wait while the scene loads (30 by default, 0: never) |
 | `AURORA_LOD_REPAIR_BAR=1` | For a launch, the bar of Preferences › Graphics, "Mesh optimization": "Show the optimizations test bar" (off by default): at the bottom of the screen, for "Repair poor levels of detail" and "Lighten dense meshes seen from a distance": their switches, a flash of the objects each one changes, the cost of each combination (frame rate, graphics card time, triangles), the processor time of the mesh jobs and the long frames of the last 10 s, and the close-up of avatars (as uploaded or not, and its distance) |
 | `AURORA_DEBUG_GEOM_DELAY=<seconds>` | Every built geometry reaches the GPU that long after its job ended, as on a slow PC in a busy region |
 | `AURORA_BLEND_AO=new`, `none`, `old` or `alt` | Which blended faces take the screen-space occlusion and indirect light: those opaque to the eye and the fainter ones lying on a solid surface (default), none, all, or `none` by turns |
@@ -16936,6 +16952,39 @@ What the inventory must show with these scenarios:
   1600 × 900 and the frame is drawn again in the sorted order (the image
   stays the same as with `AURORA_OIT=0`). In `perf summary`, compare
   `g_transparent` with `AURORA_OIT=0` and `1`, `AURORA_AA=3` and `6`.
+- **`AURORA_LOD_AFTER_LOAD`** (`scene/lod_hold.rs`, `scene/meshes.rs`): with
+  one of the two settings of "Mesh optimization" on, a mesh is drawn as
+  uploaded first, from the block of its level alone as with the settings
+  off, and its generated levels (a repaired level, the lighter versions of
+  a dense high level) are made once the scene has loaded: no mesh
+  arriving, eight textures or fewer downloading or decoding, for two
+  seconds. Loading that starts again holds them back again, and the levels
+  of a mesh held for 30 seconds are made although the scene still loads,
+  each mesh after its own wait. What an earlier visit kept in the disk
+  cache does not wait: a repaired level is taken by the first geometry of
+  its level, and a lighter version of a high level as soon as it is asked
+  for (its job reads the cache alone; with nothing kept it makes nothing
+  and the version is held back like the others). `off` is the
+  order before, to compare both in one build: a level under the high one
+  is built generated first, after the block of the high level came, and an
+  object with nothing to draw waits for the generated geometry it asks
+  for. A number is the longest hold in seconds (`0`: the generated levels
+  never wait, the meshes are only drawn as uploaded first; `120` to see a
+  long arrival through). What to look at, on the grid with the test bar
+  (`AURORA_LOD_REPAIR_BAR=1`) or in `AURORA_DEMO_LOD_REPAIR`: on arrival
+  the meshes appear as fast as with the two settings off, some with the
+  poor levels their creators left (flat sheets far away), then the
+  repaired and lighter versions replace them once the loading calms down.
+  The log says when: `generated levels of detail: those of N meshes let
+  go after up to S s (the scene is calm)`. In an arrival longer than the
+  hold each mesh waits its own time, and the log tells of those let go
+  every 10 s: `… let go after S s each (held long enough, the scene still
+  loads)`. The `mesh load:` line ends with the lighter high levels tried
+  from the disk cache while the scene loaded, `N taken, M not kept`: in a
+  place seen before nearly all are taken, and the dense high levels are
+  drawn for a few frames only. The setting is read at start; the levels drawn in the
+  end, the counts of the `mesh load:` line and the disk cache are the
+  same either way.
 - **`AURORA_LOD_REPAIR_BAR=1`** (`app/lod_repair_bar.rs`; the same bar as
   Preferences › Graphics, "Mesh optimization": "Show the optimizations test
   bar", for one launch and without touching the settings): on the grid or
@@ -18440,8 +18489,9 @@ line gives:
   screen yet (out of view, or just arrived): they leave at the lowest
   rank and for the smallest range.
 
-While meshes download, a `mesh load:` line (`scene/meshes.rs`) gives every
-10 s the requests sent and the megabytes of mesh assets downloaded since
+While meshes download or generated levels of detail are made (those made
+once the scene has loaded come after the last download), a `mesh load:` line
+(`scene/meshes.rs`) gives every 10 s the requests sent and the megabytes of mesh assets downloaded since
 the start of the session, and the meshes loaded, downloading and failed:
 beside the bytes of the `texture load:` line, what an arrival costs in
 meshes. It ends with the levels of detail that "Repair poor levels of
