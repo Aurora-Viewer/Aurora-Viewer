@@ -5882,12 +5882,6 @@ busy-pause-window-title = { $title } — En pause
 video-memory-full-notice = La mémoire vidéo est pleine et le monde ne peut pas être affiché. Fermez les programmes qui utilisent la carte graphique : il reviendra tout seul.
 shader-notice-compiling = Compilation du shader
 shader-notice-loading = Chargement du shader
-shader-notice-compiling-lines =
-    Compilation
-    du shader
-shader-notice-loading-lines =
-    Chargement
-    du shader
 video-memory-full-window-title = { $title } — Mémoire vidéo pleine
 busy-pause-forced-notice = Render en pause depuis la Dev Toolbox (R13). Appuyez de nouveau sur R13 pour reprendre.
 toolbar-command-gaming-mode = Mode jeu
