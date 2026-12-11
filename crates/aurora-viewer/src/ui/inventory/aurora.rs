@@ -693,6 +693,10 @@ fn explorer_list(
         Layout::Wide => toolbar::chips(ui, p, st, prefs),
         _ => toolbar::breadcrumb_row(ui, p, inv, st, prefs, facts, actions),
     }
+    // a copied folder still waiting (`show_copied_folder`) gives up its
+    // reveal before it would take the explorer back to its folder, when the
+    // sidebar or the chips just went elsewhere this frame
+    st.drop_stale_pending();
     let list_id = ui.scope_id().with("aurora_inventory_list");
     let Some(mut frame) = st.aurora else { return };
     frame.rights = prefs.rights;
@@ -2352,6 +2356,41 @@ mod tests {
         crate::world::inventory::demo::seed_sidebar(&mut h.inv);
         h.frames(4);
         h
+    }
+
+    /// #5646: a copied folder waits on Recent Items for its items; a click
+    /// on another sidebar folder meanwhile goes there, and the explorer drawn
+    /// in the same frame is not taken back to the copied folder's parent.
+    #[test]
+    fn a_sidebar_click_is_not_undone_by_a_waiting_copied_folder() {
+        let mut h = sidebar_inventory(WIDE_SIZE);
+        super::super::set_tab(&mut h.st, &h.prefs, super::super::RECENT_TAB);
+        h.frames(3);
+        let folder = Uuid::from_u128(7_000_001);
+        let root = h.inv.root;
+        h.inv.created_folders(vec![aurora_net::inventory::InvFolder {
+            id: folder,
+            parent: root,
+            name: "Copied object".into(),
+            ..Default::default()
+        }]);
+        h.st.show_copied_folder(&h.inv, folder);
+        h.frames(3);
+        assert_eq!(h.st.reveal, Some(folder), "an empty folder is not on Recent Items yet");
+        let (&target, &rect) =
+            h.st.side
+                .drawn
+                .iter()
+                .filter(|(id, _)| **id != root && **id != folder)
+                .min_by(|(_, a), (_, b)| a.top().total_cmp(&b.top()))
+                .expect("a sidebar folder");
+        h.click(egui::pos2(rect.right() - 30.0, rect.center().y), Default::default());
+        assert_eq!(h.st.tab, 0);
+        assert_eq!(h.st.browse, target, "the click's folder, not the copied folder's");
+        h.frames(3);
+        assert_eq!(h.st.browse, target);
+        assert_ne!(h.st.reveal, Some(folder));
+        assert!(h.st.pending_select.is_none());
     }
 
     #[test]
