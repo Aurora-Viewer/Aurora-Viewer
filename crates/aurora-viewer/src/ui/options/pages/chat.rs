@@ -444,6 +444,15 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 tr!("extra-reject-all-group-chats-fsmuteallgroups"),
                 &field!(mute_all_groups),
             );
+            // every group at once: the groups' own ⋯ choices are cleared
+            if cx.toggle(
+                tr!("ui-options-group-spam-filter"),
+                tr!("ui-options-group-spam-filter-hint"),
+                &field!(group_spam.on),
+            ) {
+                let on = cx.s.group_spam.on;
+                cx.s.group_spam.set_all(on);
+            }
             cx.toggle(
                 tr!("ui-options-groups-without-notices"),
                 tr!("ui-options-reject-chat-from-groups-whose-notices-you-do-not"),

@@ -111,6 +111,8 @@ pub struct GroupChats {
     /// FSMuteAllGroups / FSMuteGroupWhenNoticesDisabled (from the settings).
     pub mute_all_groups: bool,
     pub mute_when_notices_off: bool,
+    /// The group chat anti-spam switches (from the settings, `group_spam`).
+    pub spam: crate::group_spam::SpamFilter,
     /// FSReportBlockToNearbyChat: say in nearby chat when the list changes.
     pub report_blocks: bool,
     /// FSShowJoinedGroupInvitations: show the invitations to a group we are
@@ -621,6 +623,17 @@ impl World {
         }
     }
 
+    /// Whether `session`'s chat hides its spam: one of our groups, its
+    /// anti-spam on (`group_spam`).
+    pub(crate) fn hides_spam(&self, session: Uuid) -> bool {
+        self.groups.is_member(&session) && self.groups.spam.active(session)
+    }
+
+    /// Whether a message into `session` is spam to hide and keep silent.
+    fn group_spam(&self, session: Uuid, text: &str) -> bool {
+        self.groups.is_member(&session) && self.groups.spam.blocks(session, text)
+    }
+
     /// Group chat we do not want (Firestorm's group chat mutes).
     fn group_chat_unwanted(&self, session: &Uuid) -> bool {
         let Some(g) = self.groups.group(session) else {
@@ -959,12 +972,19 @@ impl World {
         if !in_group && self.friends_only_drops(&inv.from, &inv.from_name) {
             return;
         }
+        let spam = self.group_spam(session, &inv.message);
         if !self.groups.sessions.contains_key(&session) || self.groups.restoring.contains(&session) {
             if in_group && !self.mutes.is_loaded() {
                 // FS: wait for the mute list before deciding
                 if !self.groups.deferred.contains(&session) {
                     self.groups.deferred.push(session);
                 }
+                return;
+            }
+            // spam into a closed group chat: not opened, nothing said, the
+            // session not joined (the next message invites again)
+            if spam {
+                log::info!("group spam: {} not opened", self.session_title(&session));
                 return;
             }
             if self.group_chat_unwanted(&session) {
@@ -1001,16 +1021,18 @@ impl World {
             // Legacy Viewer (LLViewerChatterBoxInvitation does not look)
             self.groups.unsnooze(&session);
             self.info_mut(session, &inv.session_name).participants.insert(inv.from);
-            self.session_sound(session, new, &inv.message);
+            if !spam {
+                self.session_sound(session, new, &inv.message);
+            }
             if !inv.from_name.is_empty() {
                 self.social.names.entry(inv.from).or_insert_with(|| inv.from_name.clone());
             }
             let text = saved_prefix(inv.offline, inv.timestamp) + &inv.message;
             // FSOpenIMContainerOnOfflineMessage (`Social::offline_ims`)
-            self.social.offline_ims |= inv.offline;
+            self.social.offline_ims |= inv.offline && !spam;
             let now = SystemTime::now();
             let l = line(inv.from_name.clone(), text, ChatKind::Im, inv.from, now);
-            self.session_push(session, l, true);
+            self.session_push(session, l, !spam);
             // sessionAdded with has_offline_msg
             if inv.offline && new {
                 self.log_conversation(session, true);
@@ -1060,6 +1082,7 @@ impl World {
             }
             self.restore_saved_group_chat(session);
         }
+        let spam = self.group_spam(session, &im.message);
         if !self.groups.sessions.contains_key(&session) {
             // only shown once a session is open (after its invitation)
             if self.groups.deferred.contains(&session) && self.mutes.is_loaded() {
@@ -1071,6 +1094,7 @@ impl World {
             if !self.groups.sessions.contains_key(&session)
                 && self.groups.is_member(&session)
                 && !self.mutes.text_muted(&im.from_agent_id, &im.from_name)
+                && !spam
                 && self.groups.snooze_over(&session, Instant::now())
             {
                 reopened = self.restore_snoozed_group_chat(session);
@@ -1098,6 +1122,12 @@ impl World {
             im.from_agent_id,
             SystemTime::now(),
         );
+        // spam: kept for when the filter is off, without a sound, an
+        // alert or an unread mark
+        if spam {
+            self.session_push(session, l, false);
+            return true;
+        }
         // a snoozed chat that opens again sounds as a new one
         // (UISndNewIncomingGroupIMSession in restoreSnoozedSession)
         self.session_sound(session, reopened, &im.message);
@@ -1550,6 +1580,91 @@ mod tests {
             .map(|m| w.message_flashes_conversations(m))
             .collect();
         assert_eq!(flashes, vec![true], "the message after the snooze flashes");
+    }
+
+    /// A group with its anti-spam on, Tess's chat open (`group_spam`).
+    fn spam_world(group: Uuid, tess: Uuid, first: &str) -> World {
+        let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.groups.groups.push(aurora_net::GroupMembership {
+            id: group,
+            name: "Builders".into(),
+            insignia: Uuid::nil(),
+            powers: 0,
+            accept_notices: true,
+            list_in_profile: true,
+            contribution: 0,
+        });
+        w.mutes.on_server(aurora_net::MuteListSource::File(String::new()), None);
+        w.groups.spam.set_all(true);
+        w.on_session_invite(aurora_net::SessionInvite {
+            session: group,
+            from: tess,
+            from_name: "Tess Touch".into(),
+            message: first.into(),
+            session_name: "Builders".into(),
+            offline: false,
+            timestamp: 0,
+        });
+        w
+    }
+
+    /// Spam into an open group chat is kept (shown again once the filter
+    /// is off) but sounds, alerts and counts nothing; a plain message still
+    /// does.
+    #[test]
+    fn group_spam_is_kept_without_a_sound_or_an_unread_mark() {
+        let (group, tess) = (Uuid::from_u128(10), Uuid::from_u128(7));
+        let mut w = spam_world(group, tess, "hi");
+        let im = |text: &str| aurora_net::InstantMessage {
+            from_agent_id: tess,
+            from_name: "Tess Touch".into(),
+            to_agent_id: Uuid::nil(),
+            dialog: dialog::SESSION_SEND,
+            session_id: group,
+            message: text.into(),
+            offline: false,
+            from_group: false,
+            binary_bucket: Vec::new(),
+            timestamp: 0,
+        };
+        let chat = |w: &World| w.social.ims.iter().find(|s| s.other == group).map(|s| (s.lines.len(), s.unread));
+        w.im_messages.clear();
+        let before = chat(&w).expect("open");
+
+        assert!(w.on_session_im(&im("Party! http://maps.secondlife.com/secondlife/Club/128/64/22")));
+        assert!(w.im_messages.is_empty(), "no sound, toast or flash");
+        assert_eq!(chat(&w), Some((before.0 + 1, before.1)), "kept, not unread");
+
+        assert!(w.on_session_im(&im("see you there")));
+        assert_eq!(w.im_messages.len(), 1);
+        assert_eq!(chat(&w), Some((before.0 + 2, before.1 + 1)));
+    }
+
+    /// Spam into a closed group chat opens nothing, joins nothing and says
+    /// nothing; with the group's filter off it opens as any message.
+    #[test]
+    fn group_spam_leaves_a_closed_group_chat_closed() {
+        let (group, tess) = (Uuid::from_u128(10), Uuid::from_u128(7));
+        let spam = "free gifts secondlife:///app/teleport/Mall/128/128/25";
+        let mut w = spam_world(group, tess, spam);
+
+        assert!(!w.groups.sessions.contains_key(&group));
+        assert!(w.social.ims.iter().all(|s| s.other != group), "no tab");
+        assert!(w.im_messages.is_empty());
+        assert!(w.groups.out.is_empty(), "the invitation is not accepted");
+
+        w.groups.spam.toggle(group);
+        w.on_session_invite(aurora_net::SessionInvite {
+            session: group,
+            from: tess,
+            from_name: "Tess Touch".into(),
+            message: spam.into(),
+            session_name: "Builders".into(),
+            offline: false,
+            timestamp: 0,
+        });
+        assert!(w.groups.sessions.contains_key(&group), "the group's own switch is off");
+        assert_eq!(w.im_messages.len(), 1);
     }
 
     /// A failed "accept invitation" says nothing and keeps the chat, unless

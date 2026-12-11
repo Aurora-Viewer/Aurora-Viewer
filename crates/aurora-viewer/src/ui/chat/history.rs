@@ -631,6 +631,8 @@ impl HistoryUi {
                     layout: super::view::Layout::Classic,
                     first_unread: None,
                     blocked: Default::default(),
+                    // a transcript shows everything
+                    spam: Default::default(),
                 },
                 width,
             );
