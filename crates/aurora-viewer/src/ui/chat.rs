@@ -40,6 +40,9 @@
 //   newview/rlvcommon.cpp, newview/rlvcommon.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   [Second Life viewer] newview/skins/default/xui/en/menu_url_http.xml
+//     no copyright line in its header: the sources' authors
+//     no licence in its header: originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -3052,6 +3055,15 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
             .add(egui::epaint::TextShape::new(origin, galley.clone(), color).with_underline(underline));
     }
     select::atom_end_rows(ui, behind, text, select::row_rects(&galley, origin));
+    super::menu::context_menu(&r, p, |ui| {
+        if super::menu::item(ui, p, "external-link-filled", aurora_i18n::tr!("ui-chat-preview-open")) {
+            open_web_link(ui.ctx(), url);
+        }
+        if super::menu::item(ui, p, "copy-filled", aurora_i18n::tr!("ui-chat-preview-copy-link")) {
+            ui.ctx().copy_text(web_target(url).into_owned());
+        }
+    });
+    line_menu::inline(&r);
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.on_hover_text(url).clicked() {
         open_web_link(ui.ctx(), url);

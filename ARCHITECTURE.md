@@ -1098,7 +1098,7 @@ only until initial agent-parcel properties arrive and is cleared on region chang
 
 Chat message menus retain the selected transcript text alongside their target
 (`ui/chat/line_menu.rs`), so Copy agrees with the keyboard through message arrival
-and eviction. `ui/chat/input.rs` shares a wrapping paragraph editor across
+and eviction. Web hyperlinks (`ui/chat.rs::web_link`, #6231) use the shared context menu independently of preview cards: Open follows the existing URL trust policy, Copy uses `web_target`, and `line_menu::inline` retains the transcript's reading pause and row highlight. `ui/chat/input.rs` shares a wrapping paragraph editor across
 conversation panes and nearby-chat bars. Native paste/undo preserves line breaks;
 The New line shortcut (Shift+Enter and Ctrl+Shift+Enter by default) inserts one
 before completion or sending handles Enter, in every conversation. The chat
