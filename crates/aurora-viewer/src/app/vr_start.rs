@@ -23,7 +23,7 @@ struct AfterVrStart {
 
 /// `crashed`: the last session ended in the VR step; `wanted`: this start
 /// asks for VR (`--vr` or the setting); `setting`: "Set up VR at startup";
-/// `demo`: the shared settings are never changed by a demo run.
+/// `demo`: a demo run leaves "Set up VR at startup" as it is.
 fn after_vr_start(crashed: bool, wanted: bool, setting: bool, demo: bool) -> AfterVrStart {
     let skip = crashed && wanted;
     AfterVrStart {
@@ -40,6 +40,22 @@ fn vr_step(on: bool) {
     if on && std::env::var_os("AURORA_DEMO").is_some() && std::env::var_os("AURORA_DEMO_VR_START_CRASH").is_some() {
         log::warn!("AURORA_DEMO_VR_START_CRASH: the start ends where the VR runtime opens the graphics card");
         std::process::abort();
+    }
+}
+
+/// The restart-into-VR offer's title and text: after a VR start that
+/// crashed, a restart to try again (no headset was looked for); otherwise a
+/// headset connected after the start, with VR set up at startup or not.
+pub(super) fn restart_offer_text(start_crashed: bool, vr_set_up: bool) -> (&'static str, &'static str) {
+    if start_crashed {
+        (
+            aurora_i18n::tr!("vr-restart-crashed-title"),
+            aurora_i18n::tr!("vr-restart-crashed-body"),
+        )
+    } else if vr_set_up {
+        (aurora_i18n::tr!("vr-restart-title"), aurora_i18n::tr!("vr-restart-body"))
+    } else {
+        (aurora_i18n::tr!("vr-restart-title"), aurora_i18n::tr!("vr-restart-body-set-up"))
     }
 }
 
@@ -60,11 +76,12 @@ impl App {
             return;
         }
         log::warn!("the last session ended while the VR runtime opened the graphics card: this start opens without VR");
-        // the card is not opened through the runtime again in this run
-        // (`open_renderer`), and `--vr` does not enter VR once in the
-        // world; the VR button still asks the runtime whether a headset is
-        // there (`vr_headset_ready`, no graphics card opened)
+        // the runtime is not loaded again in this run: the card is not
+        // opened through it (`open_renderer`), `--vr` does not enter VR
+        // once in the world, and the VR button offers a restart without
+        // asking it whether a headset is there (`restart_offer_text`)
         self.vr_runtime_gone = true;
+        self.vr_start_crashed = true;
         self.vr_at_start = false;
         if after.setting_off {
             self.settings.camera.vr_at_start = false;
@@ -93,6 +110,23 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_restart_offer_after_a_crashed_vr_start_says_so() {
+        // whatever the setting, a run that skipped VR after a crash offers
+        // the restart as a new try, not as a headset just connected
+        for set_up in [false, true] {
+            assert_eq!(
+                restart_offer_text(true, set_up),
+                (
+                    aurora_i18n::tr!("vr-restart-crashed-title"),
+                    aurora_i18n::tr!("vr-restart-crashed-body")
+                )
+            );
+        }
+        assert_eq!(restart_offer_text(false, true).1, aurora_i18n::tr!("vr-restart-body"));
+        assert_eq!(restart_offer_text(false, false).1, aurora_i18n::tr!("vr-restart-body-set-up"));
+    }
 
     #[test]
     fn only_a_start_that_wants_vr_again_skips_it() {
