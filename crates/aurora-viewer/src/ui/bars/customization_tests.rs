@@ -468,3 +468,39 @@ fn toolbar_only_commands_have_a_menu_row() {
         crate::ui::toolbar::ready("vr_view")
     );
 }
+
+/// Every `menu-keywords-<key>` of the English catalogue names a command of
+/// the main menu: a key renamed or a typo would leave its words unused.
+#[test]
+fn menu_search_keywords_name_main_menu_commands() {
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+    let mut st = super::islands::tests::status(true, true);
+    st.marketplace = true;
+    st.region_console = true;
+    st.release_notes = true;
+    ctx.run_ui(Default::default(), |ui| collect_menu(ui, &p, &mut panels, &st))
+        .textures_delta
+        .clear();
+    let entries = commands::catalogue(&ctx);
+    let leaves: std::collections::HashSet<&str> = entries
+        .entries
+        .iter()
+        .filter_map(|entry| entry.button.command.strip_prefix(commands::PREFIX))
+        .filter_map(|path| path.rsplit('/').next())
+        .collect();
+    let english = aurora_i18n::SOURCES
+        .iter()
+        .find(|(code, _)| *code == "en")
+        .map(|(_, source)| *source)
+        .expect("English catalogue");
+    let keys: Vec<&str> = english
+        .lines()
+        .filter_map(|line| line.strip_prefix("menu-keywords-"))
+        .filter_map(|line| line.split(" = ").next())
+        .collect();
+    assert!(keys.len() > 50, "{}", keys.len());
+    let unknown: Vec<&&str> = keys.iter().filter(|key| !leaves.contains(**key)).collect();
+    assert!(unknown.is_empty(), "keywords for no main menu command: {unknown:?}");
+}
