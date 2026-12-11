@@ -8102,160 +8102,233 @@ impl Scene {
                 )
             })
             .unwrap_or_default();
-        let hair = if avatar && let Some(hrig) = self.physics_rig.as_deref().and_then(|pr| pr.enhanced()).and_then(|erig| erig.hair) {
-            let mut hair_entries: Vec<(
-                hair_physics::HairKind,
-                Option<Arc<aurora_assets::SkinInfo>>,
-                Option<Arc<GpuGeom>>,
-                Option<Mat4>,
-            )> = Vec::new();
-            let mut chest_meshes: Vec<(
-                Arc<aurora_assets::SkinInfo>,
-                Option<Arc<GpuGeom>>,
-                Option<Vec<aurora_assets::MeshFace>>,
-                u64,
-            )> = Vec::new();
-            let mut any_streaming = false;
-            for &i in &members {
-                let Some(o) = world.objects.get(i) else {
-                    continue;
-                };
-                if o.is_avatar() || !o.visual_volume().is_mesh() {
-                    continue;
-                }
-                let g_opt = self.gpu.get(i);
-                if let Some(g) = g_opt
-                    && (g.hud || (!g.faces.is_empty() && !g.faces.iter().any(|f| f.pass != Pass::Hidden && !f.fully_transparent())))
-                {
-                    continue;
-                }
-                let is_system_skin = g_opt.is_some_and(|g| g.faces.iter().any(|f| f.layer.as_ref().is_some_and(|l| l.skin)));
-                let gpu_hidden_faces: u64 = g_opt.map_or(0, |g| {
-                    g.faces
-                        .iter()
-                        .enumerate()
-                        .take(64)
-                        .filter(|(_, f)| f.pass == Pass::Hidden || f.fully_transparent())
-                        .fold(0u64, |mask, (fi, _)| mask | (1u64 << fi))
-                });
-                let skin = o
-                    .visual_volume()
-                    .sculpt
-                    .and_then(|m| self.meshes.meta(&m.texture).and_then(|meta| meta.skin))
-                    .filter(|s| !s.joint_names.is_empty());
-                let geom = g_opt.and_then(|g| g.geom).and_then(|k| self.geom_ready(&k));
-                let (named_hair, unrigged_to_head) = self.attachment_hair_context(world, i, None);
-                let candidate = hair_physics::classify_hair_attachment(
-                    true,
-                    is_system_skin,
-                    skin.as_deref(),
-                    geom.as_deref().map(|g| g.joint_bounds.as_slice()),
-                    unrigged_to_head.is_some(),
-                );
-                if named_hair == Some(true) && geom.is_none() {
-                    any_streaming = true;
-                }
-                let kind = if named_hair == Some(true) {
-                    candidate
-                } else {
-                    hair_physics::HairKind::None
-                };
-                if g_opt.is_some_and(|g| g.hair_kind != kind) {
-                    self.hair_record_sync.push((i, kind));
-                }
-                if named_hair.is_none() && candidate != hair_physics::HairKind::None {
-                    self.queue_hair_name(world, i, now);
-                }
-                if kind != hair_physics::HairKind::None {
-                    hair_entries.push((kind, skin, geom, unrigged_to_head));
-                } else if named_hair != Some(true)
-                    && let Some(skin) = skin
-                    && skin.joint_names.iter().any(|joint| {
-                        matches!(
-                            joint.as_str(),
-                            "LEFT_PEC" | "RIGHT_PEC" | "mChest" | "CHEST" | "UPPER_BACK" | "mSpine3"
-                        )
-                    })
-                {
-                    let hidden_faces = gpu_hidden_faces
-                        | (0..aurora_prim::te::MAX_TES.min(64))
-                            .filter(|&face| {
-                                te_invisible(o, face)
-                                    || (o.visual_texture_face(face).texture == aurora_prim::te::TRANSPARENT_TEXTURE
-                                        && o.visual_material(face).is_none())
-                            })
-                            .fold(0u64, |mask, face| mask | (1u64 << face));
-                    let faces = o
-                        .visual_volume()
-                        .sculpt
-                        .and_then(|m| self.meshes.view(&m.texture))
-                        .and_then(|view| {
-                            [3usize, 2, 1].into_iter().find_map(|lod| {
-                                view.lod_section(lod)
-                                    .and_then(|section| aurora_assets::decode_mesh_lod(section).ok())
-                            })
-                        });
-                    if geom.is_some() || faces.is_some() {
-                        chest_meshes.push((skin, geom, faces, hidden_faces));
-                    } else {
-                        any_streaming = true;
-                    }
-                }
-            }
-            let mut measured = hair_physics::HairGeometry::measure(
-                &hrig,
-                &rig,
-                &base,
-                hair_entries.iter().map(|(kind, skin, geom, to_h)| hair_physics::HairMeshInput {
-                    kind: *kind,
-                    skin: skin.as_deref(),
-                    joint_bounds: geom.as_deref().map(|g| g.joint_bounds.as_slice()),
-                    pick_faces: geom.as_deref().map(|g| g.pick_faces.as_slice()),
-                    unrigged_to_head: *to_h,
-                }),
-            );
-            if measured.has_any() {
+        let (hair, hair_sig) =
+            if avatar && let Some(hrig) = self.physics_rig.as_deref().and_then(|pr| pr.enhanced()).and_then(|erig| erig.hair) {
                 let system_upper_hidden = self.avatar_lib.parts.iter().find(|p| p.name == "upper").is_none_or(|part| {
                     self.gpu
                         .get(owner_idx)
                         .is_some_and(|g| g.is_avatar && g.bom_mask & (1u64 << part.bake_te.min(63)) != 0)
                         || world.worn_bake_texture(owner_idx, part.bake_te) == Some(avatar::IMG_INVISIBLE)
                 });
-                let system_upper = (!system_upper_hidden).then(|| (self.avatar_lib.as_ref(), world.visual_params(&owner).unwrap_or(&[])));
-                if !chest_meshes.is_empty() || system_upper.is_some() {
-                    let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
-                    let fit = hair_chest::fit_chest_surfaces(
+                let mut hair_hasher = std::collections::hash_map::DefaultHasher::new();
+                (signature, generation, system_upper_hidden).hash(&mut hair_hasher);
+                let mut needs_hair_rebuild = false;
+                for &i in &members {
+                    let Some(o) = world.objects.get(i) else {
+                        continue;
+                    };
+                    if o.is_avatar() || !o.visual_volume().is_mesh() {
+                        continue;
+                    }
+                    let g_opt = self.gpu.get(i);
+                    if let Some(g) = g_opt
+                        && (g.hud || (!g.faces.is_empty() && !g.faces.iter().any(|f| f.pass != Pass::Hidden && !f.fully_transparent())))
+                    {
+                        continue;
+                    }
+                    let is_system_skin = g_opt.is_some_and(|g| g.faces.iter().any(|f| f.layer.as_ref().is_some_and(|l| l.skin)));
+                    let te_hidden: u64 = (0..aurora_prim::te::MAX_TES.min(64))
+                        .filter(|&face| {
+                            te_invisible(o, face)
+                                || (o.visual_texture_face(face).texture == aurora_prim::te::TRANSPARENT_TEXTURE
+                                    && o.visual_material(face).is_none())
+                        })
+                        .fold(0u64, |mask, face| mask | (1u64 << face));
+                    let (named_hair, unrigged_to_head) = self.attachment_hair_context(world, i, None);
+                    if named_hair.is_none() {
+                        let skin = o
+                            .visual_volume()
+                            .sculpt
+                            .and_then(|m| self.meshes.meta(&m.texture).and_then(|meta| meta.skin))
+                            .filter(|s| !s.joint_names.is_empty());
+                        let geom = g_opt.and_then(|g| g.geom).and_then(|k| self.geom_ready(&k));
+                        if hair_physics::classify_hair_attachment(
+                            true,
+                            is_system_skin,
+                            skin.as_deref(),
+                            geom.as_deref().map(|g| g.joint_bounds.as_slice()),
+                            unrigged_to_head.is_some(),
+                        ) != hair_physics::HairKind::None
+                        {
+                            needs_hair_rebuild = true;
+                        }
+                    }
+                    (
+                        i,
+                        g_opt.map(|g| g.hair_kind as u8),
+                        is_system_skin,
+                        te_hidden,
+                        named_hair,
+                        unrigged_to_head.map(|m| m.to_cols_array().map(f32::to_bits)),
+                    )
+                        .hash(&mut hair_hasher);
+                }
+                let hair_sig = hair_hasher.finish();
+                let cached_hair = (!needs_hair_rebuild)
+                    .then(|| {
+                        self.skeletons.get(&owner).and_then(|s| {
+                            (s.appearance_gen == generation && s.signature == signature && s.hair_sig == hair_sig && !s.hair.pending_mesh)
+                                .then_some(s.hair)
+                        })
+                    })
+                    .flatten();
+                if let Some(cached) = cached_hair {
+                    (cached, hair_sig)
+                } else {
+                    let mut hair_entries: Vec<(
+                        hair_physics::HairKind,
+                        Option<Arc<aurora_assets::SkinInfo>>,
+                        Option<Arc<GpuGeom>>,
+                        Option<Mat4>,
+                    )> = Vec::new();
+                    let mut chest_candidates: Vec<(usize, Arc<aurora_assets::SkinInfo>, Option<Arc<GpuGeom>>, u64)> = Vec::new();
+                    let mut any_streaming = false;
+                    for &i in &members {
+                        let Some(o) = world.objects.get(i) else {
+                            continue;
+                        };
+                        if o.is_avatar() || !o.visual_volume().is_mesh() {
+                            continue;
+                        }
+                        let g_opt = self.gpu.get(i);
+                        if let Some(g) = g_opt
+                            && (g.hud || (!g.faces.is_empty() && !g.faces.iter().any(|f| f.pass != Pass::Hidden && !f.fully_transparent())))
+                        {
+                            continue;
+                        }
+                        let is_system_skin = g_opt.is_some_and(|g| g.faces.iter().any(|f| f.layer.as_ref().is_some_and(|l| l.skin)));
+                        let gpu_hidden_faces: u64 = g_opt.map_or(0, |g| {
+                            g.faces
+                                .iter()
+                                .enumerate()
+                                .take(64)
+                                .filter(|(_, f)| f.pass == Pass::Hidden || f.fully_transparent())
+                                .fold(0u64, |mask, (fi, _)| mask | (1u64 << fi))
+                        });
+                        let skin = o
+                            .visual_volume()
+                            .sculpt
+                            .and_then(|m| self.meshes.meta(&m.texture).and_then(|meta| meta.skin))
+                            .filter(|s| !s.joint_names.is_empty());
+                        let geom = g_opt.and_then(|g| g.geom).and_then(|k| self.geom_ready(&k));
+                        let (named_hair, unrigged_to_head) = self.attachment_hair_context(world, i, None);
+                        let candidate = hair_physics::classify_hair_attachment(
+                            true,
+                            is_system_skin,
+                            skin.as_deref(),
+                            geom.as_deref().map(|g| g.joint_bounds.as_slice()),
+                            unrigged_to_head.is_some(),
+                        );
+                        if named_hair == Some(true) && geom.is_none() {
+                            any_streaming = true;
+                        }
+                        let kind = if named_hair == Some(true) {
+                            candidate
+                        } else {
+                            hair_physics::HairKind::None
+                        };
+                        if g_opt.is_some_and(|g| g.hair_kind != kind) {
+                            self.hair_record_sync.push((i, kind));
+                        }
+                        if named_hair.is_none() && candidate != hair_physics::HairKind::None {
+                            self.queue_hair_name(world, i, now);
+                        }
+                        if kind != hair_physics::HairKind::None {
+                            hair_entries.push((kind, skin, geom, unrigged_to_head));
+                        } else if named_hair != Some(true)
+                            && let Some(skin) = skin
+                            && skin.joint_names.iter().any(|joint| {
+                                matches!(
+                                    joint.as_str(),
+                                    "LEFT_PEC" | "RIGHT_PEC" | "mChest" | "CHEST" | "UPPER_BACK" | "mSpine3"
+                                )
+                            })
+                        {
+                            let hidden_faces = gpu_hidden_faces
+                                | (0..aurora_prim::te::MAX_TES.min(64))
+                                    .filter(|&face| {
+                                        te_invisible(o, face)
+                                            || (o.visual_texture_face(face).texture == aurora_prim::te::TRANSPARENT_TEXTURE
+                                                && o.visual_material(face).is_none())
+                                    })
+                                    .fold(0u64, |mask, face| mask | (1u64 << face));
+                            chest_candidates.push((i, skin, geom, hidden_faces));
+                        }
+                    }
+                    let mut measured = hair_physics::HairGeometry::measure(
                         &hrig,
                         &rig,
-                        &neutral,
-                        chest_meshes.iter().map(|(skin, geo, faces, hidden)| hair_chest::ChestMeshInput {
-                            skin: skin.as_ref(),
-                            bounds: geo.as_deref().map_or(&[], |g| g.joint_bounds.as_slice()),
-                            faces: faces.as_deref(),
-                            hidden_faces: *hidden,
+                        &base,
+                        hair_entries.iter().map(|(kind, skin, geom, to_h)| hair_physics::HairMeshInput {
+                            kind: *kind,
+                            skin: skin.as_deref(),
+                            joint_bounds: geom.as_deref().map(|g| g.joint_bounds.as_slice()),
+                            pick_faces: geom.as_deref().map(|g| g.pick_faces.as_slice()),
+                            unrigged_to_head: *to_h,
                         }),
-                        system_upper,
                     );
-                    measured.pec_fit = fit.pecs;
-                    measured.wall_fit = fit.wall;
+                    if measured.has_any() {
+                        let mut chest_meshes: Vec<(
+                            Arc<aurora_assets::SkinInfo>,
+                            Option<Arc<GpuGeom>>,
+                            Option<Vec<aurora_assets::MeshFace>>,
+                            u64,
+                        )> = Vec::with_capacity(chest_candidates.len());
+                        for (i, skin, geom, hidden_faces) in chest_candidates {
+                            let faces = world
+                                .objects
+                                .get(i)
+                                .and_then(|o| o.visual_volume().sculpt)
+                                .and_then(|m| self.meshes.view(&m.texture))
+                                .and_then(|view| {
+                                    [3usize, 2, 1].into_iter().find_map(|lod| {
+                                        view.lod_section(lod)
+                                            .and_then(|section| aurora_assets::decode_mesh_lod(section).ok())
+                                    })
+                                });
+                            if geom.is_some() || faces.is_some() {
+                                chest_meshes.push((skin, geom, faces, hidden_faces));
+                            } else {
+                                any_streaming = true;
+                            }
+                        }
+                        let system_upper =
+                            (!system_upper_hidden).then(|| (self.avatar_lib.as_ref(), world.visual_params(&owner).unwrap_or(&[])));
+                        if !chest_meshes.is_empty() || system_upper.is_some() {
+                            let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+                            let fit = hair_chest::fit_chest_surfaces(
+                                &hrig,
+                                &rig,
+                                &neutral,
+                                chest_meshes.iter().map(|(skin, geo, faces, hidden)| hair_chest::ChestMeshInput {
+                                    skin: skin.as_ref(),
+                                    bounds: geo.as_deref().map_or(&[], |g| g.joint_bounds.as_slice()),
+                                    faces: faces.as_deref(),
+                                    hidden_faces: *hidden,
+                                }),
+                                system_upper,
+                            );
+                            measured.pec_fit = fit.pecs;
+                            measured.wall_fit = fit.wall;
+                        }
+                    }
+                    if any_streaming {
+                        measured.pending_mesh = true;
+                    }
+                    if owner == world.agent_id {
+                        log::info!(
+                            "hair physics: {} mesh(es), active_mask={:#08b}, max_len={:.2} m, pending={}",
+                            hair_entries.len(),
+                            measured.active_mask,
+                            measured.max_length,
+                            measured.pending_mesh
+                        );
+                    }
+                    (measured, hair_sig)
                 }
-            }
-            if any_streaming {
-                measured.pending_mesh = true;
-            }
-            if owner == world.agent_id {
-                log::info!(
-                    "hair physics: {} mesh(es), active_mask={:#08b}, max_len={:.2} m, pending={}",
-                    hair_entries.len(),
-                    measured.active_mask,
-                    measured.max_length,
-                    measured.pending_mesh
-                );
-            }
-            measured
-        } else {
-            hair_physics::HairGeometry::default()
-        };
+            } else {
+                (hair_physics::HairGeometry::default(), 0)
+            };
         self.skeletons.insert(
             owner,
             AvatarSkeleton {
@@ -8273,6 +8346,7 @@ impl Scene {
                 aurora_physics,
                 appendages,
                 hair,
+                hair_sig,
             },
         );
         (base, shape_dz)
@@ -8724,6 +8798,9 @@ struct AvatarSkeleton {
     appendages: appendage_physics::AppendageGeometry,
     /// Measured 6-zone geometry of visible worn rigged or Skull-attached hair.
     hair: hair_physics::HairGeometry,
+    /// Signature of the inputs that produced `hair`, so periodic skeleton refreshes
+    /// do not re-decode high-LOD chest meshes when nothing affecting hair changed.
+    hair_sig: u64,
 }
 
 impl AvatarSkeleton {

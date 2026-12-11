@@ -2489,7 +2489,7 @@ fn sky_at_layer(frag: vec2<f32>, distance_to_eye: f32) -> vec2<f32> {
 // skeleton may stand in, and its rows (rt_shadows.rs `FIBER_SLOTS`,
 // `FIBER_PROBES`, `FIBER_ROWS`).
 const FIBER_SLOTS: u32 = 64u;
-const FIBER_PROBES: u32 = 4u;
+const FIBER_PROBES: u32 = 8u;
 const FIBER_ROWS: i32 = 13;
 
 // The traced indirect light of the place of the skeleton whose palette
