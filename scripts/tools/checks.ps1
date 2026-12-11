@@ -235,9 +235,74 @@ function Get-LinuxPackages([string]$Id) {
     else { $packages[$manager][$Id] }
 }
 
+# macOS: Homebrew's program, in PATH or where its installer puts it (Apple
+# silicon, then Intel), which a terminal opened before the installation
+# does not have in its PATH yet.
+function Find-Brew {
+    $cmd = Get-Command brew -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($cmd) { return $cmd.Source }
+    foreach ($b in '/opt/homebrew/bin/brew', '/usr/local/bin/brew') { if (Test-Path -LiteralPath $b) { return $b } }
+}
+
+# macOS: Homebrew's folders at the front of this session's PATH, as its
+# installer asks a shell's profile to do (brew shellenv).
+function Add-BrewPath {
+    $brew = Find-Brew
+    if (-not $brew) { return }
+    $bin = Split-Path $brew -Parent
+    $sbin = Join-Path (Split-Path $bin -Parent) 'sbin'
+    if (($env:PATH -split ':') -notcontains $bin) { $env:PATH = "${bin}:${sbin}:$env:PATH" }
+}
+
+# macOS: the Homebrew formula of a tool, named by its winget id (see
+# Install-Tool); $null when Homebrew has none the tools use (Rust comes from
+# rustup.rs, as docs/MACOS.md says).
+function Get-BrewPackage([string]$Id) {
+    @{
+        'Git.Git' = 'git'; 'GitHub.cli' = 'gh'; 'Mozilla.sccache' = 'sccache'
+        'BurntSushi.ripgrep.MSVC' = 'ripgrep'; 'sharkdp.fd' = 'fd'; 'jqlang.jq' = 'jq'; 'ast-grep.ast-grep' = 'ast-grep'
+    }[$Id]
+}
+
+# macOS: whether Apple's command line tools (the compiler and linker Rust
+# needs, and Git) are installed.
+function Test-XcodeTools {
+    $dir = xcode-select -p 2>$null
+    $LASTEXITCODE -eq 0 -and $dir -and (Test-Path -LiteralPath "$dir".Trim())
+}
+
+# macOS side of Install-Tool: Homebrew, installed first when it is missing
+# (its installer asks for the password); rustup from rustup.rs.
+function Install-MacTool([string]$Id, [string]$What) {
+    if ($Id -eq 'Rustlang.Rustup') {
+        Write-Color "  Installing $What…" muted
+        sh -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y'
+        if ($LASTEXITCODE -ne 0) { throw "installing $What (code $LASTEXITCODE)." }
+        return
+    }
+    $package = Get-BrewPackage $Id
+    if (-not $package) { throw "$What has no Homebrew package the tools know: install it by hand." }
+    if (-not (Find-Brew)) {
+        Write-Color '  Installing Homebrew, the package manager of macOS (it asks for your password)…' muted
+        # the installer's own command (brew.sh), run by sh: PowerShell would
+        # join the script's lines inside "$(…)"
+        sh -c '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
+        if (-not (Find-Brew)) { throw 'installing Homebrew: see https://brew.sh, then run the repair again.' }
+    }
+    Add-BrewPath
+    Write-Color "  Installing $What (Homebrew)…" muted
+    & (Find-Brew) install $package
+    if ($LASTEXITCODE -ne 0) { throw "installing $What (code $LASTEXITCODE)." }
+}
+
 # The "What I do" column for a missing tool.
 function Get-InstallText([string]$Id, [string]$What, [string]$Windows) {
-    if (-not $IsLinux) { return $Windows }
+    if ($OnWindows) { return $Windows }
+    if ($IsMacOS) {
+        if ($Id -eq 'Rustlang.Rustup') { return 'installed with rustup.rs (for your account)' }
+        if (Find-Brew) { return 'installed with Homebrew' }
+        return 'installed with Homebrew (installed first, asks for your password)'
+    }
     if ($Id -eq 'Rustlang.Rustup' -and -not (Get-LinuxPackages $Id)) { return 'installed with rustup.rs (for your account)' }
     $manager = Get-LinuxPackageManager
     if ($manager) { "installed with $manager (sudo)" } else { "$What to install by hand" }
@@ -268,7 +333,7 @@ function Install-LinuxTool([string]$Id, [string]$What) {
 }
 
 function Get-MsvcName {
-    if ($IsLinux) { return }
+    if (-not $OnWindows) { return }
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
     if (Test-Path $vswhere) {
         & $vswhere -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property displayName | Select-Object -First 1
@@ -292,6 +357,12 @@ function Get-Checks($P, [switch]$Offline) {
         $missing = Get-MissingDesktopTools
         if ($missing) { & $add (New-Check desktop 'Desktop tools' "without $($missing -join ', ')" stale (Get-InstallText 'DesktopTools' 'the desktop tools' '')) }
         else { & $add (New-Check desktop 'Desktop tools' 'links, notifications, clipboard' ok 'nothing to do') }
+    } elseif ($IsMacOS) {
+        $xcode = Test-XcodeTools
+        & $add (New-Check xcode 'Xcode command line tools' $(if ($xcode) { 'installed' }) $(if ($xcode) { 'ok' } else { 'todo' }) $(if ($xcode) { 'nothing to do' } else { "Apple's installer window opened (xcode-select --install)" }))
+        $brew = Find-Brew
+        $brewVersion = if ($brew) { "$(& $brew --version 2>$null | Select-Object -First 1)".Trim() }
+        & $add (New-Check brew 'Homebrew' $brewVersion $(if ($brew) { 'ok' } else { 'info' }) $(if ($brew) { 'nothing to do' } else { 'installed when a tool needs it' }))
     } else {
         $msvc = Get-MsvcName
         & $add (New-Check msvc 'Visual Studio C++ tools' $msvc $(if ($msvc) { 'ok' } else { 'todo' }) $(if ($msvc) { 'nothing to do' } else { 'installed with winget (several GB)' }))
@@ -418,6 +489,7 @@ function Update-SessionPath {
 
 function Install-Tool([string]$Id, [string]$What, [string[]]$Extra = @()) {
     if ($IsLinux) { Install-LinuxTool $Id $What; return }
+    if ($IsMacOS) { Install-MacTool $Id $What; return }
     if (-not (Get-Command winget -ErrorAction SilentlyContinue)) {
         throw "$What is missing, and winget (the Windows package manager) is not available: install it by hand."
     }
@@ -443,6 +515,16 @@ function Install-SearchTools {
 # Everything already there is kept: running it again is safe.
 function Invoke-Repair($P) {
     Write-Title 'Tools'
+    # Apple's command line tools first: Git comes with them, and Rust links
+    # with their linker. Their installer is a window of its own, which this
+    # script cannot wait for.
+    if ($IsMacOS) {
+        Add-BrewPath
+        if (-not (Test-XcodeTools)) {
+            xcode-select --install 2>$null
+            throw "Apple's installer of the command line tools is open: finish it, then run the repair again."
+        }
+    }
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Install-Tool 'Git.Git' 'Git' @('--scope', 'machine') }
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Install-Tool 'GitHub.cli' 'GitHub CLI' @('--scope', 'machine') }
     # Rust on Windows links with the Visual Studio C++ tools (MSVC and the
@@ -450,7 +532,7 @@ function Invoke-Repair($P) {
     if ($IsLinux) {
         if (Get-MissingBuildTools) { Install-Tool 'BuildTools' 'the build tools' }
         if (Get-MissingDesktopTools) { Install-Tool 'DesktopTools' 'the desktop tools' }
-    } elseif (-not (Get-MsvcName)) {
+    } elseif ($OnWindows -and -not (Get-MsvcName)) {
         Install-Tool 'Microsoft.VisualStudio.BuildTools' 'the Visual Studio C++ tools' @(
             '--override', '--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended')
     }
@@ -458,12 +540,12 @@ function Invoke-Repair($P) {
     # without admin rights (%USERPROFILE%\.cargo and .rustup).
     if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
         Install-Tool 'Rustlang.Rustup' 'Rust (rustup)'
-        if ($IsLinux) { $env:PATH += ":$HOME/.cargo/bin" } else { $env:Path += ";$env:USERPROFILE\.cargo\bin" }
+        if ($OnWindows) { $env:Path += ";$env:USERPROFILE\.cargo\bin" } else { $env:PATH += ":$HOME/.cargo/bin" }
         if (-not (Get-Command rustup -ErrorAction SilentlyContinue)) {
             throw 'rustup not found after its installation: open a new window and run it again.'
         }
     }
-    Write-Color "  Git, GitHub CLI, $(if ($IsLinux) { 'build tools' } else { 'C++ tools' }) and Rust: OK." success
+    Write-Color "  Git, GitHub CLI, $(if ($IsLinux) { 'build tools' } elseif ($IsMacOS) { 'Xcode tools' } else { 'C++ tools' }) and Rust: OK." success
 
     Write-Title 'Aurora Viewer repository'
     New-Item -ItemType Directory -Force -Path $P.Root -ErrorAction Stop | Out-Null
@@ -507,6 +589,13 @@ function Invoke-Repair($P) {
     # the tasks take the dependencies already built by another one from it
     if (-not (Find-Sccache)) {
         try { Install-Tool 'Mozilla.sccache' 'sccache' } catch { Write-Color "  Not installed ($($_.Exception.Message)): the builds work without it." warn }
+    } elseif ($IsMacOS) {
+        # silent like winget's, and only when Homebrew installed it
+        $brew = Find-Brew
+        if ($brew) {
+            & $brew list --formula sccache *> $null
+            if ($LASTEXITCODE -eq 0) { & $brew upgrade sccache *> $null }
+        }
     } elseif ($IsLinux) {
         # silent like winget's: only when sudo needs no password right now
         switch (Get-LinuxPackageManager) {

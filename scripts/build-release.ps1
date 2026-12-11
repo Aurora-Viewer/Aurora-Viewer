@@ -40,9 +40,12 @@ New-Item -ItemType Directory -Force -Path $rel -ErrorAction Stop | Out-Null
 # Only written once: cmd reads a .bat from disk while running it.
 # PSModulePath is emptied for Windows PowerShell to rebuild it: from PowerShell
 # 7, cmd hands down that edition's module paths, which hide cmdlets from 5.1.
-# On Linux the same launcher is build-release.sh.
-$bat = Join-Path $rel $(if ($IsLinux) { 'build-release.sh' } else { 'build-release.bat' })
-if ($IsLinux -and -not (Test-Path -LiteralPath $bat)) {
+# On Linux the same launcher is build-release.sh; on macOS build-release.command,
+# which Finder opens in Terminal.
+# $IsWindows is unset in Windows PowerShell 5.1; that edition is Windows.
+$onWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows
+$bat = Join-Path $rel $(if ($IsMacOS) { 'build-release.command' } elseif ($IsLinux) { 'build-release.sh' } else { 'build-release.bat' })
+if (-not $onWindows -and -not (Test-Path -LiteralPath $bat)) {
     @(
         '#!/bin/sh'
         'self=$(readlink -f -- "$0")'
@@ -64,7 +67,7 @@ if ($IsLinux -and -not (Test-Path -LiteralPath $bat)) {
     Add-Content -LiteralPath $bat -Value '' -ErrorAction Stop
     chmod +x $bat
 }
-if (-not $IsLinux -and -not (Test-Path -LiteralPath $bat)) {
+if ($onWindows -and -not (Test-Path -LiteralPath $bat)) {
     @(
         '@echo off'
         'set "S=%~dp0src\scripts\build-release.ps1"'
@@ -145,11 +148,11 @@ try {
     # The OpenXR loader built in, like the published exe (release.yml): without
     # it, VR depends on an openxr_loader.dll found on the PC, which a headset
     # software update can remove. Building it needs CMake (docs/VR_WINDOWS.md).
-    # On Linux the published binary has neither (release.yml): no static loader,
-    # and its debug info stripped (about 490 MB with it), as here.
+    # On Linux and macOS the published binary has neither (release.yml): no
+    # static loader, and its debug info stripped (about 490 MB with it), as here.
     $features = @()
     $previousStrip = $env:CARGO_PROFILE_RELEASE_STRIP
-    if ($IsLinux) {
+    if (-not $onWindows) {
         $env:CARGO_PROFILE_RELEASE_STRIP = 'debuginfo'
     } elseif (Get-Command cmake -ErrorAction SilentlyContinue) {
         $features = '--features', 'xr-static-loader'
@@ -167,7 +170,7 @@ try {
         if ($null -ne $previousVersionTag) {
             [Environment]::SetEnvironmentVariable('AURORA_VERSION_TAG', $previousVersionTag, 'Process')
         }
-        if ($IsLinux) {
+        if (-not $onWindows) {
             if ($null -eq $previousStrip) { Remove-Item -LiteralPath Env:CARGO_PROFILE_RELEASE_STRIP -ErrorAction SilentlyContinue }
             else { $env:CARGO_PROFILE_RELEASE_STRIP = $previousStrip }
         }
@@ -177,7 +180,7 @@ try {
     # Use the built commit's verifier when available, just like package.ps1.
     # Older revisions do not understand --version: invoking it would open a
     # viewer, so keep their existing packaging path without querying the exe.
-    $exeName = if ($IsLinux) { 'aurora-viewer' } else { 'aurora-viewer.exe' }
+    $exeName = if ($onWindows) { 'aurora-viewer.exe' } else { 'aurora-viewer' }
     $builtExe = Join-Path $src "target\release\$exeName"
     $reportedVersion = $null
     $verifyVersion = Join-Path $src 'scripts\verify-version.ps1'

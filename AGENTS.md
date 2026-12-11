@@ -433,7 +433,7 @@ worktree, branch, `target` folder and logs.
   A task that resumes rebuilds: its dependencies come from sccache.
 - To see the space taken by builds and free some: `./scripts/clean.ps1`
   (deletes nothing without `-Apply`).
-- `aurora-tools.cmd` (repository root; `aurora-tools.sh` on Linux) is the
+- `aurora-tools.cmd` (repository root; `aurora-tools.sh` on Linux and macOS) is the
   humans' menu: do not launch it, it waits for key presses. Its actions exist without the menu if needed:
   `./scripts/tools/aurora-tools.ps1 -Action diagnose` (environment),
   `repair`, `tasks`… If you change these tools, update HUMANS.md.
@@ -546,8 +546,8 @@ Before each significant commit, and always before the PR:
   optimisation, section 3), more memory than clippy either way. Run it once
   the code compiles and lints, not after every edit.
 - **Tools.** "Repair / update" of `aurora-tools.cmd` installs `rg`
-  (ripgrep), `fd`, `jq` and `ast-grep`; Linux and macOS take them from
-  their packages ([docs/LINUX.md](docs/LINUX.md),
+  (ripgrep), `fd`, `jq` and `ast-grep`: winget on Windows, the system's
+  packages on Linux, Homebrew on macOS ([docs/LINUX.md](docs/LINUX.md),
   [docs/MACOS.md](docs/MACOS.md)). One that is missing is no reason to
   stop: say so to your human and use what you have.
   - **Search** text and files with your own search tools, or with `rg` and

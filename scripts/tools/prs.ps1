@@ -282,6 +282,12 @@ function Get-PrSummary {
 
 # A desktop notification (a toast on Windows); a beep when they are not available.
 function Send-Toast([string]$Title, [string]$Text) {
+    if ($IsMacOS) {
+        # the texts as arguments, never inside the script: a PR title is not code
+        osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' -- $Title $Text 2>$null
+        if ($LASTEXITCODE -ne 0) { [Console]::Beep() }
+        return
+    }
     if ($IsLinux) {
         $sent = $false
         if (Get-Command notify-send -CommandType Application -ErrorAction SilentlyContinue) {

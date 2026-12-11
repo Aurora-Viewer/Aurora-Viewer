@@ -13,7 +13,7 @@ if ($ConsoleFixture) {
         $ErrorActionPreference = 'Stop'
         Assert-ToolsTest $Interactive 'The fixture requires a real console.'
         $raw = $Host.UI.RawUI
-        # On Linux the console has no buffer to read or set: test-tools-console.py
+        # On Linux and macOS the console has no buffer to read or set: test-tools-console.py
         # runs this fixture on a pseudo-terminal, and writes the screen it models
         # to $env:AURORA_TEST_SCREEN (first line: the cursor state) when asked.
         function Get-PtyDump {
@@ -28,10 +28,10 @@ if ($ConsoleFixture) {
             Get-Content -LiteralPath $env:AURORA_TEST_SCREEN -Encoding UTF8
         }
         function Test-CursorShown {
-            if ($IsLinux) { (Get-PtyDump | Select-Object -First 1) -eq 'cursor=1' } else { [Console]::CursorVisible }
+            if (-not $OnWindows) { (Get-PtyDump | Select-Object -First 1) -eq 'cursor=1' } else { [Console]::CursorVisible }
         }
         function Set-TestSize([int]$Width, [int]$Height) {
-            if ($IsLinux) {
+            if (-not $OnWindows) {
                 Clear-Host
                 stty rows $Height cols $Width
                 Start-Sleep -Milliseconds 300
@@ -45,7 +45,7 @@ if ($ConsoleFixture) {
             Clear-Host
         }
         function Get-TestScreen {
-            if ($IsLinux) { return Get-PtyDump | Select-Object -Skip 1 }
+            if (-not $OnWindows) { return Get-PtyDump | Select-Object -Skip 1 }
             $cells = $raw.GetBufferContents([Management.Automation.Host.Rectangle]::new(0, 0, $raw.WindowSize.Width - 1, $raw.WindowSize.Height - 1))
             for ($y = 0; $y -lt $cells.GetLength(0); $y++) {
                 $line = [Text.StringBuilder]::new()
@@ -175,7 +175,8 @@ New-Item -ItemType Directory -Path $fixture -Force | Out-Null
 try {
     $output = Join-Path $fixture 'console.txt'
     $engine = (Get-Process -Id $PID).Path
-    if ($IsLinux) {
+    # Windows PowerShell 5.1 leaves $IsWindows unset; that edition is Windows.
+    if (-not (($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows)) {
         python3 (Join-Path $PSScriptRoot 'test-tools-console.py') (Join-Path $fixture 'screen.txt') $engine '-NoProfile' '-File' $PSCommandPath '-ConsoleFixture' '-OutputFile' $output
         Assert-ToolsTest ($LASTEXITCODE -eq 0) "Console failure: $(Get-Content -Raw -LiteralPath $output -ErrorAction SilentlyContinue)"
     } else {

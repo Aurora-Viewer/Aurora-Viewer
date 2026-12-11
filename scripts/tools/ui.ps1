@@ -8,7 +8,9 @@ $Interactive = -not [Console]::IsInputRedirected -and -not [Console]::IsOutputRe
 $Esc = [char]27
 # In the paths the screens name, and the launcher's name, as this system has them.
 $DirSep = [IO.Path]::DirectorySeparatorChar
-$LauncherName = if ($IsLinux) { 'aurora-tools.sh' } else { 'aurora-tools.cmd' }
+# $IsWindows is unset in Windows PowerShell 5.1; that edition is Windows.
+$OnWindows = ($PSVersionTable.PSEdition -eq 'Desktop') -or $IsWindows
+$LauncherName = if ($OnWindows) { 'aurora-tools.cmd' } else { 'aurora-tools.sh' }
 
 # Aurora palette (docs/BRANDING.md).
 $Palette = @{
@@ -55,21 +57,29 @@ function Write-Aurora([string]$Text) {
     Write-Host "$out$Esc[0m"
 }
 
-# Starts a program away from this terminal (Linux): its own session, nothing
-# inherited, so it survives the tools and writes nothing over the menu.
+# Starts a program away from this terminal (Linux, macOS): its own session,
+# nothing inherited, so it survives the tools and writes nothing over the
+# menu. macOS has no setsid: nohup in the background.
 function Start-Detached([string]$Program, [string[]]$Arguments = @()) {
+    if ($IsMacOS) { sh -c 'nohup "$@" </dev/null >/dev/null 2>&1 &' sh $Program @Arguments; return }
     sh -c 'exec setsid -f "$@" </dev/null >/dev/null 2>&1' sh $Program @Arguments
 }
 
 # A folder or a URL, in the program the desktop has for it.
 function Open-External([string]$Target) {
-    if ($IsLinux) { Start-Detached 'xdg-open' @($Target) } else { Start-Process $Target }
+    if ($IsMacOS) { open $Target }
+    elseif ($IsLinux) { Start-Detached 'xdg-open' @($Target) }
+    else { Start-Process $Target }
 }
 
 # $false when this machine has nothing to copy with (Linux without wl-clipboard,
 # xclip or xsel).
 function Copy-ToClipboard([string]$Text) {
-    if (-not $IsLinux) { Set-Clipboard -Value $Text; return $true }
+    if ($OnWindows) { Set-Clipboard -Value $Text; return $true }
+    if ($IsMacOS) {
+        sh -c 'printf %s "$1" | pbcopy' sh $Text
+        return $LASTEXITCODE -eq 0
+    }
     $tools = @(
         if ($env:WAYLAND_DISPLAY) { , @('wl-copy') }
         , @('xclip', '-selection', 'clipboard')

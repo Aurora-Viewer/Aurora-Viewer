@@ -1,9 +1,16 @@
 #!/bin/sh
-# Aurora Tools entry point on Linux, the counterpart of aurora-tools.cmd: keyboard
+# Aurora Tools entry point on Linux and macOS, the counterpart of aurora-tools.cmd: keyboard
 # menus, PR tracking and release management. Loads scripts/tools/aurora-tools.ps1
 # from the repository or the project folder with PowerShell 7 and passes its
 # arguments on, for example ./aurora-tools.sh -Action diagnose. Alone in a folder,
-# downloads the installer and installs the project there. It follows symlinks.
+# downloads the installer and installs the project there. It follows symlinks
+# (readlink -f: macOS 12.3 and later).
+# On macOS, Homebrew's folders may be missing from PATH where a shell's profile
+# was not read (a .command file opened by Finder): add them.
+for b in /opt/homebrew/bin /usr/local/bin; do
+    [ -x "$b/brew" ] && case ":$PATH:" in *":$b:"*) ;; *) PATH="$b:$PATH" ;; esac
+done
+export PATH
 self=$(readlink -f -- "$0") || exit 1
 here=$(dirname -- "$self")
 # Double-clicked: open a terminal, as Windows opens a console for a .cmd.
@@ -15,7 +22,7 @@ if [ $# -eq 0 ] && [ ! -t 0 ] && [ ! -t 1 ] && [ -z "$AURORA_TOOLS_IN_TERMINAL" 
 fi
 if ! command -v pwsh >/dev/null 2>&1; then
     echo 'Aurora Tools: PowerShell 7 (pwsh) is needed.' >&2
-    echo '  Arch: paru -S powershell-bin (AUR). Others: https://aka.ms/powershell' >&2
+    echo '  macOS: brew install powershell. Arch: paru -S powershell-bin (AUR). Others: https://aka.ms/powershell' >&2
     exit 127
 fi
 cd "$here" || exit 1
