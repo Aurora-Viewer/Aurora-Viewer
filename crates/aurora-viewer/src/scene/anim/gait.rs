@@ -59,11 +59,8 @@ const STANDING_TIME_CONSTANT: f32 = 0.2;
 const SAMPLES: usize = 64;
 /// A loop shorter or longer than this (s) is no walk cycle.
 const LOOP_RANGE: (f32, f32) = (0.25, 4.0);
-/// The lower ankle counts as planted within this height (m) of the lowest
-/// it reaches over the loop: a heel rolling to the toe lifts it a little.
-const CONTACT_BAND: f32 = 0.04;
 /// Each foot is the planted one for at least this share of the loop's
-/// contact samples: both feet take turns, which a kick or a dance step
+/// sweeping samples: both feet take turns, which a kick or a dance step
 /// on one leg does not.
 const MIN_SHARE: f32 = 0.2;
 /// Upright: the planted ankle stays at least this share of the leg's length
@@ -73,8 +70,8 @@ const UPRIGHT: f32 = 0.6;
 const PACE_RANGE: (f32, f32) = (0.25, 10.0);
 
 /// The ground speed (m/s) at which `anim`, played at its authored pace,
-/// keeps its planted foot still: the median backward speed of the lower
-/// ankle while it touches the ground, over one loop, on the rest skeleton.
+/// keeps its planted foot still: the mean backward speed of the lower
+/// ankle while it sweeps back, over one loop, on the rest skeleton.
 /// None when the animation does not walk.
 pub(super) fn natural_speed(anim: &Animation, joints: &[Option<usize>], rig: &Rig) -> Option<f32> {
     let (loop_in, loop_out) = anim.loop_range()?;
@@ -125,17 +122,22 @@ pub(super) fn natural_speed(anim: &Animation, joints: &[Option<usize>], rig: &Ri
         let at = |j: usize| world[j].w_axis.truncate();
         feet.push((at(ankle_l), at(ankle_r), (at(hip_l) + at(hip_r)) * 0.5));
     }
-    let lowest = feet.iter().map(|(l, r, _)| l.z.min(r.z)).fold(f32::INFINITY, f32::min);
     let dt = span / SAMPLES as f32;
-    let mut paces = Vec::with_capacity(SAMPLES);
+    // The lower foot is the planted one. Its height alone does not say when
+    // it touches the ground: a walk's bob carries the whole leg up and down
+    // in skeleton space, and a fixed band around the loop's lowest point
+    // kept only the moments the body is lowest, a foot just landing and
+    // still slowing (an override's walk measured 0.5 m/s, a third of its
+    // pace). Every moment the lower foot sweeps back counts instead, the
+    // mean of its speed: a swing foot is the higher one, and a run's
+    // landing foot still reaching forward does not sweep back.
+    let mut sum = 0.0f32;
+    let mut count = 0usize;
     let mut left_planted = 0usize;
     for i in 0..SAMPLES {
         let (l, r, hips) = feet[i];
         let left = l.z <= r.z;
         let planted = if left { l } else { r };
-        if planted.z > lowest + CONTACT_BAND {
-            continue; // both feet off the ground: a run's flight
-        }
         if hips.z - planted.z < UPRIGHT * leg {
             return None;
         }
@@ -144,16 +146,19 @@ pub(super) fn natural_speed(anim: &Animation, joints: &[Option<usize>], rig: &Ri
         let ahead = pick(feet[(i + 1) % SAMPLES]);
         let behind = pick(feet[(i + SAMPLES - 1) % SAMPLES]);
         // the avatar faces +X: a planted foot slides back as the body walks on
-        paces.push(-(ahead.x - behind.x) / (2.0 * dt));
+        let back = -(ahead.x - behind.x) / (2.0 * dt);
+        if back <= 0.0 {
+            continue;
+        }
+        sum += back;
+        count += 1;
         left_planted += usize::from(left);
     }
-    let n = paces.len();
-    let share = |count: usize| count as f32 / n.max(1) as f32;
-    if n == 0 || share(left_planted) < MIN_SHARE || share(n - left_planted) < MIN_SHARE {
+    let share = |n: usize| n as f32 / count.max(1) as f32;
+    if count < SAMPLES / 4 || share(left_planted) < MIN_SHARE || share(count - left_planted) < MIN_SHARE {
         return None;
     }
-    paces.sort_by(f32::total_cmp);
-    let pace = paces[n / 2];
+    let pace = sum / count as f32;
     (PACE_RANGE.0..=PACE_RANGE.1).contains(&pace).then_some(pace)
 }
 
