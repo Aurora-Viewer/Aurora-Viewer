@@ -2187,7 +2187,7 @@ when unfocused") is ignored during a screenshot.
   more, when the read at the focus still gives the first layout: the watch
   waits for the compositor's group); when the reported one differs,
   the log also says `the default shortcuts move to the reported layout` (a
-  new profile, or a file older than settings version 52, once). Switching
+  new profile, or a file older than settings version 53, once). Switching
   the layout while the viewer runs changes the labels, never the bindings.
 - **`AURORA_DEMO_CHATCMD="calc 2+2;rolld 2 20"`**: lines typed in the chat
   bar at frame 240, separated by `;` (chat bar commands: `calc`, `rolld`,

@@ -2401,7 +2401,7 @@ pub struct Settings {
     pub new_profile: bool,
     /// The keyboard's defaults were placed for a layout that may only stand
     /// in for the active one (a new profile, or a file older than version
-    /// 52). Keep this pending across a save and restart until the window hears its layout.
+    /// 53). Keep this pending across a save and restart until the window hears its layout.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub defaults_follow_reported_layout: bool,
     /// Version 33 turned the camera's limits back on in this file: the login
@@ -2494,7 +2494,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 52;
+const SETTINGS_VERSION: u32 = 53;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4243,7 +4243,7 @@ impl Settings {
             self.audio.enabled[VOICE_CHANNEL] = true;
             self.audio.voice_enabled = false;
         }
-        if self.settings_version < 52 {
+        if self.settings_version < 53 {
             // the letter shortcuts of version 12 (or older defaults moved
             // then) were placed for the first layout of a Wayland keymap,
             // which only stood in for the active one: they follow the layout
@@ -7347,7 +7347,7 @@ mod tests {
         assert_eq!(saved.sanitized().keybinds, existing.keybinds);
     }
 
-    /// A file older than version 52 had its letters placed for the first
+    /// A file older than version 53 had its letters placed for the first
     /// layout of a Wayland keymap: they follow the first reported layout,
     /// once (`KeyBindings::follow_layout_change`); a newer file waits for none.
     #[test]
@@ -7371,6 +7371,7 @@ mod tests {
             (49, true),
             (50, true),
             (51, true),
+            (52, true),
             (SETTINGS_VERSION, false),
         ] {
             let file = Settings {
