@@ -1,6 +1,7 @@
-//! Best-effort OS GPU-reset records collected for a stopped session.
-//! Raw kernel lines remain in the private crash folder; public reports use
-//! only a fixed status and a count.
+//! Best-effort OS GPU-reset records collected for a stopped session, and on
+//! Linux the kernel's out-of-memory kill of the viewer. Raw kernel lines
+//! remain in the private crash folder; public reports use only a fixed
+//! status, a count and a fixed end of session.
 
 #[cfg(any(target_os = "linux", windows, test))]
 use std::io::Read;
@@ -14,6 +15,10 @@ use std::time::{Duration, Instant};
 const COLLECTION_BUDGET: Duration = Duration::from_secs(2);
 #[cfg(any(target_os = "linux", windows, test))]
 const MAX_COMMAND_OUTPUT: u64 = 4 * 1024 * 1024;
+
+/// The kernel's line for the out-of-memory kill of the session's process,
+/// found among the same records (Linux only; private, like them).
+pub const OOM_KILL: &str = "os-oom-kill.txt";
 
 /// Keep one look-ahead record so an exactly full result differs from a
 /// truncated one. The public status must disclose discarded evidence.
@@ -98,7 +103,7 @@ fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<std::proc
 }
 
 #[cfg(target_os = "linux")]
-pub fn collect(dir: &Path, unix: Option<u64>) {
+pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
     let Some(unix) = unix else {
         let _ = std::fs::write(dir.join("os-gpu-events.status"), "not collected: crash time unavailable");
         return;
@@ -130,7 +135,9 @@ pub fn collect(dir: &Path, unix: Option<u64>) {
     let mut capped =
         output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
     let (lines, records_capped) = if output.status.success() {
-        parse_journal(&String::from_utf8_lossy(&output.stdout))
+        let text = String::from_utf8_lossy(&output.stdout);
+        note_oom_kill(dir, text.lines(), pid);
+        parse_journal(&text)
     } else {
         let fallback = output_before(std::process::Command::new("dmesg").args(["--time-format=raw"]), deadline);
         let Ok(fallback) = fallback else {
@@ -142,12 +149,10 @@ pub fn collect(dir: &Path, unix: Option<u64>) {
             return;
         }
         capped |= fallback.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
-        parse_dmesg(
-            &String::from_utf8_lossy(&fallback.stdout),
-            sysinfo::System::boot_time(),
-            since,
-            until,
-        )
+        let text = String::from_utf8_lossy(&fallback.stdout);
+        let boot = sysinfo::System::boot_time();
+        note_oom_kill(dir, dmesg_in_window(&text, boot, since, until), pid);
+        parse_dmesg(&text, boot, since, until)
     };
     let status = kernel_status(&lines, capped || records_capped);
     if lines.is_empty() {
@@ -183,10 +188,12 @@ fn kernel_status(records: &[String], capped: bool) -> String {
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-pub fn collect(_dir: &Path, _unix: Option<u64>) {}
+pub fn collect(_dir: &Path, _unix: Option<u64>, _pid: u32) {}
 
+/// Windows' own records are read without the process: its watcher saw how
+/// the viewer ended.
 #[cfg(windows)]
-pub fn collect(dir: &Path, unix: Option<u64>) {
+pub fn collect(dir: &Path, unix: Option<u64>, _pid: u32) {
     let Some(unix) = unix else {
         let _ = std::fs::write(dir.join("os-gpu-events.status"), "not collected: crash time unavailable");
         return;
@@ -427,13 +434,52 @@ fn parse_journal(text: &str) -> (Vec<String>, bool) {
 
 #[cfg(target_os = "linux")]
 fn parse_dmesg(text: &str, boot: u64, since: u64, until: u64) -> (Vec<String>, bool) {
-    bounded_records(text.lines().filter_map(|line| {
-        let rest = line.strip_prefix('[')?.trim_start();
-        let (seconds, message) = rest.split_once(']')?;
-        let time = seconds.trim().parse::<f64>().ok()?;
+    bounded_records(
+        dmesg_in_window(text, boot, since, until)
+            .filter(|line| line.split_once(']').is_some_and(|(_, message)| gpu_kernel_line(message)))
+            .map(|line| line.chars().take(2048).collect()),
+    )
+}
+
+/// The `dmesg --time-format=raw` lines dated inside the window.
+#[cfg(target_os = "linux")]
+fn dmesg_in_window(text: &str, boot: u64, since: u64, until: u64) -> impl Iterator<Item = &str> {
+    text.lines().filter(move |line| {
+        let Some((seconds, _)) = line.strip_prefix('[').and_then(|rest| rest.split_once(']')) else {
+            return false;
+        };
+        let Ok(time) = seconds.trim().parse::<f64>() else {
+            return false;
+        };
         let unix = boot.saturating_add(time as u64);
-        (unix >= since && unix <= until && gpu_kernel_line(message)).then(|| line.chars().take(2048).collect())
-    }))
+        unix >= since && unix <= until
+    })
+}
+
+/// Keeps the kernel's out-of-memory kill of the session's process, when one
+/// is among the records. None found says nothing: the journal may be
+/// unreadable, or its line beyond the query's limit.
+#[cfg(target_os = "linux")]
+fn note_oom_kill<'a>(dir: &Path, lines: impl IntoIterator<Item = &'a str>, pid: u32) {
+    if let Some(line) = oom_kill_of(lines, pid) {
+        let _ = std::fs::write(dir.join(OOM_KILL), line.chars().take(2048).collect::<String>());
+    }
+}
+
+/// The kernel's report of the out-of-memory kill of process `pid`
+/// (mm/oom_kill.c: "<reason>: Killed process <pid> (<name>) total-vm:…",
+/// the reason "Out of memory", "Out of memory (oom_kill_allocating_task)" or
+/// "Memory cgroup out of memory"). The pid, not the name: another viewer, or
+/// another program, may be the one killed. The kernel names the process by
+/// its first thread with memory, the main thread while the viewer runs.
+#[cfg(target_os = "linux")]
+fn oom_kill_of<'a>(lines: impl IntoIterator<Item = &'a str>, pid: u32) -> Option<&'a str> {
+    lines.into_iter().find(|line| {
+        line.split_once(": Killed process ").is_some_and(|(reason, rest)| {
+            reason.to_ascii_lowercase().contains("out of memory")
+                && rest.split(' ').next().and_then(|number| number.parse::<u32>().ok()) == Some(pid)
+        })
+    })
 }
 
 /// A kernel line of a GPU driver's: one that names it. "timeout", "reset"
@@ -451,6 +497,43 @@ fn gpu_kernel_line(line: &str) -> bool {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_memory_kill_is_the_sessions_own_process_only() {
+        let kill = |reason: &str, pid: u32| {
+            format!(
+                "1765480000.123456 host kernel: {reason}: Killed process {pid} (aurora-viewer) total-vm:40000000kB, anon-rss:30000000kB, file-rss:0kB, shmem-rss:0kB, UID:1000 pgtables:90000kB oom_score_adj:0"
+            )
+        };
+        let global = kill("Out of memory", 4242);
+        let journal = format!("noise\n{}\n{global}\n", kill("Out of memory", 42));
+        assert_eq!(oom_kill_of(journal.lines(), 4242), Some(global.as_str()));
+        // Another process killed in the window, its pid a prefix of ours or not.
+        assert_eq!(oom_kill_of(journal.lines(), 424), None);
+        assert_eq!(oom_kill_of(journal.lines(), 7), None);
+        let cgroup = kill("Memory cgroup out of memory", 4242);
+        assert_eq!(oom_kill_of([cgroup.as_str()], 4242), Some(cgroup.as_str()));
+        let allocating = kill("Out of memory (oom_kill_allocating_task)", 4242);
+        assert_eq!(oom_kill_of([allocating.as_str()], 4242), Some(allocating.as_str()));
+        // Not a kill: a victim already exiting, a line of another subsystem.
+        assert_eq!(
+            oom_kill_of(
+                ["kernel: Out of memory: OOM victim 4242 (aurora-viewer) is already exiting. Skip killing the task"],
+                4242
+            ),
+            None
+        );
+        assert_eq!(oom_kill_of(["kernel: watchdog: Killed process 4242 (aurora-viewer)"], 4242), None);
+    }
+
+    #[test]
+    fn dmesg_window_keeps_dated_lines_inside_it() {
+        let text = "[  10.0] early\n[ 100.0] Out of memory: Killed process 9 (x)\n[ 900.0] late\nnot dated";
+        assert_eq!(
+            dmesg_in_window(text, 1_000, 1_090, 1_150).collect::<Vec<_>>(),
+            ["[ 100.0] Out of memory: Killed process 9 (x)"]
+        );
+    }
 
     #[test]
     fn kernel_filter_takes_short_terms_as_whole_words_only() {
