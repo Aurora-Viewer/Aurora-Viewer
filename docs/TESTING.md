@@ -18578,10 +18578,11 @@ their grid coordinates (`1000,1003`).
   new region's circuit (`UseCircuitCode sent`, or `already open for … s` when
   it was a neighbour, whether it was acknowledged, then `UseCircuitCode sent
   again … TeleportFinish`), `circuit … up`
-  (UseCircuitCode acknowledged), the seed capability asked and its reply
-  (number of capabilities and time, or the error), `event queue … started`
-  and its first event, EstablishAgentCommunication, CompleteAgentMovement
-  sent, AgentMovementComplete received, the viewer applying the arrival
+  (UseCircuitCode acknowledged), CompleteAgentMovement sent, the seed
+  capability asked once that message has gone and its reply (number of
+  capabilities and time, or the error), `event queue … started` and its
+  first event, EstablishAgentCommunication, AgentMovementComplete received,
+  the viewer applying the arrival
   (seated or not, objects worn), RegionHandshake and its reply, the first
   object update of the region, the first update of our avatar after the
   arrival (and how far it was from where it was drawn), the previous region
