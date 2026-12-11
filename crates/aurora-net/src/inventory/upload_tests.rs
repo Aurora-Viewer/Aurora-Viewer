@@ -190,6 +190,40 @@ async fn paid_assets_negotiate_send_binary_and_use_authoritative_inventory() {
         Uuid::from_u128(2)
     );
 }
+/// LLViewerAssetUpload::AssetInventoryUploadCoproc: a failed binary POST
+/// asks the capability for a new uploader and sends the data there.
+#[tokio::test]
+async fn a_failed_binary_post_asks_a_new_uploader() {
+    let asset = Uuid::from_u128(3);
+    let (base, task) = server(|base| {
+        vec![
+            (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/first")}),
+            (500, llsd_map! {"error"=>"private server details"}),
+            (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/second")}),
+            (
+                200,
+                llsd_map! { "state"=>"complete","new_inventory_item"=>Uuid::from_u128(2),"new_asset"=>asset,"upload_price"=>10 },
+            ),
+            (200, item(20, 19, asset)),
+        ]
+    })
+    .await;
+    let receipt = upload(
+        &crate::test_http_client(),
+        &base,
+        &format!("{base}/fetch"),
+        Uuid::from_u128(4),
+        request(),
+    )
+    .await
+    .expect("upload");
+    assert_eq!(receipt.item.asset_id, asset);
+    let requests = task.await.expect("server");
+    assert!(requests[1].0.starts_with("POST /first "));
+    assert!(requests[2].0.starts_with("POST / "));
+    assert!(requests[3].0.starts_with("POST /second "));
+    assert_eq!(requests[3].1, [1, 2, 3, 4]);
+}
 /// LLSnapshotLivePreview::saveTexture: a texture asset of inventory type
 /// "snapshot" in the Photo Album, every right for the next owner, the
 /// group / everyone masks of the uploads.
@@ -302,7 +336,7 @@ async fn negative_preliminary_upload_fee_prevents_binary_transfer() {
 }
 
 #[tokio::test]
-async fn changed_fee_prevents_binary_transfer_and_unknown_outcome_never_retries() {
+async fn changed_fee_prevents_binary_transfer_and_a_failing_uploader_is_asked_three_times() {
     let (base, task) = server(|base| {
         vec![(
             200,
@@ -317,11 +351,17 @@ async fn changed_fee_prevents_binary_transfer_and_unknown_outcome_never_retries(
         Error::PriceChanged(Some(40))
     );
     assert_eq!(task.await.expect("server").len(), 1);
+    // (MAX_UPLOAD_RETRIES: three rounds, each with an uploader of its own)
+    const ROUNDS: usize = 3;
     let (base, task) = server(|base| {
-        vec![
-            (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/once")}),
-            (500, llsd_map! {"error"=>"private server details"}),
-        ]
+        (1..=ROUNDS)
+            .flat_map(|round| {
+                [
+                    (200, llsd_map! {"state"=>"upload","uploader"=>format!("{base}/round-{round}")}),
+                    (500, llsd_map! {"error"=>"private server details"}),
+                ]
+            })
+            .collect()
     })
     .await;
     let error = upload(&crate::test_http_client(), &base, &base, Uuid::nil(), request())
@@ -329,7 +369,7 @@ async fn changed_fee_prevents_binary_transfer_and_unknown_outcome_never_retries(
         .expect_err("unknown");
     assert_eq!(error, Error::Unknown);
     assert!(!error.to_string().contains(&base));
-    assert_eq!(task.await.expect("server").len(), 2);
+    assert_eq!(task.await.expect("server").len(), 2 * ROUNDS);
 }
 #[tokio::test]
 async fn mesh_permission_quote_and_llsd_transfer_create_an_object() {

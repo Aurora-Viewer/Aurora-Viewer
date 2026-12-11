@@ -317,42 +317,36 @@ pub(super) async fn reread(http: &reqwest::Client, fetch: &str, owner: Uuid, id:
     reply(response).await.map_err(|_| Error::Verification)
 }
 
+/// Rounds of an upload, each with an uploader of its own
+/// (`MAX_UPLOAD_RETRIES` + 1 of AssetInventoryUploadCoproc).
+const UPLOAD_ROUNDS: u32 = 3;
+/// Wait after a failed binary POST, before a new uploader is asked for.
+const UPLOADER_RETRY_WAIT: Duration = Duration::from_secs(1);
+
 pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid, request: Request) -> Result<Receipt, Error> {
     if matches!(request.kind, Kind::Material | Kind::Mesh) {
         return Err(Error::Invalid);
     }
-    let body = request.body()?;
-    let negotiation = http
-        .post(cap)
-        .header("Content-Type", "application/llsd+xml")
-        .header("Accept", "application/llsd+xml")
-        .body(aurora_llsd::to_xml(&body))
-        .timeout(Duration::from_secs(60))
-        .send()
-        .await
-        .map_err(|_| Error::Unavailable)?;
-    let offer = reply(negotiation).await?;
-    if offer["state"].as_str() != "upload" || offer["uploader"].as_str().is_empty() {
-        return Err(Error::Rejected);
+    let body = aurora_llsd::to_xml(&request.body()?);
+
+    // LLViewerAssetUpload::AssetInventoryUploadCoproc (Second Life viewer,
+    // indra/newview/llviewerassetupload.cpp): an uploader is used once, so
+    // a binary POST that fails or does not end "complete" asks the
+    // capability for a new one, a second later. A failed first stage is
+    // final in every round.
+    let mut sent = None;
+    for round in 1..=UPLOAD_ROUNDS {
+        if round > 1 {
+            tokio::time::sleep(UPLOADER_RETRY_WAIT).await;
+        }
+
+        sent = send_once(http, cap, &body, &request).await?;
+        if sent.is_some() {
+            break;
+        }
     }
-    // LLViewerAssetUpload::AssetInventoryUploadCoproc (indra/newview/llviewerassetupload.cpp)
-    // reads the paid price after the binary upload. The preliminary response can
-    // still carry the base texture fee before the server knows the image size.
-    // Keep the confirmed expected_upload_cost; only an increase needs reconfirmation.
-    if let Llsd::Integer(n) = &offer["upload_price"]
-        && (*n < 0 || *n > request.expected_cost)
-    {
-        return Err(if *n >= 0 { Error::PriceChanged(Some(*n)) } else { Error::Response });
-    }
-    let response = http
-        .post(offer["uploader"].as_str())
-        .header("Content-Type", "application/octet-stream")
-        .body(request.data)
-        .timeout(Duration::from_secs(60))
-        .send()
-        .await
-        .map_err(|_| Error::Unknown)?;
-    let ack = reply(response).await.map_err(|_| Error::Unknown)?;
+    let ack = sent.ok_or(Error::Unknown)?;
+
     let item_id = ack["new_inventory_item"].as_uuid();
     let asset = ack["new_asset"].as_uuid();
     if ack["state"].as_str() != "complete" || item_id.is_nil() || asset.is_nil() {
@@ -375,6 +369,52 @@ pub async fn upload(http: &reqwest::Client, cap: &str, fetch: &str, owner: Uuid,
         _ => request.expected_cost,
     };
     Ok(Receipt { item, cost })
+}
+
+/// One round: asks the capability for an uploader, then posts the data to
+/// it. The uploader's "complete" reply, or None when the binary POST
+/// failed: the round to run again with a new uploader.
+async fn send_once(http: &reqwest::Client, cap: &str, body: &[u8], request: &Request) -> Result<Option<Llsd>, Error> {
+    let negotiation = http
+        .post(cap)
+        .header("Content-Type", "application/llsd+xml")
+        .header("Accept", "application/llsd+xml")
+        .body(body.to_vec())
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await
+        .map_err(|_| Error::Unavailable)?;
+    let offer = reply(negotiation).await?;
+    if offer["state"].as_str() != "upload" || offer["uploader"].as_str().is_empty() {
+        return Err(Error::Rejected);
+    }
+    // LLViewerAssetUpload::AssetInventoryUploadCoproc (indra/newview/llviewerassetupload.cpp)
+    // reads the paid price after the binary upload. The preliminary response can
+    // still carry the base texture fee before the server knows the image size.
+    // Keep the confirmed expected_upload_cost; only an increase needs reconfirmation.
+    if let Llsd::Integer(n) = &offer["upload_price"]
+        && (*n < 0 || *n > request.expected_cost)
+    {
+        return Err(if *n >= 0 { Error::PriceChanged(Some(*n)) } else { Error::Response });
+    }
+    let response = http
+        .post(offer["uploader"].as_str())
+        .header("Content-Type", "application/octet-stream")
+        .body(request.data.clone())
+        .timeout(Duration::from_secs(60))
+        .send()
+        .await;
+    let Ok(response) = response else {
+        return Ok(None);
+    };
+    let Ok(ack) = reply(response).await else {
+        return Ok(None);
+    };
+    if ack["state"].as_str() != "complete" {
+        return Ok(None);
+    }
+
+    Ok(Some(ack))
 }
 
 #[cfg(test)]
