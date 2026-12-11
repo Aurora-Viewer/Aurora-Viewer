@@ -15353,7 +15353,7 @@ What the inventory must show with these scenarios:
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
-| `AURORA_PIPELINE_FOLD_BREAK=refused`, `accepted`, `water` or `all` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the folding off; `water`: the water's set alone, refused; `all`: the water's and the scene's |
+| `AURORA_PIPELINE_FOLD_BREAK=refused`, `accepted`, `water` or `all` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the scene's folding off; `water`: the water's set alone, refused; `all`: the water's and the scene's |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
 | `AURORA_PIPELINE_FOLD_WATER=off` or `alt` | The water's surface stays drawn by its generic pipeline, or five seconds in ten, the other folded pipelines kept: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
@@ -17161,20 +17161,21 @@ What the inventory must show with these scenarios:
   meets when Apple's compiler fails on a folded pipeline (wgpu calls that
   an internal error). `refused`: each set is refused (the log says
   `pipeline fold: a folded pipeline was refused (the scene)`) and not compiled again;
-  a second one, for other switches, turns the folding off (`pipeline
-  fold: off for the rest of the session (a second set was refused)`). The
-  image stays as it is throughout. `accepted`: the set is drawn
+  a second one, for other switches, turns the scene's folding off
+  (`pipeline fold: the scene's off for the rest of the session (a second
+  set was refused)`), and the water's sets still draw. The image stays as it is throughout. `accepted`: the set is drawn
   anyway, as before the refusal caught Metal's failures: about 15 frames
   after the switches settle the frame with the set is rejected (`wgpu
   error: ... RenderPipeline with 'opaque (folded)' label is invalid`), and
-  the device's error handler turns the folding off (`off for the rest of
+  the device's error handler turns the scene's folding off (`off for the rest of
   the session (a frame was rejected for a folded pipeline)`): one frame
   lost, the generic pipelines draw from the next. Without the safety net
   every frame after it was black. `water`: the water's sets alone
   (`AURORA_PIPELINE_FOLD_WATER`) are made so, and refused: the log says
   `pipeline fold: the water's off for the rest of the session`, and the
-  scene's sets still draw. `all`: the scene's and the water's are: the one
-  refusal of each are the two that turn the folding off.
+  scene's sets still draw. `all`: the scene's and the water's are: each
+  turns its own folding off, the water's at the first refusal and the
+  scene's at the second.
 - **`AURORA_PIPELINE_FOLD_WATER=off|alt`**: the water's surface has folded
   sets of its own, made like the scene's (`AURORA_PIPELINE_FOLD`) while a
   frame draws water: the frame's switches, and two of the water's, the eye

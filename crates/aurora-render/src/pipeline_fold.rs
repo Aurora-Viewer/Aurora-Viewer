@@ -34,7 +34,7 @@
 //! fragment shader holds the view from under the water and the rain's rings,
 //! which most frames take neither of. Apart, so that the rain, or an eye that
 //! goes under, makes the one pipeline again and not the scene's nine, and so
-//! that a driver which refuses the water's still draws the scene's. A set is
+//! that a driver which refuses the one's still draws the other's. A set is
 //! compiled only while the frame draws water.
 //! `AURORA_PIPELINE_FOLD_WATER=off` or `alt` is `AURORA_PIPELINE_FOLD`'s, for
 //! the water alone.
@@ -586,17 +586,23 @@ pub(super) fn folded_label(label: &str) -> String {
     format!("{label}{LABEL_MARK}")
 }
 
-/// The folding is off for the rest of the session, in every renderer of
-/// the process: [`MAX_REFUSED`] sets were refused, or a set's worker failed
-/// ([`Folder::frame`]), or a frame was rejected for a folded pipeline
-/// ([`note_gpu_error`]).
-static SESSION_REFUSED: AtomicBool = AtomicBool::new(false);
+/// The scene's folding is off for the rest of the session, in every renderer
+/// of the process: [`MAX_REFUSED`] of its sets were refused, or a worker
+/// could not start ([`Folder::frame`]), or a frame was rejected for one of
+/// its pipelines ([`note_gpu_error`]).
+static SCENE_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// The water's, for the same reasons ([`MAX_WATER_REFUSED`],
+/// [`Folder::frame_water`]). Apart: a compiler that refuses the one's sets
+/// takes the other's (an M5, in the demo without the sun's shadows: every
+/// water set, and none of the scene's), and either alone is worth keeping.
+static WATER_REFUSED: AtomicBool = AtomicBool::new(false);
 
 /// What the workers of every renderer of the process compile and were
 /// refused.
 static SESSION: Mutex<Session> = Mutex::new(Session::new());
 
-/// Sets refused before the folding is off for the session. Apple's compiler
+/// The scene's sets refused before its folding is off for the session. Apple's compiler
 /// crashes on some sets and takes the others: on an M5 (macOS 27.2), it
 /// refuses those without the sun's shadows, and the ones with them draw the
 /// world a tenth faster. But each refusal is a crash of that compiler, and
@@ -604,6 +610,9 @@ static SESSION: Mutex<Session> = Mutex::new(Session::new());
 /// crash reports in one session on an M3, 2026-12-09): a set refused once
 /// is not compiled again, and a second one is the last.
 const MAX_REFUSED: usize = 2;
+
+/// The water's: its sets differ by little.
+const MAX_WATER_REFUSED: usize = 1;
 
 /// The sets compiled in this session, by their switches. The pipelines made
 /// again (other shader paths, another graphics preset) do not bring back a
@@ -630,21 +639,29 @@ impl Session {
 
     /// Whether the set of `switches` may be compiled now.
     fn allows(&self, switches: Switches) -> bool {
-        self.compiling.is_none() && self.refused.len() < MAX_REFUSED && !self.refused.contains(&switches)
+        self.compiling.is_none() && !self.over(switches) && !self.refused.contains(&switches)
+    }
+
+    /// Whether the folding is off for sets of the kind of `switches`' own:
+    /// the scene's and the water's refusals are counted apart.
+    fn over(&self, switches: Switches) -> bool {
+        let water = switches.water.is_some();
+        let refused = self.refused.iter().filter(|s| s.water.is_some() == water).count();
+        refused >= if water { MAX_WATER_REFUSED } else { MAX_REFUSED }
     }
 
     fn begin(&mut self, switches: Switches) {
         self.compiling = Some(switches);
     }
 
-    /// The set of `switches` is made, or `refused`; whether the folding
-    /// ends there.
+    /// The set of `switches` is made, or `refused`; whether the folding of
+    /// its kind ends there.
     fn end(&mut self, switches: Switches, refused: bool) -> bool {
         self.compiling = None;
         if refused {
             self.refused.push(switches);
         }
-        self.refused.len() >= MAX_REFUSED
+        self.over(switches)
     }
 }
 
@@ -656,20 +673,15 @@ pub(super) fn settled(remade: bool, paused: bool, shadows_to_come: bool) -> bool
     !remade && !paused && !shadows_to_come
 }
 
-/// The water's folding alone is off for the rest of the session: one of its
-/// sets was refused ([`Session`] counts it with the scene's), or a frame
-/// rejected for one. The scene's sets still draw.
-static WATER_REFUSED: AtomicBool = AtomicBool::new(false);
+fn refuse_scene_for_session(why: &str) {
+    if !SCENE_REFUSED.swap(true, Ordering::Relaxed) {
+        log::warn!("pipeline fold: the scene's off for the rest of the session ({why}), its generic pipelines draw");
+    }
+}
 
 fn refuse_water_for_session(why: &str) {
     if !WATER_REFUSED.swap(true, Ordering::Relaxed) {
         log::warn!("pipeline fold: the water's off for the rest of the session ({why}), its generic pipeline draws");
-    }
-}
-
-fn refuse_for_session(why: &str) {
-    if !SESSION_REFUSED.swap(true, Ordering::Relaxed) {
-        log::warn!("pipeline fold: off for the rest of the session ({why}), the generic pipelines draw");
     }
 }
 
@@ -683,7 +695,7 @@ pub(crate) fn note_gpu_error(text: &str) {
     let why = "a frame was rejected for a folded pipeline";
     match rejected_pipeline(text) {
         Some(label) if WATER_LABELS.contains(&label) => refuse_water_for_session(why),
-        Some(_) => refuse_for_session(why),
+        Some(_) => refuse_scene_for_session(why),
         None => {}
     }
 }
@@ -923,7 +935,7 @@ impl Folder {
     /// pipelines). A worker it starts joins `workers`, which the renderer
     /// waits for before it closes; none is started unless `settled`
     /// ([`settled`]), nor for a set refused ([`Session`]). None once the
-    /// folding is off for the session ([`SESSION_REFUSED`]).
+    /// folding is off for the session ([`SCENE_REFUSED`]).
     pub(super) fn frame(
         &mut self,
         device: &wgpu::Device,
@@ -932,13 +944,13 @@ impl Folder {
         words: &Words,
         settled: bool,
     ) -> Option<Arc<Set>> {
-        if SESSION_REFUSED.load(Ordering::Relaxed) {
+        if SCENE_REFUSED.load(Ordering::Relaxed) {
             self.fold.refuse();
             return None;
         }
         let drawn = self.frame_folding(device, lost, workers, words, settled);
         if self.fold.refused {
-            refuse_for_session("a set's worker failed");
+            refuse_scene_for_session("a set's worker failed");
             return None;
         }
         drawn
@@ -982,13 +994,13 @@ impl Folder {
         water: Option<&WaterWords>,
         settled: bool,
     ) -> Option<Arc<WaterSet>> {
-        if SESSION_REFUSED.load(Ordering::Relaxed) || WATER_REFUSED.load(Ordering::Relaxed) {
+        if WATER_REFUSED.load(Ordering::Relaxed) {
             self.water.refuse();
             return None;
         }
         let drawn = self.frame_water_folding(device, lost, workers, words, water, settled);
         if self.water.refused {
-            refuse_for_session("a set's worker failed");
+            refuse_water_for_session("a set's worker failed");
             return None;
         }
         drawn
@@ -1124,11 +1136,12 @@ impl<P, L: Fn() -> bool> Drop for Underway<P, L> {
     fn drop(&mut self) {
         // (a lost device refuses them all, and the one after it may not)
         let refused = self.running && self.made.is_none() && !(self.lost)();
-        if refused && self.switches.water.is_some() {
-            refuse_water_for_session("a set was refused");
-        }
         if self.session.lock().end(self.switches, refused) {
-            refuse_for_session("a second set was refused");
+            if self.switches.water.is_some() {
+                refuse_water_for_session("a set was refused");
+            } else {
+                refuse_scene_for_session("a second set was refused");
+            }
         }
         // (the pipelines made again meanwhile: dropped)
         let _ = self.done.send(self.made.take());
@@ -1350,26 +1363,45 @@ mod tests {
             assert!(session.allows(first));
             session.begin(first);
             assert!(!session.allows(then));
-            assert!(!session.end(first, true));
+            session.end(first, true);
             assert!(session.allows(then), "once it is through");
             assert!(!session.allows(first), "refused");
         }
     }
 
-    /// The scene's and the water's refusals are one count.
+    /// Two of the scene's end the scene's folding alone: a water set that
+    /// works still draws, and others are made.
     #[test]
-    fn a_refused_water_and_a_refused_scene_end_the_folding() {
-        let scene = switches(1);
-        let water = scene.with_water(WaterSwitches::default());
-        for (first, then) in [(scene, water), (water, scene)] {
-            let mut session = Session::new();
-            session.begin(first);
-            assert!(!session.end(first, true));
-            session.begin(then);
-            assert!(session.end(then, true));
-            assert!(!session.allows(switches(2)));
-            assert!(!session.allows(switches(2).with_water(WaterSwitches::default())));
+    fn the_scene_s_refusals_leave_the_water_its_folding() {
+        let mut session = Session::new();
+        for (set, last) in [(switches(1), false), (switches(2), true)] {
+            session.begin(set);
+            assert_eq!(session.end(set, true), last);
         }
+        assert!(!session.allows(switches(3)));
+        for scene in [1, 3] {
+            let water = switches(scene).with_water(WaterSwitches::default());
+            assert!(session.allows(water));
+            session.begin(water);
+            assert!(!session.end(water, false), "the water's goes on");
+        }
+    }
+
+    /// One of the water's ends the water's alone: the scene keeps its
+    /// second try.
+    #[test]
+    fn the_water_s_refusal_leaves_the_scene_its_second_try() {
+        let mut session = Session::new();
+        let water = switches(1).with_water(WaterSwitches::default());
+        session.begin(water);
+        assert!(session.end(water, true), "the water's only one");
+        assert!(!session.allows(switches(2).with_water(WaterSwitches::default())));
+        for (set, last) in [(switches(1), false), (switches(2), true)] {
+            assert!(session.allows(set));
+            session.begin(set);
+            assert_eq!(session.end(set, true), last);
+        }
+        assert!(!session.allows(switches(3)));
     }
 
     #[test]
