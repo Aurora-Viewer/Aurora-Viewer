@@ -28,10 +28,13 @@
 
 //! Mini-map (LLNetMap): the map server tile under each connected region,
 //! rasterized objects and parcel lines refreshed a few times a second,
-//! avatars with above / below markers, the camera cone, chat rings,
+//! avatars with above / below chevrons, the camera cone, chat rings,
 //! tracking beacon and cardinal letters; wheel zoom, drag pan with
 //! auto-centering, north-up or camera-up rotation, double-click teleport
-//! and the Legacy Viewer's context menu, plus a position lock of our own.
+//! and the Legacy Viewer's context menu. Of our own: a position lock, the
+//! map centred on our avatar while the camera stays with it (on the camera,
+//! marked by its icon, once it has left), our heading on our mark, a scale
+//! bar and four buttons under the pointer.
 //!
 //! Ported from Firestorm's llnetmap.cpp, llfloatermap.cpp and
 //! LLViewerObjectList::renderObjectsForMap (originally LGPL 2.1, Linden Research, Inc.).
@@ -99,12 +102,36 @@ const OTHER_PHYSICAL: Color32 = Color32::from_rgb(0, 255, 0);
 const PHANTOM_ALPHA: u8 = 90;
 /// MapTrackColor (Red).
 pub const TRACK_COLOR: Color32 = Color32::from_rgb(186, 0, 31);
-/// MapFrustumColor (White_10).
+/// MapFrustumColor (White_10): the pick disk under the pointer. The camera
+/// cone has its own colours (`draw_cone`).
 const FRUSTUM: Color32 = Color32::from_rgba_premultiplied(26, 26, 26, 26);
 /// Cardinal letters (1, 1, 1, 0.7).
 const LETTERS: Color32 = Color32::from_rgba_premultiplied(179, 179, 179, 179);
-/// MapParcelOutlineColor.
-const PARCEL_LINE: [u8; 4] = [255, 255, 255, 255];
+/// MapParcelOutlineColor is opaque white in the reference viewers. Aurora
+/// draws the lines at 40 %: they still show the parcels and no longer cut
+/// through the marks.
+const PARCEL_LINE: [u8; 4] = [255, 255, 255, 102];
+/// The ring and the rim of a mark (an avatar, ourselves), ours: a mark of
+/// any colour stays readable on sand, grass and water, where the reference
+/// viewers' flat dot sinks into a tile of its own hue.
+const MARK_RING: Color32 = Color32::WHITE;
+const MARK_RIM: Color32 = Color32::from_black_alpha(120);
+const RING_WIDTH: f32 = 1.4;
+const RIM_WIDTH: f32 = 1.0;
+/// The tint of the map tiles, ours: the reference viewers draw the agent's
+/// region as it is and its neighbours at 80 %. Both are a little darker
+/// here, so that the map stays the background of its marks.
+const TILE_TINT: Color32 = Color32::from_gray(204);
+const NEIGHBOUR_TINT: Color32 = Color32::from_gray(163);
+/// The minor directions (NE, SE…) show on a map at least this wide and
+/// high. Deliberate difference: LLFloaterMap::updateMinorDirections shows
+/// them from about 171 px, where they crowd the corners of the default
+/// 200 px map, which hold the scale and the buttons here.
+const MINOR_DIRECTIONS_MIN_SIDE: f32 = 300.0;
+/// The scale bar is at most this long, in points.
+const SCALE_BAR_MAX: f32 = 36.0;
+/// One click of a zoom button.
+const BUTTON_ZOOM_FACTOR: f32 = 1.5;
 const PARCEL_FOR_SALE: [u8; 4] = [255, 255, 128, 192];
 const PARCEL_AUCTION: [u8; 4] = [128, 0, 255, 102];
 /// Cells of the collision parcel (ban lines), MiniMapCollisionParcels.
@@ -125,6 +152,9 @@ pub struct MapCamera {
     /// Horizontal field of view (radians) and draw distance.
     pub hfov: f32,
     pub far: f32,
+    /// The camera has left our avatar (`Camera::away_from_avatar`): the map
+    /// follows it then, and our avatar otherwise.
+    pub detached: bool,
 }
 
 pub enum MiniMapAction {
@@ -178,6 +208,9 @@ pub struct MiniMap {
     /// Pan in screen points (y down).
     pan: Vec2,
     recenter: bool,
+    /// What the map is centred on: 0 our avatar, 1 the camera once it has
+    /// left the avatar, gliding between the two.
+    follow: f32,
     objects: Option<Raster>,
     parcels: Option<Raster>,
     terrain: HashMap<RegionHandle, LocalTerrain>,
@@ -190,10 +223,11 @@ pub struct MiniMap {
     selected: Vec<Uuid>,
 }
 
-/// Map frame: global meters <-> screen points around the camera.
+/// Map frame: global meters <-> screen points around `origin`, the place of
+/// the world drawn at `center`.
 pub struct View {
     pub center: Pos2,
-    pub cam: (f64, f64),
+    pub origin: (f64, f64),
     pub ppm: f32,
     cos: f32,
     sin: f32,
@@ -201,10 +235,10 @@ pub struct View {
 
 impl View {
     /// `rot`: map rotation (radians, counter-clockwise).
-    pub fn new(center: Pos2, cam: (f64, f64), ppm: f32, rot: f32) -> View {
+    pub fn new(center: Pos2, origin: (f64, f64), ppm: f32, rot: f32) -> View {
         View {
             center,
-            cam,
+            origin,
             ppm,
             cos: rot.cos(),
             sin: rot.sin(),
@@ -212,11 +246,17 @@ impl View {
     }
 
     pub fn to_screen(&self, gx: f64, gy: f64) -> Pos2 {
-        let dx = (gx - self.cam.0) as f32 * self.ppm;
-        let dy = (gy - self.cam.1) as f32 * self.ppm;
+        let dx = (gx - self.origin.0) as f32 * self.ppm;
+        let dy = (gy - self.origin.1) as f32 * self.ppm;
         let rx = dx * self.cos - dy * self.sin;
         let ry = dx * self.sin + dy * self.cos;
         pos2(self.center.x + rx, self.center.y - ry)
+    }
+
+    /// A direction of the world (x east, y north) as drawn on the map (y
+    /// down), with the map's rotation.
+    fn dir_to_screen(&self, dx: f32, dy: f32) -> Vec2 {
+        vec2(dx * self.cos - dy * self.sin, -(dx * self.sin + dy * self.cos))
     }
 
     pub fn to_global(&self, p: Pos2) -> (f64, f64) {
@@ -224,7 +264,7 @@ impl View {
         let ry = self.center.y - p.y;
         let dx = rx * self.cos + ry * self.sin;
         let dy = -rx * self.sin + ry * self.cos;
-        (self.cam.0 + (dx / self.ppm) as f64, self.cam.1 + (dy / self.ppm) as f64)
+        (self.origin.0 + (dx / self.ppm) as f64, self.origin.1 + (dy / self.ppm) as f64)
     }
 }
 
@@ -677,41 +717,83 @@ mod name_format_tests {
     }
 }
 
-/// LLWorldMapView::drawAvatar: a dot, with a cap above / below when the
-/// avatar is more than 7 m higher / lower than the camera.
+/// LLWorldMapView::drawAvatar: a dot, or a chevron pointing up / down when
+/// the avatar is more than 7 m higher / lower than the camera (the Second
+/// Life viewer's map_avatar_above_32 / map_avatar_below_32 images, the same
+/// in Firestorm and Alchemy). Aurora draws the chevron as the V of drawDot,
+/// without a dot under it: at the smallest dot size the former dot with a
+/// cap read as a blob. Every mark has a light ring and a dark rim
+/// (`MARK_RING`).
 pub fn draw_avatar(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dz: Option<f32>) {
-    let outline = Stroke::new(1.0, Color32::from_black_alpha(160));
     match dz {
-        Some(d) if d > HEIGHT_THRESHOLD => {
-            painter.circle(c, r * 0.8, color, outline);
-            let t = [
-                pos2(c.x - r, c.y - r * 0.55),
-                pos2(c.x + r, c.y - r * 0.55),
-                pos2(c.x, c.y - r * 1.75),
-            ];
-            painter.add(egui::Shape::convex_polygon(t.to_vec(), color, outline));
-        }
-        Some(d) if d < -HEIGHT_THRESHOLD => {
-            painter.circle(c, r * 0.8, color, outline);
-            let t = [
-                pos2(c.x - r, c.y + r * 0.55),
-                pos2(c.x, c.y + r * 1.75),
-                pos2(c.x + r, c.y + r * 0.55),
-            ];
-            painter.add(egui::Shape::convex_polygon(t.to_vec(), color, outline));
-        }
-        Some(_) => {
-            painter.circle(c, r, color, outline);
-        }
-        None => {
-            painter.circle(c, r, color.gamma_multiply(0.55), Stroke::new(1.0, color));
-        }
+        Some(d) if d > HEIGHT_THRESHOLD => draw_chevron(painter, c, r, color, true),
+        Some(d) if d < -HEIGHT_THRESHOLD => draw_chevron(painter, c, r, color, false),
+        Some(_) => draw_dot(painter, c, r, color, MARK_RING),
+        // unknown height: a dimmed dot, ringed in its own colour
+        None => draw_dot(painter, c, r, color.gamma_multiply(0.55), color),
     }
 }
 
-/// Our own marker (map_avatar_you_32): ringed dot.
+/// A dot of radius `r` inside its ring and its rim. The rim runs under the
+/// ring, so that no tile shows between the two.
+fn draw_dot(painter: &egui::Painter, c: Pos2, r: f32, fill: Color32, ring: Color32) {
+    painter.circle_stroke(c, r + RING_WIDTH, Stroke::new(RIM_WIDTH * 2.0, MARK_RIM));
+    painter.circle(c, r + RING_WIDTH * 0.5, fill, Stroke::new(RING_WIDTH, ring));
+}
+
+/// The V of an avatar above (`up`) or below the camera, in three strokes:
+/// the rim, the ring and the colour. The two under it run past its ends, so
+/// that they outline them too.
+fn draw_chevron(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, up: bool) {
+    let width = (r * 0.8).max(2.6);
+    for (extra, col) in [(RING_WIDTH + RIM_WIDTH, MARK_RIM), (RING_WIDTH, MARK_RING), (0.0, color)] {
+        painter.add(egui::Shape::line(
+            chevron(c, r, up, extra).to_vec(),
+            Stroke::new(width + extra * 2.0, col),
+        ));
+    }
+}
+
+/// The points of the V around `c` for a dot of radius `r`: its tip towards
+/// the top of the map when `up`, its arms `extend` longer.
+fn chevron(c: Pos2, r: f32, up: bool, extend: f32) -> [Pos2; 3] {
+    let s = if up { -1.0 } else { 1.0 };
+    let tip = pos2(c.x, c.y + s * r * 0.95);
+    let arm = |side: f32| {
+        let end = pos2(c.x + side * r * 1.6, c.y - s * r * 0.75);
+        end + (end - tip).normalized() * extend
+    };
+    [arm(-1.0), tip, arm(1.0)]
+}
+
+/// Our own marker on the world map (map_avatar_you_32): a ringed dot.
 pub fn draw_self(painter: &egui::Painter, c: Pos2, r: f32, color: Color32) {
-    painter.circle(c, r + 1.0, color, Stroke::new(1.5, Color32::WHITE));
+    draw_dot(painter, c, r + 1.0, color, MARK_RING);
+}
+
+/// Our own marker on the mini-map: the dot of the other marks with a nose
+/// pointing where the avatar faces (`dir`, a unit vector on screen); the
+/// human chose it among four shapes on 2026-12-11. Deliberate difference:
+/// the reference viewers draw a plain dot (map_avatar_you_32) and only the
+/// camera has a direction, its cone. Three layers, each made of the dot and
+/// the nose, so that the rim and the ring outline the two as one shape.
+fn draw_self_heading(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dir: Vec2) {
+    let nose = self_nose(c, r, dir);
+    for (grow, col) in [(RING_WIDTH + RIM_WIDTH, MARK_RIM), (RING_WIDTH, MARK_RING), (0.0, color)] {
+        if grow > 0.0 {
+            painter.add(egui::Shape::closed_line(nose.to_vec(), Stroke::new(grow * 2.0, col)));
+        }
+        painter.add(egui::Shape::convex_polygon(nose.to_vec(), col, Stroke::NONE));
+        painter.circle_filled(c, r + grow, col);
+    }
+}
+
+/// The nose of `draw_self_heading`: its tip ahead of a dot of radius `r`,
+/// then the two ends of its base, inside the dot.
+fn self_nose(c: Pos2, r: f32, dir: Vec2) -> [Pos2; 3] {
+    let side = vec2(-dir.y, dir.x);
+    let base = |s: f32| c + dir * (r * 0.55) + side * (s * r * 0.78);
+    [c + dir * (r * 2.1), base(-1.0), base(1.0)]
 }
 
 /// LLWorldMapView::drawTrackingDot / drawTracking: the beacon in the frame,
@@ -780,16 +862,16 @@ fn avatar_mark(frame: Rect, at: Pos2, r: f32, selected: bool) -> Option<Mark> {
     }
 }
 
-/// The ring of a selected avatar (LLWorldMapView::drawTrackingDot at
-/// relative z 0), in its own colour, around its dot and its above / below
-/// cap (`draw_avatar`). It grows with the dot: the Legacy Viewer's
+/// The halo of a selected avatar (LLWorldMapView::drawTrackingDot at
+/// relative z 0), in its own colour, drawn under its dot or its above /
+/// below chevron (`draw_avatar`). It grows with the dot: the Legacy Viewer's
 /// fixed-size ring vanishes into a dot of the same colour when the map is
 /// zoomed in.
 fn draw_selected(painter: &egui::Painter, c: Pos2, r: f32, color: Color32, dz: Option<f32>) {
-    let capped = dz.is_some_and(|d| d.abs() > HEIGHT_THRESHOLD);
-    let radius = if capped { r * 1.75 } else { r } + 3.0;
-    painter.circle_stroke(c, radius, Stroke::new(3.5, Color32::from_black_alpha(160)));
-    painter.circle_stroke(c, radius, Stroke::new(2.0, color));
+    let chevron = dz.is_some_and(|d| d.abs() > HEIGHT_THRESHOLD);
+    let radius = if chevron { r * 2.0 } else { r + RING_WIDTH + RIM_WIDTH } + 3.5;
+    painter.circle_stroke(c, radius, Stroke::new(3.5, MARK_RIM));
+    painter.circle(c, radius, color.gamma_multiply(0.22), Stroke::new(1.5, color));
 }
 
 /// White label with a drop shadow (map labels).
@@ -808,10 +890,57 @@ pub fn draw_directions(painter: &egui::Painter, rect: Rect, rot: f32) {
 
 /// Move labels inwards along their bearing until they clear a map overlay.
 pub(super) fn draw_directions_avoiding(painter: &egui::Painter, rect: Rect, rot: f32, font_size: f32, blocked: impl Fn(Rect) -> bool) {
+    draw_directions_styled(painter, rect, rot, font_size, &Directions::PLAIN, blocked);
+}
+
+/// The look of the cardinal letters.
+struct Directions {
+    /// North set apart: its colour, and the fill and radius of the chip
+    /// under it.
+    north: Option<(Color32, Color32, egui::CornerRadius)>,
+    major: Color32,
+    minor: Color32,
+    /// A dark shadow under the letters drawn straight on the tiles.
+    shadow: bool,
+    /// The shorter side of the map from which the minor directions show;
+    /// none for LLFloaterMap::updateMinorDirections' rule (a 12 px letter
+    /// under 7 % of that side).
+    minor_from: Option<f32>,
+}
+
+impl Directions {
+    /// The letters of the reference viewers: the world map's.
+    const PLAIN: Directions = Directions {
+        north: None,
+        major: LETTERS,
+        minor: LETTERS,
+        shadow: false,
+        minor_from: None,
+    };
+}
+
+/// The fill of the small panels laid on the mini-map (north, the scale, the
+/// buttons): the bars' colour, a little see-through.
+fn chip_fill(p: &Palette) -> Color32 {
+    p.bar.gamma_multiply(0.88)
+}
+
+fn draw_directions_styled(
+    painter: &egui::Painter,
+    rect: Rect,
+    rot: f32,
+    font_size: f32,
+    look: &Directions,
+    blocked: impl Fn(Rect) -> bool,
+) {
     use aurora_i18n::tr;
     let font = egui::FontId::proportional(font_size);
     let pad = painter.layout_no_wrap(tr!("map-dir-n").into(), font.clone(), LETTERS).size().x * 0.5;
-    let minor = 12.0 < 0.07 * rect.width().min(rect.height());
+    let side = rect.width().min(rect.height());
+    let minor = match look.minor_from {
+        Some(from) => side >= from,
+        None => 12.0 < 0.07 * side,
+    };
     let dirs: [(&str, f32, bool); 8] = [
         (tr!("map-dir-e"), 0.0, true),
         (tr!("map-dir-ne"), FRAC_PI_4, false),
@@ -827,7 +956,13 @@ pub(super) fn draw_directions_avoiding(painter: &egui::Painter, rect: Rect, rot:
         if !major && !minor {
             continue;
         }
-        let g = painter.layout_no_wrap(label.into(), font.clone(), LETTERS);
+        let north = look.north.filter(|_| a == FRAC_PI_2);
+        let color = match north {
+            Some((letter, _, _)) => letter,
+            None if major => look.major,
+            None => look.minor,
+        };
+        let g = painter.layout_no_wrap(label.into(), font.clone(), color);
         let half_w = rect.width() * 0.5 - g.size().x * 0.5 - pad;
         let half_h = rect.height() * 0.5 - g.size().y * 0.5 - pad;
         let ang = (a + rot).rem_euclid(TAU);
@@ -859,9 +994,153 @@ pub(super) fn draw_directions_avoiding(painter: &egui::Painter, rect: Rect, rot:
                 })
         };
         if let Some(position) = position {
-            painter.galley(position - g.size() * 0.5, g, LETTERS);
+            if let Some((_, fill, radius)) = north {
+                painter.rect_filled(Rect::from_center_size(position, g.size() + vec2(8.0, 2.0)), radius, fill);
+            } else if look.shadow {
+                painter.text(
+                    position + vec2(1.0, 1.0),
+                    egui::Align2::CENTER_CENTER,
+                    label,
+                    font.clone(),
+                    Color32::from_black_alpha(200),
+                );
+            }
+            painter.galley(position - g.size() * 0.5, g, color);
         }
     }
+}
+
+/// The camera cone (the frustum of LLNetMap::draw): the sector the camera
+/// sees, out to the draw distance. The reference viewers fill it flat with
+/// MapFrustumColor (white at 10 %) over the marks; here it lies under them,
+/// in our own colour lightened, fading towards the draw distance between its
+/// two edges.
+fn draw_cone(painter: &egui::Painter, apex: Pos2, heading: f32, hfov: f32, radius: f32, own: Color32) {
+    let tint = own.lerp_to_gamma(Color32::WHITE, 0.6);
+    let (near, far) = (tint.gamma_multiply(0.26), tint.gamma_multiply(0.05));
+    let steps = ((hfov * 40.0 / TAU).round() as usize).max(1);
+    // a fan of triangles (the sector is convex only up to 180°)
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(apex, near);
+    for i in 0..=steps {
+        let a = heading - hfov * 0.5 + hfov * i as f32 / steps as f32;
+        mesh.colored_vertex(pos2(apex.x + a.cos() * radius, apex.y - a.sin() * radius), far);
+    }
+    for i in 1..=steps as u32 {
+        mesh.add_triangle(0, i, i + 1);
+    }
+    let (first, last) = (mesh.vertices[1].pos, mesh.vertices[steps + 1].pos);
+    painter.add(egui::Shape::mesh(mesh));
+    let edge = Stroke::new(1.0, tint.gamma_multiply(0.4));
+    painter.line_segment([apex, first], edge);
+    painter.line_segment([apex, last], edge);
+}
+
+/// How far the map has glided from our avatar (0) to the camera (1) after
+/// `dt` seconds: towards the camera while it is `detached`, back otherwise,
+/// at the pace of the pan's re-centring (LLNetMap::draw).
+fn eased_follow(follow: f32, detached: bool, dt: f32) -> f32 {
+    let target = if detached { 1.0 } else { 0.0 };
+    let next = follow + (target - follow) * (1.0 - (-dt / 0.1f32).exp2());
+    if (target - next).abs() < 0.002 { target } else { next }
+}
+
+/// The place of the world at the centre of the map: our avatar's (`me`),
+/// the camera's (`eye`), or between the two while the map glides.
+fn map_origin(me: (f64, f64), eye: (f64, f64), follow: f32) -> (f64, f64) {
+    let f = f64::from(follow.clamp(0.0, 1.0));
+    (me.0 + (eye.0 - me.0) * f, me.1 + (eye.1 - me.1) * f)
+}
+
+/// The radius of the camera's chip and the side of its icon.
+const CAMERA_CHIP_RADIUS: f32 = 8.5;
+const CAMERA_ICON_SIDE: f32 = 11.0;
+
+/// The camera once it has left our avatar: its icon on a chip at the apex
+/// of its cone, coming in as the map glides to it (`opacity`). Ours: the
+/// reference viewers only draw the cone.
+fn draw_camera(painter: &egui::Painter, p: &Palette, c: Pos2, opacity: f32) {
+    painter.circle_filled(c, CAMERA_CHIP_RADIUS, chip_fill(p).gamma_multiply(opacity));
+    if let Some(texture) = super::icons::global("camera-filled") {
+        let mut mesh = egui::Mesh::with_texture(texture.id());
+        mesh.add_rect_with_uv(
+            Rect::from_center_size(c, Vec2::splat(CAMERA_ICON_SIDE)),
+            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+            p.ink.gamma_multiply(opacity),
+        );
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+/// The margin of the scale and of the buttons in their corner of the map.
+const CHIP_MARGIN: f32 = 6.0;
+const BUTTON_SIDE: f32 = 18.0;
+const BUTTON_GAP: f32 = 2.0;
+const BUTTON_PAD: f32 = 3.0;
+
+/// Where the four buttons go: the bottom right corner. On the default
+/// 200 px map they end before the S of the border.
+fn buttons_rect(map: Rect) -> Rect {
+    let size = vec2(
+        4.0 * BUTTON_SIDE + 3.0 * BUTTON_GAP + 2.0 * BUTTON_PAD,
+        BUTTON_SIDE + 2.0 * BUTTON_PAD,
+    );
+    Rect::from_min_size(map.right_bottom() - Vec2::splat(CHIP_MARGIN) - size, size)
+}
+
+/// The length the scale bar stands for: the longest of 1, 2, 5, 10… metres
+/// that fits `max` points at `ppm` points per metre.
+fn scale_bar_metres(ppm: f32, max: f32) -> Option<u32> {
+    [1000, 500, 200, 100, 50, 20, 10, 5, 2, 1]
+        .into_iter()
+        .find(|metres| *metres as f32 * ppm <= max)
+}
+
+/// The scale of the map in its bottom left corner: a bar and the round
+/// number of metres it stands for (ours: the reference viewers show none).
+/// Left out when it would run into the buttons. Returns where it was drawn.
+fn draw_scale(
+    painter: &egui::Painter,
+    p: &Palette,
+    map: Rect,
+    ppm: f32,
+    radius: egui::CornerRadius,
+    buttons: Option<Rect>,
+) -> Option<Rect> {
+    let metres = scale_bar_metres(ppm, SCALE_BAR_MAX)?;
+    let bar = metres as f32 * ppm;
+    let label = painter.layout_no_wrap(
+        aurora_i18n::tr!("ui-minimap-scale-m", d = aurora_i18n::integer(metres as i64)),
+        egui::FontId::proportional(11.0),
+        p.ink,
+    );
+    let size = vec2(6.0 + bar + 5.0 + label.size().x + 6.0, 18.0);
+    let chip = Rect::from_min_size(pos2(map.left() + CHIP_MARGIN, map.bottom() - CHIP_MARGIN - size.y), size);
+    if buttons.is_some_and(|taken| taken.expand(4.0).intersects(chip)) {
+        return None;
+    }
+    painter.rect_filled(chip, radius, chip_fill(p));
+    let (x, y) = (chip.left() + 6.0, chip.center().y + 3.0);
+    painter.add(egui::Shape::line(
+        vec![pos2(x, y - 4.0), pos2(x, y), pos2(x + bar, y), pos2(x + bar, y - 4.0)],
+        Stroke::new(1.2, p.ink),
+    ));
+    painter.galley(pos2(x + bar + 5.0, chip.center().y - label.size().y * 0.5), label, p.ink);
+    Some(chip)
+}
+
+/// The tooltip's line for an avatar `dz` metres above (positive) or below
+/// the camera: what its chevron stands for, none within `HEIGHT_THRESHOLD`.
+fn height_line(dz: f32) -> Option<String> {
+    if dz.abs() <= HEIGHT_THRESHOLD {
+        return None;
+    }
+    let d = aurora_i18n::integer(dz.abs().round() as i64);
+    Some(if dz > 0.0 {
+        aurora_i18n::tr!("ui-minimap-height-above", d = d)
+    } else {
+        aurora_i18n::tr!("ui-minimap-height-below", d = d)
+    })
 }
 
 impl MiniMap {
@@ -1005,9 +1284,18 @@ impl MiniMap {
         let ppm = scale / 256.0;
         // MiniMapRotate: atan2(at.x, at.y) turns the camera direction up
         let rot = if opts.mini_rotate { cam.dir.x.atan2(cam.dir.y) } else { 0.0 };
+        // Centred on our avatar while the camera stays with it, and on the
+        // camera once it has left (`MapCamera::detached`), gliding from one
+        // to the other. Deliberate difference: LLNetMap::draw always centres
+        // the map on the camera (gAgentCamera.getCameraPositionAgent) and
+        // draws us off its centre, so the whole map slides under its frame
+        // when the camera orbits the avatar
+        self.follow = eased_follow(self.follow, cam.detached, dt);
+        let me_g = to_global(world, world.agent.position);
+        let eye = to_global(world, cam.pos);
         let view = View {
             center: rect.center() + self.pan,
-            cam: to_global(world, cam.pos),
+            origin: map_origin(me_g, eye, self.follow),
             ppm,
             cos: rot.cos(),
             sin: rot.sin(),
@@ -1020,11 +1308,7 @@ impl MiniMap {
         for r in regions {
             let (ox, oy) = aurora_net::handle_to_origin(r.handle);
             let (w, h) = (r.heightmap.size_x.max(256), r.heightmap.size_y.max(256));
-            let tint = if Some(r.handle) == main {
-                Color32::WHITE
-            } else {
-                Color32::from_gray(204)
-            };
+            let tint = if Some(r.handle) == main { TILE_TINT } else { NEIGHBOUR_TINT };
             let corners = |x0: f64, y0: f64, sx: f64, sy: f64| {
                 [
                     view.to_screen(x0, y0 + sy),
@@ -1116,10 +1400,22 @@ impl MiniMap {
             self.parcels = None;
         }
 
+        let k = super::colors::get();
+        let own = super::colors::c(k.map_me);
+
+        // --- camera cone: points up when rotating, else along the camera;
+        // under the marks, where the reference viewers draw it over them ---
+        let heading = if opts.mini_rotate { FRAC_PI_2 } else { cam.dir.y.atan2(cam.dir.x) };
+        let apex = view.to_screen(eye.0, eye.1);
+        draw_cone(&painter, apex, heading, cam.hfov.clamp(0.1, PI * 0.95), cam.far * ppm, own);
+        // the camera itself once it has left the avatar, under the marks
+        if self.follow > 0.0 {
+            draw_camera(&painter, p, apex, self.follow);
+        }
+
         // --- avatars ---
         let dot_r = (DOT_SCALE * ppm).max(MIN_DOT_RADIUS);
         let pointer = resp.hover_pos();
-        let k = super::colors::get();
         let mut closest: Option<(f32, Uuid, Vec3, bool)> = None;
         let mut under: Vec<Uuid> = Vec::new();
         for (id, pos, known) in avatars(world) {
@@ -1152,10 +1448,10 @@ impl MiniMap {
                     continue;
                 }
                 Mark::Dot { ring } => {
-                    draw_avatar(&painter, sp, dot_r, col, dz);
                     if ring {
                         draw_selected(&painter, sp, dot_r, col, dz);
                     }
+                    draw_avatar(&painter, sp, dot_r, col, dz);
                 }
             }
             if let Some(m) = pointer {
@@ -1175,15 +1471,12 @@ impl MiniMap {
             draw_tracking(&painter, rect, sp, TRACK_COLOR, t.z - cam.pos.z, None);
         }
 
-        // --- self ---
-        let me = world.agent.position;
-        let gme = to_global(world, me);
-        draw_self(&painter, view.to_screen(gme.0, gme.1), dot_r, super::colors::c(k.map_me));
-
         // --- chat rings: the region's whisper, say and shout ranges (10,
         // 20 and 100 m unless an OpenSim region says otherwise) ---
+        let me = world.agent.position;
+        let gme = to_global(world, me);
+        let me_at = view.to_screen(gme.0, gme.1);
         if k.map_ranges {
-            let c = view.to_screen(gme.0, gme.1);
             let ranges = crate::world::radar::chat_ranges();
             for (on, r, col) in [
                 (k.map_whisper_on, ranges.whisper, k.map_whisper),
@@ -1191,9 +1484,18 @@ impl MiniMap {
                 (k.map_shout_on, ranges.shout, k.map_shout),
             ] {
                 if on {
-                    painter.circle_stroke(c, r * ppm - 1.0, Stroke::new(2.0, super::colors::c(col)));
+                    painter.circle_stroke(me_at, r * ppm - 1.0, Stroke::new(1.5, super::colors::c(col)));
                 }
             }
+        }
+
+        // --- self, over its rings; out of the frame of a map that follows
+        // the camera, an arrow on the border points back at us (ours) ---
+        if self.follow > 0.0 && !rect.expand(dot_r).contains(me_at) {
+            draw_tracking(&painter, rect, me_at, own, 0.0, None);
+        } else {
+            let facing = world.agent.forward();
+            draw_self_heading(&painter, me_at, dot_r + 1.0, own, view.dir_to_screen(facing.x, facing.y));
         }
 
         // --- pick disk ---
@@ -1201,26 +1503,87 @@ impl MiniMap {
             painter.circle_filled(m, dot_r * PICK_SCALE, FRUSTUM);
         }
 
-        // --- camera cone: points up when rotating, else along the camera ---
-        let hfov = cam.hfov.clamp(0.1, PI * 0.95);
-        let radius = cam.far * ppm;
-        let heading = if opts.mini_rotate { FRAC_PI_2 } else { cam.dir.y.atan2(cam.dir.x) };
-        let steps = ((hfov * 40.0 / TAU).round() as usize).max(1);
-        let apex = view.center;
-        let mut pts = vec![apex];
-        for i in 0..=steps {
-            let a = heading - hfov * 0.5 + hfov * i as f32 / steps as f32;
-            pts.push(pos2(apex.x + a.cos() * radius, apex.y - a.sin() * radius));
-        }
-        // a fan of triangles (the sector is convex only up to 180°)
-        for w in pts[1..].windows(2) {
-            painter.add(egui::Shape::convex_polygon(vec![apex, w[0], w[1]], FRUSTUM, Stroke::NONE));
-        }
-
-        draw_directions(&painter, rect, rot);
+        // --- scale, buttons and compass: the letters move off the other two ---
+        let radius = ui.visuals().widgets.inactive.corner_radius;
+        let room = rect.width() >= 150.0 && rect.height() >= 110.0;
+        let buttons = (interactive && room && ui.rect_contains_pointer(rect)).then(|| buttons_rect(rect));
+        let scale_chip = if room {
+            draw_scale(&painter, p, rect, ppm, radius, buttons)
+        } else {
+            None
+        };
+        let look = Directions {
+            north: Some((p.ink, chip_fill(p), radius)),
+            major: LETTERS,
+            minor: LETTERS.gamma_multiply(0.75),
+            shadow: true,
+            minor_from: Some(MINOR_DIRECTIONS_MIN_SIDE),
+        };
+        draw_directions_styled(&painter, rect, rot, 12.0, &look, |label| {
+            [buttons, scale_chip].into_iter().flatten().any(|taken| taken.intersects(label))
+        });
 
         if !interactive {
             return actions;
+        }
+
+        // --- buttons, while the pointer is on the map: the zoom of the
+        // wheel and two entries of the menu, one click away (ours) ---
+        if let Some(bar) = buttons {
+            painter.rect_filled(bar, radius, chip_fill(p));
+            let mut row = ui.new_child(
+                egui::UiBuilder::new()
+                    .max_rect(bar.shrink(BUTTON_PAD))
+                    .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            );
+            row.spacing_mut().item_spacing = vec2(BUTTON_GAP, 0.0);
+            let mut zoom = None;
+            if super::widgets::icon_button_sized(
+                &mut row,
+                p,
+                "minus",
+                aurora_i18n::tr!("ui-worldmap-zoom-out"),
+                opts.mini_scale > MAP_SCALE_MIN,
+                BUTTON_SIDE,
+            ) {
+                zoom = Some(1.0 / BUTTON_ZOOM_FACTOR);
+            }
+            if super::widgets::icon_button_sized(
+                &mut row,
+                p,
+                "plus",
+                aurora_i18n::tr!("ui-worldmap-zoom-in"),
+                opts.mini_scale < MAP_SCALE_MAX,
+                BUTTON_SIDE,
+            ) {
+                zoom = Some(BUTTON_ZOOM_FACTOR);
+            }
+            if let Some(factor) = zoom {
+                let zoomed = (opts.mini_scale * factor).clamp(MAP_SCALE_MIN, MAP_SCALE_MAX);
+                self.pan *= zoomed / opts.mini_scale;
+                opts.mini_scale = zoomed;
+            }
+            if super::widgets::icon_toggle_sized(
+                &mut row,
+                p,
+                "compass-filled",
+                aurora_i18n::tr!("ui-minimap-north-up"),
+                !opts.mini_rotate,
+                BUTTON_SIDE,
+            ) {
+                opts.mini_rotate = !opts.mini_rotate;
+            }
+            // greyed with the world map itself (RLVa @showworldmap)
+            if super::widgets::icon_button_sized(
+                &mut row,
+                p,
+                "map",
+                aurora_i18n::tr!("common-world-map"),
+                !world.rlva.has("showworldmap"),
+                BUTTON_SIDE,
+            ) {
+                actions.push(MiniMapAction::OpenWorldMap);
+            }
         }
 
         // --- tooltip ---
@@ -1231,11 +1594,17 @@ impl MiniMap {
                 pos.truncate().distance(me.truncate())
             };
             let name = avatar_name(world, &id, opts.mini_avatar_name_format);
-            resp.clone().on_hover_text_at_pointer(aurora_i18n::tr!(
+            let mut tip = aurora_i18n::tr!(
                 "status-name-distance-d-m",
                 name = name.to_string(),
                 d = aurora_i18n::number_text(&format!("{:.2}", d))
-            ));
+            );
+            // what its chevron says: how far above or below the camera
+            if let Some(height) = known.then(|| height_line(pos.z - cam.pos.z)).flatten() {
+                tip.push('\n');
+                tip.push_str(&height);
+            }
+            resp.clone().on_hover_text_at_pointer(tip);
         } else if let Some(m) = pointer.filter(|_| resp.hovered() && !resp.dragged()) {
             let g = view.to_global(m);
             let mut lines = Vec::new();
@@ -1885,7 +2254,12 @@ pub fn draw_beacon(ctx: &egui::Context, p: &Palette, world: &World, proj: &super
     // LLTracker::renderBeacon draws two colours: above the destination and
     // below it down to altitude zero. Clip each column before perspective
     // division so a summit or a foot outside the viewport keeps its beam.
-    for (end, color) in [(base + Vec3::Z * 200.0, p.danger), (Vec3::new(base.x, base.y, 0.0), p.violet_light)] {
+    // The lower beam keeps the skin's violet (`Palette::marks`): with the
+    // interface accent, a red accent drew both beams red (#6124).
+    for (end, color) in [
+        (base + Vec3::Z * 200.0, p.danger),
+        (Vec3::new(base.x, base.y, 0.0), p.marks.violet_light),
+    ] {
         if end != base
             && let Some([a, b]) = beacon_segment(clip, proj.view_proj * end.extend(1.0), proj)
         {
@@ -2215,5 +2589,112 @@ mod selection_tests {
         // unlike the Legacy Viewer, an emptied list leaves no ring behind
         map.set_selected([]);
         assert!(map.selected.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    /// An avatar above the camera points up, one below points down; the
+    /// strokes under the colour keep the tip and run past the ends.
+    #[test]
+    fn the_chevron_points_to_the_avatar_s_side_of_the_camera() {
+        let c = pos2(50.0, 50.0);
+        let [left, tip, right] = chevron(c, 3.5, true, 0.0);
+        assert!(tip.y < c.y && left.y > c.y && right.y > c.y, "above: the tip is up");
+        assert!((left.y - right.y).abs() < 1e-5 && (left.x + right.x - 2.0 * c.x).abs() < 1e-5);
+        let [low_left, low_tip, _] = chevron(c, 3.5, false, 0.0);
+        assert!(low_tip.y > c.y && low_left.y < c.y, "below: the tip is down");
+        let [long_left, long_tip, _] = chevron(c, 3.5, true, 2.0);
+        assert_eq!(long_tip, tip);
+        assert!((long_left.distance(tip) - left.distance(tip) - 2.0).abs() < 1e-3);
+    }
+
+    /// The nose of our mark turns with the map like the points drawn on it.
+    #[test]
+    fn the_nose_of_our_mark_points_where_the_avatar_faces() {
+        let c = pos2(100.0, 100.0);
+        // north up: east to the right, north to the top
+        let view = View::new(c, (0.0, 0.0), 1.0, 0.0);
+        assert!((view.dir_to_screen(1.0, 0.0) - vec2(1.0, 0.0)).length() < 1e-5);
+        assert!((view.dir_to_screen(0.0, 1.0) - vec2(0.0, -1.0)).length() < 1e-5);
+        let turned = View::new(c, (0.0, 0.0), 1.0, 0.7);
+        let along = turned.to_screen(3.0, 4.0) - turned.to_screen(0.0, 0.0);
+        assert!((turned.dir_to_screen(3.0, 4.0) - along).length() < 1e-4);
+        let r = 4.5;
+        let [tip, left, right] = self_nose(c, r, vec2(0.0, -1.0));
+        // the tip clear of the dot's ring and rim, the base inside the dot:
+        // the two draw as one shape
+        assert!(c.y - tip.y > r + RING_WIDTH + RIM_WIDTH + 1.0);
+        assert!(left.distance(c) < r && right.distance(c) < r);
+        assert!((left.y - right.y).abs() < 1e-5 && (left.x + right.x - 2.0 * c.x).abs() < 1e-5);
+        // along another heading, the same nose turned
+        let [east, ..] = self_nose(c, r, vec2(1.0, 0.0));
+        assert!((east - pos2(c.x + (c.y - tip.y), c.y)).length() < 1e-4);
+    }
+
+    /// The map stays on our avatar while the camera does, glides to the
+    /// camera once it has left, and comes back the same way.
+    #[test]
+    fn the_map_glides_between_our_avatar_and_a_camera_that_left() {
+        let (me, eye) = ((1000.0, 2000.0), (1040.0, 1970.0));
+        assert_eq!(map_origin(me, eye, 0.0), me);
+        assert_eq!(map_origin(me, eye, 1.0), eye);
+        assert_eq!(map_origin(me, eye, 0.5), (1020.0, 1985.0));
+        assert_eq!(eased_follow(0.0, false, 0.016), 0.0, "nothing moves while the camera stays");
+        let mut follow = 0.0;
+        let mut frames = 0;
+        while follow < 1.0 {
+            let next = eased_follow(follow, true, 1.0 / 60.0);
+            assert!(next > follow && next <= 1.0);
+            follow = next;
+            frames += 1;
+        }
+        assert!((20..120).contains(&frames), "{frames} frames: neither a jump nor a crawl");
+        while follow > 0.0 {
+            let next = eased_follow(follow, false, 1.0 / 60.0);
+            assert!(next < follow && next >= 0.0);
+            follow = next;
+        }
+    }
+
+    /// The scale bar at the menu's four zooms and at the closest one.
+    #[test]
+    fn the_scale_bar_stands_for_a_round_length_that_fits() {
+        for (scale, metres) in [
+            (MAP_SCALE_FAR, 200),
+            (MAP_SCALE_MEDIUM, 50),
+            (MAP_SCALE_CLOSE, 20),
+            (MAP_SCALE_VERY_CLOSE, 5),
+            (MAP_SCALE_MAX, 2),
+        ] {
+            let ppm = scale / 256.0;
+            assert_eq!(scale_bar_metres(ppm, SCALE_BAR_MAX), Some(metres), "scale {scale}");
+            assert!(metres as f32 * ppm <= SCALE_BAR_MAX);
+        }
+        assert_eq!(scale_bar_metres(64.0, SCALE_BAR_MAX), None, "not even a metre fits");
+    }
+
+    /// The tooltip names a height exactly when the dot is a chevron.
+    #[test]
+    fn the_tooltip_tells_the_height_past_the_chevron_s_threshold() {
+        for level in [0.0, HEIGHT_THRESHOLD, -HEIGHT_THRESHOLD] {
+            assert_eq!(height_line(level), None, "{level} m");
+        }
+        let (above, below) = (height_line(12.4), height_line(-12.4));
+        assert!(above.as_deref().is_some_and(|line| line.contains("12")));
+        assert!(below.as_deref().is_some_and(|line| line.contains("12")));
+        assert_ne!(above, below);
+    }
+
+    /// On the default 200 px map (196 inside its margin) the buttons end
+    /// right of the S in the middle of the bottom border.
+    #[test]
+    fn the_buttons_leave_the_south_letter_alone_on_the_default_map() {
+        let map = Rect::from_min_size(Pos2::ZERO, Vec2::splat(196.0));
+        let buttons = buttons_rect(map);
+        assert!(buttons.left() > map.center().x + 6.0, "{buttons:?}");
+        assert!(map.contains_rect(buttons));
     }
 }

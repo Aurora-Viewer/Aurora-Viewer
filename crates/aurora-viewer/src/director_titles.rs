@@ -263,7 +263,7 @@ const CARD_PAD: f32 = 4.0;
 
 /// The fonts a title is drawn with: the interface's own (Inter, Noto Sans,
 /// bundled), then the system's for the scripts they lack (Japanese…).
-fn fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
+pub(crate) fn fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
     static DB: std::sync::OnceLock<std::sync::Arc<resvg::usvg::fontdb::Database>> = std::sync::OnceLock::new();
     DB.get_or_init(|| {
         let mut db = resvg::usvg::fontdb::Database::new();
@@ -275,7 +275,7 @@ fn fonts() -> std::sync::Arc<resvg::usvg::fontdb::Database> {
     .clone()
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

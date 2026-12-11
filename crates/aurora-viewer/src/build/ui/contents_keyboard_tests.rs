@@ -442,3 +442,72 @@ fn azerty_ctrl_4_leaves_contents_focus_and_opens_create() {
     assert_eq!(inspector.tool.tool, Tool::Create);
     assert!(inspector.tool.open);
 }
+
+#[test]
+fn contents_delete_works_in_the_detached_contents_window() {
+    let (mut inspector, object, ids) = fixture();
+    inspector.settings.detached.insert(crate::build::layout::Block::Contents, true);
+    inspector.tool.tab = 1;
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    assert!(!inspector.tool.ui.detached_shown.is_empty(), "Contents is in its own window");
+    click(&mut inspector, 1, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+    assert_eq!(removed(&inspector), [ids[1]]);
+    assert!(!inspector.tool.contents.objects[&object].items.iter().any(|it| it.item_id == ids[1]));
+    assert_no_object_delete(&inspector);
+}
+
+/// The detached window asks the same rights as the tab: no Delete without
+/// modify rights on the object, and none on someone else's object.
+#[test]
+fn detached_contents_delete_keeps_the_object_rights() {
+    for case in ["no modify", "someone else's"] {
+        let (mut inspector, object, _) = fixture();
+        inspector.settings.detached.insert(crate::build::layout::Block::Contents, true);
+        inspector.tool.tab = 1;
+        for _ in 0..4 {
+            inspector.show(vec![]);
+        }
+        click(&mut inspector, 0, egui::Modifiers::NONE);
+        let idx = inspector.world.objects.index_of_uuid(&object).unwrap();
+        match case {
+            "no modify" => {
+                inspector.tool.props.get_mut(&object).unwrap().owner_mask &= !perm::MODIFY;
+                inspector.world.objects.get_mut(idx).unwrap().update_flags &= !crate::ui::context::flags::OBJECT_MODIFY;
+            }
+            _ => {
+                let stranger = uuid::Uuid::from_u128(0x5eed);
+                inspector.tool.props.get_mut(&object).unwrap().owner_id = stranger;
+                inspector.world.objects.get_mut(idx).unwrap().owner_id = stranger;
+            }
+        }
+        key(&mut inspector, egui::Key::Delete, egui::Modifiers::NONE);
+        assert!(removed(&inspector).is_empty(), "Case: {case}");
+        assert_no_object_delete(&inspector);
+    }
+}
+
+/// Ctrl+A and F2 reach the list in the detached window too.
+#[test]
+fn detached_contents_select_all_and_rename_work() {
+    let (mut inspector, _, ids) = fixture();
+    inspector.settings.detached.insert(crate::build::layout::Block::Contents, true);
+    inspector.tool.tab = 1;
+    for _ in 0..4 {
+        inspector.show(vec![]);
+    }
+    click(&mut inspector, 0, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::A, egui::Modifiers::CTRL);
+    assert_eq!(inspector.tool.ui.contents_selection.items.len(), ids.len());
+    click(&mut inspector, 2, egui::Modifiers::NONE);
+    key(&mut inspector, egui::Key::F2, egui::Modifiers::NONE);
+    assert_eq!(inspector.tool.ui.rename.as_ref().map(|edit| edit.item), Some(ids[2]));
+    inspector.show(vec![egui::Event::Text("Renamed here".into())]);
+    key(&mut inspector, egui::Key::Enter, egui::Modifiers::NONE);
+    let sent = renamed(&inspector);
+    assert_eq!(sent.len(), 1);
+    assert_eq!((sent[0].item_id, sent[0].name.as_str()), (ids[2], "Renamed here"));
+    assert_no_object_delete(&inspector);
+}

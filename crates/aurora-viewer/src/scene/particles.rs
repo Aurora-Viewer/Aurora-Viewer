@@ -401,7 +401,10 @@ impl ParticleManager {
     /// LLViewerPartSim::enable(false), whose zero particle count makes
     /// shouldAddPart refuse every new particle; llviewerpartsim.cpp,
     /// originally LGPL 2.1). The avatars' loading clouds go on, like the
-    /// rez effects.
+    /// rez effects. `paused`: the 3D drawing is paused (gaming mode,
+    /// busy_pause.rs): the object updates still set up and stop the
+    /// systems, nothing is simulated nor listed, and the particles go on
+    /// from where they were once the world is drawn again.
     #[allow(clippy::too_many_arguments)]
     pub fn update(
         &mut self,
@@ -410,6 +413,7 @@ impl ParticleManager {
         world: &mut World,
         dt: f32,
         frozen: bool,
+        paused: bool,
         eye: Vec3,
         max_particles: usize,
         draw_distance: f32,
@@ -467,6 +471,9 @@ impl ParticleManager {
         let t = parts.lap(Part::ParamsPartSources, t);
         if max_particles == 0 {
             self.clear(textures);
+            return;
+        }
+        if paused {
             return;
         }
 

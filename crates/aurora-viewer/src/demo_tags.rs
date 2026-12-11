@@ -344,6 +344,22 @@ pub fn events() -> Vec<NetEvent> {
             ));
         }
     }
+    // AURORA_DEMO_OBJECT_BUBBLES: two floating boxes that talk, one under a
+    // floating text and one without
+    if object_bubbles_mode().is_some() {
+        for (k, text) in [aurora_i18n::tr!("demo-welcome-card"), ""].into_iter().enumerate() {
+            objects.push(prim(
+                SPEAKING_BOXES[k],
+                speaking_box_at(k),
+                Quat::IDENTITY,
+                Vec3::splat(0.6),
+                boxp,
+                te([0.55, 0.36, 0.96, 1.0], 0, false, 0.0),
+                ExtraParams::default(),
+                text,
+            ));
+        }
+    }
     let wall = glam::Vec2::new(sx, sy) + ahead * if hiding { 3.5 } else { 9.5 } + left * 6.1;
     objects.push(prim(
         110_100,
@@ -414,6 +430,37 @@ pub fn chat_bubbles() -> Option<bool> {
     chat_bubbles_mode().filter(|m| *m != "talk").map(|m| m == "typing")
 }
 
+/// AURORA_DEMO_OBJECT_BUBBLES=1|talk (with AURORA_DEMO_TAGS): two boxes
+/// talk in front of the residents; the bubbles above objects on for the run,
+/// or left to Preferences with `talk`.
+fn object_bubbles_mode() -> Option<&'static str> {
+    static MODE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    MODE.get_or_init(|| std::env::var("AURORA_DEMO_OBJECT_BUBBLES").ok().map(|v| v.trim().to_owned()))
+        .as_deref()
+}
+
+/// The bubbles above objects forced on for the run.
+pub fn object_bubbles() -> bool {
+    mode().is_some() && object_bubbles_mode().is_some_and(|m| m != "talk")
+}
+
+/// The local ids of the talking boxes (`demo::prim` makes their full ids).
+const SPEAKING_BOXES: [u32; 2] = [110_120, 110_121];
+
+fn speaking_box(k: usize) -> Uuid {
+    Uuid::from_u128(0xA0E0_0000_0000_0000_0000_0000_0000_0000 | SPEAKING_BOXES[k] as u128)
+}
+
+/// Where a talking box floats: 6 m ahead of the start, 3 m up, over the
+/// residents' rows (the plaza's own objects stand in front lower down).
+fn speaking_box_at(k: usize) -> Vec3 {
+    let (sx, sy) = start();
+    let ahead = glam::Vec2::new(0.8, 0.4).normalize();
+    let left = glam::Vec2::new(-ahead.y, ahead.x);
+    let at = glam::Vec2::new(sx, sy) + ahead * 6.0 + left * if k == 0 { 2.8 } else { -2.6 };
+    Vec3::new(at.x, at.y, floor_at(at.x, at.y) + 3.0)
+}
+
 /// Seconds between two rounds of the scenario's chat, which starts
 /// `CHAT_START` seconds in: every line has gone (24 s) before the next.
 const CHAT_ROUND: f64 = 30.0;
@@ -422,15 +469,16 @@ const CHAT_START: f64 = 2.0;
 /// AURORA_DEMO_CHAT_BUBBLES: what the residents say, every `CHAT_ROUND`
 /// seconds: a line, a whisper, a shout, an emote, a long line that wraps,
 /// ours, a far resident's, and the blocked one's (no bubble). Nova speaks
-/// again later, her first lines greyed by then. Sends what is due since
+/// again later, her first lines greyed by then. AURORA_DEMO_OBJECT_BUBBLES:
+/// what the two boxes say, in the same rounds. Sends what is due since
 /// `last`.
 pub fn chat_events(time: f64, last: &mut f64) -> Vec<NetEvent> {
     use aurora_net::{ChatMessage, ChatSourceType, ChatType};
-    if chat_bubbles_mode().is_none() || mode().is_none() {
+    if mode().is_none() || (chat_bubbles_mode().is_none() && object_bubbles_mode().is_none()) {
         return Vec::new();
     }
     use aurora_i18n::tr;
-    let script: [(f64, Uuid, ChatType, &str); 9] = [
+    let residents_talk: [(f64, Uuid, ChatType, &str); 9] = [
         (0.0, NOVA, ChatType::Normal, tr!("demo-bubbles-local-1")),
         (0.6, ORION, ChatType::Whisper, tr!("demo-chat-bubbles-whisper")),
         (1.2, TESS, ChatType::Shout, tr!("demo-chat-lines-shout")),
@@ -441,6 +489,22 @@ pub fn chat_events(time: f64, last: &mut f64) -> Vec<NetEvent> {
         (4.2, NOVA, ChatType::Normal, tr!("demo-bubbles-local-2")),
         (12.0, NOVA, ChatType::Normal, tr!("demo-bubbles-local-3")),
     ];
+    // the boxes: a line, a shout, a whisper and a long one; the owner's
+    // llOwnerSay stays in the chat (no bubble)
+    let boxes_talk: [(f64, Uuid, ChatType, &str); 5] = [
+        (0.3, speaking_box(0), ChatType::Normal, tr!("demo-bubbles-local-3")),
+        (0.9, speaking_box(1), ChatType::Shout, tr!("demo-chat-lines-shout")),
+        (1.5, speaking_box(1), ChatType::OwnerSay, tr!("demo-bubbles-local-1")),
+        (2.1, speaking_box(0), ChatType::Whisper, tr!("demo-chat-bubbles-whisper")),
+        (2.7, speaking_box(1), ChatType::Normal, tr!("demo-chat-lines-long")),
+    ];
+    let mut script = Vec::new();
+    if chat_bubbles_mode().is_some() {
+        script.extend(residents_talk);
+    }
+    if object_bubbles_mode().is_some() {
+        script.extend(boxes_talk);
+    }
     let mut events = Vec::new();
     let first = ((*last - CHAT_START) / CHAT_ROUND).floor().max(0.0) as u64;
     let rounds = ((time - CHAT_START) / CHAT_ROUND).floor();
@@ -451,7 +515,15 @@ pub fn chat_events(time: f64, last: &mut f64) -> Vec<NetEvent> {
                 if at <= *last || at > time {
                     continue;
                 }
-                let name = if *who == super::DEMO_AGENT {
+                let object = (0..SPEAKING_BOXES.len()).find(|k| speaking_box(*k) == *who);
+                let name = if let Some(k) = object {
+                    if k == 0 {
+                        tr!("demo-welcome-card")
+                    } else {
+                        tr!("demo-object-menu-bell")
+                    }
+                    .to_owned()
+                } else if *who == super::DEMO_AGENT {
                     "Aurora Demo".to_owned()
                 } else {
                     residents()
@@ -463,11 +535,16 @@ pub fn chat_events(time: f64, last: &mut f64) -> Vec<NetEvent> {
                 events.push(NetEvent::Chat(ChatMessage {
                     from_name: name,
                     source_id: *who,
-                    owner_id: *who,
-                    source_type: ChatSourceType::Agent,
+                    // the boxes are ours, as every demo prim
+                    owner_id: if object.is_some() { super::DEMO_AGENT } else { *who },
+                    source_type: if object.is_some() {
+                        ChatSourceType::Object
+                    } else {
+                        ChatSourceType::Agent
+                    },
                     chat_type: *chat_type,
                     region: Some(crate::demo::HANDLE),
-                    position: Vec3::ZERO,
+                    position: object.map_or(Vec3::ZERO, speaking_box_at),
                     message: (*text).to_owned(),
                 }));
             }

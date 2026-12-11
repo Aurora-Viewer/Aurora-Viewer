@@ -252,6 +252,14 @@ pub(super) fn minimum_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
     measure(ui, st).fixed + 40.0
 }
 
+/// What the place island needs to show everything it can (the richest
+/// level the settings allow, the parcel's name whole): the width the
+/// navigation block grows to before stretch spaces share the rest (#5338).
+pub(super) fn natural_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
+    let widths = measure(ui, st);
+    widths.natural(choose(&widths, f32::INFINITY, st.islands.rights_text))
+}
+
 /// The place island at `rect`. Returns the action of a click.
 pub fn island(
     ui: &mut egui::Ui,
@@ -568,9 +576,20 @@ fn place(
 /// the rights in words, then the teleport history, home, Places and the
 /// places seen last.
 fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
-    const WIDTH: f32 = 400.0;
+    // the menu keeps the width of its cards: a recent place's or a
+    // landmark's long name is cut in its row, which widened the frame past
+    // them (an empty band at the right of About Land and the two fields)
+    menu::fixed_width(ui, MENU_WIDTH, |ui| place_menu_content(ui, p, icons, panels, st))
+}
+
+/// The place menu's width, that of its cards: About Land, the SLURL and the
+/// destination field.
+const MENU_WIDTH: f32 = 400.0;
+/// The head's star, with the room at its right.
+const HEAD_STAR: f32 = SLOT + 4.0;
+
+fn place_menu_content(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels, st: &StatusInfo) -> Option<BarAction> {
     let mut action = None;
-    ui.set_width(WIDTH);
     let (parcel, region, _) = texts(st);
     // the head
     ui.horizontal(|ui| {
@@ -579,6 +598,12 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
         crate::ui::widgets::maturity_badge(ui, p, st.maturity, BADGE);
         ui.vertical(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
+            // a long parcel name wraps before the star, which keeps its
+            // place at the right end (the name took the whole line and
+            // pushed the star out of the menu, widening it)
+            if !st.location_hidden {
+                ui.set_max_width((ui.available_width() - 10.0 - HEAD_STAR).max(0.0));
+            }
             ui.label(
                 egui::RichText::new(&parcel)
                     .font(FontId::new(14.0, crate::ui::fonts::semibold(ui.ctx())))
@@ -602,7 +627,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
             if st.location_hidden {
                 return;
             }
-            ui.add_space(4.0);
+            ui.add_space(HEAD_STAR - SLOT);
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(SLOT), Sense::click());
             ui.painter().rect_filled(
                 rect,
@@ -638,7 +663,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
         "info-circle-filled",
         aurora_i18n::tr!("common-about-land"),
         crate::ui::widgets::ActionKind::Flat,
-        Vec2::new(WIDTH, 28.0),
+        Vec2::new(MENU_WIDTH, 28.0),
     )
     .clicked()
     {
@@ -649,7 +674,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
     ui.add_space(6.0);
     // the SLURL, to copy
     crate::ui::widgets::pills::field_frame(ui, p).show(ui, |ui| {
-        ui.set_width(WIDTH - 18.0);
+        ui.set_width(MENU_WIDTH - 18.0);
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 7.0;
             crate::ui::widgets::glyph(ui, "link", p.muted, 14.0);
@@ -702,7 +727,7 @@ fn place_menu(ui: &mut egui::Ui, p: &Palette, icons: &Icons, panels: &mut Panels
                 "send-filled",
                 dest,
                 aurora_i18n::tr!("ui-bars-slurl-region-x-y-z-or-region-name"),
-                WIDTH,
+                MENU_WIDTH,
             )
         })
         .inner;
@@ -854,6 +879,54 @@ mod tests {
         assert_eq!(recent_label(&rows[1].title), ("Moon Garden", "Lunaria"));
         assert_eq!(rows[1].global, items[1].global);
         assert!(recent(&items[..1]).is_empty());
+    }
+
+    /// The place menu keeps the width of its cards whatever the names: a
+    /// recent place's long name is cut in its row and a long parcel name
+    /// wraps before the star, where both widened the frame past About Land
+    /// and the two fields.
+    #[test]
+    fn the_place_menu_keeps_its_width_under_long_names() {
+        let ctx = egui::Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let p = theme.palette();
+        let mut panels = Panels::from_settings(&crate::settings::Settings::default());
+        let mut st = super::super::islands::tests::status(true, false);
+        let width = |st: &StatusInfo, panels: &mut Panels| {
+            let mut width = 0.0;
+            for _ in 0..3 {
+                let input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 700.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    width = ui
+                        .scope(|ui| {
+                            place_menu(ui, &p, &Icons::default(), panels, st);
+                        })
+                        .response
+                        .rect
+                        .width();
+                });
+                out.textures_delta.clear();
+            }
+            width
+        };
+        let short = width(&st, &mut panels);
+        assert!((short - MENU_WIDTH).abs() < 0.5, "short names: {short}");
+        st.recent = vec![visit(
+            "Northern Outfitters - Main Store / Seasonal Collection & Gifts / Gallery, Boreal Lagoon",
+            1.0,
+        )];
+        let recent = width(&st, &mut panels);
+        assert!((recent - MENU_WIDTH).abs() < 0.5, "a long recent place: {recent}");
+        st.recent.clear();
+        // (a name without a space fills its line to the last letter, where
+        // one of words may leave the star's room at the end of its lines)
+        st.parcel = "AuroraPlazaWelcomeAreaInformationDeskAndCommunityGalleryOfTheNorthernLights";
+        let parcel = width(&st, &mut panels);
+        assert!((parcel - MENU_WIDTH).abs() < 0.5, "a long parcel name: {parcel}");
     }
 
     #[test]

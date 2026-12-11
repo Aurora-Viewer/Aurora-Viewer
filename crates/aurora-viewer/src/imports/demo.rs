@@ -152,7 +152,13 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     imports.open = true;
     imports.demo_mode = mode.clone();
     imports.choice = match mode.as_str() {
-        "texture" | "texture-free" | "destination" => Choice::Texture,
+        "texture"
+        | "texture-free"
+        | "destination"
+        | "quick-texture"
+        | "quick-texture-free"
+        | "quick-texture-preview"
+        | "quick-texture-preview-free" => Choice::Texture,
         "material"
         | "material-cube"
         | "material-aurora"
@@ -226,6 +232,12 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
     let prefs = imports.load_preferences.clone();
     let request = Uuid::new_v4();
     imports.pending_files = Some(request);
+    // the toolbar's Import textures: its preview over the world, no window
+    let quick = mode.starts_with("quick-");
+    if quick {
+        imports.open = false;
+        imports.start_quick(choice, request);
+    }
     let tx = imports.tx.clone();
     let wake = ctx.clone();
     jobs.execute(move || {
@@ -251,6 +263,7 @@ pub fn start(imports: &mut Imports, jobs: &crate::scene::jobs::Jobs, ctx: &egui:
                         ("material-demo.gltf", Choice::Local),
                         ("mesh-demo.dae", Choice::Local),
                     ],
+                    Choice::Texture if quick => &[("texture-demo.png", Choice::Texture), ("texture-demo.png", Choice::Texture)],
                     Choice::Texture => &[("texture-demo.png", Choice::Texture)],
                     Choice::Material => &[("material-demo.gltf", Choice::Material)],
                     Choice::Mesh if mode == "mesh-multiple" => &[("mesh-multiple.dae", Choice::Mesh)],
