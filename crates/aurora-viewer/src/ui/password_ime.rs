@@ -50,7 +50,7 @@ mod tests {
     /// purpose egui asked for, and the output as egui-winit would get it.
     fn pass(masked: bool) -> (Option<IMEPurpose>, PlatformOutput) {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("password_ime_field");
+        let id = egui::Id::unique("password_ime_field");
         let mut text = String::from("synthetic");
         let mut run = |ctx: &egui::Context| {
             crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
