@@ -1010,6 +1010,7 @@ mod interface_tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn interface_alone_on_a_gpu() {
+        let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");

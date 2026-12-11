@@ -11832,6 +11832,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn the_shares_pooling_takes_the_dots_and_keeps_an_edge() {
+        let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;

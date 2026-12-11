@@ -758,6 +758,8 @@ pub struct World {
     /// Objects of the regions out of reach, until their simulator closes
     /// them or they are in reach again (parked.rs).
     parked: HashMap<RegionHandle, parked::Parked>,
+    /// Metres beyond which a region is parked (parked::reach_for).
+    reach: f64,
     appearances: HashMap<Uuid, (AvatarAppearance, u64)>,
     /// The worn objects each avatar's last AvatarAppearance listed, kept
     /// even when the message itself is dropped (stale, no parameters): the
@@ -1358,6 +1360,7 @@ impl World {
             coarse: HashMap::new(),
             region_left: None,
             parked: HashMap::new(),
+            reach: parked::OUT_OF_REACH,
             appearances: HashMap::new(),
             listed_worn: HashMap::new(),
             avatar_poses: HashMap::new(),
