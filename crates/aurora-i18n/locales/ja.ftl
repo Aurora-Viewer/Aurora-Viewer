@@ -17374,3 +17374,7 @@ vehicle-no-region = 前方にリージョンなし
 vehicle-next-region = 次のリージョン
 vehicle-radar-restricted = ＲＬＶａの制限
 vehicle-radar-risk = 衝突コース
+world-ban-wall-banned = 立入禁止
+world-ban-wall-group = グループのメンバーのみ
+world-ban-wall-list = アクセスリストのみ
+world-ban-wall-pass = 入場許可を販売中
