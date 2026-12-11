@@ -260,7 +260,8 @@ The package is one app for both: install it on an iPhone the same way
   years): a busy region asks for more memory than iOS gives an app on a
   smaller one, and the system then closes the viewer without a message.
 - It has been checked at an iPhone's screen size in the demo on a computer,
-  with scripted fingers. **It has not been run on a real iPhone.**
+  with scripted fingers. It has run on an
+  iPhone 18 Pro Max, in the demo and on the grid.
 
 ## Files
 
