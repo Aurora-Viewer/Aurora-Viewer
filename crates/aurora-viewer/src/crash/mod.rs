@@ -356,8 +356,16 @@ pub fn thread_died() -> Option<&'static str> {
 pub fn finished(success: bool) {
     // a loss only the renderer saw, after the last frame (while the close
     // waits, or as the renderer is let go of): reported as the loss it is,
-    // not as a clean close the next start deletes
+    // not as a clean close the next start deletes. A loss of a renderer
+    // replaced since is not this one (`aurora_render::loss_details`).
     if GPU_LOST.get().is_none() && aurora_render::loss_details().is_some() {
+        // it begins a run of its own unless the viewer saw a loss within
+        // `LOSS_CHAIN_S` before it: an earlier run's state is not its own,
+        // and the report takes `alive.txt`, the state at the end, instead
+        let last = LAST_LOSS_SEEN.lock().ok().and_then(|last| *last);
+        if !in_the_same_run(last, std::time::Instant::now()) {
+            forget_state_at_loss();
+        }
         gpu_lost();
     }
     if let Some(session) = SESSION.get() {
@@ -451,7 +459,21 @@ fn write_state_at_loss(dir: &Path, state: &State) {
 /// log says what held the descriptors, for the crash report.
 pub fn open_files_at_loss() {
     CARD_TROUBLED.store(true, Ordering::Relaxed);
+    if let Ok(mut last) = LAST_LOSS_SEEN.lock() {
+        *last = Some(std::time::Instant::now());
+    }
     open_files::log_at_loss();
+}
+
+/// When the viewer last saw a loss ([`open_files_at_loss`]).
+static LAST_LOSS_SEEN: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// A loss at `now` belongs to the run of the loss the viewer last saw, at
+/// `last`: within [`LOSS_CHAIN_S`] of it, as the recovery counts a run
+/// (`begins_run`, app/gpu_recovery.rs).
+fn in_the_same_run(last: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    let span = std::time::Duration::from_secs(LOSS_CHAIN_S.unsigned_abs());
+    last.is_some_and(|at| now.saturating_duration_since(at) <= span)
 }
 
 /// The renderer reported a confirmed device loss, including one the viewer
@@ -521,7 +543,7 @@ pub fn gpu_lost_at_start() {
 static GPU_LOST: OnceLock<Vec<u8>> = OnceLock::new();
 
 /// The graphics card was lost in this process, recovered or not (a new
-/// renderer's start included, [`new_device_lost`]), or held a
+/// renderer's start that panicked included, [`new_device_lost`]), or held a
 /// frame long enough to be recorded ([`gpu_stalled`], answered since or
 /// not), or the viewer closes while it is stalled or lost
 /// ([`closing_on_card_trouble`]): [`end_process`] then ends the process at
@@ -537,9 +559,9 @@ pub fn closing_on_card_trouble() {
 }
 
 /// A new renderer's device was lost while it started, and the start is made
-/// again (app/gpu_recovery.rs): the next start forgets the loss
-/// (`aurora_render::loss_details`), and a reopen without the VR runtime that
-/// then succeeds records no recovery, so the card is marked here.
+/// again (app/gpu_recovery.rs): a start that panicked may have no loss on
+/// record (`aurora_render::ever_lost`), and a reopen without the VR runtime
+/// that then succeeds records no recovery, so the card is marked here.
 pub fn new_device_lost() {
     CARD_TROUBLED.store(true, Ordering::Relaxed);
 }
@@ -1000,9 +1022,10 @@ fn demo_end(code: u32) -> ! {
 /// LLAppViewer::fastQuit).
 ///
 /// On Windows the same once the graphics card was lost or stalled in this
-/// process ([`CARD_TROUBLED`], or a loss the renderer saw that the app did
-/// not handle, `aurora_render::loss_details`, which [`finished`]
-/// reports): after a GPU loss and a
+/// process ([`CARD_TROUBLED`], or a loss of any device the renderer opened,
+/// `aurora_render::ever_lost`, among them one the app did not handle, which
+/// [`finished`] reports, and one of a renderer replaced since, as the old
+/// device of a reopen without the VR runtime): after a GPU loss and a
 /// recovery that failed, the process faulted in NVIDIA's shader compiler
 /// (nvgpucomp64) below the C runtime's exit after `main` returned
 /// (`__scrt_common_main_seh`, then ucrtbase, kernel32 and ntdll; #6266), and
@@ -1016,7 +1039,7 @@ pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     end_at_once(exit_code(&result));
     #[cfg(windows)]
-    if CARD_TROUBLED.load(Ordering::Relaxed) || aurora_render::loss_details().is_some() {
+    if CARD_TROUBLED.load(Ordering::Relaxed) || aurora_render::ever_lost() {
         end_at_once(exit_code(&result));
     }
     #[allow(unreachable_code)]
@@ -1183,6 +1206,16 @@ mod tests {
                 std::ptr::null_mut(),
             )
         };
+    }
+
+    #[test]
+    fn a_loss_seen_at_the_close_joins_the_run_of_a_loss_seen_minutes_before() {
+        let t = std::time::Instant::now();
+        let m = |n: u64| std::time::Duration::from_secs(n * 60);
+        assert!(!in_the_same_run(None, t));
+        assert!(in_the_same_run(Some(t), t + m(4)));
+        assert!(in_the_same_run(Some(t), t + m(5)));
+        assert!(!in_the_same_run(Some(t), t + m(6)));
     }
 
     /// The end of `main` on Windows, in a test process of its own that gets
