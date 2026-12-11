@@ -3976,15 +3976,15 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
     var out: BlendOnce;
     out.haze = vec4<f32>(0.0);
     out.range = vec4<f32>(0.0);
-    let dx = dpdx(in.uv);
-    let dy = dpdy(in.uv);
-    rez_fw = fwidth(in.world_pos);
     let rec = records[in.record];
-    // (the batch mixes material sidedness)
-    if (!front && (rec.flags.x & FLAG_DOUBLE_SIDED) == 0u) {
+    // (the batch mixes material sidedness; cull back-facing rigged hair/layers beyond 2.2 m)
+    if (!front && ((rec.flags.x & FLAG_DOUBLE_SIDED) == 0u || ((rec.flags.x & FLAG_SKINNED) != 0u && in.view_depth > 2.2))) {
         discard;
         return out;
     }
+    let dx = dpdx(in.uv);
+    let dy = dpdy(in.uv);
+    rez_fw = fwidth(in.world_pos);
     // its material and its alpha, as fs_blend: an empty texel, which most
     // are, leaves here unless it may glare or glow
     let portal = (rec.flags.x & FLAG_PORTAL_EFFECT) != 0u;

@@ -16777,6 +16777,7 @@ impl Backend {
         let mut shadow_terrain_lists: [Vec<DrawCmd>; CASCADES] = Default::default();
         if f.shadows {
             for (ci, m) in cascades.iter().enumerate() {
+                let texel = 2.0 / (m.row(0).truncate().length().max(1e-6) * self.shadow_size as f32);
                 let casters = lists.shadow_casters.iter().map(|c| (false, c));
                 for (terrain, c) in casters.chain(lists.terrain_shadow_casters.iter().map(|c| (true, c))) {
                     let depth_only = shadow_depth_only && !c.alpha && !(shadow_sides && c.two_sided);
@@ -18156,7 +18157,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: sa_ts,
+                timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
