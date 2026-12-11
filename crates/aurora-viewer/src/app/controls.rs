@@ -26,7 +26,7 @@ use aurora_net::{NetCommand, control};
 
 impl App {
     pub(super) fn controls_window(&mut self, ctx: &egui::Context, p: &Palette) {
-        let build = (self.build.open, self.build.tool);
+        let build = build_state(&self.build);
         if object_view_ends(self.object_view_build, build) {
             self.object_view = false;
         }
@@ -399,13 +399,28 @@ impl App {
     }
 }
 
-/// Opening the build tools, or choosing another of their tools, ends the
-/// object view: LLToolMgr::setCurrentTool drops the transient LLToolCamera
-/// that the Object view button set (indra/newview/lltoolmgr.cpp,
-/// llfloatercamera.cpp), so the handles take the drag again (#6225). The
-/// object view turned on with the tools already open keeps the camera.
-fn object_view_ends(last: (bool, crate::build::Tool), now: (bool, crate::build::Tool)) -> bool {
-    now.0 && last != now
+/// What of the build tools ends the object view: whether they are open,
+/// their tool, and the Edit tool's Move / Rotate / Stretch / Select face /
+/// Align radio. The Ctrl and Ctrl+Shift overrides are left out: they are
+/// LLToolMgr::getOverrideTool in the Second Life viewer, which does not go
+/// through setCurrentTool, so holding Ctrl keeps the object view.
+pub(super) type BuildState = (bool, crate::build::Tool, crate::build::EditMode);
+
+pub(super) fn build_state(build: &crate::build::BuildTool) -> BuildState {
+    (build.open, build.tool, build.edit_mode)
+}
+
+/// Opening the build tools, choosing another of their tools or another
+/// Edit radio, or closing them ends the object view: LLToolMgr::setCurrentTool
+/// drops the transient LLToolCamera that the Object view button set
+/// (indra/newview/lltoolmgr.cpp, llfloatercamera.cpp). The Edit radio gets
+/// there through LLFloaterTools::setEditTool and LLToolset::selectTool, and
+/// closing through LLFloaterTools::onClose, which sets the basic toolset (the
+/// Second Life viewer, Firestorm and Alchemy alike; llfloatertools.cpp). So
+/// the handles take the drag again (#6225). The object view turned on with
+/// the tools already open keeps the camera, as in the viewers.
+fn object_view_ends(last: BuildState, now: BuildState) -> bool {
+    (last.0 || now.0) && last != now
 }
 
 /// AURORA_DEMO_CONTROLS=compact | compact-move | compact-move-back |
@@ -534,11 +549,35 @@ mod tests {
     #[test]
     fn the_object_view_ends_when_the_build_tools_open_or_change_tool() {
         use super::object_view_ends;
-        use crate::build::Tool;
-        assert!(object_view_ends((false, Tool::Edit), (true, Tool::Edit)), "the tools open");
-        assert!(object_view_ends((true, Tool::Edit), (true, Tool::Focus)), "another tool");
-        assert!(!object_view_ends((true, Tool::Edit), (true, Tool::Edit)), "nothing changed");
-        assert!(!object_view_ends((true, Tool::Edit), (false, Tool::Edit)), "the tools close");
-        assert!(!object_view_ends((false, Tool::Edit), (false, Tool::Edit)), "closed");
+        use crate::build::{EditMode::*, Tool};
+        assert!(
+            object_view_ends((false, Tool::Edit, Move), (true, Tool::Edit, Move)),
+            "the tools open"
+        );
+        assert!(
+            object_view_ends((true, Tool::Edit, Move), (true, Tool::Focus, Move)),
+            "another tool"
+        );
+        assert!(
+            object_view_ends((true, Tool::Edit, Move), (true, Tool::Edit, Rotate)),
+            "Move to Rotate"
+        );
+        assert!(
+            object_view_ends((true, Tool::Edit, Stretch), (true, Tool::Edit, Face)),
+            "Stretch to Select face"
+        );
+        assert!(
+            !object_view_ends((true, Tool::Edit, Move), (true, Tool::Edit, Move)),
+            "nothing changed"
+        );
+        assert!(
+            object_view_ends((true, Tool::Edit, Move), (false, Tool::Edit, Move)),
+            "the tools close"
+        );
+        assert!(!object_view_ends((false, Tool::Edit, Move), (false, Tool::Edit, Move)), "closed");
+        assert!(
+            !object_view_ends((false, Tool::Edit, Move), (false, Tool::Focus, Move)),
+            "closed, its tool changed"
+        );
     }
 }

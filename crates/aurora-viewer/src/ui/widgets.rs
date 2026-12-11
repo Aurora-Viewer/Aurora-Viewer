@@ -1450,9 +1450,19 @@ impl<'a> Floater<'a> {
                 minimized_width(expanded.x),
                 if self.framed_header.is_some() { 40.0 } else { 38.0 },
             ));
-        } else if let Some(size) = opening.as_ref().and_then(|o| o.size).filter(|_| !self.auto_height) {
+        } else if let Some(size) = opening
+            .as_ref()
+            .and_then(|o| o.size)
+            .filter(|_| !self.auto_height && self.resizable)
+        {
             // a stacked window made smaller to keep its step
-            // (`cascade::Group::keeps_step`) stops at its least size
+            // (`cascade::Group::keeps_step`) stops at its least size. A
+            // fixed window takes only the position of its group's saved
+            // rect, never its size: LLFloater::applyRectControl reshapes
+            // from the saved rect only `if (mResizable)`
+            // (indra/llui/llfloater.cpp). Else one wide animation preview
+            // (a long name) made every later one as wide, across restarts
+            // too (#6179).
             w = w.fixed_size(size.max(self.min_size));
         } else if restore && !self.auto_height {
             w = w.fixed_size(expanded.min(work.size()));

@@ -1132,7 +1132,7 @@ fn notecard_description(
     });
 }
 
-/// The animation preview's width, the window's and its body's.
+/// The animation preview's width.
 const ANIMATION_WIDTH: f32 = 430.0;
 
 fn animation(
@@ -1158,11 +1158,6 @@ fn animation(
     .cascade(crate::ui::widgets::CascadeGroup::Animation)
     .fixed()
     .show(ctx, p, &mut open, |ui| {
-        // The description field fills the row, and the row filled whatever
-        // room the window had: a content-sized window measured wide the
-        // first time kept that width for good (#6179). The body stays at the
-        // window's own width.
-        ui.set_max_width(ui.available_width().min(ANIMATION_WIDTH));
         ui.horizontal(|ui| {
             ui.label(aurora_i18n::tr!("common-description"));
             if let Some((_, description)) = &mut st.animation_description {
@@ -1402,6 +1397,53 @@ mod tests {
 
     /// An animation's preview keeps the width it opens at (#6179), with its
     /// statistics loading and loaded, at the scales of the steady-window check.
+    /// A wide preview's saved rect (one with a long name, or from an older
+    /// run) gives the next preview its place, not its width (#6179).
+    #[test]
+    fn an_animation_preview_opens_at_its_own_width_after_a_wide_one() {
+        use crate::ui::widgets::elide_tests::Frames;
+        let item = Uuid::from_u128(8103);
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+        crate::ui::fonts::apply(&frames.ctx, crate::ui::fonts::DEFAULT);
+        frames.ctx.data_mut(|d| {
+            d.insert_persisted(
+                egui::Id::unique(("inventory_cascade_rect", crate::ui::widgets::CascadeGroup::Animation)),
+                egui::Rect::from_min_size(egui::pos2(40.0, 40.0), egui::vec2(815.0, 296.0)),
+            )
+        });
+        let (mut inv, mut st) = note_fixture();
+        inv.items.get_mut(&item).expect("item").asset_type = 20;
+        let id = format!("inventory_preview_{}_{item}", st.ui_id);
+        for _ in 0..10 {
+            frames.run(Vec::new(), |ui| {
+                let mut actions = Vec::new();
+                preview(
+                    ui.ctx(),
+                    &p,
+                    &Icons::default(),
+                    &inv,
+                    &inv,
+                    &mut st,
+                    &Default::default(),
+                    &mut InventoryPreferences::default(),
+                    &Default::default(),
+                    0,
+                    &mut actions,
+                );
+            });
+        }
+        let rect = frames
+            .ctx
+            .memory(|m| m.area_rect(egui::Id::unique(id.as_str())))
+            .expect("the preview is shown");
+        assert!(
+            rect.width() < super::ANIMATION_WIDTH + 40.0,
+            "the preview took the saved width: {rect:?}"
+        );
+    }
+
     #[test]
     fn an_animation_preview_keeps_its_size() {
         let item = Uuid::from_u128(8103);

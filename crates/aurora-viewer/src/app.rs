@@ -845,7 +845,7 @@ pub struct App {
     object_view: bool,
     /// The build tools' state the object view last saw (`app/controls.rs`,
     /// `object_view_ends`).
-    object_view_build: (bool, crate::build::Tool),
+    object_view_build: controls::BuildState,
     /// Double click on the ground (src/autopilot.rs): the presses of the
     /// left button on the world, whether the one being handled is the
     /// second of a double click, and the walk it may have started.
@@ -2455,7 +2455,7 @@ impl App {
             demo_compact: None,
             controls_free: (egui::Vec2::ZERO, egui::Vec2::ZERO),
             object_view: false,
-            object_view_build: (false, crate::build::Tool::Edit),
+            object_view_build: (false, crate::build::Tool::Edit, crate::build::EditMode::Move),
             double_click: Default::default(),
             double_press: false,
             autopilot: None,
@@ -9442,7 +9442,7 @@ impl App {
                     self.panels.camera_controls = true;
                     self.object_view = true;
                     // set with Build already open: not a change of tool
-                    self.object_view_build = (self.build.open, self.build.tool);
+                    self.object_view_build = controls::build_state(&self.build);
                 }
                 self.on_left_press();
                 self.alt = false;

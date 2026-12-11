@@ -1080,7 +1080,7 @@ impl App {
         let selection = (spec.kind == DemoKind::ObjectView).then(|| {
             self.object_view = true;
             // set with Build already open: not a change of tool
-            self.object_view_build = (self.build.open, self.build.tool);
+            self.object_view_build = super::controls::build_state(&self.build);
             self.panels.camera_controls = true;
             self.build.selection.clone()
         });

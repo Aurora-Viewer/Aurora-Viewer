@@ -522,6 +522,13 @@ pub(super) fn show(
     ui.add_space(2.0);
     // The folders.
     st.view.prepare(inv, prefs.sort_for(st.tab));
+    // the main window's folders, shared with the plain tree and kept with
+    // the layout: read before this frame changes them, so what the compact
+    // list opened or closed is not written over (#6180)
+    let shared = st.is_main() && !scoped;
+    if shared {
+        st.side.persist(ui.ctx(), egui::Id::unique("inventory_open_folders"));
+    }
     let follow = st.side.follow(inv, st.browse, base);
     let mut collapsed = false;
     if !st.result_view()
@@ -535,15 +542,16 @@ pub(super) fn show(
         }
         collapsed = !open;
     }
-    // the main window's folders come back as they were left
-    if st.is_main() && !scoped {
+    if shared {
         st.side.persist(ui.ctx(), egui::Id::unique("inventory_open_folders"));
     }
     st.side.prepare(&st.view, inv, base, prefs.show_library);
-    // a folder restored open asks for its contents, as opening it does
+    // an open folder asks for its contents, with the plain tree's paced
+    // retry of a failed read (`rows::scroll`)
+    let now = std::time::Instant::now();
     for row in &st.side.rows {
-        if row.open && inv.folders.get(&row.id).is_some_and(|f| matches!(f.state, FetchState::Unknown)) {
-            inv.open_folder(row.id);
+        if row.open {
+            inv.request_shown(row.id, now);
         }
     }
     let trash = rules::system(inv, 14).filter(|_| !scoped);
@@ -689,6 +697,28 @@ mod tests {
         plain.persist(&ctx, key);
         side.persist(&ctx, key);
         assert_eq!(side.open, HashSet::from([id(2), id(3)]));
+    }
+
+    /// The column reads the shared set before its frame opens the
+    /// ancestors of a folder browsed to, so what the compact list opened
+    /// meanwhile stays open (the order of `show`).
+    #[test]
+    fn the_column_keeps_what_the_list_opened_when_it_follows_a_folder() {
+        let key = egui::Id::unique("test_shared_follow");
+        let ctx = egui::Context::default();
+        let mut side = Sidebar::default();
+        let mut plain = super::super::super::rows::PlainTree::default();
+        side.persist(&ctx, key);
+        plain.persist(&ctx, key);
+        plain.set_open(id(2), true);
+        plain.persist(&ctx, key);
+        // the column's next frame: read, then follow the browsed folder
+        side.persist(&ctx, key);
+        side.set_open(id(5), true);
+        side.persist(&ctx, key);
+        assert_eq!(side.open, HashSet::from([id(2), id(5)]));
+        plain.persist(&ctx, key);
+        assert!(plain.is_open(id(2)) && plain.is_open(id(5)));
     }
 
     #[test]
