@@ -24,6 +24,8 @@
 //!   switches are not those of a set made, the frame draws with the generic
 //!   pipelines. The last [`MAX_SETS`] sets are kept: a switch that goes back
 //!   and forth (the water's reflection in and out of view) costs nothing.
+//! - **Only the world's switches have a set compiled** ([`settled`]): the
+//!   login and loading screens draw without the sun's shadows.
 //! - **Every other view keeps the generic pipelines**: the reflections, the
 //!   probes' captures, the shadows, a photo's tiles.
 //!
@@ -39,6 +41,8 @@
 
 use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
+use crate::shader_paths::ShaderPaths;
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -406,8 +410,9 @@ impl Recorder {
     /// The folding of a `Pipelines` made from a module that is `foldable`
     /// ([`foldable`]).
     /// `read`: the scene's module as `shader_prune` read it, for the sets'
-    /// own fragment modules (none: the pruning is off).
-    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>) -> Folder {
+    /// own fragment modules (none: the pruning is off). `paths`: those it
+    /// was made with.
+    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>, paths: ShaderPaths) -> Folder {
         let sources: Vec<Source> = self.sources.into_inner().into_iter().flatten().collect();
         let sources = <[Source; SLOTS]>::try_from(sources).ok().filter(|_| foldable);
         if sources.is_none() {
@@ -417,6 +422,7 @@ impl Recorder {
         Folder {
             sources: sources.map(Arc::new),
             read,
+            paths,
             fold: Fold::default(),
             mode: Mode::from_env(),
             more: More::from_env(),
@@ -448,13 +454,53 @@ pub(super) fn folded_label(label: &str) -> String {
 }
 
 /// The folding is off for the rest of the session, in every renderer of
-/// the process: a set was refused or its worker could not start
+/// the process: [`MAX_REFUSED`] sets were refused, or a set's worker failed
 /// ([`Folder::frame`]), or a frame was rejected for a folded pipeline
-/// ([`note_gpu_error`]). A driver that could not compile one set fails the
-/// next ones too: on an M3 (2026-12-09) each change of graphics preset
-/// made new pipelines and a new folding, and Apple's compiler crashed
-/// again for each (26 crash reports in one session).
+/// ([`note_gpu_error`]).
 static SESSION_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// The sets refused since the start, in every renderer of the process.
+static REFUSALS: Mutex<Refusals> = Mutex::new(Refusals { sets: Vec::new() });
+
+/// Sets refused before the folding is off for the session. Apple's compiler
+/// crashes on some sets and takes the others: on an M5 (macOS 27.2), the
+/// set without the sun's shadows in the shaders of every path, while the
+/// set with them draws the world a tenth faster. But each refusal is a
+/// crash of that compiler, and a change of graphics preset makes new
+/// pipelines and a new folding (26 crash reports in one session on an M3,
+/// 2026-12-09): a set refused once is not compiled again, and a second one
+/// is the last.
+const MAX_REFUSED: usize = 2;
+
+/// The sets the device refused: the switches, and the paths of the shaders
+/// they were folded in.
+#[derive(Default)]
+struct Refusals {
+    sets: Vec<(ShaderPaths, Switches)>,
+}
+
+impl Refusals {
+    /// Whether the set of `switches` may be compiled.
+    fn allows(&self, paths: ShaderPaths, switches: Switches) -> bool {
+        self.sets.len() < MAX_REFUSED && !self.sets.contains(&(paths, switches))
+    }
+
+    /// The set of `switches` was refused; whether the folding ends there.
+    fn add(&mut self, paths: ShaderPaths, switches: Switches) -> bool {
+        if !self.sets.contains(&(paths, switches)) {
+            self.sets.push((paths, switches));
+        }
+        self.sets.len() >= MAX_REFUSED
+    }
+}
+
+/// Whether a frame may have a set compiled. `remade`: the pipelines are
+/// being made again, and the folding with them. `paused` and
+/// `shadows_to_come` (`FrameParams`): the frame's sun shadows are off where
+/// the scene's are on, a set no scene would be drawn with.
+pub(super) fn settled(remade: bool, paused: bool, shadows_to_come: bool) -> bool {
+    !remade && !paused && !shadows_to_come
+}
 
 fn refuse_for_session(why: &str) {
     if !SESSION_REFUSED.swap(true, Ordering::Relaxed) {
@@ -566,8 +612,10 @@ pub(super) struct Fold<P> {
     pending: Option<(Switches, Receiver<Option<P>>)>,
     /// The switches of the last frame, and for how many frames in a row.
     held: Option<(Switches, u32)>,
-    /// A set was refused, or its worker could not start: nothing more is
-    /// compiled for these pipelines.
+    /// The switches of the sets refused, not compiled again.
+    turned_down: Vec<Switches>,
+    /// A set's worker failed, or the folding is off for the session:
+    /// nothing more is compiled for these pipelines.
     refused: bool,
 }
 
@@ -577,6 +625,7 @@ impl<P> Default for Fold<P> {
             made: Vec::new(),
             pending: None,
             held: None,
+            turned_down: Vec::new(),
             refused: false,
         }
     }
@@ -600,7 +649,7 @@ impl<P> Fold<P> {
         if let Some(drawn) = self.made_for(now) {
             return Some(drawn);
         }
-        if self.pending.is_none() && !self.refused && frames >= HOLD_FRAMES {
+        if self.pending.is_none() && !self.refused && frames >= HOLD_FRAMES && !self.turned_down.contains(&now) {
             match start(now) {
                 Some(done) => self.pending = Some((now, done)),
                 None => self.refused = true,
@@ -649,8 +698,13 @@ impl<P> Fold<P> {
                 log::info!("pipeline fold: a set made for the frame's switches ({} kept)", self.made.len());
                 self.pending = None;
             }
-            // (refused, said by the worker; or the worker is gone)
-            Ok(None) | Err(TryRecvError::Disconnected) => {
+            // (refused, said by the worker)
+            Ok(None) => {
+                self.turned_down.push(*switches);
+                self.pending = None;
+            }
+            // (the worker is gone)
+            Err(TryRecvError::Disconnected) => {
                 self.refused = true;
                 self.pending = None;
             }
@@ -671,6 +725,8 @@ pub(super) struct Folder {
     sources: Option<Arc<[Source; SLOTS]>>,
     /// The scene's module read, for the sets' own fragment modules.
     read: Option<Arc<naga::Module>>,
+    /// The paths that module was made with.
+    paths: ShaderPaths,
     fold: Fold<Set>,
     mode: Mode,
     more: More,
@@ -680,9 +736,9 @@ pub(super) struct Folder {
 impl Folder {
     /// The set the frame of `words` draws with (none: the generic
     /// pipelines). A worker it starts joins `workers`, which the renderer
-    /// waits for before it closes; none is started unless `settled`: the
-    /// pipelines are being made again, and this folding with them. None
-    /// once the folding is off for the session ([`SESSION_REFUSED`]).
+    /// waits for before it closes; none is started unless `settled`
+    /// ([`settled`]), nor for a set refused ([`Refusals`]). None once the
+    /// folding is off for the session ([`SESSION_REFUSED`]).
     pub(super) fn frame(
         &mut self,
         device: &wgpu::Device,
@@ -695,8 +751,13 @@ impl Folder {
             return None;
         }
         let drawn = self.frame_folding(device, workers, words, settled);
+        for switches in &self.fold.turned_down {
+            if REFUSALS.lock().add(self.paths, *switches) {
+                refuse_for_session("a second set was refused");
+            }
+        }
         if self.fold.refused {
-            refuse_for_session("a set was refused");
+            refuse_for_session("a set's worker failed");
             return None;
         }
         drawn
@@ -716,7 +777,8 @@ impl Folder {
         let pruned = self.read.is_some() && self.prune.sets(even);
         let now = Switches::of(words, self.more.groups(clock))
             .filter(|_| folds)
-            .map(|s| s.pruned(pruned));
+            .map(|s| s.pruned(pruned))
+            .filter(|s| REFUSALS.lock().allows(self.paths, *s));
         if !settled {
             return self.fold.frame_idle(now);
         }
@@ -1224,35 +1286,93 @@ mod tests {
         }
     }
 
+    /// A set the device refused, arriving at once.
+    fn refused() -> Option<Receiver<Option<u32>>> {
+        let (tx, rx) = sync_channel(1);
+        tx.send(None).expect("room for one");
+        Some(rx)
+    }
+
     #[test]
-    fn a_refused_set_stops_the_folding() {
-        // the device refused a pipeline
+    fn a_refused_set_is_not_compiled_again_and_the_others_are() {
         let mut fold = Fold::<u32>::default();
-        let a = switches(1);
-        let refused = || {
-            let (tx, rx) = sync_channel(1);
-            tx.send(None).expect("room for one");
-            Some(rx)
-        };
+        let (a, b) = (switches(1), switches(2));
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| refused()).is_none());
         }
         for _ in 0..3 * HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| panic!("refused once")).is_none());
         }
-        // the worker could not start
+        assert_eq!(fold.turned_down, [a]);
+        assert!(!fold.refused, "the other switches still fold");
+        for _ in 0..HOLD_FRAMES {
+            assert!(fold.frame(Some(b), |_| made(2)).is_none());
+        }
+        assert_eq!(fold.frame(Some(b), |_| panic!("made already")).as_deref(), Some(&2));
+        for _ in 0..3 * HOLD_FRAMES {
+            assert!(fold.frame(Some(a), |_| panic!("refused once")).is_none());
+        }
+    }
+
+    #[test]
+    fn a_worker_that_fails_stops_the_folding() {
+        // it could not start
         let mut fold = Fold::<u32>::default();
+        let a = switches(1);
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| None).is_none());
         }
         assert!(fold.frame(Some(a), |_| panic!("could not start once")).is_none());
-        // the worker is gone without an answer
+        assert!(fold.refused);
+        // it is gone without an answer
         let mut fold = Fold::<u32>::default();
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| Some(sync_channel(1).1)).is_none());
         }
         assert!(fold.frame(Some(a), |_| panic!("gone once")).is_none());
+        assert!(fold.refused);
         assert_eq!(fold.sets(), 0);
+    }
+
+    /// One set refused leaves the folding on for the others; a second one
+    /// ends it, so a session sees two refusals at the most, whatever the
+    /// renderers and the presets it goes through.
+    #[test]
+    fn a_second_refused_set_ends_the_folding() {
+        let (a, b, c) = (switches(1), switches(2), switches(3));
+        let all = ShaderPaths::ALL;
+        let mut refusals = Refusals::default();
+        assert!(refusals.allows(all, a));
+        assert!(!refusals.add(all, a), "the first");
+        assert!(!refusals.allows(all, a));
+        assert!(refusals.allows(all, b), "other switches");
+        // the same set, from another renderer that was compiling it too
+        assert!(!refusals.add(all, a), "known already");
+        assert!(refusals.allows(all, b));
+        assert!(refusals.add(all, b), "the second");
+        for s in [a, b, c] {
+            assert!(!refusals.allows(all, s));
+        }
+    }
+
+    /// The same switches in the shaders of other paths are another set:
+    /// what the compiler refused is gone once a path it held is.
+    #[test]
+    fn the_shaders_paths_are_part_of_what_was_refused() {
+        let a = switches(1);
+        let mut refusals = Refusals::default();
+        refusals.add(ShaderPaths::ALL, a);
+        assert!(refusals.allows(ShaderPaths::SCREEN, a));
+        assert!(refusals.add(ShaderPaths::SCREEN, a), "refused too: the second");
+        assert!(!refusals.allows(ShaderPaths::NONE, a));
+    }
+
+    #[test]
+    fn no_set_is_compiled_for_switches_no_scene_is_drawn_with() {
+        assert!(settled(false, false, false));
+        assert!(!settled(true, false, false), "the pipelines are being made again");
+        assert!(!settled(false, true, false), "the 3D drawing is paused");
+        assert!(!settled(false, false, true), "the world's sun shadows are to come");
     }
 
     #[test]
