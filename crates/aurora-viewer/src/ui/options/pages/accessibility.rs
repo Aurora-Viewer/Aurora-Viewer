@@ -16,7 +16,7 @@ pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     let p = cx.p;
     cx.group(tr!("ui-options-vision"), |cx| {
-        cx.borrow(Page::Layout, 0, &["ui_scale"]);
+        cx.borrow(Page::Layout, 0, &["ui_scale", "bar_scale"]);
         cx.borrow(Page::Appearance, 0, &["font_scale", "font"]);
         cx.borrow(Page::Chat, 0, &["chat_font_scale"]);
         cx.toggle(
@@ -79,8 +79,8 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("ui-options-reading"), |cx| {
         cx.borrow(Page::Chat, 0, &["chat_toast_seconds"]);
         cx.borrow(Page::Chat, 1, &["im_toast_seconds"]);
-        // world tooltips name what is under the pointer — useful when focus
-        // is hard to track; same rows as World › World tooltips
+        // what the pointer is over, told in words: the world's tips and
+        // their delay, the inventory's tips and pictures
         cx.borrow(Page::Layout, 1, &["hover_tips.enabled", "hover_tips.delay"]);
         cx.borrow(
             Page::Inventory,
@@ -102,6 +102,49 @@ pub fn page(cx: &mut Cx) {
         cx.borrow(Page::Sound, 1, &["audio.ui_sounds"]);
         cx.borrow(Page::Sound, 2, &["audio.voice_visualizer"]);
         cx.borrow(Page::Chat, 0, &["link_previews.subtitles"]);
+    });
+    cx.group(tr!("ui-options-pointer"), |cx| {
+        cx.greyed(cx.s.pointer.look == crate::cursors::PointerLook::System);
+        cx.slider(
+            tr!("ui-options-pointer-size"),
+            tr!("ui-options-pointer-size-help"),
+            &field!(pointer.size),
+            16..=64,
+            " px",
+        );
+        cx.greyed(false);
+        cx.combo(
+            tr!("ui-options-pointer-look"),
+            tr!("ui-options-pointer-look-help"),
+            &field!(pointer.look),
+            &[
+                (crate::cursors::PointerLook::Original, tr!("ui-options-pointer-original")),
+                (crate::cursors::PointerLook::Arrow, tr!("ui-options-pointer-arrow")),
+                (crate::cursors::PointerLook::Crosshair, tr!("ui-options-pointer-crosshair")),
+                (crate::cursors::PointerLook::Ring, tr!("ui-options-pointer-ring")),
+                (crate::cursors::PointerLook::System, tr!("ui-options-pointer-system")),
+            ],
+        );
+    });
+    cx.group(tr!("ui-options-touch-cursor"), |cx| {
+        cx.slider(
+            tr!("ui-options-touch-size"),
+            tr!("ui-options-touch-size-help"),
+            &field!(pointer.touch_size),
+            16..=64,
+            " px",
+        );
+        cx.combo(
+            tr!("ui-options-touch-look"),
+            tr!("ui-options-touch-look-help"),
+            &field!(pointer.touch_look),
+            &[
+                (crate::cursors::TouchLook::Finger, tr!("ui-options-touch-finger")),
+                (crate::cursors::TouchLook::Click, tr!("ui-options-touch-click")),
+                (crate::cursors::TouchLook::Move, tr!("ui-options-touch-move")),
+                (crate::cursors::TouchLook::NormalPointer, tr!("ui-options-touch-pointer")),
+            ],
+        );
     });
 }
 

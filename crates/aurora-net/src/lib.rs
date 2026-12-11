@@ -35,6 +35,7 @@ pub mod god;
 pub mod group_money;
 pub mod groups;
 pub mod home;
+pub mod http_body;
 mod im_reply;
 pub mod inventory;
 pub mod land;
@@ -81,6 +82,7 @@ pub mod url_floater;
 pub mod user_info;
 pub mod viewer_stats;
 pub mod voice_moderation;
+pub mod worn_trace;
 pub mod xmlrpc;
 
 pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};
@@ -264,12 +266,17 @@ impl NetClient {
         }
         let asset_tls = simulator_tls()?;
         let asset_http = aurora_proxy::http_client(|b| {
-            b.user_agent(aurora_version::user_agent())
-                .pool_max_idle_per_host(idle_per_host)
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .gzip(false)
-                .redirect(reqwest::redirect::Policy::limited(10))
-                .tls_backend_preconfigured(asset_tls)
+            // an answer that stops arriving is given up long before a mesh's
+            // transfer timeout (fetch::STALL_TIMEOUT)
+            fetch::cut_when_stalled(
+                b.user_agent(aurora_version::user_agent())
+                    .pool_max_idle_per_host(idle_per_host)
+                    .connect_timeout(std::time::Duration::from_secs(30))
+                    .gzip(false)
+                    .redirect(reqwest::redirect::Policy::limited(10))
+                    .tls_backend_preconfigured(asset_tls),
+                fetch::STALL_TIMEOUT,
+            )
         })
         .map_err(|e| NetError::Http(e.to_string()))?;
         let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), asset_http, fetch_slots, stats.clone());

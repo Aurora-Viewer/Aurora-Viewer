@@ -77,7 +77,7 @@ pub(crate) fn material_geometry(shape: MaterialShape) -> Result<Vec<(Arc<[Vertex
                             aurora_assets::import_gltf::Document::parse(include_bytes!("../../../../assets/models/aurora-3d.glb"), |_| {
                                 Err(aurora_assets::AssetError::invalid("bundled model must be self-contained"))
                             })?;
-                        let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../assets/character/avatar_skeleton.xml"))?;
+                        let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml())?;
                         let scene = aurora_assets::import_mesh::gltf::parse(&doc, &skeleton)?;
                         let mut parts = Vec::new();
                         // The GLB's front faces -Y. Present the emblem near face-on

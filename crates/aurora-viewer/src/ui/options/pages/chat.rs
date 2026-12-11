@@ -59,6 +59,19 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 // FSShowTimestampsNearbyChat (on): the lines and the cards
                 // over the world
                 cx.toggle(tr!("ui-options-show-time"), "", &field!(chat_timestamps_nearby));
+                // the username beside the display name on the message lines
+                // of the nearby chat and every conversation (off, the
+                // human's decision). An Aurora option: Firestorm's chat header
+                // follows the name tags' NameTagShowUsernames alone, so it
+                // shows them (FSChatHistoryHeader). Greyed
+                // while Avatars › Names shows no username anywhere.
+                cx.greyed(!cx.s.use_display_names || !cx.s.show_usernames);
+                cx.toggle(
+                    tr!("ui-options-chat-usernames"),
+                    tr!("ui-options-chat-usernames-hint"),
+                    &field!(chat_show_usernames),
+                );
+                cx.greyed(false);
                 // FSShowChatChannel: the "/0" chip of the field (off, as in
                 // the Legacy Viewer)
                 cx.toggle(
@@ -84,6 +97,31 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(show_recent_emojis_legacy),
                     );
                 });
+                // what turns the switch above from the fields: a right click
+                // on the emoji button (the default, the human's choice of
+                // 2026-12-03), the arrow before it (as the Legacy Viewer
+                // always draws it), or neither; both chat styles
+                use crate::settings::RecentEmojisToggle;
+                cx.combo(
+                    tr!("ui-options-recent-emojis-toggle"),
+                    tr!("ui-options-recent-emojis-toggle-hint"),
+                    &field!(recent_emojis_toggle),
+                    &[
+                        (RecentEmojisToggle::RightClick, tr!("ui-options-recent-emojis-toggle-right-click")),
+                        (RecentEmojisToggle::Arrow, tr!("ui-options-recent-emojis-toggle-arrow")),
+                        (RecentEmojisToggle::Off, tr!("ui-options-recent-emojis-toggle-off")),
+                    ],
+                );
+                // #4942: the people's messages follow the Conversations
+                // style (Preferences › Aurora › Windows, Compact for one row
+                // per message), which the two compact rows below leave alone:
+                // the row that sets it, reached from here
+                cx.link_setting(
+                    tr!("ui-options-chat-people-look"),
+                    tr!("ui-options-chat-people-look-hint"),
+                    super::super::Page::Aurora.name(),
+                    "chat_style",
+                );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
                 cx.toggle(
@@ -242,6 +280,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(typing_bubbles),
                     );
                 });
+                // an Aurora option, apart from the residents' bubbles: no
+                // reference viewer draws one over an object
+                cx.toggle(
+                    tr!("ui-options-object-chat-bubbles"),
+                    tr!("ui-options-object-chat-bubbles-hint"),
+                    &field!(object_chat_bubbles),
+                );
             });
             script_errors(cx);
             cx.group(tr!("ui-options-conversations"), |cx| {
@@ -298,6 +343,23 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-flash-unread-hint"),
                     &field!(flash_unread_conversations),
                 );
+                // how the workspace's list of conversations (Aurora and
+                // Compact styles) marks an unread one, wide or narrowed to
+                // its rail; Firestorm's tabs keep their flash colour, the
+                // other styles' too
+                cx.conditional(cx.s.chat_style.workspace(), |cx| {
+                    use crate::settings::UnreadMark;
+                    cx.combo(
+                        tr!("ui-options-unread-mark"),
+                        tr!("ui-options-unread-mark-hint"),
+                        &field!(conversation_unread_mark),
+                        &[
+                            (UnreadMark::Tick, tr!("ui-options-unread-mark-tick")),
+                            (UnreadMark::Pulse, tr!("ui-options-unread-mark-pulse")),
+                            (UnreadMark::Glow, tr!("ui-options-unread-mark-glow")),
+                        ],
+                    );
+                });
                 // Aurora's button back to the latest messages (#558); the
                 // Legacy Viewer has none
                 cx.toggle(
@@ -354,6 +416,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         tr!("ui-options-chat-thumbnails-flash"),
                         tr!("ui-options-chat-thumbnails-flash-hint"),
                         &field!(chat_thumbnails_flash),
+                    );
+                });
+                // #3552, off by default: arrows scroll the thumbnails that
+                // do not fit and a screen-centred dock stays put; off, a
+                // "+N" slot lists them and the strip moves the dock
+                cx.subs(off, |cx| {
+                    cx.toggle(
+                        tr!("ui-options-chat-thumbnails-scroll"),
+                        tr!("ui-options-chat-thumbnails-scroll-hint"),
+                        &field!(chat_thumbnails_scroll),
                     );
                 });
                 conversation_rows(cx);
@@ -1492,8 +1564,7 @@ fn away_and_replies(cx: &mut Cx) {
     fn text(cx: &mut Cx, label: &str, f: &super::super::cx::F<String>) {
         let get = f.get_mut;
         cx.below().row(label, "", f, |ui, s| {
-            ui.add(egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY))
-                .changed()
+            crate::ui::widgets::text_edit(ui, egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY)).changed()
         });
     }
     cx.group(tr!("ui-options-auto-replies"), |cx| {

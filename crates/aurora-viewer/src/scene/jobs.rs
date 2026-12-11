@@ -160,6 +160,18 @@ pub enum JobResult {
     GeometryFailed {
         key: GeomKey,
     },
+    /// The generated variant of a mesh level was tried and the level kept
+    /// as uploaded (`meshes::build_mesh_lod`): the other geometry of the
+    /// level holds these faces already, nothing is uploaded a second time.
+    GeometrySame {
+        key: GeomKey,
+    },
+    /// A lighter version of a mesh's high level was tried from the disk
+    /// cache alone while the scene loads, and none is kept there
+    /// (`meshes::MeshEntry::tries_kept`): nothing was made.
+    GeometryNotKept {
+        key: GeomKey,
+    },
     Texture {
         id: Uuid,
         discard: u8,
@@ -326,6 +338,13 @@ pub struct Jobs {
     /// Set at quit: a result job not started yet goes without running,
     /// unless it was queued through `kept`.
     closing: Arc<AtomicBool>,
+    /// Set once no frame is expected again: once a confirmed quit has
+    /// drawn its last frame, or at the latest at the start of the shutdown
+    /// (before its saves), and with `closing` in any case. A
+    /// `run_skipped_at_quit` job not started yet goes without running.
+    /// Never cleared: a frame still drawn after it (a teleport that ends
+    /// during the logout wait asks for another capture) goes without them.
+    frames_over: Arc<AtomicBool>,
 }
 
 /// A job counted in `Jobs::busy`, from its queuing until its work and
@@ -418,9 +437,13 @@ impl Jobs {
         let (tx, rx) = crossbeam_channel::unbounded();
         let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4);
         let in_flight = Arc::new(AtomicUsize::new(0));
-        // (the texture decoder shares a large texture with this pool's idle
-        // threads: each thread tells it where the pool counts its jobs)
+        // (`aurora-j2k`, under AURORA_J2K=aurora-j2k, shares a large texture
+        // with this pool's idle threads: each thread tells it where the pool
+        // counts its jobs)
         let counted = in_flight.clone();
+        // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
+        // frame as this one does
+        aurora_assets::j2k::set_pool_thread_start(below_normal_priority);
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.saturating_sub(2).max(1))
@@ -451,6 +474,7 @@ impl Jobs {
                 trash: start_trash_thread(),
                 busy: Arc::new(AtomicUsize::new(0)),
                 closing: Arc::new(AtomicBool::new(false)),
+                frames_over: Arc::new(AtomicBool::new(false)),
             },
             rx,
         )
@@ -512,6 +536,35 @@ impl Jobs {
     /// scene): nothing comes back through the results.
     pub fn run(&self, f: impl FnOnce() + Send + 'static) {
         self.pool.spawn(counted(Busy::new(&self.busy), f));
+    }
+
+    /// A [`Self::run`] job whose work only the next frames would use (an
+    /// image staged again for drawing): once the quit has drawn its last
+    /// frame ([`Self::no_more_frames`]), it does not start, and what it
+    /// captured is freed before the quit's wait counts it done. A LiveMesh
+    /// restage could otherwise hold the close 100 ms for each image it
+    /// cannot stage (`StagingPool::stage`), waiting for staging memory no
+    /// frame will give back.
+    pub fn run_skipped_at_quit(&self, f: impl FnOnce() + Send + 'static) {
+        // (no frame to come: dropped here, on the caller's thread)
+        if self.frames_over.load(Ordering::Relaxed) {
+            return;
+        }
+        let frames_over = self.frames_over.clone();
+        self.pool.spawn(counted(Busy::new(&self.busy), move || {
+            if !frames_over.load(Ordering::Relaxed) {
+                f();
+            }
+        }));
+    }
+
+    /// Once a confirmed quit has drawn its last frame (while it waits for
+    /// the logout reply), and at the start of the shutdown, before its
+    /// saves: no frame is expected again, so the `run_skipped_at_quit`
+    /// jobs not started yet go without running. The result jobs still run
+    /// until the quit's wait (`finish_for_exit`): the saves may need them.
+    pub fn no_more_frames(&self) {
+        self.frames_over.store(true, Ordering::Relaxed);
     }
 
     /// One job per item, queued with a single wake-up of the pool: a burst
@@ -586,7 +639,12 @@ impl Jobs {
     /// job's thread (`vkDestroyCommandPool`) while the main thread was in the
     /// driver's own exit handler (libGLX_nvidia). False when time ran out.
     pub fn finish_for_exit(&self, longest: std::time::Duration) -> bool {
-        self.closing.store(true, Ordering::Relaxed);
+        self.no_more_frames();
+        // Release, for the quit's test: it lets the workers go once it sees
+        // `closing` (Acquire), and they then see `frames_over` too. The
+        // workers read both Relaxed: one that misses them still runs its
+        // job, which the wait below counts.
+        self.closing.store(true, Ordering::Release);
         let busy = self.busy.load(Ordering::Acquire);
         if busy == 0 {
             return true;
@@ -606,6 +664,27 @@ impl Jobs {
         }
         log::info!("background jobs done in {} ms", started.elapsed().as_millis());
         true
+    }
+
+    /// Holds `held` until `hold` after the quit's wait for the jobs has
+    /// begun (`finish_for_exit`), counted like a job, for the demo's
+    /// `AURORA_DEMO_JOB_HOLD`. It waits on a thread of its own, not on the
+    /// pool's: with three CPUs or fewer the pool has one worker, which the
+    /// hold would keep from the scene's jobs until the quit.
+    pub fn hold_past_quit(&self, hold: std::time::Duration, held: impl Send + 'static) {
+        let busy = Busy::new(&self.busy);
+        let closing = self.closing.clone();
+        let spawned = std::thread::Builder::new().name("aurora-demo-hold".into()).spawn(move || {
+            while !closing.load(Ordering::Relaxed) {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            std::thread::sleep(hold);
+            drop(held);
+            drop(busy);
+        });
+        if let Err(e) = spawned {
+            log::warn!("AURORA_DEMO_JOB_HOLD: no thread for the hold: {e}");
+        }
     }
 }
 
@@ -661,6 +740,80 @@ pub fn classify_alpha(rgba: &[u8]) -> AlphaKind {
     } else {
         AlphaKind::Blend
     }
+}
+
+/// Aurora Weather's foliage classifier (debris.rs, the canopy map):
+/// whether an RGBA8 image `w` x `h` (a level of about 32 to 64 px) looks
+/// like leaves: holes in its alpha (masked or blended, neither all solid nor
+/// all clear), many fine edges between solid and clear texels (leaves, not
+/// a decal or a window), and the average colour of its solid texels in the
+/// range of foliage hues, green through autumn's yellow, orange and red
+/// browns, neither grey nor blue. Run once per texture (`TextureStreamer`
+/// keeps the verdict by id); a fence or a lace curtain of a leafy colour
+/// can pass, which the exclusion list is for.
+pub fn classify_foliage(rgba: &[u8], w: u32, h: u32) -> bool {
+    let (w, h) = (w as usize, h as usize);
+    if w < 4 || h < 4 || rgba.len() < w * h * 4 {
+        return false;
+    }
+    let solid = |x: usize, y: usize| rgba[(y * w + x) * 4 + 3] >= 128;
+    let (mut opaque, mut edges) = (0usize, 0usize);
+    let mut sum = [0f64; 3];
+    for y in 0..h {
+        for x in 0..w {
+            if solid(x, y) {
+                opaque += 1;
+                let i = (y * w + x) * 4;
+                for c in 0..3 {
+                    sum[c] += f64::from(rgba[i + c]);
+                }
+            }
+            if x + 1 < w && solid(x, y) != solid(x + 1, y) {
+                edges += 1;
+            }
+            if y + 1 < h && solid(x, y) != solid(x, y + 1) {
+                edges += 1;
+            }
+        }
+    }
+    let n = w * h;
+    let cover = opaque as f32 / n as f32;
+    if !(0.12..=0.97).contains(&cover) || opaque == 0 {
+        return false;
+    }
+    // edges for every texel: a few big shapes have under 0.1 (a disc a
+    // third of the image wide, 0.08), a mass of leaves several times that
+    // (at this level's size)
+    if (edges as f32 / n as f32) < 0.12 {
+        return false;
+    }
+    let [r, g, b] = sum.map(|c| (c / opaque as f64 / 255.0) as f32);
+    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+    if max < 0.04 || max - min < 0.06 || (max - min) / max < 0.15 {
+        // black or grey
+        return false;
+    }
+    let hue = if max == r {
+        60.0 * ((g - b) / (max - min)).rem_euclid(6.0)
+    } else if max == g {
+        60.0 * ((b - r) / (max - min) + 2.0)
+    } else {
+        60.0 * ((r - g) / (max - min) + 4.0)
+    };
+    // red-brown (autumn) through yellow and green to teal-green
+    hue <= 165.0 || hue >= 350.0
+}
+
+/// The level of `mips` (RGBA8 or BC7 blocks, told apart by their size) the
+/// foliage classifier reads: the largest of 64 px or less, as RGBA8.
+pub fn foliage_level(mips: &[(u32, u32, Vec<u8>)]) -> Option<(Vec<u8>, u32, u32)> {
+    let (w, h, data) = mips.iter().find(|(w, h, _)| (*w).max(*h) <= 64).or(mips.last())?;
+    let (w, h) = (*w, *h);
+    let rgba_len = (w as usize) * (h as usize) * 4;
+    if data.len() == rgba_len {
+        return Some((data.clone(), w, h));
+    }
+    aurora_render::bc7::decode_level(data, w, h).map(|px| (px, w, h))
 }
 
 /// Expand 1-4 component pixels to RGBA8.
@@ -851,6 +1004,53 @@ mod tests {
         assert_eq!(vertices[2].joints, [9, 7, 3, 9]);
         let (faces, _, _) = mesh_to_faces(&[face], None, Some(&[]));
         assert!(faces[0].as_ref().unwrap().skin.is_none(), "an empty palette cannot skin vertices");
+    }
+
+    /// A 32 x 32 image: `leaf(x, y)` solid or clear, solid texels `rgb`.
+    fn image(rgb: [u8; 3], leaf: impl Fn(usize, usize) -> bool) -> Vec<u8> {
+        let mut px = Vec::with_capacity(32 * 32 * 4);
+        for y in 0..32 {
+            for x in 0..32 {
+                let a = if leaf(x, y) { 255 } else { 0 };
+                px.extend_from_slice(&[rgb[0], rgb[1], rgb[2], a]);
+            }
+        }
+        px
+    }
+
+    #[test]
+    fn foliage_is_a_leafy_colour_with_many_fine_holes() {
+        // speckled leaves: a hash pattern, about half solid
+        let speckled = |x: usize, y: usize| !(x * 7 + y * 13 + (x * y) % 5).is_multiple_of(3);
+        assert!(classify_foliage(&image([60, 110, 30], speckled), 32, 32), "green leaves");
+        assert!(classify_foliage(&image([170, 90, 20], speckled), 32, 32), "autumn leaves");
+        // the same holes in grey (a chain-link fence) or blue: not leaves
+        assert!(!classify_foliage(&image([120, 120, 120], speckled), 32, 32), "grey");
+        assert!(!classify_foliage(&image([40, 60, 160], speckled), 32, 32), "blue");
+        // a green decal: one solid disc in the middle, few edges
+        let disc = |x: usize, y: usize| (x as f32 - 15.5).hypot(y as f32 - 15.5) < 10.0;
+        assert!(!classify_foliage(&image([60, 110, 30], disc), 32, 32), "a decal");
+        // all solid or all clear: no holes
+        assert!(!classify_foliage(&image([60, 110, 30], |_, _| true), 32, 32));
+        assert!(!classify_foliage(&image([60, 110, 30], |_, _| false), 32, 32));
+        // too small or short data
+        assert!(!classify_foliage(&[0; 16], 2, 2));
+    }
+
+    #[test]
+    fn the_foliage_level_is_the_largest_of_64_px_or_less_in_rgba() {
+        let mips = vec![
+            (128, 128, vec![0u8; 128 * 128 * 4]),
+            (64, 64, vec![7u8; 64 * 64 * 4]),
+            (32, 32, vec![0u8; 32 * 32 * 4]),
+        ];
+        let (px, w, h) = foliage_level(&mips).expect("a level");
+        assert_eq!((w, h, px[0]), (64, 64, 7));
+        // BC7 blocks are decoded
+        let bc7 = vec![(8, 8, vec![0u8; 4 * 16])];
+        let (px, w, h) = foliage_level(&bc7).expect("decoded");
+        assert_eq!((w, h, px.len()), (8, 8, 8 * 8 * 4));
+        assert!(foliage_level(&[]).is_none());
     }
 
     #[test]
@@ -1079,12 +1279,20 @@ mod tests {
             k.fetch_add(1, Ordering::Relaxed);
             JobResult::Done
         });
+        let r = ran.clone();
+        let (tx, skipped_dropped) = std::sync::mpsc::channel();
+        let held = Probe(tx);
+        jobs.run_skipped_at_quit(move || {
+            let _held = &held;
+            r.store(true, Ordering::Relaxed);
+        });
         // the quit starts while they wait for a thread: the pool's threads
         // are let go once `finish_for_exit` marked the pool as closing
         let closing = jobs.closing.clone();
         let releaser = std::thread::spawn(move || {
             let until = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while !closing.load(Ordering::Relaxed) {
+            // (Acquire: the workers let go below also see `frames_over`)
+            while !closing.load(Ordering::Acquire) {
                 assert!(std::time::Instant::now() < until, "the quit never marked the pool as closing");
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
@@ -1093,6 +1301,8 @@ mod tests {
         assert!(jobs.finish_for_exit(wait));
         releaser.join().expect("the pool marked as closing");
         assert!(!ran.load(Ordering::Relaxed), "a queued job ran after the quit");
+        // (what the skipped job held was freed before the wait returned)
+        assert!(skipped_dropped.try_recv().is_ok(), "a skipped job still held its captures");
         assert_eq!(kept.load(Ordering::Relaxed), 3, "a kept job went unrun");
         assert_eq!(jobs.pending(), 0);
         let (tx, dropped_on) = std::sync::mpsc::channel();
@@ -1103,7 +1313,69 @@ mod tests {
         });
         let on = dropped_on.recv_timeout(wait).expect("dropped");
         assert_eq!(on, std::thread::current().id());
+        let (tx, dropped_on) = std::sync::mpsc::channel();
+        let late = Probe(tx);
+        jobs.run_skipped_at_quit(move || {
+            let _late = &late;
+        });
+        let on = dropped_on.recv_timeout(wait).expect("dropped");
+        assert_eq!(on, std::thread::current().id());
         assert_eq!(jobs.busy.load(Ordering::Relaxed), 0);
+    }
+
+    /// From the start of the shutdown, before the quit's wait, a frame job
+    /// still queued goes without running and one asked for is dropped on
+    /// the caller's thread, while the result jobs still run (the saves may
+    /// need them).
+    #[test]
+    fn the_shutdown_skips_the_frame_jobs_before_the_quit() {
+        let (jobs, _results) = Jobs::new();
+        let threads = jobs.pool.current_num_threads();
+        let (release_tx, release) = crossbeam_channel::unbounded::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel();
+        for _ in 0..threads {
+            let (release, started_tx) = (release.clone(), started_tx.clone());
+            jobs.run(move || {
+                let _ = started_tx.send(());
+                // (until the sender goes)
+                let _ = release.recv();
+            });
+        }
+        let wait = std::time::Duration::from_secs(30);
+        for _ in 0..threads {
+            started.recv_timeout(wait).expect("every pool thread busy");
+        }
+        let skipped_ran = Arc::new(AtomicBool::new(false));
+        let r = skipped_ran.clone();
+        let (tx, skipped_dropped) = std::sync::mpsc::channel();
+        let held = Probe(tx);
+        jobs.run_skipped_at_quit(move || {
+            let _held = &held;
+            r.store(true, Ordering::Relaxed);
+        });
+        let result_ran = Arc::new(AtomicBool::new(false));
+        let r = result_ran.clone();
+        jobs.spawn(move || {
+            r.store(true, Ordering::Relaxed);
+            JobResult::Done
+        });
+        jobs.no_more_frames();
+        drop(release_tx);
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 0 {
+            assert!(std::time::Instant::now() < until, "the jobs never ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(!skipped_ran.load(Ordering::Relaxed), "a frame job ran after the shutdown began");
+        assert!(skipped_dropped.try_recv().is_ok(), "a skipped job still held its captures");
+        assert!(result_ran.load(Ordering::Relaxed), "a result job went unrun before the quit's wait");
+        let (tx, dropped_on) = std::sync::mpsc::channel();
+        let late = Probe(tx);
+        jobs.run_skipped_at_quit(move || {
+            let _late = &late;
+        });
+        let on = dropped_on.recv_timeout(wait).expect("dropped");
+        assert_eq!(on, std::thread::current().id());
     }
 
     #[test]
@@ -1123,6 +1395,104 @@ mod tests {
         for _ in 0..3 {
             let dropped_on = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("value freed");
             assert_ne!(dropped_on, here);
+        }
+    }
+
+    /// The demo's hold is counted by the quit's wait, holds nothing back
+    /// before the quit, then lasts its time past it, which the wait runs
+    /// out on; and it holds on a thread of its own: every pool worker is
+    /// free at once for the scene's jobs.
+    #[test]
+    fn the_demo_hold_outlasts_the_quit_off_the_pool() {
+        /// Tells when its drop began, then is held until the test lets it
+        /// go and tells on which thread it was dropped: the hold lasts as
+        /// long as the test needs, whatever the scheduling.
+        struct Held {
+            entered: std::sync::mpsc::Sender<std::time::Instant>,
+            release: std::sync::mpsc::Receiver<()>,
+            dropped: std::sync::mpsc::Sender<Option<String>>,
+        }
+        impl Drop for Held {
+            fn drop(&mut self) {
+                let _ = self.entered.send(std::time::Instant::now());
+                // Only on the hold's thread: dropped on the test's (no
+                // thread for the hold), it would wait for itself; the test
+                // then fails on the count instead.
+                if std::thread::current().name() == Some("aurora-demo-hold") {
+                    // (the test's sender, dropped if it fails, lets it go too)
+                    let _ = self.release.recv();
+                }
+                let _ = self.dropped.send(std::thread::current().name().map(str::to_owned));
+            }
+        }
+        let (jobs, _results) = Jobs::new();
+        let (entered_tx, entered) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel();
+        let (dropped_tx, dropped) = std::sync::mpsc::channel();
+        let held = Held {
+            entered: entered_tx,
+            release: release_rx,
+            dropped: dropped_tx,
+        };
+        let hold = std::time::Duration::from_millis(200);
+        jobs.hold_past_quit(hold, held);
+        // counted on this thread, before any job runs
+        assert_eq!(jobs.busy.load(Ordering::Acquire), 1, "the hold is not counted");
+        // (the workers run below normal priority; a loaded runner can keep
+        // one waiting for seconds)
+        let wait = std::time::Duration::from_secs(30);
+        // One job per worker, meeting at a barrier: they all get past it
+        // only if every worker is free at the same time.
+        let workers = jobs.pool.current_num_threads();
+        let all_free = std::sync::Arc::new(std::sync::Barrier::new(workers));
+        let (ran_tx, ran) = std::sync::mpsc::channel();
+        for _ in 0..workers {
+            let (ran_tx, all_free) = (ran_tx.clone(), all_free.clone());
+            jobs.run(move || {
+                all_free.wait();
+                let _ = ran_tx.send(());
+            });
+        }
+        for _ in 0..workers {
+            ran.recv_timeout(wait).expect("a pool worker taken by the hold");
+        }
+        // each job is uncounted only after its send: the hold alone from here
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 1 {
+            assert!(std::time::Instant::now() < until, "the workers' jobs still counted");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(
+            entered.recv_timeout(std::time::Duration::from_millis(50)).is_err(),
+            "the hold let go before the quit"
+        );
+        let quit = std::time::Instant::now();
+        assert!(
+            !jobs.finish_for_exit(std::time::Duration::from_millis(20)),
+            "the quit's wait outlasted the hold"
+        );
+        let at = entered.recv_timeout(wait).expect("the hold let go");
+        // (20 ms of slack: a sleep may end a little early on the clock
+        // `Instant` reads; without the wait for the quit it ends 50 ms or
+        // more short, without the sleep about 200 ms)
+        let slack = std::time::Duration::from_millis(20);
+        assert!(
+            at.duration_since(quit) + slack >= hold,
+            "the hold did not last its time past the quit"
+        );
+        // its value is still being dropped: the quit's wait must not end yet
+        assert_eq!(
+            jobs.busy.load(Ordering::Acquire),
+            1,
+            "the hold uncounted before its value was dropped"
+        );
+        let _ = release.send(());
+        let on = dropped.recv_timeout(wait).expect("the hold ended");
+        assert_eq!(on.as_deref(), Some("aurora-demo-hold"));
+        let until = std::time::Instant::now() + wait;
+        while jobs.busy.load(Ordering::Acquire) > 0 {
+            assert!(std::time::Instant::now() < until, "the hold still counted once it ended");
+            std::thread::sleep(std::time::Duration::from_millis(1));
         }
     }
 }

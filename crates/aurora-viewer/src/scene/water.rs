@@ -95,17 +95,36 @@ pub struct WaterGpu {
     slabs: Vec<MeshAlloc>,
     /// How far the void water reaches now (`void_reach`).
     reach: f32,
-    grids: [Option<MeshAlloc>; 4],
-    near_grids: [Option<MeshAlloc>; 4],
+    /// The patches' grids by level (`lod_level`): a whole patch's for the
+    /// levels from `WHOLE_FROM` up, and each of its 16 m squares' for the
+    /// finest up to `WHOLE_FROM` (16 a level), whose whole grid would pass
+    /// 16-bit indices.
+    lod: Vec<Option<MeshAlloc>>,
+    lod_sub: Vec<Option<MeshAlloc>>,
     tiles: Vec<Tile>,
     records: Vec<u32>,
     key: u64,
     /// The agent region's water height (LLEnvironment::getWaterHeight),
     /// the plane the blended faces are drawn before or after the water by.
     pub height: Option<f32>,
+    /// The void water's height when it is not the agent region's: the
+    /// area's sea level while the far terrain is drawn (`FarTerrain::sea`),
+    /// so that a region with a lake or a dam of its own neither floods nor
+    /// drains the land around. None: the agent region's, as LLVOVoidWater.
+    pub void_height: Option<f32>,
+    /// The connected regions' water (min x, min y, max x, max y), as last
+    /// built: past it lies the void water.
+    area: Option<[f32; 4]>,
 }
 
 impl WaterGpu {
+    /// Where the void water lies at its own height, and that height, for
+    /// the shading of what is seen under it (`FrameParams::void_water`);
+    /// None while it is the agent region's.
+    pub fn void_water(&self) -> Option<([f32; 4], f32)> {
+        self.area.zip(self.void_height)
+    }
+
     pub fn clear(&mut self, renderer: &mut Renderer) {
         for r in self.records.drain(..) {
             renderer.records.free(r);
@@ -113,10 +132,8 @@ impl WaterGpu {
         for mesh in self.quad.take().into_iter().chain(self.slabs.drain(..)) {
             renderer.free_mesh(mesh);
         }
-        for grid in self.grids.iter_mut().chain(&mut self.near_grids) {
-            if let Some(g) = grid.take() {
-                renderer.free_mesh(g);
-            }
+        for grid in self.lod.drain(..).chain(self.lod_sub.drain(..)).flatten() {
+            renderer.free_mesh(grid);
         }
         self.tiles.clear();
         self.key = 0;
@@ -124,9 +141,19 @@ impl WaterGpu {
 
     /// Rebuild the water records when regions, sizes or heights change, or
     /// the void water must reach further (`radius`: planet curvature's, m).
-    pub fn sync(&mut self, renderer: &mut Renderer, world: &World, eye: Vec3, radius: Option<f32>) {
+    /// `waves`: enhanced water draws its waves' shape (`draws`' quality).
+    pub fn sync(&mut self, renderer: &mut Renderer, world: &World, eye: Vec3, radius: Option<f32>, waves: bool) {
+        // the waves' grids, made the first time they are drawn: some 9 MB of
+        // meshes nothing draws with them off (every patch one quad)
+        if waves && self.lod.is_empty() {
+            self.lod = (WHOLE_FROM..=LOD_TOP).map(|level| lod_mesh(renderer, level, None)).collect();
+            self.lod_sub = (0..=WHOLE_FROM)
+                .flat_map(|level| (0..16).map(move |sub| (level, sub)))
+                .map(|(level, sub)| lod_mesh(renderer, level, Some(sub)))
+                .collect();
+        }
         let curved = radius.is_some();
-        let mut reach = void_reach(eye, world.main_water_height(), radius);
+        let mut reach = void_reach(eye, self.void_height.unwrap_or(world.main_water_height()), radius);
         // kept until it is four times what is needed: a camera at the height
         // of a threshold does not rebuild the water at each crossing
         if curved && reach < self.reach && reach * 4.0 > self.reach {
@@ -146,6 +173,7 @@ impl WaterGpu {
         }
         regions.sort_by(|a, b| a.0.x.total_cmp(&b.0.x).then(a.0.y.total_cmp(&b.0.y)));
         let main_height = world.main_water_height();
+        let void_height = self.void_height.unwrap_or(main_height);
         self.height = Some(main_height);
         let mut key = main ^ 0x5157_4154_4552;
         for (o, s, hgt) in &regions {
@@ -156,6 +184,7 @@ impl WaterGpu {
                 ^ (hgt.to_bits() as u64).rotate_left(40);
         }
         key ^= (main_height.to_bits() as u64) << 3;
+        key ^= (void_height.to_bits() as u64).rotate_left(47);
         key ^= (reach.to_bits() as u64).rotate_left(23) ^ u64::from(curved) << 61;
         if key == self.key && self.quad.is_some() {
             return;
@@ -168,18 +197,16 @@ impl WaterGpu {
         }
         if self.quad.is_none() {
             self.quad = mesh(renderer, 1);
-            for (i, n) in [32, 48, 64, 96].into_iter().enumerate() {
-                self.grids[i] = mesh(renderer, n);
-            }
-            for (i, n) in [64, 96, 160, 224].into_iter().enumerate() {
-                self.near_grids[i] = mesh(renderer, n);
-            }
         }
         if self.quad.is_none() {
             return;
         }
         self.key = key;
         self.reach = reach;
+        self.area = regions.iter().fold(None, |area: Option<[f32; 4]>, (o, s, _)| {
+            let [x0, y0, x1, y1] = area.unwrap_or([f32::MAX, f32::MAX, f32::MIN, f32::MIN]);
+            Some([x0.min(o.x), y0.min(o.y), x1.max(o.x + s.0 as f32), y1.max(o.y + s.1 as f32)])
+        });
         self.tiles.clear();
         let mut add = |renderer: &mut Renderer, x: f32, y: f32, w: f32, h: f32, z: f32| {
             let mut allocate = |x: f32, y: f32, w: f32, h: f32| {
@@ -225,7 +252,7 @@ impl WaterGpu {
             for i in -VOID_CELLS..=VOID_CELLS {
                 let (x, y) = (i as f32 * 256.0, j as f32 * 256.0);
                 if !covered(x + 128.0, y + 128.0) {
-                    add(renderer, x, y, 256.0, 256.0, main_height);
+                    add(renderer, x, y, 256.0, 256.0, void_height);
                 }
             }
         }
@@ -241,7 +268,7 @@ impl WaterGpu {
         ];
         if !curved {
             for (x, y, w, h) in slabs {
-                add(renderer, x, y, w, h, main_height);
+                add(renderer, x, y, w, h, void_height);
             }
             return;
         }
@@ -261,12 +288,12 @@ impl WaterGpu {
                 continue;
             };
             let record = renderer.records.alloc(DrawRecord {
-                model: Mat4::from_translation(Vec3::new(0.0, 0.0, main_height)).to_cols_array_2d(),
+                model: Mat4::from_translation(Vec3::new(0.0, 0.0, void_height)).to_cols_array_2d(),
                 ..Default::default()
             });
             self.records.push(record);
             self.tiles.push(Tile {
-                origin: Vec3::new(x, y, main_height),
+                origin: Vec3::new(x, y, void_height),
                 size: Vec2::new(w, h),
                 record,
                 patches: Vec::new(),
@@ -276,56 +303,200 @@ impl WaterGpu {
         }
     }
 
-    /// `radius`: planet curvature's (m), None when flat.
+    /// `radius`: planet curvature's (m), None when flat. `quality`: the
+    /// waves' (None: no waves, every patch one quad).
+    ///
+    /// The waves' shape is drawn on a ring of detail round the camera: each
+    /// 64 m patch, or each 16 m square of the nearest patches, takes the
+    /// grid its nearest point needs (`lod_level`: its cells growing with the
+    /// distance), and env.wgsl's `water_lod_morph` slides each vertex onto
+    /// the coarser grid as its own distance grows. A vertex's place depends
+    /// on where it is in the world and how far from the camera, never on the
+    /// patch it belongs to: neighbouring patches of different grids meet
+    /// without a crack, and nothing swims as the camera moves. (Patches by
+    /// distance bands, 24, 160 and 320 m, drew the 2 to 4 m chop of a lake
+    /// flat past 24 m and the waves' shape ended at a line some 300 m out.)
     pub fn draws(&self, view: &super::CullView, quality: Option<u8>, radius: Option<f32>) -> impl Iterator<Item = DrawCmd> + '_ {
         let view = *view;
         let curvature = aurora_render::curvature::Curvature::new(view.eye, radius);
-        let grid = quality.and_then(|q| self.grids[q.min(3) as usize]);
-        let near_grid = quality.and_then(|q| self.near_grids[q.min(3) as usize]);
+        let quality = quality.filter(|_| !self.lod.is_empty() && self.lod_sub.len() == 16 * (WHOLE_FROM as usize + 1));
+        let reach = quality.map_or(0.0, lod_reach);
         let quad = self.quad;
+        let cmd = |a: MeshAlloc, record: u32| DrawCmd {
+            index_count: a.index_count,
+            first_index: a.index_offset,
+            base_vertex: a.vertex_offset as i32,
+            record,
+            bounds: [0.0; 4],
+        };
         self.tiles.iter().flat_map(move |tile| {
             let own = tile.mesh;
-            let closest = (view.eye.truncate() - tile.origin.truncate()).clamp(Vec2::ZERO, tile.size) + tile.origin.truncate();
-            let subdivide = grid.is_some() && !tile.patches.is_empty() && closest.distance(view.eye.truncate()) < 160.0;
+            let subdivide = quality.is_some() && !tile.patches.is_empty() && nearest(view.eye, tile.origin, tile.size) < reach;
             std::iter::once((tile.record, tile.origin, tile.size))
                 .chain(tile.patches.iter().copied())
                 .enumerate()
-                .filter_map(move |(i, (record, origin, size))| {
-                    if (i == 0) == subdivide {
-                        return None;
-                    }
+                .flat_map(move |(i, (record, origin, size))| {
+                    let mut picks: [Option<MeshAlloc>; 16] = [None; 16];
                     let center = origin + size.extend(0.0) * 0.5;
                     // drawn lower than it lies by up to the drop at its
                     // farthest corner (the frustum test is flat)
                     let far = (view.eye.truncate() - center.truncate()).abs() + size * 0.5;
                     let sag = curvature.drop_at(view.eye.truncate() + far);
-                    if !view.sphere_visible(center - Vec3::Z * sag * 0.5, size.length() * 0.5 + 0.7 + sag * 0.5) {
-                        return None;
+                    let drawn =
+                        (i == 0) != subdivide && view.sphere_visible(center - Vec3::Z * sag * 0.5, size.length() * 0.5 + 0.7 + sag * 0.5);
+                    if drawn {
+                        picks[0] = own.or(quad);
                     }
-                    let nearest = (view.eye.truncate() - origin.truncate()).clamp(Vec2::ZERO, size) + origin.truncate();
-                    let dense = size.max_element() <= 64.1 && nearest.distance(view.eye.truncate()) < 160.0;
-                    // Only patches touching the close 24 m need sub-metre
-                    // geometry for a body furrow; retain the ordinary far grid.
-                    let close = dense && nearest.distance(view.eye.truncate()) < 24.0;
-                    let mesh = if own.is_some() {
-                        own
-                    } else if close {
-                        near_grid.or(grid).or(quad)
-                    } else if dense {
-                        grid.or(quad)
-                    } else {
-                        quad
-                    };
-                    mesh.map(|a| DrawCmd {
-                        index_count: a.index_count,
-                        first_index: a.index_offset,
-                        base_vertex: a.vertex_offset as i32,
-                        record,
-                        bounds: [0.0; 4],
-                    })
+                    // the waves' grids: a patch of the regions' 64 m lattice
+                    // (a region's, or a void cell's)
+                    if drawn
+                        && let (None, Some(q)) = (own, quality)
+                        && (size - Vec2::splat(PATCH)).abs().max_element() < 0.01
+                    {
+                        match lod_level(nearest(view.eye, origin, size), q) {
+                            None => {}
+                            Some(level) if level >= WHOLE_FROM => picks[0] = self.lod[(level - WHOLE_FROM) as usize],
+                            // the nearest patches by their 16 m squares, each
+                            // at its own nearest point's level
+                            Some(_) => {
+                                for (sub, pick) in picks.iter_mut().enumerate() {
+                                    let square = origin + (Vec2::new((sub % 4) as f32, (sub / 4) as f32) * PATCH / 4.0).extend(0.0);
+                                    let level = lod_level(nearest(view.eye, square, Vec2::splat(PATCH / 4.0)), q)
+                                        .map_or(WHOLE_FROM, |l| l.min(WHOLE_FROM));
+                                    *pick = self.lod_sub[(level as usize) * 16 + sub];
+                                }
+                            }
+                        }
+                    }
+                    picks.into_iter().flatten().map(move |a| cmd(a, record))
                 })
         })
     }
+}
+
+/// The side of the water's patches (m): a quarter of a region, on the
+/// lattice every region and void cell lies on.
+const PATCH: f32 = 64.0;
+/// The finest cells of the waves' grids (m): level `l`'s are `LOD_C0 · 2^l`
+/// (`lod_cell`), from 12.5 cm to 32 m at `LOD_TOP`, every one dividing the
+/// coarser ones and the patch.
+const LOD_C0: f32 = 0.125;
+const LOD_TOP: u32 = 8;
+/// The levels from which a patch takes one grid; under it, its 16 m squares
+/// take theirs (a whole patch at 12.5 cm would pass 16-bit indices).
+const WHOLE_FROM: u32 = 2;
+/// What marks the waves' grids' vertices for env.wgsl (`uv.y`): this plus
+/// the grid's cells across its patch.
+const LOD_MARK: f32 = 1000.0;
+
+/// Level `level`'s cells (m).
+fn lod_cell(level: u32) -> f32 {
+    LOD_C0 * (1u32 << level) as f32
+}
+
+/// The waves' grids at `quality` (0 low to 3 ultra): the finest level they
+/// take, and how many cells away from the camera a level's cell holds
+/// (level `l` out to `k · lod_cell(l)`, the cells growing with the
+/// distance: about the same size on the screen). Same as env.wgsl
+/// `water_lod_params`.
+pub(super) fn lod_params(quality: u8) -> (u32, f32) {
+    match quality.min(3) {
+        0 => (2, 32.0),
+        1 => (1, 48.0),
+        2 => (0, 64.0),
+        _ => (0, 96.0),
+    }
+}
+
+/// How far from the camera the waves reach (m) at `quality`: common.wgsl
+/// `water_fx_wave` flattens them over the last 14 % of it, by the same 3D
+/// distance, so a patch past it is one flat quad and the grids meeting it
+/// are flat along their shared edge. (The far water keeps the swell in its
+/// normals.) Half as far at low quality: past it a whole region's water is
+/// one quad, a few draws where the 64 m patches out to a kilometre were
+/// some five hundred, more than the rest of the scene.
+fn wave_reach(quality: u8) -> f32 {
+    if quality == 0 { 500.0 } else { 1000.0 }
+}
+
+/// How far from the camera the waves' grids reach (m) at `quality`: past
+/// it a patch is one quad.
+fn lod_reach(quality: u8) -> f32 {
+    let (_, k) = lod_params(quality);
+    (k * lod_cell(LOD_TOP)).min(wave_reach(quality))
+}
+
+/// The level of the grid a point `distance` m from the camera needs at
+/// `quality`: the finest of those whose reach (`k · lod_cell`) is past it,
+/// None past them all or past the waves' (`wave_reach`).
+pub(super) fn lod_level(distance: f32, quality: u8) -> Option<u32> {
+    let (finest, k) = lod_params(quality);
+    if distance >= lod_reach(quality) {
+        return None;
+    }
+    (finest..=LOD_TOP).find(|&level| distance < k * lod_cell(level))
+}
+
+/// The distance from `eye` to the nearest point of the square at `origin`
+/// (its height the water's) `size` across.
+fn nearest(eye: Vec3, origin: Vec3, size: Vec2) -> f32 {
+    let near = (eye.truncate() - origin.truncate()).clamp(Vec2::ZERO, size) + origin.truncate();
+    eye.distance(near.extend(origin.z))
+}
+
+/// Where env.wgsl's `water_lod_morph` puts a grid vertex of level `level`
+/// at `p` (region metres, on its level's lattice) on water at `z`, seen
+/// from `eye` at `quality`: slid onto each coarser level's lattice as its
+/// distance passes three quarters of that level's reach, all the way by
+/// its reach (the distance from which `lod_level` gives patches that
+/// coarser grid). For the tests.
+#[cfg(test)]
+fn lod_morph(p: Vec2, level: u32, z: f32, eye: Vec3, quality: u8) -> Vec2 {
+    let (_, k) = lod_params(quality);
+    let mut q = p;
+    for l in level..=LOD_TOP {
+        let c = lod_cell(l);
+        let top = k * c;
+        let d = eye.distance(q.extend(z));
+        let t = ((d - 0.75 * top) / (0.25 * top)).clamp(0.0, 1.0);
+        let m = t * t * (3.0 - 2.0 * t);
+        if m <= 0.0 {
+            break;
+        }
+        // (the odd lines of this lattice onto the even ones: the coarser's)
+        let index = (q / c).round();
+        let odd = index - (index / 2.0).floor() * 2.0;
+        q -= odd * c * m;
+    }
+    q
+}
+
+/// A waves' grid of level `level` over a whole patch, or over its 16 m
+/// square `sub` (0 to 15, row by row): unit coordinates across the patch,
+/// marked for env.wgsl (`LOD_MARK` plus its cells across the patch).
+fn lod_mesh(renderer: &mut Renderer, level: u32, sub: Option<usize>) -> Option<MeshAlloc> {
+    let cells = (PATCH / lod_cell(level)).round() as usize;
+    let (n, from, span) = match sub {
+        Some(s) => (cells / 4, Vec2::new((s % 4) as f32, (s / 4) as f32) * 0.25, 0.25),
+        None => (cells, Vec2::ZERO, 1.0),
+    };
+    let mark = LOD_MARK + cells as f32;
+    let mut vertices = Vec::with_capacity((n + 1) * (n + 1));
+    for y in 0..=n {
+        for x in 0..=n {
+            let u = from + Vec2::new(x as f32, y as f32) * (span / n as f32);
+            vertices.push(Vertex::new([u.x, u.y, 0.0], [0.0, 0.0, 1.0], [u.x, mark]));
+        }
+    }
+    let mut indices = Vec::with_capacity(n * n * 6);
+    for y in 0..n {
+        for x in 0..n {
+            let i = (y * (n + 1) + x) as u16;
+            let j = i + (n + 1) as u16;
+            indices.extend_from_slice(&[i, i + 1, j + 1, i, j + 1, j]);
+        }
+    }
+    renderer.upload_mesh(&vertices, &indices)
 }
 
 /// A grid on these lines (region metres), at z 0.
@@ -351,6 +522,7 @@ fn grid_mesh(renderer: &mut Renderer, xs: &[f32], ys: &[f32]) -> Option<MeshAllo
     renderer.upload_mesh(&vertices, &indices)
 }
 
+/// A unit grid `n` cells a side.
 fn mesh(renderer: &mut Renderer, n: usize) -> Option<MeshAlloc> {
     let mut vertices = Vec::with_capacity((n + 1) * (n + 1));
     for y in 0..=n {
@@ -376,6 +548,94 @@ mod tests {
     use super::*;
 
     const EARTH: Option<f32> = Some(aurora_render::curvature::EARTH_RADIUS);
+
+    /// The finest grid by the camera, each level out to its reach, coarser
+    /// with the distance, none past the waves' reach (a flat quad).
+    #[test]
+    fn the_waves_grids_coarsen_with_the_distance() {
+        assert_eq!(lod_level(0.0, 2), Some(0));
+        assert_eq!(lod_level(7.9, 2), Some(0));
+        assert_eq!(lod_level(8.1, 2), Some(1));
+        assert_eq!(lod_level(999.0, 2), Some(7));
+        assert_eq!(lod_level(1000.0, 2), None, "past the waves' reach");
+        assert_eq!(lod_level(0.0, 0), Some(2), "low quality's finest");
+        for q in 0..4 {
+            let mut last = 0;
+            for d in 0..3000 {
+                if let Some(level) = lod_level(d as f32, q) {
+                    assert!(level >= last, "{q}: {d} m");
+                    last = level;
+                }
+            }
+            assert_eq!(lod_reach(q), wave_reach(q), "{q}");
+        }
+        // a whole patch's grid stays within 16-bit indices; a square's too
+        assert!((PATCH / lod_cell(WHOLE_FROM) + 1.0).powi(2) < u16::MAX as f32);
+        assert!((PATCH / 4.0 / lod_cell(0) + 1.0).powi(2) < u16::MAX as f32);
+    }
+
+    /// The vertices of the edge x = `x` of the patch at `origin` (64 m, on
+    /// water at `z`) as `WaterGpu::draws` draws it from `eye` at `quality`
+    /// (its whole grid, its 16 m squares' or one quad) and env.wgsl morphs
+    /// them.
+    fn drawn_edge(origin: Vec2, x: f32, z: f32, eye: Vec3, quality: u8) -> Vec<Vec2> {
+        let column = if (x - origin.x).abs() < 1.0 { 0 } else { 3 };
+        let mut out = Vec::new();
+        let mut along = |from: f32, length: f32, level: Option<u32>| {
+            let Some(level) = level else {
+                out.extend([Vec2::new(x, from), Vec2::new(x, from + length)]);
+                return;
+            };
+            let c = lod_cell(level);
+            for i in 0..=(length / c).round() as usize {
+                out.push(lod_morph(Vec2::new(x, from + i as f32 * c), level, z, eye, quality));
+            }
+        };
+        match lod_level(nearest(eye, origin.extend(z), Vec2::splat(PATCH)), quality) {
+            Some(level) if level < WHOLE_FROM => {
+                for row in 0..4 {
+                    let square = origin + Vec2::new(column as f32, row as f32) * 16.0;
+                    let level =
+                        lod_level(nearest(eye, square.extend(z), Vec2::splat(16.0)), quality).map_or(WHOLE_FROM, |l| l.min(WHOLE_FROM));
+                    along(square.y, 16.0, Some(level));
+                }
+            }
+            level => along(origin.y, PATCH, level),
+        }
+        out
+    }
+
+    /// Two patches side by side, each drawn at the level its own nearest
+    /// point needs and morphed by where its vertices are: every vertex of
+    /// their shared edge on one side lands on a vertex on the other,
+    /// wherever the camera is, so no crack opens between grids of different
+    /// levels (and as the camera moves, a vertex only slides).
+    #[test]
+    fn neighbouring_patches_meet_without_a_crack() {
+        let mut seed = 0x2545_f491_u32;
+        let mut next = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as f32 / u32::MAX as f32
+        };
+        let (z, a, b) = (20.0, Vec2::new(0.0, 0.0), Vec2::new(64.0, 0.0));
+        for _ in 0..300 {
+            let eye = Vec3::new(-300.0 + 700.0 * next(), -300.0 + 700.0 * next(), z + 0.5 + 250.0 * next() * next());
+            for quality in 0..4 {
+                let left = drawn_edge(a, 64.0, z, eye, quality);
+                let right = drawn_edge(b, 64.0, z, eye, quality);
+                for (from, to) in [(&left, &right), (&right, &left)] {
+                    for p in from {
+                        assert!(
+                            to.iter().any(|q| q.distance(*p) < 1e-3),
+                            "{p} has no match across the edge (eye {eye}, quality {quality})"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn the_slabs_lines_follow_the_cells_then_grow_out_to_the_edge() {

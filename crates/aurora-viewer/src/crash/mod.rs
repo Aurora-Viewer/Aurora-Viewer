@@ -34,7 +34,7 @@ mod window;
 #[cfg(test)]
 pub(crate) use summary::state_value as summary_state_value;
 #[cfg(test)]
-pub(crate) use watchdog::WINDOW_STATES;
+pub(crate) use watchdog::{OPTION_WORDS, WINDOW_STATES};
 pub use watchdog::{State, note as note_state, pumped, watch_window};
 
 use std::io::{Read, Write};
@@ -68,6 +68,14 @@ pub struct Record {
     pub demo: bool,
     #[serde(default)]
     pub os: String,
+    /// The processor and its logical processors (`system_info::AtStart`),
+    /// empty in a record from before it was kept.
+    #[serde(default)]
+    pub cpu: String,
+    /// The PC's physical memory at the start, 0 when unknown or in a
+    /// record from before it was kept.
+    #[serde(default)]
+    pub pc_ram_mb: u64,
     /// The Preferences choice of the session that crashed.
     #[serde(default)]
     pub crash_reports: crate::settings::CrashReports,
@@ -223,6 +231,7 @@ fn start_inner() -> anyhow::Result<()> {
     crate::language_file::select(&settings.language, settings.custom_language);
     let dir = root().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir(&dir)?;
+    let machine = crate::system_info::at_start();
     let record = Record {
         schema: 1,
         pid: std::process::id(),
@@ -243,6 +252,8 @@ fn start_inner() -> anyhow::Result<()> {
             sysinfo::System::kernel_version().unwrap_or_default(),
             std::env::consts::ARCH
         ),
+        cpu: machine.cpu,
+        pc_ram_mb: machine.ram_mb,
         crash_reports: settings.crash_reports,
     };
     save(&dir, &record)?;
@@ -371,9 +382,11 @@ pub fn failure(message: &str) {
 /// The GPU has kept a frame for `seconds` while the window still answers:
 /// `gpu-stall.txt` (with the render thread's stack on Windows and Linux), so a
 /// session ended now is reported as such. [`gpu_answered`] takes it back.
-pub fn gpu_stalled(seconds: u64) {
+/// `setup`: the render thread's setup inside the hold, named in the file
+/// ([`watchdog::stall_header`]); `software`: a software renderer was drawing.
+pub fn gpu_stalled(seconds: u64, setup: Option<&str>, software: bool) {
     if let Some(session) = SESSION.get() {
-        watchdog::save_gpu_stall(&session.dir, seconds);
+        watchdog::save_gpu_stall(&session.dir, &watchdog::stall_header(seconds, setup, software));
     }
 }
 
@@ -382,6 +395,47 @@ pub fn gpu_stalled(seconds: u64) {
 pub fn gpu_lost() {
     gpu_loss_snapshot();
     mark_gpu_lost(b"");
+}
+
+/// The app's state at the GPU loss that began a run of losses (losses
+/// less than [`LOSS_CHAIN_S`] apart, app/gpu_recovery.rs). A recovery
+/// notes the new renderer's state from then on, the safe graphics level
+/// included, so `alive.txt` ends as the last loss of the run saw it, not
+/// the first; the report says what was on at the first (#2968).
+pub const STATE_AT_LOSS: &str = "state-at-loss.txt";
+
+/// Losses this close to the next one belong to the same end of the
+/// session: the recovery counts them together over the same span
+/// (`LOSS_SPAN`, app/gpu_recovery.rs), and the report names the first.
+pub(crate) const LOSS_CHAIN_S: i64 = 5 * 60;
+
+/// Keeps `state` as the state at the loss that begins a run of losses
+/// ([`STATE_AT_LOSS`]), in place of an earlier run's.
+pub fn note_state_at_loss(state: &State) {
+    if let Some(session) = SESSION.get() {
+        write_state_at_loss(&session.dir, state);
+    }
+}
+
+/// A loss began a run with no state noted yet: an earlier run's is not
+/// this one's.
+pub fn forget_state_at_loss() {
+    if let Some(session) = SESSION.get() {
+        let _ = std::fs::remove_file(session.dir.join(STATE_AT_LOSS));
+    }
+}
+
+fn write_state_at_loss(dir: &Path, state: &State) {
+    let mut text = String::new();
+    state.lines(&mut text);
+    // an earlier run's goes first: a write that fails (out of open files,
+    // #2970) must not leave it to be reported as this run's
+    let _ = std::fs::remove_file(dir.join(STATE_AT_LOSS));
+    // written apart then renamed, as `alive.txt`
+    let pending = dir.join("state-at-loss.pending");
+    if std::fs::write(&pending, text).is_ok() {
+        let _ = std::fs::rename(pending, dir.join(STATE_AT_LOSS));
+    }
 }
 
 /// The viewer noticed a device loss (app/gpu_stall.rs), once per loss: an
@@ -504,6 +558,47 @@ pub fn take_photo_quality_crash() -> bool {
     std::fs::remove_file(root().join(PHOTO_QUALITY_CRASH)).is_ok()
 }
 
+/// In the session folder while a renderer opens the graphics card
+/// through the VR runtime (`aurora_render::start_progress::on_vr_step`,
+/// app/vr_start.rs).
+const VR_START_ON: &str = "vr-start";
+/// Left in the crash root when a session ended there: the next launch
+/// starts without VR once ([`take_vr_start_crash`]). A runtime or a driver
+/// layer that crashes as it opens the card (SteamVR's `amdlvr64`, #6217)
+/// does it at every start, before the window shows, and Preferences is
+/// then out of reach.
+const VR_START_CRASH: &str = "vr-start-crash";
+
+/// A renderer opens the card through the VR runtime (`on`), or that is
+/// over, opened or not.
+pub fn vr_start(on: bool) {
+    if let Some(session) = SESSION.get() {
+        let path = session.dir.join(VR_START_ON);
+        if on {
+            let _ = std::fs::write(path, []);
+        } else {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+/// Once per session: the Windows watcher and the next start may both look
+/// at it, and only the one that moves the step's mark out writes the
+/// crash's, or a start that used it would be followed by another. One
+/// rename, so a start that looks meanwhile always finds one of the two.
+fn note_vr_start(dir: &Path) {
+    if let Some(root) = dir.parent() {
+        let _ = std::fs::rename(dir.join(VR_START_ON), root.join(VR_START_CRASH));
+    }
+}
+
+/// The last session that ended badly ended while the VR runtime opened the
+/// card: true once, then the mark is gone. Read after [`start`] and before
+/// the first renderer.
+pub fn take_vr_start_crash() -> bool {
+    std::fs::remove_file(root().join(VR_START_CRASH)).is_ok()
+}
+
 /// A known overlay hook arrived in the process (overlay_hooks.rs): its file
 /// name goes to `overlay-hooks.txt`, so the report names it however long
 /// ago it came (the log's tail may no longer hold its line).
@@ -610,9 +705,29 @@ fn own_record(dir: &Path) -> bool {
 }
 
 /// A viewer stopped by Windows ending the session (shutdown, restart, sign
-/// out) did not crash: nothing to report.
+/// out) did not crash: nothing to report. A session marked `normal` with a
+/// fatal trace crashed after its end was marked, in the exit that follows
+/// (a graphics driver's own exit handlers on Linux): no watcher reads its
+/// exit code there, and the next start would delete it unseen. Linux only:
+/// on Windows the watcher has the exit code, and the stack overflow handler
+/// writes `native.txt` before a native handler may still recover.
 fn should_report(dir: &Path, exit_code: u32) -> bool {
-    !dir.join("system-ending").exists() && (exit_code != 0 || dir.join("failed").exists() || !dir.join("normal").exists())
+    !dir.join("system-ending").exists()
+        && (exit_code != 0
+            || dir.join("failed").exists()
+            || !dir.join("normal").exists()
+            || (cfg!(target_os = "linux") && fatal_trace(dir)))
+}
+
+/// The native crash handler's trace: on Linux a fatal signal writes it (a
+/// fatal out-of-memory abort too, as SIGABRT), and the process ends unless a
+/// handler installed before ours, which it hands the signal on to, recovers
+/// from it. Not `panic.txt`:
+/// a panic the session survives (a background thread's) writes it too; nor
+/// `oom.txt`: an allocation that fails without ending the process
+/// (`try_reserve`) writes it too.
+fn fatal_trace(dir: &Path) -> bool {
+    std::fs::metadata(dir.join("native.txt")).is_ok_and(|m| m.len() > 0)
 }
 
 fn preserve(dir: &Path, exit_code: u32) -> anyhow::Result<()> {
@@ -628,6 +743,7 @@ fn preserve(dir: &Path, exit_code: u32) -> anyhow::Result<()> {
     )?;
     note_gpu_trouble(dir);
     note_photo_quality(dir);
+    note_vr_start(dir);
     Ok(())
 }
 
@@ -649,8 +765,10 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             continue;
         }
         if !should_report(&dir, 0) {
-            // Closed normally, but its watcher could not start and remove
-            // it: nothing to report, and nobody else will ever clean it.
+            // Nothing to report (a normal close with no crash trace after
+            // it, or a system shutdown), and no watcher removed it: none
+            // outlives the viewer on Linux, and on Windows it could not
+            // start. Nobody else will ever clean it.
             let _ = std::fs::remove_dir_all(&dir);
             continue;
         }
@@ -670,6 +788,7 @@ fn recover_in(root: &Path, mut show: impl FnMut(&Path)) {
             // Its watcher died with it: nobody marked it at its end.
             note_gpu_trouble(&dir);
             note_photo_quality(&dir);
+            note_vr_start(&dir);
             show(&dir);
         }
     }
@@ -745,6 +864,9 @@ pub fn demo() -> bool {
     }
     match std::env::var("AURORA_DEMO_CRASH").as_deref() {
         Ok("panic") => panic!("Offline crash recovery demonstration"),
+        // A panic whose message prints an I/O error, as tokio's does when
+        // the system fails its network poll: the report gives the number.
+        Ok("panic-os") => panic!("Offline crash recovery demonstration: {:?}", std::io::Error::from_raw_os_error(2)),
         Ok("native") => native::demo_exception(),
         // An allocation no machine can give: the allocator's failure path,
         // then the standard library's abort (fast fail).
@@ -833,9 +955,128 @@ fn demo_end(code: u32) -> ! {
     }
 }
 
+/// The end of `main`, once [`finished`] has marked the session. On Linux
+/// the process ends here, without the exit handlers the libraries
+/// registered: the NVIDIA driver's own (libGLX_nvidia) takes a lock to tear
+/// its state down while its shader compiler's threads may still run, and
+/// one of them crashed there in demo quits (SIGSEGV in libnvidia-gpucomp,
+/// the main thread in that handler), after the session was marked closed.
+/// What `exit` would still do for us is done first: Rust's and C's output
+/// flushed, an error printed as `main` returning it prints it, exit code 1.
+/// Firestorm ends its fast quit the same way (`_exit` in
+/// LLAppViewer::fastQuit). Elsewhere the result goes back to `main`.
+pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
+    #[cfg(target_os = "linux")]
+    {
+        let code = match &result {
+            Ok(()) => 0,
+            Err(error) => {
+                // as `main` returning it does: a stderr that cannot be
+                // written (a closed pipe, a full disk) does not stop the exit
+                let _ = writeln!(std::io::stderr(), "Error: {error:?}");
+                1
+            }
+        };
+        let _ = std::io::stdout().flush();
+        // SAFETY: fflush(NULL) flushes every C output stream; _exit then ends
+        // the process at once, and nothing of it runs afterwards.
+        unsafe {
+            libc::fflush(std::ptr::null_mut());
+            libc::_exit(code);
+        }
+    }
+    #[allow(unreachable_code)]
+    {
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `end_process` runs in a test process of its own, which gets the
+    /// way to end in this variable: `ok`, `error`, `error-full` (an error
+    /// with stderr on a full device), or `exit` (the standard exit, the
+    /// check that the exit handler would have run).
+    #[cfg(target_os = "linux")]
+    const END_ALONE: &str = "AURORA_TEST_END_ALONE";
+
+    /// The end of `main` on Linux: the exit handler registered in the
+    /// process never runs, the output written before it (Rust's, unended
+    /// line included, and C's, held in its buffer by the pipe) is all there,
+    /// and an error ends with `main`'s own line and exit code 1, also when
+    /// that line cannot be written.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_end_of_main_skips_the_exit_handlers_and_keeps_the_output() {
+        extern "C" fn handler() {
+            const RAN: &[u8] = b"the exit handler ran\n";
+            // SAFETY: writes the bytes of a static string to stdout.
+            unsafe { libc::write(1, RAN.as_ptr().cast(), RAN.len()) };
+        }
+        if let Ok(mode) = std::env::var(END_ALONE) {
+            // SAFETY: a handler with the ABI atexit expects, for this process.
+            unsafe { libc::atexit(handler) };
+            print!("Rust output, no line end");
+            // SAFETY: a string literal with no conversion in it.
+            unsafe { libc::printf(c"C output\n".as_ptr()) };
+            if mode == "exit" {
+                let _ = std::io::stdout().flush();
+                std::process::exit(3);
+            }
+            if mode == "error-full" {
+                let full = std::fs::OpenOptions::new().write(true).open("/dev/full").expect("/dev/full");
+                // SAFETY: points this test process's stderr at /dev/full.
+                unsafe { libc::dup2(std::os::fd::AsRawFd::as_raw_fd(&full), 2) };
+            }
+            let result = if mode.starts_with("error") {
+                Err(anyhow::anyhow!("the event loop failed"))
+            } else {
+                Ok(())
+            };
+            let _ = end_process(result);
+            unreachable!("end_process returned");
+        }
+        let path = format!("{}::the_end_of_main_skips_the_exit_handlers_and_keeps_the_output", module_path!());
+        let test = path.split_once("::").map_or(&*path, |(_, rest)| rest);
+        for (mode, code, handler_ran) in [("exit", 3, true), ("ok", 0, false), ("error", 1, false), ("error-full", 1, false)] {
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([test, "--exact", "--test-threads=1", "--nocapture"])
+                .env(END_ALONE, mode)
+                .output()
+                .expect("the test binary starts");
+            let out = String::from_utf8_lossy(&run.stdout);
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(code), "{mode}: {out}\n{err}");
+            assert!(out.contains("Rust output, no line end"), "{mode}: {out}");
+            assert!(out.contains("C output"), "{mode}: {out}");
+            assert_eq!(out.contains("the exit handler ran"), handler_ran, "{mode}: {out}");
+            assert_eq!(err.contains("Error: the event loop failed"), mode == "error", "{mode}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_state_at_a_loss_is_written_whole_and_the_next_run_replaces_it() {
+        let dir = scratch_root();
+        let state = |preset| State {
+            screen: "world",
+            preset,
+            ..Default::default()
+        };
+        write_state_at_loss(&dir, &state("high"));
+        let first = watchdog::read_state_at_loss(&dir);
+        assert!(first.contains(&("preset".into(), "high".into())), "{first:?}");
+        write_state_at_loss(&dir, &state("ultra"));
+        let next = watchdog::read_state_at_loss(&dir);
+        assert!(next.contains(&("preset".into(), "ultra".into())), "{next:?}");
+        assert!(!dir.join("state-at-loss.pending").exists());
+        // a run whose write fails leaves no earlier run's state behind
+        std::fs::create_dir(dir.join("state-at-loss.pending")).unwrap();
+        write_state_at_loss(&dir, &state("low"));
+        assert!(watchdog::read_state_at_loss(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn overlay_hook_loss_snapshot_is_private_to_known_names_and_keeps_the_first_loss() {
@@ -868,6 +1109,8 @@ mod tests {
             log_path: dir.join("viewer.log"),
             demo: true,
             os: String::new(),
+            cpu: String::new(),
+            pc_ram_mb: 0,
             crash_reports: Default::default(),
         };
         save(&dir, &record).unwrap();
@@ -902,7 +1145,7 @@ mod tests {
             let dir = root.join(uuid::Uuid::new_v4().to_string());
             std::fs::create_dir(&dir).unwrap();
             if trouble == "stall" {
-                watchdog::save_gpu_stall(&dir, 6);
+                watchdog::save_gpu_stall(&dir, &watchdog::stall_header(6, None, false));
                 let text = std::fs::read_to_string(dir.join("gpu-stall.txt")).unwrap();
                 assert_eq!(text, "GPU stall: no frame for 6 s\n");
             } else {
@@ -1010,6 +1253,8 @@ mod tests {
             log_path: dir.join("viewer.log"),
             demo: true,
             os: String::new(),
+            cpu: String::new(),
+            pc_ram_mb: 0,
             crash_reports: Default::default(),
         };
         save(&dir, &record).unwrap();
@@ -1050,6 +1295,38 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A crash in the exit that follows the `normal` marker (a graphics
+    /// driver's own exit handlers, on Linux): the next launch reports it
+    /// instead of deleting it. The traces every session opens empty, a
+    /// panic the session survived and an allocation failure it handled
+    /// still make a clean close; so does any trace on Windows, whose
+    /// watcher has the exit code.
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_crash_after_the_normal_marker_is_reported_by_the_next_launch() {
+        let root = scratch_root();
+        let session = |trace: &str, text: &str| {
+            let dir = test_session(&root, std::process::id(), 1, &["normal"]);
+            for name in ["panic.txt", "native.txt", "oom.txt"] {
+                std::fs::write(dir.join(name), if name == trace { text } else { "" }).unwrap();
+            }
+            dir
+        };
+        let closed = session("", "");
+        let survived = session("panic.txt", "Rust panic: on a background thread\n");
+        let crashed = session("native.txt", "Native signal 11 (SIGSEGV)\n");
+        let handled = session("oom.txt", "Out of memory: 64 bytes\n");
+        let mut shown = Vec::new();
+        recover_in(&root, |dir| shown.push(dir.to_owned()));
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(shown, if linux { vec![crashed.clone()] } else { Vec::new() });
+        assert!(!closed.exists());
+        assert!(!survived.exists());
+        assert!(!handled.exists());
+        assert_eq!(crashed.exists(), linux);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     /// A crashed session with the photo quality on marks the root once; a
     /// crashed one without it, or one closed normally with it, does not.
     #[cfg(any(windows, target_os = "linux"))]
@@ -1069,6 +1346,39 @@ mod tests {
         let watched = test_session(&root, std::process::id(), 1, &[PHOTO_QUALITY_ON]);
         preserve(&watched, 0xC0000005).unwrap();
         assert!(mark.exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A session that ended while the VR runtime opened the card marks the
+    /// root once; one that got past it, or closed normally, does not (#6217).
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn a_crash_while_the_vr_runtime_opens_the_card_is_marked_for_the_next_launch() {
+        let root = scratch_root();
+        let mark = root.join(VR_START_CRASH);
+        test_session(&root, std::process::id(), 1, &["normal", VR_START_ON]);
+        test_session(&root, std::process::id(), 1, &["failed"]);
+        recover_in(&root, |_| {});
+        assert!(!mark.exists());
+        test_session(&root, std::process::id(), 1, &[VR_START_ON]);
+        recover_in(&root, |_| {});
+        assert!(mark.exists());
+        // the Windows watcher's own note, at the end of the session
+        std::fs::remove_file(&mark).unwrap();
+        let watched = test_session(&root, std::process::id(), 1, &[VR_START_ON]);
+        preserve(&watched, 0xC0000005).unwrap();
+        assert!(mark.exists());
+        // the next start, after the watcher: the mark it used is not
+        // written again for the same session
+        std::fs::remove_file(&mark).unwrap();
+        recover_in(&root, |_| {});
+        assert!(!mark.exists());
+        // and the watcher after the next start (a fast relaunch)
+        let late = test_session(&root, std::process::id(), 1, &[VR_START_ON]);
+        recover_in(&root, |_| {});
+        std::fs::remove_file(&mark).unwrap();
+        preserve(&late, 0xC0000005).unwrap();
+        assert!(!mark.exists());
         std::fs::remove_dir_all(root).unwrap();
     }
 

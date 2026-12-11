@@ -35,7 +35,7 @@ words, whatever the Preferences say. "Connect to
 GitHub" starts the GitHub App's Device Flow (`crash/github.rs`): the tester
 enters the code shown on github.com, in their browser; the viewer never sees
 a password. "Publish on GitHub" then creates the issue in the tester's
-name, with no label (the crash triage below sets the type). "Open in the
+name, with no label (the crash triage below sets the type). "Open in
 browser" opens a new issue with the same title and text instead (text in
 the clipboard when the link would be too long).
 
@@ -60,12 +60,13 @@ default, to its own server; here a report is a public issue in the
 tester's name, hence Ask.
 
 Each crash session folder also holds `public-report.md`: what an automatic
-crash report would publish (version, commit, crash kind, system, GPU, the
-stack as `module+0xoffset` with the modules' PDB identities, the panic
-location inside the sources, recognised warning categories). It never
-contains raw addresses, panic messages, paths or log lines; the
-`<!-- aurora-crash v1 -->` marker at its top is for the repository's crash
-triage.
+crash report would publish (version, commit, crash kind, system, CPU, PC
+memory, GPU, the stack as `module+0xoffset` with the modules' PDB
+identities, the panic location inside the sources, the operating system's
+error number when the panic's message names one, recognised warning
+categories). It never contains raw addresses, the text of panic messages,
+paths or log lines; the `<!-- aurora-crash v1 -->` marker at its top is for the
+repository's crash triage.
 
 What each part tells the one who fixes it:
 
@@ -82,6 +83,14 @@ What each part tells the one who fixes it:
   vanished with no word: killed, or a fast fail other than out of memory).
   A stack overflow is a `Native exception 0xC00000FD` with its stack,
   written by a vectored handler on the stack Windows keeps for it.
+- **OS error**, under "Rust panic" with the location, when the panic's
+  message printed an I/O error of the operating system (`Os { code: … }` or
+  `(os error …)`): its number, and what the standard library calls it on
+  that system, e.g. `10022 (InvalidInput)` on Windows (WSAEINVAL). Only the
+  number is read from the message, whose text stays on the PC. It is what
+  tells apart the causes of a panic such as tokio's "unexpected error when
+  polling the I/O driver", whose location and stack are the same for all
+  of them.
 - **Thread**, when a long-lived background thread the session cannot do
   without panicked (network runtime, texture pages, frees, disk caches,
   chat history): the viewer ends the session at its next frame instead of
@@ -157,8 +166,11 @@ What each part tells the one who fixes it:
 - **GPU errors**: the errors wgpu reported, first of each in the order they
   came, with their count, ten at most: `out-of-memory`, with the call when
   the log names it (`out-of-memory in Device::create_bind_group (x2)`), or
-  the wgpu operation that failed (`Queue::write_buffer (x155)`). On a GPU
-  loss with none, the row says so. Their messages stay local: in the log,
+  the wgpu operation that failed (`Queue::write_buffer (x155)`). A command
+  buffer refused at `CommandEncoder::finish` or `Queue::submit` also names
+  the kind of object it could not use (`Queue::submit: invalid Texture
+  (x7838)`, or `destroyed Buffer`), never its label. On a GPU loss with
+  none, the row says so. Their messages stay local: in the log,
   and up to 50 distinct ones with their labels, counts and age in
   `gpu-errors-private.txt`.
 - **OS GPU reset records** (GPU loss or stall, or when the OS recorded
@@ -193,8 +205,14 @@ What each part tells the one who fixes it:
   apart from another: the graphics switches on (shadows level, contact
   shadows, ambient occlusion, SSR, anti-aliasing, bloom, indirect light,
   probes, render scale, draw distance, VR, and photo when one was drawn in
-  the last 10 seconds), the window state
-  (focused, background, minimized, occluded), the latest GPU frame time,
+  the last 10 seconds), every option of Preferences › Graphics (a switch's
+  word when it is on, a level or an amount as its word and a number, a
+  fraction in hundredths, an option only while the page lets it be chosen,
+  under its switch and not greyed by another setting:
+  `shadows4,shadow-soft50,…`; with the weather's quality the page's
+  preset levels set; no saved profile names, parcel or place names, or
+  card names), whether the GPU or the CPU sorted what to draw, the window
+  state (focused, background, minimized, occluded), the latest GPU frame time,
   the longest one of the last 10 seconds with the pass that took most of it
   and its ambient occlusion and contact shadows,
   the texture uploads (count, MB), the seconds since the login began, in
@@ -204,6 +222,15 @@ What each part tells the one who fixes it:
   how long the GPU held the render thread past 2 seconds (no row otherwise:
   a reset that comes sooner shows in **GPU work at the loss**), the other Aurora viewers on the card (from the viewer registry, not in demo),
   and the card's memory in use by all programs and by the others (Windows). Fixed words and numbers only.
+- **State at the GPU loss**: when the session ended on a GPU loss, the
+  rows of the Last state that had another value at the loss that began the
+  last run of losses (none in the 5 minutes before it, as the recovery counts
+  them), the frame rate, memory and counts included.
+  A recovery notes its new renderer, and after a second loss its safe
+  graphics, so the Last state then reads the recovery's preset and
+  effects, not the user's; without a recovery the section holds what the
+  Last state, noted every 5 seconds, had not caught up with (the loss
+  fields). The Risk factors come from this state.
 - **Recent warnings and errors**: the last 20, as
   `-<seconds before the end> s | level | Rust module | kind`, repeats folded
   (`(x3)`); the messages themselves stay in the local log.
@@ -347,12 +374,12 @@ after a lost response, to avoid duplicates.
 ### Data and files
 
 The form has two steps: prepare the report, then choose how to send it.
-The window offers three tabs: Description, Picture and Data. It is larger
+The window offers three tabs: Description, Image and Data. It is larger
 to leave room for the input fields; its dimensions stay limited to the
 space available on the screen.
 The four fields of Description stay visible together without scrolling the
 form at the normal size. Long texts scroll in their own input area. In
-Picture, the controls are on the left and the preview on the right.
+Image, the controls are on the left and the preview on the right.
 The tabs stay visible while scrolling. The Data tab lets the tester read
 and untick each piece of automatic information. The labels and the
 diagnostics follow the interface language each time they are displayed. The
@@ -381,7 +408,7 @@ limited to 16 MiB, decoded with dimension/memory limits and re-encoded as a
 PNG of at most 1920 pixels a side. Metadata, path and name of the original
 file are never attached. A screenshot can still contain visible names and
 chat: the tester must review it.
-After a first screenshot, changing "Include the interface in the picture"
+After a first screenshot, changing "Include interface in screenshot"
 takes the screenshot again automatically, without re-ticking its inclusion
 if the tester had excluded it.
 This option never replaces an image imported from a file.
@@ -411,7 +438,7 @@ Preferences, launch without the `--language` argument, which would force
 the language of the process.
 Test the unticked fields, the copy, the export, an image with removal then
 re-adding, a screenshot with and without the interface, the resizing and
-both languages. Change the text, choose Picture or Data, close then reopen
+both languages. Change the text, choose Image or Data, close then reopen
 from Report a bug: check that the text, the checkboxes, the image and the
 tab are kept. Also test the entry from the login screen and the Help menu.
 

@@ -11,6 +11,7 @@ pub(super) struct WindowPlan {
     pub position: Option<winit::dpi::PhysicalPosition<i32>>,
     /// Automated captures must not steal the user's keyboard focus.
     pub active: bool,
+    pub maximized: bool,
     pub fullscreen: Option<winit::window::Fullscreen>,
 }
 
@@ -18,13 +19,13 @@ impl App {
     pub(super) fn open_window(&mut self, event_loop: &ActiveEventLoop, plan: &WindowPlan) -> Result<Arc<Window>, winit::error::OsError> {
         let mut attrs = crate::cli::with_desktop_id(Window::default_attributes())
             .with_title(crate::cli::window_title())
-            // Metal needs a visible layer to present its first drawable.
-            // Other platforms keep the unpainted client area hidden.
-            .with_visible(cfg!(target_os = "macos"))
+            // unpainted yet: not to be seen before its first frame
+            // (window_show.rs)
+            .with_visible(false)
             .with_active(plan.active)
             .with_inner_size(plan.size)
             .with_min_inner_size(winit::dpi::LogicalSize::new(800, 560))
-            .with_fullscreen(plan.fullscreen.clone())
+            .with_fullscreen(plan.fullscreen.clone().filter(|_| !crate::window_show::FULLSCREEN_ON_SHOW))
             // none yet at start (it is decoded in the background)
             .with_window_icon(self.window_icon.clone());
         if let Some(position) = plan.position {
@@ -34,6 +35,11 @@ impl App {
         self.current_window = Arc::downgrade(&window);
         crate::window_hold::install(&window);
         crate::slurl_handoff::window_ready(&window);
+        #[cfg(target_os = "macos")]
+        {
+            crate::window_show::open_unseen(&window, plan.active, plan.maximized);
+            crate::splash::mac::over(&window);
+        }
         Ok(window)
     }
 
@@ -64,7 +70,14 @@ impl App {
         // Windows, Streamline loads them with the instance or not at all
         aurora_render::dlss_fg_at_start(self.settings.dlss_fg);
         aurora_render::dlss_reflex_at_start(aurora_render::DlssReflex::from_index(self.settings.dlss_reflex));
-        let renderer = Renderer::new(window.clone(), size.width, size.height, self.settings.vsync, &gpu, self.vr_set_up)?;
+        // (the device takes a second queue for frame generation's presents
+        // only while it is on)
+        aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
+        let (vsync, vr) = (self.settings.vsync, self.vr_set_up);
+        let renderer = Renderer::new(window.clone(), size.width, size.height, vsync, &gpu, vr, |info| {
+            self.first_graphics_level(info);
+            self.photo_render_settings()
+        })?;
         log::info!(
             "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {})",
             renderer.info.name,
@@ -76,6 +89,35 @@ impl App {
         Ok(renderer)
     }
 
+    /// A first launch: the graphics level from the card, like Firestorm's
+    /// recommended settings; the test overrides still win.
+    fn first_graphics_level(&mut self, info: &aurora_render::GpuInfo) {
+        if !std::mem::take(&mut self.settings.new_profile) {
+            return;
+        }
+        let system_mb = {
+            use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+            let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+            Some(system.total_memory() / 1024 / 1024).filter(|&mb| mb > 0)
+        };
+        let level = crate::graphics_presets::Preset::for_machine(info.integrated, info.vram_mb, system_mb);
+        log::info!(
+            "new profile: graphics level {level:?} (integrated {}, video memory {}, system memory {:?} MB)",
+            info.integrated,
+            info.memory_label(),
+            system_mb
+        );
+        level.apply(&mut self.settings);
+        if cfg!(target_os = "macos") && level == crate::graphics_presets::Preset::Medium {
+            // a Mac starts where the Second Life viewer's Mac table puts
+            // Apple GPUs (GPU class 3, MidHigh)
+            crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
+            log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
+        }
+        super::apply_test_overrides(&mut self.settings);
+        self.settings.save();
+    }
+
     /// What Preferences › Graphics shows of the GPUs, from the renderer's
     /// own list: here, not with the world's frames, so the login screen has
     /// it too (#894: only "Automatic" was offered before login).
@@ -84,9 +126,18 @@ impl App {
         self.options_ui.gpus = renderer.info.adapters.clone();
         self.options_ui.gpu_in_use = renderer.info.name.clone();
         self.options_ui.gpu_notice = renderer.info.notice;
+        // a reset that reopened the renderer on another kind of adapter
+        // changes the login card too (#3740)
+        self.login_form.software_notice = crate::ui::login::software_notice::after_reset(
+            &self.options_ui.gpu_software,
+            &renderer.info.software,
+            self.login_form.software_notice.take(),
+        );
+        self.options_ui.gpu_software.clone_from(&renderer.info.software);
         self.options_ui.ray_tracing = renderer.info.ray_tracing;
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
+        self.options_ui.metalfx = renderer.info.metalfx;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {
@@ -103,7 +154,7 @@ impl App {
 }
 
 /// Losses closer than this count together.
-const LOSS_SPAN: Duration = Duration::from_secs(5 * 60);
+const LOSS_SPAN: Duration = Duration::from_secs(crate::crash::LOSS_CHAIN_S as u64);
 
 /// Starts of the renderer after a loss whose device is lost again while it
 /// starts, and the wait between them: time for the driver to finish
@@ -136,6 +187,13 @@ pub(super) fn loss_step(history: &mut std::collections::VecDeque<Instant>, now: 
         2 => LossStep::RecoverSafe,
         _ => LossStep::Close,
     }
+}
+
+/// Whether a loss at `now` begins a run of losses: none in the last
+/// [`LOSS_SPAN`], as [`loss_step`] counts them (before it notes this one).
+/// The crash report names the state at that loss (`crash::STATE_AT_LOSS`).
+pub(super) fn begins_run(history: &std::collections::VecDeque<Instant>, now: Instant) -> bool {
+    history.back().is_none_or(|at| now.duration_since(*at) > LOSS_SPAN)
 }
 
 /// Whether a device loss recovers instead of closing: Preferences › Graphics
@@ -174,6 +232,7 @@ impl App {
     fn forget_gpu_scene(&mut self, old: &mut Renderer) {
         self.scene.forget_gpu(old);
         self.blender_live.forget_gpu();
+        self.director_cards_forget_gpu();
         self.probes.reset();
         self.forget_gpu_requests();
     }
@@ -282,7 +341,7 @@ impl App {
     /// its own: the failed start may have left its configured surface to the
     /// process (`lost_at_start` in aurora-render renderer.rs, #1650), and a
     /// window keeps one swapchain (the reason the recovery opens a new
-    /// window at all). The failed window was never shown, except on macOS.
+    /// window at all). The failed window was never seen.
     /// None when no renderer could be made: the caller closes as before, and
     /// reports the loss (`crash::gpu_lost`; for the VR reopen, when the new
     /// device was lost).
@@ -341,9 +400,27 @@ impl App {
             size: old.window.inner_size().into(),
             position: old.window.outer_position().ok(),
             active: old.window.has_focus(),
-            fullscreen: old.window.fullscreen(),
+            maximized: old.window.is_maximized(),
+            // (borderless again only on a screen the system still
+            // describes, screen_info.rs: winit would panic sizing it; a
+            // kept screen it no longer describes gives way to the one the
+            // window is on now)
+            fullscreen: match old.window.fullscreen() {
+                Some(winit::window::Fullscreen::Borderless(monitor)) => crate::screen_info::borderless(
+                    monitor
+                        .filter(|monitor| crate::screen_info::size(monitor).is_some())
+                        .or_else(|| old.window.current_monitor()),
+                ),
+                other => other,
+            },
         };
-        let maximized = old.window.is_maximized();
+        // a full screen the new window could not take is not applied: the
+        // setting asks for it again once the window is there
+        // (apply_fullscreen_setting, which leaves the window windowed while
+        // no screen under it is described)
+        if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
+            self.fullscreen_applied = false;
+        }
         let Gfx { mut renderer, window, .. } = old;
         let released = Instant::now();
         self.forget_gpu_scene(&mut renderer);
@@ -375,7 +452,9 @@ impl App {
             egui_state,
             window,
             shown: false,
-            maximize_on_show: maximized,
+            maximize_on_show: plan.maximized,
+            fullscreen_on_show: plan.fullscreen.filter(|_| crate::window_show::FULLSCREEN_ON_SHOW),
+            unpresented: None,
         });
         self.gpu_stall = Default::default();
         // the crash report's state froze at the loss; it follows the session
@@ -414,6 +493,21 @@ mod tests {
         assert_eq!(loss_step(&mut history, t), LossStep::Recover);
         assert_eq!(loss_step(&mut history, t + m(4)), LossStep::RecoverSafe);
         assert_eq!(loss_step(&mut history, t + m(6)), LossStep::RecoverSafe);
+    }
+
+    #[test]
+    fn a_loss_begins_a_run_when_none_came_in_the_last_five_minutes() {
+        let t = Instant::now();
+        let m = |n: u64| Duration::from_secs(n * 60);
+        let mut history = std::collections::VecDeque::new();
+        assert!(begins_run(&history, t));
+        loss_step(&mut history, t);
+        // the second and third of a run: the first loss's state stands
+        assert!(!begins_run(&history, t + m(2)));
+        loss_step(&mut history, t + m(2));
+        assert!(!begins_run(&history, t + m(6)));
+        // far from the last loss: a new run
+        assert!(begins_run(&history, t + m(8)));
     }
 
     #[test]
