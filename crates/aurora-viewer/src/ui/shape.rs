@@ -3,6 +3,9 @@
 //   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_edit_wearable.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -84,6 +87,77 @@ pub(super) fn appearance_controls(ui: &mut egui::Ui, p: &Palette, mut controls: 
 /// (`shape_editor::xml_export`), greyed out without modify rights too
 /// (`actions::appearance_xml_export_allowed`). Which one was clicked.
 pub(super) fn name_row(ui: &mut egui::Ui, p: &Palette, glyph: Option<&str>, name: RichText, import: bool, export: bool) -> (bool, bool) {
+    let name_w = egui::WidgetText::from(name.clone())
+        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
+        .size()
+        .x;
+    title_row(ui, p, glyph, name_w, import, export, |ui| {
+        ui.add(egui::Label::new(name).truncate());
+    })
+}
+
+/// [`name_row`] whose name a click turns into a field, when `editable`: the
+/// item's name of the shape and layer editors, Firestorm's `description`
+/// line editor (panel_edit_wearable.xml: 63 bytes, the text selected on
+/// focus). `typed` is what was typed there, `None` showing `current`; Save
+/// renames the item with it (`shape_editor::new_name`).
+pub(super) fn editable_name_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    glyph: Option<&str>,
+    size: f32,
+    edit: &mut widgets::TitleEdit,
+    typed: &mut Option<String>,
+    current: &str,
+    editable: bool,
+    import: bool,
+    export: bool,
+) -> (bool, bool) {
+    let mut text = typed.clone().unwrap_or_else(|| current.to_owned());
+    let before = text.clone();
+    // the room of the name the field opened on, so that the buttons stay
+    // where they were while it is typed in
+    let name_w = widgets::editable_title_width(ui, p, edit.opened_on().unwrap_or(&text), size, editable);
+    let mut response = None;
+    let clicked = title_row(ui, p, glyph, name_w, import, export, |ui| {
+        response = Some(widgets::editable_title(
+            ui,
+            p,
+            edit,
+            &mut text,
+            size,
+            editable,
+            widgets::TextPolicy::PrintableNoPipe,
+            crate::shape_editor::NAME_BYTES,
+            "appearance_item_name",
+        ));
+    });
+    if let Some(response) = response {
+        if cfg!(test) {
+            ui.ctx()
+                .data_mut(|data| data.insert_temp(egui::Id::unique("appearance_item_name"), (response.rect, editable)));
+        }
+        if editable {
+            response.on_hover_text(aurora_i18n::tr!("wearable-name-hint"));
+        }
+    }
+    if text != before {
+        *typed = Some(text);
+    }
+    clicked
+}
+
+/// [`name_row`] with other content in the name's place, which needs
+/// `name_w` points beside the buttons.
+pub(super) fn title_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    glyph: Option<&str>,
+    name_w: f32,
+    import: bool,
+    export: bool,
+    name: impl FnOnce(&mut egui::Ui),
+) -> (bool, bool) {
     let mut clicked = (false, false);
     let buttons = |ui: &mut egui::Ui, clicked: &mut (bool, bool)| {
         clicked.1 = widgets::action_button_if(
@@ -123,33 +197,33 @@ pub(super) fn name_row(ui: &mut egui::Ui, p: &Palette, glyph: Option<&str>, name
     .map(|(icon, label)| widgets::action_button_keyed_content(ui, icon, label, None) + widgets::KEYED_PAD + spacing)
     .sum();
     let glyph_w = if glyph.is_some() { 24.0 + spacing } else { 0.0 };
-    let name_w = egui::WidgetText::from(name.clone())
-        .into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Body)
-        .size()
-        .x;
     let one_row = glyph_w + name_w + spacing + buttons_w <= ui.available_width();
-    ui.horizontal(|ui| {
-        if let Some(icon) = glyph {
-            widgets::glyph(ui, icon, p.muted, 24.0);
-        }
-        if one_row {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                buttons(ui, &mut clicked);
-                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    ui.add(egui::Label::new(name.clone()).truncate());
+    // One scope for one row or two, so that the ids of the widgets after it
+    // (the footer's Save) do not depend on the name's width: a press on Save
+    // that closes the name field, whose name then wraps the row, would
+    // otherwise be released on another id and lose its click.
+    ui.scope(|ui| {
+        ui.horizontal(|ui| {
+            if let Some(icon) = glyph {
+                widgets::glyph(ui, icon, p.muted, 24.0);
+            }
+            if one_row {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    buttons(ui, &mut clicked);
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), name);
+                });
+            } else {
+                name(ui);
+            }
+        });
+        if !one_row {
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    buttons(ui, &mut clicked);
                 });
             });
-        } else {
-            ui.add(egui::Label::new(name.clone()).truncate());
         }
     });
-    if !one_row {
-        ui.horizontal(|ui| {
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                buttons(ui, &mut clicked);
-            });
-        });
-    }
     clicked
 }
 
@@ -231,6 +305,8 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     let mut actions = Vec::new();
     let had_confirmation = st.close_confirmation;
     let had_copy = st.copy_name.is_some();
+    // Escape in the name's field gives the edit up, not the window
+    let naming = st.name_edit.editing();
     let mut visible = Vec::new();
     let mut changed = false;
     st.editing = false;
@@ -263,11 +339,17 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             let male = draft.edited.params.get(&80).copied().unwrap_or(0.0) > 0.5;
             widgets::surface(ui, p, |ui| {
                 ui.set_min_width(ui.available_width());
-                (import, export) = name_row(
+                // the shape's name, a title that a click turns into a field
+                // when it may be renamed (panel_edit_wearable.xml `description`)
+                (import, export) = editable_name_row(
                     ui,
                     p,
                     Some("man-filled"),
-                    RichText::new(&draft.item.name).strong().size(15.0).color(p.ink),
+                    15.0,
+                    &mut st.name_edit,
+                    &mut st.name,
+                    crate::shape_editor::current_name(world, draft),
+                    crate::shape_editor::can_rename(world, draft) && !busy,
                     modify && !busy && !st.xml.busy(),
                     draft.can_export_xml(world) && !st.xml_export.busy(),
                 );
@@ -396,19 +478,8 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
             footer.add_enabled_ui(!busy, |ui| {
                 ui.horizontal(|ui| {
                     let size = Vec2::new((ui.available_width() - 16.0) / 3.0, 30.0);
-                    if widgets::action_button_if(
-                        ui,
-                        p,
-                        "copy-filled",
-                        aurora_i18n::tr!("common-save-as"),
-                        ActionKind::Flat,
-                        size,
-                        copy,
-                    )
-                    .clicked()
-                    {
-                        st.copy_name = Some(draft.item.name.clone());
-                    }
+                    // Cancel apart on the left, the two saves together with
+                    // Save, the window's primary action, on the right
                     if widgets::action_button_if(ui, p, "restore", aurora_i18n::tr!("common-cancel"), ActionKind::Flat, size, true)
                         .clicked()
                     {
@@ -418,11 +489,29 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
                     if widgets::action_button_if(
                         ui,
                         p,
-                        "device-floppy",
+                        "device-floppy-filled",
+                        aurora_i18n::tr!("common-save-as"),
+                        ActionKind::Flat,
+                        size,
+                        copy,
+                    )
+                    .clicked()
+                    {
+                        // onSaveAsButtonClicked: the prompt starts from the name
+                        st.copy_name = Some(
+                            st.name
+                                .clone()
+                                .unwrap_or_else(|| crate::shape_editor::current_name(world, draft).to_owned()),
+                        );
+                    }
+                    if widgets::action_button_if(
+                        ui,
+                        p,
+                        "device-floppy-filled",
                         aurora_i18n::tr!("common-save"),
                         ActionKind::Primary,
                         size,
-                        modify && draft.dirty(),
+                        modify && crate::shape_editor::unsaved(world, draft, st.name.as_deref()),
                     )
                     .clicked()
                     {
@@ -579,6 +668,11 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     if reset && let Some(draft) = &mut st.draft {
         draft.edited = draft.original.clone();
     }
+    if reset {
+        // revertChanges: the name as it was too
+        st.name = None;
+        st.name_edit.end();
+    }
     if import && let Some(draft) = &st.draft {
         st.message.clear();
         st.xml.start(ctx, draft);
@@ -593,10 +687,10 @@ pub fn show(ctx: &egui::Context, p: &Palette, world: &mut World, st: &mut State,
     if changed || reset {
         st.changed(world);
     }
-    if !open || (!had_confirmation && !had_copy && ctx.input(|i| i.key_pressed(egui::Key::Escape))) || close {
+    if !open || (!had_confirmation && !had_copy && !naming && ctx.input(|i| i.key_pressed(egui::Key::Escape))) || close {
         if st.draft.as_ref().is_some_and(|d| d.pending.is_some()) {
             st.open = true;
-        } else if st.draft.as_ref().is_some_and(|d| d.dirty()) {
+        } else if st.unsaved(world) {
             st.close_confirmation = true;
         } else {
             st.close(world);
@@ -1016,5 +1110,81 @@ mod tests {
         draw(&ctx, &mut world, &mut state, Vec::new());
         draw(&ctx, &mut world, &mut state, vec![escape()]);
         assert!(state.open && state.copy_name.is_none());
+    }
+
+    /// The shape's name is the layer editor's title (panel_edit_wearable.xml
+    /// `description`, the same panel in Firestorm): a click opens its field,
+    /// Escape there gives the edit up and leaves the window open, and Save
+    /// renames the shape with what Enter kept. A no-modify shape keeps a
+    /// plain title.
+    #[test]
+    fn the_shape_name_title_renames_through_save_and_escape_keeps_the_window() {
+        let key = |key| egui::Event::Key {
+            key,
+            physical_key: None,
+            pressed: true,
+            repeat: false,
+            modifiers: Default::default(),
+        };
+        let (mut world, mut state) = crate::shape_editor::tests::fixture();
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for _ in 0..3 {
+            draw(&ctx, &mut world, &mut state, Vec::new());
+        }
+        let probe = |ctx: &egui::Context| -> (egui::Rect, bool) {
+            ctx.data(|data| data.get_temp(egui::Id::unique("appearance_item_name")))
+                .expect("shape name")
+        };
+        let (title, editable) = probe(&ctx);
+        assert!(editable);
+        let open = |world: &mut World, state: &mut State| {
+            for pressed in [true, false] {
+                draw(
+                    &ctx,
+                    world,
+                    state,
+                    vec![
+                        egui::Event::PointerMoved(title.center()),
+                        egui::Event::PointerButton {
+                            pos: title.center(),
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                );
+            }
+            draw(&ctx, world, state, Vec::new());
+            assert!(state.name_edit.editing(), "the click opened the field");
+        };
+        open(&mut world, &mut state);
+        draw(&ctx, &mut world, &mut state, vec![egui::Event::Text("Tall shape".into())]);
+        assert_eq!(state.name.as_deref(), Some("Tall shape"));
+        draw(&ctx, &mut world, &mut state, vec![escape()]);
+        draw(&ctx, &mut world, &mut state, Vec::new());
+        assert!(state.open && !state.close_confirmation, "Escape left the window open");
+        assert!(!state.name_edit.editing() && !state.unsaved(&world), "and gave the name up");
+
+        open(&mut world, &mut state);
+        draw(&ctx, &mut world, &mut state, vec![egui::Event::Text("Tall shape".into())]);
+        draw(&ctx, &mut world, &mut state, vec![key(egui::Key::Enter)]);
+        draw(&ctx, &mut world, &mut state, Vec::new());
+        assert!(!state.name_edit.editing() && state.unsaved(&world));
+        let Some(aurora_net::NetCommand::SaveWearable { rename, copy_name, .. }) = state.save(&world, None) else {
+            panic!("shape save")
+        };
+        assert_eq!((rename.as_deref(), copy_name), (Some("Tall shape"), None));
+
+        let (mut world, mut state) = crate::shape_editor::tests::fixture();
+        let shape = state.draft.as_ref().expect("draft").item.id;
+        world.inventory.items.get_mut(&shape).expect("shape").owner_mask &= !crate::world::inventory::actions::MODIFY;
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        for _ in 0..3 {
+            draw(&ctx, &mut world, &mut state, Vec::new());
+        }
+        assert!(!probe(&ctx).1, "no field without the right to rename");
+        assert!(state.save(&world, None).is_none(), "nor a save");
     }
 }

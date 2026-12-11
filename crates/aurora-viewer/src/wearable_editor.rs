@@ -2,12 +2,16 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
 //   llappearance/llwearable.cpp, llappearance/llwearable.h,
-//   newview/lllocalbitmaps.cpp, newview/llpaneleditwearable.cpp,
-//   newview/llpaneleditwearable.h, newview/lltexturectrl.cpp,
-//   newview/lltexturectrl.h, newview/llviewerwearable.cpp,
-//   newview/llviewerwearable.h
+//   newview/llagentwearables.cpp, newview/lllocalbitmaps.cpp,
+//   newview/llpaneleditwearable.cpp, newview/llpaneleditwearable.h,
+//   newview/lltexturectrl.cpp, newview/lltexturectrl.h,
+//   newview/llviewerwearable.cpp, newview/llviewerwearable.h,
+//   newview/llwearablelist.cpp
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_edit_wearable.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -120,6 +124,9 @@ pub fn accepts_texture(world: &World, draft: &Draft, slot: u32, texture: Uuid) -
     draft.pending.is_none() && draft.can_modify(world) && slots(draft.edited.kind).contains(&slot) && texture_allowed(world, texture)
 }
 
+// The item's name, shared with the shape editor.
+pub use crate::shape_editor::{can_rename, current_name, new_name, unsaved};
+
 pub fn has_local_textures(world: &World, draft: &Draft) -> bool {
     draft
         .edited
@@ -184,6 +191,11 @@ pub struct State {
     pub draft: Option<Draft>,
     pub loading: Option<(Uuid, Uuid)>,
     pub message: String,
+    /// The name typed in the title (LLPanelEditWearable's `description`
+    /// editor); `None` shows the item's own name.
+    pub name: Option<String>,
+    /// The title's field, while it is open.
+    pub name_edit: crate::ui::widgets::TitleEdit,
     pub copy_name: Option<String>,
     pub close_confirmation: bool,
     pub close_after_save: bool,
@@ -210,9 +222,23 @@ struct TextureSnapshot {
 }
 
 impl State {
+    /// The rename Save would send: the name typed in the title, through
+    /// [`new_name`]; `Ok(None)` when it holds the item's name (or nothing).
+    pub fn renamed(&self, world: &World) -> Result<Option<String>, String> {
+        match (&self.draft, &self.name) {
+            (Some(draft), Some(typed)) => new_name(current_name(world, draft), typed),
+            _ => Ok(None),
+        }
+    }
+
+    /// [`unsaved`] for this editor's draft and typed name.
+    pub fn unsaved(&self, world: &World) -> bool {
+        self.draft.as_ref().is_some_and(|draft| unsaved(world, draft, self.name.as_deref()))
+    }
+
     pub fn open_item(&mut self, world: &mut World, item: Uuid) -> Option<NetCommand> {
         self.dismiss_picker();
-        if self.draft.as_ref().is_some_and(|draft| draft.pending.is_some() || draft.dirty()) {
+        if self.draft.as_ref().is_some_and(|draft| draft.pending.is_some()) || self.unsaved(world) {
             self.open = true;
             self.close_confirmation = true;
             return None;
@@ -283,6 +309,8 @@ impl State {
                     original,
                     pending: None,
                 });
+                self.name = None;
+                self.name_edit.end();
                 self.camera_pending = true;
                 self.changed(world);
             }
@@ -336,6 +364,8 @@ impl State {
         self.draft = None;
         self.close_confirmation = false;
         self.close_after_save = false;
+        self.name = None;
+        self.name_edit.end();
         self.copy_name = None;
         self.picker.open = false;
         self.picker_slot = None;
@@ -538,9 +568,14 @@ impl State {
         if self.picker_slot.is_some() {
             return None;
         }
+        // Save renames the item in place (LLPanelEditWearable::saveChanges
+        // passes the name field to saveWearable); Save As copies it under
+        // the name asked for and leaves the original's (saveWearableAs).
+        let rename = if name.is_some() { Ok(None) } else { self.renamed(world) };
+        let unsaved = self.unsaved(world);
         let draft = self.draft.as_mut()?;
         let valid = if name.is_some() {
-            draft.can_copy(world) && (draft.can_modify(world) || !draft.dirty())
+            draft.can_copy(world) && (draft.can_modify(world) || !unsaved)
         } else {
             draft.can_modify(world)
         };
@@ -552,6 +587,17 @@ impl State {
             self.message = aurora_i18n::tr!("wearable-save-denied").into();
             return None;
         }
+        let rename = match rename {
+            Ok(Some(_)) if !can_rename(world, draft) => {
+                self.message = aurora_i18n::tr!("wearable-save-denied").into();
+                return None;
+            }
+            Ok(rename) => rename,
+            Err(reason) => {
+                self.message = reason;
+                return None;
+            }
+        };
         if draft
             .edited
             .textures
@@ -561,6 +607,9 @@ impl State {
             self.message = aurora_i18n::tr!("wearable-texture-not-material").into();
             return None;
         }
+        // A rename leaves the asset's own name as it was: saveWearable copies
+        // the worn wearable without a new name (LLWearableList::createCopy,
+        // indra/newview/llwearablelist.cpp) and gives it to the item only.
         let data = match draft.edited.encode(name.as_deref().unwrap_or(&current.name)) {
             Ok(data) => data,
             Err(_) => {
@@ -576,6 +625,7 @@ impl State {
             item: Box::new(current.clone()),
             data,
             copy_name: name,
+            rename,
         })
     }
 
@@ -597,6 +647,9 @@ impl State {
                 draft.original = draft.edited.clone();
                 self.preview.cache(item.id, item.asset_id, draft.edited.clone());
                 world.inventory.add_items(vec![item]);
+                // the title shows the name the grid read back
+                self.name = None;
+                self.name_edit.end();
                 self.copy_name = None;
                 self.message = aurora_i18n::tr!("wearable-saved").into();
                 if old != new || self.close_after_save {
