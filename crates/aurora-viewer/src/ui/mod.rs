@@ -167,6 +167,7 @@ pub mod script_queue;
 pub mod scripts;
 pub mod scroll_area;
 pub mod search;
+pub mod search_words;
 pub mod second_camera;
 pub mod shader_notice;
 pub mod shape;
