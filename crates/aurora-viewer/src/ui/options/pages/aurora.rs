@@ -6,7 +6,7 @@
 
 use super::super::cx::{Cx, F, field};
 use crate::build::MoveHologram;
-use crate::settings::{ChatStyle, DestinationsStyle, NotificationsStyle, PhotoWindowStyle, PlateStyle, Settings, WorldMapStyle};
+use crate::settings::{ChatStyle, DestinationsStyle, NotificationsStyle, PhotoWindowStyle, Settings, WorldMapStyle};
 use crate::theme::Palette;
 use crate::world::beams::Style as BeamStyle;
 use crate::world::lookat::{Aim, Style};
@@ -387,32 +387,6 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     tr!("ui-options-aurora-classic"),
                     &field!(classic_name_tags),
                 );
-                // the plates' own look, right under the choice of plates (not
-                // behind a cog), hidden under the classic tags it means nothing to
-                let classic_tags = cx.s.classic_name_tags;
-                cx.conditional(!classic_tags, |cx| {
-                    cx.wide().choice(
-                        tr!("ui-options-aurora-plate-style"),
-                        tr!("ui-options-aurora-plate-style-help"),
-                        &field!(plate_style),
-                        &[
-                            (PlateStyle::Plates, tr!("ui-options-aurora-plate-style-full"), true),
-                            (PlateStyle::Icon, tr!("ui-options-aurora-plate-style-icon"), false),
-                            (PlateStyle::Name, tr!("ui-options-aurora-plate-style-name"), false),
-                        ],
-                    );
-                    cx.combo(
-                        tr!("ui-options-aurora-plate-style-friends"),
-                        tr!("ui-options-aurora-plate-style-friends-help"),
-                        &field!(plate_style_friends),
-                        &[
-                            (None, tr!("ui-options-aurora-plate-style-friends-same")),
-                            (Some(PlateStyle::Plates), tr!("ui-options-aurora-plate-style-full")),
-                            (Some(PlateStyle::Icon), tr!("ui-options-aurora-plate-style-icon")),
-                            (Some(PlateStyle::Name), tr!("ui-options-aurora-plate-style-name")),
-                        ],
-                    );
-                });
                 cx.wide().choice(
                     tr!("ui-options-aurora-look-at"),
                     tr!("ui-options-aurora-look-at-help"),

@@ -62,7 +62,6 @@ pub fn tabs(page: Page) -> Vec<&'static str> {
         ],
         Page::Avatars => vec![
             aurora_i18n::tr!("ui-options-tab-name-tags"),
-            aurora_i18n::tr!("ui-options-names"),
             aurora_i18n::tr!("ui-options-look-at-targets"),
             aurora_i18n::tr!("ui-options-aurora-animations"),
         ],

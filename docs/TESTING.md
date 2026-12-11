@@ -1432,7 +1432,7 @@ when unfocused") is ignored during a screenshot.
 
   `auto-ik-budget` exercises the saved control with no benchmark override:
   five at frame 600, zero at 900, twelve at 1100 and five at 1300. Combine
-  with `AURORA_DEMO_OPTIONS=avatars/3:cogs`, `AURORA_DEMO_CROWD=60`,
+  with `AURORA_DEMO_OPTIONS=avatars/2:cogs`, `AURORA_DEMO_CROWD=60`,
   `AURORA_DEMO_FEET=opaque`, `AURORA_PROFILE=1` and capture 700/1000/1200/1400
   in English and French. The control must be integral, enabled with Aurora
   placement, searchable and reset to five with the Avatars page. Calibration
@@ -4556,7 +4556,7 @@ correction-height limit.
 `steps-range-reach-front` uses a 0.9 m upper support: the saved correction
 limit starts at 0.4 m, then changes to 1 m at frame 900. Compare frames 850
 and 950, and inspect the live slider in Preferences › Aurora › Animations
-(`AURORA_DEMO_OPTIONS=avatars/3`). Feet and body must respect the limit;
+(`AURORA_DEMO_OPTIONS=avatars/2`). Feet and body must respect the limit;
 supports beyond it may remain out of reach. Ordinary modes use 0.4 m.
 `steps-rise-front-lift` must retain this height while either foot lifts and
 replants. An intentional crouch (normal downward control) must retain its
@@ -8520,7 +8520,7 @@ failure. Grid validation and any paid upload are performed by the human.
     with no page of their own. "Show again" stays greyed while nothing is
     dismissed; dismiss the driver warning on the login screen or skip an
     update first to see it bring the notice back.
-  - `group-titles` on `avatars/1`: reveals the group-title dropdown with
+  - `group-titles` on `avatars/0`: reveals the group-title dropdown with
     All except mine selected. The separate hide-own-title switch is absent;
     check None / Only mine / All except mine / All and the French labels.
   - `recent` on `inventory`: reveals "Recent tab shows" behind the Recent

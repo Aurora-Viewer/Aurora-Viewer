@@ -22304,7 +22304,7 @@ impl ApplicationHandler for App {
                 if value.split(':').nth(1) == Some("animations-sync") {
                     self.settings.synchronize_animations = true;
                 }
-                if value == "avatars/1:group-titles" {
+                if value == "avatars/0:group-titles" {
                     self.settings.group_titles = crate::world::names::GroupTitles::AllExceptMine;
                 }
                 if value == "inventory:recent-period" {

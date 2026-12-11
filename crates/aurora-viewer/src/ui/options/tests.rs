@@ -536,8 +536,10 @@ fn a_setting_has_one_page() {
         // the colored sky ambient and order-independent transparency:
         // Graphics, and Aurora with the other differences from the Legacy
         // Viewer;
-        // inventory delete confirm: Confirmations and Inventory (#2344)
-        if path == "keybinds" || path == "colored_sky_ambient" || path == "inventory.confirm_delete" {
+        // inventory delete confirm: Confirmations and Inventory (#2344);
+        // plates or classic name tags: Avatars › Name tags, and Aurora with
+        // the other differences from the Legacy Viewer
+        if path == "keybinds" || path == "colored_sky_ambient" || path == "inventory.confirm_delete" || path == "classic_name_tags" {
             continue;
         }
         let elsewhere: Vec<_> = paths
@@ -926,30 +928,42 @@ fn group_titles_are_chosen_in_one_dropdown_and_reset_together() {
     use crate::world::names::GroupTitles;
 
     let mut frames = Frames::new();
+    // the names share the Name tags tab: a screen tall enough for it all
+    frames.screen_size = egui::vec2(1280.0, 2400.0);
     let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
     let mut texts = Vec::new();
     for _ in 0..3 {
-        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Avatars, 1, Vec::new());
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Avatars, 0, Vec::new());
     }
     let paths = collected();
     assert_eq!(paths.iter().filter(|(_, path)| path == "group_titles").count(), 1);
     assert!(!paths.iter().any(|(_, path)| path == "hide_own_group_title"));
-    for mode in [GroupTitles::AllExceptMine, GroupTitles::Mine, GroupTitles::None, GroupTitles::All] {
-        let at = texts
+    // "All" and "None" are also other drop-downs' words on the same tab
+    // (Badges on plates): the one nearest the Group titles row
+    let row = texts
+        .iter()
+        .find(|t| t.source == aurora_i18n::tr!("ui-options-group-titles"))
+        .expect("group titles row")
+        .rect
+        .center();
+    let nearest = |texts: &[crate::ui::widgets::elide_tests::Text], label: &str, near: egui::Pos2| {
+        texts
             .iter()
-            .find(|t| t.source == s.group_titles.label())
-            .expect("selected title mode")
-            .rect
-            .center();
+            .filter(|t| t.source == label)
+            .min_by(|a, b| a.rect.center().distance(near).total_cmp(&b.rect.center().distance(near)))
+            .map(|t| t.rect.center())
+    };
+    for mode in [GroupTitles::AllExceptMine, GroupTitles::Mine, GroupTitles::None, GroupTitles::All] {
+        let at = nearest(&texts, s.group_titles.label(), row).expect("selected title mode");
         for events in click(at) {
-            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Avatars, 1, events);
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Avatars, 0, events);
         }
         for choice in GroupTitles::ALL {
             assert!(texts.iter().any(|t| t.source == choice.label()), "dropdown offers {choice:?}");
         }
-        let at = texts.iter().find(|t| t.source == mode.label()).expect("title choice").rect.center();
+        let at = nearest(&texts, mode.label(), at).expect("title choice");
         for events in click(at) {
-            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Avatars, 1, events);
+            texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Avatars, 0, events);
         }
         assert_eq!(s.group_titles, mode);
         assert!(r.changed);
