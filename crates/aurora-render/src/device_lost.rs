@@ -480,14 +480,6 @@ impl DeviceLost {
         }
     }
 
-    /// wgpu just handed over its news of finished work, in a poll that
-    /// began at `began`: see [`Work::checked`].
-    fn checked(&self, began: Instant) {
-        if let Ok(mut w) = self.work.lock() {
-            self.news(&mut w, began);
-        }
-    }
-
     /// News of finished work from a call that began at `began`, unless the
     /// loss is marked: wgpu rejects a submit on a lost device before it
     /// reads the GPU's progress, and keeps that error from the device's
@@ -597,47 +589,60 @@ impl DeviceLost {
         if self.get() {
             return None;
         }
+        self.timed_poll(poll, Instant::now, |poll| poll_guarded(device, poll))
+    }
+
+    /// [`DeviceLost::poll_with`]'s record around `run`, its poll, timed on
+    /// `clock`: the newest submission whose submit had returned is read
+    /// before the poll begins, for [`DeviceLost::polled`].
+    fn timed_poll(
+        &self,
+        poll: wgpu::PollType,
+        clock: impl Fn() -> Instant,
+        run: impl FnOnce(wgpu::PollType) -> Option<Result<wgpu::PollStatus, wgpu::PollError>>,
+    ) -> Option<Result<wgpu::PollStatus, wgpu::PollError>> {
         let timeout = match &poll {
             wgpu::PollType::Wait { timeout, .. } => *timeout,
             wgpu::PollType::Poll => None,
         };
         let returned = self.work.lock().ok().and_then(|w| w.returned);
-        let began = Instant::now();
-        let result = poll_guarded(device, poll);
-        let now = Instant::now();
-        self.polled(result.as_ref(), began, timeout, now);
-        if matches!(result, Some(Ok(wgpu::PollStatus::QueueEmpty))) {
-            self.emptied(returned, now);
-        }
+        let began = clock();
+        let result = run(poll);
+        self.polled(result.as_ref(), returned, began, timeout, clock());
         result
-    }
-
-    /// A poll found wgpu's queue empty: every submission it had when the
-    /// poll began is done (wgpu-core 30 `Device::maintain` returns
-    /// `QueueEmpty` once no submission is left active), `returned` and the
-    /// ones before it among them. Their callbacks may not have run yet: the
-    /// frame generation pacer's poll can take them off the queue and run
-    /// them later, on its own thread. Not once the loss is marked
-    /// ([`DeviceLost::news`]).
-    fn emptied(&self, returned: Option<Submission>, now: Instant) {
-        let Some(submission) = returned else {
-            return;
-        };
-        if let Ok(mut w) = self.work.lock()
-            && !self.get()
-        {
-            w.finished(submission, now);
-        }
     }
 
     /// What a poll that began at `began` and returned at `now` tells: the
     /// loss when it gave `None`, news of the work when it read the GPU's
-    /// progress ([`poll_read_progress`], [`read_at`]).
-    fn polled(&self, result: Option<&Result<wgpu::PollStatus, wgpu::PollError>>, began: Instant, timeout: Option<Duration>, now: Instant) {
-        match result {
-            None => self.set_by("wait"),
-            Some(r) if poll_read_progress(r) => self.checked(read_at(r, began, timeout, now)),
-            Some(_) => {}
+    /// progress ([`poll_read_progress`], [`read_at`]). One that found wgpu's
+    /// queue empty also saw done every submission it had when it began
+    /// (wgpu-core 30 `Device::maintain` returns `QueueEmpty` once no
+    /// submission is left active): `returned`, the newest whose submit had
+    /// returned, and the ones before it, though their callbacks may not
+    /// have run yet (the frame generation pacer's poll can take them off
+    /// the queue and run them later, on its own thread). Both under one
+    /// lock, so the line of a loss never reads the news without the work it
+    /// saw finished; neither once the loss is marked ([`DeviceLost::news`]).
+    fn polled(
+        &self,
+        result: Option<&Result<wgpu::PollStatus, wgpu::PollError>>,
+        returned: Option<Submission>,
+        began: Instant,
+        timeout: Option<Duration>,
+        now: Instant,
+    ) {
+        let r = match result {
+            None => return self.set_by("wait"),
+            Some(r) if poll_read_progress(r) => r,
+            Some(_) => return,
+        };
+        if let Ok(mut w) = self.work.lock() {
+            self.news(&mut w, read_at(r, began, timeout, now));
+            if let (Ok(wgpu::PollStatus::QueueEmpty), Some(submission)) = (r, returned)
+                && !self.get()
+            {
+                w.finished(submission, now);
+            }
         }
     }
 }
@@ -1444,13 +1449,14 @@ mod tests {
         assert_eq!(checked(&lost), Some(news));
         // a timed-out wait read the work at its end
         let t0 = news + ms(10);
-        lost.polled(Some(&Err(wgpu::PollError::Timeout)), t0, Some(ms(100)), t0 + ms(101));
+        lost.polled(Some(&Err(wgpu::PollError::Timeout)), None, t0, Some(ms(100)), t0 + ms(101));
         assert_eq!(checked(&lost), Some(t0 + ms(100)));
         // older news, of a poll or a submit, moves nothing back; an error before the read is none
-        lost.polled(Some(&Ok(wgpu::PollStatus::Poll)), t0, None, t0 + ms(1));
+        lost.polled(Some(&Ok(wgpu::PollStatus::Poll)), None, t0, None, t0 + ms(1));
         lost.queued(first, Some(t0), t0);
         lost.polled(
             Some(&Err(wgpu::PollError::WrongSubmissionIndex(2, 1))),
+            None,
             t0 + ms(200),
             None,
             t0 + ms(201),
@@ -1553,7 +1559,7 @@ mod tests {
         lost.lost.store(true, Ordering::Release);
         let second = lost.submitting(2);
         lost.queued(second, Some(t0 + ms(600)), t0 + ms(601));
-        lost.polled(Some(&Ok(wgpu::PollStatus::Poll)), t0 + ms(700), None, t0 + ms(701));
+        lost.polled(Some(&Ok(wgpu::PollStatus::Poll)), None, t0 + ms(700), None, t0 + ms(701));
         assert_eq!(checked(&lost), Some(t0));
         assert!(
             !lost.work_at_loss().ends_with(GPU_WORK_VERDICTS[4]),
@@ -1577,7 +1583,7 @@ mod tests {
         assert_eq!(returned, Some(second));
         // a third still in its submit when the poll began
         let third = lost.submitting(3);
-        lost.emptied(returned, t0 + ms(10));
+        lost.polled(Some(&Ok(wgpu::PollStatus::QueueEmpty)), returned, t0 + ms(10), None, t0 + ms(10));
         let left = |lost: &DeviceLost| {
             lost.work
                 .lock()
@@ -1587,8 +1593,60 @@ mod tests {
         assert_eq!(left(&lost), vec![third.token]);
         lost.queued(third, Some(t0 + ms(11)), t0 + ms(12));
         lost.lost.store(true, Ordering::Release);
-        lost.emptied(Some(third), t0 + ms(20));
+        lost.polled(Some(&Ok(wgpu::PollStatus::QueueEmpty)), Some(third), t0 + ms(20), None, t0 + ms(20));
         assert_eq!(left(&lost), vec![third.token]);
+    }
+
+    /// A poll's record: its news timed from its start (a timed-out wait's
+    /// from its timeout's end), the work it saw finished only when it found
+    /// the queue empty, and only the work whose submit had returned before
+    /// it began.
+    #[test]
+    fn a_poll_is_timed_from_its_start_and_empties_only_an_empty_queue() {
+        use std::cell::Cell;
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let left = |lost: &DeviceLost| {
+            lost.work
+                .lock()
+                .map(|w| w.outstanding.iter().map(|(s, _)| s.token).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        let checked = |lost: &DeviceLost| lost.work.lock().ok().and_then(|w| w.checked);
+        // the clock reads the start, then the end 600 ms later
+        let clock = |times: [Instant; 2]| {
+            let next = Cell::new(0);
+            move || {
+                let at = times[next.get().min(1)];
+                next.set(next.get() + 1);
+                at
+            }
+        };
+        let lost = DeviceLost::default();
+        let first = lost.submitting(1);
+        lost.queued(first, None, t0);
+        for status in [wgpu::PollStatus::Poll, wgpu::PollStatus::WaitSucceeded] {
+            let name = format!("{status:?}");
+            lost.timed_poll(wgpu::PollType::Poll, clock([t0 + ms(10), t0 + ms(610)]), |_| Some(Ok(status)));
+            assert_eq!(checked(&lost), Some(t0 + ms(10)), "{name}");
+            assert_eq!(left(&lost), vec![first.token], "{name}");
+        }
+        lost.timed_poll(
+            wgpu::PollType::Wait {
+                submission_index: None,
+                timeout: Some(ms(100)),
+            },
+            clock([t0 + ms(20), t0 + ms(620)]),
+            |_| Some(Err(wgpu::PollError::Timeout)),
+        );
+        assert_eq!(checked(&lost), Some(t0 + ms(120)));
+        // a submit returning while the poll runs is not among its work
+        let second = lost.submitting(2);
+        lost.timed_poll(wgpu::PollType::Poll, clock([t0 + ms(700), t0 + ms(701)]), |_| {
+            lost.queued(second, None, t0 + ms(700));
+            Some(Ok(wgpu::PollStatus::QueueEmpty))
+        });
+        assert_eq!(left(&lost), vec![second.token]);
     }
 
     /// On the GPU: a submission whose callback never runs (as when the
