@@ -171,6 +171,7 @@ fn only_a_limited_item_goes_into_the_target_contents() {
     let object = w.objects.get(idx).expect("object").full_id;
     tool.on_task_inventory(&w, object, Some(1), Vec::new());
     tool.out.clear();
+    let listed = tool.contents.objects[&object].generation;
     assert_eq!(tool.retain_for_paste(&w, idx, no_transfer), Retain::Done);
     assert!(
         tool.out.iter().any(|c| matches!(
@@ -178,6 +179,10 @@ fn only_a_limited_item_goes_into_the_target_contents() {
             aurora_net::NetCommand::Build(BuildCmd::UpdateTaskInventory { item, .. }) if item.item_id == no_transfer
         )),
         "the item goes into the contents"
+    );
+    assert_ne!(
+        tool.contents.objects[&object].generation, listed,
+        "the Contents list rebuilds its rows for the new item"
     );
     // once there, a second face does not send it again
     tool.out

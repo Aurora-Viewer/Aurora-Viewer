@@ -212,6 +212,10 @@ fn main() -> anyhow::Result<()> {
     // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
     // source checkout: development builds alone
     aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
+    // the network's measurement variables that ask the grid for more than
+    // a Second Life viewer does (AURORA_THROTTLE_MAX_KBPS,
+    // AURORA_FETCH_SLOTS): development builds alone
+    aurora_net::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // without a window: before the crash watcher, the logs and the link
     // hand-off
     if cli::get().uninstall {

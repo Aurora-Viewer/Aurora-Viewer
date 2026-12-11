@@ -1,5 +1,5 @@
 //! Objects fading at the draw distance (Preferences › Graphics, Aurora's own,
-//! off by default): an object that comes within it, or goes past it, does so
+//! on by default): an object that comes within it, or goes past it, does so
 //! over a moment. Firestorm draws it whole or not at all.
 //!
 //! The GPU's culling keeps how much of each face is gone

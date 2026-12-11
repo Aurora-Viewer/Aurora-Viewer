@@ -286,6 +286,8 @@ pub(super) struct Runtime {
     pub(super) reply: Option<Reply>,
     pub(super) outbox: Vec<Action>,
     pub(super) blocked_logged: bool,
+    /// The IMs RLVa's `@recvim` masked (masks.rs).
+    pub(super) masks: super::masks::Masks,
 }
 
 /// The Chat Service history manager of one viewer: one login at a time.
@@ -459,6 +461,28 @@ impl Manager {
     /// `status` 0 for a transport failure, 499 for an unreadable body.
     pub fn on_response(&mut self, id: u64, status: u16, body: Option<Llsd>) {
         self.deliver(id, Reply::Http { status, body });
+    }
+
+    /// The `@recvim` masks' file, read with the state of the same `ticket`
+    /// and given before it, so before any page (`None`: unreadable;
+    /// masks.rs). Another login's is dropped with its state.
+    pub fn masks_loaded(&mut self, ticket: u64, contents: Option<&str>) {
+        if self.rt.running && matches!(self.rt.step, Step::LoadingState(t) if t == ticket) && self.rt.masks.load(contents) {
+            self.save_masks();
+        }
+    }
+
+    /// RLVa's `@recvim` masked an IM from `resident`, received at
+    /// `received` on the grid's clock and shown as `text`: its row will show
+    /// and be kept the same (masks.rs).
+    pub fn note_masked(&mut self, resident: Uuid, received: u32, text: &str) {
+        if self.rt.running && self.rt.masks.note(resident, received, text) {
+            self.save_masks();
+        }
+    }
+
+    pub(super) fn save_masks(&mut self) {
+        self.rt.outbox.push(Action::SaveMasks(self.rt.masks.contents()));
     }
 
     pub fn state_loaded(&mut self, ticket: u64, state: StateLoad) {

@@ -841,7 +841,7 @@ mod tests {
     #[test]
     fn the_shader_keeps_the_constants_of_the_shading() {
         let shader = include_str!("shaders/soft_shadows.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let line = format!("const FILTER_FLOOR: f32 = {};", FILTER_FLOOR);
         assert!(shader.contains(&line), "soft_shadows.wgsl: {line}");
         // the filter of before, whose width the narrow penumbrae fall back to:
@@ -906,13 +906,13 @@ mod tests {
         }
         // the shader holds the same formulas, and every consumer of a sun
         // shadow takes the lift: classic PBR, classic highlights, water
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert!(common.contains("return lit + (nl - lit) * frame_soft().y;"));
         assert!(common.contains("return s + (1.0 - s) * frame_soft().y;"));
         assert!(common.contains("* shadow_lift(shadow), vec3<f32>(0.0), vec3<f32>(10.0)"));
         assert!(common.contains("shadow_lift(shadow_factor(pos,normal"));
-        assert!(include_str!("shaders/env.wgsl").contains("shadow_lift(shadow_factor(in.world_pos"));
-        assert!(include_str!("shaders/object.wgsl").contains("shadow_lift(sh), ll_sun_linear(a)"));
+        assert!(crate::env_wgsl().contains("shadow_lift(shadow_factor(in.world_pos"));
+        assert!(crate::object_wgsl().contains("shadow_lift(sh), ll_sun_linear(a)"));
     }
 
     #[test]
@@ -968,22 +968,22 @@ mod tests {
 
     #[test]
     fn the_shader_texts_hold_the_surface_and_lift_rules() {
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         // a blended face outside the occlusion depth keeps the filter of before
         assert!(common.contains("if (!SOFT_PATH || frame_soft().x < 0.5 || screen_share <= 0.0) {"));
         // the terrain's wet glint takes the lift on a classic sky only (the
         // others have it from `sun_shadow`)
-        assert!(include_str!("shaders/env.wgsl").contains("*select(sh, shadow_lift(sh), is_classic_sky()))*wet;"));
+        assert!(crate::env_wgsl().contains("*select(sh, shadow_lift(sh), is_classic_sky()))*wet;"));
         // the snow cover takes the lift too: its glints and sheen under
         // every sky, its PBR shading (the classic one lifts its own)
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         assert!(env.contains("let lifted = shadow_lift(shade);"));
         assert!(env.contains("* sunlit * lifted * bright;"));
         // and the light through it
         assert!(env.contains("through = base * blue * sunlit * lifted * "));
         assert!(env.contains("sheen = sunlit * lifted * pow("));
         // (the sheen and glints in the snow's tint: white by default)
-        assert!(env.contains("sn, view, world, lifted, clip, false) + (sheen + glint) * tint.rgb + through, world);"));
+        assert!(env.contains("sn, view, world, lifted, clip, false) + (sheen + glint) * tint.rgb + through;"));
         assert!(env.contains("ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through, a);"));
         // the noise is counted from the photo's corner
         assert!(include_str!("shaders/soft_shadows.wgsl").contains("id.xy + p.size.zw"));
