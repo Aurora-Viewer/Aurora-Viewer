@@ -984,20 +984,22 @@ fn demo_end(code: u32) -> ! {
 /// LLAppViewer::fastQuit).
 ///
 /// On Windows the same once the graphics card was lost or stalled in this
-/// process ([`CARD_TROUBLED`]): after a GPU loss, the C runtime's exit
-/// faulted in NVIDIA's shader compiler (nvgpucomp64, below ExitProcess:
-/// a library's detach or a fiber-local storage callback; #6266), and the
-/// report named a native exception in place of the loss. A lost renderer is
-/// let go of without waiting for its pipeline workers (`Renderer`'s drop),
-/// so the compiler may still hold work of a device that is gone (not
-/// checked). Elsewhere, and on
-/// Windows after a session the card never troubled, the result goes back to
-/// `main`.
+/// process ([`CARD_TROUBLED`], or a loss the renderer saw that the app did
+/// not handle yet, `aurora_render::loss_details`): after a GPU loss and a
+/// recovery that failed, the process faulted in NVIDIA's shader compiler
+/// (nvgpucomp64) below the C runtime's exit after `main` returned
+/// (`__scrt_common_main_seh`, then ucrtbase, kernel32 and ntdll; #6266), and
+/// the report named a native exception in place of the loss. Which work the
+/// compiler still held there is not known: a lost renderer is let go of
+/// without waiting for its pipeline workers (`Renderer`'s drop), and the
+/// failed recovery had built a renderer on a device lost again. Elsewhere,
+/// and on Windows after a session the card never troubled, the result goes
+/// back to `main`.
 pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     end_at_once(exit_code(&result));
     #[cfg(windows)]
-    if CARD_TROUBLED.load(Ordering::Relaxed) {
+    if CARD_TROUBLED.load(Ordering::Relaxed) || aurora_render::loss_details().is_some() {
         end_at_once(exit_code(&result));
     }
     #[allow(unreachable_code)]
@@ -1051,8 +1053,10 @@ pub fn end_at_once(code: i32) -> ! {
             TerminateProcess(GetCurrentProcess(), code as u32);
         }
     }
-    // refused on Windows (a security program that hooks it), or another
-    // system: the usual exit, the error already printed
+    // TerminateProcess returned (it failed) on Windows, or another system:
+    // std::process::exit, the error already printed (on Windows
+    // ExitProcess, which skips the program's atexit handlers but not the
+    // libraries' detach)
     #[allow(unreachable_code)]
     {
         std::process::exit(code)
@@ -1124,6 +1128,32 @@ mod tests {
         }
     }
 
+    /// The fiber-local storage callback of the Windows end of `main`'s test
+    /// process, set in its slot there: ExitProcess runs it for the thread
+    /// that ends the process, as it runs the libraries' detach (where #6266
+    /// crashed), and TerminateProcess does not, so its line tells the two
+    /// apart where an `atexit` handler does not (both skip it).
+    #[cfg(windows)]
+    unsafe extern "system" fn on_process_end(_value: *const std::ffi::c_void) {
+        use windows_sys::Win32::{
+            Storage::FileSystem::WriteFile,
+            System::Console::{GetStdHandle, STD_OUTPUT_HANDLE},
+        };
+        const RAN: &[u8] = b"the fiber-local callback ran\n";
+        let mut written = 0;
+        // SAFETY: writes the bytes of a static string to this process's
+        // stdout handle; nothing else of the process is used at its end.
+        unsafe {
+            WriteFile(
+                GetStdHandle(STD_OUTPUT_HANDLE),
+                RAN.as_ptr(),
+                RAN.len() as u32,
+                &mut written,
+                std::ptr::null_mut(),
+            )
+        };
+    }
+
     /// The end of `main` on Windows, in a test process of its own that gets
     /// the way to end in this variable: `calm` (no trouble with the card),
     /// `stalled`, `recovered` and `lost` (each marker the app sets), or
@@ -1133,9 +1163,10 @@ mod tests {
 
     /// After a loss or a stall of the card, the end of `main` on Windows
     /// ends the process without the C runtime's exit (an `atexit` handler
-    /// never runs), with `main`'s exit code and error line and Rust's
+    /// never runs) and without ExitProcess (its fiber-local callbacks never
+    /// run), with `main`'s exit code and error line and Rust's
     /// unended output; with the card never troubled, the result goes back
-    /// to `main` and the exit is the usual one, handler included.
+    /// to `main` and the exit is the usual one, handler and callback included.
     #[cfg(windows)]
     #[test]
     fn after_gpu_trouble_the_end_of_main_skips_the_c_runtime_exit_on_windows() {
@@ -1151,6 +1182,14 @@ mod tests {
         if let Ok(mode) = std::env::var(END_WINDOWS) {
             // SAFETY: a handler with the ABI atexit expects, for this process.
             unsafe { atexit(handler) };
+            // SAFETY: a callback with the ABI FlsAlloc expects, and a value
+            // that is never read (only its callback runs).
+            unsafe {
+                use windows_sys::Win32::System::Threading::{FLS_OUT_OF_INDEXES, FlsAlloc, FlsSetValue};
+                let slot = FlsAlloc(Some(on_process_end));
+                assert_ne!(slot, FLS_OUT_OF_INDEXES, "a fiber-local slot");
+                FlsSetValue(slot, std::ptr::dangling::<u8>().cast());
+            }
             print!("Rust output, no line end");
             match mode.as_str() {
                 "stalled" => gpu_stalled(7, None, false),
@@ -1176,6 +1215,7 @@ mod tests {
             module_path!()
         );
         let test = path.split_once("::").map_or(&*path, |(_, rest)| rest);
+        // (the handler and the fiber-local callback run together, or neither)
         for (mode, code, handler_ran) in [
             ("calm", 5, true),
             ("stalled", 0, false),
@@ -1193,6 +1233,7 @@ mod tests {
             assert_eq!(run.status.code(), Some(code), "{mode}: {out}\n{err}");
             assert!(out.contains("Rust output, no line end"), "{mode}: {out}");
             assert_eq!(out.contains("the exit handler ran"), handler_ran, "{mode}: {out}");
+            assert_eq!(out.contains("the fiber-local callback ran"), handler_ran, "{mode}: {out}");
             assert_eq!(err.contains("Error: the event loop failed"), mode == "lost-error", "{mode}: {err}");
         }
     }
