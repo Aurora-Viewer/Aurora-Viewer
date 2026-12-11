@@ -1222,6 +1222,8 @@ pub struct TextureStreamer {
     decodes: usize,
     /// Memory pressure step (texture_budget.rs), decided in `maintain`.
     pressure: Pressure,
+    /// See `memory_over_budget`.
+    over_budget: bool,
     /// The window in the background long enough to give its textures back
     /// (texture_budget::Background), and its state (`set_window_state`).
     background: texture_budget::Background,
@@ -1679,6 +1681,7 @@ impl TextureStreamer {
             max_decodes: std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).max(2),
             decodes: 0,
             pressure: Pressure::new(Instant::now()),
+            over_budget: false,
             background: texture_budget::Background::default(),
             in_front: true,
             minimized: false,
@@ -2863,7 +2866,7 @@ impl TextureStreamer {
         let dropped = if drops_all {
             (PAUSED_DROPPED, PAUSED_DROPPED)
         } else {
-            texture_budget::dropped(step)
+            texture_budget::dropped_exhausted(step, self.pressure.exhausted())
         };
         let below = texture_budget::dropped(step.saturating_sub(1));
         // the photo quality: every texture in view at full resolution, while
@@ -4221,6 +4224,14 @@ impl TextureStreamer {
         self.background.paused()
     }
 
+    /// The viewer's own memory is over its budget as of the last budget
+    /// pass: past the driver's budget, the pages over their target, or the
+    /// highest pressure step in front. Slow GPU frames then may come from
+    /// the viewer's own spill rather than from another program.
+    pub fn memory_over_budget(&self) -> bool {
+        self.over_budget
+    }
+
     /// Memory budget, a few times a second: what the textures may hold now
     /// and the pressure step for what they hold (texture_budget.rs).
     fn press(&mut self, renderer: &mut Renderer, now: Instant, setting: u64) {
@@ -4260,6 +4271,7 @@ impl TextureStreamer {
             self.target_ramp.update(texture_budget::relieve(target, cap), now)
         });
         let before = self.pressure.step();
+        let extra_before = self.pressure.exhausted();
         // a window behind for a minute or minimised for a second gives its
         // textures back, at once while the memory is short, and takes up
         // again once in front (LLViewerTexture::updateClass,
@@ -4310,7 +4322,9 @@ impl TextureStreamer {
         );
         // (behind: everything the highest step allows, not only what brings
         // the pages under the target)
-        self.to_lower = if self.pressure.held() {
+        // (exhausted too: the highest step did not bring the pages under
+        // the target, so no cap on what the extra levels may lower)
+        self.to_lower = if self.pressure.held() || self.pressure.exhausted() > 0 {
             u64::MAX
         } else {
             texture_budget::lowering_goal(used, live, target)
@@ -4332,6 +4346,16 @@ impl TextureStreamer {
                 self.stats.reduced,
             );
         }
+        let extra = self.pressure.exhausted();
+        if extra != extra_before && step == before {
+            self.passes_at_step = 0;
+            log::info!(
+                "texture memory: extra lowering {extra_before} -> {extra} half levels at pressure {step} ({} MB in pages for a target of {} MB)",
+                used >> 20,
+                target >> 20,
+            );
+        }
+        self.over_budget = crowded || used > target || (step == texture_budget::MAX_PRESSURE && !self.pressure.held());
         self.stats.target_bytes = target;
         self.stats.pressure = step;
         // (the memory short now, not `Background::paused`: that stays set
@@ -5707,6 +5731,131 @@ mod tests {
         assert_eq!(s.pressure.step(), step);
         s.entries.extend(entries.into_iter().map(|(id, e)| (Uuid::from_u128(id), e)));
         s
+    }
+
+    /// `s` at the highest step with the pages still over the target after
+    /// it settled: `extra` more half levels (texture_budget::Pressure).
+    fn exhausted(extra: u8, entries: Vec<(u128, Entry)>) -> TextureStreamer {
+        let mut s = pressed(texture_budget::MAX_PRESSURE, entries);
+        let base = Instant::now() + Duration::from_secs(100);
+        for i in 0..20 {
+            if s.pressure.exhausted() >= extra {
+                break;
+            }
+            s.pressure.update(
+                base + Duration::from_secs(4 * i),
+                texture_budget::Reading {
+                    used: 2,
+                    target: 1,
+                    settled: true,
+                    below: 2,
+                },
+            );
+        }
+        assert_eq!(s.pressure.exhausted(), extra);
+        s
+    }
+
+    /// A 2048 texture seen close, held whole.
+    fn close_large() -> Entry {
+        Entry {
+            need_px: 2048.0,
+            ..large(Some(0))
+        }
+    }
+
+    #[test]
+    fn a_close_texture_is_lowered_further_once_the_highest_step_is_exhausted() {
+        let id = Uuid::from_u128(1);
+        let want_keep = |extra: u8| {
+            let mut s = exhausted(extra, vec![(1, close_large())]);
+            s.recompute_wants();
+            (s.entries[&id].want, s.reductions.clone())
+        };
+        let (plain, listed) = want_keep(0);
+        // the highest step alone leaves a close 2048 texture two levels
+        // down, and what it keeps is where it is the target of the pass
+        let expected = {
+            let s = exhausted(0, vec![(1, close_large())]);
+            wanted(
+                2048.0,
+                Some(5),
+                &s.entries[&id],
+                texture_budget::dropped(texture_budget::MAX_PRESSURE),
+            )
+            .0
+        };
+        assert_eq!(plain, expected);
+        assert!(listed.iter().all(|&(_, keep, _)| keep <= plain));
+        let (more, more_listed) = want_keep(4);
+        assert!(more > plain, "want {more} not coarser than {plain}");
+        assert_eq!(more_listed.first().map(|r| r.1), Some(more.min(5)));
+        // new and reloading textures take the same lower target: want is
+        // what a load is made to
+        let fresh = Entry {
+            decoded: None,
+            gpu_size: (0, 0),
+            ..close_large()
+        };
+        let mut s = exhausted(4, vec![(1, fresh)]);
+        s.recompute_wants();
+        assert_eq!(s.entries[&id].want, more);
+        // the ceiling is the texture's last level
+        let (ceiling, _) = want_keep(texture_budget::MAX_EXHAUSTED);
+        assert!(ceiling >= more && ceiling <= 5);
+    }
+
+    #[test]
+    fn steps_below_the_highest_and_a_pressure_not_exhausted_keep_their_levels() {
+        for step in 0..texture_budget::MAX_PRESSURE {
+            let mut s = pressed(step, vec![(1, close_large())]);
+            let expected = wanted(2048.0, Some(5), &s.entries[&Uuid::from_u128(1)], texture_budget::dropped(step)).0;
+            s.recompute_wants();
+            assert_eq!(s.entries[&Uuid::from_u128(1)].want, expected, "step {step}");
+        }
+    }
+
+    #[test]
+    fn what_pressure_never_lowers_stays_whole_when_exhausted() {
+        let bake = Entry {
+            source: TexSource::Bake { url: String::new() },
+            ..entry(Some(0), 200.0)
+        };
+        let hud = Entry {
+            fixed_px: 600.0,
+            ..entry(Some(0), 0.0)
+        };
+        let ui = entry(Some(0), 200.0);
+        let sculpt = Entry {
+            keep_pixels: true,
+            ..entry(Some(0), 20.0)
+        };
+        let mut s = exhausted(
+            texture_budget::MAX_EXHAUSTED,
+            vec![(1, bake), (2, hud), (3, ui), (4, sculpt), (5, close_large())],
+        );
+        s.ui_wanted.insert(Uuid::from_u128(3));
+        s.recompute_wants();
+        let listed: Vec<_> = s.reductions.iter().map(|r| r.0.as_u128()).collect();
+        assert_eq!(listed, vec![5], "only the object's texture is lowered");
+        assert_eq!(s.entries[&Uuid::from_u128(4)].want, 0, "sculpt maps stay whole");
+        // the HUD keeps the level its fixed size asks
+        assert_eq!(s.entries[&Uuid::from_u128(2)].want, discard_for(1024.0, 600.0, None));
+    }
+
+    #[test]
+    fn the_maximum_resolution_still_queues_what_is_finer_when_exhausted() {
+        let id = Uuid::from_u128(1);
+        for extra in [0, 4] {
+            let mut s = exhausted(extra, vec![(1, large(Some(0)))]);
+            s.set_max_resolution(1024);
+            s.recompute_wants();
+            assert!(
+                s.reductions.iter().any(|r| r.0 == id && r.1 >= 1),
+                "extra {extra}: {:?}",
+                s.reductions
+            );
+        }
     }
 
     /// Alpha mode follows the format, the passes follow the texels: flat

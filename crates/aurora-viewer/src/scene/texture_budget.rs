@@ -79,6 +79,14 @@ pub const MAX_PRESSURE: u8 = 7;
 /// level in view to end at 812 MB.
 const DROPPED: [(u8, u8); MAX_PRESSURE as usize + 1] = [(0, 0), (0, 0), (0, 1), (0, 2), (1, 3), (2, 4), (3, 4), (4, 4)];
 
+/// Half levels that can be added below the highest step's own, when the
+/// textures are still over their target once that step has settled: a
+/// close 2048 texture otherwise keeps its level for ever (the highest step
+/// takes at most two levels under the size on screen), and a dense scene
+/// held far more than a manual budget, the card spilling into system
+/// memory. Not in Firestorm or the Second Life viewer.
+pub const MAX_EXHAUSTED: u8 = 6;
+
 /// A step up needs this long above the target (sEvaluationTimer), a step
 /// down this long since the last change (what the bias takes to fall by
 /// half a level at RenderHighMemMinDiscardDecrement, 0.1 a second).
@@ -107,6 +115,19 @@ pub fn dropped(pressure: u8) -> (f32, f32) {
     let (in_view, away) = DROPPED[pressure.min(MAX_PRESSURE) as usize];
     let divisor = |half_levels: u8| std::f32::consts::SQRT_2.powi(half_levels as i32);
     (divisor(in_view), divisor(away))
+}
+
+/// [`dropped`] with `extra` more half levels in view and out of view, only
+/// at the highest step (the exhausted state of [`Pressure::exhausted`]);
+/// steps 0 to 6 are as [`dropped`] gives them.
+pub fn dropped_exhausted(pressure: u8, extra: u8) -> (f32, f32) {
+    if pressure < MAX_PRESSURE || extra == 0 {
+        return dropped(pressure);
+    }
+    let (in_view, away) = DROPPED[MAX_PRESSURE as usize];
+    let extra = extra.min(MAX_EXHAUSTED);
+    let divisor = |half_levels: u8| std::f32::consts::SQRT_2.powi(half_levels as i32);
+    (divisor(in_view + extra), divisor(away + extra))
 }
 
 /// Bytes of the textures to lower under pressure: what brings the pages
@@ -364,6 +385,11 @@ pub struct Pressure {
     /// The step before the window went to the background, while it is held
     /// at the highest ([`Pressure::hold_max`]).
     held: Option<u8>,
+    /// Half levels added to the highest step while the pages stay over the
+    /// target ([`Pressure::exhausted`]).
+    extra: u8,
+    /// When the step or `extra` last changed.
+    extra_changed: Instant,
 }
 
 impl Pressure {
@@ -373,7 +399,16 @@ impl Pressure {
             over_since: None,
             changed: now,
             held: None,
+            extra: 0,
+            extra_changed: now,
         }
+    }
+
+    /// Half levels taken below the highest step's own: 0 except when the
+    /// textures are still over their target at the highest step, not held
+    /// for a window in the background.
+    pub fn exhausted(&self) -> u8 {
+        self.extra
     }
 
     pub fn step(&self) -> u8 {
@@ -392,6 +427,8 @@ impl Pressure {
             self.held = Some(self.step);
             self.step = MAX_PRESSURE;
             self.changed = now;
+            self.extra = 0;
+            self.extra_changed = now;
             self.over_since = None;
         }
     }
@@ -402,6 +439,8 @@ impl Pressure {
         if let Some(step) = self.held.take() {
             self.step = step;
             self.changed = now;
+            self.extra = 0;
+            self.extra_changed = now;
             self.over_since = None;
         }
     }
@@ -411,7 +450,12 @@ impl Pressure {
     /// still above the target a second after the step was fully applied,
     /// or [`RAISE_UNSETTLED_AFTER`] after it if it never is. Down: under
     /// 90 % of the target for a while, and only if the textures would still
-    /// fit there one step below.
+    /// fit there one step below. At the highest step, still above the target
+    /// once it has settled (or [`RAISE_UNSETTLED_AFTER`] after the last
+    /// change), one or two more half levels each time up to
+    /// [`MAX_EXHAUSTED`] (two when 25 % over); given back one at a time,
+    /// [`LOWER_AFTER`] apart, under 90 % of the target, before the step
+    /// itself falls.
     pub fn update(&mut self, now: Instant, r: Reading) -> u8 {
         if self.held.is_some() {
             return self.step;
@@ -425,10 +469,24 @@ impl Pressure {
             if self.step == 0 || (self.step < MAX_PRESSURE && done && waited) {
                 self.step += 1;
                 self.changed = now;
+                self.extra_changed = now;
+            } else if self.step == MAX_PRESSURE && self.extra < MAX_EXHAUSTED && waited {
+                let since = now.duration_since(self.extra_changed);
+                if (r.settled && since >= RAISE_AFTER) || since >= RAISE_UNSETTLED_AFTER {
+                    let more = if r.used > r.target / 4 * 5 { 2 } else { 1 };
+                    self.extra = (self.extra + more).min(MAX_EXHAUSTED);
+                    self.extra_changed = now;
+                }
             }
         } else {
             self.over_since = None;
-            if self.step > 0 && r.used < free && r.below < free && now.duration_since(self.changed) >= LOWER_AFTER {
+            if self.extra > 0 {
+                if r.used < free && now.duration_since(self.extra_changed) >= LOWER_AFTER {
+                    self.extra -= 1;
+                    self.extra_changed = now;
+                    self.changed = now;
+                }
+            } else if self.step > 0 && r.used < free && r.below < free && now.duration_since(self.changed) >= LOWER_AFTER {
                 self.step -= 1;
                 self.changed = now;
             }
@@ -850,5 +908,114 @@ mod tests {
         // minimised and crowded: at once too
         let mut m = Background::default();
         assert!(m.update(t0, true, true, true));
+    }
+
+    /// A pressure at the highest step since `t0`, the pages over the target.
+    fn at_highest(t0: Instant) -> Pressure {
+        let s = Duration::from_secs;
+        let mut p = Pressure::new(t0);
+        let mut i = 0;
+        while p.step() < MAX_PRESSURE {
+            p.update(t0 + s(2 * i), reading(1100, true, 1200));
+            i += 1;
+        }
+        assert_eq!(p.exhausted(), 0, "nothing extra by the step itself");
+        p
+    }
+
+    #[test]
+    fn extra_half_levels_come_only_at_the_highest_step_while_over_the_target() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut p = Pressure::new(t0);
+        // steps 0 to 6: however long above the target, nothing extra
+        for i in 0..2 * MAX_PRESSURE as u64 {
+            p.update(t0 + s(2 * i), reading(1100, true, 1200));
+            if p.step() < MAX_PRESSURE {
+                assert_eq!(p.exhausted(), 0, "step {}", p.step());
+            }
+        }
+        assert_eq!(p.step(), MAX_PRESSURE);
+        let t = t0 + s(100);
+        let mut p = at_highest(t);
+        // settled and a second since the step: one more half level
+        let ms = Duration::from_millis;
+        assert_eq!(p.update(t + s(40), reading(1100, true, 1200)), MAX_PRESSURE);
+        assert_eq!(p.exhausted(), 1);
+        // not again before a second
+        p.update(t + ms(40_500), reading(1100, true, 1200));
+        assert_eq!(p.exhausted(), 1);
+        // not settled: it waits the three seconds
+        p.update(t + ms(42_900), reading(1100, false, 1200));
+        assert_eq!(p.exhausted(), 1);
+        p.update(t + s(43), reading(1100, false, 1200));
+        assert_eq!(p.exhausted(), 2);
+        // far over (25 %): two at a time, up to the ceiling and no more
+        p.update(t + s(46), reading(1400, true, 1200));
+        assert_eq!(p.exhausted(), 4);
+        for i in 0..10 {
+            p.update(t + s(48 + 2 * i), reading(1400, true, 1200));
+        }
+        assert_eq!(p.exhausted(), MAX_EXHAUSTED);
+    }
+
+    #[test]
+    fn no_extra_half_levels_under_the_target_or_held() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut p = at_highest(t0);
+        for i in 0..10 {
+            p.update(t0 + s(40 + 2 * i), reading(900, true, 900));
+        }
+        assert_eq!(p.exhausted(), 0);
+        // held for a window in the background: none, whatever the readings
+        p.update(t0 + s(100), reading(1100, true, 1200));
+        p.hold_max(t0 + s(101));
+        for i in 0..10 {
+            p.update(t0 + s(102 + 2 * i), reading(2000, true, 2000));
+        }
+        assert_eq!(p.exhausted(), 0);
+        p.release(t0 + s(130));
+        assert_eq!(p.exhausted(), 0);
+    }
+
+    #[test]
+    fn extra_half_levels_are_given_back_slowly_under_90_percent() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut p = at_highest(t0);
+        let t = t0 + s(40);
+        p.update(t, reading(1400, true, 1200));
+        p.update(t + s(2), reading(1400, true, 1200));
+        assert_eq!(p.exhausted(), 4);
+        // under the target but over 90 %: held
+        p.update(t + s(30), reading(950, true, 950));
+        assert_eq!(p.exhausted(), 4);
+        // under 90 %: one at a time, LOWER_AFTER apart, the step stays
+        p.update(t + s(31), reading(800, true, 800));
+        assert_eq!(p.exhausted(), 3);
+        p.update(t + s(33), reading(800, true, 800));
+        assert_eq!(p.exhausted(), 3);
+        for i in 0..3 {
+            p.update(t + s(37 + 5 * i), reading(800, true, 800));
+            assert_eq!(p.step(), MAX_PRESSURE);
+        }
+        assert_eq!(p.exhausted(), 0);
+        // only then the step itself falls, after its own wait
+        assert_eq!(p.update(t + s(46), reading(800, true, 800)), MAX_PRESSURE);
+        assert_eq!(p.update(t + s(52), reading(800, true, 800)), MAX_PRESSURE - 1);
+    }
+
+    #[test]
+    fn exhausted_dropped_adds_to_the_highest_step_only() {
+        let close = |(a, b): (f32, f32), (c, d): (f32, f32)| (a - c).abs() < 1e-3 && (b - d).abs() < 1e-3;
+        for step in 0..MAX_PRESSURE {
+            assert!(close(dropped_exhausted(step, 4), dropped(step)), "step {step}");
+        }
+        assert!(close(dropped_exhausted(MAX_PRESSURE, 0), dropped(MAX_PRESSURE)));
+        // two half levels more: a factor of 2 on top of 4
+        assert!(close(dropped_exhausted(MAX_PRESSURE, 2), (8.0, 8.0)));
+        let ceiling = 4.0 * std::f32::consts::SQRT_2.powi(MAX_EXHAUSTED as i32);
+        assert!(close(dropped_exhausted(MAX_PRESSURE, 99), (ceiling, ceiling)));
     }
 }
