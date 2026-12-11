@@ -457,11 +457,10 @@ impl DeviceLost {
         }
     }
 
-    /// The `queue.submit` of `submission` returned, its news of finished
+    /// The `queue.submit` of `submission` returned at `now`, its news of finished
     /// work handed over if it began at `news` ([`Work::queued`],
     /// [`Work::checked`]).
-    fn queued(&self, submission: Submission, news: Option<Instant>) {
-        let now = Instant::now();
+    fn queued(&self, submission: Submission, news: Option<Instant>, now: Instant) {
         if let Ok(mut w) = self.work.lock() {
             w.queued(submission, now);
             if let Some(began) = news {
@@ -517,15 +516,21 @@ pub fn submit_tracked(
     frame: u64,
     commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
 ) -> wgpu::SubmissionIndex {
-    let submission = lost.submitting(frame);
-    let errors = GPU_ERRORS.load(Ordering::Relaxed);
-    let began = Instant::now();
-    let index = queue.submit(commands);
-    let news = GPU_ERRORS.load(Ordering::Relaxed) == errors && !crate::gpu_alloc::in_scope();
-    lost.queued(submission, news.then_some(began));
+    let (submission, index) = tracked(lost, frame, || queue.submit(commands));
     let lost = lost.clone();
     queue.on_submitted_work_done(move || lost.finished(submission));
     index
+}
+
+/// [`submit_tracked`]'s record around `submit`, its `queue.submit`.
+fn tracked<T>(lost: &DeviceLost, frame: u64, submit: impl FnOnce() -> T) -> (Submission, T) {
+    let submission = lost.submitting(frame);
+    let errors = GPU_ERRORS.load(Ordering::Relaxed);
+    let began = Instant::now();
+    let submitted = submit();
+    let news = GPU_ERRORS.load(Ordering::Relaxed) == errors && !crate::gpu_alloc::in_scope();
+    lost.queued(submission, news.then_some(began), Instant::now());
+    (submission, submitted)
 }
 
 /// The fixed endings of the line of a loss (see [`hang_or_fault`]): the
@@ -569,12 +574,19 @@ impl DeviceLost {
         };
         let began = Instant::now();
         let result = poll_guarded(device, poll);
-        match &result {
+        self.polled(result.as_ref(), began, timeout, Instant::now());
+        result
+    }
+
+    /// What a poll that began at `began` and returned at `now` tells: the
+    /// loss when it gave `None`, news of the work when it read the GPU's
+    /// progress ([`poll_read_progress`], [`read_at`]).
+    fn polled(&self, result: Option<&Result<wgpu::PollStatus, wgpu::PollError>>, began: Instant, timeout: Option<Duration>, now: Instant) {
+        match result {
             None => self.set_by("wait"),
-            Some(r) if poll_read_progress(r) => self.checked(read_at(r, began, timeout, Instant::now())),
+            Some(r) if poll_read_progress(r) => self.checked(read_at(r, began, timeout, now)),
             Some(_) => {}
         }
-        result
     }
 }
 
@@ -1321,6 +1333,48 @@ mod tests {
         w.submitting(102, t0 + ms(522));
         let line = w.at_loss(t0 + ms(523));
         assert!(line.ends_with(GPU_WORK_VERDICTS[4]), "{line}");
+    }
+
+    /// The record a submit and a poll leave: a submit's news timed from
+    /// its start and its entry from its return; a poll's news from when it
+    /// read the progress; no news moves an earlier one back.
+    #[test]
+    fn submits_and_polls_leave_their_times_in_the_record() {
+        // the device's error count is the process's: the GPU tests bump it
+        let _gpu = crate::test_gpu::lock();
+        let ms = Duration::from_millis;
+        let lost = DeviceLost::default();
+        let checked = |lost: &DeviceLost| lost.work.lock().ok().and_then(|w| w.checked);
+        let mut entered = None;
+        let (first, ()) = tracked(&lost, 1, || {
+            entered = Some(Instant::now());
+            std::thread::sleep(ms(2));
+        });
+        let entered = entered.expect("the submit ran");
+        let news = checked(&lost).expect("a submit the device took is news");
+        assert!(news <= entered, "the news is timed from the end of the submit");
+        let entry = lost.work.lock().ok().and_then(|w| w.outstanding.front().map(|(_, at)| *at));
+        assert!(
+            entry.is_some_and(|at| at >= entered + ms(2)),
+            "the entry is timed from before the submit returned"
+        );
+        // a rejected submit is no news
+        let (_, ()) = tracked(&lost, 2, note_gpu_error);
+        assert_eq!(checked(&lost), Some(news));
+        // a timed-out wait read the work at its end
+        let t0 = news + ms(10);
+        lost.polled(Some(&Err(wgpu::PollError::Timeout)), t0, Some(ms(100)), t0 + ms(101));
+        assert_eq!(checked(&lost), Some(t0 + ms(100)));
+        // older news, of a poll or a submit, moves nothing back; an error before the read is none
+        lost.polled(Some(&Ok(wgpu::PollStatus::Poll)), t0, None, t0 + ms(1));
+        lost.queued(first, Some(t0), t0);
+        lost.polled(
+            Some(&Err(wgpu::PollError::WrongSubmissionIndex(2, 1))),
+            t0 + ms(200),
+            None,
+            t0 + ms(201),
+        );
+        assert_eq!(checked(&lost), Some(t0 + ms(100)));
     }
 
     /// A submit the device rejected (a frame for a ray-tracing level never
