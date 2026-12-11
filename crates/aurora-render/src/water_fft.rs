@@ -6,8 +6,9 @@
 //! diamonds; the long swell (water_sea.rs) stays a single refracted train
 //! on top of it.
 //!
-//! The FFTs run on the CPU every frame (one scoped thread per map) and their maps are uploaded
-//! to the bathymetry texture: the shaders and the CPU's samplers (buoyancy,
+//! The CPU runs one FFT job per packed field on a dedicated worker pool.
+//! The resulting maps are uploaded to the bathymetry texture: the shaders
+//! and the CPU's samplers (buoyancy,
 //! contacts, boats) read the very same maps, with no readback from the GPU.
 //!
 //! Each map texel holds, per cascade, the horizontal displacement and the
@@ -504,14 +505,8 @@ impl Ocean {
         // `time`, then its inverse FFT (real fields: A + iB comes back as
         // a + ib)
         // (the lakes' cascade only where some water takes it)
-        let grids: Vec<Option<Vec<C>>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = (0..OCEAN_TILES.len() * 4)
-                .map(|job| (lakes || job / 4 != LAKE).then(|| scope.spawn(move || field(h0, job / 4, job % 4, time, chop, scale))))
-                .collect();
-            jobs.into_iter()
-                .map(|j| j.map(|j| j.join().unwrap_or_else(|_| vec![C::default(); n * n])))
-                .collect()
-        });
+        let grid = |job| (lakes || job / 4 != LAKE).then(|| field(h0, job / 4, job % 4, time, chop, scale));
+        let grids: Vec<Option<Vec<C>>> = run_field_jobs(grid);
         let mut texels = vec![[0.0f32; 4]; OCEAN_TILES.len() * OCEAN_BLOCKS * n * n];
         for (job, grid) in grids.iter().enumerate() {
             let Some(grid) = grid else {
@@ -541,6 +536,31 @@ impl Ocean {
             speed,
         });
         self.maps.clone()
+    }
+}
+
+/// The frame can wait for the sea worker. Keep these FFTs off the shared
+/// frame pool, without starting OS threads for each spectrum.
+fn run_field_jobs<T: Send>(run: impl Fn(usize) -> T + Send + Sync) -> Vec<T> {
+    use rayon::prelude::*;
+    static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
+    let pool = POOL.get_or_init(|| {
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(2).clamp(1, 12));
+        if threads == 1 {
+            return None;
+        }
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .thread_name(|i| format!("aurora-sea-fft-{i}"))
+            .build()
+            .map_err(|err| log::warn!("water sea: cannot start FFT workers, using serial FFTs ({err})"))
+            .ok()
+    });
+    let jobs = 0..OCEAN_TILES.len() * 4;
+    match pool {
+        // Indexed collect keeps the cascade/field order of the serial path.
+        Some(pool) => pool.install(|| jobs.into_par_iter().map(run).collect()),
+        None => jobs.map(run).collect(),
     }
 }
 
@@ -712,10 +732,33 @@ fn field(h0: &[C], c: usize, f: usize, time: f64, chop: f32, scale: f32) -> Vec<
     grid
 }
 
+/// Twiddles for each stage, stored in the range len/2..len. Build them
+/// with the same recurrence as the butterflies used to, preserving roundoff.
+fn inverse_twiddles() -> &'static [C; OCEAN_N] {
+    static TWIDDLES: std::sync::OnceLock<[C; OCEAN_N]> = std::sync::OnceLock::new();
+    TWIDDLES.get_or_init(|| {
+        let mut factors = [C::default(); OCEAN_N];
+        let mut len = 2;
+        while len <= OCEAN_N {
+            let angle = TAU / len as f32;
+            let step = C(angle.cos(), angle.sin());
+            let mut w = C(1.0, 0.0);
+            for factor in &mut factors[len / 2..len] {
+                *factor = w;
+                w = w.mul(step);
+            }
+            len <<= 1;
+        }
+        factors
+    })
+}
+
 /// In-place inverse FFT of a power-of-two length (no 1/n: the spectrum's
 /// amplitudes are already the waves').
 fn inverse_fft(data: &mut [C]) {
     let n = data.len();
+    debug_assert!(n.is_power_of_two() && n <= OCEAN_N);
+    let factors = inverse_twiddles();
     let mut j = 0;
     for i in 1..n {
         let mut bit = n >> 1;
@@ -730,16 +773,14 @@ fn inverse_fft(data: &mut [C]) {
     }
     let mut len = 2;
     while len <= n {
-        let angle = TAU / len as f32;
-        let step = C(angle.cos(), angle.sin());
-        for start in (0..n).step_by(len) {
-            let mut w = C(1.0, 0.0);
-            for k in 0..len / 2 {
-                let a = data[start + k];
-                let b = data[start + k + len / 2].mul(w);
-                data[start + k] = a.add(b);
-                data[start + k + len / 2] = C(a.0 - b.0, a.1 - b.1);
-                w = w.mul(step);
+        let half = len / 2;
+        for block in data.chunks_exact_mut(len) {
+            let (lo, hi) = block.split_at_mut(half);
+            for ((lo, hi), &w) in lo.iter_mut().zip(hi).zip(&factors[half..len]) {
+                let a = *lo;
+                let b = hi.mul(w);
+                *lo = a.add(b);
+                *hi = C(a.0 - b.0, a.1 - b.1);
             }
         }
         len <<= 1;
@@ -795,6 +836,22 @@ mod tests {
         let r = 1.2 * texel;
         let (axis, diagonal) = (foam(c + Vec2::X * r), foam(c + Vec2::ONE.normalize() * r));
         assert!(axis > 0.03 && (axis - diagonal).abs() < 0.25 * axis, "{axis} {diagonal}");
+    }
+
+    #[test]
+    fn the_fft_pool_keeps_the_same_fields_in_the_same_order() {
+        let mut ocean = Ocean::new();
+        ocean.lay(Vec2::X, 12.0, Spectrum::Jonswap, FETCH);
+        for lakes in [false, true] {
+            let grid = |job| (lakes || job / 4 != LAKE).then(|| field(&ocean.h0, job / 4, job % 4, 7.25, 0.8, 1.0));
+            let bits = |grids: Vec<Option<Vec<C>>>| {
+                grids
+                    .into_iter()
+                    .map(|grid| grid.map(|g| g.into_iter().map(|v| [v.0.to_bits(), v.1.to_bits()]).collect::<Vec<_>>()))
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(bits(run_field_jobs(grid)), bits((0..OCEAN_TILES.len() * 4).map(grid).collect()));
+        }
     }
 
     #[test]

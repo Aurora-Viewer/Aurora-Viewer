@@ -24,6 +24,10 @@ const SEA_DIFF_ROW: u32 = OCEAN_ROW + OCEAN_ROWS;
 const _: () = assert!(SEA_DIFF_ROW == 1472);
 pub const SEA_EXTENT: f32 = 512.0;
 const MAX_WATER_IMPULSES: usize = 192;
+
+fn uses_fine_ocean(valid_ground: bool, flags: u32, quality: u8, maps: &crate::water_fft::OceanMaps) -> bool {
+    valid_ground && flags & 1 != 0 && quality > 0 && crate::water_ocean_gpu::valid_spectrum(maps).is_some()
+}
 // Three connected quads per sheet instance; ordinary droplets use the first
 // quad and collapse the others. Counts remain within the shared particle cap.
 pub(crate) const WATER_PARTICLE_VERTICES: u32 = 18;
@@ -1386,14 +1390,13 @@ impl WaterGpu {
             );
         }
         let flags = settings.flags();
-        // the wind sea's finer maps, on the GPU, while the waves are on
-        // (made then: the frame groups take them in place of the placeholder)
-        let ocean_made = valid_ground && flags & 1 != 0 && self.ocean_gpu.is_none();
-        if valid_ground && flags & 1 != 0 {
+        // Low reads only the CPU's maps; don't allocate or upload GPU detail
+        // until a drawable spectrum can replace the placeholder binding.
+        let uses_fine = uses_fine_ocean(valid_ground, flags, settings.quality, &ground.ocean);
+        let ocean_made = uses_fine && self.ocean_gpu.is_none();
+        if uses_fine {
             let ocean = self.ocean_gpu.get_or_insert_with(|| crate::water_ocean_gpu::OceanGpu::new(device));
-            // (not at low quality: the surface keeps the CPU's maps)
             ocean.prepare(queue, &ground.ocean);
-            ocean.ready &= settings.quality > 0;
         } else if let Some(ocean) = &mut self.ocean_gpu {
             ocean.ready = false;
         }
@@ -1689,6 +1692,27 @@ impl WaterGpu {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn fine_ocean_requires_drawable_gpu_detail() {
+        use super::uses_fine_ocean;
+        use crate::water_fft::{FINE_N, FineSpectrum, OceanMaps};
+        use std::sync::Arc;
+
+        let mut maps = OceanMaps::default();
+        assert!(!uses_fine_ocean(true, 1, 1, &maps));
+        maps.fine = Some(Arc::new(FineSpectrum::default()));
+        assert!(!uses_fine_ocean(true, 1, 1, &maps));
+        maps.fine = Some(Arc::new(FineSpectrum {
+            texels: vec![[0.0; 4]; 2 * FINE_N * FINE_N],
+            generation: 1,
+        }));
+        assert!(!uses_fine_ocean(true, 1, 0, &maps));
+        assert!(!uses_fine_ocean(true, 2, 1, &maps));
+        assert!(!uses_fine_ocean(false, 1, 1, &maps));
+        assert!(uses_fine_ocean(true, 1, 1, &maps));
+        assert!(uses_fine_ocean(true, 1, 3, &maps));
+    }
+
     /// The differences read bilinearly are the grid's own, differenced two
     /// cells either side, read bilinearly (`water_fx_sea_at`'s fast way).
     #[test]
