@@ -995,6 +995,7 @@ pub fn demo_mutate(inv: &mut Inventory, agent: Uuid, change: Mutation) -> Result
                     }
                     if body.has("thumbnail") {
                         it.thumbnail = body["thumbnail"]["asset_id"].as_uuid();
+                        it.thumbnail_known = true;
                     }
                     if body.has("flags") {
                         it.flags = body["flags"].as_u32();

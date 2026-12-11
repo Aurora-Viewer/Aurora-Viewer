@@ -373,6 +373,7 @@ mod tests {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             owner_mask: 0x7fffffff,
             last_owner: uuid::Uuid::nil(),

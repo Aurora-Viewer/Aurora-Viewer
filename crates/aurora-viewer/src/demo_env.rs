@@ -326,6 +326,7 @@ pub fn folder_contents(folder_id: Uuid, owner: Uuid) -> Option<FolderContents> {
             everyone_mask: 0,
             next_owner_mask: 0,
             thumbnail: Uuid::nil(),
+            thumbnail_known: false,
             base_mask: 0x7fffffff,
             // "Annan Adored Pink Sky" cannot be transferred: loaded into a
             // day, it asks to make the day no-transfer (SettingsMakeNoTrans)
