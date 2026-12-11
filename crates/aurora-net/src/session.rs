@@ -57,7 +57,8 @@
 //     originally LGPL 2.1 only
 //   [Second Life viewer] llmessage/llmessagetemplate.cpp,
 //   llmessage/lltemplatemessagereader.cpp, llmessage/message.cpp,
-//   newview/llstartup.cpp, newview/llviewermessage.cpp
+//   newview/llagent.cpp, newview/llstartup.cpp, newview/llstatusbar.cpp,
+//   newview/llviewercamera.cpp, newview/llviewermessage.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/lfsimfeaturehandler.cpp, newview/lfsimfeaturehandler.h
@@ -913,6 +914,30 @@ impl Session<'_> {
         self.send(to, &fov, true);
     }
 
+    /// What the Second Life viewer asks once the login region confirmed the
+    /// arrival, and never again at a teleport or a crossing
+    /// (process_agent_movement_complete sends none of it): the L$ balance and
+    /// the groups (llstartup.cpp, STATE_INVENTORY_SEND:
+    /// LLStatusBar::sendMoneyBalanceRequest,
+    /// LLAgent::sendAgentDataUpdateRequest). The economy data only off Second
+    /// Life, as Firestorm (llstartup.cpp, "OpenSim legacy economy support"):
+    /// the Second Life viewer never asks for it. The viewing angle is not
+    /// here: AgentFOV goes to the agent's region when the angle changes and
+    /// at no other time (LLViewerCamera::setView, `NetCommand::SetFov`).
+    fn send_login_requests(&mut self, to: SocketAddr) {
+        let mut balance = MoneyBalanceRequest::default();
+        balance.agent_data.agent_id = self.agent_id();
+        balance.agent_data.session_id = self.session_id();
+        self.send(to, &balance, true);
+        let mut groups = AgentDataUpdateRequest::default();
+        groups.agent_data.agent_id = self.agent_id();
+        groups.agent_data.session_id = self.session_id();
+        self.send(to, &groups, true);
+        if !self.second_life {
+            self.send(to, &EconomyDataRequest::default(), true);
+        }
+    }
+
     fn send_main<M: Msg>(&mut self, msg: &M, reliable: bool) {
         if let Some(a) = self.main {
             self.send(a, msg, reliable);
@@ -933,6 +958,23 @@ impl Session<'_> {
         if self.sims.contains_key(&addr) {
             return;
         }
+
+        // LLWorld::addRegion (Second Life viewer, indra/newview/llworld.cpp):
+        // a region known on another host is removed before the new one is
+        // created, e.g. a neighbour restarted on another simulator. Its old
+        // circuit and event queue would otherwise stay until they time out,
+        // and `sim_for_handle` could answer with the dead one. The agent's
+        // own region is left alone (there removeRegion disconnects).
+        let replaced = self
+            .sims
+            .iter()
+            .find(|(old, sim)| sim.handle == handle && self.main != Some(**old))
+            .map(|(old, _)| *old);
+        if let Some(old) = replaced {
+            log::warn!("region {handle:x} announced on {addr}: its circuit to {old} is closed");
+            self.remove_sim(old);
+        }
+
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
         self.sims.insert(addr, sim);
@@ -5158,6 +5200,12 @@ impl Session<'_> {
         } else if id == KillObject::ID {
             let m: KillObject = pkt.decode()?;
             crate::probe::objects(crate::probe::ObjectKind::Killed, m.object_data.len());
+            let local_ids: Vec<u32> = m.object_data.iter().map(|o| o.id).collect();
+            // gone from the region: out of its cache too, overrides included
+            // (LLViewerRegion::killCacheEntry, #4994)
+            if let Some(c) = self.object_cache.get_mut(from) {
+                c.kill(&local_ids);
+            }
             if crate::worn_trace::enabled() {
                 let handle = self.handle_of(from);
                 let ids = m.object_data.iter().map(|o| o.id);
@@ -5167,7 +5215,7 @@ impl Session<'_> {
                 self.sh,
                 NetEvent::ObjectsKilled {
                     handle: self.handle_of(from),
-                    local_ids: m.object_data.iter().map(|o| o.id).collect(),
+                    local_ids,
                 },
             );
         } else if id == LayerData::ID {
@@ -5542,6 +5590,7 @@ impl Session<'_> {
                 _ => Duration::from_secs(20),
             });
             self.agent_moved = true;
+            let first_arrival = self.regions_visited.is_empty();
             self.regions_visited.insert(m.data.region_handle);
             self.cam_requested_at = None;
             self.far.movement_complete(self.login_arrival, Instant::now());
@@ -5567,16 +5616,9 @@ impl Session<'_> {
                     look_at: m.data.look_at,
                 },
             );
-            let mut r = AgentDataUpdateRequest::default();
-            r.agent_data.agent_id = self.agent_id();
-            r.agent_data.session_id = self.session_id();
-            self.send(from, &r, true);
-            self.send_fov(from);
-            let mut mb = MoneyBalanceRequest::default();
-            mb.agent_data.agent_id = self.agent_id();
-            mb.agent_data.session_id = self.session_id();
-            self.send(from, &mb, true);
-            self.send(from, &EconomyDataRequest::default(), true);
+            if first_arrival {
+                self.send_login_requests(from);
+            }
             self.maybe_send_agent_update(Instant::now());
         } else if id == ChatFromSimulator::ID {
             let m: ChatFromSimulator = pkt.decode()?;
@@ -6373,7 +6415,12 @@ impl Session<'_> {
             sim_access: r.sim_access,
             region_flags: r.region_flags,
             terrain_base: [r.terrain_base0, r.terrain_base1, r.terrain_base2, r.terrain_base3],
-            terrain_detail: [r.terrain_detail0, r.terrain_detail1, r.terrain_detail2, r.terrain_detail3],
+            terrain_detail: crate::types::terrain_detail_or_default([
+                r.terrain_detail0,
+                r.terrain_detail1,
+                r.terrain_detail2,
+                r.terrain_detail3,
+            ]),
             terrain_start_height: [
                 r.terrain_start_height00,
                 r.terrain_start_height01,
@@ -7058,6 +7105,38 @@ mod event_queue_tests {
             assert!(received.is_empty(), "identical voice notification preserves live caches");
             assert!(Arc::ptr_eq(session.agent_parcel.as_ref().unwrap(), &updated));
         }
+    }
+
+    #[tokio::test]
+    async fn a_null_ground_layer_of_the_handshake_keeps_its_default_texture() {
+        use crate::types::DEFAULT_TERRAIN_DETAIL;
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let main = "127.0.0.1:13001".parse().unwrap();
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = shared(crate::EventSender(events));
+        let mut session = two_regions(&sh, sock, main, "127.0.0.1:13002".parse().unwrap());
+        let mut ground = |ids: [Uuid; 4]| {
+            let mut handshake = RegionHandshake::default();
+            let r = &mut handshake.region_info;
+            (r.terrain_detail0, r.terrain_detail1, r.terrain_detail2, r.terrain_detail3) = (ids[0], ids[1], ids[2], ids[3]);
+            received.try_iter().for_each(drop);
+            session.on_region_handshake(main, handshake);
+            received
+                .try_iter()
+                .find_map(|(_, e)| match e {
+                    NetEvent::RegionHandshake(info) => Some(info.terrain_detail),
+                    _ => None,
+                })
+                .expect("the handshake reaches the world")
+        };
+        // some mainland regions: four null ids, the default ground in the Second Life viewer
+        assert_eq!(ground([Uuid::nil(); 4]), DEFAULT_TERRAIN_DETAIL);
+        let own = Uuid::from_u128(0x7e44);
+        assert_eq!(
+            ground([Uuid::nil(), own, Uuid::nil(), own]),
+            [DEFAULT_TERRAIN_DETAIL[0], own, DEFAULT_TERRAIN_DETAIL[2], own]
+        );
+        assert_eq!(ground([own; 4]), [own; 4], "a region's own ground is kept");
     }
 
     #[tokio::test]
@@ -8199,6 +8278,74 @@ mod event_queue_tests {
         assert_eq!(acks(&session), 1);
     }
 
+    /// #5949: the balance and group requests go out once, at the login
+    /// arrival, as the Second Life viewer's STATE_INVENTORY_SEND; a teleport
+    /// or crossing sends none of them, nor AgentFOV. The economy data is asked
+    /// only off Second Life (Firestorm), and only at login.
+    #[tokio::test]
+    async fn the_login_requests_go_out_at_the_first_arrival_only() {
+        // the ids of the messages that reach a simulator within a short wait
+        async fn sent_to(sim: &UdpSocket) -> Vec<aurora_msg::MsgId> {
+            let mut ids = Vec::new();
+            let mut datagram = [0; 1500];
+            while let Ok(Ok((size, _))) = tokio::time::timeout(Duration::from_millis(200), sim.recv_from(&mut datagram)).await {
+                ids.push(parse_packet(&datagram[..size]).expect("datagram").id);
+            }
+            ids
+        }
+        let login_requests = [
+            MoneyBalanceRequest::ID,
+            AgentDataUpdateRequest::ID,
+            EconomyDataRequest::ID,
+            AgentFOV::ID,
+        ];
+        let count = |ids: &[aurora_msg::MsgId], id: aurora_msg::MsgId| ids.iter().filter(|&&sent| sent == id).count();
+        for second_life in [true, false] {
+            let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+            let main = UdpSocket::bind("127.0.0.1:0").await.expect("simulator");
+            let neighbour = UdpSocket::bind("127.0.0.1:0").await.expect("neighbour simulator");
+            let main_addr = main.local_addr().expect("simulator address");
+            let neighbour_addr = neighbour.local_addr().expect("neighbour address");
+            sock.writable().await.expect("socket ready");
+            let (events, _received) = crossbeam_channel::unbounded();
+            let sh = shared(crate::EventSender(events));
+            let mut session = two_regions(&sh, sock, main_addr, neighbour_addr);
+            session.second_life = second_life;
+            let mut bytes = Vec::new();
+            let mut arrive = |session: &mut Session<'_>, from: SocketAddr, handle: u64, sequence: u32| {
+                let mut arrival = AgentMovementComplete::default();
+                arrival.agent_data.agent_id = session.agent_id();
+                arrival.agent_data.session_id = session.session_id();
+                arrival.data.region_handle = handle;
+                bytes.clear();
+                aurora_msg::build_packet(&arrival, sequence, true, false, &[], &mut bytes);
+                session.on_datagram(&bytes, from);
+            };
+
+            // the login arrival: balance and groups, the economy off Second Life
+            arrive(&mut session, main_addr, 10, 1);
+            let login = sent_to(&main).await;
+            assert_eq!(count(&login, MoneyBalanceRequest::ID), 1, "second_life {second_life}");
+            assert_eq!(count(&login, AgentDataUpdateRequest::ID), 1, "second_life {second_life}");
+            assert_eq!(
+                count(&login, EconomyDataRequest::ID),
+                usize::from(!second_life),
+                "second_life {second_life}"
+            );
+            assert_eq!(count(&login, AgentFOV::ID), 0, "second_life {second_life}");
+
+            // a crossing, then a return to the first region: none of them
+            session.set_main(neighbour_addr, String::new());
+            arrive(&mut session, neighbour_addr, 20, 1);
+            session.set_main(main_addr, String::new());
+            arrive(&mut session, main_addr, 10, 2);
+            let later = [sent_to(&neighbour).await, sent_to(&main).await].concat();
+            for id in login_requests {
+                assert_eq!(count(&later, id), 0, "{id:?} after a crossing, second_life {second_life}");
+            }
+        }
+    }
+
     /// process_teleport_finish sends UseCircuitCode to the destination
     /// before CompleteAgentMovement even when LLWorld::addRegion already
     /// knew the region, and process_enable_simulator sends it at every
@@ -8504,6 +8651,41 @@ mod script_dialog_tests {
             let o = &m.object_data[0];
             assert_eq!((o.object_local_id, o.sale_type, o.sale_price), (971, 2, 10));
         }
+    }
+
+    #[tokio::test]
+    async fn a_region_announced_on_a_new_host_replaces_the_old_one() {
+        const HERE: RegionHandle = 10;
+        const NEIGHBOUR: RegionHandle = 20;
+        const SIZE: (u32, u32) = (256, 256);
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let hosts = [
+            UdpSocket::bind("127.0.0.1:0").await.expect("the agent's simulator"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("the neighbour's old host"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("the neighbour's new host"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("another host"),
+        ];
+        let [main_addr, old_addr, new_addr, other_addr] = hosts.each_ref().map(|host| host.local_addr().expect("address"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(main_addr, Sim::new(main_addr, HERE)), (old_addr, Sim::new(old_addr, NEIGHBOUR))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        sock.writable().await.expect("socket ready");
+
+        // the neighbour restarted on another host: one circuit for its handle
+        session.add_sim(new_addr, NEIGHBOUR, SIZE, false);
+        assert!(!session.sims.contains_key(&old_addr), "the old host's circuit is closed");
+        assert_eq!(session.sim_for_handle(NEIGHBOUR), Some(new_addr));
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: NEIGHBOUR }))
+        );
+
+        // the agent's own region is never closed this way
+        session.add_sim(other_addr, HERE, SIZE, false);
+        assert!(session.sims.contains_key(&main_addr));
+        assert_eq!(session.main, Some(main_addr));
     }
 
     /// #2810: AgentUpdate's Far is the draw distance of the viewer's

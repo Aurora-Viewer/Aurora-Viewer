@@ -349,6 +349,8 @@ impl App {
             parts: FrameParts {
                 cpu: cpu_parts,
                 gpu: gpu_parts,
+                gpu_total: self.perf.gpu_total(),
+                gpu_by_pass: self.perf.gpu_by_pass,
                 render_thread: r.render_thread.then_some(self.perf.render_thread_shown),
             },
             memory,
