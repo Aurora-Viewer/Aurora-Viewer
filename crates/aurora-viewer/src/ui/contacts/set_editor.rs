@@ -1135,7 +1135,8 @@ fn replies(ui: &mut egui::Ui, p: &Palette, world: &mut World, st: &mut ContactsU
                 };
                 if enabled {
                     ui.add_space(8.0);
-                    let field = ui.add(
+                    let field = crate::ui::widgets::text_edit(
+                        ui,
                         egui::TextEdit::multiline(&mut texts[i])
                             .desired_rows(2)
                             .desired_width(f32::INFINITY),

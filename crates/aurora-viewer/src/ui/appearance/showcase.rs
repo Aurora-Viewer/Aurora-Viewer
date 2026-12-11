@@ -75,14 +75,14 @@ pub(super) struct State {
     /// "N outfits have no picture yet" closed for this session.
     banner_hidden: bool,
     cache: Option<Cache>,
-    /// The item count of each outfit drawn, until the inventory changes.
+    /// The item count of each outfit drawn, until the outfits change.
     counts: (u64, HashMap<Uuid, usize>),
 }
 
 /// The outfits of the grid and the rail's counts, built again only when the
 /// outfits shown (filter, order, inventory) or the collection change.
 struct Cache {
-    generation: u64,
+    stamp: u64,
     shown: Vec<Uuid>,
     filter: Filter,
     outfits: Vec<Uuid>,
@@ -96,7 +96,7 @@ struct Cache {
 impl State {
     /// The collection's outfits, in the order of `shown` (the window's
     /// outfits, filtered by the search and sorted).
-    fn outfits(&mut self, st_pictures: &mut dyn FnMut(Uuid) -> bool, world: &World, shown: &[Uuid]) -> &Cache {
+    fn outfits(&mut self, st_pictures: &mut dyn FnMut(Uuid) -> bool, world: &World, shown: &[Uuid], stamp: u64) -> &Cache {
         let inv = &world.inventory;
         if let Filter::Folder(id) = self.filter
             && !crate::world::outfit_folders::is_group(inv, id)
@@ -106,7 +106,7 @@ impl State {
         let fresh = self
             .cache
             .as_ref()
-            .is_some_and(|c| c.generation == inv.generation && c.filter == self.filter && c.shown == shown);
+            .is_some_and(|c| c.stamp == stamp && c.filter == self.filter && c.shown == shown);
         if !fresh {
             let favorite = |id: &Uuid| inv.folders.get(id).is_some_and(|f| f.info.favorite);
             let pictured: HashSet<Uuid> = shown.iter().copied().filter(|id| st_pictures(*id)).collect();
@@ -127,7 +127,7 @@ impl State {
             let no_picture_here = outfits.iter().filter(|id| !pictured.contains(id)).count();
             self.cache = Some(Cache {
                 no_picture_here,
-                generation: inv.generation,
+                stamp,
                 shown: shown.to_vec(),
                 filter: self.filter,
                 outfits,
@@ -139,10 +139,10 @@ impl State {
     }
 
     /// How many items the outfit `id` links to.
-    fn item_count(&mut self, inv: &crate::world::inventory::Inventory, id: Uuid) -> usize {
-        let (generation, counts) = &mut self.counts;
-        if *generation != inv.generation {
-            *generation = inv.generation;
+    fn item_count(&mut self, inv: &crate::world::inventory::Inventory, id: Uuid, stamp: u64) -> usize {
+        let (seen, counts) = &mut self.counts;
+        if *seen != stamp {
+            *seen = stamp;
             counts.clear();
         }
         *counts
@@ -226,9 +226,11 @@ pub(super) fn show(
     let radius = ui.visuals().window_corner_radius;
     let face = p.field.gamma_multiply(0.65);
     let (no_picture, favorites, outfits, no_picture_here) = {
+        st.stamps.update(&world.inventory);
+        let stamp = st.stamps.outfits();
         let mut state = std::mem::take(&mut st.showcase_state);
         let mut pictured = |id| !st.outfit_picture(&world.inventory, id).is_nil();
-        let cache = state.outfits(&mut pictured, world, shown);
+        let cache = state.outfits(&mut pictured, world, shown, stamp);
         let out = (cache.no_picture, cache.favorites, cache.outfits.clone(), cache.no_picture_here);
         st.showcase_state = state;
         out
@@ -671,7 +673,9 @@ fn card_ui(
     let name = ui.painter().layout_job(job);
     let name_h = name.size().y;
     ui.painter().galley(egui::pos2(rect.left(), text_top), name, p.ink);
-    let count = st.showcase_state.item_count(inv, id);
+    st.stamps.update(inv);
+    let stamp = st.stamps.outfits();
+    let count = st.showcase_state.item_count(inv, id, stamp);
     let meta = ui
         .painter()
         .layout_no_wrap(aurora_i18n::tr!("workspace-outfit-items", count = count), meta_font(), p.muted);
@@ -1072,9 +1076,11 @@ mod tests {
     fn collection(world: &World, st: &mut AppearanceUi, filter: Filter) -> (Vec<Uuid>, usize, usize) {
         st.showcase_state.filter = filter;
         let shown = st.shown_outfits(&world.inventory);
+        st.stamps.update(&world.inventory);
+        let stamp = st.stamps.outfits();
         let mut state = std::mem::take(&mut st.showcase_state);
         let mut pictured = |id| !st.outfit_picture(&world.inventory, id).is_nil();
-        let cache = state.outfits(&mut pictured, world, &shown);
+        let cache = state.outfits(&mut pictured, world, &shown, stamp);
         let out = (cache.outfits.clone(), cache.favorites, cache.no_picture);
         st.showcase_state = state;
         out
@@ -1132,9 +1138,11 @@ mod tests {
         let scope_of = |world: &World, st: &mut AppearanceUi, filter: Filter| {
             st.showcase_state.filter = filter;
             let shown = st.shown_outfits(&world.inventory);
+            st.stamps.update(&world.inventory);
+            let stamp = st.stamps.outfits();
             let mut state = std::mem::take(&mut st.showcase_state);
             let mut pictured = |id| !st.outfit_picture(&world.inventory, id).is_nil();
-            let cache = state.outfits(&mut pictured, world, &shown);
+            let cache = state.outfits(&mut pictured, world, &shown, stamp);
             let scope = banner_scope(filter, &shown, &cache.outfits, cache.no_picture, cache.no_picture_here);
             let out = (scope.outfits.to_vec(), scope.no_picture, scope.folder);
             st.showcase_state = state;

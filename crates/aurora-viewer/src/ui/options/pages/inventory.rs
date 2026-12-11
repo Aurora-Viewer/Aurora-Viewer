@@ -20,6 +20,9 @@ pub fn page(cx: &mut Cx) {
     use aurora_i18n::tr;
     cx.track(&field!(inventory.filter_defaults));
     cx.track(&field!(inventory.tab_filter_defaults));
+    // with the slots they mark: a reset slot is untouched again, so the
+    // Worn tab starts without links (`InventoryPreferences::start_filters`)
+    cx.track(&field!(inventory.tab_filters_saved));
     cx.group(tr!("ui-options-sorting"), |cx| {
         // as the window's own menu (`Sort::set_by_date`): the order chosen
         // here replaces an explorer column's
