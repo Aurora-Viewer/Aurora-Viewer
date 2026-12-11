@@ -473,8 +473,9 @@ pub(super) struct MenuWindow<'a> {
     /// None: it never leaves the viewer's window; Some(false): it is inside
     /// and can go outside; Some(true): it is outside.
     pub outside: Option<bool>,
-    /// (icon, tooltip) of each of its own buttons.
-    pub actions: Vec<(&'a str, &'a str)>,
+    /// (place in `Floater::actions`, icon, tooltip) of each of its own
+    /// buttons the menu lists.
+    pub actions: Vec<(usize, &'a str, &'a str)>,
     pub help: Option<&'a str>,
     pub closable: bool,
 }
@@ -520,7 +521,7 @@ pub(super) fn menu(ui: &mut egui::Ui, p: &crate::theme::Palette, w: &MenuWindow)
         Some(true) if menu::item(ui, p, super::INSIDE_ICON, aurora_i18n::tr!("common-window-inside")) => pick = Some(Pick::Inside),
         _ => {}
     }
-    for (i, (icon, tip)) in w.actions.iter().enumerate() {
+    for &(i, icon, tip) in &w.actions {
         if menu::item(ui, p, icon, tip) {
             pick = Some(Pick::Action(i));
         }

@@ -21,6 +21,8 @@ struct Fixture {
     details: bool,
     auto_height: bool,
     compact: Option<f32>,
+    /// A size button and another button of the window's own
+    actions: bool,
     body_height: f32,
     open: bool,
     text: String,
@@ -41,6 +43,7 @@ impl Fixture {
             details: false,
             auto_height: false,
             compact: None,
+            actions: false,
             body_height: 180.0,
             open: true,
             text: "kept contents".into(),
@@ -88,6 +91,13 @@ impl Fixture {
                 }
                 if let Some(width) = self.compact {
                     floater = floater.compact_when_minimized(width);
+                }
+                let (mut narrow, mut export) = (false, false);
+                if self.actions {
+                    floater =
+                        floater
+                            .size_action("arrows-minimize", "Compact view", &mut narrow)
+                            .action("file-export", "Export", &mut export);
                 }
                 floater.show(ui.ctx(), &p, &mut self.open, |ui| {
                     self.bodies += 1;
@@ -289,6 +299,57 @@ fn the_outside_button_has_a_gap_from_minimize_and_is_hidden_on_the_bar() {
             assert!(!shown, "no outside button on the minimized bar");
         }
     }
+}
+
+/// A button that widens or narrows the window does nothing visible on the
+/// minimized bar (the window stays minimized): the bar and its right-click
+/// menu leave it out, as they leave out help and reset; the window's other
+/// buttons stay, and so does the size button on a compact view.
+#[test]
+fn the_minimized_bar_leaves_the_size_buttons_out() {
+    let shown = |f: &Fixture, icon: &str| {
+        f.ctx.data(|d| {
+            d.get_temp::<egui::Rect>(egui::Id::unique(("floater_action", "collapse_fixture", icon)))
+                .is_some()
+        })
+    };
+    for compact in [None, Some(220.0)] {
+        let mut f = Fixture::new(false);
+        f.compact = compact;
+        f.actions = true;
+        for _ in 0..4 {
+            f.show(vec![]);
+        }
+        assert!(shown(&f, "arrows-minimize") && shown(&f, "file-export"), "{compact:?}");
+        f.double_click(f.title());
+        assert!(floater_minimized(&f.ctx, "collapse_fixture"), "{compact:?}");
+        f.ctx.data_mut(|d| {
+            for icon in ["arrows-minimize", "file-export"] {
+                d.remove::<egui::Rect>(egui::Id::unique(("floater_action", "collapse_fixture", icon)));
+            }
+        });
+        for _ in 0..4 {
+            f.show(vec![]);
+        }
+        assert!(shown(&f, "file-export"), "the other button stays ({compact:?})");
+        assert_eq!(shown(&f, "arrows-minimize"), compact.is_some(), "{compact:?}");
+    }
+    // the right-click menu keeps each button's place in the window's list
+    let (mut narrow, mut export) = (false, false);
+    let floater = Floater::new("menu_fixture", "Window title", egui::pos2(0.0, 0.0), egui::vec2(440.0, 300.0))
+        .size_action("arrows-minimize", "Compact view", &mut narrow)
+        .action("file-export", "Export", &mut export);
+    let listed = |minimized, compact, outside| -> Vec<usize> {
+        floater
+            .menu_window(minimized, compact, outside)
+            .actions
+            .iter()
+            .map(|a| a.0)
+            .collect()
+    };
+    assert_eq!(listed(false, false, false), [0, 1]);
+    assert_eq!(listed(true, false, false), [1], "the bar's menu");
+    assert_eq!(listed(true, true, false), [0, 1], "a compact view's menu");
 }
 
 /// The toolbar button of a window the app opens itself (issue #2143):
