@@ -21,7 +21,7 @@
 use crate::world::inventory::Inventory;
 use crate::world::landmarks::{Landmarks, Resolved};
 use crate::world::tphistory::HistoryItem;
-use crate::world::worldmap::{RegionLookup, WorldMap};
+use crate::world::worldmap::WorldMap;
 use glam::{DVec3, Vec3};
 use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
@@ -232,7 +232,6 @@ fn nearest_landmark(cells: &HashMap<(i64, i64), Vec<usize>>, landmarks: &[Place]
 pub fn catalog(inv: &Inventory, landmarks: &Landmarks, map: &WorldMap, history: &[HistoryItem], want_assets: bool) -> Catalog {
     let mut cat = Catalog::default();
     let mut cells = HashSet::new();
-    let mut regions = RegionLookup::default();
     // the Landmarks folder first: its item is the one a place shows
     let favorite_items = items_under(inv, FOLDER_FAVORITES);
     let favorites: HashSet<Uuid> = favorite_items.iter().copied().collect();
@@ -260,7 +259,7 @@ pub fn catalog(inv: &Inventory, landmarks: &Landmarks, map: &WorldMap, history: 
             }
             Resolved::Failed => None,
         };
-        let sim = global.and_then(|g| regions.at_global(map, g.x, g.y).map(|(_, s)| (s.name.clone(), s.access)));
+        let sim = global.and_then(|g| map.sim_at_global(g.x, g.y).map(|(_, s)| (s.name.clone(), s.access)));
         if sim.is_none()
             && let Some(g) = global
         {
@@ -308,7 +307,7 @@ pub fn catalog(inv: &Inventory, landmarks: &Landmarks, map: &WorldMap, history: 
     cat.visits.retain(|(i, _)| titles.insert(history[*i].title.clone()));
     for (_, v) in &mut cat.visits {
         if let Some(g) = v.global {
-            match regions.at_global(map, g.x, g.y) {
+            match map.sim_at_global(g.x, g.y) {
                 Some((_, s)) => {
                     v.region.clone_from(&s.name);
                     v.rating = Some(s.access);
