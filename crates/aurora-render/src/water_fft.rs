@@ -76,6 +76,14 @@ pub fn ride_speed(c: usize, speed: f32) -> f32 {
 }
 /// Map blocks per cascade: `disp`, `slope`, `foam`.
 pub const OCEAN_BLOCKS: usize = 3;
+/// The blurred copies of each cascade's displacement (`OceanMaps::mips`):
+/// halved this many times (64 down to 4 texels a side), for the water's
+/// mesh where its cells are coarser than the maps' texels (common.wgsl
+/// `water_fx_ocean_shape`).
+pub const OCEAN_MIPS: usize = 5;
+/// The rows they take per cascade: the copies side by side, the largest
+/// (half the map's side) first.
+pub const OCEAN_MIP_ROWS: usize = OCEAN_N / 2;
 /// The sea's loop (s): every wave's angular frequency is a multiple of
 /// 2π/LOOP (by under 0.007 rad/s), so its phase is that of the time modulo
 /// LOOP, small enough for the GPU's 32-bit floats after hours online, and
@@ -147,6 +155,9 @@ pub struct OceanMaps {
     pub toward: [f32; 2],
     /// The wind's speed (m/s), for the foam riding with the crests.
     pub speed: f32,
+    /// Each cascade's displacement blurred for the water's mesh
+    /// (`displacement_mips`); empty when there are no maps.
+    pub mips: Vec<[f32; 4]>,
 }
 
 /// The GPU's finer maps' initial spectrum: per cascade (the short one at
@@ -529,8 +540,10 @@ impl Ocean {
         }
         self.linger(&mut texels, time, toward, speed);
         pack_fold(&mut texels);
+        let mips = displacement_mips(&texels);
         self.maps = std::sync::Arc::new(OceanMaps {
             texels,
+            mips,
             height,
             scale,
             lake_height: lake_raw * scale,
@@ -542,6 +555,43 @@ impl Ocean {
         });
         self.maps.clone()
     }
+}
+
+/// Each cascade's displacement (its `disp` rows: xyz and ∂Dx/∂y) halved
+/// `OCEAN_MIPS` times, each copy's texel the mean of four of the one
+/// before: for the water's mesh, whose cells grow with the distance and,
+/// read at full detail, caught the short waves at its vertices (common.wgsl
+/// `water_fx_ocean_shape`). Per cascade `OCEAN_MIP_ROWS` rows of `OCEAN_N`
+/// texels; copy `m` (1 to `OCEAN_MIPS`, `OCEAN_N >> m` a side) from column
+/// `OCEAN_N - 2 (OCEAN_N >> m)`. All zero for maps of another size.
+pub fn displacement_mips(texels: &[[f32; 4]]) -> Vec<[f32; 4]> {
+    let n = OCEAN_N;
+    let cascades = OCEAN_TILES.len();
+    let mut out = vec![[0.0f32; 4]; cascades * OCEAN_MIP_ROWS * n];
+    if texels.len() != cascades * OCEAN_BLOCKS * n * n {
+        return out;
+    }
+    for c in 0..cascades {
+        let start = c * OCEAN_BLOCKS * n * n;
+        let mut prev = texels[start..start + n * n].to_vec();
+        let mut side = n;
+        for _ in 0..OCEAN_MIPS {
+            let half = side / 2;
+            let mut next = vec![[0.0f32; 4]; half * half];
+            for y in 0..half {
+                for x in 0..half {
+                    let at = |dx: usize, dy: usize| prev[(2 * y + dy) * side + 2 * x + dx];
+                    let (a, b, d, e) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
+                    let v = std::array::from_fn(|k| 0.25 * (a[k] + b[k] + d[k] + e[k]));
+                    next[y * half + x] = v;
+                    out[(c * OCEAN_MIP_ROWS + y) * n + (n - 2 * half) + x] = v;
+                }
+            }
+            prev = next;
+            side = half;
+        }
+    }
+    out
 }
 
 /// Copies each texel's fold terms (∂Dx/∂x, ∂Dx/∂y, ∂Dy/∂y: `slope`.z,
@@ -766,6 +816,46 @@ fn inverse_fft_2d(grid: &mut [C], n: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Each copy of a cascade's displacement is the mean of the one before,
+    /// side by side in its rows: a wave two texels long averages away in the
+    /// first, a long one stays.
+    #[test]
+    fn the_mesh_s_copies_of_the_displacement_average_the_short_waves_away() {
+        let n = OCEAN_N;
+        let mut texels = vec![[0.0f32; 4]; OCEAN_TILES.len() * OCEAN_BLOCKS * n * n];
+        for y in 0..n {
+            for x in 0..n {
+                let long = (std::f32::consts::TAU * x as f32 / n as f32).sin();
+                let short = if x % 2 == 0 { 1.0 } else { -1.0 };
+                // the second cascade's displacement: a long wave and the
+                // shortest the map holds
+                texels[(OCEAN_BLOCKS * n + y) * n + x] = [long, short, 2.0, 0.5];
+            }
+        }
+        let mips = displacement_mips(&texels);
+        assert_eq!(mips.len(), OCEAN_TILES.len() * OCEAN_MIP_ROWS * n);
+        let at = |c: usize, m: usize, x: usize, y: usize| mips[(c * OCEAN_MIP_ROWS + y) * n + (n - 2 * (n >> m)) + x];
+        for m in 1..=OCEAN_MIPS {
+            let side = n >> m;
+            for x in 0..side {
+                let t = at(1, m, x, side / 2);
+                assert!(
+                    t[1].abs() < 1e-6 && (t[2] - 2.0).abs() < 1e-6 && (t[3] - 0.5).abs() < 1e-6,
+                    "{m} {x}: {t:?}"
+                );
+                // the long wave: its mean over the copy's texel, centred
+                let k = 1usize << m;
+                let mean = (0..k)
+                    .map(|i| (std::f32::consts::TAU * (x * k + i) as f32 / n as f32).sin())
+                    .sum::<f32>()
+                    / k as f32;
+                assert!((t[0] - mean).abs() < 1e-5, "{m} {x}: {} vs {mean}", t[0]);
+            }
+        }
+        assert!(at(0, 1, 3, 3) == [0.0; 4] && at(2, 5, 1, 1) == [0.0; 4]);
+        assert!(displacement_mips(&[]).iter().all(|t| *t == [0.0; 4]));
+    }
 
     /// The foam maps are made texel by texel: a crest's trail is stamped
     /// square by square, and read bilinear its end showed the squares. One
