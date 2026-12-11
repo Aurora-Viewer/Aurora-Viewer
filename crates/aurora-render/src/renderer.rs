@@ -7802,21 +7802,26 @@ impl Backend {
             "water interface depth clamp: {}",
             if hardware_water_depth { "hardware" } else { "portable" }
         );
-        let water = pipe(PipeDesc {
+        let water_pipe = |d: PipeDesc| {
+            fold.note_water(&module, &scene_layout, d);
+            pipe(d)
+        };
+        let [water_label, unclipped_label] = pipeline_fold::WATER_LABELS;
+        let water = water_pipe(PipeDesc {
             cull: None,
             blend: Some(premultiplied()),
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Greater,
             unclipped_depth: hardware_water_depth,
-            ..base("water", "vs_water", "fs_water")
+            ..base(water_label, "vs_water", "fs_water")
         });
         let water_unclipped = (!hardware_water_depth).then(|| {
-            pipe(PipeDesc {
+            water_pipe(PipeDesc {
                 cull: None,
                 blend: Some(premultiplied()),
                 depth_write: false,
                 depth_compare: wgpu::CompareFunction::Greater,
-                ..base("portable water depth clamp", "vs_water_unclipped", "fs_water_unclipped")
+                ..base(unclipped_label, "vs_water_unclipped", "fs_water_unclipped")
             })
         });
         // LLDrawPoolWaterExclusion::render: water wins until a nearer,
@@ -15279,6 +15284,21 @@ impl Backend {
             .fold
             .frame(&self.device, &self.lost, &mut self.pipeline_workers, &fold_words, pipelines_settled);
         let folded = folded.as_deref();
+        // the water's own set (the pass that draws it reads this buffer too)
+        let water_words = pipeline_fold::WaterWords {
+            level: main.cam_up[3],
+            eye: main.camera_pos[2],
+            rain: main.rain[0],
+            rain_look_w: main.rain_look[3],
+        };
+        let folded_water = self.pipelines.fold.frame_water(
+            &self.device,
+            &self.lost,
+            &mut self.pipeline_workers,
+            &fold_words,
+            (!lists.water.is_empty()).then_some(&water_words),
+            pipelines_settled,
+        );
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
@@ -18983,12 +19003,11 @@ impl Backend {
                 pass = begin_scene_b(&mut encoder, &self.targets, "scene b, water on", last, false);
                 bind_mesh(&mut pass, water_group);
             }
-            let water_pipe = self
-                .pipelines
-                .water_unclipped
-                .as_ref()
-                .filter(|_| water_near)
-                .unwrap_or(&self.pipelines.water);
+            let (water_pipe, water_unclipped) = match &folded_water {
+                Some(set) => (&set.water, set.unclipped.as_ref()),
+                None => (&self.pipelines.water, self.pipelines.water_unclipped.as_ref()),
+            };
+            let water_pipe = water_unclipped.filter(|_| water_near).unwrap_or(water_pipe);
             draw(&mut pass, water_pipe, rg.water);
             if water_copy.is_some() {
                 // what follows reads the scene copy of before, as ever

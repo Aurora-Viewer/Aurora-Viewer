@@ -1168,6 +1168,7 @@ struct FogFrame {{camera_pos:vec4<f32>,params:vec4<f32>,water_params:vec4<f32>,w
 var<private> enhanced:bool;
 var<private> fine_wake:f32;
 var<private> reflection:bool;
+const FOLD_WATER_ABOVE: bool = false;
 fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.0 && bit==16u);}}
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
