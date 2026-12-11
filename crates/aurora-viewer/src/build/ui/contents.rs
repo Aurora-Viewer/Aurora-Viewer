@@ -278,6 +278,7 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             selected_row,
             row_height,
         );
+        let pitch = row_height + ui.spacing().item_spacing.y;
         area.show_rows(ui, row_height, total + 1, |ui, rows| {
             let visible = rows.clone();
             for row in rows {
@@ -295,12 +296,23 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
                 && !visible.contains(&(index + 1))
                 && let Some(item) = row_item(tool, object_id, index)
             {
-                let pitch = row_height + ui.spacing().item_spacing.y;
-                let top = ui.max_rect().top() + (index + 1 - visible.start) as f32 * pitch;
+                let top = row_top(ui.max_rect().top(), index + 1, visible.start, pitch);
                 let rect = egui::Rect::from_min_size(egui::pos2(ui.max_rect().left(), top), egui::vec2(ui.max_rect().width(), row_height));
                 ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
                     item_row(ui, p, tool, world, idx, object_id, &item, editable);
                 });
+            }
+            // The faint line along the items, under the root folder:
+            // `egui::Ui::indent` drew it before the rows were virtualized
+            // (as ui/inventory/rows.rs::guides does for the user inventory).
+            if total > 0 && ui.visuals().indent_has_left_vline {
+                let x = ui.max_rect().left() + 0.5 * ui.spacing().indent;
+                let first = row_top(ui.max_rect().top(), 1, visible.start, pitch);
+                let last = row_top(ui.max_rect().top(), total, visible.start, pitch);
+                ui.painter().line_segment(
+                    [egui::pos2(x, first), egui::pos2(x, last + row_height - 2.0)],
+                    ui.visuals().widgets.noninteractive.bg_stroke,
+                );
             }
         });
     });
@@ -350,6 +362,12 @@ pub fn show(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &mut Wo
             }
         }
     }
+}
+
+/// Top of the list's row `row`, from the first row built (`first`, drawn at
+/// `top`) and the rows' pitch. A row before the first one is above it.
+fn row_top(top: f32, row: usize, first: usize, pitch: f32) -> f32 {
+    top + (row as f32 - first as f32) * pitch
 }
 
 /// The item a virtualized row shows, cloned only while its row is built.
@@ -607,6 +625,16 @@ fn new_script_language(ui: &mut egui::Ui, tool: &mut BuildTool, lua: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A row scrolled out by the top is placed above the first row built (a
+    /// renamer there keeps the keyboard), one scrolled out by the bottom
+    /// below it.
+    #[test]
+    fn a_row_out_of_sight_is_placed_from_the_first_row_built() {
+        assert_eq!(row_top(100.0, 10, 10, 20.0), 100.0);
+        assert_eq!(row_top(100.0, 12, 10, 20.0), 140.0);
+        assert_eq!(row_top(100.0, 3, 10, 20.0), -40.0, "above the rows in sight");
+    }
 
     /// The cached order keeps the natural sort, rebuilds on the filter and
     /// on a new listing (generation), so the list does not sort every frame.
