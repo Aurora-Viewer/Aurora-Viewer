@@ -1084,7 +1084,7 @@ fn start_worker<P: Send + 'static>(
 ) -> Option<(Receiver<Option<P>>, JoinHandle<()>)> {
     let (tx, done) = std::sync::mpsc::sync_channel(1);
     session.lock().begin(switches);
-    let mut underway = Underway {
+    let underway = Underway {
         session,
         switches,
         lost,
@@ -1094,10 +1094,7 @@ fn start_worker<P: Send + 'static>(
     };
     std::thread::Builder::new()
         .name("aurora-pipeline-fold".into())
-        .spawn(move || {
-            underway.running = true;
-            underway.made = make();
-        })
+        .spawn(move || underway.run(make))
         .inspect_err(|e| log::warn!("pipeline fold: cannot start the worker, the generic pipelines draw: {e}"))
         .ok()
         .map(|worker| (done, worker))
@@ -1114,6 +1111,13 @@ struct Underway<P, L: Fn() -> bool> {
     running: bool,
     made: Option<P>,
     done: SyncSender<Option<P>>,
+}
+
+impl<P, L: Fn() -> bool> Underway<P, L> {
+    fn run(mut self, make: impl FnOnce() -> Option<P>) {
+        self.running = true;
+        self.made = make();
+    }
 }
 
 impl<P, L: Fn() -> bool> Drop for Underway<P, L> {
