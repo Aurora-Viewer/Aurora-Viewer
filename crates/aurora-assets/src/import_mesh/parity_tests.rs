@@ -369,11 +369,12 @@ fn mesh_import_parity_gltf_bind_turned_from_rest_lands_where_the_file_rests() {
 
 #[test]
 fn mesh_import_parity_gltf_collision_volume_binds_keep_the_volume_rotation() {
-    // LLGLTFLoader::buildOverrideMatrix: a collision volume's rest takes the
-    // translation from the file, then the rotation and scale from
-    // avatar_skeleton.xml, rotation first. A file rigged to a turned volume
-    // (L_FOOT is turned 10 degrees, L_HAND -3, 0, -10) at the viewer's own
-    // rest must land where the file's rest puts it.
+    // LLGLTFLoader::buildOverrideMatrix (Default release 26.4): a collision
+    // volume's rest takes the translation from the file, then the rotation
+    // from avatar_skeleton.xml turned about X, Y, Z in turn, then its scale.
+    // A file rigged to L_FOOT (turned 10 degrees about Y) at the viewer's rest
+    // lands where the file's rest puts it; L_HAND (-3, 0, -10) gets the
+    // release's bind exactly.
     let rig = skeleton();
     let basis = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
     let chains: [&[&str]; 2] = [
@@ -419,14 +420,26 @@ fn mesh_import_parity_gltf_collision_volume_binds_keep_the_volume_rotation() {
         let file_globals = gltf_skin::globals(nodes).expect("global rests");
         let skin = gltf_skin::read(&doc, 0, nodes, &file_globals, basis, &rig, &mut Vec::new()).expect("converted skin");
         let volume = *joints.last().expect("volume");
-        // A point 9 cm out from the volume, toward the toe of a shoe on L_FOOT.
-        let file_rest = rig.joints[volume].world_position() + Vec3::new(0.09, 0.02, 0.01);
-        let viewer_rest = (rig.joints[volume].world * skin.inverse_bind[joints.len() - 1]).transform_point3(file_rest);
+        let support = rig.joints[volume].parent.expect("volume parent");
+        let cv = &rig.joints[volume];
+        let turn = cv.rot_euler_deg * (std::f32::consts::PI / 180.0);
+        let release_rest = rig.joints[support].world
+            * Mat4::from_translation(cv.pos)
+            * Mat4::from_rotation_x(turn.x)
+            * Mat4::from_rotation_y(turn.y)
+            * Mat4::from_rotation_z(turn.z)
+            * Mat4::from_scale(cv.scale);
+        let name = chain.last().expect("volume name");
         assert!(
-            viewer_rest.distance(file_rest) < 0.0001,
-            "{}: {viewer_rest:?} != {file_rest:?}",
-            chain.last().expect("volume name")
+            skin.inverse_bind[joints.len() - 1].abs_diff_eq(release_rest.inverse(), 0.0001),
+            "{name}: bind"
         );
+        if *name == "L_FOOT" {
+            // A point 9 cm out from the volume, toward the toe of a shoe on L_FOOT.
+            let file_rest = cv.world_position() + Vec3::new(0.09, 0.02, 0.01);
+            let viewer_rest = (cv.world * skin.inverse_bind[joints.len() - 1]).transform_point3(file_rest);
+            assert!(viewer_rest.distance(file_rest) < 0.0001, "{name}: {viewer_rest:?} != {file_rest:?}");
+        }
     }
 }
 

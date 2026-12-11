@@ -154,9 +154,18 @@ pub(super) fn read(
             let local = Mat4::from_translation(translation);
             rests[index] = parent_rest * local;
             // A collision volume takes the file's translation but the
-            // skeleton's rotation then scale (LLGLTFLoader::buildOverrideMatrix).
+            // skeleton's rotation then scale (LLGLTFLoader::buildOverrideMatrix,
+            // #5639 in the Default release 26.4). The release turns about X, then
+            // Y, then Z (glm::rotate); develop's f7694d2a1 moves to the skeleton's
+            // mayaQ XYZ order, which differs only for the hand volumes (TASKS.md).
             let rest = if joint.is_collision_volume {
-                support_rest * local * Mat4::from_quat(maya_q_xyz(joint.rot_euler_deg)) * Mat4::from_scale(joint.scale)
+                let turn = joint.rot_euler_deg * (std::f32::consts::PI / 180.0);
+                support_rest
+                    * local
+                    * Mat4::from_rotation_x(turn.x)
+                    * Mat4::from_rotation_y(turn.y)
+                    * Mat4::from_rotation_z(turn.z)
+                    * Mat4::from_scale(joint.scale)
             } else {
                 rests[index]
             };
