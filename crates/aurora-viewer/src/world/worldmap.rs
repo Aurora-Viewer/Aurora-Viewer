@@ -288,6 +288,101 @@ impl Collision {
         let i = (x + y * per_edge) as usize;
         self.bitmap.get(i / 8).is_some_and(|b| b & (1 << (i % 8)) != 0)
     }
+
+    pub fn refusal(&self) -> Refusal {
+        Refusal::of(self.kind, self.use_pass)
+    }
+
+    /// Where a mark for the whole parcel goes, in metres from the region's
+    /// south-west corner: the middle of all its cells when that is on the
+    /// parcel, the middle of its nearest cell otherwise (an L, a ring), so
+    /// that the mark stands on the parcel whatever its shape. `None` for a
+    /// parcel with no cell.
+    pub fn anchor(&self, per_edge: u32) -> Option<(f32, f32)> {
+        let cells = || {
+            (0..per_edge)
+                .flat_map(move |y| (0..per_edge).map(move |x| (x, y)))
+                .filter(move |&(x, y)| self.cell(x, y, per_edge))
+        };
+        let (count, sum_x, sum_y) = cells().fold((0u64, 0u64, 0u64), |(n, sx, sy), (x, y)| {
+            (n + 1, sx + u64::from(x), sy + u64::from(y))
+        });
+        if count == 0 {
+            return None;
+        }
+        // (in cells, from the middle of the first one)
+        let (mx, my) = (sum_x as f32 / count as f32, sum_y as f32 / count as f32);
+        let on_parcel = self.cell((mx + 0.5) as u32, (my + 0.5) as u32, per_edge);
+        let (x, y) = if on_parcel {
+            (mx, my)
+        } else {
+            let away = |&(x, y): &(u32, u32)| (x as f32 - mx).powi(2) + (y as f32 - my).powi(2);
+            let (x, y) = cells().min_by(|a, b| away(a).total_cmp(&away(b)))?;
+            (x as f32, y as f32)
+        };
+        Some(((x + 0.5) * PARCEL_CELL_M, (y + 0.5) * PARCEL_CELL_M))
+    }
+}
+
+/// The side of a cell of the parcel bitmaps (PARCEL_GRID_STEP_METERS).
+const PARCEL_CELL_M: f32 = 4.0;
+
+/// Why the collision parcel refuses the agent
+/// (LLViewerParcelMgr::mCollisionBanned, BA_*). Firestorm tells two cases
+/// apart on the wall (renderCollisionSegments: the pass image when the
+/// parcel sells passes and the agent is only missing from its access list,
+/// the blocked image for the rest) and none on its mini-map
+/// (LLNetMap::renderPropertyLinesForRegion, one color). Aurora tells the
+/// four apart, each with its color and its icon, the same on the wall in
+/// the world (`scene/banlines.rs`) and on the mini-map (`ui/minimap.rs`): a
+/// deliberate difference (the human, 2026-12-11).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Refusal {
+    Banned,
+    Group,
+    List,
+    Pass,
+}
+
+impl Refusal {
+    /// The dark ink drawn over a refusal's color (sRGB): the words of the
+    /// wall's ribbon, the icon of the mini-map's mark.
+    pub const INK: [u8; 3] = [18, 14, 32];
+
+    /// `kind`: 1 banned, 2 not in the group, 3 not on the access list;
+    /// `use_pass`: PF_USE_PASS_LIST.
+    pub fn of(kind: u8, use_pass: bool) -> Self {
+        match kind {
+            1 => Self::Banned,
+            2 => Self::Group,
+            _ if use_pass => Self::Pass,
+            _ => Self::List,
+        }
+    }
+
+    /// Its color (sRGB). Aurora's own, as Firestorm's yellow and green are
+    /// its images': told apart over any scenery and any map tile, whatever
+    /// the interface's theme.
+    pub fn color(self) -> [u8; 3] {
+        match self {
+            Self::Banned => [255, 86, 110],
+            Self::List => [255, 180, 70],
+            Self::Group => [110, 160, 255],
+            Self::Pass => [60, 220, 150],
+        }
+    }
+
+    /// Its icon, by its name in the interface's set (`ui/icons.rs`): the
+    /// ones the interface already has for a block, a group, a lock and a
+    /// pass (Tabler; the filled ones where they exist).
+    pub fn icon(self) -> &'static str {
+        match self {
+            Self::Banned => "ban",
+            Self::Group => "users-group",
+            Self::List => "lock-filled",
+            Self::Pass => "ticket-filled",
+        }
+    }
 }
 
 /// ShowBanLines (0 hidden, 1 on collision, 2 on proximity): how long the
@@ -1267,6 +1362,67 @@ mod tests {
         map.want_named_region(" Ahern ");
         map.want_named_region("ahern");
         assert!(matches!(map.take_commands().as_slice(), [NetCommand::MapNameRequest { name }] if name == "ahern"));
+    }
+
+    const REFUSALS: [Refusal; 4] = [Refusal::Banned, Refusal::Group, Refusal::List, Refusal::Pass];
+
+    #[test]
+    fn the_refusal_follows_the_collision_and_the_pass_list() {
+        assert_eq!(Refusal::of(1, false), Refusal::Banned);
+        // a ban stays a ban on a parcel that sells passes
+        assert_eq!(Refusal::of(1, true), Refusal::Banned);
+        assert_eq!(Refusal::of(2, false), Refusal::Group);
+        assert_eq!(Refusal::of(2, true), Refusal::Group);
+        assert_eq!(Refusal::of(3, false), Refusal::List);
+        // the pass look only when the agent is just missing from the list
+        assert_eq!(Refusal::of(3, true), Refusal::Pass);
+    }
+
+    #[test]
+    fn every_refusal_has_its_own_color_and_its_own_icon() {
+        for (i, a) in REFUSALS.iter().enumerate() {
+            for b in &REFUSALS[i + 1..] {
+                assert_ne!(a.color(), b.color());
+                assert_ne!(a.icon(), b.icon());
+            }
+            // bright enough for the dark ink drawn over it
+            let light = |c: [u8; 3]| c.iter().map(|c| u32::from(*c)).sum::<u32>();
+            assert!(light(a.color()) > 5 * light(Refusal::INK), "{a:?}");
+            // an icon the interface's set has, and the wall's label can draw
+            assert!(crate::ui::icons::svg(a.icon()).is_some(), "{a:?}: {}", a.icon());
+        }
+    }
+
+    /// A collision parcel of a 64-cell region with these cells.
+    fn collision(cells: &[(u32, u32)]) -> Collision {
+        let mut bitmap = vec![0u8; 64 * 64 / 8];
+        for (x, y) in cells {
+            let i = (x + y * 64) as usize;
+            bitmap[i / 8] |= 1 << (i % 8);
+        }
+        Collision {
+            handle: 1,
+            kind: 3,
+            use_pass: true,
+            bitmap,
+            received: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn the_mark_of_a_collision_parcel_stands_on_it() {
+        assert_eq!(collision(&[]).anchor(64), None);
+        assert_eq!(collision(&[(5, 9)]).anchor(64), Some((22.0, 38.0)));
+        assert_eq!(collision(&[(5, 9)]).refusal(), Refusal::Pass);
+        // a rectangle: its middle, between cells when it has an even count
+        let block: Vec<(u32, u32)> = (0..16).flat_map(|y| (48..64).map(move |x| (x, y))).collect();
+        assert_eq!(collision(&block).anchor(64), Some((224.0, 32.0)));
+        // an L: the middle of its cells is off the parcel, so its nearest cell
+        let corner: Vec<(u32, u32)> = (0..10).map(|x| (x, 0)).chain((1..10).map(|y| (0, y))).collect();
+        let parcel = collision(&corner);
+        let (x, y) = parcel.anchor(64).expect("a mark");
+        assert!(parcel.cell((x / 4.0) as u32, (y / 4.0) as u32, 64), "{x}, {y}");
+        assert_eq!((x.rem_euclid(4.0), y.rem_euclid(4.0)), (2.0, 2.0));
     }
 
     fn remote_friend() -> (super::super::World, Uuid) {
