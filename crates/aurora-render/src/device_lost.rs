@@ -14,7 +14,7 @@
 //! session is not reported as a Rust panic (aurora-viewer logging.rs).
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -269,13 +269,14 @@ struct Work {
     /// keeps its own time, so that no unfinished work goes uncounted.
     outstanding: std::collections::VecDeque<(Submission, Instant)>,
     /// The start of the last wgpu call that handed over its news of
-    /// finished work: a `queue.submit` (which polls the device and runs the
-    /// callbacks of the work done, wgpu-core 30 `Queue::submit`) or a poll,
-    /// a timed-out wait included. The call read the GPU's progress after it
-    /// began, so a submission still outstanding after it was really
-    /// unfinished at that time, not only waiting for its news; the time it
-    /// returned would count a call that blocked, or a thread paused in it,
-    /// as the GPU's.
+    /// finished work: a `queue.submit` the device took (which polls the
+    /// device and runs the callbacks of the work done, wgpu-core 30
+    /// `Queue::submit`; a rejected one returns before) or a poll, a
+    /// timed-out wait included, counted from the end of its wait. The call
+    /// read the GPU's progress after it began, so a submission still
+    /// outstanding after it was really unfinished at that time, not only
+    /// waiting for its news; the time it returned would count a call that
+    /// blocked, or a thread paused in it, as the GPU's.
     checked: Option<Instant>,
 }
 
@@ -455,10 +456,23 @@ impl DeviceLost {
     }
 }
 
+/// The device's errors so far, counted by its uncaptured-error handler
+/// (main_thread.rs), which wgpu calls within the call that made the error.
+static GPU_ERRORS: AtomicU64 = AtomicU64::new(0);
+
+/// An error of the device: [`submit_tracked`] then knows a submit it
+/// rejected (a frame for a ray-tracing level never built, rt_levels.rs).
+pub(crate) fn note_gpu_error() {
+    GPU_ERRORS.fetch_add(1, Ordering::Relaxed);
+}
+
 /// `queue.submit` noted for the line of a device loss: the submission is
 /// noted before the call, and the GPU's own news of its end marks it
 /// finished. Every submit of the render thread goes through it: the
-/// frame's, the journal's copies, a skipped frame's uploads.
+/// frame's, the journal's copies, a skipped frame's uploads. A submit
+/// with an error during it is no news of the work: wgpu-core 30 returns
+/// from a rejected one before it reads the GPU's progress (an error of
+/// another thread at the same time only skips one news).
 pub fn submit_tracked(
     lost: &DeviceLost,
     queue: &wgpu::Queue,
@@ -466,22 +480,27 @@ pub fn submit_tracked(
     commands: impl IntoIterator<Item = wgpu::CommandBuffer>,
 ) -> wgpu::SubmissionIndex {
     let submission = lost.submitting(frame);
+    let errors = GPU_ERRORS.load(Ordering::Relaxed);
     let began = Instant::now();
     let index = queue.submit(commands);
-    lost.checked(began);
+    if GPU_ERRORS.load(Ordering::Relaxed) == errors {
+        lost.checked(began);
+    }
     let lost = lost.clone();
     queue.on_submitted_work_done(move || lost.finished(submission));
     index
 }
 
-/// The fixed endings of the line of a loss, in the order of
-/// [`hang_or_fault`]'s cases: the crash report only publishes one of them
-/// (aurora-viewer crash/summary.rs).
-pub const GPU_WORK_VERDICTS: [&str; 4] = [
+/// The fixed endings of the line of a loss (see [`hang_or_fault`]): the
+/// crash report only publishes one of them (aurora-viewer
+/// crash/summary.rs). A new one goes at the end: the reports of older
+/// versions keep theirs.
+pub const GPU_WORK_VERDICTS: [&str; 5] = [
     "a fault found after that frame ended (not a hang)",
     "a hang (the driver reset the card while that frame ran)",
     "a fault in the work of that frame (not a hang)",
     "undecided (a slow frame that faulted, or a hang)",
+    "a hang (the card had finished nothing for 0.5 s or more)",
 ];
 
 /// The line of a loss before any submission.
@@ -507,14 +526,30 @@ impl DeviceLost {
         if self.get() {
             return None;
         }
+        let timeout = match &poll {
+            wgpu::PollType::Wait { timeout, .. } => *timeout,
+            wgpu::PollType::Poll => None,
+        };
         let began = Instant::now();
         let result = poll_guarded(device, poll);
         match &result {
             None => self.set_by("wait"),
-            Some(r) if poll_read_progress(r) => self.checked(began),
+            Some(r) if poll_read_progress(r) => self.checked(read_at(r, began, timeout, Instant::now())),
             Some(_) => {}
         }
         result
+    }
+}
+
+/// When a poll that began at `began` read the GPU's progress: a wait that
+/// timed out read it after waiting its `timeout` out (wgpu-core 30
+/// `Device::maintain` waits on the fence, then reads it), so the work was
+/// still unfinished that much later; no later than `now`, the clocks of a
+/// driver's wait being its own. Any other poll: its start.
+fn read_at(result: &Result<wgpu::PollStatus, wgpu::PollError>, began: Instant, timeout: Option<Duration>, now: Instant) -> Instant {
+    match (result, timeout) {
+        (Err(wgpu::PollError::Timeout), Some(t)) => began.checked_add(t).map_or(began, |end| end.min(now)),
+        _ => began,
     }
 }
 
@@ -546,17 +581,19 @@ const FAULT_WITHIN: Duration = Duration::from_millis(100);
 /// neither: the main thread's own stall warning (STALL_AFTER, 2 s) comes
 /// too late for a hang.
 ///
-/// `stalled` is how long the oldest unfinished submission was known to be
-/// unfinished ([`Work::at_loss`]): past [`HANG_AFTER`] it is a hang too,
-/// however fresh the newest submission. A render thread that goes on
+/// `stalled` is how long the GPU was known to have finished nothing while
+/// a submission waited ([`Work::at_loss`]): from the oldest unfinished
+/// submission, or from the last finish when that came later, to the last
+/// news of the work. Past [`HANG_AFTER`] it is a hang too, however fresh
+/// the newest submission, with an ending of its own that names no frame
+/// (the stuck work came before the newest). A render thread that goes on
 /// submitting while the GPU finishes nothing (a frame's uploads, the
 /// journal's copies) made the newest one a few ms old, and the reports
 /// called such hangs faults: Intel UHD losses with the GPU finishing
 /// nothing for 2 to 23 s before them (#3240). Under it, a stall past
 /// [`FAULT_WITHIN`] leaves the loss undecided, however fresh the newest
 /// submission: the stuck work may have hung or faulted, or the fresh one
-/// faulted. The words of the line do not change: its last finished frame
-/// and age show the stall.
+/// faulted.
 fn hang_or_fault(submitted: Option<(u64, Duration)>, finished: Option<(u64, Duration)>, done: bool, stalled: Duration) -> String {
     let secs = |d: Duration| format!("{:.3} s", d.as_secs_f64());
     let Some((frame, age)) = submitted else {
@@ -570,8 +607,10 @@ fn hang_or_fault(submitted: Option<(u64, Duration)>, finished: Option<(u64, Dura
     // publishes it rebuilt, aurora-viewer crash/summary.rs)
     let verdict = if done {
         GPU_WORK_VERDICTS[0]
-    } else if age >= HANG_AFTER || stalled >= HANG_AFTER {
+    } else if age >= HANG_AFTER {
         GPU_WORK_VERDICTS[1]
+    } else if stalled >= HANG_AFTER {
+        GPU_WORK_VERDICTS[4]
     } else if age < FAULT_WITHIN && stalled < FAULT_WITHIN {
         GPU_WORK_VERDICTS[2]
     } else {
@@ -1078,10 +1117,10 @@ mod tests {
         assert_eq!(
             intel,
             "last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, \
-             a hang (the driver reset the card while that frame ran)"
+             a hang (the card had finished nothing for 0.5 s or more)"
         );
         // an RX 9070 XT at 240 fps: 3 frames queued, nothing finished for 0.739 s
-        assert!(replay(ms(739), ms(4), 3, ms(0)).ends_with(GPU_WORK_VERDICTS[1]));
+        assert!(replay(ms(739), ms(4), 3, ms(0)).ends_with(GPU_WORK_VERDICTS[4]));
         // a fault within a frame stays a fault: 1 frame, lost at once
         assert!(replay(ms(0), ms(0), 1, ms(0)).ends_with(GPU_WORK_VERDICTS[2]));
         // under HANG_AFTER the stall leaves it undecided (an RX 7600 at
@@ -1165,7 +1204,7 @@ mod tests {
         w.checked = Some(t0 + ms(600));
         w.submitting(1000, t0 + ms(600));
         let line = w.at_loss(t0 + ms(601));
-        assert!(line.contains("0.001 s before") && line.ends_with(GPU_WORK_VERDICTS[1]), "{line}");
+        assert!(line.contains("0.001 s before") && line.ends_with(GPU_WORK_VERDICTS[4]), "{line}");
         // the GPU finishes the tracked ones and stops on the first beyond:
         // that one is still counted
         w.finished(sent[OUTSTANDING_MAX - 1], t0 + ms(650));
@@ -1173,7 +1212,7 @@ mod tests {
         w.checked = Some(t0 + ms(1300));
         let newest = w.submitting(1001, t0 + ms(1300));
         let line = w.at_loss(t0 + ms(1301));
-        assert!(line.ends_with(GPU_WORK_VERDICTS[1]), "{line}");
+        assert!(line.ends_with(GPU_WORK_VERDICTS[4]), "{line}");
         w.finished(newest, t0 + ms(1302));
         assert!(w.outstanding.is_empty());
         assert!(w.at_loss(t0 + ms(1303)).ends_with(GPU_WORK_VERDICTS[0]));
@@ -1187,6 +1226,68 @@ mod tests {
         assert!(poll_read_progress(&Ok(wgpu::PollStatus::QueueEmpty)));
         assert!(poll_read_progress(&Err(wgpu::PollError::Timeout)));
         assert!(!poll_read_progress(&Err(wgpu::PollError::WrongSubmissionIndex(2, 1))));
+    }
+
+    /// A wait that timed out read the progress at its end: the work was
+    /// unfinished the whole wait, not only at its start (a 0.1 s frame
+    /// pacing wait, renderer.rs, and a stall it carries past HANG_AFTER).
+    #[test]
+    fn a_timed_out_wait_read_the_work_at_its_end() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let timeout = Err(wgpu::PollError::Timeout);
+        assert_eq!(read_at(&timeout, t0, Some(ms(100)), t0 + ms(101)), t0 + ms(100));
+        // never later than the call's return
+        assert_eq!(read_at(&timeout, t0, Some(ms(100)), t0 + ms(98)), t0 + ms(98));
+        // a poll, or a wait that ended with the work, read it at its start
+        assert_eq!(read_at(&Ok(wgpu::PollStatus::Poll), t0, None, t0 + ms(5)), t0);
+        assert_eq!(read_at(&Ok(wgpu::PollStatus::WaitSucceeded), t0, Some(ms(100)), t0 + ms(40)), t0);
+        // the stall of a frame 0.42 s unfinished, then the wait: a hang
+        let mut w = Work::default();
+        let done = w.submitting(100, t0);
+        w.finished(done, t0);
+        w.submitting(101, t0 + ms(16));
+        w.checked = Some(read_at(&timeout, t0 + ms(421), Some(ms(100)), t0 + ms(522)));
+        w.submitting(102, t0 + ms(522));
+        let line = w.at_loss(t0 + ms(523));
+        assert!(line.ends_with(GPU_WORK_VERDICTS[4]), "{line}");
+    }
+
+    /// A submit the device rejected (a frame for a ray-tracing level never
+    /// built) returns before it reads the GPU's progress: it is no news of
+    /// the work. One the device took is.
+    #[test]
+    fn a_rejected_submit_is_no_news_of_the_work() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        device.on_uncaptured_error(Arc::new(|_: wgpu::Error| note_gpu_error()));
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let (from, to) = (buffer(wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(&from, 0, &to, 0, 16);
+        let copy = encoder.finish();
+        // a buffer destroyed after it was recorded: the device rejects the submit
+        from.destroy();
+        let lost = DeviceLost::default();
+        let errors = GPU_ERRORS.load(Ordering::Relaxed);
+        submit_tracked(&lost, &queue, 1, [copy]);
+        assert!(GPU_ERRORS.load(Ordering::Relaxed) > errors, "the submit was not rejected");
+        assert_eq!(lost.work.lock().map(|w| w.checked).ok(), Some(None));
+        let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
+        submit_tracked(&lost, &queue, 2, [empty]);
+        assert!(lost.work.lock().is_ok_and(|w| w.checked.is_some()));
     }
 
     #[test]

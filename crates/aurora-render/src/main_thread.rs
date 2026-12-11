@@ -714,6 +714,8 @@ impl Renderer {
         let throttle = std::sync::Mutex::new(crate::gpu_alloc::LogThrottle::new(std::time::Duration::from_secs(10)));
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
             let text = error_text(&e);
+            // (a submit rejected is no news of the GPU's work, device_lost.rs)
+            crate::device_lost::note_gpu_error();
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
