@@ -249,6 +249,24 @@ impl App {
             match action {
                 EnvAction::Pick(kind, asset) => self.world.eep.request_local(asset, kind),
                 EnvAction::Shared => {
+                    // LLFloaterEnvironmentAdjust::onButtonReset closes "Personal
+                    // lighting" before it clears the local environment: an open
+                    // one captures any local change that is not its own again
+                    // (onEnvironmentUpdated), so the shared sky would come back
+                    // at once as a frozen personal copy. Same here, for every
+                    // way back to the shared environment (Firestorm and the
+                    // Second Life viewer share that code); the notice is
+                    // Aurora's, so that the closing window is not a surprise.
+                    if self.panels.personal_lighting {
+                        self.panels.personal_lighting = false;
+                        self.lighting_was_open = false;
+                        self.world.notifications.push(
+                            Kind::Info,
+                            aurora_i18n::tr!("common-environment"),
+                            aurora_i18n::tr!("ui-environment-lighting-closed-for-shared"),
+                            Data::None,
+                        );
+                    }
                     self.world.eep.clear_local();
                     self.panels.time_of_day = 0;
                 }
