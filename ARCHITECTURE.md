@@ -4476,8 +4476,9 @@ still distinguishes a deliberate move from pointer jitter or a child control.
 `world/radar.rs` holds the radar of the People window (sweep of the avatars once per second, first
 appearance, crossings reported, regions left behind by a teleport), `ui/people/radar.rs`
 its table (Firestorm's look), its rows, its settings and its options menu; `ui/people/nearby.rs`
-the same list in Aurora's look (rows grouped by chat range, compact density, sort pills, quick
-actions over the row under the pointer), `ui/people/sheet.rs` the sheet of the person held,
+the same list in Aurora's look (rows grouped by chat range, compact density, the counts and the
+sort's menu on one line above the rows, quick actions over the row under the pointer),
+`ui/people/sheet.rs` the sheet of the person held,
 at the right (rights of a friendship, what the radar knows, the avatar menu under "…"; the window
 widens for it before its frame and gives the width back, "Nickname and contact sets"),
 `ui/people/friends.rs`, `groups.rs` (with a group's sheet), `sets.rs`, `recent.rs` and
