@@ -993,7 +993,7 @@ pub fn seed_long_names(inv: &mut Inventory) {
     inv.sort_all();
 }
 
-/// `AURORA_DEMO_INVENTORY=[aurora-]big[:<items>][,recent][,search=<text>][,toggle=<s>][,churn=<ms>][,wear=<ms>][,replace][,menu][,fetch]`:
+/// `AURORA_DEMO_INVENTORY=[aurora-]big[:<items>][,recent][,search=<text>][,toggle=<s>][,churn=<ms>][,wear=<ms>][,replace][,menu][,fetch][,appearance]`:
 /// a big inventory (`seed_big`) to measure what the Inventory window costs,
 /// in Aurora's window with `aurora-big`, in the Legacy one otherwise.
 /// `recent` opens the Recent tab, `search` filters the list, `toggle` opens
@@ -1006,7 +1006,9 @@ pub fn seed_long_names(inv: &mut Inventory) {
 /// every fifty items points to, `menu` holds the item menu open on nine
 /// selected objects. `fetch` loads
 /// the inventory through a simulated AIS server instead of seeding it ready:
-/// `AURORA_DEMO_INVENTORY_FAULT` then injects its failures.
+/// `AURORA_DEMO_INVENTORY_FAULT` then injects its failures. `appearance`
+/// opens the Appearance window instead of the Inventory window, to measure
+/// what it costs on such an inventory.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Big {
     pub items: usize,
@@ -1015,6 +1017,7 @@ pub struct Big {
     pub toggle: f32,
     pub churn_ms: u64,
     pub wear_ms: u64,
+    pub appearance: bool,
     pub replace: bool,
     /// Opens the item menu on nine selected objects, as a right click on
     /// a selection does.
@@ -1043,6 +1046,7 @@ pub fn parse_big(mode: &str) -> Option<Big> {
         toggle: 0.0,
         churn_ms: 0,
         wear_ms: 0,
+        appearance: false,
         replace: false,
         menu: false,
         fetch: false,
@@ -1053,6 +1057,7 @@ pub fn parse_big(mode: &str) -> Option<Big> {
             None if part == "replace" => big.replace = true,
             None if part == "menu" => big.menu = true,
             None if part == "fetch" => big.fetch = true,
+            None if part == "appearance" => big.appearance = true,
             Some(("search", text)) => big.search = text.into(),
             Some(("toggle", s)) => big.toggle = s.parse().unwrap_or(0.0),
             Some(("churn", ms)) => big.churn_ms = ms.parse().unwrap_or(0),
@@ -1623,6 +1628,7 @@ mod tests {
         assert_eq!(parse_big("big:5000").map(|b| b.items), Some(5_000));
         assert_eq!(parse_big("bigger"), None);
         assert!(parse_big("big:800,fetch").is_some_and(|big| big.fetch));
+        assert!(parse_big("big,appearance").is_some_and(|big| big.appearance));
         assert_eq!(parse_big("big").map(|b| b.fetch), Some(false));
         let big = parse_big("big:800,recent,search=jacket,toggle=4,churn=250,wear=1500,replace,menu").expect("big mode");
         assert_eq!(
@@ -1634,6 +1640,7 @@ mod tests {
                 toggle: 4.0,
                 churn_ms: 250,
                 wear_ms: 1500,
+                appearance: false,
                 replace: true,
                 menu: true,
                 fetch: false,

@@ -124,7 +124,12 @@ impl App {
         if !matches!(self.screen, Screen::World) {
             return;
         }
+        let first = START.get().is_none();
         let elapsed = START.get_or_init(Instant::now).elapsed();
+        if first && big.appearance {
+            self.panels.appearance = true;
+            self.panels.inventory = false;
+        }
         if big.toggle > 0.0 {
             let open = ((elapsed.as_secs_f32() / big.toggle) as u64).is_multiple_of(2);
             if open != self.panels.inventory {
