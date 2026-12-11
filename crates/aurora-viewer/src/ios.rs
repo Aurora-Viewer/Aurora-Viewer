@@ -338,6 +338,18 @@ pub fn credential_store() {
     }
 }
 
+/// The room the notch, the rounded corners and the home bar take from the
+/// window now, in points: top, right, bottom, left.
+pub fn safe_insets() -> [f32; 4] {
+    VIEW.with(|v| {
+        let Some(window) = v.borrow().as_ref().and_then(|view| view.window()) else {
+            return [0.0; 4];
+        };
+        let i = window.safeAreaInsets();
+        [i.top, i.right, i.bottom, i.left].map(|v| v as f32)
+    })
+}
+
 /// Points of the window's bottom under the on-screen keyboard.
 pub fn keyboard_inset() -> f32 {
     f32::from_bits(KEYBOARD.load(Ordering::Relaxed))

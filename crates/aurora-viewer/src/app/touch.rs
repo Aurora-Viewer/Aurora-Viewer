@@ -648,10 +648,15 @@ impl App {
         static TEST: std::sync::OnceLock<Option<[f32; 4]>> = std::sync::OnceLock::new();
         let test = *TEST.get_or_init(|| std::env::var("AURORA_SAFE_AREA").ok().and_then(|v| touch::safe_area(&v)));
         #[cfg(target_os = "ios")]
-        let keyboard = crate::ios::keyboard_inset();
-        #[cfg(not(target_os = "ios"))]
-        let keyboard = 0.0_f32;
-        if test.is_none() && keyboard <= 0.0 && raw.safe_area_insets.is_none() {
+        {
+            // Every frame: egui-winit reads the insets as the window turns,
+            // before UIKit has its new ones, and egui keeps the last it was
+            // given, the keyboard's too once it is away.
+            let [top, right, bottom, left] =
+                touch::window_insets(crate::ios::safe_insets(), crate::ios::keyboard_inset(), self.egui_ctx.zoom_factor());
+            raw.safe_area_insets = Some(egui::SafeAreaInsets(egui::epaint::MarginF32 { left, right, top, bottom }));
+        }
+        if test.is_none() {
             return;
         }
         let mut insets = raw.safe_area_insets.unwrap_or_default().0;
@@ -661,8 +666,6 @@ impl App {
             insets.bottom += bottom;
             insets.left += left;
         }
-        // (the keyboard lies over the home bar's inset, not above it)
-        insets.bottom = insets.bottom.max(keyboard);
         raw.safe_area_insets = Some(egui::SafeAreaInsets(insets));
     }
 

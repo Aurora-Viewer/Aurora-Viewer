@@ -43,6 +43,17 @@ pub fn keyboard_cover(bottom: f32, view_height: f32, top: f32, height: f32) -> f
     (bottom - top).clamp(0.0, view_height * 0.5)
 }
 
+/// What the interface keeps clear of, in its own points (top, right, bottom,
+/// left): the notch and the home bar (`safe`) and the on-screen `keyboard`,
+/// both in the system's points, where the interface is drawn at `zoom`.
+#[cfg(any(target_os = "ios", test))]
+pub fn window_insets(safe: [f32; 4], keyboard: f32, zoom: f32) -> [f32; 4] {
+    let zoom = if zoom > 0.0 { zoom } else { 1.0 };
+    let [top, right, bottom, left] = safe;
+    // (the keyboard lies over the home bar's inset, not above it)
+    [top, right, bottom.max(keyboard), left].map(|v| v / zoom)
+}
+
 /// `AURORA_SAFE_AREA="top,right,bottom,left"`: the insets a test gives the
 /// window, in points (a tablet's rounded corners and home bar, without one).
 pub fn safe_area(spec: &str) -> Option<[f32; 4]> {
@@ -776,6 +787,23 @@ mod tests {
         assert_eq!(keyboard_cover(1024.0, 1024.0, 0.0, 2000.0), 512.0);
         assert_eq!(keyboard_cover(1024.0, 1024.0, f32::NAN, 340.0), 0.0);
         assert_eq!(keyboard_cover(1024.0, 1024.0, 684.0, 0.0), 0.0);
+    }
+
+    /// A phone turned on its side, its interface drawn at 80 %: the notch's
+    /// room in the interface's own points, and nothing left of the keyboard
+    /// once it is away.
+    #[test]
+    fn the_window_keeps_clear_of_the_notch_and_the_keyboard() {
+        let safe = [0.0, 62.0, 20.0, 62.0];
+        assert_eq!(window_insets(safe, 0.0, 1.0), safe);
+        assert_eq!(
+            window_insets(safe, 200.0, 1.0),
+            [0.0, 62.0, 200.0, 62.0],
+            "over the home bar, not above it"
+        );
+        assert_eq!(window_insets(safe, 0.0, 0.8), [0.0, 77.5, 25.0, 77.5]);
+        assert_eq!(window_insets(safe, 200.0, 0.8)[2], 250.0);
+        assert_eq!(window_insets(safe, 0.0, 0.0), safe, "no scale yet");
     }
 
     #[test]
