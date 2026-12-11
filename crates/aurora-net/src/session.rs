@@ -958,6 +958,23 @@ impl Session<'_> {
         if self.sims.contains_key(&addr) {
             return;
         }
+
+        // LLWorld::addRegion (Second Life viewer, indra/newview/llworld.cpp):
+        // a region known on another host is removed before the new one is
+        // created, e.g. a neighbour restarted on another simulator. Its old
+        // circuit and event queue would otherwise stay until they time out,
+        // and `sim_for_handle` could answer with the dead one. The agent's
+        // own region is left alone (there removeRegion disconnects).
+        let replaced = self
+            .sims
+            .iter()
+            .find(|(old, sim)| sim.handle == handle && self.main != Some(**old))
+            .map(|(old, _)| *old);
+        if let Some(old) = replaced {
+            log::warn!("region {handle:x} announced on {addr}: its circuit to {old} is closed");
+            self.remove_sim(old);
+        }
+
         let mut sim = Sim::new(addr, handle);
         sim.size = size;
         self.sims.insert(addr, sim);
@@ -8634,6 +8651,41 @@ mod script_dialog_tests {
             let o = &m.object_data[0];
             assert_eq!((o.object_local_id, o.sale_type, o.sale_price), (971, 2, 10));
         }
+    }
+
+    #[tokio::test]
+    async fn a_region_announced_on_a_new_host_replaces_the_old_one() {
+        const HERE: RegionHandle = 10;
+        const NEIGHBOUR: RegionHandle = 20;
+        const SIZE: (u32, u32) = (256, 256);
+        let sock = Arc::new(UdpSocket::bind("127.0.0.1:0").await.expect("viewer socket"));
+        let hosts = [
+            UdpSocket::bind("127.0.0.1:0").await.expect("the agent's simulator"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("the neighbour's old host"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("the neighbour's new host"),
+            UdpSocket::bind("127.0.0.1:0").await.expect("another host"),
+        ];
+        let [main_addr, old_addr, new_addr, other_addr] = hosts.each_ref().map(|host| host.local_addr().expect("address"));
+        let (events, received) = crossbeam_channel::unbounded();
+        let sh = test_shared(events);
+        let sims = [(main_addr, Sim::new(main_addr, HERE)), (old_addr, Sim::new(old_addr, NEIGHBOUR))].into();
+        let mut session = test_session(&sh, sock.clone(), sims, main_addr);
+        sock.writable().await.expect("socket ready");
+
+        // the neighbour restarted on another host: one circuit for its handle
+        session.add_sim(new_addr, NEIGHBOUR, SIZE, false);
+        assert!(!session.sims.contains_key(&old_addr), "the old host's circuit is closed");
+        assert_eq!(session.sim_for_handle(NEIGHBOUR), Some(new_addr));
+        assert!(
+            received
+                .try_iter()
+                .any(|(_, event)| matches!(event, NetEvent::RegionRemoved { handle: NEIGHBOUR }))
+        );
+
+        // the agent's own region is never closed this way
+        session.add_sim(other_addr, HERE, SIZE, false);
+        assert!(session.sims.contains_key(&main_addr));
+        assert_eq!(session.main, Some(main_addr));
     }
 
     /// #2810: AgentUpdate's Far is the draw distance of the viewer's
