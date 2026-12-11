@@ -21598,9 +21598,9 @@ mod tests {
     #[test]
     fn the_traced_bits_are_read_through_the_trace_path() {
         let sources = [
-            ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("object.wgsl", include_str!("shaders/object.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
+            ("common.wgsl", crate::common_wgsl()),
+            ("object.wgsl", crate::object_wgsl()),
+            ("env.wgsl", crate::env_wgsl()),
         ];
         for (name, source) in sources {
             for (n, line) in source.lines().enumerate() {
@@ -23163,8 +23163,8 @@ mod tests {
     /// the specular anti-aliasing widened.
     #[test]
     fn the_shading_reflects_with_the_roughness_the_traced_reflections_read() {
-        let object = include_str!("shaders/object.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let object = crate::object_wgsl();
+        let common = crate::common_wgsl();
         assert!(common.contains("const TRACED_REFLECTIONS: u32 = 0x4000u;"));
         for line in [
             "s.roughness = m.own_roughness;",

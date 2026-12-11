@@ -5,7 +5,7 @@ use wgpu::util::DeviceExt;
 #[test]
 #[ignore = "requires a GPU"]
 fn mask_rejection_preserves_gpu_colour_and_sample_depth() {
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut fragments = String::new();
     for name in ["mask_color", "fs_mask", "fs_mask_g"] {
         let start = object.find(&format!("fn {name}(")).expect("production function");

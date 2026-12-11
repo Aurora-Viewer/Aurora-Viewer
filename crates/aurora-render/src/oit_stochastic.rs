@@ -1860,7 +1860,7 @@ mod tests {
         assert!(!shades_for_alpha(glossy, 0.5, 0.5, 1.0, 1.0));
         assert!(!shades_for_alpha(glossy, 0.5, 0.5, 0.8, 0.7));
         // the same gate as the shader's, flag for flag
-        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        let object = crate::object_wgsl().replace("\r\n", "\n");
         let gate = object.find("fn glare_possible").expect("the gate");
         let body = &object[gate..gate + object[gate..].find("\n}").expect("end")];
         assert!(body.contains("FLAG_LEGACY_MAT | FLAG_ALPHA_BLEND | FLAG_FULLBRIGHT | FLAG_EMISSIVE_MASK"));
@@ -2178,7 +2178,7 @@ mod tests {
 
     #[test]
     fn the_guards_switch_changes_only_its_constant() {
-        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        let object = crate::object_wgsl().replace("\r\n", "\n");
         let resolve = include_str!("shaders/oit_stochastic.wgsl").replace("\r\n", "\n");
         for src in [object, resolve] {
             assert_eq!(with_guards(src.clone(), true), src);
@@ -2283,7 +2283,7 @@ mod tests {
 
     #[test]
     fn the_shader_reads_the_tile_where_the_buffer_holds_it() {
-        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        let object = crate::object_wgsl().replace("\r\n", "\n");
         assert!(object.contains(&format!("const ST_TILE: u32 = {TILE}u;")));
         assert!(object.contains("const ST_SEEDS: u32 = 2048u;"));
         assert_eq!(SEEDS, 2048);
@@ -2432,7 +2432,7 @@ mod tests {
 
     #[test]
     fn the_scene_module_has_none_of_the_passes() {
-        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        let object = crate::object_wgsl().replace("\r\n", "\n");
         let scene = without_st(&object);
         for name in [
             "fs_st_alpha",
@@ -2462,10 +2462,10 @@ mod tests {
         }
         validate("resolve", include_str!("shaders/oit_stochastic.wgsl"));
         validate("expand", include_str!("shaders/oit_stochastic_expand.wgsl"));
-        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
-        let env = include_str!("shaders/env.wgsl");
+        let object = crate::object_wgsl().replace("\r\n", "\n");
+        let env = crate::env_wgsl();
         // the scene module, without the passes
-        validate("scene", &format!("{}\n{}\n{}", crate::COMMON_SHADER, without_st(&object), env));
+        validate("scene", &format!("{}\n{}\n{}", crate::common_shader(), without_st(&object), env));
         // the method's module, with and without the triangle index
         for prim in [false, true] {
             let generated = st_object_source_with(&object, prim);
@@ -2475,7 +2475,7 @@ mod tests {
             assert_eq!(generated.contains("prim_id"), prim);
             validate(
                 &format!("st prim {prim}"),
-                &format!("{}{}\n{}\n{}", enable_directive_with(prim), crate::COMMON_SHADER, generated, env),
+                &format!("{}{}\n{}\n{}", enable_directive_with(prim), crate::common_shader(), generated, env),
             );
         }
     }
@@ -2487,13 +2487,13 @@ mod tests {
     /// `[[sample_mask]]` output, as those languages want it.
     #[test]
     fn the_mask_route_writes_hlsl_and_msl() {
-        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        let object = crate::object_wgsl().replace("\r\n", "\n");
         let src = format!(
             "{}{}\n{}\n{}",
             enable_directive_with(true),
-            crate::COMMON_SHADER,
+            crate::common_shader(),
             st_object_source_with(&object, true),
-            include_str!("shaders/env.wgsl")
+            crate::env_wgsl()
         );
         let src = constants_for_overrides(&src, &[("WATER_CLIP", "1u"), ("BLEND_EARLY_DISCARD", "true")]);
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
