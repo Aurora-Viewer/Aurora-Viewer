@@ -6472,6 +6472,10 @@ impl App {
             Action::PhotoWindow => self.photo_window_shortcut(),
             Action::PhotoToDisk => self.photo_to_disk(),
             Action::Phototools => ui::widgets::toggle_floater(&self.egui_ctx, ui::phototools::WINDOW, &mut self.panels.phototools),
+            // photo mode only: outside it these chords do nothing
+            Action::PhotoLookAtCamera | Action::PhotoPoser | Action::PhotoFreeze | Action::PhotoFilters if self.panels.snapshot => {
+                self.photo_toggle_key(action)
+            }
             Action::EnvSunrise | Action::EnvMidday | Action::EnvSunset | Action::EnvMidnight | Action::EnvShared => {
                 self.env_shortcut(action)
             }

@@ -65,6 +65,9 @@ pub struct SnapshotUi {
     pub free: crate::camera::free::FreeSettings,
     /// The looks editor's state (`ui::looks_editor`).
     pub looks: super::looks_editor::LooksUi,
+    /// The layers the filters shortcut switched off, to switch back on
+    /// (`snapshot::looks::toggle_all`; never saved).
+    pub looks_kept: Option<Vec<bool>>,
     /// The user's 3D tables, by file name (`snapshot::luts`).
     pub lut_names: Vec<String>,
     /// The slot of each look's catalogue picture (`snapshot::look_thumbs`).
