@@ -40,6 +40,7 @@ mod storage;
 mod subjects;
 mod together;
 mod trackball;
+mod turn_keys;
 mod ui;
 mod world_hints;
 pub use compact::COMPACT_SIZE;
@@ -167,6 +168,9 @@ pub(super) struct State {
     storage: storage::Service,
     preset: usize,
     drag_checkpoint: bool,
+    /// Q / E, A / D, W / S turn the selected joint: the pointer was over the
+    /// window last frame (`turn_keys`), and the app leaves them alone.
+    turn_keys: bool,
     name: String,
     priority: i32,
     pub(super) group: usize,

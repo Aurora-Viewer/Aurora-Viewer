@@ -14626,6 +14626,7 @@ poser-mode-rotation = Rotation
 poser-mode-position = Position
 poser-mode-scale = Scale
 poser-delta = Sliders show only my change (untouched reads 0)
+poser-turn-keys-hint = Q/E, A/D, W/S turn it, pointer over this window (Shift ×10, Ctrl ÷10).
 poser-mirror = Mirror to the other side
 poser-flip = Flip
 poser-symmetry-lr = Left → right

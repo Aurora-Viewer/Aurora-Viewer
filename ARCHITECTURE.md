@@ -1939,7 +1939,9 @@ another posed avatar.
 frame, including camera roll. `poser/scale_gizmo.rs` edits local scale channels
 with axis/uniform handles and one undo checkpoint per drag. `poser/together.rs`
 holds the joints added with Shift + click and gives them the selected joint's
-change (rotation, move, scale ratio). Poser visibility
+change (rotation, move, scale ratio). `poser/turn_keys.rs` turns the selected
+joint with Q / E, A / D and W / S while the pointer is over the Poser; the app
+asks `poser_takes_key` before the keys walk the avatar. Poser visibility
 uses the active Body/Face/Hands/Misc/Physics group for markers, shafts and hits;
 changing tabs replaces selection before drawing the scene overlay.
 `poser/{document,storage,bvh}.rs` keep identity-free, shape-relative pose

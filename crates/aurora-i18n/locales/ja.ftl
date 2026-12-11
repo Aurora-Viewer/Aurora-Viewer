@@ -14454,6 +14454,7 @@ poser-mode-rotation = 回転
 poser-mode-position = 位置
 poser-mode-scale = スケール
 poser-delta = スライダーに自分の変更分だけを表示（未変更は0）
+poser-turn-keys-hint = ポインターがこのウィンドウ上にあるとき、Q/E・A/D・W/Sで回転（Shiftで×10、Ctrlで÷10）。
 poser-mirror = 反対側にミラー
 poser-flip = 反転
 poser-symmetry-lr = 左→右
