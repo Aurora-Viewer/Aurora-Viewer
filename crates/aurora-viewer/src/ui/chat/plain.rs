@@ -42,8 +42,10 @@
 //! is its look, and its option covers the nearby chat and the conversations
 //! alike. What Aurora keeps of its own: the name stays a link on a history
 //! line whose sender is known, as on the header strips; a shout or a whisper
-//! says so in its text ("(shouts) "), as the copy of the line does, where
-//! Firestorm writes "Name shouts: text"; and, as everywhere in Aurora, a drag
+//! says so in its text ("(shouts) "), bold or in italics as on the header
+//! strips, as the copy of the line does, where Firestorm writes "Name shouts:
+//! text" and makes the name and the colon bold or italic too (the name keeps
+//! the senders' style here, a moderator's included); and, as everywhere in Aurora, a drag
 //! selects the texts only, never the times and names (#5416), while Ctrl+A
 //! copies "[12:34] Name: text" lines, which the plain text lines now look
 //! like.
@@ -126,11 +128,14 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
                 .unwrap_or_else(|| crate::ui::colors::sender_color(line));
             let emphasis = super::line_emphasis(env, line, italics);
             let emote = super::emote_action(line);
+            // FSModNameStyle, on the name of a line and of an emote alike
+            let name_emphasis = super::moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
             crate::ui::emoji::text_rows_continued(ui, size, |ui| {
                 unrecorded(ui, &stamp, size, stamp_color);
-                if emote.is_none() {
-                    let label = super::chat_header_name(world, line, &name, env.usernames);
-                    let name_emphasis = super::moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
+                let label = super::chat_header_name(world, line, &name, env.usernames);
+                // a line with no name has no "Name: " either
+                // (FSChatHistory::appendMessage tests the trimmed mFromName)
+                if emote.is_none() && !label.trim().is_empty() {
                     sender(ui, env, line, &label, size, name_color, name_emphasis);
                     // the colon in the text's colour, then a space
                     // (FSChatHistory's delimiter, ": ")
@@ -159,6 +164,8 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
                             // senders' colour (`irc_me`: the agent link with
                             // no delimiter)
                             color: Some(name_color),
+                            emphasis: Some(name_emphasis),
+                            underline: true,
                         },
                         &action,
                         size,
