@@ -170,7 +170,7 @@ pub enum BarAction {
     /// Toolbar `face_nearest_avatar`, Me › Face nearest avatar
     /// (Avatar.FaceNearest).
     FaceNearestAvatar,
-    /// Advanced › Quiet snapshots (PlayModeUISndSnapshot).
+    /// Advanced › Quiet photos (PlayModeUISndSnapshot).
     ToggleQuietSnapshots,
     /// Advanced › Animation Speed: global session-only keyframe rate.
     AnimationSpeed(f32),
@@ -385,7 +385,7 @@ pub struct StatusInfo<'a> {
     /// The fly override is on (Me › Fly override).
     pub fly_override: bool,
     /// Photos are taken without the shutter sound nor the snapshot
-    /// animation (Advanced › Quiet snapshots).
+    /// animation (Advanced › Quiet photos).
     pub quiet_snapshots: bool,
     pub animation_speed: f32,
     pub slow_motion_animations: bool,
@@ -4762,10 +4762,13 @@ pub fn bottom_bar(
                 } else {
                     32.0
                 };
-                let natural: Vec<f32> = buttons
+                let mut natural: Vec<f32> = buttons
                     .iter()
                     .map(|b| natural_width(ui.ctx(), b, style.mode, square, 16.0, square))
                     .collect();
+                // the place's name whole before stretch spaces share the rest
+                // (#5338), on this bar too
+                sizing::grow_navigation(ui.ctx(), buttons, &mut natural, remaining - 1.0, gap);
                 let widths = sizing::toolbar(ui.ctx(), buttons, &natural, style.sizing, labelled, remaining - 1.0, gap, MIN_BTN);
                 let mut widths: Vec<f32> = widths
                     .into_iter()

@@ -676,6 +676,10 @@ pub struct ShadowCaster {
     /// Shadow casters: the face is masked or blended, its shadow is alpha
     /// tested (`fs_shadow`); the others are drawn depth only.
     pub alpha: bool,
+    /// The face is drawn on both its sides (a double-sided material): it
+    /// casts from both, where a one-sided face casts from its side turned
+    /// to the light only (`shadow_cull::path::SIDES`).
+    pub two_sided: bool,
 }
 
 /// How faint a blended fragment `RiggedBlendDepth::Exact` still composes in
@@ -1993,8 +1997,8 @@ impl Default for RenderSettings {
             vr_vibrancy: 1.0,
             render_scale_percent: 100,
             water_effects: crate::WaterEffects::default(),
-            // the state `Renderer::new` builds its pipelines and targets
-            // for, not the viewer's default (SMAA, in its own settings)
+            // the state `Renderer::new` makes its targets for (its
+            // pipelines are the first settings'), not the viewer's default (SMAA, in its own settings)
             aa: AntiAliasing::Msaa(4),
             fsr_sharpness: Some(0.8),
             dlss: false,
@@ -2698,12 +2702,20 @@ pub struct FrameParams {
     /// there once the drawing comes back (its steps' time is capped at a
     /// second, `RainWet::advance`).
     pub scene_paused: bool,
-    /// Aurora Weather: the footprints kept in the region, each x, y (m),
-    /// heading (rad), half length (m), the sole's height (m), the snow
-    /// fallen when it was pressed (`snow_fallen`'s count), 0, 0; and their
-    /// generation (uploaded again when it changes).
+    /// The sun's shadows are on in the settings, and off in this frame only
+    /// because the world is not on screen yet (the login and loading
+    /// screens): the world's first frame turns them on.
+    pub shadows_to_come: bool,
+    /// Aurora Weather: the footprints kept in the region, oldest first, each
+    /// x, y (m), heading (rad), half length (m), the sole's height (m), the
+    /// snow fallen when it was pressed (`snow_fallen`'s count), how hard it
+    /// presses, its width over its length. They are the last of the
+    /// `snow_prints_total` kept so far (only those after the ones already
+    /// drawn are drawn again); `snow_prints_epoch` changes when they all
+    /// go at once.
     pub snow_prints: Option<std::sync::Arc<Vec<[f32; 8]>>>,
-    pub snow_prints_gen: u64,
+    pub snow_prints_total: u64,
+    pub snow_prints_epoch: u64,
     /// How much snow has fallen so far (seconds of falling, times how hard):
     /// a print fills in as it grows.
     pub snow_fallen: f32,
@@ -2997,8 +3009,12 @@ pub struct RenderStats {
     /// GPU draw lists: objects in view (a frame or two late).
     pub visible_objects: Option<u32>,
     /// GPU time by kind of element (ms), in [`GpuElement::ALL`] order;
-    /// None without in-pass timestamps.
+    /// None without timestamps between passes.
     pub gpu_elements: Option<[f32; GpuElement::ALL.len()]>,
+    /// `gpu_elements` are timed pass by pass (Apple GPUs: no timestamps
+    /// inside a pass): the terrain and sky are in the objects' time, the
+    /// water surface, glow and wet ground in the blended faces'.
+    pub gpu_by_pass: bool,
     /// Triangles of the blended faces of the scene pass.
     pub blend_triangles: u64,
     /// Local lights of the frame's list and its reflection probes: what a
@@ -3056,8 +3072,9 @@ pub struct RenderStats {
     /// GPU time of [`GpuElement::Weather`] in parts (ms): the shelter map,
     /// the wetness and footprints memories, the wet ground (with the snow
     /// lying), the drops and flakes with the distant layers and the debris
-    /// drawn, the fog's volume, the debris' canopy map and simulation.
-    pub gpu_weather: Option<[f32; 6]>,
+    /// drawn, the fog's volume, the debris' canopy map and simulation, deep
+    /// snow's surface (its depth in the prepass and its colour).
+    pub gpu_weather: Option<[f32; 7]>,
     /// CPU time of each step of the renderer's frame (ms), in
     /// [`RENDER_PHASES`] order; "acquire" is the wait for the swapchain.
     /// Spent on the render thread when there is one (then they are those
@@ -3482,6 +3499,7 @@ mod tests {
             planes: [Vec4::ZERO; 6],
             eye: Vec3::ONE,
             draw_distance: 128.0,
+            edge: [0.0; 2],
             shadow_distance: 64.0,
             reflection_distance: 128.0,
             pixel_scale: 900.0,
@@ -3891,6 +3909,13 @@ mod tests {
         // an opaque face drawn masked for its fade ignores its texture alpha
         assert!(body("mask_color").contains("cutoff <= 0.0 || lod_fade_opaque(rec)"));
         assert!(body("prepass_mask_alpha").contains("if (lod_fade_opaque(rec)) { return 1.0; }"));
+        // the glow of both levels, each over its own pixels; a blended face's
+        // shows at once, as its colour
+        let glow = body("glow_amount");
+        let fade = glow
+            .find("if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u) {\n        lod_fade_clip(rec, in.clip.xy);")
+            .expect("glow_amount fades a level's glow, blended faces left out");
+        assert!(fade < glow.find("let base = sample_tex(").expect("the glow's texel"));
     }
 
     /// The flags the shaders test in `frame.light_mode.z` (read through

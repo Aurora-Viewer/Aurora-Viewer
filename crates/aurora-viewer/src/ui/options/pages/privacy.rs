@@ -11,13 +11,13 @@
 // See NOTICE.md.
 
 //! Preferences › Privacy: what the grid shows of us ("Show me in search
-//! results", "Only friends and groups know I'm online" of
-//! panel_preferences_privacy.xml, and "Email me IMs when I'm offline" of
+//! results", "Only friends and groups know I am online" of
+//! panel_preferences_privacy.xml, and "Email me IMs when I am offline" of
 //! panel_preferences_chat.xml; kept by the grid, `world/user_info.rs`),
 //! "Only friends and groups can call or IM me" and the objects' messages
 //! from elsewhere (`world/object_im_filter.rs`), what we send of where we
 //! look (the Legacy Viewer's "Privacy › LookAt"), whether our photos are
-//! heard around ("Quiet snapshots"), what the scripts learn of us, the
+//! heard around ("Quiet photos"), what the scripts learn of us, the
 //! content we see and whether the login screen offers our favourite
 //! landmarks.
 
