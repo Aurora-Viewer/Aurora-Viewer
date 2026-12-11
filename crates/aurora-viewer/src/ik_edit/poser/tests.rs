@@ -3634,3 +3634,104 @@ fn the_poser_fields_read_a_comma_as_a_decimal_separator_too() {
     assert_eq!(controls::typed_number("abc"), None);
     assert_eq!(controls::typed_number(""), None);
 }
+
+#[test]
+fn an_expression_replaces_the_last_and_the_wink_follows_the_side() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let names = |n: &str| rig.names[n];
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = true;
+    let edited = |editor: &Editor, n: &str| editor.poser.sessions[&world.agent_id].edited(rig.names[n]);
+
+    // Smile: the corners and cheeks move, nothing else of the body
+    editor.face_expression(&rig, 0);
+    assert!(edited(&editor, "mFaceLipCornerLeft") && edited(&editor, "mFaceCheekUpperLeft"));
+    assert!(!edited(&editor, "mFaceJaw") && !edited(&editor, "mElbowLeft"));
+    let session = &editor.poser.sessions[&world.agent_id];
+    let corner = names("mFaceLipCornerLeft");
+    assert!(
+        session.pose.positions[corner].z > session.base.positions[corner].z,
+        "the corners go up"
+    );
+
+    // Eyes closed replaces it: the smile's cheeks are back
+    editor.face_expression(&rig, 6);
+    assert!(!edited(&editor, "mFaceCheekUpperLeft") && edited(&editor, "mFaceEyeLidUpperLeft"));
+
+    // one undo per expression
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().history(false);
+    assert!(edited(&editor, "mFaceCheekUpperLeft") && !edited(&editor, "mFaceEyeLidUpperLeft"));
+
+    // the wink: the left eye, or the right one with Side on Right
+    editor.poser.side = Side::Left;
+    editor.face_expression(&rig, 5);
+    assert!(edited(&editor, "mFaceEyeLidUpperLeft") && !edited(&editor, "mFaceEyeLidUpperRight"));
+    editor.poser.side = Side::Right;
+    editor.face_expression(&rig, 5);
+    assert!(edited(&editor, "mFaceEyeLidUpperRight") && !edited(&editor, "mFaceEyeLidUpperLeft"));
+
+    // stopped: the face stays as it is
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = false;
+    let before = session.pose.clone();
+    editor.face_expression(&rig, 0);
+    assert!(Arc::ptr_eq(&before, &editor.poser.sessions[&world.agent_id].pose));
+}
+
+#[test]
+fn the_face_posed_becomes_a_slot_that_puts_it_back() {
+    let (world, mut editor) = fixture();
+    let rig = world.avatar_lib.rig.clone();
+    let (jaw, lip) = (rig.names["mFaceJaw"], rig.names["mFaceLipUpperCenter"]);
+
+    // stopped: nothing to capture
+    editor.poser.sessions.get_mut(&world.agent_id).unwrap().enabled = false;
+    let builtins = editor.poser.expressions.slots().len();
+    editor.expression_action(&rig, expressions::Action::Add);
+    assert_eq!(editor.poser.expressions.slots().len(), builtins);
+
+    // a face posed by hand, and an elbow that is not the face's
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    session.enabled = true;
+    let base = session.base.clone();
+    let pose = Arc::make_mut(&mut session.pose);
+    pose.rotations[jaw] = base.rotations[jaw] * Quat::from_rotation_y(0.2);
+    pose.positions[lip] = base.positions[lip] + Vec3::new(0.003, 0.0, 0.001);
+    let elbow = rig.names["mElbowLeft"];
+    pose.rotations[elbow] = base.rotations[elbow] * Quat::from_rotation_x(0.5);
+    let posed = session.pose.clone();
+
+    // added, named, and offered for a rename
+    editor.expression_action(&rig, expressions::Action::Add);
+    let slots = editor.poser.expressions.slots();
+    assert_eq!(slots.len(), builtins + 1);
+    let mut names: Vec<_> = slots[builtins].joints.iter().map(|j| j.joint.as_str()).collect();
+    names.sort();
+    assert_eq!(names, ["mFaceJaw", "mFaceLipUpperCenter"], "the face only");
+    assert_eq!(editor.poser.expression_rename.as_ref().map(|r| r.0), Some(builtins));
+
+    // another expression, then the slot: the face is back as it was posed
+    editor.face_expression(&rig, 0);
+    editor.face_expression(&rig, builtins);
+    let pose = &editor.poser.sessions[&world.agent_id].pose;
+    assert!(pose.rotations[jaw].angle_between(posed.rotations[jaw]) < 1e-4);
+    assert!(pose.positions[lip].distance(posed.positions[lip]) < 1e-6);
+    assert!(
+        pose.rotations[elbow].angle_between(posed.rotations[elbow]) < 1e-4,
+        "the body untouched"
+    );
+
+    // replaced by another face, then deleted
+    let session = editor.poser.sessions.get_mut(&world.agent_id).unwrap();
+    Arc::make_mut(&mut session.pose).rotations[jaw] = base.rotations[jaw];
+    editor.expression_action(&rig, expressions::Action::Replace(builtins));
+    let names: Vec<_> = editor.poser.expressions.slots()[builtins]
+        .joints
+        .iter()
+        .map(|j| j.joint.clone())
+        .collect();
+    assert_eq!(names, ["mFaceLipUpperCenter"]);
+    editor.expression_action(&rig, expressions::Action::Delete(builtins));
+    assert_eq!(editor.poser.expressions.slots().len(), builtins);
+    assert!(editor.poser.expression_rename.is_none());
+}
