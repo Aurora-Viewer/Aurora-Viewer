@@ -175,6 +175,9 @@ pub fn rr_untraced() -> bool {
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+// vs_sky is at reverse-Z zero. Only samples left clear by the scene prepass
+// need the sky; when scene A clears depth itself, every sample passes.
+pub(super) const SKY_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::Equal;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -7700,7 +7703,7 @@ impl Backend {
                 vb: Vb::None,
                 cull: None,
                 depth_write: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_compare: SKY_DEPTH_COMPARE,
                 gbuf,
                 albedo,
                 ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
