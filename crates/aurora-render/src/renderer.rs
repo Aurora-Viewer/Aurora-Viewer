@@ -2949,6 +2949,9 @@ pub(crate) struct Backend {
     /// The world's labels, drawn behind what the scene has in front of
     /// them (label_depth.rs).
     label_depth: crate::label_depth::LabelDepth,
+    /// The meshes of the interface kept on the GPU between frames (the
+    /// objects of the mini-map, ui_kept.rs).
+    ui_kept: crate::ui_kept::UiKept,
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
@@ -6984,6 +6987,7 @@ impl Backend {
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
+        let ui_kept = crate::ui_kept::UiKept::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
@@ -7176,6 +7180,7 @@ impl Backend {
             fit_idle: 0,
             fit_lit: false,
             label_depth,
+            ui_kept,
             impostors,
             motion_history,
             motion_cut: true,
@@ -12828,6 +12833,7 @@ impl Backend {
                 ui.pixels_per_point,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
+            crate::ui_kept::flatten(&mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
                 pixels_per_point: ui.pixels_per_point,
@@ -13352,6 +13358,7 @@ impl Backend {
             &self.lost,
             &mut self.egui,
             &mut self.previews,
+            &mut self.ui_kept,
             second_view,
             self.look_thumbs.as_ref(),
             index,
@@ -20401,6 +20408,9 @@ impl Backend {
                 scale,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
+            // the meshes kept from frame to frame: drawn from buffers of
+            // their own, uploaded when they change and not every frame
+            self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
             // right before the upload, after the glass, labels and previews
             // that can find a loss first; and the upload itself guarded, as
             // its staging writes can be the call that finds it (#3844)
