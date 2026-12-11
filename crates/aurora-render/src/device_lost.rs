@@ -502,9 +502,12 @@ pub(crate) fn note_gpu_error() {
 /// finished. Its entry in the unfinished work is timed from the call's
 /// return, for the stall; the age of the newest submission is still
 /// counted from before the call, as it was (a call that blocks across a
-/// reset is the hang's own time). Every submit of the render thread goes
-/// through it: the frame's, the journal's copies, a skipped frame's
-/// uploads. A submit with an error during it is no news of the work:
+/// reset is the hang's own time). The frame's submits go through it: the
+/// frame's, the journal's copies, a skipped frame's uploads. Some others
+/// do not (the depth pick's, XR's and the VR mirror's, the frame
+/// generation pacer's, DLSS's empty ones): the card finishing one of them
+/// is not seen, so a long one ahead of tracked work counts toward the
+/// stall. A submit with an error during it is no news of the work:
 /// wgpu-core 30 returns from a rejected one before it reads the GPU's
 /// progress (an error of another thread at the same time only skips one
 /// news). Nor is one inside a [`crate::gpu_alloc::scoped`] (DLSS's
