@@ -236,6 +236,11 @@ struct Who {
 }
 
 impl Who {
+    fn is_moderator(&self, source: uuid::Uuid, moderators: Option<&HashSet<uuid::Uuid>>) -> bool {
+        let avatar = if self.logged { source } else { self.avatar };
+        !self.object && !avatar.is_nil() && moderators.is_some_and(|m| m.contains(&avatar))
+    }
+
     fn of(env: &LineEnv, line: &ChatLine) -> Who {
         let logged = line.origin != Origin::Live;
         let object = matches!(line.kind, ChatKind::Object(_) | ChatKind::ObjectIm);
@@ -270,7 +275,7 @@ fn name_color(env: &LineEnv, th: &Thread, line: &ChatLine, who: &Who) -> Color32
     if let Some(tone) = history_tone(p, line.origin) {
         return tone;
     }
-    if !who.object && th.moderators.is_some_and(|m| m.contains(&line.source)) {
+    if who.is_moderator(line.source, th.moderators) {
         return p.violet_light;
     }
     crate::ui::colors::sender_color(line)
@@ -300,7 +305,7 @@ fn tags(ui: &mut egui::Ui, p: &Palette, th: &Thread, line: &ChatLine, who: &Who)
     }
     if who.object {
         tag(ui, aurora_i18n::tr!("ui-chat-tag-object"), Some(p.raised), p.muted);
-    } else if th.moderators.is_some_and(|m| m.contains(&line.source)) {
+    } else if who.is_moderator(line.source, th.moderators) {
         tag(
             ui,
             aurora_i18n::tr!("ui-chat-tag-moderator"),
@@ -850,6 +855,32 @@ mod tests {
             // assertions ask (the merge queue's test profile)
             ctx.run_ui(egui::RawInput::default(), |_| {}).textures_delta.clear();
         }
+    }
+
+    #[test]
+    fn moderator_badges_use_the_resolved_live_author() {
+        let me = uuid::Uuid::from_u128(1);
+        let other = uuid::Uuid::from_u128(2);
+        let member = uuid::Uuid::from_u128(3);
+        let nil = uuid::Uuid::nil();
+        let moderators: HashSet<_> = [me, other].into_iter().collect();
+
+        let author = |avatar, object, logged| Who {
+            avatar,
+            object,
+            logged,
+            mark: None,
+        };
+
+        assert!(author(me, false, false).is_moderator(nil, Some(&moderators)));
+        assert!(author(other, false, false).is_moderator(other, Some(&moderators)));
+        assert!(!author(member, false, false).is_moderator(member, Some(&moderators)));
+        assert!(!author(member, false, false).is_moderator(nil, Some(&moderators)));
+        assert!(!author(me, false, false).is_moderator(nil, None));
+        assert!(!author(nil, false, false).is_moderator(other, Some(&moderators)));
+        assert!(!author(other, true, false).is_moderator(other, Some(&moderators)));
+        assert!(!author(me, false, true).is_moderator(nil, Some(&moderators)));
+        assert!(author(other, false, true).is_moderator(other, Some(&moderators)));
     }
 
     #[test]
