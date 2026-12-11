@@ -713,6 +713,7 @@ dependencies = [
  "spirv",
  "thiserror 2.0.21",
  "wgpu",
+ "wgpu-naga-bridge",
  "windows-sys 0.61.2",
 ]
 
