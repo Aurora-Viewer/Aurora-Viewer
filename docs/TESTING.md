@@ -6137,7 +6137,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_MIRROR=1` | A closed room with a mirror, our avatar facing it, lace, red glass and a black shiny ball between them (#3479) |
 | `AURORA_DEMO_MIRROR_METAL=1` | With `AURORA_DEMO_MIRROR`: the mirror's panel in polished PBR metal, 5 cm thin (its face 2.5 cm off the probe's plane); with SSR on, the mirror must still show our avatar's front, not SSR's copy of its back (#3375) |
 | `AURORA_DEMO_LASHES=1` | With `AURORA_DEMO_HAIR`: a red ball worn inside our hair, as eyelashes behind a fringe |
-| `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935) |
+| `AURORA_DEMO_HAIR_CARDS=<n>[,layered[,outer]][,long]` | Our avatar wears one face of `n` soft strand cards, overlapping in a shuffled order, or layered as a hair is made (#935); `long`: down to the waist |
 | `AURORA_DEMO_SHEER=1\|skin\|skin254\|skinsolid` | Our avatar wears a sheer knit dress over a red layer drawn after it (#1300); or a skin-toned shell alone, for the shadows on an avatar's skin |
 | `AURORA_DEMO_DOME=<radius>` | An opaque sculpted sphere turned inside out around the plaza, `radius` metres wide (`1`: 14 m): a sky dome, for the shadows it must not cast (#3895) |
 | `AURORA_DEMO_SOFT_MASK=1` | Our avatar wears a rigged band around the hips whose texture counts as a mask: it must fade softly, not be cut (#1492) |
@@ -6161,7 +6161,7 @@ both open states and the selection count. Capture at frame 620.
 | `AURORA_DEMO_LAMP_BLINK=<frames>` | A lamp ahead of the start view, switched off and on every `frames` frames |
 | `AURORA_DEMO_LAMP_MOVE=<frames>[,<stop>]` | The same lamp carried from side to side behind a post, a crossing every `frames` frames |
 | `AURORA_DEMO_LAMP_ROWS=1` | 64 small lamps in an 8 × 8 grid over a pale plate with seven low walls, ahead of the start view and seen from above it: a still, mostly shadowed floor that about twenty traced lamps reach |
-| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low` or `slats` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease |
+| `AURORA_DEMO_LAMP_WALK=1`, `wide`, `crease`, `crease-low`, `slats`, `ring`, `back` or `beam` | A wall along the walk of `AURORA_DEMO_RT_WALK`, three street lamps (or one large lamp close by) and four posts: the lamps' traced shadows of the avatar that walks and of the posts that stand; or two balls 2 mm apart seen close: a lamp's shadow in a tight crease; or a ring of lamps about the avatar's blended hair and clothes, or one lamp or projector behind them |
 | `AURORA_DEMO_REFLECT_EDGE=1`, `edge`, `turn` or `up` | A pillar and a cube before a mirror laid on the ground, in an open place: what a traced reflection and the indirect light show of a face must not change as it leaves the screen |
 | `AURORA_DEMO_SNOW_TRACED=1` | A tilted mirror, a shed and a pale wall on a plate in the lying snow: the snow in a traced reflection and the light it bounces, on and off the screen, and none under a roof |
 | `AURORA_DEMO_THIN_SHADOWS=1\|turn\|slit\|shade\|bars[,turn]` | Thin rods and wire loops over a pale slab ahead of the start view, for the shadows of parts thinner than a pixel; `turn` turns the view from side to side over them; `slit`: two sheets a hairline apart, for a line of sunlight as thin; `shade` and `bars`: a roof of slats, for the shade little of the sun reaches |
@@ -6332,7 +6332,9 @@ both open states and the selection count. Capture at frame 620.
   looks the same with every `AURORA_RIGGED_BLEND`. `<n>,layered,outer`:
   listed from the outside in: with `AURORA_RIGGED_BLEND=runs` the inner
   cards show over the outer ones (the hair turns dark blue, #935), by
-  default and with `copy` they stay behind them.
+  default and with `copy` they stay behind them. `<n>,long` (with
+  `layered` or not): they hang to the waist, in front of what the avatar
+  wears on its back.
   - To read in `perf summary`: `g_transparent` + `g_post` (see
     [Profiling](#profiling)), `blend`, `blend_tris_k`. `32` with
     `AURORA_DEMO_CROWD=40` and `AURORA_DEMO_POS="129,134"` gives ~970
@@ -6963,6 +6965,29 @@ both open states and the selection count. Capture at frame 620.
   `slats`: the lamps' scene with bars
   3 cm thick, 15 cm apart, 3 m over the walk: a soft striped shade the
   avatar walks through, for the trails a moving limb leaves in the shade.
+  `ring`: twelve lamps and twelve bars in a ring about the avatar, which
+  stands still (no `AURORA_DEMO_RT_WALK`), and the view held close behind
+  its head, for the lamps' shadows on blended faces. With
+  `AURORA_DEMO_HAIR_CARDS=60,layered AURORA_DEMO_SHEER=skin
+  AURORA_LOCAL_LIGHTS=64 AURORA_CAPTURE_FRAMES=700`: the hair and the
+  shell around the torso are shaded smoothly, with no hard band nor patch
+  and no bright strand with a stepped edge (rt_lights.wgsl `layer_pick`,
+  common.wgsl `read_layer_direct`); `AURORA_RT_AB=strands,off` shows them.
+  The dark patches just under the hair are the moon's shadows of its
+  strands, the same on a solid shell (`skinsolid`).
+  `back` and `beam`: the same view, with one lamp (`beam`: one projector)
+  behind it, to the left, for the shadow of the hair on what hangs behind
+  it. With `AURORA_WINDOW_SIZE=1200,900
+  AURORA_DEMO_HAIR_CARDS=14,layered,long AURORA_DEMO_SHEER=skin
+  AURORA_CAPTURE_FRAMES=700`, in the sun alone
+  (`AURORA_DEMO_TOD=2 AURORA_DEMO_SUN=240,35 AURORA_LOCAL_LIGHTS=0`) and
+  under the projector (`AURORA_DEMO_TOD=1 AURORA_PROJECTOR_SHADOWS=1`,
+  `beam`): the strands' shadows
+  run unbroken down the blended shell, behind the strands as beside them,
+  as they do on a solid one (`AURORA_DEMO_SHEER=skinsolid`). With
+  `AURORA_RT_AB=strands,off` a strand wipes them off the shell behind it,
+  with `hair,off` the hair casts none. A point light (`back`) casts none
+  from the hair, as in the Second Life viewer.
 - **`AURORA_DEMO_REFLECT_EDGE=1|edge|turn|up`** (`demo_reflect_edge.rs`):
   11 m along the start view from 80,100 (`AURORA_DEMO_POS="x,y"` moves
   it), a pale matte plate level whatever the terrain, on it a slab of
@@ -8001,7 +8026,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_INSPECT=wolf\|self\|crowd\|objects\|glass\|market[:item,grow-…\|…]` | Inspect on what someone wears, or on objects; options separated by commas |
 | `AURORA_DEMO_CONTENTS_DROP=world\|hud\|panel[:ctrl][:drop]` | A selection of four inventory entries carried over an object, over a worn HUD or onto the Contents tab, with or without Ctrl |
 | `AURORA_DEMO_SHARE=multi[:n=<count>]` | Dozens of Orion-like friends (default 80) for inventory Share multi-select (#3074) |
-| `AURORA_DEMO_GIVE=profile\|avatar\|texture[:over\|:drop]` | Inventory carried to a resident's profile window or to their avatar in the world: hint, outline, give confirmation (#991) |
+| `AURORA_DEMO_GIVE=profile\|avatar\|texture\|profile-picture[:over\|:drop]` | Inventory carried to a resident's profile window, to their avatar in the world, or onto our own profile picture: hint, outline, give confirmation, instant picture (#991, #6029) |
 | `AURORA_DEMO_FEED=<url>` | Profile "Feed" tab on this page |
 | `AURORA_DEMO_APPEARANCE=<mode>` | Appearance window and outfits |
 | `AURORA_DEMO_WEARABLE_FAVORITES=1\|evening\|recent\|custom\|create\|import\|import-done` | Favorite Wearables window on the Appearance demo's favorites |
@@ -10131,7 +10156,7 @@ failure. Grid validation and any paid upload are performed by the human.
   onto an object you own with and without Ctrl, onto someone else's (a
   no-transfer item refuses the whole drop), and onto the Contents tab.
 
-- **`AURORA_DEMO_GIVE=profile|avatar|texture[:over|:drop]`**: with `AURORA_DEMO_INVENTORY=1`, seven of
+- **`AURORA_DEMO_GIVE=profile|avatar|texture|profile-picture[:over|:drop]`**: with `AURORA_DEMO_INVENTORY=1`, seven of
   its entries are carried from frame 700, without a press. `profile`, with
   `AURORA_DEMO_PROFILE=wolf` (or any other resident), leaves the pointer
   beside the profile window: the whole window fades behind the gift and
@@ -10148,7 +10173,11 @@ failure. Grid validation and any paid upload are performed by the human.
   `texture` does the same as `avatar` with the demo texture alone, the
   cargo of a texture row: the copy cursor and the outline, never the
   texture library's refusal, and `texture:drop` opens the confirmation for
-  that one texture.
+  that one texture. `profile-picture` carries that texture to our own
+  profile picture (`AURORA_DEMO_PROFILE=self`): the violet ring and the
+  copy cursor, and `profile-picture:drop` sets the picture at once, in the
+  round picture and the banner (#6029); capture at frame 760. Without
+  `:drop` it only highlights the picture, as a texture held over it.
   The demo crowd is drawn as a grid: compare with a capture without the
   variable to see the outline. Manually: drag an item, a folder or a
   selection onto another resident's profile (any tab, both styles), onto
@@ -10627,6 +10656,15 @@ failure. Grid validation and any paid upload are performed by the human.
   is not sent), Escape closes the list until the letters change. Typing the
   closing `:` of a known code (`:smile:`) turns it into its emoji; a time
   (`12:30:`), a word before the colon or a link stay as typed.
+  For #6122, start with `AURORA_DEMO_EMOJI_CODES=🔥:hea` and capture
+  the heart suggestion after the emoji. Press Tab or Enter to pick it;
+  type `:fire:` directly after it and check that the caret follows the
+  new emoji. Clear the field, type `:fire::fire::100:` and expect 🔥🔥💯;
+  type `:ribbon::heart::horse::christmas_tree:` and expect 🎀❤️🐴🎄.
+  Check the same behavior in the chat bar and both conversation styles.
+  On the grid, send the message and a pasted chain of literal shortcodes;
+  both should arrive converted. Unknown codes, words, times and URLs
+  (including URLs containing emoji) must remain unchanged.
 - **`AURORA_DEMO_SPELLING=1|menu|replace`** (`spelling.rs`,
   `ui/spelling.rs`): `1` puts "Helo, I will teleport to the sandbox with
   my frends" in the chat bar and "Teh avatar is waiting at the landng
@@ -11846,7 +11884,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   The system island: `systip` (its detailed tooltip shown, the network's
   last minute under its losses and bandwidth), `sysmenu` (its right click,
   under the island at its right end as the mockup draws it, from frame
-  300), `tplist` (four earlier places put in the session's history before
+  300; with `nobalance`, "Show the L$ balance" unchecked in it, after
+  "Network graph" in the islands, after the clock's entries in the
+  default bars, as on Firestorm's status bar menu, #5426), `tplist` (four earlier places put in the session's history before
   the arrival, the back arrow's list of them open at frame 300: the
   newest at the top with its arrival time, the place we are in lit; with
   `legacy`, under the full-width bar's arrow), `locations` (the place
@@ -11913,9 +11953,12 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   sets and nicknames), the detached Contacts window, or the resident
   picker of "Add…". `sheet` opens Friends in a Conversations window
   wide enough for the contact sheet (900 × 560), its collapse button at the
-  right of the sheet's head; `collapsed` opens the same window with the
-  sheet collapsed: the list takes the whole pane and the expand button ends
-  its toolbar, in the same place. `groups-sheet` and `groups-collapsed` do
+  right of the sheet's head, the list's head on two lines beside it (the
+  Friends and Groups pills with the sort, then the search and "Add");
+  `collapsed` opens the same window with the sheet collapsed: the list takes
+  the whole pane, its head on one line (pills, search, sort, "Add"), and the
+  expand button ends that line, in the same place. The contact sets are in
+  the sort's menu. `groups-sheet` and `groups-collapsed` do
   the same under the Groups pill, whose group sheet the same button
   collapses. Combine with `AURORA_DEMO_CONTACTS_FILTER=<query>` to prefill the groups filter when `AURORA_DEMO_CONTACTS=groups` (e.g. confirming that "None (no group tag)" stays visible while filtering groups; only the groups filter is filled). In Aurora's look of People, `groups` opens the Groups pill of the Contacts tab, and the filter fills its search. The detached window has the look of the tab it
   left (#961): People's friends tab in Aurora's look of People with the
@@ -12053,6 +12096,20 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     for `service`, and in the log `conversation-list accepted:` with
     `self=1`, then a `history response` for each of the three residents
     and none for the account itself.
+  - `service:recvim` (#5246): `service` under RLVa's `@recvim=n`. Nova
+    sends a live IM, shown as sent; then RLVa is turned on for the run and
+    a demo object issues the restriction, and 8 s after her first IM Nova
+    sends three more, 2 s apart, as the grid test sent them. The demo
+    service keeps every IM as the grid does, with its real text, and keeps
+    our busy reply to each (dialog 20). What to see in Nova's
+    conversation: her first sentence as sent, then three "*** IM blocked by
+    your viewer" lines, live, and still nothing else after the refresh 15 s
+    after the last one: none of the three sentences, the last one
+    included, nor "The Resident you messaged is currently prevented…" as a
+    grey history line, and her first sentence never turned into a blocked
+    line. History (the conversation's menu) shows the same. The masks are
+    kept in `chat_service_rlva_masks.txt` beside the archives; the folder
+    starts empty at each launch, as for `service`.
   - `restore` (#1683): write and read back the demo account's `open_ims.xml`
     with a resident, a typed group and an older untyped group entry. Both
     quiet groups must show their names and group controls without receiving
@@ -13914,6 +13971,16 @@ separate searches enabled and disabled; that preference controls only the text.
   `recent-date` shows the classic window with the rule builder open in
   the Filters floater, `aurora-recent-date` Aurora's narrow window with
   its chip bar.
+- `recent-date-cleared`, `aurora-recent-date-cleared`: the Recent tab
+  under the quick filter "Newer than 250 days" with "Item" typed in the
+  search field; at frame 900 the search is cleared the way the field's ×
+  clears it (#5494: the scenario calls the same function, it does not
+  click). The text goes and the date filter stays, as Firestorm keeps the
+  filters when a search is cleared: `recent-date-cleared` shows it in the
+  classic window's Filters floater, `aurora-recent-date-cleared` as the
+  chip of Aurora's wide window. Capture after frame 900 (1500). To try the
+  button itself, type a search and press ×: the filter stays; press × with
+  the field empty: the filters reset.
 - `aurora-worn`, `aurora-worn-medium`, `aurora-worn-wide`: Aurora's three
   widths on the clothing folder with no selection. Worn clothing names stay
   semi-bold and use the exact text colour of their Worn tag beside the
@@ -15332,6 +15399,15 @@ What the inventory must show with these scenarios:
     before: pale triangles with saw-toothed outlines in a body's own
     shade, where the wall of a crease was lit through the body (the same
     demo, the bare avatar).
+  - `strands`: the traced lamps' shadows on an avatar's blended hair and
+    clothes smoothed, and given to the strands behind the nearest
+    (rt_lights.wgsl `cs_layer_lamps`, common.wgsl `read_layer_direct`),
+    and a blended top behind a strand shadowed for itself (object.wgsl
+    `fs_sky_layer`, `FAR_LAYER`), then as before: hard patches, and bright
+    ones with a comb's edge (the demo of `AURORA_DEMO_LAMP_WALK=ring`),
+    and no shadow on the top wherever a strand is seen before it (`back`).
+  - `hair`: the traced shadows that an avatar's blended hair and clothes
+    cast (rt_common.wgsl `strand_stops`), then none.
   - `lift`, the one name whose first state is not a launch's: a traced ray
     started at the skin whatever waits, then where the pose's wait puts it
     (`AURORA_RT_LIFT`).
@@ -15606,7 +15682,9 @@ What the inventory must show with these scenarios:
   driver on Windows, checked 2026-11-01: the folder fills, and the next
   launch with the same folder is warm). The log says `pipeline cache: … read
   for <n> pipelines`, `… not used (<reason>)` or `none yet`, then
-  `pipelines at start: <n> made in <ms>` with the three slowest. Its file
+  `pipelines: <n> made on <n> threads in <ms>` for the scene's set (the
+  wait before the first window) and `pipelines at start: <n> made` with the
+  compile time of all the threads added up and the three slowest. Its file
   is `<cache>/pipelines/<wgpu key>.bin` (`cache\demo\pipelines` in demo).
   It is kept from one build to the next, and the first line then ends with
   `written by <the other build>`: only the pipelines whose shaders changed
@@ -16393,7 +16471,9 @@ What the inventory must show with these scenarios:
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). A path needed again, or turned on by a
+  Weather's fog, the debug views). A start compiles only the paths its
+  settings draw with (every path on macOS, whose compiler refused sets
+  without some of them on an M5). A path needed again, or turned on by a
   setting, is compiled back at once on the pipeline worker, and its
   feature shows once it is there (a second or a few). On Apple GPUs the
   paths a frame never takes still made the compiler spill the registers

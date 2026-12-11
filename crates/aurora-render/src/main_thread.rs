@@ -457,7 +457,19 @@ impl Renderer {
     /// The device is opened with ray queries where the graphics card has
     /// them, whatever the settings ask (`GpuInfo::ray_tracing`): ray
     /// tracing turned on later needs no other device.
-    pub fn new<W>(window: Arc<W>, width: u32, height: u32, vsync: bool, gpu: &str, xr: bool) -> Result<Renderer, RenderError>
+    ///
+    /// `start`: the settings of the first frames, asked once the card is
+    /// known. The scene's pipelines are compiled for them, once;
+    /// `apply_settings` applies the rest of them, or others.
+    pub fn new<W>(
+        window: Arc<W>,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        gpu: &str,
+        xr: bool,
+        start: impl FnOnce(&GpuInfo) -> RenderSettings,
+    ) -> Result<Renderer, RenderError>
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
     {
@@ -864,6 +876,7 @@ impl Renderer {
             tex_layout: textures.layout.clone(),
             tex_layout_entries: textures.layout_entries.clone(),
             instance_flags: desc().flags,
+            start: start(&info),
             scene: scene_gpu(
                 &records,
                 &cull,

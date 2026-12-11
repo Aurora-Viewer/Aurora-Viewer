@@ -22,6 +22,17 @@ use std::time::Instant;
 /// compile holds memory of its own.
 const MAX_WORKERS: usize = 12;
 
+/// The order the workers take pipelines in, from what each is compiled from
+/// (`keys`): the first of every key, then the seconds, and so on. Two of
+/// the same shaders side by side (a face's and its two-sided one) kept two
+/// workers for one's work: the driver makes the second wait for the first.
+fn order<K: PartialEq>(keys: &[K]) -> Vec<usize> {
+    let repeat = |i: &usize| keys[..*i].iter().filter(|k| **k == keys[*i]).count();
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_cached_key(repeat);
+    order
+}
+
 /// A pipeline the batch will make.
 pub(super) struct Slot(usize);
 
@@ -76,6 +87,19 @@ struct Job<'a> {
 }
 
 impl Job<'_> {
+    /// What its shaders are compiled from ([`order`]).
+    fn key(&self) -> impl PartialEq + '_ {
+        let d = &self.desc;
+        (
+            std::ptr::from_ref(self.module),
+            self.fragment.map(std::ptr::from_ref),
+            &d.vs,
+            &d.fs,
+            &d.constants,
+            &d.fold,
+        )
+    }
+
     fn make(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
         let d = &self.desc;
         fn borrowed(c: &[(String, f64)]) -> Vec<(&str, f64)> {
@@ -159,21 +183,19 @@ impl<'a> Batch<'a> {
         // the workers take this thread's cache, its scope's on a renderer's
         // pipeline worker (pipeline_cache::enter)
         let cache = crate::pipeline_cache::capture(device);
+        let order = order(&jobs.iter().map(Job::key).collect::<Vec<_>>());
         let next = AtomicUsize::new(0);
         let mut ran = 0;
         std::thread::scope(|s| {
             for n in 0..workers {
-                let (jobs, made, next, parent, cache) = (&jobs, &made, &next, parent.as_deref(), &cache);
+                let (jobs, made, order, next, parent, cache) = (&jobs, &made, &order, &next, parent.as_deref(), &cache);
                 let spawned = std::thread::Builder::new()
                     .name(format!("aurora-pipelines-{n}"))
                     .spawn_scoped(s, move || {
                         let _cache = crate::pipeline_cache::enter(cache);
                         crate::gpu_alloc::on_worker(device, parent, || {
-                            loop {
-                                let i = next.fetch_add(1, Ordering::Relaxed);
-                                let (Some(job), Some(slot)) = (jobs.get(i), made.get(i)) else {
-                                    break;
-                                };
+                            while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                                let (job, slot) = (&jobs[i], &made[i]);
                                 let _ = slot.set(job.make(device));
                             }
                         });
@@ -214,15 +236,6 @@ impl Resolve for Slot {
     type Out = wgpu::RenderPipeline;
     fn resolve(self, done: &mut Done) -> wgpu::RenderPipeline {
         done.0[self.0].take().expect("a batch's slot is taken once, after its run")
-    }
-}
-
-/// A pipeline made outside the batch (its layout or module lived only in
-/// the closure that made it).
-impl Resolve for wgpu::RenderPipeline {
-    type Out = Self;
-    fn resolve(self, _: &mut Done) -> Self {
-        self
     }
 }
 
@@ -289,5 +302,17 @@ mod tests {
         assert_eq!(owned.rest.format, Some(wgpu::TextureFormat::Rgba16Float));
         // (no constant of the fragment stage alone unless folded)
         assert!(owned.fold.is_empty());
+    }
+
+    #[test]
+    fn a_pipeline_of_the_same_shaders_waits_for_the_others() {
+        // two pipelines of the same shaders side by side are one worker's
+        // work and another's wait
+        assert_eq!(order(&["opaque", "opaque", "mask", "mask", "blend"]), [0, 2, 4, 1, 3]);
+        // a third is after the second ones
+        assert_eq!(order(&[1, 1, 1, 2, 2]), [0, 3, 1, 4, 2]);
+        // nothing left out, nothing moved without a reason
+        assert_eq!(order(&[3, 1, 2]), [0, 1, 2]);
+        assert!(order::<u8>(&[]).is_empty());
     }
 }
