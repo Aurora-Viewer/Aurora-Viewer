@@ -1481,11 +1481,15 @@ impl ViewCache {
         let Some(redated) = self.date_folders(inv, touched) else {
             return false;
         };
-        let ids: Vec<Uuid> = redated
+        // A folder above several of them is dated once for each: it leaves
+        // its place and takes its new one once.
+        let mut ids: Vec<Uuid> = redated
             .iter()
             .map(|(id, _)| *id)
             .filter(|id| self.entries.contains_key(id))
             .collect();
+        ids.sort_unstable();
+        ids.dedup();
         self.unlist(&ids, sort);
         for (id, date) in redated {
             if let Some(e) = self.entries.get_mut(&id) {
@@ -4432,6 +4436,40 @@ mod tests {
                 warm.prepare(&inv, sort);
                 assert_same_view(&mut warm, &inv, sort, &facts, step);
             }
+        }
+    }
+
+    /// A folder above several folders dated in one change is dated once for
+    /// each of them, and still takes one place in the order: past `FEW`
+    /// folders the order is merged in one pass, where a folder named twice
+    /// was listed twice (a second row in a search and on the Favorites tab).
+    #[test]
+    fn a_folder_dated_twice_in_one_change_keeps_one_place() {
+        let (mut inv, facts) = fixture();
+        let root = inv.root;
+        folder(&mut inv, 20, root, -1, "shared");
+        for n in 40..64 {
+            folder(&mut inv, n, id(20), -1, &format!("branch {n}"));
+        }
+        let sort = Sort::default();
+        let mut warm = ViewCache::default();
+        warm.prepare(&inv, sort);
+        // Two replies fill every branch, the newest item in the last branch
+        // then in the first: whichever branch is dated first, a later one
+        // dates the folders above them again.
+        for (step, newest_last) in [true, false].into_iter().enumerate() {
+            let base = 1000 * (step as u128 + 1);
+            inv.add_items(
+                (40..64_u128)
+                    .map(|n| {
+                        let date = base + if newest_last { n } else { 200 - n };
+                        item(base + n, id(n), "b item", i64::try_from(date).unwrap_or(0))
+                    })
+                    .collect(),
+            );
+            inv.generation += 1;
+            warm.prepare(&inv, sort);
+            assert_same_view(&mut warm, &inv, sort, &facts, step);
         }
     }
 }
