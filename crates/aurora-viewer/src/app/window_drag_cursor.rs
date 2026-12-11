@@ -34,11 +34,11 @@ impl App {
             self.window_drag_confined = false;
             return;
         }
-        let Some(g) = &self.gfx else {
+        let Some(win) = self.gfx.as_ref().and_then(|g| g.window.as_ref()) else {
             return;
         };
         let mode = if on { CursorGrabMode::Confined } else { CursorGrabMode::None };
-        match g.window.set_cursor_grab(mode) {
+        match win.set_cursor_grab(mode) {
             Ok(()) => self.window_drag_confined = on,
             Err(e) => {
                 // (macOS cannot confine: the cursor stays free there)

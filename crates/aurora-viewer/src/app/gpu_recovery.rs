@@ -389,20 +389,21 @@ impl App {
     /// renderer could be made.
     fn replace_renderer(&mut self, event_loop: &ActiveEventLoop, safe: bool) -> Option<Instant> {
         let old = self.gfx.take()?;
+        let old_win = old.window?;
         let started = Instant::now();
         let plan = WindowPlan {
-            size: old.window.inner_size().into(),
-            position: old.window.outer_position().ok(),
-            active: old.window.has_focus(),
+            size: old_win.inner_size().into(),
+            position: old_win.outer_position().ok(),
+            active: old_win.has_focus(),
             // (borderless again only on a screen the system still
             // describes, screen_info.rs: winit would panic sizing it; a
             // kept screen it no longer describes gives way to the one the
             // window is on now)
-            fullscreen: match old.window.fullscreen() {
+            fullscreen: match old_win.fullscreen() {
                 Some(winit::window::Fullscreen::Borderless(monitor)) => crate::screen_info::borderless(
                     monitor
                         .filter(|monitor| crate::screen_info::size(monitor).is_some())
-                        .or_else(|| old.window.current_monitor()),
+                        .or_else(|| old_win.current_monitor()),
                 ),
                 other => other,
             },
@@ -411,11 +412,11 @@ impl App {
         // setting asks for it again once the window is there
         // (apply_fullscreen_setting, which leaves the window windowed while
         // no screen under it is described)
-        if plan.fullscreen.is_none() && old.window.fullscreen().is_some() {
+        if plan.fullscreen.is_none() && old_win.fullscreen().is_some() {
             self.fullscreen_applied = false;
         }
-        let maximized = old.window.is_maximized();
-        let Gfx { mut renderer, window, .. } = old;
+        let maximized = old_win.is_maximized();
+        let mut renderer = old.renderer;
         let released = Instant::now();
         self.forget_gpu_scene(&mut renderer);
         // (#2997: a scene paged out to the disk once took over 10 s here)
@@ -430,7 +431,7 @@ impl App {
         // the lost renderer first: its surface is made from this window's
         // handles (Renderer::new's contract)
         drop(renderer);
-        self.retired_window = Some(window);
+        self.retired_window = Some(old_win);
         if safe {
             self.safe_graphics_after_losses();
         }
@@ -443,8 +444,8 @@ impl App {
         self.cursor_shown.forget();
         self.gfx = Some(Gfx {
             renderer,
-            egui_state,
-            window,
+            egui_state: Some(egui_state),
+            window: Some(window),
             shown: false,
             maximize_on_show: maximized,
         });
