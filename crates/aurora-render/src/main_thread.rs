@@ -750,10 +750,13 @@ impl Renderer {
             _ => {
                 crate::device_lost::note_reason(reason, &message);
                 on_lost.set_by("callback");
+                // hang or fault, for the crash report (device_lost.rs): read
+                // before the log writes, since a submit another thread makes
+                // after the loss still adds its submission to the record
+                let work = on_lost.work_at_loss();
                 crate::pipeline_cache::device_lost();
                 log::error!("GPU device lost ({reason:?}): {message}");
-                // hang or fault, for the crash report (device_lost.rs)
-                log::error!("GPU work at the loss: {}", on_lost.work_at_loss());
+                log::error!("GPU work at the loss: {work}");
             }
         });
         let info = GpuInfo {

@@ -468,7 +468,7 @@ impl DeviceLost {
         if let Ok(mut w) = self.work.lock() {
             w.queued(submission, now);
             if let Some(began) = news {
-                w.checked = Some(w.checked.map_or(began, |c| c.max(began)));
+                self.news(&mut w, began);
             }
         }
     }
@@ -477,6 +477,18 @@ impl DeviceLost {
     /// began at `began`: see [`Work::checked`].
     fn checked(&self, began: Instant) {
         if let Ok(mut w) = self.work.lock() {
+            self.news(&mut w, began);
+        }
+    }
+
+    /// News of finished work from a call that began at `began`, unless the
+    /// loss is marked: wgpu rejects a call on a lost device before it reads
+    /// the GPU's progress, and keeps that error from the device's handler
+    /// (the device-lost callback has it), so a submit of another thread
+    /// while the callback runs would pass for news. Read under the lock the
+    /// line of the loss is taken under.
+    fn news(&self, w: &mut Work, began: Instant) {
+        if !self.get() {
             w.checked = Some(w.checked.map_or(began, |c| c.max(began)));
         }
     }
@@ -516,7 +528,8 @@ pub(crate) fn note_gpu_error() {
 /// progress (an error of another thread at the same time only skips one
 /// news). Nor is one inside a [`crate::gpu_alloc::scoped`] (DLSS's
 /// setup): its scopes take a refusal there, and the device's handler
-/// never counts it.
+/// never counts it. Nor is one once the loss is marked (`DeviceLost::news`):
+/// a loss another thread found leaves the device's handler out too.
 pub fn submit_tracked(
     lost: &DeviceLost,
     queue: &wgpu::Queue,
@@ -1468,6 +1481,33 @@ mod tests {
         let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
         submit_tracked(&lost, &queue, 3, [empty]);
         assert!(lost.work.lock().is_ok_and(|w| w.checked.is_some()));
+    }
+
+    /// Once the loss is marked, no call is news of the work: wgpu rejects a
+    /// submit or a poll on a lost device before it reads the GPU's
+    /// progress, and keeps that error from the device's handler. A submit
+    /// of the render thread while another thread's callback runs keeps the
+    /// verdict the news before the loss gave.
+    #[test]
+    fn no_call_is_news_once_the_loss_is_marked() {
+        let ms = Duration::from_millis;
+        let lost = DeviceLost::default();
+        let checked = |lost: &DeviceLost| lost.work.lock().ok().and_then(|w| w.checked);
+        let t0 = Instant::now();
+        let first = lost.submitting(1);
+        lost.queued(first, Some(t0), t0 + ms(1));
+        assert_eq!(checked(&lost), Some(t0));
+        // the flag alone: `set_by` also writes the process's first sighting,
+        // which other tests read
+        lost.lost.store(true, Ordering::Release);
+        let second = lost.submitting(2);
+        lost.queued(second, Some(t0 + ms(600)), t0 + ms(601));
+        lost.polled(Some(&Ok(wgpu::PollStatus::Poll)), t0 + ms(700), None, t0 + ms(701));
+        assert_eq!(checked(&lost), Some(t0));
+        assert!(
+            !lost.work_at_loss().ends_with(GPU_WORK_VERDICTS[4]),
+            "a rejected call made the stall"
+        );
     }
 
     #[test]
