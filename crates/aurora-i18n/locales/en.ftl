@@ -4635,6 +4635,8 @@ build-ui-features-convex-hull = Convex hull
 build-ui-features-physics-none-root-hint = Only the child prims of a linkset can use the physics shape None: the root prim, or a prim on its own, keeps Prim or Convex hull.
 common-environment = Environment
 ui-environment-shared-environment = Shared environment
+ui-environment-lighting-closed-for-shared = Personal lighting was closed: back to the region's shared environment.
+ui-environment-shared-environment-pick-tip = Return sky, water and day cycle to the region's shared environment
 ui-options-shared-environment-region-parcel-eep-day-cycle = Shared environment = region / parcel EEP day cycle
 ui-bars-shared-environments-region = Shared environments (region)
 common-sending-to-destination = Sending to destination…

@@ -20,7 +20,12 @@
 //!   "Shared environment" (3800, 5 s crossfade back to the region).
 //! - `lighting`: the selector and "Personal lighting" open on the region
 //!   sky; a sky is picked (2600), then edited (2900: brightness, haze, sun).
+//! - `lighting-shared`: as `lighting`, then "Shared environment" is chosen
+//!   (3300): Personal lighting closes, with its notice, and the sky is the
+//!   region's again instead of a frozen copy of it.
 //! - `list`: the selector with its sky list open (2500).
+//! - `list-picked`: a sky picked (2400), then its list open (2500): the
+//!   "Shared environment" entry can be picked, the sky is the selected row.
 //! - `search`: the sky list open (2500), "sunset" typed in its search
 //!   field (2510): the two sunsets only. `search-none`: a long text no name
 //!   contains: the no-match line, cut to the list's width.
@@ -578,23 +583,35 @@ pub fn step(frame: u64) -> Option<Step> {
     if !select_enabled() {
         return None;
     }
-    let lighting = scenario() == "lighting";
+    let lighting = matches!(scenario(), "lighting" | "lighting-shared");
     if scenario() == "photo-list" {
         return (frame == 900).then_some(Step::PhotoList);
     }
     let s = match frame {
         30 => Step::Open { lighting },
         2490 if scenario() == "order-az" => Step::ListsByName,
-        2500 if matches!(scenario(), "list" | "search" | "search-none" | "search-back" | "order" | "order-az") => {
+        2400 if scenario() == "list-picked" => Step::Pick(SettingsKind::Sky, u(0x204)),
+        2500 if matches!(
+            scenario(),
+            "list" | "list-picked" | "search" | "search-none" | "search-back" | "order" | "order-az"
+        ) =>
+        {
             Step::OpenList(SettingsKind::Sky)
         }
         2510 if scenario() == "search" => Step::Search(SettingsKind::Sky, "sunset"),
         2510 if scenario() == "search-none" => Step::Search(SettingsKind::Sky, "zzz no sky has a name as long as this one"),
         2510 if scenario() == "search-back" => Step::Search(SettingsKind::Sky, "zzz"),
         2520 if scenario() == "search-back" => Step::Search(SettingsKind::Sky, ""),
-        _ if matches!(scenario(), "list" | "search" | "search-none" | "search-back" | "order" | "order-az") => return None,
+        _ if matches!(
+            scenario(),
+            "list" | "list-picked" | "search" | "search-none" | "search-back" | "order" | "order-az"
+        ) =>
+        {
+            return None;
+        }
         2600 => Step::Pick(SettingsKind::Sky, u(0x204)),
         2900 if lighting => Step::EditLighting,
+        3300 if scenario() == "lighting-shared" => Step::Shared,
         2900 => Step::Pick(SettingsKind::Water, u(0x302)),
         3200 if !lighting => Step::Next(SettingsKind::Sky),
         3500 if !lighting => Step::Pick(SettingsKind::Day, u(0x402)),
