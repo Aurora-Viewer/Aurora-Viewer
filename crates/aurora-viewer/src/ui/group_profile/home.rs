@@ -8,6 +8,9 @@
 //   newview/llpanelgroupgeneral.cpp, newview/llpanelgroupgeneral.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/panel_group_general.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -17,7 +20,8 @@
 //! The Home tab: the charter and the latest notices on the left; the
 //! members online and, for a member, "Me in this group" (the settings of
 //! LLPanelGroupGeneral: active group, title, notices, chat, listing in our
-//! profile) on the right.
+//! profile) on the right. The same card, as "My group settings", is the
+//! classic window's General pane block (`me` with `classic`).
 
 use super::members::{self, Show};
 use super::notices;
@@ -59,7 +63,7 @@ pub fn show(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, env: &Env, v: 
                     ui.spacing_mut().item_spacing.y = 10.0;
                     online(st, ui, c, env, v);
                     if v.member.is_some() {
-                        me(ui, c, v, actions);
+                        me(ui, c, v, actions, false);
                     }
                 });
             });
@@ -269,25 +273,36 @@ fn profile_title_choices(titles: &[aurora_net::groups::GroupTitle]) -> impl Iter
 }
 
 /// Our settings in the group (LLPanelGroupGeneral's "My group settings"
-/// and LLGroupActions::activate, exoGroupMuteList for the chat).
-fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) {
+/// and LLGroupActions::activate, exoGroupMuteList for the chat). `classic`
+/// is the classic window's General pane: Firestorm's block as it stands in
+/// panel_group_general.xml (in its order, without the active group, which
+/// the Legacy contact list sets). Visible difference: Firestorm keeps the
+/// boxes until "Apply"; here, as in the Aurora window, each one applies at
+/// once. Its notices row takes Firestorm's "Receive group notices" there.
+pub(super) fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>, classic: bool) {
     let p = c.p;
     let Some(m) = v.member else { return };
-    view::card(
-        ui,
-        p,
-        "user-cog",
-        p.muted_dim,
-        aurora_i18n::tr!("ui-group-profile-me"),
-        None,
-        |ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
+    let heading = if classic {
+        aurora_i18n::tr!("ui-group-profile-my-settings")
+    } else {
+        aurora_i18n::tr!("ui-group-profile-me")
+    };
+    view::card(ui, p, "user-cog", p.muted_dim, heading, None, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let flags = |accept_notices, list_in_profile| GroupAction::SetFlags {
+            group: v.id,
+            accept_notices,
+            list_in_profile,
+        };
+        let active = |ui: &mut egui::Ui, actions: &mut Vec<GroupAction>| {
             setting_row(ui, p, "star-filled", aurora_i18n::tr!("ui-group-profile-active"), |ui| {
                 let mut on = v.active;
                 if widgets::switch(ui, p, &mut on).changed() {
                     actions.push(GroupAction::Activate(if on { v.id } else { uuid::Uuid::nil() }));
                 }
             });
+        };
+        let title = |ui: &mut egui::Ui, actions: &mut Vec<GroupAction>| {
             setting_row(ui, p, "tag-filled", aurora_i18n::tr!("ui-group-profile-title-shown"), |ui| {
                 let titles = v.data.map(|d| d.titles.as_slice()).unwrap_or_default();
                 let choices: Vec<_> = profile_title_choices(titles).collect();
@@ -306,16 +321,21 @@ fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) 
                         });
                 });
             });
-            setting_row(ui, p, "bell-filled", aurora_i18n::tr!("ui-group-profile-receive-notices"), |ui| {
+        };
+        let notices = |ui: &mut egui::Ui, actions: &mut Vec<GroupAction>| {
+            let label = if classic {
+                aurora_i18n::tr!("people-groups-receive-notices")
+            } else {
+                aurora_i18n::tr!("ui-group-profile-receive-notices")
+            };
+            setting_row(ui, p, "bell-filled", label, |ui| {
                 let mut on = m.accept_notices;
                 if widgets::switch(ui, p, &mut on).changed() {
-                    actions.push(GroupAction::SetFlags {
-                        group: v.id,
-                        accept_notices: on,
-                        list_in_profile: m.list_in_profile,
-                    });
+                    actions.push(flags(on, m.list_in_profile));
                 }
             });
+        };
+        let chat = |ui: &mut egui::Ui| {
             setting_row(ui, p, "messages-filled", aurora_i18n::tr!("ui-group-profile-receive-chat"), |ui| {
                 let blocked = c.world.mutes.group_chat_muted(&v.id);
                 let mut on = !blocked;
@@ -323,18 +343,28 @@ fn me(ui: &mut egui::Ui, c: &mut Ctx, v: &View, actions: &mut Vec<GroupAction>) 
                     crate::ui::context::request(ui.ctx(), crate::ui::context::CtxAction::GroupChatBlocked(v.id, !on));
                 }
             });
+        };
+        let profile = |ui: &mut egui::Ui, actions: &mut Vec<GroupAction>| {
             setting_row(ui, p, "id-filled", aurora_i18n::tr!("ui-group-profile-show-in-profile"), |ui| {
                 let mut on = m.list_in_profile;
                 if widgets::switch(ui, p, &mut on).changed() {
-                    actions.push(GroupAction::SetFlags {
-                        group: v.id,
-                        accept_notices: m.accept_notices,
-                        list_in_profile: on,
-                    });
+                    actions.push(flags(m.accept_notices, on));
                 }
             });
-        },
-    );
+        };
+        if classic {
+            profile(ui, actions);
+            notices(ui, actions);
+            chat(ui);
+            title(ui, actions);
+        } else {
+            active(ui, actions);
+            title(ui, actions);
+            notices(ui, actions);
+            chat(ui);
+            profile(ui, actions);
+        }
+    });
 }
 
 #[cfg(test)]

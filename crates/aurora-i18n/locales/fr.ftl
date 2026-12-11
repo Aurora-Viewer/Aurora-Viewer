@@ -13150,6 +13150,7 @@ ui-group-profile-online-now-title = En ligne maintenant
 ui-group-profile-all-members = Membres ›
 ui-group-profile-nobody-online = Personne en ligne pour le moment.
 ui-group-profile-me = Moi dans ce groupe
+ui-group-profile-my-settings = Paramètres personnels
 ui-group-profile-title-shown = Titre affiché
 ui-group-profile-receive-notices = Recevoir les avis
 ui-group-profile-receive-chat = Recevoir le chat

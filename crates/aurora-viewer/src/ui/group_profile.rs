@@ -36,11 +36,11 @@
 //!   Home (charter, latest notices, members online, "Me in this group")
 //!   and Members (the list, read only for now);
 //! - classic: the general information of LLPanelGroupGeneral drawn by the
-//!   group pane of "Search" (`search/details.rs`), then collapsing
-//!   sections, as the Legacy Viewer's accordions: the members (managed with
-//!   a management ability), Administration (roles, identity, abilities,
-//!   bans, invitations, with an administration ability), notices, land and
-//!   experiences.
+//!   group pane of "Search" (`search/details.rs`), for a member its "My
+//!   Group Settings" (`home::me`), then collapsing sections, as the Legacy
+//!   Viewer's accordions: the members (managed with a management ability),
+//!   Administration (roles, identity, abilities, bans, invitations, with an
+//!   administration ability), notices, land and experiences.
 //!
 //! "Create a group" (`group_profile/create.rs`) is a version of the same
 //! window: the header and the identity cards, or Firestorm's creation panel.
@@ -693,6 +693,12 @@ impl GroupWindow {
             .show(ui, |ui| {
                 super::search::group_details(ui, c, v.id, &v.name, true, &mut pane_actions);
                 ui.add_space(6.0);
+                // LLPanelGroupGeneral's "My Group Settings", for a member:
+                // show in my profile, notices, group chat and the title worn
+                if v.member.is_some() {
+                    home::me(ui, c, v, actions, true);
+                    ui.add_space(6.0);
+                }
                 // the managed members and Administration fit the window under
                 // their header, so that their buttons show with them
                 let fit = (ui.clip_rect().height() - 44.0).max(380.0);
