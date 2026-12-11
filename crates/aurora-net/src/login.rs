@@ -25,6 +25,9 @@
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Author: Tom Yedwab
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/app_settings/settings.xml
+//     no copyright line in the file
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -45,6 +48,17 @@ pub const SL_MAIN_GRID: &str = "https://login.agni.lindenlab.com/cgi-bin/login.c
 pub const SL_BETA_GRID: &str = "https://login.aditi.lindenlab.com/cgi-bin/login.cgi";
 
 pub const CHANNEL: &str = "Aurora Viewer";
+
+/// How long one login request may take, from the connection to the last
+/// byte of the reply: LoginSRVTimeout (90 s by default,
+/// indra/newview/app_settings/settings.xml), which
+/// LLLoginInstance::constructAuthParams (indra/newview/lllogininstance.cpp)
+/// hands to each XML-RPC request as its whole transfer timeout
+/// (LLXMLRPCTransaction::Impl::init, indra/newview/llxmlrpctransaction.cpp),
+/// with no retry (LOGIN_MAX_RETRIES = 0). Without it a request that stalls
+/// (a network that changed under it, a server that accepts and never
+/// answers) waited for the system's own TCP timeout, minutes (#5035).
+pub const LOGIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 #[derive(Debug, Clone)]
 pub enum StartLocation {
@@ -278,6 +292,10 @@ pub enum LoginError {
     /// The login was not sent on (`NextServer::Refuse`).
     #[error("{0}")]
     Stopped(&'static str),
+    /// A login request had no complete reply within its time limit
+    /// (`LOGIN_TIMEOUT`, in seconds here).
+    #[error("{}", aurora_i18n::tr!("login-timed-out", seconds = *.0))]
+    TimedOut(u64),
 }
 
 /// The user's text for an HTTP error status of the login server.
@@ -627,17 +645,20 @@ fn parse_success(v: Llsd) -> Result<LoginResponse, LoginError> {
     })
 }
 
-/// How large a login reply may be: its body, and the heap of its parse.
+/// How large a login reply may be: its body, and the heap of its parse; and
+/// how long each login request may take, its reply included.
 #[derive(Debug, Clone, Copy)]
 struct ReplyLimits {
     read: usize,
     tree: usize,
+    time: std::time::Duration,
 }
 
-/// The limits of a real login (#5999).
+/// The limits of a real login (#5999, #5035).
 const LOGIN_LIMITS: ReplyLimits = ReplyLimits {
     read: http_body::LOGIN_REPLY,
     tree: http_body::LOGIN_TREE_BYTES,
+    time: LOGIN_TIMEOUT,
 };
 
 /// The log line of a login reply that could not be read. A reply over the
@@ -656,7 +677,8 @@ pub async fn login(http: &reqwest::Client, req: &LoginRequest) -> Result<LoginRe
     login_within(http, req, LOGIN_LIMITS).await
 }
 
-/// [`login`], with the reply held to `limits`.
+/// [`login`], with each request and its reply held to `limits` (the tests
+/// give smaller ones).
 async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyLimits) -> Result<LoginResponse, LoginError> {
     let mut uri = req.login_uri.clone();
     let mut method = "login_to_simulator".to_owned();
@@ -673,35 +695,49 @@ async fn login_within(http: &reqwest::Client, req: &LoginRequest, limits: ReplyL
         let body = xmlrpc::build_call(&method, &build_params(req, &uri));
         // (timed: the login server's reply tells the grid's clock too)
         let req = http.post(&uri).header("Content-Type", "text/xml").body(body);
-        let resp = crate::caps::send_timed(req, crate::caps::GridReply::Login)
-            .await
-            .map_err(|e| LoginError::Http(e.without_url().to_string()))?;
-        let status = resp.status();
-        // where the client's own redirects (same server) ended
-        let at = resp.url().clone();
-        // a redirect the client stopped at: another server, asked or refused
-        if matches!(status.as_u16(), 307 | 308)
-            && let Some(next) = resp
-                .headers()
-                .get(reqwest::header::LOCATION)
-                .and_then(|location| location.to_str().ok())
-                .and_then(|location| at.join(location).ok())
-        {
+        // The time limit covers the whole request, the reply's body included,
+        // as CURLOPT_TIMEOUT does; only the login request has it, not the
+        // other clients built like `login_http`.
+        let exchange = async {
+            let resp = crate::caps::send_timed(req, crate::caps::GridReply::Login)
+                .await
+                .map_err(|e| LoginError::Http(e.without_url().to_string()))?;
+            let status = resp.status();
+            // where the client's own redirects (same server) ended
+            let at = resp.url().clone();
+            // a redirect the client stopped at: another server, asked or refused
+            if matches!(status.as_u16(), 307 | 308)
+                && let Some(next) = resp
+                    .headers()
+                    .get(reqwest::header::LOCATION)
+                    .and_then(|location| location.to_str().ok())
+                    .and_then(|location| at.join(location).ok())
+            {
+                return Ok((status, at, Some(next), Vec::new()));
+            }
+            // The Second Life viewer keeps the whole body, without a limit
+            // (LLCore::HttpOpRequest::writeCallback, indra/llcorehttp/_httpoprequest.cpp,
+            // then LLXMLRPCTransaction::Handler::onCompleted), and hands it to
+            // expat in one call (LLXMLNode::parseBuffer, indra/llxml/llxmlnode.cpp);
+            // Firestorm does the same. Aurora stops at a limit far above real
+            // accounts instead, against an endless reply, and says why in the
+            // log (#5999).
+            let bytes = http_body::read(resp, limits.read).await.map_err(|e| {
+                log::warn!("{}", read_failure(&e, limits.read));
+                LoginError::Http(e.to_string())
+            })?;
+            Ok::<_, LoginError>((status, at, None, bytes))
+        };
+        let Ok(reply) = tokio::time::timeout(limits.time, exchange).await else {
+            log::warn!("login: no complete reply within {} s", limits.time.as_secs_f32());
+            return Err(LoginError::TimedOut(limits.time.as_secs()));
+        };
+        let (status, at, redirect, bytes) = reply?;
+        if let Some(next) = redirect {
             go_on(at.as_str(), next.as_str(), accepted)?;
             uri = next.into();
             continue;
         }
-        // The Second Life viewer keeps the whole body, without a limit
-        // (LLCore::HttpOpRequest::writeCallback, indra/llcorehttp/_httpoprequest.cpp,
-        // then LLXMLRPCTransaction::Handler::onCompleted), and hands it to
-        // expat in one call (LLXMLNode::parseBuffer, indra/llxml/llxmlnode.cpp);
-        // Firestorm does the same. Aurora stops at a limit far above real
-        // accounts instead, against an endless reply, and says why in the
-        // log (#5999).
-        let bytes = http_body::read(resp, limits.read).await.map_err(|e| {
-            log::warn!("{}", read_failure(&e, limits.read));
-            LoginError::Http(e.to_string())
-        })?;
         if !status.is_success() {
             return Err(LoginError::Server(status.as_u16()));
         }
@@ -1403,7 +1439,12 @@ mod tests {
         warnings::start();
         let read = reply.len() - 1;
         let (grid, _) = login_server(vec![("200 OK", String::new(), reply.clone())]).await;
-        let failed = login_within(&http, &synthetic_request(&grid, &[]), ReplyLimits { read, tree }).await;
+        let limits = ReplyLimits {
+            read,
+            tree,
+            ..LOGIN_LIMITS
+        };
+        let failed = login_within(&http, &synthetic_request(&grid, &[]), limits).await;
         assert!(
             matches!(&failed, Err(LoginError::Http(text)) if text == "reply too large"),
             "{failed:?}"
@@ -1422,6 +1463,7 @@ mod tests {
         let limits = ReplyLimits {
             read: reply.len(),
             tree: tree - 1,
+            ..LOGIN_LIMITS
         };
         let failed = login_within(&http, &synthetic_request(&grid, &[]), limits).await;
         assert!(
@@ -1439,7 +1481,11 @@ mod tests {
         // under both
         warnings::start();
         let (grid, _) = login_server(vec![("200 OK", String::new(), reply.clone())]).await;
-        let limits = ReplyLimits { read: reply.len(), tree };
+        let limits = ReplyLimits {
+            read: reply.len(),
+            tree,
+            ..LOGIN_LIMITS
+        };
         let login = login_within(&http, &synthetic_request(&grid, &[]), limits)
             .await
             .expect("logged in");
@@ -1477,6 +1523,94 @@ mod tests {
         let text = failed.expect_err("an error").to_string();
         assert!(text.contains("500"), "{text}");
         assert!(!text.contains("Internal Server Error"), "{text}");
+    }
+
+    /// A real login's limits with a short time limit, for the tests that
+    /// wait for it.
+    fn short_wait() -> ReplyLimits {
+        ReplyLimits {
+            time: std::time::Duration::from_millis(300),
+            ..LOGIN_LIMITS
+        }
+    }
+
+    /// #5035: a login server that accepts the connection and never answers
+    /// (or a network that changed under the request) ends the login with
+    /// a clear error once the time limit is reached, instead of waiting for
+    /// the system's TCP timeout.
+    #[tokio::test]
+    async fn a_login_server_that_never_answers_times_out() {
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}/login", listener.local_addr().expect("address"));
+        let (held_tx, mut held_rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            // accept and hold the connections, never reading nor answering
+            while let Ok((socket, _)) = listener.accept().await {
+                if held_tx.send(socket).is_err() {
+                    return;
+                }
+            }
+        });
+        let started = std::time::Instant::now();
+        let failed = login_within(&http, &synthetic_request(&url, &[]), short_wait()).await;
+        assert!(matches!(failed, Err(LoginError::TimedOut(0))), "{failed:?}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+        assert!(held_rx.try_recv().is_ok(), "the request reached the server");
+        // the user's text names the limit and is not the network's own words
+        let text = LoginError::TimedOut(LOGIN_TIMEOUT.as_secs()).to_string();
+        assert_eq!(text, aurora_i18n::tr!("login-timed-out", seconds = 90u64).to_string());
+        assert!(text.contains("90"), "{text}");
+        assert_eq!(LOGIN_TIMEOUT, std::time::Duration::from_secs(90));
+    }
+
+    /// A reply that starts but stalls before its end counts against the
+    /// same limit: it covers the whole request, the body included.
+    #[tokio::test]
+    async fn a_login_reply_that_stalls_midway_times_out() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let http = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(redirect_policy())
+            .build()
+            .expect("client");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = format!("http://{}/login", listener.local_addr().expect("address"));
+        tokio::spawn(async move {
+            let Ok((mut socket, _)) = listener.accept().await else { return };
+            // the whole request first, as a server does
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 8192];
+            loop {
+                let Ok(len) = socket.read(&mut buffer).await else { return };
+                if len == 0 {
+                    return;
+                }
+                bytes.extend_from_slice(&buffer[..len]);
+                if let Some(start) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
+                    let head = String::from_utf8_lossy(&bytes[..start]).to_ascii_lowercase();
+                    let length = head
+                        .lines()
+                        .find_map(|l| l.strip_prefix("content-length:").and_then(|v| v.trim().parse::<usize>().ok()))
+                        .unwrap_or(0);
+                    if bytes.len() >= start + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let _ = socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\nContent-Length: 1000\r\n\r\n<?xml")
+                .await;
+            // hold the connection open without the rest of the body
+            std::future::pending::<()>().await;
+            drop(socket);
+        });
+        let failed = login_within(&http, &synthetic_request(&url, &[]), short_wait()).await;
+        assert!(matches!(failed, Err(LoginError::TimedOut(_))), "{failed:?}");
     }
 
     #[tokio::test]
