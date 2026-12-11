@@ -361,6 +361,10 @@ pub enum InvAction {
     },
     /// The window's dual-panel button: two panes side by side, or one.
     DualPanel,
+    /// A folder's "Upload assets here…": pick files of any asset type
+    /// (images, sounds, animations, materials, meshes), upload them into
+    /// this folder (`imports::pinned`).
+    UploadAssets(Uuid),
 }
 
 #[derive(Default)]

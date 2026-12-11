@@ -800,7 +800,8 @@ impl Imports {
         } else {
             None
         };
-        let shared_destination = self.folders.active() || !self.load_preferences.use_default_folders;
+        // A pinned pick keeps its textures with it (`pinned`).
+        let shared_destination = self.folders.active() || !self.load_preferences.use_default_folders || self.pinned.contains_key(&id);
         let textures = Self::default_folder(world, prefs, Kind::Texture);
         let Some(entry) = self.entries.iter_mut().find(|e| e.id == id && !e.reloading) else {
             return;

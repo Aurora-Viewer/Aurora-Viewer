@@ -334,6 +334,17 @@ pub(super) fn new_menu(
             }
         },
     );
+    if prefs.upload_here_enabled {
+        entry(
+            ui,
+            p,
+            "file-upload-filled",
+            aurora_i18n::tr!("inventory-upload-assets-here"),
+            enabled,
+            InvAction::UploadAssets(id),
+            actions,
+        );
+    }
     menu::submenu(
         ui,
         p,
