@@ -14,39 +14,49 @@
 
 use std::time::{Duration, Instant};
 
-/// How long before the frame's time the sleep ends, the spin doing the rest:
-/// the scheduler's grain on Windows and Linux; on macOS, a margin over the
-/// critical timer's lateness, so that the main thread does not spin a whole
+/// How long before the frame's time a plain sleep ends, the spin doing the
+/// rest: the scheduler's grain.
+const SPIN: Duration = Duration::from_millis(1);
+
+/// How long before the frame's time the macOS critical timer ends: a margin
+/// over its lateness, so that the main thread does not spin a whole
 /// millisecond of every frame.
 #[cfg(target_os = "macos")]
-const SPIN: Duration = Duration::from_micros(250);
-#[cfg(not(target_os = "macos"))]
-const SPIN: Duration = Duration::from_millis(1);
+const CRITICAL_SPIN: Duration = Duration::from_micros(250);
 
 /// Waits until `until`: never returns before it.
 pub(super) fn wait_until(until: Instant) {
-    let now = Instant::now();
-    if until <= now {
+    if until <= Instant::now() {
         return;
     }
-    if until - now > 2 * SPIN {
-        sleep_until(until - SPIN);
-    }
+    sleep_before(until);
     while Instant::now() < until {
         std::hint::spin_loop();
     }
 }
 
+/// Sleeps to just before `until` on the critical timer; when it cannot be
+/// used, the plain sleep with its own margin, as on the other systems.
 #[cfg(target_os = "macos")]
-fn sleep_until(deadline: Instant) {
-    if !mac::sleep_until(deadline) {
-        std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+fn sleep_before(until: Instant) {
+    let rest = until.saturating_duration_since(Instant::now());
+    if rest > 2 * CRITICAL_SPIN && mac::sleep_until(until - CRITICAL_SPIN) {
+        return;
     }
+    plain_sleep_before(until);
 }
 
 #[cfg(not(target_os = "macos"))]
-fn sleep_until(deadline: Instant) {
-    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+fn sleep_before(until: Instant) {
+    plain_sleep_before(until);
+}
+
+/// Sleeps to `SPIN` before `until`, when there is time for it.
+fn plain_sleep_before(until: Instant) {
+    let rest = until.saturating_duration_since(Instant::now());
+    if rest > 2 * SPIN {
+        std::thread::sleep(rest - SPIN);
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -58,17 +68,19 @@ mod mac {
         /// The calling thread's kqueue for the timer: made at its first wait
         /// and kept for the thread's life (the main thread's, in practice);
         /// -1 when `kqueue` failed, the plain sleep then waits.
-        static QUEUE: Cell<Option<libc::c_int>> = const { Cell::new(None) };
+        pub(super) static QUEUE: Cell<Option<libc::c_int>> = const { Cell::new(None) };
     }
 
     /// Sleeps until `deadline` on a one-shot critical timer. False when the
     /// timer could not be used: the caller sleeps the rest the plain way.
     pub(super) fn sleep_until(deadline: Instant) -> bool {
         let kq = QUEUE.with(|q| {
-            *q.get().get_or_insert_with(|| {
+            q.get().unwrap_or_else(|| {
                 // SAFETY: kqueue takes no argument and returns a descriptor
                 // or -1.
-                unsafe { libc::kqueue() }
+                let kq = unsafe { libc::kqueue() };
+                q.set(Some(kq));
+                kq
             })
         });
         if kq < 0 {
@@ -122,12 +134,32 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn critical_timer_sleeps_to_its_deadline() {
-        for _ in 0..2 {
-            // the second turn reuses the thread's queue
+    fn critical_timer_sleeps_to_its_deadline_on_one_queue() {
+        let queue = || mac::QUEUE.with(std::cell::Cell::get);
+        assert_eq!(queue(), None, "each test has a thread of its own");
+        let mut first = None;
+        for _ in 0..3 {
             let deadline = Instant::now() + Duration::from_millis(4);
             assert!(mac::sleep_until(deadline));
             assert!(Instant::now() >= deadline);
+            // the thread keeps the queue of its first wait: a new one each
+            // wait would leak a descriptor per frame
+            let kq = queue().expect("the queue is kept");
+            assert!(kq >= 0);
+            assert_eq!(*first.get_or_insert(kq), kq);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refused_timer_falls_back_to_the_plain_sleep() {
+        // the mark of a failed kqueue
+        mac::QUEUE.with(|q| q.set(Some(-1)));
+        assert!(!mac::sleep_until(Instant::now() + Duration::from_millis(4)));
+        for ms in [1, 3, 8] {
+            let until = Instant::now() + Duration::from_millis(ms);
+            wait_until(until);
+            assert!(Instant::now() >= until, "{ms} ms");
         }
     }
 }
