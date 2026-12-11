@@ -9981,9 +9981,10 @@ failure. Grid validation and any paid upload are performed by the human.
   demo. With `AURORA_DEMO_OPTIONS=graphics` it is beside the page's title,
   " - Compiling shader" and a spinner; without it, a small spinner turns in
   the navigation bar, in front of the parcel's rights (voice, fly, push…),
-  with the text in its tooltip: in the place island of the Aurora bars, and
-  in the location field of the Legacy ones
-  (`AURORA_DEMO_BARS=legacy`). Without the variable, change the
+  with the text in its tooltip: in the place island, in the Aurora look
+  and in the Legacy one (`AURORA_DEMO_BARS=legacy`); the location field of
+  the Legacy bar that is not composed has it too, and no demo shows that
+  one. Nothing else in the bar moves when it comes and goes. Without the variable, change the
   anti-aliasing between MSAA levels in Preferences › Graphics: the first time
   says "Compiling shader", going back to a level already made says "Loading
   shader" for a little under a second (the log's `pipelines for … ready in …
