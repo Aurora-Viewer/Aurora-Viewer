@@ -537,6 +537,8 @@ pub enum EditDialog {
     DetachDelete(Vec<Uuid>),
     Empty(Uuid),
     Ungroup(Uuid),
+    /// "Duplicate outfit", asked first (`world::outfit_duplicate`).
+    DuplicateOutfit(Uuid),
     ReplaceLinks(Box<replace_links::ReplaceLinks>),
     CopyEmbedded(Uuid, char),
     SaveEmbedded(Uuid),

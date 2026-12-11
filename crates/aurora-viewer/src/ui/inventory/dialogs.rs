@@ -66,6 +66,7 @@ pub(super) fn show(
         EditDialog::DetachDelete(_) => aurora_i18n::tr!("ui-inventory-dialogs-detach-and-delete"),
         EditDialog::Empty(_) => aurora_i18n::tr!("common-empty-trash"),
         EditDialog::Ungroup(_) => aurora_i18n::tr!("ui-inventory-dialogs-ungroup-folder"),
+        EditDialog::DuplicateOutfit(_) => aurora_i18n::tr!("inventory-duplicate-outfit"),
         EditDialog::Discard(..) | EditDialog::SaveEmbedded(..) => aurora_i18n::tr!("ui-inventory-dialogs-save-changes"),
         EditDialog::Share(..) => aurora_i18n::tr!("ui-inventory-dialogs-share-selection"),
         EditDialog::ReplaceLinks(..) => aurora_i18n::tr!("common-replace-links"),
@@ -78,8 +79,13 @@ pub(super) fn show(
     );
     let confirmation = matches!(
         dialog,
-        EditDialog::Delete { .. } | EditDialog::DetachDelete(_) | EditDialog::Empty(_)
+        EditDialog::Delete { .. } | EditDialog::DetachDelete(_) | EditDialog::Empty(_) | EditDialog::DuplicateOutfit(_)
     );
+    let icon = if matches!(dialog, EditDialog::DuplicateOutfit(_)) {
+        "copy-filled"
+    } else {
+        "trash-filled"
+    };
     let window_id = format!(
         "inventory_{}_{}",
         if properties {
@@ -315,6 +321,7 @@ pub(super) fn show(
                     }
                 }
             }
+            EditDialog::DuplicateOutfit(id) => duplicate_outfit(ui, p, inv, st, *id, &mut done, actions),
             EditDialog::Ungroup(id) => {
                 ui.label(aurora_i18n::tr!(
                     "ui-inventory-dialogs-move-the-contents-to-the-parent-folder-and-put"
@@ -357,7 +364,7 @@ pub(super) fn show(
         // answer as the default button, so Enter confirms and Escape cancels.
         Modal::new(egui::Id::unique(window_id.as_str())).show(ctx, |ui| {
             ui.set_width(384.0);
-            widgets::section_header(ui, p, "trash-filled", title);
+            widgets::section_header(ui, p, icon, title);
             body(ui);
         });
         // Only Escape or a button closes it: a click on the dimmed world
@@ -654,6 +661,46 @@ fn share_note(ui: &mut egui::Ui, icon: &str, color: egui::Color32, fill: Option<
             ui.add(egui::Label::new(RichText::new(text).size(12.0).color(color)).wrap());
         });
     });
+}
+
+/// "Duplicate outfit": says that the items are copied, and which stay
+/// linked, then sends the copy.
+fn duplicate_outfit(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    inv: &Inventory,
+    st: &mut InventoryUi,
+    id: Uuid,
+    done: &mut bool,
+    actions: &mut Vec<InvAction>,
+) {
+    use crate::world::outfit_duplicate;
+    let name = inv
+        .folders
+        .get(&id)
+        .map(|f| outfit_duplicate::name(&f.info.name))
+        .unwrap_or_default();
+    let plan = outfit_duplicate::plan(inv, id, &name);
+
+    ui.label(aurora_i18n::tr!("inventory-duplicate-outfit-confirm"));
+    if let Ok(plan) = &plan
+        && plan.linked > 0
+    {
+        ui.add_space(6.0);
+        ui.label(RichText::new(aurora_i18n::tr!("inventory-duplicate-outfit-no-copy", count = plan.linked)).color(p.warn));
+    }
+
+    let label = aurora_i18n::tr!("inventory-duplicate-outfit");
+    if !confirmation_buttons(ui, p, st.pending.is_none(), label, done, st.ui_id) {
+        return;
+    }
+    match plan {
+        Ok(plan) => {
+            actions.push(InvAction::Edit(plan.change));
+            *done = true;
+        }
+        Err(reason) => st.message = reason,
+    }
 }
 
 fn confirmation_buttons(ui: &mut egui::Ui, p: &Palette, enabled: bool, label: &str, done: &mut bool, window: Uuid) -> bool {

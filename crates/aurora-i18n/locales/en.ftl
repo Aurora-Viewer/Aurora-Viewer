@@ -15739,6 +15739,13 @@ scene-menu-baked-textures = Baked avatar textures
 inventory-copy-name = Copy name
 inventory-copy-folder-uuid = Copy folder UUID
 inventory-new-outfit = New outfit
+inventory-duplicate-outfit = Duplicate outfit
+inventory-duplicate-outfit-name = { $name } copy
+inventory-duplicate-outfit-confirm = This will duplicate all the items in the outfit, so that edits to the new outfit's items do not change the original ones. The original outfit stays as it is.
+inventory-duplicate-outfit-no-copy = { $count ->
+    [one] 1 no-copy item cannot be duplicated: the new outfit links to it, so it stays shared.
+   *[other] { $count } no-copy items cannot be duplicated: the new outfit links to them, so they stay shared.
+}
 inventory-listing-refresh = Refresh listing
 inventory-recover-folder = Move to Lost And Found
 inventory-show-main = Show in main view

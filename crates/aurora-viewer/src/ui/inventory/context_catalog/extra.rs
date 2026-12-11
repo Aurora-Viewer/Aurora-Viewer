@@ -57,6 +57,7 @@ pub(in crate::ui::inventory) enum Command {
     ShowMain(Uuid),
     OpenCurrent(Uuid),
     NewOutfit(Uuid),
+    DuplicateOutfit(Uuid),
     RecoverFolder(Uuid),
     FindSimilar(super::super::smart::SmartQuery),
 }
@@ -257,6 +258,18 @@ pub(super) fn build(c: &mut Catalog, inv: &Inventory, id: Uuid, st: &InventoryUi
             aurora_i18n::tr!("inventory-open-current"),
             single,
             super::Command::Extra(Command::OpenCurrent(id)),
+        );
+    }
+    let duplicable = crate::world::outfit_duplicate::allowed(inv, id);
+    if duplicable || all {
+        // the outfit's links must all be loaded to copy what they link to
+        c.add(
+            "duplicate-outfit",
+            TEXT,
+            "copy-filled",
+            aurora_i18n::tr!("inventory-duplicate-outfit"),
+            single && ready && duplicable && crate::world::appearance::complete(inv, id),
+            super::Command::Extra(Command::DuplicateOutfit(id)),
         );
     }
     if rules::in_type(inv, id, 46) && folder || all {
@@ -828,6 +841,7 @@ pub(super) fn execute(
                 );
             }
         }
+        Command::DuplicateOutfit(id) => st.dialog = Some(EditDialog::DuplicateOutfit(id)),
         Command::RecoverFolder(id) => {
             if let Some(to) = rules::system(inv, 16) {
                 match rules::move_selection(inv, &[id], to, &prefs.protected, &facts.worn) {
@@ -847,6 +861,59 @@ mod tests {
         let mut inv = Inventory::default();
         crate::world::inventory::demo::seed(&mut inv, Uuid::from_u128(2));
         inv
+    }
+
+    #[test]
+    fn duplicate_outfit_asks_first() {
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        crate::world::appearance::seed_demo(&mut inv, Uuid::from_u128(1));
+        let neurolab = Uuid::from_u128(704);
+        let mut st = InventoryUi::default();
+        st.selection.insert(neurolab);
+        st.selected = Some(neurolab);
+        let (mut prefs, facts) = (InventoryPreferences::default(), Facts::default());
+
+        let mut menu = super::super::build(&inv, neurolab, &st, &prefs, &facts);
+        let entry = menu
+            .entries
+            .iter()
+            .find(|entry| entry.id == "duplicate-outfit")
+            .expect("Duplicate outfit");
+        assert!(entry.enabled);
+        let Kind::Action(index) = entry.kind else {
+            panic!("Duplicate outfit is an action")
+        };
+        let mut command = menu.commands[index].take();
+        let mut actions = Vec::new();
+        let ctx = egui::Context::default();
+        crate::ui::login::test_output(ctx.run_ui(egui::RawInput::default(), |ui| {
+            let command = command.take().expect("its command, run once");
+            super::super::execute(command, ui, &inv, &mut st, &mut prefs, &facts, &mut actions);
+        }));
+
+        // nothing is sent before the confirmation
+        assert!(actions.is_empty());
+        assert!(matches!(st.dialog, Some(EditDialog::DuplicateOutfit(id)) if id == neurolab));
+    }
+
+    #[test]
+    fn a_folder_that_is_no_outfit_has_no_duplicate() {
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(1),
+            ..Default::default()
+        };
+        crate::world::appearance::seed_demo(&mut inv, Uuid::from_u128(1));
+        let my_outfits = Uuid::from_u128(700);
+        let mut st = InventoryUi::default();
+        st.selection.insert(my_outfits);
+        st.selected = Some(my_outfits);
+        let (prefs, facts) = (InventoryPreferences::default(), Facts::default());
+
+        let menu = super::super::build(&inv, my_outfits, &st, &prefs, &facts);
+        assert!(!menu.entries.iter().any(|entry| entry.id == "duplicate-outfit"));
     }
 
     #[test]
