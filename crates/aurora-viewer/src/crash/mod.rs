@@ -984,12 +984,13 @@ fn demo_end(code: u32) -> ! {
 /// LLAppViewer::fastQuit).
 ///
 /// On Windows the same once the graphics card was lost or stalled in this
-/// process ([`CARD_TROUBLED`]): in a session closed after a GPU loss, the C
-/// runtime's exit faulted in NVIDIA's shader compiler (nvgpucomp64, below
-/// ExitProcess, while the libraries detach; #6266), and the report named a
-/// native exception in place of the loss. A lost renderer is let go of
-/// without waiting for its pipeline workers (`Renderer`'s drop), so the
-/// compiler may still hold work of a device that is gone. Elsewhere, and on
+/// process ([`CARD_TROUBLED`]): after a GPU loss, the C runtime's exit
+/// faulted in NVIDIA's shader compiler (nvgpucomp64, below ExitProcess:
+/// a library's detach or a fiber-local storage callback; #6266), and the
+/// report named a native exception in place of the loss. A lost renderer is
+/// let go of without waiting for its pipeline workers (`Renderer`'s drop),
+/// so the compiler may still hold work of a device that is gone (not
+/// checked). Elsewhere, and on
 /// Windows after a session the card never troubled, the result goes back to
 /// `main`.
 pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
