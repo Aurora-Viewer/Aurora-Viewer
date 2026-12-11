@@ -161,6 +161,11 @@ const ALLOWED: &[(&str, &str, &str)] = &[
         "content: Firestorm's colors of the mini-map (objects, avatars, tracking) and its marks over the map",
     ),
     (
+        "ui/minimap/prims.rs",
+        COLOR,
+        "content: the prims of the mini-map, in the colours of their owner and kind, and their shadow",
+    ),
+    (
         "ui/worldmap/mod.rs",
         COLOR,
         "content: the ocean, the marks and the legend of the world map, drawn over its tiles",
@@ -210,6 +215,7 @@ const ROOTS: &[&str] = &[
     "ui",
     "build/ui",
     "crash/window.rs",
+    "splash/card.rs",
     "splash/window.rs",
     "imports/ui",
     "imports/ui.rs",

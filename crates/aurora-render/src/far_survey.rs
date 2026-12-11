@@ -111,17 +111,21 @@ pub(crate) struct Surveyor {
 pub(crate) const COLOR: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 pub(crate) const HEIGHT: wgpu::TextureFormat = wgpu::TextureFormat::R32Float;
 
+/// The optional shader paths of the surveys (shader_paths.rs): every one
+/// but the settings' (`ShaderPaths::SETTINGS`).
+fn survey_paths() -> crate::shader_paths::ShaderPaths {
+    use crate::shader_paths::ShaderPaths;
+    ShaderPaths::SCREEN | ShaderPaths::PROBE | ShaderPaths::MIRROR | ShaderPaths::WATER_FX | ShaderPaths::WEATHER | ShaderPaths::DEBUG
+}
+
 /// The scene's shaders with the surveys' behind them.
 pub(crate) fn shader_source(features: wgpu::Features) -> String {
     format!(
         "{}\n{}\n{}\n{}",
-        // (drawn without light: none of the optional paths)
-        crate::renderer::common_shader_for(crate::renderer::ShaderPaths {
-            soft: false,
-            traced: false,
-            shadows: false,
-        }),
-        crate::object_shader_source(features),
+        // (drawn without light: none of the settings' optional paths, the
+        // soft and sun shadows and the ray tracer's; the frame's paths kept)
+        crate::renderer::common_shader_for(survey_paths()),
+        survey_paths().apply(&crate::object_shader_source(features)),
         crate::env_shader_source(features),
         include_str!("shaders/far_survey.wgsl"),
     )

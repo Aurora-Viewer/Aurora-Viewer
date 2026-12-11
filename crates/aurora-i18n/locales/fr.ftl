@@ -2209,6 +2209,9 @@ world-land-region-environment = (envt de la région)
 demo-history-from-a-blocked-resident = (historique d'un résident bloqué)
 demo-message-from-a-blocked-resident = (message d'un résident bloqué)
 ui-profile-updated-after-saving = (mise à jour après enregistrement)
+ui-profile-pick-saving = Enregistrement du favori…
+ui-profile-pick-location-pending = En attente de l'emplacement du favori
+ui-profile-pick-unconfirmed = L'emplacement du favori n'a pas été confirmé : il n'a peut-être pas été enregistré. Réessayer le redemande ; vos modifications pourront être enregistrées une fois l'emplacement connu.
 ui-land-general-group-owned = (propriété du groupe)
 world-status-auto-response = { "(réponse automatique) " }{ $value0 }
 common-unnamed = (sans nom)
@@ -4179,6 +4182,8 @@ ui-options-chat-bubbles-hide-console = Pas au-dessus de la barre de chat
 ui-options-chat-bubbles-hide-console-hint = Les lignes des résidents restent dans le chat local mais ne s’affichent plus au-dessus de la barre de chat ; celles des objets, si
 ui-options-typing-bubbles = Saisie dans les bulles
 ui-options-typing-bubbles-hint = Trois points dans la bulle d’un résident qui écrit
+ui-options-object-chat-bubbles = Chat en bulles au-dessus des objets
+ui-options-object-chat-bubbles-hint = Ce que disent les objets proches s’affiche au-dessus d’eux pendant 24 secondes, dans la couleur Objets d’Apparence › Messages. Propre à Aurora
 ui-options-chat-bubble-opacity = Opacité des noms et des bulles
 ui-options-toasts = Toasts
 ui-options-toast-friends-online = Amis en ligne / hors ligne
@@ -4538,6 +4543,7 @@ ui-context-drop = Déposer
 ui-context-drop-question = Vous allez déposer votre attachement au sol. Voulez-vous vraiment continuer ?
 ui-inventory-context-detach-from-yourself = Détacher de vous
 ui-perf-per-item-details-unavailable-with-this-graphics-card = Détail par élément indisponible avec cette carte graphique
+monitor-gpu-by-pass = Mesuré passe par passe sur cette carte graphique : le terrain et le ciel sont comptés dans Objets et avatars, et la surface de l’eau, la lueur et le sol mouillé dans Transparents et particules
 ui-place-details-location-details = Détails de l'emplacement
 ui-place-details-location-details-2 = { "Détails de l'emplacement : " }{ $value0 }
 common-expand = Développer
@@ -4976,6 +4982,8 @@ ui-appearance-portrait-studio = Studio
 ui-appearance-portrait-region = Celle de la région
 ui-appearance-portrait-hide-others = Masquer les autres avatars pendant la photo
 ui-appearance-portrait-keep = Garder ces réglages pour les prochains portraits
+ui-appearance-portrait-wait = Attendre avant la photo automatique du lot
+ui-appearance-portrait-wait-help = Délai supplémentaire après le chargement de chaque tenue, pour ajuster l’alpha ou la pose des pieds avant la photo du lot. Pour les poses des pieds, choisissez Pose actuelle.
 ui-appearance-portrait-take = Prendre la photo
 ui-appearance-portrait-taking = Photo en cours…
 ui-appearance-portrait-use = Utiliser cette photo
@@ -5048,6 +5056,7 @@ ui-appearance-batch-wearing = Enfilage de la tenue…
 ui-appearance-batch-loading = Chargement de la tenue… { $worn } / { $total } objets
 ui-appearance-batch-loading-look = Chargement de la tenue… textures et calques
 ui-appearance-batch-framing = Cadrage…
+ui-appearance-batch-adjusting = Réglage de l’alpha ou de la pose…
 ui-appearance-batch-shooting = Prise du portrait…
 ui-appearance-batch-saving = Enregistrement de la photo…
 ui-appearance-batch-done = Fait
@@ -5877,12 +5886,6 @@ busy-pause-window-title = { $title } — En pause
 video-memory-full-notice = La mémoire vidéo est pleine et le monde ne peut pas être affiché. Fermez les programmes qui utilisent la carte graphique : il reviendra tout seul.
 shader-notice-compiling = Compilation du shader
 shader-notice-loading = Chargement du shader
-shader-notice-compiling-lines =
-    Compilation
-    du shader
-shader-notice-loading-lines =
-    Chargement
-    du shader
 video-memory-full-window-title = { $title } — Mémoire vidéo pleine
 busy-pause-forced-notice = Render en pause depuis la Dev Toolbox (R13). Appuyez de nouveau sur R13 pour reprendre.
 toolbar-command-gaming-mode = Mode jeu
@@ -6395,6 +6398,9 @@ ui-options-ray-traced-reflections-help = Les reflets de ce que l’écran ne mon
 ui-options-ray-tracing-unsupported = Cette carte graphique ou son pilote n’a pas de lancer de rayons
 ui-options-ray-tracing-vr = Indisponible dans une session démarrée pour la VR
 ui-options-tab-ray-tracing = Ray tracing
+ui-options-mesh-optimization = Optimisation des maillages
+ui-options-lod-test-bar = Afficher la barre d'essai des optimisations
+ui-options-lod-test-bar-hint = Une barre en bas de l'écran pour activer ou désactiver chaque optimisation d'un clic, faire clignoter les objets qu'elle change et lire ce que coûte chaque combinaison (images par seconde, temps de la carte graphique, triangles).
 ui-options-deluxe-rt-warning-title = Activer Deluxe (RT) ?
 ui-options-deluxe-rt-warning-text = Deluxe (RT), c’est High avec les ombres et la lumière indirecte calculées en lancer de rayons par la carte graphique. Il faut une carte avec le ray tracing matériel (NVIDIA RTX, AMD Radeon RX 6000 ou plus récente, Intel Arc) et un pilote à jour, et ça coûte bien plus cher que High : sur une carte milieu de gamme, les images par seconde peuvent beaucoup baisser dans les endroits chargés. Le ray tracing est encore en test : si l’image semble fausse ou si le viewer ralentit, revenez à High. Ses réglages sont dans l’onglet Ray tracing.
 ui-options-deluxe-rt-warning-turn-on = Activer
@@ -6939,6 +6945,7 @@ ui-options-camera-exit-with-mouse-wheel = Quitter avec la molette
 ui-contacts-leave-group = Quitter le groupe
 ui-contacts-leave-group-2 = Quitter le groupe '{ $n }' ?
 ui-inventory-controls-exit-linked-mode = Quitter les liens
+ui-inventory-controls-clear-filters = Effacer les filtres
 ui-options-shortcuts = Raccourcis
 ui-options-search-shortcuts = Rechercher une action, une catégorie ou une touche…
 ui-options-clear-shortcut-search = Effacer la recherche de raccourcis
@@ -7310,6 +7317,9 @@ ui-land-covenant-region = Région :
 ui-place-details-region = { "Région : " }{ $LOADING }
 ui-place-details-region-2 = { "Région : " }{ $NOT_AVAILABLE }
 ui-minimap-region = { "Région : " }{ $n }
+ui-minimap-scale-m = { $d }{ " m" }
+ui-minimap-height-above = { $d }{ " m au-dessus" }
+ui-minimap-height-below = { $d }{ " m en dessous" }
 ui-place-details-region-3 = { "Région : " }{ $value0 }
 ui-widgets-adult-region = Région Adulte
 ui-widgets-general-region-all-ages = Région Générale (tout public)
@@ -8142,6 +8152,7 @@ ui-options-section-extras = Extras
 ui-options-fun-plates = Plaques de nom
 ui-options-fun-classic-tags = Ces options jouent avec les plaques de nom : les étiquettes de nom classiques choisies sur la page Aurora restent telles quelles.
 ui-options-fun-reduced-motion = « Réduire les animations » est activé : les plaques ne gigotent pas, et le compteur s’affiche sans ses effets.
+ui-options-fun-classic-pay = Le terminal appartient à la fenêtre Payer d'Aurora : la fenêtre classique choisie sur la page Aurora paie dès le clic.
 ui-options-fun-jiggle = Plaques de nom en gelée
 ui-options-fun-jiggle-help = Une plaque tremble comme une gelée chaque fois que le pointeur l’atteint, sans attente : plus vous la titillez, plus elle gigote. Une plaque qui s’agrandit dépasse sa taille puis se pose.
 ui-options-fun-click-combo = Compteur de combo de clics
@@ -8333,6 +8344,10 @@ login-photo-quality-off-title = Qualité photo coupée
 login-photo-quality-off = Aurora s'est fermé de façon inattendue la dernière fois, pendant que la qualité photo poussait tous les réglages graphiques au maximum. Elle est coupée : la fenêtre photo s'ouvre normalement, et vos propres réglages graphiques n'ont pas changé. Vous pouvez la remettre dans la fenêtre photo ou dans Préférences › Graphismes.
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = La remettre
+login-vr-start-off-title = Démarré sans VR
+login-vr-start-off = Aurora s'est fermé de façon inattendue la dernière fois, pendant que votre logiciel de VR (SteamVR, par exemple) ouvrait la carte graphique : il a donc démarré sans VR cette fois. « Préparer la VR au démarrage » est désactivé (Préférences › Caméra › VR), et le bouton VR propose un redémarrage en VR. Réactivez-le quand vous voudrez réessayer la VR au démarrage.
+login-vr-start-off-ok = OK
+login-vr-start-off-back-on = Préparer la VR au démarrage
 login-camera-limits-title = Les limites de la caméra sont de retour
 login-camera-limits = Comme dans le Legacy Viewer, la caméra reste de nouveau dans la distance d'affichage et s'arrête devant les murs et les objets. Pour les couper à nouveau : Préférences › Caméra › Comportement, « Caméra sans limites » et « Désactiver les collisions de la caméra ».
 login-camera-limits-ok = OK
@@ -9568,6 +9583,7 @@ login-too-many-redirects = too many redirects
 login-next-server-refused = Le serveur de connexion a demandé de continuer votre connexion sans chiffrement ou à une adresse invalide : la connexion a été arrêtée.
 login-server-error = Le serveur de connexion n'a pas pu terminer la connexion (HTTP { $status }). Le problème vient en général de la grille : réessayez dans quelques minutes et consultez la page d'état de la grille pour voir si un incident est connu. Si cela continue, vérifiez votre réseau et votre pare-feu.
 login-not-a-login-server = Cette adresse a répondu, mais pas comme un serveur de connexion : elle a renvoyé une page web ou autre chose à la place d'une réponse de connexion. Vérifiez l'URI de connexion de la grille (elle diffère souvent de l'adresse de son site web), puis réessayez.
+login-timed-out = Le serveur de connexion n'a pas répondu en { $seconds } secondes. Vérifiez votre connexion réseau (un VPN ou un proxy activé ou coupé pendant la connexion, par exemple), puis réessayez. Si cela continue, consultez la page d'état de la grille pour voir si un incident est connu.
 build-ui-floaters-transfer = transférer
 fetch-transport-error = transport error
 ui-debug-overlay-too-small = trop petit
@@ -16319,6 +16335,8 @@ vr-unavailable = La VR est indisponible. Vérifiez que le runtime OpenXR et le c
 vr-restart-title = Casque connecté
 vr-restart-body = Votre casque a été connecté après le démarrage d'Aurora. Aurora prépare la VR à son démarrage : redémarrez-le pour utiliser la VR. Il passera en VR tout seul une fois de retour dans le monde.
 vr-restart-body-set-up = Aurora prépare la VR à son démarrage, et seulement une fois que vous l'avez utilisée : redémarrez-le pour utiliser la VR. Il passera en VR tout seul une fois de retour dans le monde. Désormais, Aurora chargera aussi votre logiciel de VR (SteamVR, par exemple) à chaque démarrage : Préférences › Caméra › VR › Préparer la VR au démarrage le désactive.
+vr-restart-crashed-title = Redémarrer en VR ?
+vr-restart-crashed-body = Aurora a démarré sans VR cette fois, car il s'est fermé de façon inattendue la dernière fois pendant que votre logiciel de VR ouvrait la carte graphique. Redémarrez pour réessayer la VR : « Préparer la VR au démarrage » est réactivé, et Aurora passera en VR tout seul une fois de retour dans le monde. S'il se ferme encore, le démarrage suivant se fera de nouveau sans VR.
 vr-restart-confirm = Redémarrer en VR
 ui-options-camera-vr = VR
 ui-options-camera-vr-view-first-person = Première personne
@@ -16975,6 +16993,37 @@ ui-options-attached-particles-hint = Affiche les particules de ce que portent le
 # Preferences › Graphics: progressive draw distance (FSRenderFarClipStepping)
 ui-options-draw-distance-stepping = Distance d'affichage progressive
 ui-options-draw-distance-stepping-hint = Après la connexion et après une téléportation vers une autre région, la distance d'affichage part de 32 m et double jusqu'à la vôtre, pour que ce qui est proche se charge d'abord.
+ui-options-lod-repair = Réparer les niveaux de détail mal faits
+ui-options-lod-repair-hint = Un mesh dont les versions éloignées sont presque vides (il s'effondre ou disparaît à quelques mètres), n'ont pas la forme de la version proche ou sont aussi lourdes qu'elle reçoit à la place des versions générées par Aurora, à un pixel près de l'original. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
+lod-repair-bar-show = { $count ->
+    [0] Aucun objet réparé en vue
+    [one] Montrer l'objet réparé
+   *[other] Montrer les { $count } objets réparés
+    }
+lod-repair-bar-show-hint = Fait clignoter un instant les objets dessinés avec un niveau de détail réparé.
+lod-repair-bar-repaired = Réparé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-uploaded = Tel qu'envoyé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+ui-options-lod-lighten = Alléger les meshes denses vus de loin
+ui-options-lod-lighten-hint = Un mesh qui a beaucoup de triangles et ne remplit pas l'écran, et ce que porte un avatar à partir de quelques mètres, est dessiné à partir d'une version plus légère générée par Aurora, à un pixel près de l'original. De près, il est dessiné tel qu'envoyé. Ces versions sont calculées par le processeur en arrière-plan, la première fois qu'un mesh est vu, puis gardées dans le cache : le processeur travaille davantage en arrivant dans un lieu que vous découvrez.
+lod-repair-bar-show-light = { $count ->
+    [0] Aucun objet allégé en vue
+    [one] Montrer l'objet allégé
+   *[other] Montrer les { $count } objets allégés
+    }
+lod-repair-bar-show-light-hint = Fait clignoter un instant les objets dessinés à partir d'une version allégée de leur niveau de détail haut.
+lod-repair-bar-both = Réparé et allégé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-lightened = Allégé, facteur LOD { $factor } : { $fps } img/s · { $triangles } triangles
+lod-repair-bar-gpu = GPU { $ms } ms
+lod-repair-bar-jobs = { $seconds } dernières s : calculs des meshes { $ms } ms de processeur ({ $levels ->
+    [one] { $levels } niveau
+   *[other] { $levels } niveaux
+    }) · images de plus de { $slow } ms : { $count }, la plus lente { $worst } ms
+ui-options-lod-worn-original = Garder tel qu'envoyé ce que portent les avatars vus de près
+ui-options-lod-worn-original-hint = Avec « Alléger les meshes denses vus de loin », un avatar plus proche que la distance ci-dessous est dessiné avec ses meshes tels qu'envoyés. Désactivé, leur version allégée est dessinée à toute distance.
+ui-options-lod-worn-distance = Distance de vue de près pour les avatars
+ui-options-lod-worn-distance-hint = Distance en dessous de laquelle ce que porte un avatar est dessiné tel qu'envoyé (2,5 m par défaut). Un zoom compte comme un rapprochement.
+lod-repair-bar-worn-original = Avatars tels qu'envoyés à moins de
+lod-repair-bar-worn-original-hint = Désactivé, ce que portent les avatars est dessiné à partir de sa version allégée à toute distance.
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Réinitialiser la vue
@@ -17550,3 +17599,7 @@ vehicle-no-region = Aucune région devant
 vehicle-next-region = Région suivante
 vehicle-radar-restricted = Restriction RLVa
 vehicle-radar-risk = ROUTE DE COLLISION
+world-ban-wall-banned = Accès interdit
+world-ban-wall-group = Réservé au groupe
+world-ban-wall-list = Accès sur liste
+world-ban-wall-pass = Pass disponible

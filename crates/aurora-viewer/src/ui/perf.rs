@@ -213,6 +213,13 @@ pub struct PerfData {
     gpu: Option<[f32; GpuElement::ALL.len()]>,
     /// The same, refreshed with `fps`, for the numbers.
     gpu_shown: Option<[f32; GpuElement::ALL.len()]>,
+    /// The frame's whole GPU time (ms), with or without the elements:
+    /// Apple GPUs time a frame but not its elements (renderer.rs
+    /// `GpuTimer::marks`).
+    gpu_total: Option<f32>,
+    gpu_total_shown: Option<f32>,
+    /// The elements are timed pass by pass (`RenderStats::gpu_by_pass`).
+    pub gpu_by_pass: bool,
     cpu: [f32; CPU_PARTS],
     cpu_shown: [f32; CPU_PARTS],
     /// Time of the render thread on a frame (ms), smoothed, and the value
@@ -246,6 +253,9 @@ impl Default for PerfData {
             ui_ms: 0.0,
             gpu: None,
             gpu_shown: None,
+            gpu_total: None,
+            gpu_total_shown: None,
+            gpu_by_pass: false,
             cpu: [0.0; CPU_PARTS],
             cpu_shown: [0.0; CPU_PARTS],
             render_thread: 0.0,
@@ -263,6 +273,12 @@ impl PerfData {
     /// elements (ms), as last refreshed for reading.
     pub fn frame_parts(&self) -> ([f32; CPU_PARTS], Option<[f32; GpuElement::ALL.len()]>) {
         (self.cpu_shown, self.gpu_shown)
+    }
+
+    /// The frame's whole GPU time (ms): the elements' sum, or the frame's
+    /// own timing where the GPU cannot time its elements.
+    pub fn gpu_total(&self) -> Option<f32> {
+        self.gpu_shown.map(|g| g.iter().sum()).or(self.gpu_total_shown)
     }
 
     pub fn frame(&mut self, dt_ms: f32, net: NetStatsSnapshot, render: &RenderStats, scene: &SceneStats) {
@@ -291,6 +307,11 @@ impl PerfData {
             }
             (now, _) => now,
         };
+        self.gpu_by_pass = render.gpu_by_pass;
+        self.gpu_total = match (render.gpu_ms, self.gpu_total) {
+            (Some(now), Some(avg)) => Some(avg + (now - avg) * k),
+            (now, _) => now,
+        };
         let target = graph_top(&self.frame_ms);
         self.graph_top = if target > self.graph_top {
             target
@@ -306,6 +327,7 @@ impl PerfData {
             self.last_fps_update = Instant::now();
             self.frames = frame_stats(&self.frame_ms);
             self.gpu_shown = self.gpu;
+            self.gpu_total_shown = self.gpu_total;
             self.cpu_shown = self.cpu;
             self.render_thread_shown = self.render_thread;
         }
@@ -894,6 +916,36 @@ impl PerfData {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A GPU that times the frame but not its elements (Apple GPUs) still
+    /// has its GPU time shown; with the elements, the total is their sum.
+    #[test]
+    fn the_gpu_total_without_the_elements() {
+        let mut perf = PerfData::default();
+        let render = RenderStats {
+            gpu_ms: Some(6.0),
+            ..Default::default()
+        };
+        perf.frame(16.0, NetStatsSnapshot::default(), &render, &SceneStats::default());
+        perf.last_fps_update = Instant::now() - std::time::Duration::from_secs(1);
+        perf.frame(16.0, NetStatsSnapshot::default(), &render, &SceneStats::default());
+        assert_eq!(perf.frame_parts().1, None);
+        assert_eq!(perf.gpu_total(), Some(6.0));
+
+        let mut perf = PerfData::default();
+        let mut elements = [0.0; GpuElement::ALL.len()];
+        elements[0] = 1.0;
+        elements[3] = 2.5;
+        let render = RenderStats {
+            gpu_ms: Some(9.0),
+            gpu_elements: Some(elements),
+            ..Default::default()
+        };
+        perf.frame(16.0, NetStatsSnapshot::default(), &render, &SceneStats::default());
+        perf.last_fps_update = Instant::now() - std::time::Duration::from_secs(1);
+        perf.frame(16.0, NetStatsSnapshot::default(), &render, &SceneStats::default());
+        assert_eq!(perf.gpu_total(), Some(3.5));
+    }
 
     /// The resource monitor keeps its size in each of its sections.
     #[test]
