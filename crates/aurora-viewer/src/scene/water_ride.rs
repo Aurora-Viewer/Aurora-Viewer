@@ -1,7 +1,8 @@
 //! Which objects ride the wind's sea, and the sea under their hull
 //! (movement/water_ride.rs keeps their rides). A physical linkset root
-//! floating at the region water rides: its linkset's box is its hull, the
-//! sea is read over its whole footprint (`hull_points`) through the same
+//! floating at the region water rides: its hull is its prims reaching down
+//! to the water (`hull_box`), the sea is read over its whole footprint
+//! (`hull_points`) through the same
 //! `surface_level` as our avatar's float and the visual contacts, so it
 //! meets the drawn waves, the sheltered water included, and it turns about
 //! its waterline. What stands still (a house, a pier) never rides: it
@@ -9,7 +10,7 @@
 
 use super::Scene;
 use crate::frame_par::Grain;
-use crate::movement::water_ride::{Hull, HullBox, HullSea, fit_hull, hull_box, hull_points, waterline_pivot};
+use crate::movement::water_ride::{Hull, HullBox, HullSea, box_reach, fit_hull, hull_box, hull_points, waterline_pivot};
 use crate::world::World;
 use aurora_render::water_sea::Sea;
 use aurora_render::{WaterEffects, WaterGround};
@@ -25,19 +26,20 @@ const SCAN: f32 = 0.5;
 /// the sea each): a boat or two alone, a marina's on a few.
 const HULL_GRAIN: Grain = Grain { chunk: 2, per_helper: 2 };
 
-/// A floating hull this frame: its root's id, place and turn, its box in
-/// the root's frame (centre, half size), the still water's level there and
-/// its heading.
+/// A floating hull this frame: its root's id, place and turn, its boxes in
+/// the root's frame (`hull_box`), the still water's level there and its
+/// heading.
 struct Afloat {
     id: uuid::Uuid,
     root: Vec3,
     turn: glam::Quat,
-    centre: Vec3,
-    half: Vec3,
-    top: f32,
+    hull: HullBox,
     level: f32,
     forward: Vec2,
 }
+
+/// The most points `hull_points` gives.
+const HULL_POINTS: usize = 15;
 
 /// Advance the rides to `time` on `sea`, around `eye`. Objects that start
 /// or stop riding are touched, so the scene places them every frame while
@@ -74,14 +76,16 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             .take(MAX_RIDERS)
             .filter_map(|(_, i)| {
                 let (p, r, _) = Scene::object_transform_raw(world, i, Instant::now(), 0, None)?;
-                let level = ground.sample(p.truncate()).map(|g| g[1]);
-                Some((world.objects.get(i)?.full_id, linkset_hull(world, i, p, r, level)?))
+                // (the region's water where the ground grid has none: by
+                // the linkset's lowest prim alone, a deep keel was the hull)
+                let level = ground.sample(p.truncate()).map_or(world.main_water_height(), |g| g[1]);
+                Some((world.objects.get(i)?.full_id, linkset_hull(world, i, p, r, Some(level))?))
             })
             .collect();
     }
     let now = Instant::now();
     let mut afloat = Vec::new();
-    for &(id, HullBox { centre, half, top }) in &world.water_ride.candidates {
+    for &(id, hull) in &world.water_ride.candidates {
         // (by its id: the index it had at the scan may hold another object
         // since)
         let Some(i) = world.objects.index_of_uuid(&id) else {
@@ -99,52 +103,54 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
         let Some([_, level]) = ground.sample(p.truncate()) else {
             continue;
         };
-        // the hull: the whole linkset's box (a boat whose root is a small
-        // prim still rides on its length and beam)
-        let hull = p + r * centre;
-        let reach_down = (r * Vec3::X).z.abs() * half.x + (r * Vec3::Y).z.abs() * half.y + (r * Vec3::Z).z.abs() * half.z;
+        // the hull's box (`hull_box`: a boat whose root is a small prim
+        // still rides on its length and beam)
+        let middle = p + r * hull.centre;
         // floating: its bottom at the water or a little under it, and its
         // centre not deep down (a wreck, a submarine)
-        if hull.z - reach_down > level + 0.5 || hull.z < level - 4.0 {
+        if middle.z - box_reach(r, hull.half) > level + 0.5 || middle.z < level - 4.0 {
             continue;
         }
         afloat.push(Afloat {
             id: o.full_id,
             root: p,
             turn: r,
-            centre,
-            half,
-            top,
+            hull,
             level,
             forward: (r * Vec3::X).truncate().normalize_or(Vec2::X),
         });
     }
-    // the sea under each hull, over its whole footprint
-    let under: Vec<HullSea> = crate::frame_par::filter_map_indexed(&afloat, HULL_GRAIN, |_, a| {
+    // the sea under each hull, over its whole footprint (with the hull's
+    // place in `afloat`: each sea goes to its own boat)
+    let under: Vec<(usize, HullSea)> = crate::frame_par::filter_map_indexed(&afloat, HULL_GRAIN, |i, a| {
         let side = a.forward.perp();
-        let c = (a.root + a.turn * a.centre).truncate();
+        let c = (a.root + a.turn * a.hull.centre).truncate();
         let sea_at = |q: Vec2| {
             let ground_z = ground.sample(q).map_or(a.level - 20.0, |g| g[0]);
             let at = ground.sea_point(q, sea, a.level - ground_z);
             aurora_render::water_effects::surface_level(q, time, settings, sea, a.level, &at) - a.level
         };
-        let samples: Vec<(f32, f32, f32)> = hull_points(a.half.truncate())
-            .map(|(along, across)| (along, across, sea_at(c + a.forward * along + side * across)))
-            .collect();
-        Some(fit_hull(&samples))
+        let mut samples = [(0.0, 0.0, 0.0); HULL_POINTS];
+        let mut n = 0;
+        for (along, across) in hull_points(a.hull.half.truncate()).take(HULL_POINTS) {
+            samples[n] = (along, across, sea_at(c + a.forward * along + side * across));
+            n += 1;
+        }
+        Some((i, fit_hull(&samples[..n])))
     });
     let mut targets = Vec::new();
     let mut hulls = Vec::new();
-    for (a, under) in afloat.iter().zip(under) {
+    for (i, under) in under {
+        let a = &afloat[i];
         // (turning about its waterline under the hull's middle, not the
-        // middle of its box: a mast set that metres up)
-        let pivot = waterline_pivot(a.root, a.turn, a.centre, a.half, a.level);
+        // middle of the linkset's box: a mast set that metres up)
+        let pivot = waterline_pivot(a.root, a.turn, a.hull.centre, a.hull.half, a.level);
         let size = Hull {
-            length: 2.0 * a.half.x,
-            beam: 2.0 * a.half.y,
+            length: 2.0 * a.hull.half.x,
+            beam: 2.0 * a.hull.half.y,
         };
         targets.push((a.id, under, a.forward.extend(0.0), pivot, size));
-        hulls.push((a.id, a.root, a.turn, a.centre, a.half, a.top));
+        hulls.push((a.id, a.root, a.turn, a.hull.whole_centre, a.hull.whole_half));
     }
     let keep: Vec<_> = targets.iter().map(|t| t.0).collect();
     // what leaves the water (or is selected) eases back to flat first
@@ -161,9 +167,9 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
 }
 
 /// The riding hulls for `standing_on_decks`: id, root position and
-/// rotation, the hull's centre and half size and the linkset's top in the
+/// rotation, and the whole linkset's box (centre and half size) in the
 /// root's frame.
-type Decks = [(uuid::Uuid, Vec3, glam::Quat, Vec3, Vec3, f32)];
+type Decks = [(uuid::Uuid, Vec3, glam::Quat, Vec3, Vec3)];
 
 /// The avatars standing on the deck of a riding hull (`hulls`), and how far
 /// the deck carries their feet now. The simulator keeps them on its flat
@@ -183,16 +189,15 @@ fn standing_on_decks(world: &World, hulls: &Decks, now: Instant) -> Vec<(uuid::U
             continue;
         };
         let feet = p - Vec3::Z * (o.scale.z.abs() * 0.5);
-        for &(id, root, r, centre, half, top) in hulls {
+        for &(id, root, r, centre, half) in hulls {
             let Some((heave, tilt, pivot)) = world.water_ride.pose(&id) else {
                 continue;
             };
-            // aboard: over its hull (with a 20 cm margin), its feet from its
-            // bottom to just above the linkset's top (a deck, a cabin, its
-            // roof)
+            // aboard: over the linkset (with a 20 cm margin; its platforms
+            // and overhangs too, not only its hull), its feet from its
+            // bottom to just above its top (a deck, a cabin, its roof)
             let local = r.inverse() * (feet - (root + r * centre));
-            let up = (r.inverse() * (feet - root)).z;
-            if local.x.abs() > half.x + 0.2 || local.y.abs() > half.y + 0.2 || local.z < -half.z || up > top + 0.6 {
+            if local.x.abs() > half.x + 0.2 || local.y.abs() > half.y + 0.2 || local.z < -half.z || local.z > half.z + 0.6 {
                 continue;
             }
             // where the drawn deck takes the feet: lifted, and turned with it

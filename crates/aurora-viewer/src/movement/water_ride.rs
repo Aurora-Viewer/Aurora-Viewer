@@ -32,9 +32,10 @@ const SETTLE_DAMPING: f32 = 1.0;
 /// stability at the shortest period.
 const SUBSTEP: f32 = 1.0 / 120.0;
 
-/// A floating hull's footprint on the water (m): its length along its
-/// root's x and its beam along y (the linkset's box; a mast or a cabin
-/// changes neither).
+/// A floating hull's footprint on the water (m, `hull_box`): its size
+/// along its root's x (`length`) and along its y (`beam`). Most boats are
+/// built with their bow along x, not all (a vehicle can take another
+/// reference frame): `motions` goes by which side is the longer.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hull {
     pub length: f32,
@@ -42,23 +43,46 @@ pub struct Hull {
 }
 
 impl Hull {
-    /// Its natural periods (s): heave, pitch and roll. A roll's is about
-    /// 0.8 B / √GM (the usual rule for ships), a small craft's metacentric
-    /// height some 12 % of its beam: 2.3 √B, some 2.3 s for a 1 m dinghy,
-    /// 4 s for a 3 m motorboat, 9 s for a ship 16 m wide. Its pitch,
-    /// quicker, about 0.8 √L: 2 s for a 6 m boat, 8 s for a 100 m ship. Its
-    /// heave quicker still (0.5 √L), the sea under it already averaged over
-    /// its hull: slower, it lagged a long swell enough to sink into the
-    /// face of each crest.
-    pub fn periods(&self) -> [f32; 3] {
+    /// Each motion's natural period (s) and damping: the heave, the turn
+    /// about the root's y and the turn about its x. The turn about the
+    /// hull's long side is its roll, about 0.8 B / √GM (the usual rule for
+    /// ships), a small craft's metacentric height some 12 % of its beam
+    /// B: 2.3 √B, some 2.3 s for a 1 m dinghy, 4 s for a 3 m motorboat,
+    /// 9 s for a ship 16 m wide. The turn about its short side is its
+    /// pitch, quicker, about 0.8 √L of its length L: 2 s for a 6 m boat, 8 s
+    /// for a 100 m ship; a float about as long as it is wide (a buoy) rolls
+    /// alike both ways. Its heave is quicker still (0.5 √L), the sea under
+    /// it already averaged over its hull: slower, it lagged a long swell
+    /// enough to sink into the face of each crest. (By the root's axes
+    /// alone, a boat whose root's x points across it took its roll by the
+    /// pitch's rule, and flipped from side to side again.)
+    pub fn motions(&self) -> [(f32, f32); 3] {
         let size = |v: f32| if v.is_finite() { v.max(0.1) } else { 1.0 };
-        let length = size(self.length).sqrt();
-        [
-            (0.5 * length).clamp(0.5, 6.0),
-            (0.8 * length).clamp(0.8, 10.0),
-            (2.3 * size(self.beam).sqrt()).clamp(1.0, 14.0),
-        ]
+        let (x, y) = (size(self.length), size(self.beam));
+        let (long, short) = (x.max(y), x.min(y));
+        let roll = |b: f32| (2.3 * b.sqrt()).clamp(1.0, 14.0);
+        let pitch = (0.8 * long.sqrt()).clamp(0.8, 10.0);
+        let heave = ((0.5 * long.sqrt()).clamp(0.5, 6.0), HEAVE_DAMPING);
+        // (from as long as wide, rolling alike both ways, to a boat's
+        // length, pitching about its short side)
+        let t = smoothstep(1.2, 2.0, long / short);
+        let about_long = (roll(short), ROLL_DAMPING);
+        let about_short = (
+            roll(long) + (pitch - roll(long)) * t,
+            ROLL_DAMPING + (PITCH_DAMPING - ROLL_DAMPING) * t,
+        );
+        let (about_x, about_y) = if x >= y {
+            (about_long, about_short)
+        } else {
+            (about_short, about_long)
+        };
+        [heave, about_y, about_x]
     }
+}
+
+fn smoothstep(a: f32, b: f32, x: f32) -> f32 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 /// The sea under a hull (`fit_hull`): its mean height over the still water
@@ -92,18 +116,14 @@ pub fn hull_points(half: Vec2) -> impl Iterator<Item = (f32, f32)> {
 /// less, as it does a real hull. (Read at its ends and sides alone, every
 /// crest of a storm's chop passing under a side rolled it.)
 pub fn fit_hull(samples: &[(f32, f32, f32)]) -> HullSea {
-    let samples: Vec<_> = samples
-        .iter()
-        .filter(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite())
-        .collect();
-    if samples.is_empty() {
+    let finite = || samples.iter().filter(|s| s.0.is_finite() && s.1.is_finite() && s.2.is_finite());
+    let n = finite().count() as f32;
+    if n == 0.0 {
         return HullSea::default();
     }
-    let n = samples.len() as f32;
-    let mean = |f: &dyn Fn(&(f32, f32, f32)) -> f32| samples.iter().map(|s| f(s)).sum::<f32>() / n;
-    let (mx, my, mz) = (mean(&|s| s.0), mean(&|s| s.1), mean(&|s| s.2));
+    let (mx, my, mz) = finite().fold((0.0, 0.0, 0.0), |m, s| (m.0 + s.0 / n, m.1 + s.1 / n, m.2 + s.2 / n));
     let (mut xx, mut yy, mut xy, mut xz, mut yz) = (0.0, 0.0, 0.0, 0.0, 0.0);
-    for &&(x, y, z) in &samples {
+    for &(x, y, z) in finite() {
         let (x, y, z) = (x - mx, y - my, z - mz);
         xx += x * x;
         yy += y * y;
@@ -126,18 +146,25 @@ pub fn fit_hull(samples: &[(f32, f32, f32)]) -> HullSea {
 }
 
 /// A floating linkset's boxes in its root's frame (`hull_box`): its hull's
-/// centre and half size, and the top of the whole linkset (what stands on
-/// its deck or its cabin's roof rides with it).
+/// centre and half size, and the whole linkset's (what stands on it rides
+/// with it: a deck, a cabin's roof, a platform over the stern).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct HullBox {
     pub centre: Vec3,
     pub half: Vec3,
-    pub top: f32,
+    pub whole_centre: Vec3,
+    pub whole_half: Vec3,
 }
 
 /// How far over the water a prim may start and still be part of the hull
 /// (m): over the linkset's lowest point when the whole of it stands higher.
 const HULL_REACH: f32 = 0.5;
+
+/// How far a box of `half` size turned `rotation` reaches up and down from
+/// its centre (m).
+pub fn box_reach(rotation: Quat, half: Vec3) -> f32 {
+    (0..3).map(|k| (rotation * Vec3::AXES[k]).z.abs() * half[k]).sum()
+}
 
 /// The corners of a box (`centre`, `rotation`, `half` size).
 fn box_corners(centre: Vec3, rotation: Quat, half: Vec3) -> [Vec3; 8] {
@@ -158,29 +185,40 @@ fn box_corners(centre: Vec3, rotation: Quat, half: Vec3) -> [Vec3; 8] {
 /// it. By its whole box a sailboat was as long as its bowsprit and boom and
 /// as wide as its boom swung out: the sea was read over water it did not
 /// cover, and it held itself up over a trough on crests beyond its sides,
-/// its keel out of the water (2026-12-11).
+/// its keel out of the water (2026-12-11). Heights go along the root's own
+/// up (its axis nearest the world's), so a heel the simulator gives the
+/// boat changes nothing: heeled to leeward, its boom came down to the water
+/// and joined the hull, which jumped sideways at the next scan.
 pub fn hull_box(prims: &[(Vec3, Quat, Vec3)], root_z: f32, turn: Quat, level: Option<f32>) -> Option<HullBox> {
     let boxes: Vec<[Vec3; 8]> = prims.iter().map(|&(c, r, h)| box_corners(c, r, h)).collect();
-    let height = |c: &Vec3| root_z + (turn * *c).z;
+    let up = Vec3::AXES
+        .into_iter()
+        .map(|a| (a, (turn * a).z))
+        .max_by(|a, b| a.1.abs().total_cmp(&b.1.abs()))
+        .map_or(Vec3::Z, |(a, z)| if z < 0.0 { -a } else { a });
+    let height = |c: &Vec3| root_z + c.dot(up);
     let lowest = boxes.iter().flatten().map(height).fold(f32::INFINITY, f32::min);
     if !lowest.is_finite() {
         return None;
     }
     let reach = level.filter(|l| l.is_finite()).map_or(lowest, |l| l.max(lowest)) + HULL_REACH;
-    let (mut lo, mut hi, mut top) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY), f32::NEG_INFINITY);
+    let empty = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
+    let (mut hull, mut whole) = (empty, empty);
     for corners in &boxes {
-        top = corners.iter().map(|c| c.z).fold(top, f32::max);
-        if corners.iter().map(height).fold(f32::INFINITY, f32::min) <= reach {
-            for c in corners {
-                lo = lo.min(*c);
-                hi = hi.max(*c);
+        let in_hull = corners.iter().map(height).fold(f32::INFINITY, f32::min) <= reach;
+        for c in corners {
+            whole = (whole.0.min(*c), whole.1.max(*c));
+            if in_hull {
+                hull = (hull.0.min(*c), hull.1.max(*c));
             }
         }
     }
-    (lo.is_finite() && hi.is_finite() && top.is_finite()).then(|| HullBox {
-        centre: (lo + hi) * 0.5,
-        half: (hi - lo) * 0.5,
-        top,
+    let finite = |b: (Vec3, Vec3)| b.0.is_finite() && b.1.is_finite();
+    (finite(hull) && finite(whole)).then(|| HullBox {
+        centre: (hull.0 + hull.1) * 0.5,
+        half: (hull.1 - hull.0) * 0.5,
+        whole_centre: (whole.0 + whole.1) * 0.5,
+        whole_half: (whole.1 - whole.0) * 0.5,
     })
 }
 
@@ -193,7 +231,7 @@ pub fn hull_box(prims: &[(Vec3, Quat, Vec3)], root_z: f32, turn: Quat, level: Op
 /// pendulum (2026-12-11).
 pub fn waterline_pivot(root: Vec3, rotation: Quat, centre: Vec3, half: Vec3, level: f32) -> Vec3 {
     let middle = root + rotation * centre;
-    let reach = (0..3).map(|k| (rotation * Vec3::AXES[k]).z.abs() * half[k]).sum::<f32>();
+    let reach = box_reach(rotation, half);
     let z = if level.is_finite() {
         level.clamp(middle.z - reach, middle.z + reach)
     } else {
@@ -256,11 +294,11 @@ impl Ride {
     /// Toward the sea `aim` (heave, pitch, roll) over `dt` s; `settle`:
     /// back to flat without rocking.
     fn step(&mut self, aim: [f32; 3], dt: f32, settle: bool) {
-        let [heave, pitch, roll] = self.hull.periods();
+        let [heave, pitch, roll] = self.hull.motions();
         let damped = |d: f32| if settle { SETTLE_DAMPING } else { d };
-        self.heave.step(aim[0], dt, heave, damped(HEAVE_DAMPING));
-        self.pitch.step(aim[1], dt, pitch, damped(PITCH_DAMPING));
-        self.roll.step(aim[2], dt, roll, damped(ROLL_DAMPING));
+        self.heave.step(aim[0], dt, heave.0, damped(heave.1));
+        self.pitch.step(aim[1], dt, pitch.0, damped(pitch.1));
+        self.roll.step(aim[2], dt, roll.0, damped(roll.1));
         if self.heave.at.abs() > MAX_HEAVE {
             self.heave = Spring {
                 at: self.heave.at.clamp(-MAX_HEAVE, MAX_HEAVE),
@@ -531,9 +569,9 @@ mod tests {
     }
 
     /// A sailboat's hull is its hull: not its mast, its boom swung out over
-    /// the water, nor its bowsprit, which all stand over it. A linkset riding
-    /// high over the water takes its lowest prims; its top is the whole
-    /// linkset's.
+    /// the water, nor its bowsprit, which all stand over it, however the
+    /// simulator heels it. A linkset riding high over the water takes its
+    /// lowest prims; the whole linkset's box is kept for who stands aboard.
     #[test]
     fn a_sailboat_is_sized_by_its_hull_not_its_rig() {
         let prims = [
@@ -551,13 +589,19 @@ mod tests {
             (hull.half - Vec3::new(5.0, 1.5, 1.0)).length() < 1e-4 && hull.centre.length() < 1e-4,
             "{hull:?}"
         );
-        assert!((hull.top - 13.0).abs() < 1e-4, "{hull:?}");
-        // heeled by the simulator: still its hull
-        let heeled = hull_box(&prims, 20.2, Quat::from_rotation_x(0.3), Some(20.0)).expect("a hull");
+        // the whole linkset, for who stands aboard: to the mast's top, over
+        // the bowsprit and the boom
+        assert!((hull.whole_centre.z + hull.whole_half.z - 13.0).abs() < 1e-4, "{hull:?}");
         assert!(
-            (heeled.half.x - 5.0).abs() < 1e-4 && (heeled.half.y - 1.5).abs() < 1e-4,
-            "{heeled:?}"
+            hull.whole_centre.x + hull.whole_half.x > 6.9 && hull.whole_centre.y + hull.whole_half.y > 4.0,
+            "{hull:?}"
         );
+        // heeled by the simulator either way, to leeward too (the boom's
+        // side down to the water): still its hull, the same at every scan
+        for heel in [0.3, -0.3, -0.45] {
+            let heeled = hull_box(&prims, 20.2, Quat::from_rotation_x(heel), Some(20.0)).expect("a hull");
+            assert_eq!((heeled.centre, heeled.half), (hull.centre, hull.half), "heeled {heel}");
+        }
         // riding 3 m over the water: its lowest prim, the hull, still
         let high = hull_box(&prims, 24.0, Quat::IDENTITY, Some(20.0)).expect("a hull");
         assert!((high.half - Vec3::new(5.0, 1.5, 1.0)).length() < 1e-4, "{high:?}");
@@ -631,10 +675,16 @@ mod tests {
             let swell = roll_in(beam, 14.0);
             assert!((swell - 0.2).abs() < 0.06, "beam {beam}: {swell}");
         }
-        assert_eq!(
-            Hull { length: 6.0, beam: 2.0 }.periods().map(|p| (p * 10.0).round()),
-            [12.0, 20.0, 33.0]
-        );
+        let periods = |hull: Hull| hull.motions().map(|(p, _)| (p * 10.0).round());
+        assert_eq!(periods(Hull { length: 6.0, beam: 2.0 }), [12.0, 20.0, 33.0]);
+        // a boat whose root's x points across it: its roll (about its y,
+        // now its long side) is still a roll, slow and lightly damped
+        let across = Hull { length: 2.0, beam: 6.0 }.motions();
+        assert_eq!(across.map(|(p, _)| (p * 10.0).round()), [12.0, 33.0, 20.0]);
+        assert!(across[1].1 < across[2].1, "{across:?}");
+        // a square float rolls alike both ways
+        let buoy = Hull { length: 0.7, beam: 0.7 }.motions();
+        assert_eq!(buoy[1], buoy[2], "{buoy:?}");
     }
 
     /// A 6 m boat on a swell 2 m high every 8 s keeps to it: it never sinks
