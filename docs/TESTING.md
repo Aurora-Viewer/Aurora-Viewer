@@ -14459,6 +14459,12 @@ What the inventory must show with these scenarios:
   most recent to the oldest and folders by name.
 - The search can cover the name, the description, the creator or
   the UUID; `+` combines terms, `"word"` searches for an exact word.
+- In quick Name search (#6103), use items or folders named `Teegle horse`,
+  `Teeglepet horse` and `[Teegle] horse`. Search for `Teegle` (all three),
+  then append one space (only `Teegle horse`), then remove it (all three
+  again). Leading spaces and case do not change the match; `Teegle +horse`
+  retains the space before `+`. Repeat in both inventory styles and a
+  separate folder window.
 - Items stay in their folders, including in Recent, Worn,
   searches and filtered views. Collapse / Expand acts on these
   folders; the field selector is to the right of the input.
