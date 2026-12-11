@@ -63,6 +63,10 @@ fn only_the_names_of_the_feature_are_owned() {
     for name in [INDEX_NAME, STATE_NAME, "chat_service_index.csv.tmp", "chat_service_state.xml.tmp"] {
         assert!(owned_artifact_name(name), "{name}");
     }
+    // Aurora's @recvim masks (masks.rs), erased with the archives
+    for name in [MASKS_NAME, "chat_service_rlva_masks.txt.tmp"] {
+        assert!(owned_artifact_name(name), "{name}");
+    }
     let txt = format!("chat_service_{id}.txt");
     let bare = format!("chat_service_{id}");
     for name in ["chat_service_x.csv", txt.as_str(), bare.as_str(), "notes.txt"] {
@@ -274,7 +278,10 @@ fn a_delete_salvages_the_later_cutoff_and_keeps_only_the_state() {
     assert!(!dir.0.join("chat_service_index.csv.tmp").exists());
 
     std::fs::write(dir.0.join("unrelated.txt"), b"keep").unwrap();
+    assert!(s.write_masks("aurora-rlva-masks 1\n"));
+    assert_eq!(s.load_masks().as_deref(), Some("aurora-rlva-masks 1\n"));
     assert!(s.sweep_service_artifacts());
+    assert_eq!(s.load_masks().as_deref(), Some(""), "the masks go with the archives");
     assert_eq!(listed(&dir.0), vec![STATE_NAME.to_string()]);
     assert!(dir.0.join("unrelated.txt").exists());
 

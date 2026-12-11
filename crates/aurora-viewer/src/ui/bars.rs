@@ -74,6 +74,8 @@ pub enum AdminAction {
 
 #[derive(Default)]
 pub enum BarAction {
+    /// The wolf menu's Vehicles entry (`ui::vehicle_hud::submenu`).
+    VehicleHud(crate::vehicle_hud::Action),
     ToggleAddressBar,
     VrView(crate::camera::VrView),
     IkEdit,
@@ -168,7 +170,7 @@ pub enum BarAction {
     /// Toolbar `face_nearest_avatar`, Me › Face nearest avatar
     /// (Avatar.FaceNearest).
     FaceNearestAvatar,
-    /// Advanced › Quiet snapshots (PlayModeUISndSnapshot).
+    /// Advanced › Quiet photos (PlayModeUISndSnapshot).
     ToggleQuietSnapshots,
     /// Advanced › Animation Speed: global session-only keyframe rate.
     AnimationSpeed(f32),
@@ -201,7 +203,7 @@ pub enum BarAction {
     TeleportLandmark(uuid::Uuid),
     /// A click on an inventory item's button (`toolbar::items`): what the
     /// item does, a landmark's teleport or an environment for the agent.
-    InventoryItem(super::toolbar::items::Kind),
+    InventoryItem(String),
     /// A place of the teleport history chosen in the location field's
     /// suggestions (teleportViaLocation: the history does not move).
     TeleportPlace {
@@ -364,6 +366,8 @@ pub struct StatusInfo<'a> {
     pub status: crate::world::status::StatusModes,
     /// ShowBanLines mode (World › Ban lines).
     pub ban_lines: u8,
+    /// The vehicle instruments' choices (wolf menu › Vehicles).
+    pub vehicle_hud: crate::vehicle_hud::Prefs,
     /// Abilities of the current parcel (right end of the location field).
     pub parcel_icons: Vec<super::parcel_icons::ParcelIcon>,
     /// A local environment is shown (selector, preset, personal lighting).
@@ -381,7 +385,7 @@ pub struct StatusInfo<'a> {
     /// The fly override is on (Me › Fly override).
     pub fly_override: bool,
     /// Photos are taken without the shutter sound nor the snapshot
-    /// animation (Advanced › Quiet snapshots).
+    /// animation (Advanced › Quiet photos).
     pub quiet_snapshots: bool,
     pub animation_speed: f32,
     pub slow_motion_animations: bool,
@@ -862,6 +866,14 @@ fn render_types_menu(ui: &mut egui::Ui, p: &Palette, st: &StatusInfo, action: &m
             *off = !drawn;
             changed = true;
         }
+    }
+    // Aurora's own: the objects not loaded at all (render_types::Hidden::unloaded)
+    let mut loaded = !h.unloaded;
+    if menu::identified(ui, "type-load-objects", |ui| {
+        menu::toggle(ui, p, "download", tr!("render-types-load-objects"), &mut loaded)
+    }) {
+        h.unloaded = !loaded;
+        changed = true;
     }
     let any_hidden = h != Default::default() || particles;
     if menu::command(ui, p, "render-types-show-all").item_if(RENDER_TYPE_ICONS[11], tr!("render-types-show-all"), any_hidden) {
@@ -1818,6 +1830,9 @@ fn main_menus(ui: &mut egui::Ui, p: &Palette, panels: &mut Panels, st: &StatusIn
             super::widgets::toggle_floater(ui.ctx(), super::second_camera::WINDOW, &mut panels.second_camera);
         }
     });
+    if let Some(chosen) = super::vehicle_hud::submenu(ui, p, &st.vehicle_hud) {
+        *action = BarAction::VehicleHud(chosen);
+    }
     menu::command(ui, p, "common-build").submenu("box", aurora_i18n::tr!("common-build"), true, |ui| {
         build_menu(
             ui,
@@ -2112,8 +2127,12 @@ fn build_menu(
     save_to_contents: bool,
     options: crate::build::MenuOptions,
 ) {
-    if menu::command(ui, p, "avatar-studio-title").check("man-filled", aurora_i18n::tr!("avatar-studio-title"), panels.avatar_studio, true)
-    {
+    if menu::command(ui, p, "avatar-studio-title").check(
+        "accessible-filled",
+        aurora_i18n::tr!("avatar-studio-title"),
+        panels.avatar_studio,
+        true,
+    ) {
         *action = run_command(ui.ctx(), "avatar_studio", panels);
     }
     if menu::command(ui, p, "poser-title").item("wand", aurora_i18n::tr!("poser-title")) {
@@ -3091,10 +3110,14 @@ pub fn top_bars(
                                     // keep the maturity badge and the parcel icons visible when
                                     // the field is narrow; the icons go first in a very narrow
                                     // window (they would spill over the clock)
+                                    // (the room before them is where the shader notice's
+                                    // spinner turns, `shader_notice.rs`: kept at all times,
+                                    // so that nothing moves when it comes and goes)
+                                    const BEFORE_ICONS: f32 = 20.0;
                                     let icons_w = if st.parcel_icons.is_empty() {
                                         0.0
                                     } else {
-                                        super::parcel_icons::width(ui, &st.parcel_icons) + 8.0
+                                        super::parcel_icons::width(ui, &st.parcel_icons) + BEFORE_ICONS
                                     };
                                     let icons_w = if ui.available_width() - 24.0 - STAR_W - icons_w >= 80.0 {
                                         icons_w
@@ -3110,16 +3133,34 @@ pub fn top_bars(
                                     super::widgets::maturity_badge(ui, p, st.maturity, 14.0);
                                     // parcel abilities then the landmark star, anchored to
                                     // the right edge of the field
+                                    let notice = super::shader_notice::in_bar(ui.ctx());
                                     if icons_w > 0.0 {
-                                        ui.add_space((ui.available_width() - icons_w + 8.0 - STAR_W).max(0.0));
+                                        let lead = (ui.available_width() - icons_w + BEFORE_ICONS - STAR_W).max(0.0);
+                                        let slot = super::shader_notice::BAR_WIDTH + super::parcel_icons::GAP;
+                                        let notice = notice.filter(|_| lead >= slot);
+                                        ui.add_space(if notice.is_some() { lead - slot } else { lead });
                                         ui.scope(|ui| {
+                                            if let Some(work) = notice {
+                                                ui.spacing_mut().item_spacing.x = super::parcel_icons::GAP;
+                                                super::shader_notice::bar_slot_in_row(ui, p, work);
+                                            }
                                             if super::parcel_icons::show(ui, p, icons, &st.parcel_icons, p.field) {
                                                 let id = super::land::window_id(panels.about_land_classic);
                                                 super::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
                                             }
                                         });
                                     } else {
-                                        ui.add_space((ui.available_width() - STAR_W).max(0.0));
+                                        // no icons (the parcel not known yet, a very narrow
+                                        // window): the spinner alone, before the star
+                                        let lead = (ui.available_width() - STAR_W).max(0.0);
+                                        let slot = super::shader_notice::BAR_WIDTH + ui.spacing().item_spacing.x;
+                                        match notice.filter(|_| lead >= slot) {
+                                            Some(work) => {
+                                                ui.add_space(lead - slot);
+                                                super::shader_notice::bar_slot_in_row(ui, p, work);
+                                            }
+                                            None => ui.add_space(lead),
+                                        }
                                     }
                                     // LLLocationInputCtrl::updateAddLandmarkButton: no star under @showloc
                                     if !st.location_hidden
@@ -4310,6 +4351,10 @@ pub(crate) fn toolbar_row(
             && !(b.command == "edit_particles" && !toolbar.edit_particles)
             && !(b.command == "stand_up" && !row.seated)
             && (!b.command.starts_with(super::toolbar::commands::PREFIX) || super::toolbar::commands::available(ui.ctx(), &b.command));
+        // an inventory item's button whose item this account does not have
+        // at its place (`toolbar::items::place`)
+        let item_gone = super::toolbar::items::unavailable(ui.ctx(), &b.command);
+        let usable = usable && item_gone.is_none();
         let tip = if badge {
             aurora_i18n::tr!(
                 "ui-bars-unread",
@@ -4343,6 +4388,13 @@ pub(crate) fn toolbar_row(
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("avatar-welcome-unavailable"))
         } else if no_guide {
             format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("destinations-unavailable"))
+        } else if let Some(found) = item_gone {
+            let settings = super::toolbar::appearance::settings(ui.ctx());
+            format!(
+                "{}\n{}",
+                super::toolbar::label(b),
+                super::toolbar::items::reason(&settings, &b.command, found)
+            )
         } else if !usable {
             match b.command.as_str() {
                 "edit_particles" => format!("{}\n{}", super::toolbar::label(b), aurora_i18n::tr!("particle-editor-menu-tip")),
@@ -4498,8 +4550,8 @@ pub(crate) fn toolbar_row(
                 location_popup::toggle(ui.ctx());
                 continue;
             }
-            if let Some(kind) = super::toolbar::items::target(&b.command) {
-                *action = BarAction::InventoryItem(kind);
+            if super::toolbar::items::is_item(&b.command) {
+                *action = BarAction::InventoryItem(b.command.clone());
                 continue;
             }
             let a = run_command(ui.ctx(), &b.command, panels);
@@ -4732,10 +4784,13 @@ pub fn bottom_bar(
                 } else {
                     32.0
                 };
-                let natural: Vec<f32> = buttons
+                let mut natural: Vec<f32> = buttons
                     .iter()
                     .map(|b| natural_width(ui.ctx(), b, style.mode, square, 16.0, square))
                     .collect();
+                // the place's name whole before stretch spaces share the rest
+                // (#5338), on this bar too
+                sizing::grow_navigation(ui.ctx(), buttons, &mut natural, remaining - 1.0, gap);
                 let widths = sizing::toolbar(ui.ctx(), buttons, &natural, style.sizing, labelled, remaining - 1.0, gap, MIN_BTN);
                 let mut widths: Vec<f32> = widths
                     .into_iter()

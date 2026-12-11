@@ -654,6 +654,9 @@ impl Emoji {
         for (row, placed) in galley.rows.iter().enumerate() {
             for (i, glyph) in placed.row.glyphs.iter().enumerate() {
                 let Some(c) = chars.next() else { break };
+                if galley.elided && glyph.chr == '…' && c != '…' {
+                    continue;
+                }
                 let picture = c != '\u{FE0F}' && c != '\u{200D}' && self.has(c);
                 if picture {
                     pictures.push((

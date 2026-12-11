@@ -1,6 +1,7 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llui/llemojidictionary.cpp, llui/llemojidictionary.h
+//   [Firestorm] llui/llemojidictionary.cpp, llui/llemojidictionary.h,
+//   llui/llemojihelper.cpp
 //     Copyright (C) 2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -16,7 +17,7 @@
 //! ([`expand`]).
 //!
 //! A code opens after the start of the text, a space or an opening bracket
-//! or quote (not after a letter, a digit or another `:`: `12:30:45`,
+//! or quote, or an emoji (not after a letter, a digit or another `:`: `12:30:45`,
 //! `a:b:c`), never inside a link (`https://…`), and only a known code is
 //! replaced.
 
@@ -29,9 +30,35 @@ fn code_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '_' | '+' | '-')
 }
 
-/// A code may open after this character (None: the start of the text).
-fn opens_after(prev: Option<char>) -> bool {
-    prev.is_none_or(|c| c.is_whitespace() || matches!(c, '(' | '[' | '{' | '"' | '\'' | '«'))
+/// A code may open after the start, an existing text boundary or an emoji.
+fn opens_after(before: &[char]) -> bool {
+    let Some(&last) = before.last() else {
+        return true;
+    };
+    if last.is_whitespace() || matches!(last, '(' | '[' | '{' | '"' | '\'' | '«') {
+        return true;
+    }
+    if last.is_ascii() {
+        return false;
+    }
+
+    // LLEmojiHelper::isCursorInEmojiCode (Firestorm, Alchemy and Second Life)
+    // permits a code after an emoji. Keep Aurora's stricter word and link
+    // boundaries instead of permitting a code after any non-digit.
+    // A bounded suffix covers the longest known emoji sequences, including
+    // variation selectors, skin tones, flags, keycaps and joined emoji.
+    const MAX_EMOJI_CHARS: usize = 16;
+    let suffix: String = before[before.len().saturating_sub(MAX_EMOJI_CHARS)..].iter().collect();
+    suffix.char_indices().rev().any(|(at, _)| {
+        let candidate = &suffix[at..];
+        emojis::get(candidate).is_some_and(|e| {
+            e.as_str() == candidate
+                || candidate.chars().count() > 1
+                // The picker can write bare symbols such as ❤, but plain
+                // © and other text symbols below U+2600 need their selector.
+                || (last >= '\u{2600}' && super::single_char(e.as_str()) == Some(last))
+        })
+    })
 }
 
 /// The word around `at` (from the space before it) is a link.
@@ -55,7 +82,7 @@ pub fn open_code(chars: &[char], cursor: usize) -> Option<(usize, String)> {
         start -= 1;
     }
     let colon = start.checked_sub(1)?;
-    if chars[colon] != ':' || !opens_after(colon.checked_sub(1).map(|i| chars[i])) || in_link(chars, colon) {
+    if chars[colon] != ':' || !opens_after(&chars[..colon]) || in_link(chars, colon) {
         return None;
     }
     Some((colon, chars[start..cursor].iter().collect()))
@@ -361,6 +388,50 @@ mod tests {
         assert_eq!(expand("no colons"), "no colons");
     }
 
+    #[test]
+    fn consecutive_shortcodes_expand_without_spaces() {
+        assert_eq!(expand(":fire::fire:"), "🔥🔥");
+        assert_eq!(expand(":fire::100:"), "🔥💯");
+        assert_eq!(expand(":ribbon::heart::horse::christmas_tree:"), "🎀❤️🐴🎄");
+        assert_eq!(expand("🔥:heart::fire:"), "🔥❤️🔥");
+        assert_eq!(expand(":nope::fire:"), ":nope::fire:");
+    }
+
+    #[test]
+    fn emoji_boundaries_preserve_character_cursor_and_text_suffix() {
+        for prefix in ["🔥", "❤️", "❤", "👍🏽", "🇦🇺", "1️⃣", "👩‍💻", "©️"] {
+            let at = prefix.chars().count();
+            assert_eq!(open_code(&chars(&format!("{prefix}:he")), at + 3), Some((at, "he".to_owned())));
+            assert_eq!(
+                close_code(&format!("{prefix}:fire: rest"), at + 6),
+                Some((format!("{prefix}🔥 rest"), at + 1))
+            );
+        }
+        for emoji in emojis::iter() {
+            assert!(opens_after(&chars(emoji.as_str())), "{}", emoji.as_str());
+        }
+    }
+
+    #[test]
+    fn emoji_boundaries_do_not_weaken_word_or_link_protection() {
+        for text in [
+            "word:fire:",
+            "café:fire:",
+            "日本語:fire:",
+            "12:30:",
+            "©:fire:",
+            "a\u{FE0F}:fire:",
+            "https://example.com/🔥:fire:",
+            "www.example.com/❤️:fire:",
+        ] {
+            let at = text.chars().count();
+            assert_eq!(close_code(text, at), None, "{text}");
+            assert_eq!(expand(text), text);
+        }
+        let link = chars("https://example.com/🔥:fi");
+        assert_eq!(open_code(&link, link.len()), None);
+    }
+
     struct Field {
         frames: crate::ui::widgets::elide_tests::Frames,
         text: String,
@@ -417,6 +488,23 @@ mod tests {
                 .data(|d| d.get_temp(list_id(egui::Id::unique(Self::ID))))
                 .unwrap_or_default()
         }
+    }
+
+    #[test]
+    fn consecutive_codes_convert_live_and_suggestions_remain_available() {
+        let mut f = Field::new();
+        f.type_text(":fire::fire::100::ribbon::heart::horse::christmas_tree:");
+        assert_eq!(f.text, "🔥🔥💯🎀❤️🐴🎄");
+        assert!(!f.list().shown());
+        f.type_text(":hea");
+        assert!(f.list().shown());
+        assert_eq!(f.list().items[0].0, "heart");
+        assert!(!f.key(egui::Key::Enter));
+        assert_eq!(f.text, "🔥🔥💯🎀❤️🐴🎄❤️");
+        f.type_text(":fire:");
+        assert_eq!(f.text, "🔥🔥💯🎀❤️🐴🎄❤️🔥");
+        assert!(!f.list().shown());
+        assert!(f.key(egui::Key::Enter));
     }
 
     #[test]
