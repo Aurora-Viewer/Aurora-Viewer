@@ -2,7 +2,8 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llinventory/llfoldertype.cpp, newview/llinventorybridge.cpp,
 //   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
-//   newview/llinventoryfunctions.cpp, newview/llinventorypanel.cpp,
+//   newview/llinventoryfunctions.cpp, newview/llinventoryobserver.cpp,
+//   newview/llinventoryobserver.h, newview/llinventorypanel.cpp,
 //   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
 //   newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.

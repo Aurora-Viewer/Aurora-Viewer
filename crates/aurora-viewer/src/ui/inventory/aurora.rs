@@ -1,8 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
-//   newview/llinventorygallery.cpp, newview/llinventorygallery.h
-//     Copyright (C) 2010-2023, Linden Research, Inc.
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llinventoryobserver.cpp, newview/llinventoryobserver.h,
+//   newview/llinventorypanel.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
