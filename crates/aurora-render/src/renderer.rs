@@ -175,6 +175,9 @@ pub fn rr_untraced() -> bool {
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+// vs_sky is at reverse-Z zero. Only samples left clear by the scene prepass
+// need the sky; when scene A clears depth itself, every sample passes.
+pub(super) const SKY_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::Equal;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -1240,6 +1243,11 @@ struct Targets {
     water_mask: wgpu::TextureView,
     scene_copy_tex: wgpu::Texture,
     scene_copy: wgpu::TextureView,
+    /// The scene again after the wet ground, ice and snow of pass B, for the
+    /// moving water alone: a crest that rises over a low floor refracts the
+    /// floor as wet as around it, not as `scene_copy` has it, dry (#4565).
+    /// Made on its first use (while it rains or snow lies, with waves).
+    water_copy: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// G-buffer (normal, roughness, metallic) for SSR.
     gbuf_msaa: Option<wgpu::TextureView>,
     gbuf: Option<wgpu::TextureView>,
@@ -1564,7 +1572,21 @@ struct Ssao {
 }
 
 struct GpuTimer {
+    /// The frame's timestamps; on Metal its slot's own set (`slot_sets`).
     query_set: wgpu::QuerySet,
+    /// Metal: one set per readback slot, resolved only once the GPU has
+    /// finished that slot's frame. A blit right after the last pass, in the
+    /// same command buffer, read the end-of-fragment sample before the GPU
+    /// wrote it: the frame's end was the frame before's, earlier than its
+    /// start, and no GPU time came out (Apple M6, 2026-12-01). Empty
+    /// elsewhere: Vulkan orders the copy after the passes.
+    slot_sets: Vec<wgpu::QuerySet>,
+    /// Metal: the slots whose frame is submitted, with the GPU's word that
+    /// it is done (`Queue::on_submitted_work_done`).
+    awaiting: Vec<(usize, Arc<AtomicBool>)>,
+    /// Metal: the slots resolved into their readback by this frame's
+    /// commands, mapped once it is submitted.
+    resolved: Vec<usize>,
     resolve: wgpu::Buffer,
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
     next: usize,
@@ -1586,9 +1608,17 @@ struct GpuTimer {
     /// comes back frames later, after ray tracing may have been turned on
     /// or off.
     slot_traced: [std::cell::Cell<bool>; 3],
-    /// Marks between and inside passes are written
-    /// (TIMESTAMP_QUERY_INSIDE_ENCODERS + TIMESTAMP_QUERY_INSIDE_PASSES).
+    /// Marks between passes are written (TIMESTAMP_QUERY_INSIDE_ENCODERS).
     marks: bool,
+    /// Marks inside passes too (TIMESTAMP_QUERY_INSIDE_PASSES). Apple GPUs
+    /// sample only at a pass's boundaries: a mark between passes is the end
+    /// of the pass before it (the Metal backend of `Aurora-Viewer/wgpu`),
+    /// and those inside a pass take the mark before them
+    /// ([`fill_unwritten_marks`]), so a pass's time goes whole to one
+    /// element.
+    pass_marks: bool,
+    /// The marks each slot's frame wrote (bit per timestamp).
+    slot_written: [std::cell::Cell<u64>; 3],
     /// Last breakdown by kind of element (ms), in [`GpuElement::ALL`] order.
     last_elements: Option<[f32; GpuElement::ALL.len()]>,
     /// Last breakdown of `GpuElement::ShadowsDepth` (ms), in
@@ -1864,6 +1894,80 @@ const GPU_WEATHER: [(u32, u32); 8] = [
     (MARK_FOG_BEGIN, MARK_FOG_END),
     (MARK_DEBRIS_BEGIN, MARK_FOG_BEGIN),
 ];
+/// The frame's timestamps in the order the GPU writes them (every mark
+/// is written each frame, empty spans included), with the stochastic
+/// transparency off; on, its marks come between `MARK_GLOW_END` and
+/// `MARK_BLEND_END`, inside the same element.
+const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
+    0,
+    MARK_SHADOW_BEGIN,
+    MARK_SHADOW_C0_END,
+    MARK_SHADOW_C1_END,
+    MARK_SHELTER_BEGIN,
+    MARK_SHELTER_END,
+    MARK_SHADOWS_END,
+    MARK_WEATHER_MEMORY_BEGIN,
+    MARK_WEATHER_MEMORY_END,
+    MARK_SNOW_DEPTH_BEGIN,
+    MARK_DEPTH_END,
+    MARK_SSAO_END,
+    MARK_TRACE_BEGIN,
+    MARK_CONTACT_END,
+    MARK_SOFT_END,
+    MARK_WATER_AIR_BEGIN,
+    MARK_WATER_AIR_END,
+    MARK_REFL_END,
+    MARK_SCENE_BEGIN,
+    MARK_WATER_INTERFACE_END,
+    MARK_DEPTH_MSAA_END,
+    MARK_AURORA_END,
+    MARK_CLOUDS_END,
+    MARK_DEBRIS_BEGIN,
+    MARK_FOG_BEGIN,
+    MARK_FOG_END,
+    MARK_SKY_END,
+    MARK_TERRAIN_END,
+    MARK_OBJECTS_END,
+    MARK_FAR_BEGIN,
+    MARK_SCENE_A_END,
+    MARK_SNOW_END,
+    MARK_COPY_END,
+    MARK_WET_BEGIN,
+    MARK_SSR_END,
+    MARK_WATER_END,
+    MARK_GLOW_END,
+    MARK_BLEND_END,
+    MARK_RAIN_BEGIN,
+    MARK_RAIN_END,
+    MARK_ST_BEGIN,
+    MARK_ST_ALPHA_END,
+    MARK_ST_DEPTH_END,
+    MARK_ST_ACCUM_END,
+    MARK_ST_COMPOSITE_END,
+    MARK_SCENE_END,
+    MARK_BLOOM_BEGIN,
+    MARK_BLOOM_END,
+    1,
+];
+
+/// Without the marks inside passes (Apple GPUs, `GpuTimer::pass_marks`):
+/// each timestamp the frame did not write (bit clear in `written`), or one
+/// earlier than the mark before it, takes the mark before it in
+/// [`MARK_ORDER`]. A pass's time then goes whole to the element its range
+/// ends in (`scene a` to the objects, `scene b` to the blended faces), and
+/// no stale value of an earlier frame is read.
+fn fill_unwritten_marks(ts: &mut [u64; GPU_TIMESTAMPS as usize], written: u64) {
+    let mut last = ts[0];
+    for &m in &MARK_ORDER {
+        let at = ts[m as usize];
+        if written & 1 << m != 0 && at >= last && at != u64::MAX {
+            last = at;
+        } else {
+            ts[m as usize] = last;
+        }
+    }
+}
+
 /// GPU time ranges `(from, to)` of each kind of element, in
 /// [`GpuElement::ALL`] order; together they cover the whole frame.
 const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
@@ -1913,12 +2017,18 @@ const GPU_ELEMENTS: [&[(u32, u32)]; GpuElement::ALL.len()] = [
 ];
 
 impl GpuTimer {
-    fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> GpuTimer {
-        let query_set = device.create_query_set(&wgpu::QuerySetDescriptor {
-            label: Some("frame timer"),
-            ty: wgpu::QueryType::Timestamp,
-            count: GPU_TIMESTAMPS,
-        });
+    fn new(device: &wgpu::Device, queue: &wgpu::Queue, metal: bool) -> GpuTimer {
+        let new_set = || {
+            device.create_query_set(&wgpu::QuerySetDescriptor {
+                label: Some("frame timer"),
+                ty: wgpu::QueryType::Timestamp,
+                count: GPU_TIMESTAMPS,
+            })
+        };
+        let slot_sets: Vec<wgpu::QuerySet> = if metal { (0..3).map(|_| new_set()).collect() } else { Vec::new() };
+        let query_set = slot_sets.first().cloned().unwrap_or_else(new_set);
+        let marks = device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS);
+        let pass_marks = marks && device.features().contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES);
         let resolve = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("timestamp resolve"),
             size: GPU_TIMESTAMPS as u64 * 8,
@@ -1962,9 +2072,12 @@ impl GpuTimer {
             last_photo_ms: None,
             slot_rounds: Default::default(),
             slot_traced: Default::default(),
-            marks: device
-                .features()
-                .contains(wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES),
+            marks,
+            pass_marks,
+            slot_written: Default::default(),
+            slot_sets,
+            awaiting: Vec::new(),
+            resolved: Vec::new(),
             last_elements: None,
             last_shadow_parts: None,
             last_depth: None,
@@ -1995,7 +2108,11 @@ impl GpuTimer {
         for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
-                    let ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                    let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
+                    if self.marks && !self.pass_marks {
+                        fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                    }
+
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
                     let at = GPU_TIMESTAMPS as usize * 8;
                     self.last_fg = self.slot_fg[slot].get().then(|| {
@@ -2082,6 +2199,9 @@ impl GpuTimer {
             let idx = (self.next + i) % self.readback.len();
             if !self.readback[idx].2 {
                 self.next = (idx + 1) % self.readback.len();
+                if let Some(set) = self.slot_sets.get(idx) {
+                    self.query_set = set.clone();
+                }
                 return Some(idx);
             }
         }
@@ -2439,6 +2559,9 @@ struct FrameGroups {
     a: wgpu::BindGroup,
     /// Scene pass B: everything.
     b: wgpu::BindGroup,
+    /// `b` with `Targets::water_copy` as the scene: the water drawn over
+    /// the wet ground (there while that copy is).
+    b_water: Option<wgpu::BindGroup>,
     /// The blended faces that write the scene depth as they are drawn: `a`
     /// with the occlusion's depth, which their faint texels read to know
     /// whether they lie on the surface it was made for (common.wgsl
@@ -2548,6 +2671,9 @@ pub(crate) struct Backend {
     /// history, made apart, in `taa_bytes`.
     target_bytes: Option<(u64, u64)>,
     taa_bytes: u64,
+    /// Since when `Targets::water_copy` has gone unused (the scene dry, no
+    /// water drawn): released after `WATER_COPY_IDLE`.
+    water_copy_idle: Option<Instant>,
     surface_srgb: bool,
     egui: EguiSlot,
     ui_blur: Option<crate::ui_blur::Blur>,
@@ -3614,6 +3740,40 @@ fn begin_scene_b<'a>(
     begin_scene_b_on(encoder, t, label, last, write_depth, t.depth_msaa.as_ref().unwrap_or(&t.depth_ss))
 }
 
+/// [`begin_scene_b`], not writing the depth, multisampled resolving into
+/// `into` when given (`Targets::water_copy`), whatever `last` says.
+fn begin_scene_b_into<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    t: &Targets,
+    label: &'static str,
+    last: bool,
+    into: Option<&'a wgpu::TextureView>,
+) -> wgpu::RenderPass<'a> {
+    match (&t.color_msaa, into) {
+        (Some(msaa), Some(into)) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: msaa,
+                depth_slice: None,
+                resolve_target: Some(into),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: t.depth_msaa.as_ref().unwrap_or(&t.depth_ss),
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }),
+        _ => begin_scene_b(encoder, t, label, last, false),
+    }
+}
+
 /// [`begin_scene_b`] on another depth attachment of the same size and
 /// samples (`Targets::blend_layers`).
 fn begin_scene_b_on<'a>(
@@ -4359,6 +4519,13 @@ fn rt_snow_on(secs: u64) -> bool {
 }
 
 impl RainWet {
+    /// Whether the memory changes how the ground looks: wet, or snow lying
+    /// where it may settle ("Snow settles" off hides it, env.wgsl
+    /// `snow_hidden`).
+    fn on_ground(&self, snow_settles: bool) -> bool {
+        self.soak > RAIN_WET_DRY || self.level > RAIN_WET_DRY || (snow_settles && self.snow > RAIN_WET_DRY)
+    }
+
     fn active(&self) -> bool {
         // a fresh start (`step.z` -1: every cell new) is drawn even while
         // all is still dry: skipped, the next frame was no longer fresh and
@@ -4961,6 +5128,10 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
     }
     refused
 }
+
+/// How long `Targets::water_copy` is kept unused before it is let go: a
+/// shower that stops and starts again does not make it anew each time.
+const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// An extra made on first use with `make`, checked: `None` while refused
 /// or waiting.
@@ -6829,7 +7000,8 @@ impl Backend {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let timer = timestamps.then(|| GpuTimer::new(&device, &queue));
+        let metal = adapter.get_info().backend == wgpu::Backend::Metal;
+        let timer = timestamps.then(|| GpuTimer::new(&device, &queue, metal));
 
         let mut r = Backend {
             device,
@@ -6857,6 +7029,7 @@ impl Backend {
             snapshot_window: None,
             target_bytes: None,
             taa_bytes: 0,
+            water_copy_idle: None,
             surface_srgb,
             egui,
             ui_blur: None,
@@ -7530,7 +7703,7 @@ impl Backend {
                 vb: Vb::None,
                 cull: None,
                 depth_write: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_compare: SKY_DEPTH_COMPARE,
                 gbuf,
                 albedo,
                 ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
@@ -7629,21 +7802,26 @@ impl Backend {
             "water interface depth clamp: {}",
             if hardware_water_depth { "hardware" } else { "portable" }
         );
-        let water = pipe(PipeDesc {
+        let water_pipe = |d: PipeDesc| {
+            fold.note_water(&module, &scene_layout, d);
+            pipe(d)
+        };
+        let [water_label, unclipped_label] = pipeline_fold::WATER_LABELS;
+        let water = water_pipe(PipeDesc {
             cull: None,
             blend: Some(premultiplied()),
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Greater,
             unclipped_depth: hardware_water_depth,
-            ..base("water", "vs_water", "fs_water")
+            ..base(water_label, "vs_water", "fs_water")
         });
         let water_unclipped = (!hardware_water_depth).then(|| {
-            pipe(PipeDesc {
+            water_pipe(PipeDesc {
                 cull: None,
                 blend: Some(premultiplied()),
                 depth_write: false,
                 depth_compare: wgpu::CompareFunction::Greater,
-                ..base("portable water depth clamp", "vs_water_unclipped", "fs_water_unclipped")
+                ..base(unclipped_label, "vs_water_unclipped", "fs_water_unclipped")
             })
         });
         // LLDrawPoolWaterExclusion::render: water wins until a nearer,
@@ -9384,6 +9562,7 @@ impl Backend {
             water_mask,
             scene_copy_tex,
             scene_copy,
+            water_copy: None,
             gbuf_msaa,
             gbuf,
             albedo_msaa,
@@ -9791,6 +9970,26 @@ impl Backend {
                 soft,
                 snow_mark,
             ),
+            b_water: t.water_copy.as_ref().map(|(_, copy)| {
+                mk(
+                    "frame b, water over the wet ground",
+                    frame_buffer,
+                    ao,
+                    water,
+                    mirror,
+                    copy,
+                    &t.depth_ss,
+                    occlusion,
+                    contact,
+                    glass,
+                    il,
+                    open,
+                    true,
+                    true,
+                    soft,
+                    snow_mark,
+                )
+            }),
             refl: [
                 mk(
                     "frame water reflection",
@@ -10434,6 +10633,9 @@ impl Backend {
     fn drop_first_use_targets(&mut self) {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+        }
         self.rlva_spheres = None;
         self.rlva_scaled = None;
         self.selection = None;
@@ -10469,6 +10671,13 @@ impl Backend {
     /// when the video memory refused the targets only Ray Reconstruction
     /// reads (`make_targets`).
     fn make_targets_now(&mut self, refuse: bool, size: Option<(u32, u32)>) -> bool {
+        // the water's scene copy let go before the new set is asked for (the
+        // new set has none; the next wet frame makes it again): a full-size
+        // texture would otherwise take room the set may need
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+            self.water_copy_idle = None;
+        }
         self.occlusion.invalidate();
         // the soft shadows' pipelines, made when they are wanted and freed
         // with their masks when they no longer are
@@ -12733,6 +12942,10 @@ impl Backend {
         if let (Some(rt), Some(t)) = (&mut self.rt, &self.targets.rt) {
             rt.hold_screen(t, &self.targets.scene_copy, &self.targets.depth_ss);
         }
+        // and so does its screen-space one
+        if let (Some(t), Some(clip_from_world)) = (&self.targets.gtao, self.prev_view_proj) {
+            self.gtao.keep_screen(t, &self.targets.scene_copy, clip_from_world);
+        }
         self.config.width = s.width;
         self.config.height = s.height;
         // (a run of captures drawn without Ray Reconstruction's guides
@@ -13428,6 +13641,9 @@ impl Backend {
                 // (the memory was full: the second camera's picture stays
                 // within what it was let have)
                 fresh.second_budget = self.second_budget.clone();
+                // (what was refused before stays remembered: the water's
+                // copy still waits on it, `Refusals::required_quiet`)
+                fresh.oom.keep_required(&self.oom);
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -15061,15 +15277,28 @@ impl Backend {
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
         paths = paths.with(ShaderPaths::PROBE, f.probes.enabled && !probe_list.is_empty());
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
-        // (nor while the 3D drawing is paused, `scene_paused`: its switches,
-        // the shadows off among them, would compile a set no scene is drawn
-        // with)
-        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none() && !f.scene_paused;
+        let remade = self.pipeline_build.is_some() || self.reload_build.is_some();
+        let pipelines_settled = pipeline_fold::settled(remade, f.scene_paused, f.shadows_to_come);
         let folded = self
             .pipelines
             .fold
-            .frame(&self.device, &mut self.pipeline_workers, &fold_words, pipelines_settled);
+            .frame(&self.device, &self.lost, &mut self.pipeline_workers, &fold_words, pipelines_settled);
         let folded = folded.as_deref();
+        // the water's own set (the pass that draws it reads this buffer too)
+        let water_words = pipeline_fold::WaterWords {
+            level: main.cam_up[3],
+            eye: main.camera_pos[2],
+            rain: main.rain[0],
+            rain_look_w: main.rain_look[3],
+        };
+        let folded_water = self.pipelines.fold.frame_water(
+            &self.device,
+            &self.lost,
+            &mut self.pipeline_workers,
+            &fold_words,
+            (!lists.water.is_empty()).then_some(&water_words),
+            pipelines_settled,
+        );
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
@@ -15357,7 +15586,8 @@ impl Backend {
                 previous_camera: self.prev_view_proj.is_some(),
             };
             let normals = self.gtao_normals_now.then_some(f.view);
-            let reproj = crate::gtao::reprojection(f.view, prev);
+            let lit = self.gtao.lit(t, self.cube_step.is_some());
+            let reproj = lit.reprojection(f.view, prev);
             let photo = (f.photo_tile != Mat4::IDENTITY).then(|| photo_part(f.photo_tile));
             let context = f.photo_context == crate::types::PhotoContext::Use;
             self.gtao
@@ -15374,6 +15604,9 @@ impl Backend {
                 params: [500.0, samples, 200.0, 0.3],
             };
             self.queue.write_buffer(&self.ssao.buffer, 0, bytemuck::bytes_of(&u));
+        }
+        if self.snapshot_window.is_none() {
+            self.gtao.release_screen();
         }
 
         // ---- particles
@@ -16057,14 +16290,20 @@ impl Backend {
             .as_ref()
             .filter(|t| t.marks && timer_slot.is_some())
             .map(|t| &t.query_set);
+        let pass_marks = self.timer.as_ref().filter(|t| t.pass_marks).and(marks);
+        // the marks written (bits; 0 and 1 are passes'): without the marks
+        // inside passes, those take the one before them
+        let marks_written = std::cell::Cell::new(0b11u64);
         let mark = |encoder: &mut wgpu::CommandEncoder, i: u32| {
             if let Some(q) = marks {
                 encoder.write_timestamp(q, i);
+                marks_written.set(marks_written.get() | 1 << i);
             }
         };
         let pass_mark = |pass: &mut wgpu::RenderPass, i: u32| {
-            if let Some(q) = marks {
+            if let Some(q) = pass_marks {
                 pass.write_timestamp(q, i);
+                marks_written.set(marks_written.get() | 1 << i);
             }
         };
         // ---- shadows
@@ -18615,6 +18854,94 @@ impl Backend {
                 pass.draw(0..6, 0..n_particles);
             }
         };
+        // The moving water over the wet ground, ice or snow refracts a copy
+        // of the scene taken after them (`Targets::water_copy`, #4565): a
+        // crest above a floor just over the water showed it dry, a disc
+        // sweeping over it. Made on first use, with the bind group that
+        // reads it, both checked as an extra: refused or waiting, the water
+        // reads `scene_copy` as before. Made here, after the blend targets,
+        // and not soon after a required target was refused. Released
+        // once the water no longer moves, or after `WATER_COPY_IDLE` unused
+        // (the scene dry again).
+        let water_moves = self.settings.water_effects.flags() & (1 | 16) != 0;
+        let mut water_over_wet =
+            water_moves && !f.cutout && self.rain_wet.active() && self.rain_wet.on_ground(f.rain_look.snow_settles) && rg.water.1 > 0;
+        let now = Instant::now();
+        // (the frame's closures hold `self`: its groups made by field; only
+        // `b_water` is taken from them, the others stay as they are)
+        let frame_groups = |targets: &Targets| {
+            Self::make_frame_groups(
+                &self.device,
+                &self.frame_layout,
+                &self.frame_buffer,
+                &self.refl_buffers,
+                &self.shadow_view,
+                &self.probe_shadow_view,
+                &self.shadow_sampler,
+                &self.lin_clamp,
+                &self.dummies,
+                targets,
+                &self.probes,
+                &self.water_effects,
+                &self.stars,
+                &self.milky_way,
+                self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
+                self.fog.as_ref().map(|f| f.ground_view()),
+                self.aurora_map.as_ref().map(|m| &m.view),
+            )
+        };
+        if water_over_wet {
+            self.water_copy_idle = None;
+        } else if self.targets.water_copy.is_some() {
+            let since = *self.water_copy_idle.get_or_insert(now);
+            if !water_moves || now.duration_since(since) >= WATER_COPY_IDLE {
+                self.targets.water_copy = None;
+                self.groups.b_water = None;
+                self.water_copy_idle = None;
+            }
+        }
+        // (not for `WATER_COPY_IDLE` after a required target was refused:
+        // the copy may have been what left it no room)
+        if water_over_wet
+            && self.targets.water_copy.is_none()
+            && self.oom.water_copy_ready(now)
+            && self.oom.required_quiet(now, WATER_COPY_IDLE)
+        {
+            let size = self.targets.scene_copy_tex.size();
+            let device = self.device.clone();
+            let (copy, copy_refused) = crate::gpu_alloc::scoped(&device, || {
+                make_view(
+                    &device,
+                    "water's scene copy",
+                    size.width,
+                    size.height,
+                    HDR_FORMAT,
+                    1,
+                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+            });
+            self.targets.water_copy = Some(copy);
+            // (a refused copy is bound by nothing: its groups would only
+            // fail again)
+            let (groups, groups_refused) = if copy_refused {
+                (None, false)
+            } else {
+                crate::gpu_alloc::scoped(&device, || frame_groups(&self.targets).b_water)
+            };
+            // (a lost device's refusals are the device-loss path's)
+            let refused = ((copy_refused || groups_refused) && !self.lost.get()) || crate::gpu_alloc::first_use_refused();
+            // (on a wait of its own: the extras after it in the frame, which
+            // may fit where it does not, are not kept waiting by it)
+            if self.oom.water_copy(refused, now) {
+                log::warn!("water's scene copy: out of video memory, drawn without it for now");
+            }
+            if refused {
+                self.targets.water_copy = None;
+            } else {
+                self.groups.b_water = groups;
+            }
+        }
+        water_over_wet &= self.groups.b_water.is_some();
         let exact_glow = glow_on && glow_skip & 8 == 0;
         {
             // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
@@ -18630,7 +18957,18 @@ impl Backend {
                 // twice: an edge's lower side and its upper one
                 pass.draw(0..mesh.vertices(), 0..2);
             }
-            let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b", !split && !st_on, false);
+            let last = !split && !st_on;
+            // the water over the wet ground: the reflections and the wet
+            // pass in a part of their own, then the water's copy of them
+            let water_copy = self
+                .groups
+                .b_water
+                .as_ref()
+                .zip(self.targets.water_copy.as_ref())
+                .filter(|_| water_over_wet && rain_wet && rg.water.1 > 0);
+            // (multisampled, that part resolves straight into the copy)
+            let into = water_copy.map(|(_, (_, copy))| copy);
+            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && water_copy.is_none(), into);
             bind_mesh(&mut pass, &self.groups.b);
             let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
             if let (true, Some(ssr), Some(gbg)) = (self.settings.ssr, ssr_pipe, &self.gbuf_group) {
@@ -18651,14 +18989,30 @@ impl Backend {
                 }
                 pass.draw(0..3, 0..1);
             }
+            // (the wet ground's time ends here: the copy is the water's)
             pass_mark(&mut pass, MARK_SSR_END);
-            let water_pipe = self
-                .pipelines
-                .water_unclipped
-                .as_ref()
-                .filter(|_| water_near)
-                .unwrap_or(&self.pipelines.water);
+            if let Some((water_group, (copy_tex, _))) = water_copy {
+                drop(pass);
+                if self.targets.color_msaa.is_none() {
+                    encoder.copy_texture_to_texture(
+                        self.targets.color_tex.as_image_copy(),
+                        copy_tex.as_image_copy(),
+                        self.targets.scene_copy_tex.size(),
+                    );
+                }
+                pass = begin_scene_b(&mut encoder, &self.targets, "scene b, water on", last, false);
+                bind_mesh(&mut pass, water_group);
+            }
+            let (water_pipe, water_unclipped) = match &folded_water {
+                Some(set) => (&set.water, set.unclipped.as_ref()),
+                None => (&self.pipelines.water, self.pipelines.water_unclipped.as_ref()),
+            };
+            let water_pipe = water_unclipped.filter(|_| water_near).unwrap_or(water_pipe);
             draw(&mut pass, water_pipe, rg.water);
+            if water_copy.is_some() {
+                // what follows reads the scene copy of before, as ever
+                pass.set_bind_group(0, &self.groups.b, &[]);
+            }
             pass_mark(&mut pass, MARK_WATER_END);
             if glow_on {
                 draw(&mut pass, &self.pipelines.glow_max, rg.creation_preview);
@@ -20319,8 +20673,22 @@ impl Backend {
             calls.set(calls.get() + 2);
         }
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
-            encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
-            encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+            t.slot_written[slot].set(marks_written.get());
+            // Metal: read later, once the GPU has finished this frame
+            if t.slot_sets.is_empty() {
+                encoder.resolve_query_set(&t.query_set, 0..GPU_TIMESTAMPS, &t.resolve, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+            }
+        }
+        // Metal: the frames the GPU has finished since, read now
+        if let Some(t) = self.timer.as_mut().filter(|t| !t.slot_sets.is_empty()) {
+            let (done, waiting): (Vec<_>, Vec<_>) = t.awaiting.drain(..).partition(|(_, done)| done.load(Ordering::Acquire));
+            t.awaiting = waiting;
+            for (slot, _) in done {
+                encoder.resolve_query_set(&t.slot_sets[slot], 0..GPU_TIMESTAMPS, &t.resolve, 0);
+                encoder.copy_buffer_to_buffer(&t.resolve, 0, &t.readback[slot].0, 0, GPU_TIMESTAMPS as u64 * 8);
+                t.resolved.push(slot);
+            }
         }
         // ---- egui: the rest of the interface, over the HUD attachments
         if let Some(ui) = &mut ui {
@@ -20435,7 +20803,7 @@ impl Backend {
             match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
                 Ok((commands, generated)) => {
                     fg_ran = true;
-                    fg.runs += 1;
+                    fg.ran();
                     fg.generated += u64::from(generated);
                     fg_generated = generated;
                     if fg.runs == 1 || fg.runs.is_multiple_of(600) {
@@ -20470,9 +20838,10 @@ impl Backend {
                     fg_cmds.push(commands);
                 }
                 Err(e) => {
-                    fg.broken();
-                    if fg.runs == 0 || fg.runs.is_multiple_of(600) {
-                        log::error!("DLSS frame generation failed after {} runs: {e}", fg.runs);
+                    // (the first of a run of failures, then one in 600:
+                    // `runs` does not move while it fails)
+                    if let Some(n) = fg.failed() {
+                        log::error!("DLSS frame generation failed after {} runs ({n} in a row): {e}", fg.runs);
                     }
                 }
             }
@@ -20605,14 +20974,35 @@ impl Backend {
         // a film frame's copy is submitted: its mapping can begin
         self.film_reads.map();
 
-        if let (Some(t), Some(slot)) = (&mut self.timer, timer_slot) {
-            let ready = t.readback[slot].1.clone();
-            t.readback[slot].2 = true;
-            t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
-                if r.is_ok() {
-                    ready.store(true, Ordering::Release);
-                }
+        // Metal: this frame's slot waits for the GPU to finish it; on
+        // Vulkan its copy is in this submission
+        let frame_done = self
+            .timer
+            .as_ref()
+            .filter(|t| !t.slot_sets.is_empty() && timer_slot.is_some())
+            .map(|_| {
+                let done = Arc::new(AtomicBool::new(false));
+                let flag = done.clone();
+                self.queue.on_submitted_work_done(move || flag.store(true, Ordering::Release));
+                done
             });
+        if let Some(t) = &mut self.timer {
+            let mut to_map = std::mem::take(&mut t.resolved);
+            if let Some(slot) = timer_slot {
+                t.readback[slot].2 = true;
+                match frame_done {
+                    Some(done) => t.awaiting.push((slot, done)),
+                    None => to_map.push(slot),
+                }
+            }
+            for slot in to_map {
+                let ready = t.readback[slot].1.clone();
+                t.readback[slot].0.map_async(wgpu::MapMode::Read, .., move |r| {
+                    if r.is_ok() {
+                        ready.store(true, Ordering::Release);
+                    }
+                });
+            }
         }
         if let Some(order) = &self.targets.blend_exact {
             order.after_submit();
@@ -20761,8 +21151,15 @@ impl Backend {
         stats.target_bytes_per_pixel = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
-            .map(|(bytes, pixels)| (bytes + self.taa_bytes) as f32 / pixels as f32);
+            .map(|(bytes, pixels)| {
+                // the water's copy, made on first use, which a photo makes again
+                let water_copy = self.targets.water_copy.as_ref().map_or(0, |(t, _)| {
+                    u64::from(t.width()) * u64::from(t.height()) * u64::from(HDR_FORMAT.block_copy_size(None).unwrap_or(8))
+                });
+                (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
+            });
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
+        stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
         stats.gpu_depth = self.timer.as_ref().and_then(|t| t.last_depth);
         stats.gpu_ssao = self.timer.as_ref().and_then(|t| t.last_ssao);
@@ -21202,9 +21599,9 @@ mod tests {
     #[test]
     fn the_traced_bits_are_read_through_the_trace_path() {
         let sources = [
-            ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("object.wgsl", include_str!("shaders/object.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
+            ("common.wgsl", crate::common_wgsl()),
+            ("object.wgsl", crate::object_wgsl()),
+            ("env.wgsl", crate::env_wgsl()),
         ];
         for (name, source) in sources {
             for (n, line) in source.lines().enumerate() {
@@ -21850,61 +22247,38 @@ mod tests {
         assert_eq!((records(&rigged), rest.len()), (vec![1, 2], 0));
     }
 
-    /// The frame's timestamps in the order the GPU writes them (every mark
-    /// is written each frame, empty spans included), with the stochastic
-    /// transparency off; on, its marks come between `MARK_GLOW_END` and
-    /// `MARK_BLEND_END`, inside the same element.
-    const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
-        0,
-        MARK_SHADOW_BEGIN,
-        MARK_SHADOW_C0_END,
-        MARK_SHADOW_C1_END,
-        MARK_SHELTER_BEGIN,
-        MARK_SHELTER_END,
-        MARK_SHADOWS_END,
-        MARK_WEATHER_MEMORY_BEGIN,
-        MARK_WEATHER_MEMORY_END,
-        MARK_SNOW_DEPTH_BEGIN,
-        MARK_DEPTH_END,
-        MARK_SSAO_END,
-        MARK_TRACE_BEGIN,
-        MARK_CONTACT_END,
-        MARK_SOFT_END,
-        MARK_WATER_AIR_BEGIN,
-        MARK_WATER_AIR_END,
-        MARK_REFL_END,
-        MARK_SCENE_BEGIN,
-        MARK_WATER_INTERFACE_END,
-        MARK_DEPTH_MSAA_END,
-        MARK_AURORA_END,
-        MARK_CLOUDS_END,
-        MARK_DEBRIS_BEGIN,
-        MARK_FOG_BEGIN,
-        MARK_FOG_END,
-        MARK_SKY_END,
-        MARK_TERRAIN_END,
-        MARK_OBJECTS_END,
-        MARK_FAR_BEGIN,
-        MARK_SCENE_A_END,
-        MARK_SNOW_END,
-        MARK_COPY_END,
-        MARK_WET_BEGIN,
-        MARK_SSR_END,
-        MARK_WATER_END,
-        MARK_GLOW_END,
-        MARK_BLEND_END,
-        MARK_RAIN_BEGIN,
-        MARK_RAIN_END,
-        MARK_ST_BEGIN,
-        MARK_ST_ALPHA_END,
-        MARK_ST_DEPTH_END,
-        MARK_ST_ACCUM_END,
-        MARK_ST_COMPOSITE_END,
-        MARK_SCENE_END,
-        MARK_BLOOM_BEGIN,
-        MARK_BLOOM_END,
-        1,
-    ];
+    #[test]
+    fn unwritten_marks_take_the_one_before_them() {
+        // the scene's sky, terrain and objects are inside its pass: they
+        // take the fog's end, so the opaque scene's time goes to the objects
+        let mut ts = [999u64; GPU_TIMESTAMPS as usize];
+        let mut written = 0u64;
+        for (k, &m) in MARK_ORDER.iter().enumerate() {
+            if ![MARK_SKY_END, MARK_TERRAIN_END, MARK_OBJECTS_END].contains(&m) {
+                ts[m as usize] = 1000 + 10 * k as u64;
+                written |= 1 << m;
+            }
+        }
+        // a mark earlier than the one before it is not taken either
+        ts[MARK_COPY_END as usize] = 5;
+        fill_unwritten_marks(&mut ts, written);
+        let fog_end = ts[MARK_FOG_END as usize];
+        assert_eq!(
+            [
+                ts[MARK_SKY_END as usize],
+                ts[MARK_TERRAIN_END as usize],
+                ts[MARK_OBJECTS_END as usize]
+            ],
+            [fog_end; 3]
+        );
+        let copy = MARK_ORDER.iter().position(|&m| m == MARK_COPY_END).expect("the copy is a mark");
+        assert_eq!(ts[MARK_COPY_END as usize], ts[MARK_ORDER[copy - 1] as usize]);
+        let objects = GPU_ELEMENTS[3].iter().map(|&(a, b)| ts[b as usize] - ts[a as usize]).sum::<u64>();
+        assert_eq!(
+            objects,
+            ts[MARK_SCENE_A_END as usize] - fog_end + ts[MARK_SCENE_BEGIN as usize] - ts[MARK_REFL_END as usize]
+        );
+    }
 
     /// The steps of `MARK_ORDER` a range covers.
     fn steps(range: (u32, u32)) -> std::ops::Range<usize> {
@@ -22790,8 +23164,8 @@ mod tests {
     /// the specular anti-aliasing widened.
     #[test]
     fn the_shading_reflects_with_the_roughness_the_traced_reflections_read() {
-        let object = include_str!("shaders/object.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let object = crate::object_wgsl();
+        let common = crate::common_wgsl();
         assert!(common.contains("const TRACED_REFLECTIONS: u32 = 0x4000u;"));
         for line in [
             "s.roughness = m.own_roughness;",
