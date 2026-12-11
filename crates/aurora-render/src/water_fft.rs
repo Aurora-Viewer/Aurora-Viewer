@@ -573,21 +573,25 @@ pub fn displacement_mips(texels: &[[f32; 4]]) -> Vec<[f32; 4]> {
     }
     for c in 0..cascades {
         let start = c * OCEAN_BLOCKS * n * n;
-        let mut prev = texels[start..start + n * n].to_vec();
         let mut side = n;
         for _ in 0..OCEAN_MIPS {
             let half = side / 2;
-            let mut next = vec![[0.0f32; 4]; half * half];
+            // (each copy from the one before, read where it was just
+            // written: the map, then this cascade's rows of `out`)
             for y in 0..half {
                 for x in 0..half {
-                    let at = |dx: usize, dy: usize| prev[(2 * y + dy) * side + 2 * x + dx];
+                    let at = |dx: usize, dy: usize| {
+                        let (px, py) = (2 * x + dx, 2 * y + dy);
+                        if side == n {
+                            texels[start + py * n + px]
+                        } else {
+                            out[(c * OCEAN_MIP_ROWS + py) * n + (n - 2 * side) + px]
+                        }
+                    };
                     let (a, b, d, e) = (at(0, 0), at(1, 0), at(0, 1), at(1, 1));
-                    let v = std::array::from_fn(|k| 0.25 * (a[k] + b[k] + d[k] + e[k]));
-                    next[y * half + x] = v;
-                    out[(c * OCEAN_MIP_ROWS + y) * n + (n - 2 * half) + x] = v;
+                    out[(c * OCEAN_MIP_ROWS + y) * n + (n - 2 * half) + x] = std::array::from_fn(|k| 0.25 * (a[k] + b[k] + d[k] + e[k]));
                 }
             }
-            prev = next;
             side = half;
         }
     }

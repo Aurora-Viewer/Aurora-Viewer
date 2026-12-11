@@ -1251,10 +1251,10 @@ fn water_lod_params(q: u32) -> vec2<f32> {
 // patches of different levels meet on the same vertices (no crack) and a
 // patch changing level changes nothing on the screen (no pop). By where the
 // vertex is in the world and not by its patch, so nothing swims as the
-// camera moves. scene/water.rs `lod_morph` is the same, for its tests (the
-// place alone: the cells it returns too are the mesh's own, z).
-// (Also the cells it stands in, slid part way to the coarser ones: z, for
-// the waves' shape it can show, water_fx_wave_mesh.)
+// camera moves. It also gives the cells the vertex stands in, slid part way
+// to the coarser ones (z), for the waves' shape they can show
+// (water_fx_wave_mesh). scene/water.rs `lod_morph` gives the same place, for
+// its tests; nothing on the CPU needs the cells.
 fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec3<f32> {
     let k = water_lod_params(water_fx.counts.w).y;
     var q = p;

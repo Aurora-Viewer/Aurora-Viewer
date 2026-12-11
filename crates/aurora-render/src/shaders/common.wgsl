@@ -4872,7 +4872,9 @@ fn water_fx_wave_mesh(p: vec2<f32>, level: f32, cell: f32) -> vec3<f32> {
             // short wave's fold, it cut the far smooth sway by another
             // factor each frame as they ran, and the far sea jittered
             // sideways. The mesh reads the Jacobian for the sway alone.)
-            let short=log2(max(1.5*cell*128.0/max(water_fx.sea.shore.z,1.0),1.0));
+            // (the shorter tile of the short chop and the lakes' chop)
+            let tile=select(water_fx.sea.shore.z,min(water_fx.sea.shore.z,water_fx.sea.lake.x),water_fx.sea.lake.x>0.0);
+            let short=log2(max(1.5*cell*128.0/max(tile,1.0),1.0));
             ocean.jacobian*=1.0-smoothstep(0.5,1.5,short);
         }
         offset+=water_sea(p,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,ocean,0.0).offset*reach;
