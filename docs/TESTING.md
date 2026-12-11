@@ -742,6 +742,13 @@ log then says `demo sky view: the camera was moved before the capture; put
 back`. Without `AURORA_CAPTURE`, or once the last frame is captured, the
 camera is free.
 
+For #6239 and #6185, open the viewfinder with Keep the framing enabled,
+compose a shot, close the window, move the ordinary camera without moving
+the avatar, and reopen the viewfinder. The saved composition must return.
+Repeat with Keep the framing disabled: the current camera must remain.
+Check that a vehicle or scripted camera is not overridden, and that
+walking more than four meters still discards the old framing (#4604).
+
 `AURORA_DEMO_SNAPSHOT`: `viewfinder` opens the photo mode in its
 viewfinder at frame 600 (whatever Preferences › Aurora › Photo window
 says), with the depth of field on at f/1.8 in AF-S on the Avatar area;
