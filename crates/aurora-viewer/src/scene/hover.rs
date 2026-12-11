@@ -854,7 +854,7 @@ impl super::Scene {
         let ignored = self.ignored_before(world, ray, depth, far, now, Some(&candidates.ignore));
         let point = if ignored {
             self.pick.candidates(&probe, &mut candidates.all);
-            self.point_behind_ignored_mode(world, ray, far, now, Some(&candidates.all), super::picking::FacePick::Left)
+            self.point_behind_ignored_mode(world, ray, far, now, Some(&candidates.all), super::picking::FacePick::Left, depth)
         } else {
             self.transparent_action_point_mode(
                 world,

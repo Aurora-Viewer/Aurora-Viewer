@@ -154,6 +154,16 @@ pub(super) fn drawn_reach(g: &super::ObjGpu, eye: Vec3, far: f32) -> Option<f32>
     }
 }
 
+/// How far along `ray` a hover or a left click may look. A GPU depth is a
+/// surface the GPU drew, so the search reaches it even past the draw
+/// distance (#4869, #5334). The sky keeps the draw distance.
+pub(super) fn drawn_search_limit(ray: (Vec3, Vec3), depth: Option<Vec3>, far: f32) -> f32 {
+    depth
+        .map(|point| (point - ray.0).dot(ray.1))
+        .filter(|t| t.is_finite())
+        .map_or(far, |t| far.max(t))
+}
+
 /// How far behind the depth read under the cursor a surface the click's ray
 /// meets is still taken, and how far from that depth a surface met on the
 /// way to it is still the one drawn there (`Scene::drawn_at`): the depth
@@ -496,7 +506,7 @@ impl Scene {
             self.pick.ray_candidates(ray, &mut candidates);
         }
         let point = if !build && ray.is_some_and(|r| self.ignored_before(world, r, depth, far, now, Some(&candidates))) {
-            ray.and_then(|r| self.point_behind_ignored_mode(world, r, far, now, Some(&candidates), mode))
+            ray.and_then(|r| self.point_behind_ignored_mode(world, r, far, now, Some(&candidates), mode, depth))
         } else {
             depth
         };
@@ -1708,7 +1718,7 @@ impl Scene {
         if !self.ignored_before(world, ray, depth, far, now, among) {
             return self.transparent_action_point(world, ray, depth, false, far, among);
         }
-        self.point_behind_ignored(world, ray, far, now, among)
+        self.point_behind_ignored(world, ray, far, now, among, depth)
     }
 
     /// First step of `interaction_point`: whether the triangles of an
@@ -1744,8 +1754,9 @@ impl Scene {
         far: f32,
         now: Instant,
         among: Option<&[usize]>,
+        depth: Option<Vec3>,
     ) -> Option<Vec3> {
-        self.point_behind_ignored_mode(world, ray, far, now, among, FacePick::Surface)
+        self.point_behind_ignored_mode(world, ray, far, now, among, FacePick::Surface, depth)
     }
 
     pub(super) fn point_behind_ignored_mode(
@@ -1756,8 +1767,14 @@ impl Scene {
         now: Instant,
         among: Option<&[usize]>,
         mode: FacePick,
+        depth: Option<Vec3>,
     ) -> Option<Vec3> {
-        let mut nearest = far;
+        // The depth can be a surface drawn past the draw distance. A hit
+        // exactly on it must count (`t < nearest`), and one past the draw
+        // distance only when that object is drawn (#5334).
+        let limit = drawn_search_limit(ray, depth, far);
+        let mut nearest = if limit > far { limit + DEPTH_NEAR } else { far };
+        let eye = self.last_cull.map_or(ray.0, |view| view.eye);
         let mut found = false;
         for (idx, g) in self.pick_objects(among) {
             let Some(o) = world.objects.get(idx) else { continue };
@@ -1782,6 +1799,7 @@ impl Scene {
             if let Some(t) = t
                 && t > 0.0
                 && t < nearest
+                && (t <= far || drawn_reach(g, eye, far).is_some())
             {
                 nearest = t;
                 found = true;
@@ -2062,7 +2080,7 @@ impl Scene {
         among: Option<&[usize]>,
     ) -> Option<Vec3> {
         let point = if self.ignored_before(world, ray, depth, far, Instant::now(), among) {
-            self.point_behind_ignored_mode(world, ray, far, Instant::now(), among, FacePick::Left)
+            self.point_behind_ignored_mode(world, ray, far, Instant::now(), among, FacePick::Left, depth)
         } else {
             depth
         };
@@ -2115,7 +2133,12 @@ impl Scene {
             crate::interaction::target(world, idx, &HashMap::new()).is_some_and(|t| t.action != crate::interaction::Action::Disabled)
         };
         let attachment = |idx: usize| self.gpu.get(idx).is_some_and(|g| g.owner_avatar.is_some());
-        let transparent = self.nearest_at_ray(world, point?, ray, true, candidates, FacePick::Left)?;
+        let at = point?;
+        let along = (at - ray.0).dot(ray.1);
+        // The visible surface can be the one drawn past the draw distance.
+        let reach = if along.is_finite() { far.max(along) } else { far };
+        let eye = self.last_cull.map_or(ray.0, |view| view.eye);
+        let transparent = self.nearest_at_ray(world, at, ray, true, candidates, FacePick::Left)?;
         if attachment(transparent) || actionable(transparent) {
             return None;
         }
@@ -2127,7 +2150,7 @@ impl Scene {
                     return None;
                 }
                 let t = self.left_hit_distance(world, idx, ray, now, false, candidates)?;
-                (t <= far).then_some((t, idx))
+                (t <= reach && (t <= far || drawn_reach(g, eye, far).is_some())).then_some((t, idx))
             })
             .min_by(|a, b| a.0.total_cmp(&b.0))?;
         (visible != transparent && (attachment(visible) || actionable(visible))).then(|| ray.0 + ray.1 * t)
@@ -2159,7 +2182,10 @@ impl Scene {
         among: Option<&[usize]>,
         mode: FacePick,
     ) -> Option<(f32, usize)> {
-        let limit = point.map_or(far, |p| (p - ray.0).dot(ray.1)).min(far);
+        // In front of the depth, including a blend the GPU drew past the
+        // draw distance. The sky (no depth) stays bounded by that distance.
+        let limit = point.map(|p| (p - ray.0).dot(ray.1)).filter(|t| t.is_finite()).unwrap_or(far);
+        let eye = self.last_cull.map_or(ray.0, |view| view.eye);
         let now = Instant::now();
         let hit = |idx: usize| {
             let g = self.gpu.get(idx)?;
@@ -2184,7 +2210,7 @@ impl Scene {
             } else {
                 self.face_hit_mode(world, idx, ray, now, true, mode)?.t
             };
-            (t.is_finite() && t < limit).then_some((t, idx))
+            (t.is_finite() && t < limit && (t <= far || drawn_reach(g, eye, far).is_some())).then_some((t, idx))
         };
         let hits = match among {
             Some(indices) => ray_hits(indices, |&idx| hit(idx)),
@@ -3024,6 +3050,65 @@ pub(crate) mod tests {
         );
     }
 
+    /// #5334: hover and a left click follow the surface Build can already
+    /// select past the draw distance (#4869). The sky stays bounded by it.
+    /// A prim set to ignore clicks does not hide the drawn object behind it.
+    #[test]
+    fn a_surface_drawn_beyond_the_draw_distance_is_hovered_and_touched() {
+        let (world, mut scene, front, back) = indexed_scene_with_two_objects();
+        for (idx, x) in [(front, 3.0), (back, 7.0)] {
+            scene.gpu[idx].center = Vec3::new(x, 0.0, 50.0);
+            scene.gpu[idx].radius = 0.75f32.sqrt();
+            scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+        }
+        let ray = (Vec3::new(0.0, 0.0, 50.0), Vec3::X);
+        let front_point = Vec3::new(2.5, 0.0, 50.0);
+        let behind = Vec3::new(6.5, 0.0, 50.0);
+        scene.gpu[front].faces[0].record = 7;
+        let drawn = aurora_render::Drawn {
+            opaque: Some(aurora_render::DrawnFace {
+                record: 7,
+                point: front_point,
+                st: Vec2::splat(0.5),
+                normal: -Vec3::X,
+                binormal: Vec3::Z,
+            }),
+            ..Default::default()
+        };
+        // The front cube's bounds start at 2.13 m: drawn at 2.4 m, its face at 2.5 m.
+        assert_eq!(
+            scene.hover_pick(&world, Some(ray), Some(front_point), 2.4),
+            (Some(front_point), Some(front))
+        );
+        assert_eq!(
+            scene.action_point(&world, Some(ray), Some(front_point), false, 2.4),
+            Some(front_point)
+        );
+        assert_eq!(scene.drawn_action_point(&world, ray, Some(front_point), 2.4), Some(front_point));
+        assert_eq!(
+            scene.touch_depth(&world, &drawn, Some(ray), Some(front_point), 2.4),
+            Some(front_point)
+        );
+        // The sky: the draw distance still bounds the ray.
+        assert_eq!(scene.hover_pick(&world, Some(ray), None, 2.4), (None, None));
+        assert_eq!(scene.action_point(&world, Some(ray), None, false, 2.4), None);
+        assert_eq!(scene.drawn_action_point(&world, ray, None, 2.4), None);
+
+        // Clicking through an ignore-click prim reaches the drawn object behind it.
+        let (mut world, mut scene, front, back) = indexed_scene_with_two_objects();
+        for (idx, x) in [(front, 3.0), (back, 7.0)] {
+            scene.gpu[idx].center = Vec3::new(x, 0.0, 50.0);
+            scene.gpu[idx].radius = 0.75f32.sqrt();
+            scene.pick.set(idx, super::super::hover::PickEntry::of(&scene.gpu[idx]));
+        }
+        world.objects.get_mut(front).unwrap().click_action = crate::interaction::code::IGNORE;
+        scene.gpu[back].radius = 5.5;
+        scene.pick.set(back, super::super::hover::PickEntry::of(&scene.gpu[back]));
+        assert_eq!(scene.hover_pick(&world, Some(ray), Some(behind), 2.0), (Some(behind), Some(back)));
+        assert_eq!(scene.action_point(&world, Some(ray), Some(behind), false, 2.0), Some(behind));
+        assert_eq!(scene.drawn_action_point(&world, ray, Some(behind), 2.0), Some(behind));
+    }
+
     #[test]
     fn a_far_surface_is_selected_where_its_depth_is_drawn() {
         // #4869: the depth under the cursor is that of a render texel up to
@@ -3712,7 +3797,7 @@ pub(crate) mod tests {
                         );
                         assert_eq!(scene.blend_hit(&world, ray, Some(back_point), 100.0, None), None);
                         assert_eq!(
-                            scene.point_behind_ignored(&world, ray, 100.0, Instant::now(), None),
+                            scene.point_behind_ignored(&world, ray, 100.0, Instant::now(), None, Some(back_point)),
                             Some(back_point)
                         );
                         assert_eq!(scene.point_behind_rigged(&world, ray, 0.0, 100.0, None, None), Some(back_point));
