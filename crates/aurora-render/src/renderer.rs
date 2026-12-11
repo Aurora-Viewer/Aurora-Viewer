@@ -15070,7 +15070,7 @@ impl Backend {
         let folded = self
             .pipelines
             .fold
-            .frame(&self.device, &mut self.pipeline_workers, &fold_words, pipelines_settled);
+            .frame(&self.device, &self.lost, &mut self.pipeline_workers, &fold_words, pipelines_settled);
         let folded = folded.as_deref();
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance
