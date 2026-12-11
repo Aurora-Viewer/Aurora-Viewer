@@ -1765,8 +1765,8 @@ enum Found {
 /// the sub-menus it is in ("home" finds Go Home and Set Home to Here, "world
 /// map" the Map of World) or in the other names of the entry or of those
 /// sub-menus (`keywords`, lower case: "parcel borders" finds Property
-/// lines). With `typos`, a word of [`TYPO_MIN`] letters or more may be one
-/// letter off.
+/// lines). With `typos`, a word may be one letter off
+/// ([`super::search_words::near`]).
 fn entry_matches(words: &[String], path: &[String], label: &str, keywords: &[String], typos: bool) -> Found {
     let label = label.to_lowercase();
     let path: Vec<String> = path.iter().map(|s| s.to_lowercase()).collect();
@@ -1776,7 +1776,7 @@ fn entry_matches(words: &[String], path: &[String], label: &str, keywords: &[Str
         if texts().any(|t| t.contains(w.as_str())) {
             continue;
         }
-        if typos && texts().any(|t| near(w, t)) {
+        if typos && texts().any(|t| super::search_words::near(w, t)) {
             found = Found::Typo;
             continue;
         }
@@ -1785,64 +1785,15 @@ fn entry_matches(words: &[String], path: &[String], label: &str, keywords: &[Str
     found
 }
 
-/// The shortest query word a typo is forgiven in: below it, one letter off
-/// finds too many words ("land": hand, band, lane).
-const TYPO_MIN: usize = 5;
-
-/// `word` is one letter off one of the words of `text`, or off its start
-/// (a word still being typed: "envrio" is near "environment").
-fn near(word: &str, text: &str) -> bool {
-    let w: Vec<char> = word.chars().collect();
-    if w.len() < TYPO_MIN {
-        return false;
-    }
-    text.split(|c: char| !c.is_alphanumeric()).any(|token| {
-        let t: Vec<char> = token.chars().collect();
-        (w.len() - 1..=w.len() + 1).any(|n| n <= t.len() && one_edit(&w, &t[..n]))
-    })
-}
-
-/// `a` and `b` are equal but for at most one letter changed, added, removed,
-/// or two neighbours swapped.
-fn one_edit(a: &[char], b: &[char]) -> bool {
-    let same = a.iter().zip(b).take_while(|(x, y)| x == y).count();
-    let (a, b) = (&a[same..], &b[same..]);
-    if a.len() == b.len() {
-        a.len() <= 1 || a[1..] == b[1..] || (a[0] == b[1] && a[1] == b[0] && a[2..] == b[2..])
-    } else if a.len() == b.len() + 1 {
-        a[1..] == *b
-    } else if b.len() == a.len() + 1 {
-        *a == b[1..]
-    } else {
-        false
-    }
-}
-
-/// The other names the catalogues give the menu command `key`
-/// (`menu-keywords-<key>`, comma separated), in the interface's language
-/// and in English: the Second Life names people search with are often
-/// English ones.
-fn keywords(key: &str) -> Vec<String> {
-    let id = format!("menu-keywords-{key}");
-    let mut out: Vec<String> = Vec::new();
-    for text in [aurora_i18n::lookup(&id), aurora_i18n::lookup_in("en", &id)].into_iter().flatten() {
-        for k in text.split(',').map(|k| k.trim().to_lowercase()) {
-            if !k.is_empty() && !out.contains(&k) {
-                out.push(k);
-            }
-        }
-    }
-    out
-}
-
 /// Draws the row or sub-menu of the menu command `key`: while a search
-/// filters, its other names ([`keywords`]) find it, and those of a sub-menu
+/// filters, its other names (`menu-keywords-<key>`,
+/// [`super::search_words::keywords`]) find it, and those of a sub-menu
 /// find its entries, as its name does.
 pub(crate) fn keyed<R>(key: &str, body: impl FnOnce() -> R) -> R {
     if !filtering() {
         return body();
     }
-    let names = keywords(key);
+    let names = super::search_words::keywords("menu-keywords", key);
     FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.push(names)));
     let result = body();
     FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.keywords.pop()));
@@ -2131,35 +2082,6 @@ mod tests {
         assert_eq!(find("prpeorty", true), Found::No);
         assert_eq!(find("lnes", true), Found::No);
         assert_eq!(find("envir propety", true), Found::No);
-    }
-
-    #[test]
-    fn one_edit_is_a_letter_changed_added_removed_or_two_swapped() {
-        let c = |s: &str| s.chars().collect::<Vec<_>>();
-        let one = |a: &str, b: &str| one_edit(&c(a), &c(b));
-        assert!(one("parcel", "parcel"));
-        assert!(one("parcel", "parxel"));
-        assert!(one("parcel", "parcels"));
-        assert!(one("parcels", "parcel"));
-        assert!(one("parcle", "parcel"));
-        assert!(one("aprcel", "parcel"));
-        assert!(one("parcel", "arcel"));
-        assert!(!one("parcel", "prcle"));
-        assert!(!one("parcel", "parcells"));
-        assert!(!one("parcel", "pracle"));
-        // letters, not bytes
-        assert!(one("région", "region"));
-        assert!(one("区画境界線", "区画境界"));
-    }
-
-    #[test]
-    fn other_names_come_from_the_language_and_english() {
-        let names = keywords("world-property-lines");
-        assert!(names.contains(&"parcel borders".to_owned()), "{names:?}");
-        assert!(names.iter().all(|n| *n == n.to_lowercase() && n.trim() == n && !n.is_empty()));
-        let french = aurora_i18n::lookup_in("fr", "menu-keywords-world-property-lines").expect("French names");
-        assert!(french.contains("limites de parcelle"));
-        assert!(keywords("no-such-command").is_empty());
     }
 
     #[test]

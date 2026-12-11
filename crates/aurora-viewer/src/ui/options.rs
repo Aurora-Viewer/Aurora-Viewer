@@ -1611,7 +1611,8 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
-    let counts = std::mem::take(&mut cx.counts);
+    let mut counts = std::mem::take(&mut cx.counts);
+    counts.forgive_typos();
     st.counts = counts;
     if st.pending_setting.take().is_some() {
         r.setting_unavailable = true;
