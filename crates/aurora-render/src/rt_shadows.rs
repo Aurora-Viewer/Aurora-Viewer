@@ -3649,7 +3649,9 @@ const GI_GRID_PIXELS: u64 = 2560 * 1440 * 14 / 10;
 /// a grid of 3 gives each ray the screen's share a grid of 2 gives it at
 /// 2560 x 1369, the same picture, where the grid of 2 traced 1.97 million
 /// rays, half of the frame's ray tracing in a forest with a crowd
-/// (24.4 ms of 42.4 on an RTX 5080 Laptop GPU, 2026-12-03).
+/// (24.4 ms of 42.4 on an RTX 5080 Laptop GPU, 2026-12-03). The fading
+/// receivers' images ([`LayerTargets`]) take the same grid, as they took
+/// the quality's.
 fn gi_grid_step_at(step: u32, width: u32, height: u32) -> u32 {
     let base = gi_grid_step(step);
     if gi_grid_kept() {
@@ -3670,6 +3672,19 @@ fn gi_grid_kept() -> bool {
 
 fn gi_grid_kept_named(value: Option<&str>) -> bool {
     value.is_some_and(|v| v.trim().eq_ignore_ascii_case("quality"))
+}
+
+/// The grid the log named last ([`gi_grid_news`]): 0 for the quality's own.
+static GI_GRID_LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+/// Whether the log is to name the grid `step` chosen in place of the
+/// quality's `base`: when it is not the quality's, and not the one `logged`
+/// already holds. A window being resized makes its targets again at each
+/// size it passes through, and the line was written at each of them.
+fn gi_grid_news(logged: &std::sync::atomic::AtomicU32, step: u32, base: u32) -> bool {
+    // both are 2 to 4 (`gi_grid_step`)
+    let now = if step == base { 0 } else { (step << 8) | base };
+    logged.swap(now, std::sync::atomic::Ordering::Relaxed) != now && now != 0
 }
 
 /// The neighbours the indirect light's reuse weighs (rt_gi.wgsl
@@ -5131,12 +5146,12 @@ impl Targets {
             }
         });
         let step = gi_grid_step_at(gi_step, size.0, size.1);
-        if step != gi_grid_step(gi_step) {
+        let base = gi_grid_step(gi_step);
+        if gi_grid_news(&GI_GRID_LOGGED, step, base) {
             log::info!(
-                "ray tracing: indirect light traced on a grid of {step} at {}x{} (the quality asks {})",
+                "ray tracing: indirect light traced on a grid of {step} at {}x{} (the quality asks {base})",
                 size.0,
-                size.1,
-                gi_grid_step(gi_step)
+                size.1
             );
         }
         let half = (size.0.div_ceil(step), size.1.div_ceil(step));
@@ -9343,6 +9358,21 @@ mod tests {
                     assert!((w as u64 * h as u64) / (step * step) as u64 <= GI_GRID_PIXELS / (base * base) as u64);
                 }
             }
+        }
+        // the log names a coarser grid once: not at each size of a window
+        // being resized, again when the grid or the quality changes, never
+        // for the quality's own
+        let logged = std::sync::atomic::AtomicU32::new(0);
+        for (step, base, news) in [
+            (2, 2, false),
+            (3, 2, true),
+            (3, 2, false),
+            (4, 2, true),
+            (4, 3, true),
+            (4, 4, false),
+            (4, 3, true),
+        ] {
+            assert_eq!(gi_grid_news(&logged, step, base), news, "grid {step} for a quality of {base}");
         }
         // the traced pixels cover the screen, each the first of its block
         for step in 2..=4u32 {
