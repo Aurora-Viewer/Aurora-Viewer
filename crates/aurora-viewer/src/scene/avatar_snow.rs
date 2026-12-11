@@ -507,7 +507,7 @@ mod tests {
 
     #[test]
     fn the_block_fits_the_palette() {
-        assert_eq!(ENTRIES, PALETTE_JOINTS - super::super::anim::AVATAR_SNOW);
+        assert_eq!(ENTRIES, super::super::anim::AVATAR_WATER - super::super::anim::AVATAR_SNOW);
         // object.wgsl reads the parts at these floats
         let wgsl = include_str!("../../../aurora-render/src/shaders/object.wgsl");
         for read in [

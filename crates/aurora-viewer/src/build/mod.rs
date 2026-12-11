@@ -2437,17 +2437,21 @@ impl BuildTool {
         self.contents_changed(from);
     }
 
+    /// Whether `delete` sends anything: objects selected, none of them worn
+    /// (the Second Life viewer's, Firestorm's and Alchemy's
+    /// LLSelectMgr::canDoDelete, which greys Delete out otherwise).
+    pub fn can_delete(&self, world: &World) -> bool {
+        !self.attachment_selected(world) && !self.roots(world).is_empty()
+    }
+
     /// Delete (to the trash): roots only (LLSelectMgr::selectDelete).
     /// The active group goes in DeRezObject, like LLSelectMgr::packDeRezHeader
     /// (indra/newview/llselectmgr.cpp), regardless of the parcel group.
     pub fn delete(&mut self, world: &mut World) {
-        if self.attachment_selected(world) {
+        if !self.can_delete(world) {
             return;
         }
         let roots = self.roots(world);
-        if roots.is_empty() {
-            return;
-        }
         let trash = Self::folder_of_type(world, 14);
         let own = world.agent_id;
         let not_owned = roots

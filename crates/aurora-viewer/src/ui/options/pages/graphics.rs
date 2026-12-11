@@ -828,6 +828,14 @@ fn quality(cx: &mut Cx) {
         // and Alchemy swap an object's level of detail at once
         cx.keywords("LOD fade transition pop")
             .toggle(tr!("ui-options-smooth-lod"), tr!("ui-options-smooth-lod-hint"), &field!(smooth_lod));
+        // Aurora's own, apart from the smooth detail changes, on by default
+        // (2026-12-08): the Second Life viewer, Firestorm and Alchemy draw
+        // an object whole or not at all (scene/edge_fade.rs)
+        cx.keywords("draw distance fade in out dither pop").toggle(
+            tr!("ui-options-object-fade"),
+            tr!("ui-options-object-fade-help"),
+            &field!(object_fade),
+        );
         // TreeMeshDetail (panel_preferences_graphics1.xml). From 0, where the
         // Legacy slider starts at 0.125: 0 turns trees and grass off, as the
         // Potato level and Debug Settings do (the human's decision,
@@ -935,6 +943,43 @@ fn quality(cx: &mut Cx) {
             tr!("ui-options-world-textures-load-no-larger-more-fit-before-blurring"),
             &field!(max_texture_resolution),
             &choices,
+        );
+    });
+    // Aurora's own (scene/meshes.rs): the Second Life viewer, Firestorm and
+    // Alchemy draw every level of a mesh as uploaded. Marked experimental
+    // until it is validated on the grid (the human's request, 2026-12-09)
+    cx.group(tr!("ui-options-mesh-optimization"), |cx| {
+        cx.keywords("LOD mesh decimate simplify collapse optimization")
+            .experimental()
+            .toggle(tr!("ui-options-lod-repair"), tr!("ui-options-lod-repair-hint"), &field!(lod_repair));
+        cx.keywords("LOD mesh decimate simplify triangles performance optimization high")
+            .experimental()
+            .toggle(
+                tr!("ui-options-lod-lighten"),
+                tr!("ui-options-lod-lighten-hint"),
+                &field!(lod_lighten),
+            );
+        let as_uploaded = !cx.s.lod_lighten;
+        cx.subs(as_uploaded, |cx| {
+            cx.keywords("LOD mesh avatar rigged attachment close-up original optimization")
+                .toggle(
+                    tr!("ui-options-lod-worn-original"),
+                    tr!("ui-options-lod-worn-original-hint"),
+                    &field!(lod_worn_original),
+                );
+            cx.keywords("LOD mesh avatar rigged attachment close-up optimization").slider(
+                tr!("ui-options-lod-worn-distance"),
+                tr!("ui-options-lod-worn-distance-hint"),
+                &field!(lod_worn_distance),
+                crate::scene::WORN_NEAR_BOUNDS,
+                " m",
+            );
+        });
+        // app/lod_repair_bar.rs; off by default (the human's request, 2026-12-09)
+        cx.keywords("LOD mesh optimization test bar compare flash highlight").toggle(
+            tr!("ui-options-lod-test-bar"),
+            tr!("ui-options-lod-test-bar-hint"),
+            &field!(lod_test_bar),
         );
     });
     cx.group(tr!("ui-options-avatars"), |cx| {
@@ -1371,7 +1416,7 @@ fn reflections_and_water(cx: &mut Cx) {
         cx.subs(off, |cx| {
             cx.stepped(
                 tr!("water-effects-quality"),
-                tr!("water-effects-quality-help"),
+                tr!("water-effects-quality-detail-help"),
                 &field!(water_effects.quality),
                 &[
                     tr!("ui-options-low"),
@@ -1391,6 +1436,11 @@ fn reflections_and_water(cx: &mut Cx) {
             cx.toggle(tr!("water-effects-caustics"), "", &field!(water_effects.caustics));
             cx.toggle(tr!("water-effects-splashes"), "", &field!(water_effects.splashes));
             cx.toggle(tr!("water-effects-bubbles"), "", &field!(water_effects.bubbles));
+            cx.toggle(
+                tr!("water-effects-wet-avatars"),
+                tr!("water-effects-wet-avatars-help"),
+                &field!(water_effects.wet_avatars),
+            );
         });
     });
 }

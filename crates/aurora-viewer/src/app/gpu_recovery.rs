@@ -92,7 +92,11 @@ impl App {
         // (the device takes a second queue for frame generation's presents
         // only while it is on)
         aurora_render::set_fsr_fg_wanted(self.settings.fsr_fg);
-        let renderer = Renderer::new(window.clone(), size.width, size.height, self.settings.vsync, &gpu, self.vr_set_up)?;
+        let (vsync, vr) = (self.settings.vsync, self.vr_set_up);
+        let renderer = Renderer::new(window.clone(), size.width, size.height, vsync, &gpu, vr, |info| {
+            self.first_graphics_level(info);
+            self.photo_render_settings()
+        })?;
         log::info!(
             "renderer ready: {} via {} ({} texture slots in {} pages at most, GPU timers: {})",
             renderer.info.name,
@@ -102,6 +106,44 @@ impl App {
             renderer.info.timestamps
         );
         Ok(renderer)
+    }
+
+    /// A first launch: the graphics level from the card, like Firestorm's
+    /// recommended settings; the test overrides still win.
+    fn first_graphics_level(&mut self, info: &aurora_render::GpuInfo) {
+        if !std::mem::take(&mut self.settings.new_profile) {
+            return;
+        }
+        let system_mb = {
+            use sysinfo::{MemoryRefreshKind, RefreshKind, System};
+            let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
+            Some(system.total_memory() / 1024 / 1024).filter(|&mb| mb > 0)
+        };
+        let level = crate::graphics_presets::Preset::for_machine(info.integrated, info.vram_mb, system_mb);
+        log::info!(
+            "new profile: graphics level {level:?} (integrated {}, video memory {}, system memory {:?} MB)",
+            info.integrated,
+            info.memory_label(),
+            system_mb
+        );
+        level.apply(&mut self.settings);
+        if cfg!(target_os = "macos") && level == crate::graphics_presets::Preset::Medium {
+            // a Mac starts where the Second Life viewer's Mac table puts
+            // Apple GPUs (GPU class 3, MidHigh)
+            crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
+            log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
+        }
+        if cfg!(target_os = "ios")
+            && level == crate::graphics_presets::Preset::Medium
+            && aurora_render::metalfx_support() == aurora_render::MetalFxSupport::Ready
+        {
+            // an iPad draws Medium through MetalFX: faster than its FXAA
+            // at full size, for the same picture (graphics_presets.rs)
+            crate::graphics_presets::ipad::apply(&mut self.settings);
+            log::info!("new profile: the iPad default, Medium drawn by MetalFX");
+        }
+        super::apply_test_overrides(&mut self.settings);
+        self.settings.save();
     }
 
     /// What Preferences › Graphics shows of the GPUs, from the renderer's
@@ -140,7 +182,7 @@ impl App {
 }
 
 /// Losses closer than this count together.
-const LOSS_SPAN: Duration = Duration::from_secs(5 * 60);
+const LOSS_SPAN: Duration = Duration::from_secs(crate::crash::LOSS_CHAIN_S as u64);
 
 /// Starts of the renderer after a loss whose device is lost again while it
 /// starts, and the wait between them: time for the driver to finish
@@ -173,6 +215,13 @@ pub(super) fn loss_step(history: &mut std::collections::VecDeque<Instant>, now: 
         2 => LossStep::RecoverSafe,
         _ => LossStep::Close,
     }
+}
+
+/// Whether a loss at `now` begins a run of losses: none in the last
+/// [`LOSS_SPAN`], as [`loss_step`] counts them (before it notes this one).
+/// The crash report names the state at that loss (`crash::STATE_AT_LOSS`).
+pub(super) fn begins_run(history: &std::collections::VecDeque<Instant>, now: Instant) -> bool {
+    history.back().is_none_or(|at| now.duration_since(*at) > LOSS_SPAN)
 }
 
 /// Whether a device loss recovers instead of closing: Preferences › Graphics
@@ -470,6 +519,21 @@ mod tests {
         assert_eq!(loss_step(&mut history, t), LossStep::Recover);
         assert_eq!(loss_step(&mut history, t + m(4)), LossStep::RecoverSafe);
         assert_eq!(loss_step(&mut history, t + m(6)), LossStep::RecoverSafe);
+    }
+
+    #[test]
+    fn a_loss_begins_a_run_when_none_came_in_the_last_five_minutes() {
+        let t = Instant::now();
+        let m = |n: u64| Duration::from_secs(n * 60);
+        let mut history = std::collections::VecDeque::new();
+        assert!(begins_run(&history, t));
+        loss_step(&mut history, t);
+        // the second and third of a run: the first loss's state stands
+        assert!(!begins_run(&history, t + m(2)));
+        loss_step(&mut history, t + m(2));
+        assert!(!begins_run(&history, t + m(6)));
+        // far from the last loss: a new run
+        assert!(begins_run(&history, t + m(8)));
     }
 
     #[test]

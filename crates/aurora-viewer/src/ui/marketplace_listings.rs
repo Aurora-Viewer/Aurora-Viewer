@@ -652,7 +652,7 @@ impl ListingsUi {
         let state = folder.state;
         let open = self.expanded.contains(&id) || !filter.is_empty();
         let active = self.data.activation_state(id) && depth == 1;
-        let label = row_label(&name, &badges(&self.data, inv, root, id), p);
+        let mut label = row_label(&name, &badges(&self.data, inv, root, id), p);
         let selected = panel.state.selection.contains(&id);
         let mut renaming = false;
         let response = ui
@@ -672,12 +672,14 @@ impl ListingsUi {
                 };
                 tree::icon(ui, icons, icon, p, tint);
                 // getLabelStyle: bold while listed
-                let bold = active.then(|| ui.painter().layout_no_wrap(name.clone(), tree::font(), p.ink));
+                if active && let Some(section) = label.sections.first_mut() {
+                    widgets::embolden(ui, &mut section.format);
+                }
                 renaming = panel.rename(ui, p, inv, id);
                 if renaming {
                     ui.response()
                 } else {
-                    tree::label(ui, label, selected, egui::Sense::click_and_drag(), bold)
+                    tree::label(ui, label, selected, egui::Sense::click_and_drag(), active)
                 }
             })
             .inner;
@@ -737,7 +739,7 @@ impl ListingsUi {
                         if renaming {
                             ui.response()
                         } else {
-                            tree::label(ui, label, selected, egui::Sense::click_and_drag(), None)
+                            tree::label(ui, label, selected, egui::Sense::click_and_drag(), false)
                         }
                     })
                     .inner;

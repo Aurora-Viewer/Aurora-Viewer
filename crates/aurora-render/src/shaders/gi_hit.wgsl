@@ -24,8 +24,11 @@
 // bounce: a PBR face by its Fresnel
 // share (common.wgsl `shade_pbr`), a legacy one by its glossy environment
 // (rt_common.wgsl `legacy_mirror`).
-// `ray`: from the ray's origin to the hit.
-fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, energy: f32, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
+// `ray`: from the ray's origin to the hit. `snow`: how much of it lying
+// snow covers (rt_snow.wgsl `snow_on_hit`; `base` has its colour already):
+// no mirror, no metal and no glow under it, as the view draws the snow over
+// them.
+fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, base: vec3<f32>, snow: f32, energy: f32, offset: f32, reach: f32, posed: bool, lamps: Lamps) -> vec3<f32> {
     let r = gi_read(hit, s.normal, -ray, 0.0);
     let open = gi_sky_share(r);
     let ambient = hemisphere(lit, s.normal) * open;
@@ -37,19 +40,19 @@ fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, ba
     let along = reflect(-v, s.normal);
     if ((flags & FLAG_PBR) != 0u) {
         let packed = pbr_packed(s.record, s.uv, 2.0 + log2(1.0 + length(ray)));
-        let metallic = packed.z;
+        let metallic = packed.z * (1.0 - snow);
         let mirrored = sky_mirrored(lit, along, packed.y) * open + around;
         let f0 = mix(vec3<f32>(0.04), base, metallic);
-        let fresnel = f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0);
+        let fresnel = (f0 + (vec3<f32>(1.0) - f0) * pow(grazing, 5.0)) * (1.0 - snow);
         return hit_diffuse(lit, base, metallic, true, s.normal, v, direct, ambient, open, around)
-            + fresnel * mirrored + emissive_color(s.record);
+            + fresnel * mirrored + emissive_color(s.record) * (1.0 - snow);
     }
     var diffuse = hit_diffuse(lit, base, 0.0, false, s.normal, v, direct, ambient, open, around);
-    if ((flags & FLAG_LEGACY_MAT) != 0u) {
+    if ((flags & FLAG_LEGACY_MAT) != 0u && snow < 1.0) {
         let m = legacy_mirror(s.record, grazing, diffuse);
-        diffuse = diffuse * m.w + m.xyz * (sky_along(lit, along) * open + around);
+        diffuse = diffuse * mix(m.w, 1.0, snow) + m.xyz * (1.0 - snow) * (sky_along(lit, along) * open + around);
     }
-    return diffuse + emissive_color(s.record);
+    return diffuse + emissive_color(s.record) * (1.0 - snow);
 }
 
 // The light the faces around bounce onto the face of the volume's read `r`
