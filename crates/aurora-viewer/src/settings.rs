@@ -2562,7 +2562,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 54;
+const SETTINGS_VERSION: u32 = 55;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4384,6 +4384,12 @@ impl Settings {
             // former "on", which cannot be told from a choice, so it goes
             // off once, and a choice made since stays
             self.windows_tear_off = false;
+        }
+        if self.settings_version < 55 {
+            // the Lines style's plain text messages (#6086) are on for a
+            // new install, as in Firestorm; an earlier file keeps the header
+            // strips it had, and the Preferences switch turns them on
+            self.conversation_options.plain_text = false;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
