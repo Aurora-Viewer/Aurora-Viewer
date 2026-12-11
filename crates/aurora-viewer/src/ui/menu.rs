@@ -27,6 +27,10 @@
 //! field: while it holds a query, every row checks itself against it, and
 //! the sub-menus list their matching entries in place, under their path;
 //! the arrow keys select among them and Enter clicks the selected one.
+//!
+//! The sub-menus of a menu wrapped in [`tearable`] (the wolf menu) can be
+//! torn off into windows of their own, as in the Legacy Viewer: see
+//! [`scoped`] and `ui/bars/torn.rs`.
 
 mod command;
 pub use super::toolbar::commands::identified;
@@ -660,28 +664,35 @@ fn row_presented(
         };
         return super::toolbar::commands::row(ui, icon, label, enabled, end == End::Caret, checked);
     }
-    if !filter_row(ui, p, label) {
+    if !tear_drawn() || !filter_row(ui, p, label) {
         return hidden(ui);
     }
     let keyed = if enabled && sense.senses_click() { keyboard_row() } else { None };
-    let font = FontId::proportional(12.5);
+    let m = Metrics::now();
+    let font = FontId::proportional(m.of(12.5));
     let ink = if enabled { p.ink } else { p.muted_dim };
     let galley = ui.painter().layout_no_wrap(display.to_owned(), font.clone(), ink);
     let keys = match end {
         End::Keys(keys) | End::CheckKeys(_, keys) => {
             let color = if enabled { p.muted } else { p.muted_dim };
-            Some(ui.painter().layout_no_wrap(keys.to_owned(), FontId::proportional(11.5), color))
+            Some(
+                ui.painter()
+                    .layout_no_wrap(keys.to_owned(), FontId::proportional(m.of(11.5)), color),
+            )
         }
-        End::Tag(tag) => Some(ui.painter().layout_no_wrap(tag.to_owned(), FontId::proportional(10.5), p.teal)),
+        End::Tag(tag) => Some(
+            ui.painter()
+                .layout_no_wrap(tag.to_owned(), FontId::proportional(m.of(10.5)), p.teal),
+        ),
         _ => None,
     };
     let tag_room = match end {
-        End::Tag(_) => TAG_PAD * 2.0,
-        End::CheckKeys(..) => CHECK_ROOM,
+        End::Tag(_) => m.tag_pad * 2.0,
+        End::CheckKeys(..) => m.check_room,
         _ => 0.0,
     };
-    let right = keys.as_ref().map_or(RIGHT, |k| k.size().x + PAD * 2.0 + tag_room);
-    let beside = PAD + ICON + PAD + right + PAD;
+    let right = keys.as_ref().map_or(m.right, |k| k.size().x + m.pad * 2.0 + tag_room);
+    let beside = m.pad + m.icon + m.pad + right + m.pad;
     // wider than its window (a window outside the viewer's, made narrow,
     // `fitted`): the row keeps to the window and its label is cut
     let room = window_room(ui.ctx()).x;
@@ -691,7 +702,7 @@ fn row_presented(
     } else {
         galley
     };
-    let natural = (beside + galley.size().x).max(MIN_W.min(room));
+    let natural = (beside + galley.size().x).max(m.min_w.min(room));
     // natural width while egui measures the menu, then the menu's width
     let w = if ui.is_sizing_pass() {
         natural
@@ -702,7 +713,7 @@ fn row_presented(
     // a whole number of points: a font with a tall line (OpenDyslexic)
     // makes the row taller than ROW_H, and a fractional height left its
     // letters 0.6 px off its middle at 1.25
-    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H.max((text_height + 6.0).ceil())), sense);
+    let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, m.row_h.ceil().max((text_height + m.of(6.0)).ceil())), sense);
     // a filtered row lights up when the arrow keys or the pointer select it,
     // so that only one row is lit; Enter clicks the row it was lit on, never
     // also the one the pointer reaches in the same frame
@@ -737,16 +748,16 @@ fn row_presented(
     } else {
         p.violet_light
     };
-    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0), Vec2::splat(ICON));
+    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(m.pad + m.icon * 0.5, 0.0), Vec2::splat(m.icon));
     match lead {
         Lead::Icon(icon) => paint_icon(painter, icon, icon_rect, tint),
         Lead::Status(shape, color) => {
             // Cuts must be opaque, including over the hover wash (#744).
-            super::presence::paint_mark(painter, icon_rect.center(), ICON * 0.38, shape, color, face);
+            super::presence::paint_mark(painter, icon_rect.center(), m.icon * 0.38, shape, color, face);
         }
         Lead::Picture(Some(t), _) => {
             let size = t.size_vec2();
-            let fit = egui::Rect::from_center_size(icon_rect.center(), size * (ICON / size.max_elem()));
+            let fit = egui::Rect::from_center_size(icon_rect.center(), size * (m.icon / size.max_elem()));
             painter.image(
                 t.id(),
                 fit,
@@ -759,13 +770,13 @@ fn row_presented(
                 icon_rect.center(),
                 egui::Align2::CENTER_CENTER,
                 text,
-                FontId::proportional(13.0),
+                FontId::proportional(m.of(13.0)),
                 ink,
             );
         }
     }
-    super::widgets::paint_row_text(painter, galley, rect.left() + PAD + ICON + PAD, rect.center().y, ink);
-    let end_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(PAD + 6.0, 0.0), Vec2::splat(12.0));
+    super::widgets::paint_row_text(painter, galley, rect.left() + m.pad + m.icon + m.pad, rect.center().y, ink);
+    let end_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(m.pad + m.of(6.0), 0.0), Vec2::splat(m.of(12.0)));
     match end {
         End::None | End::Check(false) => {}
         End::Caret => paint_icon(painter, "caret-right-filled", end_rect, if enabled { p.muted } else { p.muted_dim }),
@@ -773,7 +784,7 @@ fn row_presented(
         End::Check(true) => paint_icon(painter, "check", end_rect, if enabled { p.violet_light } else { p.muted_dim }),
         End::Keys(_) => {
             if let Some(keys) = keys {
-                let pos = super::widgets::row_text_origin(painter, &keys, rect.right() - PAD - keys.size().x, rect.center().y);
+                let pos = super::widgets::row_text_origin(painter, &keys, rect.right() - m.pad - keys.size().x, rect.center().y);
                 painter.galley(pos, keys, p.muted);
             }
         }
@@ -782,17 +793,20 @@ fn row_presented(
                 paint_icon(painter, "check", end_rect, if enabled { p.violet_light } else { p.muted_dim });
             }
             if let Some(keys) = keys {
-                let right = rect.right() - CHECK_ROOM - keys.size().x;
+                let right = rect.right() - m.check_room - keys.size().x;
                 let pos = super::widgets::row_text_origin(painter, &keys, right, rect.center().y);
                 painter.galley(pos, keys, if enabled { p.muted } else { p.muted_dim });
             }
         }
         End::Tag(_) => {
             if let Some(tag) = keys {
-                let height = 16.0_f32.max(tag.size().y + 2.0);
+                let height = m.of(16.0).max(tag.size().y + 2.0);
                 let pill = egui::Rect::from_min_size(
-                    egui::pos2(rect.right() - PAD - tag.size().x - TAG_PAD * 2.0, rect.center().y - height / 2.0),
-                    Vec2::new(tag.size().x + TAG_PAD * 2.0, height),
+                    egui::pos2(
+                        rect.right() - m.pad - tag.size().x - m.tag_pad * 2.0,
+                        rect.center().y - height / 2.0,
+                    ),
+                    Vec2::new(tag.size().x + m.tag_pad * 2.0, height),
                 );
                 painter.rect_filled(pill, ui.visuals().window_corner_radius, p.teal.gamma_multiply(0.12));
                 super::widgets::paint_ink_centered(painter, tag, pill.center(), p.teal);
@@ -1075,7 +1089,7 @@ pub fn section(ui: &mut Ui, p: &Palette, title: &str) {
     if super::toolbar::commands::scanning() {
         return;
     }
-    if filtering() {
+    if filtering() || !tear_drawn() {
         return;
     }
     let galley = ui
@@ -1328,6 +1342,71 @@ pub(crate) fn command_submenu(
         FILTER.with_borrow_mut(|f| f.as_mut().map(|f| f.path.pop()));
         return hidden(ui);
     }
+    match tear_step(label) {
+        // a torn-off window draws its own menu only (`scoped`)
+        Some(Step::Outside) => return hidden(ui),
+        Some(Step::Descend { reached }) => {
+            if !enabled {
+                return hidden(ui);
+            }
+            tear_push(label, reached);
+            if reached {
+                tear_row(ui, p, true);
+            }
+            body(ui);
+            tear_pop();
+            return hidden(ui);
+        }
+        // torn off: its row raises its window instead of opening it
+        // (LLMenuItemBranchGL::setHighlight / openMenu)
+        Some(Step::Draw) if enabled && is_torn(label) => {
+            let resp = row_presented(
+                ui,
+                p,
+                Lead::Icon(icon),
+                label,
+                label,
+                enabled,
+                End::Caret,
+                false,
+                Sense::click_and_drag(),
+            );
+            if resp.clicked() {
+                let id = torn_window_id(&tear_path_with(label));
+                super::widgets::bring_floater_front(ui.ctx(), &id);
+                ui.close();
+            }
+            return resp;
+        }
+        Some(Step::Draw) => {
+            let open = enabled && sub_menu_open(ui);
+            let resp = row_presented(
+                ui,
+                p,
+                Lead::Icon(icon),
+                label,
+                label,
+                enabled,
+                End::Caret,
+                open,
+                Sense::click_and_drag(),
+            );
+            if enabled {
+                egui::containers::menu::SubMenu::new().show(
+                    ui,
+                    &resp,
+                    noted(|ui| {
+                        tear_push(label, false);
+                        tear_row(ui, p, false);
+                        body(ui);
+                        tear_pop();
+                    }),
+                );
+            }
+            return resp;
+        }
+        None => {}
+    }
     let open = enabled && sub_menu_open(ui);
     let resp = row_presented(
         ui,
@@ -1518,13 +1597,14 @@ pub fn separator(ui: &mut Ui, p: &Palette) {
         super::toolbar::commands::information("", "", true);
         return;
     }
-    if filtering() {
+    if filtering() || !tear_drawn() {
         return;
     }
-    let w = if ui.is_sizing_pass() { MIN_W } else { ui.available_width() };
-    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, 7.0), Sense::hover());
+    let m = Metrics::now();
+    let w = if ui.is_sizing_pass() { m.min_w } else { ui.available_width() };
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(w, m.of(7.0)), Sense::hover());
     ui.painter()
-        .hline(rect.x_range().shrink(4.0), rect.center().y, super::widgets::divider_stroke(p));
+        .hline(rect.x_range().shrink(m.of(4.0)), rect.center().y, super::widgets::divider_stroke(p));
 }
 
 /// Muted line that is not an action (an avatar's complexity…).
@@ -1563,35 +1643,38 @@ fn info_line(
     icon_color: Color32,
     color: Color32,
 ) -> egui::Response {
-    if filtering() {
+    if filtering() || !tear_drawn() {
         return hidden(ui);
     }
+    let m = Metrics::now();
+    let font = FontId::new(m.of(font.size), font.family);
+    let (icon_size, h) = (m.of(icon_size), m.of(h));
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color);
     // (cut in a window narrower than the line, as a row's label: `fitted`)
-    let (beside, room) = (PAD + ICON + PAD + PAD, window_room(ui.ctx()).x);
+    let (beside, room) = (m.pad + m.icon + m.pad + m.pad, window_room(ui.ctx()).x);
     let galley = if beside + galley.size().x > room {
         let label = egui::RichText::new(text).font(font).color(color);
         super::widgets::elided_galley(ui, label, (room - beside).max(0.0))
     } else {
         galley
     };
-    let natural = (beside + galley.size().x).max(MIN_W.min(room));
+    let natural = (beside + galley.size().x).max(m.min_w.min(room));
     let w = if ui.is_sizing_pass() {
         natural
     } else {
         ui.available_width().max(natural)
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h.max(galley.size().y + 6.0)), Sense::hover());
-    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(PAD + ICON * 0.5, 0.0), Vec2::splat(icon_size));
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, h.max(galley.size().y + m.of(6.0))), Sense::hover());
+    let icon_rect = egui::Rect::from_center_size(rect.left_center() + Vec2::new(m.pad + m.icon * 0.5, 0.0), Vec2::splat(icon_size));
     paint_icon(ui.painter(), icon, icon_rect, icon_color);
-    super::widgets::paint_row_text(ui.painter(), galley, rect.left() + PAD + ICON + PAD, rect.center().y, color);
+    super::widgets::paint_row_text(ui.painter(), galley, rect.left() + m.pad + m.icon + m.pad, rect.center().y, color);
     resp
 }
 
 /// The title of a group of rows, in small capitals (the parcel's rights,
 /// the recent places of the place menu).
 pub fn heading(ui: &mut Ui, p: &Palette, text: &str) {
-    if !filtering() {
+    if !filtering() && tear_drawn() {
         heading_line(ui, p, text);
     }
 }
@@ -1611,6 +1694,266 @@ fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
         galley,
         p.muted_dim,
     );
+}
+
+// Tear-off menus: port of LLMenuItemTearOffGL and LLTearOffMenu
+// (indra/llui/llmenugl.cpp, originally LGPL 2.1). The sub-menus of a menu
+// wrapped in [`tearable`] start with a tear-off row; a click on it asks for
+// a window of their own (`ui/bars/torn.rs`), which draws the same menu
+// again through [`scoped`]: only the rows of the torn-off sub-menu are
+// drawn there, so every entry keeps its own rule and action, and a click
+// leaves the window open (LLMenuItemGL::onCommit skips hideMenus for a
+// torn-off menu). Sub-menus are known by their path of labels, as the
+// search lists them.
+
+/// Height of the tear-off row (TEAROFF_SEPARATOR_HEIGHT_PIXELS).
+const TEAR_H: f32 = 10.0;
+
+/// The [`tearable`] or [`scoped`] menu being drawn: the labels of the
+/// sub-menus the rows are in, the paths torn off, and for a torn-off
+/// window the path it shows and whether that path was found; the scale its
+/// rows are drawn at.
+struct Tear {
+    scale: f32,
+    path: Vec<String>,
+    torn: Vec<Vec<String>>,
+    target: Option<Vec<String>>,
+    found: bool,
+}
+
+thread_local! {
+    static TEAR: std::cell::RefCell<Option<Tear>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The sizes of a row: the menus' own, at the scale of the torn-off window
+/// being drawn (`scoped`).
+struct Metrics {
+    scale: f32,
+    row_h: f32,
+    pad: f32,
+    icon: f32,
+    right: f32,
+    min_w: f32,
+    check_room: f32,
+    tag_pad: f32,
+}
+
+impl Metrics {
+    fn now() -> Self {
+        let scale = TEAR.with_borrow(|t| t.as_ref().map_or(1.0, |t| t.scale));
+        Self {
+            scale,
+            row_h: ROW_H * scale,
+            pad: PAD * scale,
+            icon: ICON * scale,
+            right: RIGHT * scale,
+            min_w: MIN_W * scale,
+            check_room: CHECK_ROOM * scale,
+            tag_pad: TAG_PAD * scale,
+        }
+    }
+
+    fn of(&self, size: f32) -> f32 {
+        size * self.scale
+    }
+}
+
+/// A click on a tear-off row: the path of its sub-menu, and the rect of the
+/// row (where the menu was, and how wide).
+#[derive(Clone, Debug)]
+pub struct TearRequest {
+    pub path: Vec<String>,
+    pub rect: egui::Rect,
+}
+
+fn torn_id() -> Id {
+    Id::unique("aurora_menu_torn")
+}
+
+fn tear_request_id() -> Id {
+    Id::unique("aurora_menu_tear_request")
+}
+
+/// The paths torn off, read by the next [`tearable`] and [`scoped`] menus.
+pub fn set_torn(ctx: &egui::Context, torn: Vec<Vec<String>>) {
+    ctx.data_mut(|d| d.insert_temp(torn_id(), torn));
+}
+
+/// The tear-off row clicked this frame, if any.
+pub fn take_tear_request(ctx: &egui::Context) -> Option<TearRequest> {
+    ctx.data_mut(|d| {
+        let request = d.get_temp::<TearRequest>(tear_request_id());
+        d.remove::<TearRequest>(tear_request_id());
+        request
+    })
+}
+
+/// The window id of the torn-off sub-menu `path`.
+pub fn torn_window_id(path: &[String]) -> String {
+    format!("torn_menu:{}", path.join(" › "))
+}
+
+/// Where a sub-menu row stands in the menu being drawn.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Drawn as usual (with its tear-off row when opened).
+    Draw,
+    /// On the way to a torn-off window's sub-menu: its entries are walked
+    /// in place, `reached` when it is that sub-menu.
+    Descend { reached: bool },
+    /// Not in a torn-off window's sub-menu: nothing drawn.
+    Outside,
+}
+
+/// The step of the sub-menu `label` under `path`, for a window showing
+/// `target` (`None`: a menu, not a window).
+fn step(path: &[String], target: Option<&[String]>, label: &str) -> Step {
+    match target {
+        Some(t) if path.len() < t.len() => {
+            if t.starts_with(path) && t[path.len()] == label {
+                Step::Descend {
+                    reached: path.len() + 1 == t.len(),
+                }
+            } else {
+                Step::Outside
+            }
+        }
+        _ => Step::Draw,
+    }
+}
+
+/// Whether the rows under `path` are drawn in a window showing `target`:
+/// those of its sub-menu, and of the sub-menus it opens.
+fn drawn(path: &[String], target: Option<&[String]>) -> bool {
+    target.is_none_or(|t| path.len() >= t.len())
+}
+
+fn tear_step(label: &str) -> Option<Step> {
+    TEAR.with_borrow(|t| t.as_ref().map(|t| step(&t.path, t.target.as_deref(), label)))
+}
+
+/// Whether the row about to be drawn is: outside a torn-off window's own
+/// sub-menu, it is not.
+fn tear_drawn() -> bool {
+    TEAR.with_borrow(|t| t.as_ref().is_none_or(|t| drawn(&t.path, t.target.as_deref())))
+}
+
+fn tear_push(label: &str, reached: bool) {
+    TEAR.with_borrow_mut(|t| {
+        if let Some(t) = t.as_mut() {
+            t.path.push(label.to_owned());
+            t.found |= reached;
+        }
+    });
+}
+
+fn tear_pop() {
+    TEAR.with_borrow_mut(|t| t.as_mut().map(|t| t.path.pop()));
+}
+
+/// The path of the sub-menu `label` under the rows being drawn.
+fn tear_path_with(label: &str) -> Vec<String> {
+    TEAR.with_borrow(|t| {
+        let mut path = t.as_ref().map(|t| t.path.clone()).unwrap_or_default();
+        path.push(label.to_owned());
+        path
+    })
+}
+
+/// The sub-menu `label` under the rows being drawn is torn off.
+fn is_torn(label: &str) -> bool {
+    let path = tear_path_with(label);
+    TEAR.with_borrow(|t| t.as_ref().is_some_and(|t| t.torn.contains(&path)))
+}
+
+/// The tear-off row at the top of a sub-menu: two thin lines
+/// (LLMenuItemTearOffGL::draw). In a menu, a click asks for its window and
+/// closes the menu; in the window (`in_window`), it closes the window
+/// (LLMenuItemTearOffGL::onCommit). Never while the menu is searched.
+fn tear_row(ui: &mut Ui, p: &Palette, in_window: bool) {
+    if filtering() {
+        return;
+    }
+    let m = Metrics::now();
+    let height = m.of(TEAR_H);
+    let w = if ui.is_sizing_pass() { m.min_w } else { ui.available_width() };
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, height), Sense::click());
+    let hovered = resp.hovered();
+    if hovered {
+        ui.painter()
+            .rect_filled(rect, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.35));
+    }
+    let stroke = if hovered {
+        Stroke::new(1.0, p.ink)
+    } else {
+        super::widgets::divider_stroke(p)
+    };
+    let x = rect.x_range().shrink(m.pad - m.of(2.0));
+    let third = height / 3.0;
+    ui.painter().hline(x, rect.top() + third, stroke);
+    ui.painter().hline(x, rect.top() + third * 2.0, stroke);
+    let tip = if in_window {
+        aurora_i18n::tr!("common-close")
+    } else {
+        aurora_i18n::tr!("ui-bars-menu-tear-off")
+    };
+    if resp.on_hover_text(tip).clicked() {
+        let path = TEAR.with_borrow(|t| t.as_ref().map(|t| t.path.clone()).unwrap_or_default());
+        // on the screen, where the window opens: the menu of scaled bars
+        // has its own points (`bar_scale`)
+        let rect = crate::ui::bar_scale::layer_rect_on_screen(ui.ctx(), ui.layer_id(), rect);
+        ui.ctx().data_mut(|d| d.insert_temp(tear_request_id(), TearRequest { path, rect }));
+        ui.close();
+    }
+}
+
+/// A menu whose sub-menus can be torn off (the wolf menu): they start with
+/// a tear-off row, and the row of one torn off raises its window.
+pub fn tearable(ui: &mut Ui, body: impl FnOnce(&mut Ui)) {
+    let torn = ui.ctx().data(|d| d.get_temp::<Vec<Vec<String>>>(torn_id())).unwrap_or_default();
+    let before = TEAR.replace(Some(Tear {
+        scale: 1.0,
+        path: Vec::new(),
+        torn,
+        target: None,
+        found: false,
+    }));
+    body(ui);
+    TEAR.set(before);
+}
+
+/// The sub-menu `target` of the menu `body` draws, in a torn-off window:
+/// its tear-off row, then its rows, whose clicks leave the window open;
+/// its own sub-menus open beside it and can be torn off in turn. Returns
+/// whether the sub-menu was found (a sub-menu gone, or renamed by a change
+/// of language, closes its window).
+pub fn scoped(ui: &mut Ui, p: &Palette, target: &[String], body: impl FnOnce(&mut Ui)) -> bool {
+    use egui::containers::menu::MenuConfig;
+    let torn = ui.ctx().data(|d| d.get_temp::<Vec<Vec<String>>>(torn_id())).unwrap_or_default();
+    let before = TEAR.replace(Some(Tear {
+        // the bars' scale, as the menu it came from: a window's layer is
+        // never scaled by `bar_scale`, so its rows are sized by it
+        scale: crate::ui::bar_scale::ratio(ui.ctx()),
+        path: Vec::new(),
+        torn,
+        target: Some(target.to_vec()),
+        found: false,
+    }));
+    // a menu root for the sub-menus that open from it, which takes the
+    // `ui.close()` of a clicked entry instead of the window
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClick).style(style(p));
+    let builder = egui::UiBuilder::new()
+        .id_salt("aurora_torn_menu")
+        .ui_stack_info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
+        .closable();
+    ui.scope_builder(builder, |ui| {
+        // the rows as close together as in the menu (`style`)
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
+        body(ui);
+    });
+    let found = TEAR.with_borrow(|t| t.as_ref().is_some_and(|t| t.found));
+    TEAR.set(before);
+    found
 }
 
 /// The query of the [`searchable`] menu being drawn, and where its rows
@@ -1924,6 +2267,274 @@ mod tests {
 
     fn words(q: &str) -> Vec<String> {
         query_words(q)
+    }
+
+    fn path(labels: &[&str]) -> Vec<String> {
+        labels.iter().map(|s| (*s).to_owned()).collect()
+    }
+
+    #[test]
+    fn a_menu_draws_every_sub_menu() {
+        assert_eq!(step(&[], None, "World"), Step::Draw);
+        assert_eq!(step(&path(&["World"]), None, "Sun"), Step::Draw);
+        assert!(drawn(&[], None));
+        assert!(drawn(&path(&["World", "Sun"]), None));
+    }
+
+    #[test]
+    fn a_torn_off_window_walks_down_to_its_sub_menu_only() {
+        let target = path(&["World", "Sun"]);
+        let t = Some(target.as_slice());
+        assert_eq!(step(&[], t, "World"), Step::Descend { reached: false });
+        assert_eq!(step(&[], t, "Me"), Step::Outside);
+        assert_eq!(step(&path(&["World"]), t, "Sun"), Step::Descend { reached: true });
+        assert_eq!(step(&path(&["World"]), t, "Map"), Step::Outside);
+        // the sub-menus of the torn-off one open as usual
+        assert_eq!(step(&target, t, "Presets"), Step::Draw);
+        // its entries only, not those of the menus above it
+        assert!(!drawn(&[], t));
+        assert!(!drawn(&path(&["World"]), t));
+        assert!(drawn(&target, t));
+        assert!(drawn(&path(&["World", "Sun", "Presets"]), t));
+    }
+
+    #[test]
+    fn torn_off_windows_have_one_id_per_path() {
+        assert_eq!(torn_window_id(&path(&["World", "Sun"])), "torn_menu:World › Sun");
+        assert_ne!(torn_window_id(&path(&["World"])), torn_window_id(&path(&["World", "Sun"])));
+    }
+
+    /// A small menu with two levels, as `main_menus` writes them.
+    fn sample_menu(ui: &mut Ui, p: &Palette, clicked: &mut Option<&'static str>) {
+        submenu(ui, p, "user-filled", "Me", true, |ui| {
+            if item(ui, p, "user-filled", "Profile") {
+                *clicked = Some("Profile");
+            }
+        });
+        submenu(ui, p, "world", "World", true, |ui| {
+            if item(ui, p, "map", "Map") {
+                *clicked = Some("Map");
+            }
+            separator(ui, p);
+            submenu(ui, p, "sun-filled", "Sun", true, |ui| {
+                if item(ui, p, "sun-filled", "Noon") {
+                    *clicked = Some("Noon");
+                }
+                if item(ui, p, "moon-filled", "Midnight") {
+                    *clicked = Some("Midnight");
+                }
+            });
+        });
+    }
+
+    /// The torn-off window of World › Sun shows Noon and Midnight, nothing
+    /// of the menus above; a click on Noon runs it and the window stays
+    /// open (LLMenuItemGL::onCommit).
+    #[test]
+    fn a_torn_off_window_shows_its_entries_and_stays_open_on_a_click() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        let target = path(&["World", "Sun"]);
+        let mut open = true;
+        let mut found = false;
+        let mut clicked = None;
+        let draw =
+            |frames: &mut Frames, events: Vec<egui::Event>, open: &mut bool, found: &mut bool, clicked: &mut Option<&'static str>| {
+                frames.run(events, |ui| {
+                    Floater::new("torn_menu:test", "Sun", egui::pos2(100.0, 100.0), egui::vec2(220.0, 120.0))
+                        .silent()
+                        .auto_height()
+                        .show(ui.ctx(), &p, open, |ui| {
+                            *found = scoped(ui, &p, &target, |ui| sample_menu(ui, &p, clicked));
+                        });
+                })
+            };
+        let mut texts = Vec::new();
+        for _ in 0..4 {
+            texts = draw(&mut frames, Vec::new(), &mut open, &mut found, &mut clicked);
+        }
+        assert!(found);
+        let shown: Vec<&str> = texts.iter().map(|t| t.source.as_str()).collect();
+        assert!(shown.contains(&"Noon") && shown.contains(&"Midnight"), "{shown:?}");
+        for other in ["Me", "Profile", "World", "Map"] {
+            assert!(!shown.contains(&other), "{other} drawn in {shown:?}");
+        }
+        let noon = texts.iter().find(|t| t.source == "Noon").expect("Noon").rect.center();
+        draw(
+            &mut frames,
+            vec![egui::Event::PointerMoved(noon)],
+            &mut open,
+            &mut found,
+            &mut clicked,
+        );
+        for pressed in [true, false] {
+            let click = egui::Event::PointerButton {
+                pos: noon,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            };
+            draw(&mut frames, vec![click], &mut open, &mut found, &mut clicked);
+        }
+        for _ in 0..3 {
+            draw(&mut frames, Vec::new(), &mut open, &mut found, &mut clicked);
+        }
+        assert_eq!(clicked, Some("Noon"));
+        assert!(open, "the click closed the torn-off window");
+        let texts = draw(&mut frames, Vec::new(), &mut open, &mut found, &mut clicked);
+        assert!(texts.iter().any(|t| t.source == "Noon"), "the window lost its entries");
+    }
+
+    /// A path no longer in the menu (a sub-menu gone, another language) is
+    /// not found: its window closes.
+    #[test]
+    fn a_torn_off_window_of_a_path_gone_finds_nothing() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        let mut found = true;
+        let texts = frames.run(Vec::new(), |ui| {
+            found = scoped(ui, &p, &path(&["World", "Weather"]), |ui| sample_menu(ui, &p, &mut None));
+        });
+        assert!(!found);
+        assert!(texts.is_empty(), "{:?}", texts.iter().map(|t| &t.source).collect::<Vec<_>>());
+    }
+
+    /// The entries of a torn-off window follow the bars' scale, as those of
+    /// the menu it came from.
+    #[test]
+    fn a_torn_off_window_follows_the_bars_scale() {
+        let p = crate::theme::Theme::default().palette();
+        // (the height of Noon's text, the distance to the row under it)
+        let sizes = |scale: f32| {
+            let mut frames = Frames::new();
+            crate::ui::bar_scale::set_ratio(&frames.ctx, scale);
+            let mut texts = Vec::new();
+            for _ in 0..4 {
+                texts = frames.run(Vec::new(), |ui| {
+                    scoped(ui, &p, &path(&["World", "Sun"]), |ui| sample_menu(ui, &p, &mut None));
+                });
+            }
+            let at = |name: &str| texts.iter().find(|t| t.source == name).expect("an entry").rect;
+            (at("Noon").height(), at("Midnight").center().y - at("Noon").center().y)
+        };
+        let (text, row) = sizes(1.0);
+        for scale in [0.75, 1.5, 2.0] {
+            let (scaled_text, scaled_row) = sizes(scale);
+            assert!(
+                (scaled_text / text - scale).abs() < 0.1,
+                "text {scaled_text} at {scale}, {text} at 1"
+            );
+            assert!((scaled_row / row - scale).abs() < 0.1, "row {scaled_row} at {scale}, {row} at 1");
+        }
+    }
+
+    /// A click on the tear-off row at the top of an opened sub-menu asks
+    /// for its window, with the menu's place and width, and closes the menu.
+    #[test]
+    fn the_tear_off_row_asks_for_a_window_and_closes_the_menu() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        let mut open = false;
+        let mut run = |frames: &mut Frames, events: Vec<egui::Event>| {
+            frames.run(events, |ui| {
+                Floater::new("menu_host", "Host", egui::pos2(30.0, 100.0), egui::vec2(300.0, 260.0))
+                    .silent()
+                    .show(ui.ctx(), &p, &mut true, |ui| {
+                        let button = ui.button("Menu");
+                        open = dropdown(&button, &p, PopupCloseBehavior::CloseOnClick, |ui| {
+                            tearable(ui, |ui| sample_menu(ui, &p, &mut None));
+                        });
+                    });
+            })
+        };
+        let click = |pos: egui::Pos2, pressed: bool| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let mut texts = Vec::new();
+        for _ in 0..3 {
+            texts = run(&mut frames, Vec::new());
+        }
+        let button = texts.iter().find(|t| t.source == "Menu").expect("button").rect.center();
+        run(&mut frames, vec![egui::Event::PointerMoved(button)]);
+        run(&mut frames, vec![click(button, true)]);
+        run(&mut frames, vec![click(button, false)]);
+        for _ in 0..3 {
+            texts = run(&mut frames, Vec::new());
+        }
+        let world = texts.iter().find(|t| t.source == "World").expect("World row").rect;
+        for _ in 0..30 {
+            texts = run(&mut frames, vec![egui::Event::PointerMoved(world.center())]);
+        }
+        let map = texts.iter().find(|t| t.source == "Map").expect("World opened").rect;
+        // the tear-off row sits just above the first entry
+        let tear = egui::pos2(map.center().x, map.top() - 7.0);
+        run(&mut frames, vec![egui::Event::PointerMoved(tear)]);
+        run(&mut frames, vec![click(tear, true)]);
+        run(&mut frames, vec![click(tear, false)]);
+        let request = take_tear_request(&frames.ctx).expect("a tear-off request");
+        assert_eq!(request.path, path(&["World"]));
+        assert!(request.rect.width() >= MIN_W, "{:?}", request.rect);
+        assert!(request.rect.bottom() <= map.top() + 0.5);
+        for _ in 0..3 {
+            run(&mut frames, Vec::new());
+        }
+        assert!(!open, "the menu stayed open");
+    }
+
+    /// In a tearable menu, the row of a sub-menu torn off raises its window
+    /// instead of opening it; the others still open with their tear-off row.
+    #[test]
+    fn the_row_of_a_torn_off_sub_menu_does_not_open_it() {
+        let p = crate::theme::Theme::default().palette();
+        let mut frames = Frames::new();
+        set_torn(&frames.ctx, vec![path(&["World"])]);
+        let mut texts = Vec::new();
+        let run = |frames: &mut Frames, events: Vec<egui::Event>| {
+            frames.run(events, |ui| {
+                Floater::new("menu_host", "Host", egui::pos2(30.0, 100.0), egui::vec2(300.0, 260.0))
+                    .silent()
+                    .show(ui.ctx(), &p, &mut true, |ui| {
+                        let button = ui.button("Menu");
+                        dropdown(&button, &p, PopupCloseBehavior::CloseOnClick, |ui| {
+                            tearable(ui, |ui| sample_menu(ui, &p, &mut None));
+                        });
+                    });
+            })
+        };
+        for _ in 0..3 {
+            texts = run(&mut frames, Vec::new());
+        }
+        let button = texts.iter().find(|t| t.source == "Menu").expect("button").rect.center();
+        run(&mut frames, vec![egui::Event::PointerMoved(button)]);
+        for pressed in [true, false] {
+            run(
+                &mut frames,
+                vec![egui::Event::PointerButton {
+                    pos: button,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                }],
+            );
+        }
+        for _ in 0..3 {
+            texts = run(&mut frames, Vec::new());
+        }
+        // hovering World (torn off) shows nothing of its sub-menu
+        let world = texts.iter().find(|t| t.source == "World").expect("World row").rect.center();
+        for _ in 0..30 {
+            texts = run(&mut frames, vec![egui::Event::PointerMoved(world)]);
+        }
+        assert!(!texts.iter().any(|t| t.source == "Map"), "World opened");
+        // hovering Me opens it as usual
+        let me = texts.iter().find(|t| t.source == "Me").expect("Me row").rect.center();
+        for _ in 0..30 {
+            texts = run(&mut frames, vec![egui::Event::PointerMoved(me)]);
+        }
+        assert!(texts.iter().any(|t| t.source == "Profile"), "Me did not open");
     }
 
     #[test]

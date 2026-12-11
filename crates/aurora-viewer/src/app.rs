@@ -880,6 +880,8 @@ pub struct App {
     stand_fidget: stand_fidget::Fidget,
     follow_ui: ui::follow::FollowUi,
     portal_ui: ui::portals::PortalUi,
+    /// The wolf menu's sub-menus torn off this session (`ui/bars/torn.rs`).
+    torn_menus: ui::bars::torn::TornMenus,
     /// Build › Edit particles (ParticleEditor).
     object_export: crate::build::ui::export::ExportWindow,
     object_export_job: object_export::Job,
@@ -2645,6 +2647,7 @@ impl App {
             first_arrival_done: false,
             follow_ui: Default::default(),
             portal_ui: Default::default(),
+            torn_menus: Default::default(),
             object_export: Default::default(),
             object_export_job: Default::default(),
             particle_editor: Default::default(),
@@ -4263,6 +4266,8 @@ impl App {
         self.options_ui.chat_log_share_offer = None;
         self.follow_ui = Default::default();
         self.portal_ui = Default::default();
+        // torn-off menus last for the session (LLTearOffMenu)
+        self.torn_menus.clear();
         self.object_export = Default::default();
         self.object_export_job = Default::default();
         self.particle_editor = Default::default();
@@ -21146,6 +21151,7 @@ impl App {
                     chrome.bottom = true;
                 }
                 if self.toolbar_ui.needs_commands(&ctx, self.settings.toolbar.as_ref())
+                    || self.torn_menus.any()
                     || (self.demo && std::env::var_os("AURORA_DEMO_TOOLBAR").is_some())
                 {
                     ui::bars::collect_menu(ui, &p, &mut self.panels, &status);
@@ -21321,6 +21327,13 @@ impl App {
                     Some(t) => t,
                     None => self.settings.toolbar.get_or_insert_default(),
                 };
+                // the torn-off menus: windows, shown and hidden with the
+                // others, also while the top bar is not drawn; their
+                // entries ask for their command, run by `dispatch_menu`
+                if self.demo {
+                    ui::bars::torn::demo(&ctx, &mut self.torn_menus, self.frame_count);
+                }
+                ui::bars::torn::show(&ctx, &p, &mut self.torn_menus, &mut self.toolbar_ui, toolbar_settings);
                 // the dock leaves the Conversations button out of its default
                 let bar_layout = if classic_bars {
                     layout
