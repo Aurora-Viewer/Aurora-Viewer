@@ -869,7 +869,8 @@ mod hud_tests {
         assert!(tool.out.is_empty());
         world.objects.get_mut(root).unwrap().update_flags |= OBJECT_MODIFY;
         tool.set_transform(&mut world, &settings, Some(position), None, None, true);
-        assert!(world.objects.get(child).unwrap().position.abs_diff_eq(position, 1e-5));
+        // typed relative to the HUD point, as its root is (getPositionEdit)
+        assert!(worn_edit_values(&world, child).unwrap().0.abs_diff_eq(position, 1e-5));
         assert_eq!(tool.out.len(), 1);
     }
 
@@ -918,12 +919,17 @@ mod hud_tests {
             let rotation = Quat::from_rotation_x(0.3);
             let state = world.objects.get(idx).unwrap().state;
             tool.set_transform(&mut world, &s, Some(pos), None, Some(rotation), true);
+            // the root and its child alike read back what was typed,
+            // relative to the HUD point (getPositionEdit / getRotationEdit)
+            let (shown_pos, shown_rot) = worn_edit_values(&world, idx).unwrap();
+            assert!(shown_pos.abs_diff_eq(pos, 1e-5));
+            assert!(shown_rot.abs_diff_eq(rotation, 1e-5) || shown_rot.abs_diff_eq(-rotation, 1e-5));
             let o = world.objects.get(idx).unwrap();
-            assert!(o.position.abs_diff_eq(pos, 1e-5));
-            assert!(o.rotation.abs_diff_eq(rotation, 1e-5));
             assert_eq!(o.state, state);
+            // the simulator gets the prim's own values: a child's off its root
+            let sent = o.position;
             assert!(matches!(&tool.out[..], [NetCommand::Build(BuildCmd::Transform { updates, .. })]
-                if updates[0].linked == (idx == root) && updates[0].position.unwrap().abs_diff_eq(pos, 1e-5)));
+                if updates[0].linked == (idx == root) && updates[0].position.unwrap().abs_diff_eq(sent, 1e-5)));
         }
     }
 
@@ -1590,6 +1596,21 @@ pub fn edit_parent(world: &World, idx: usize, now: Instant) -> Option<(Vec3, Qua
     } else {
         crate::scene::Scene::object_transform(world, parent_idx, now, 0).map(|(p, r, _)| (p, r))
     }
+}
+
+/// A worn prim's position and rotation relative to its attachment point
+/// (LLViewerObject::getPositionEdit / getRotationEdit): the root's own, a
+/// child's composed with its root's. Firestorm and Alchemy show and type a
+/// worn child's values this way (LLPanelObject::getState, sendPosition and
+/// sendRotation, indra/newview/llpanelobject.cpp).
+pub fn worn_edit_values(world: &World, idx: usize) -> Option<(Vec3, Quat)> {
+    let o = world.objects.get(idx)?;
+    let root = root_of(world, idx);
+    if root == idx {
+        return Some((o.position, o.rotation));
+    }
+    let r = world.objects.get(root)?;
+    Some((r.position + r.rotation * o.position, (r.rotation * o.rotation).normalize()))
 }
 
 /// Editable linkset, excluding seated avatars and everything they wear.
@@ -3744,6 +3765,17 @@ impl BuildTool {
                 p
             }
         });
+        // a worn child is typed relative to the attachment point, as its
+        // root is: its values come off the root's (Firestorm and Alchemy,
+        // LLPanelObject::sendPosition / sendRotation)
+        let root = root_of(world, idx);
+        let (pos, rot) = match world.objects.get(root).filter(|_| local && root != idx) {
+            Some(r) => {
+                let (rp, rr) = (r.position, r.rotation.inverse());
+                (pos.map(|p| rr * (p - rp)), rot.map(|q| (rr * q).normalize()))
+            }
+            None => (pos, rot),
+        };
         let Some(off) = world.region_offset(o.key.region) else { return };
         let parent = edit_parent(world, idx, now);
         let position_scale = world.hud_position_scale(idx);

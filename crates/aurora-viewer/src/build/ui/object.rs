@@ -669,7 +669,8 @@ pub fn show_transform_arranged(
     let reach = if hud { 64.0 } else { crate::build::MAX_ATTACHMENT_DIST };
     let Some(off) = world.region_offset(key.region) else { return };
     let Some(o) = world.objects.get(idx) else { return };
-    let (local_pos, local_rot) = (o.position, o.rotation);
+    // a worn child too: relative to the attachment point, not to its root
+    let (local_pos, local_rot) = crate::build::worn_edit_values(world, idx).unwrap_or((o.position, o.rotation));
     let scale = o.scale;
     let decimals = s.decimal_precision.min(7) as usize;
 
@@ -797,8 +798,9 @@ pub fn show_transform_arranged(
     if copy {
         copy_vector(ui, tool, 2, Vec3::from_array(rot), decimals);
     }
-    // LLPanelObject::sendRotation: LLQuaternion::setQuat (#4890)
-    let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_euler(Vec3::from_array(r).map(f32::to_radians));
+    // LLPanelObject::sendRotation: rounded to 0.05°, then
+    // LLQuaternion::setQuat (#4890)
+    let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_typed_degrees(Vec3::from_array(r));
     if let Some(v) = paste {
         tool.set_transform(world, s, None, None, Some(to_q(v.to_array())), true);
     } else if e.changed {
@@ -958,8 +960,9 @@ fn mixed_vectors(tool: &BuildTool, world: &World, s: &BuildSettings) -> [[bool; 
         };
         let local = crate::build::select_type(world, idx) != crate::build::SelectType::World;
         let Some(off) = world.region_offset(o.key.region) else { continue };
-        let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { o.rotation } else { rot });
-        let values = [if local { o.position } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
+        let (local_pos, local_rot) = crate::build::worn_edit_values(world, idx).unwrap_or((o.position, o.rotation));
+        let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { local_rot } else { rot });
+        let values = [if local { local_pos } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
         let reference = first.get_or_insert(values);
         for (row, flags) in mixed.iter_mut().enumerate() {
             for (axis, flag) in flags.iter_mut().enumerate() {
@@ -1394,7 +1397,7 @@ impl BuildTool {
             }
             1 => self.set_transform(world, s, None, Some(v), None, true),
             _ => {
-                let q = crate::build::geom::rotation_from_euler(v.map(f32::to_radians));
+                let q = crate::build::geom::rotation_from_typed_degrees(v);
                 self.set_transform(world, s, None, None, Some(q), true);
             }
         }
