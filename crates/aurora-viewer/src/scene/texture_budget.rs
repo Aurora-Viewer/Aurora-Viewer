@@ -84,7 +84,7 @@ const DROPPED: [(u8, u8); MAX_PRESSURE as usize + 1] = [(0, 0), (0, 0), (0, 1), 
 /// close 2048 texture otherwise keeps its level for ever (the highest step
 /// takes at most two levels under the size on screen), and a dense scene
 /// held far more than a manual budget, the card spilling into system
-/// memory. Not in the Legacy Viewer.
+/// memory. Not in Firestorm or the Second Life viewer.
 pub const MAX_EXHAUSTED: u8 = 6;
 
 /// A step up needs this long above the target (sEvaluationTimer), a step
