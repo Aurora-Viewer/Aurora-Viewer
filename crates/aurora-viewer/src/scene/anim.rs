@@ -32,6 +32,7 @@
 //! joint palettes (joint world matrices; meshes apply their inverse binds).
 
 mod gait;
+pub(crate) use gait::GroundTrack;
 mod ground_sit;
 pub(crate) use ground_sit::lowest_contact;
 pub(super) mod grounding;

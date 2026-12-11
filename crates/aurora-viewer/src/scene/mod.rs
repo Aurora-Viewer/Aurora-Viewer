@@ -1111,6 +1111,8 @@ pub struct Scene {
     /// Match an animation override's walk to the ground speed
     /// (`Settings::match_walk_speed`, anim/gait.rs).
     pub match_walk_speed: bool,
+    /// Each posed avatar's drawn ground velocity, for walk speed matching.
+    gait_tracks: HashMap<Uuid, anim::GroundTrack>,
     /// Verified native Movelock standing pose, not a manually requested seat.
     pub(crate) ground_feet_native_stand: bool,
     /// Current movement input/AO semantics, before simulator velocity arrives.
@@ -2318,6 +2320,7 @@ impl Scene {
             ground_sit_max_height: crate::settings::DEFAULT_GROUND_SIT_HEIGHT,
             ground_sit_experimental_limbs: false,
             match_walk_speed: true,
+            gait_tracks: HashMap::new(),
             ground_feet_native_stand: false,
             ground_feet_own_moving: false,
             avatar_complexity: HashMap::new(),
@@ -7303,6 +7306,9 @@ impl Scene {
         // impostors keeping their last pose
         let mut held: Vec<Uuid> = Vec::new();
         let every_frame = impostors::pose_every_frame();
+        // forget the ground tracks of avatars no longer posed
+        self.gait_tracks
+            .retain(|_, t| now.saturating_duration_since(t.at()) < std::time::Duration::from_secs(5));
         let mut owners = std::mem::take(&mut self.pose_owners);
         owners.extend(self.palette_slots.iter().map(|(k, v)| (*k, *v)));
         let changed = self.changed_skeletons(world);
@@ -7375,9 +7381,15 @@ impl Scene {
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
             // walk speed matching (anim/gait.rs): the ground velocity in the
             // avatar's own frame (LLWalkAdjustMotion's avatar_velocity)
-            motions.gait_velocity = world.objects.get(idx).and_then(|o| {
-                let (_, rot, _) = Self::object_transform(world, idx, now, 0)?;
-                let local = rot.inverse() * Vec3::new(o.velocity.x, o.velocity.y, 0.0);
+            // as drawn (anim::GroundTrack): the simulator's velocity misses a
+            // braked crawl and our predicted movement
+            motions.gait_velocity = Self::object_transform(world, idx, now, 0).and_then(|(pos, rot, _)| {
+                let velocity = self
+                    .gait_tracks
+                    .entry(owner)
+                    .or_insert_with(|| anim::GroundTrack::new(pos, now))
+                    .update(pos, now);
+                let local = rot.inverse() * velocity;
                 local.is_finite().then_some(local)
             });
             motions.gait_overrides = self.match_walk_speed;

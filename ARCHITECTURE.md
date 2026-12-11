@@ -2935,7 +2935,7 @@ viewer's LLWalkAdjustMotion). Each loop's natural pace is measured once when
 it binds (`BoundAnim::gait`: the planted ankle's backward speed over the loop
 on the rest skeleton; None unless both feet take turns on the ground,
 upright). `Controller::match_gait` then eases each motion's rate towards
-ground speed over that pace every frame and keeps the difference as a loop
+ground speed over that pace every frame (the ground speed measured from where the avatar is drawn, `GroundTrack`, since the simulator's velocity misses a braked crawl and our predicted movement) and keeps the difference as a loop
 phase (`Motion::gait_phase`), read by `Motion::local_time`. The built-in
 walk, run and crouch-walk always match (within 1.5, as the Second Life
 viewer); any other walking loop, an animation override's, only with
