@@ -276,6 +276,7 @@ mod env_day_editor;
 mod env_editor;
 mod external_links;
 mod follow;
+mod frame_wait;
 mod game_control;
 mod gestures;
 mod give_demo;
@@ -15841,7 +15842,7 @@ impl App {
             gfx.renderer.wait_for_gpu();
             work = Some(self.frame_start.elapsed());
             if let Some(target) = target {
-                wait_until(self.frame_start + target);
+                frame_wait::wait_until(self.frame_start + target);
             }
         }
         // DLSS, with or without frame generation: sl-ngx's presenter's pace
@@ -28870,22 +28871,6 @@ impl ApplicationHandler for App {
         } else if let Some(g) = &self.gfx {
             g.window.request_redraw();
         }
-    }
-}
-
-/// The frame limiter's and the frame pacing's wait: a sleep to a
-/// millisecond before `until` (the scheduler's grain), then a spin.
-fn wait_until(until: Instant) {
-    let now = Instant::now();
-    if until <= now {
-        return;
-    }
-    let rest = until - now;
-    if rest > Duration::from_millis(2) {
-        std::thread::sleep(rest - Duration::from_millis(1));
-    }
-    while Instant::now() < until {
-        std::hint::spin_loop();
     }
 }
 
