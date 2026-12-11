@@ -351,6 +351,10 @@ const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
 const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
+// The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
+// eye is over the water, and no rain falls on it. Off, the uniforms are read.
+const FOLD_WATER_ABOVE: bool = false;
+const FOLD_WATER_DRY: bool = false;
 
 fn frame_light_mode_w() -> u32 {
     if (FOLD_FRAME) { return FOLD_LIGHT_MODE_W; }
@@ -1734,6 +1738,7 @@ fn water_fog_view(pos_rel:vec3<f32>,kd:f32)->WaterFog {
 }
 
 fn camera_underwater() -> bool {
+    if (FOLD_WATER_ABOVE) { return false; }
     if(frame_water_air().y > 0.5 || in_reflection_pass()) { return false; }
     let depth = frame.cam_up.w-frame.camera_pos.z;
     // Outside the bounded wake height the side is already known. Ordinary

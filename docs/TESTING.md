@@ -15353,8 +15353,9 @@ What the inventory must show with these scenarios:
 | `AURORA_DEPTH_FACE_CULL=off` or `alt` | The occlusion's depth draws every blended face, those of which it keeps no texel too, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_READ_SKIP=off` or `alt` | Faces read the normal, specular and emissive maps they do not have and work out the sky's reflection they do not show, as before, or five seconds in ten: same image, to compare the cost |
 | `AURORA_PIPELINE_FOLD=off` or `alt` | The main view's scene pipelines stay the generic ones, which test the frame's switches at every fragment, as before, instead of the sets compiled for those switches, or five seconds in ten: same image, to compare the cost |
-| `AURORA_PIPELINE_FOLD_BREAK=refused` or `accepted` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the folding off |
+| `AURORA_PIPELINE_FOLD_BREAK=refused`, `accepted`, `water` or `all` | Every folded set's opaque pipeline made so that the device refuses it, as Apple's compiler failing does on some Macs: the set refused and the generic pipelines drawn, or the set drawn anyway, its frames rejected until the safety net turns the folding off; `water`: the water's set alone, refused; `all`: the water's and the scene's |
 | `AURORA_PIPELINE_FOLD_MORE=off`, a mask, `alt` or `alt:` and a mask | Which groups of the frame's other switches the folded pipelines take as constants too (all of them by default), or five seconds in ten: same image, to compare each group with the first folding alone |
+| `AURORA_PIPELINE_FOLD_WATER=off` or `alt` | The water's surface stays drawn by its generic pipeline, or five seconds in ten, the other folded pipelines kept: same image, to compare the cost |
 | `AURORA_DEMO_VIEWER_STATS=1` | Writes once to the log the viewer statistics report the grid would receive (demo mode, nothing sent) |
 | `AURORA_DEMO_RENDER_INFO=<overlimit>[/<reporting>]` | The demo's region answers the avatar render info with these counts (8 reporting by default): the "may not see you fully" notice; the report it would get goes to the log |
 
@@ -17154,12 +17155,12 @@ What the inventory must show with these scenarios:
   one state give both figures from one session, one place). Measure with
   a frame cap (`AURORA_FPS_LIMIT=30`): uncapped, the driver's own variant
   comes and goes under both states.
-- **`AURORA_PIPELINE_FOLD_BREAK=refused|accepted`**: every folded set of
+- **`AURORA_PIPELINE_FOLD_BREAK=refused|accepted|water|all`**: every folded set of
   `AURORA_PIPELINE_FOLD` gets an opaque pipeline with a fragment entry
   point its module lacks, which any device refuses: on any PC, what a Mac
   meets when Apple's compiler fails on a folded pipeline (wgpu calls that
   an internal error). `refused`: each set is refused (the log says
-  `pipeline fold: a folded pipeline was refused`) and not compiled again;
+  `pipeline fold: a folded pipeline was refused (the scene)`) and not compiled again;
   a second one, for other switches, turns the folding off (`pipeline
   fold: off for the rest of the session (a second set was refused)`). The
   image stays as it is throughout. `accepted`: the set is drawn
@@ -17169,7 +17170,22 @@ What the inventory must show with these scenarios:
   the device's error handler turns the folding off (`off for the rest of
   the session (a frame was rejected for a folded pipeline)`): one frame
   lost, the generic pipelines draw from the next. Without the safety net
-  every frame after it was black.
+  every frame after it was black. `water`: the water's sets alone
+  (`AURORA_PIPELINE_FOLD_WATER`) are made so, and refused: the log says
+  `pipeline fold: the water's off for the rest of the session`, and the
+  scene's sets still draw. `all`: the scene's and the water's are: the one
+  refusal of each are the two that turn the folding off.
+- **`AURORA_PIPELINE_FOLD_WATER=off|alt`**: the water's surface has folded
+  sets of its own, made like the scene's (`AURORA_PIPELINE_FOLD`) while a
+  frame draws water: the frame's switches, and two of the water's, the eye
+  over the water (no code of the view from under it) and no rain falling
+  (none of the rings'). With Enhanced water on, that code took about a
+  third of the frame's GPU time on a Mac (M2 Max) while nothing used it.
+  The log says `pipeline fold: a set made` for them too. `off`: the generic
+  pipeline, as before. `alt`: as `AURORA_PIPELINE_FOLD=alt`. Nothing may
+  change on screen, when the rain starts or stops and when the camera goes
+  under the water or comes out included: the generic pipeline draws until
+  the set for it is made.
 - **`AURORA_PIPELINE_FOLD_MORE=off|<mask>|alt|alt:<mask>`**: the folded
   pipelines of `AURORA_PIPELINE_FOLD` also take the frame's other
   switches as constants, in groups (`pipeline_fold.rs` `more`, common.wgsl
