@@ -7900,7 +7900,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_RLVA=restart` | RLVa turned off in the session: the restart alert, the restrictions kept |
 | `AURORA_DEMO_RLVA=selftest` | Runs the RLVa self-test (Dev Toolbox T1), both phases, against the demo's simulated region |
 | `AURORA_DEMO_OPTIONS=<page>[/<tab>][:<what>]` | Opens preferences on a page, search, modified settings, open cogs, the system font list, reset, or a graphics preset dialog/list |
-| `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else in the ring under the top bars |
+| `AURORA_DEMO_SHADER_NOTICE=compiling` or `loading` | The demo shows the shader notice all the time: beside the Graphics title of Preferences, else as a spinner in the navigation bar |
 | `AURORA_DEMO_GRIDS=1\|pages` | Opens the grid manager with synthetic metadata |
 | `AURORA_DEMO_TOOLBOX=1`, `edit` or `<target>:<tool>` | Opens the Dev Toolbox (Customize, or a target and a tool pressed) |
 | `AURORA_DEMO_OUTSIDE=still\|busy[,sync][,click]\|conversations\|build` | A test window of the interface outside the viewer's window (its cost, its pointer and its keyboard), or the Conversations or the Build window sent outside |
@@ -9979,8 +9979,12 @@ failure. Grid validation and any paid upload are performed by the human.
   the renderer's workers compile its pipelines ("Compiling shader") or load
   them from the pipeline cache ("Loading shader"), stays up for the whole
   demo. With `AURORA_DEMO_OPTIONS=graphics` it is beside the page's title,
-  " - Compiling shader" and a spinner; without it, a ring with the two-line
-  text, on a round glass disc, is centred under the top bars. Without the variable, change the
+  " - Compiling shader" and a spinner; without it, a small spinner turns in
+  the navigation bar, in front of the parcel's rights (voice, fly, push…),
+  with the text in its tooltip: in the place island, in the Aurora look
+  and in the Legacy one (`AURORA_DEMO_BARS=legacy`); the location field of
+  the Legacy bar that is not composed has it too, and no demo shows that
+  one. Nothing else in the bar moves when it comes and goes. Without the variable, change the
   anti-aliasing between MSAA levels in Preferences › Graphics: the first time
   says "Compiling shader", going back to a level already made says "Loading
   shader" for a little under a second (the log's `pipelines for … ready in …
