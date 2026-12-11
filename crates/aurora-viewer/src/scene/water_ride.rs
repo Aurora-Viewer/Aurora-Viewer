@@ -1,13 +1,15 @@
 //! Which objects ride the wind's sea, and the sea under their hull
-//! (movement/water_ride.rs keeps and eases their rides). A physical linkset
-//! root floating at the region water rides: its linkset's box is its hull, the
-//! sea is sampled at its centre, bow, stern and both sides through the same
+//! (movement/water_ride.rs keeps their rides). A physical linkset root
+//! floating at the region water rides: its linkset's box is its hull, the
+//! sea is read over its whole footprint (`hull_points`) through the same
 //! `surface_level` as our avatar's float and the visual contacts, so it
-//! meets the drawn waves, the sheltered water included. What stands still
-//! (a house, a pier) never rides: it shelters the water instead
-//! (water_shelter.rs).
+//! meets the drawn waves, the sheltered water included, and it turns about
+//! its waterline. What stands still (a house, a pier) never rides: it
+//! shelters the water instead (water_shelter.rs).
 
 use super::Scene;
+use crate::frame_par::Grain;
+use crate::movement::water_ride::{Hull, HullSea, fit_hull, hull_points, waterline_pivot};
 use crate::world::World;
 use aurora_render::water_sea::Sea;
 use aurora_render::{WaterEffects, WaterGround};
@@ -19,6 +21,22 @@ const RANGE: f32 = 96.0;
 const MAX_RIDERS: usize = 32;
 /// How often the candidates are looked for again (s).
 const SCAN: f32 = 0.5;
+/// The hulls whose sea one thread of the frame reads at once (15 reads of
+/// the sea each): a boat or two alone, a marina's on a few.
+const HULL_GRAIN: Grain = Grain { chunk: 2, per_helper: 2 };
+
+/// A floating hull this frame: its root's id, place and turn, its box in
+/// the root's frame (centre, half size), the still water's level there and
+/// its heading.
+struct Afloat {
+    id: uuid::Uuid,
+    root: Vec3,
+    turn: glam::Quat,
+    centre: Vec3,
+    half: Vec3,
+    level: f32,
+    forward: Vec2,
+}
 
 /// Advance the rides to `time` on `sea`, around `eye`. Objects that start
 /// or stop riding are touched, so the scene places them every frame while
@@ -60,8 +78,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             .collect();
     }
     let now = Instant::now();
-    let mut targets = Vec::new();
-    let mut hulls = Vec::new();
+    let mut afloat = Vec::new();
     for &(id, centre, half) in &world.water_ride.candidates {
         // (by its id: the index it had at the scan may hold another object
         // since)
@@ -89,36 +106,50 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
         if hull.z - reach_down > level + 0.5 || hull.z < level - 4.0 {
             continue;
         }
-        let forward = (r * Vec3::X).truncate().normalize_or(Vec2::X);
-        let side = forward.perp();
+        afloat.push(Afloat {
+            id: o.full_id,
+            root: p,
+            turn: r,
+            centre,
+            half,
+            level,
+            forward: (r * Vec3::X).truncate().normalize_or(Vec2::X),
+        });
+    }
+    // the sea under each hull, over its whole footprint
+    let under: Vec<HullSea> = crate::frame_par::filter_map_indexed(&afloat, HULL_GRAIN, |_, a| {
+        let side = a.forward.perp();
+        let c = (a.root + a.turn * a.centre).truncate();
         let sea_at = |q: Vec2| {
-            let ground_z = ground.sample(q).map_or(level - 20.0, |g| g[0]);
-            let at = ground.sea_point(q, sea, level - ground_z);
-            aurora_render::water_effects::surface_level(q, time, settings, sea, level, &at) - level
+            let ground_z = ground.sample(q).map_or(a.level - 20.0, |g| g[0]);
+            let at = ground.sea_point(q, sea, a.level - ground_z);
+            aurora_render::water_effects::surface_level(q, time, settings, sea, a.level, &at) - a.level
         };
-        let c = hull.truncate();
-        let (bow, stern) = (sea_at(c + forward * half.x), sea_at(c - forward * half.x));
-        let (port, starboard) = (sea_at(c + side * half.y), sea_at(c - side * half.y));
-        let heave = (sea_at(c) * 2.0 + bow + stern + port + starboard) / 6.0;
-        let tilt = crate::movement::water_ride::hull_tilt(
-            forward.extend(0.0),
-            side.extend(0.0),
-            2.0 * half.x,
-            2.0 * half.y,
-            bow - stern,
-            port - starboard,
-        );
-        targets.push((o.full_id, heave, tilt, centre));
-        hulls.push((o.full_id, p, r, centre, half));
+        let samples: Vec<(f32, f32, f32)> = hull_points(a.half.truncate())
+            .map(|(along, across)| (along, across, sea_at(c + a.forward * along + side * across)))
+            .collect();
+        Some(fit_hull(&samples))
+    });
+    let mut targets = Vec::new();
+    let mut hulls = Vec::new();
+    for (a, under) in afloat.iter().zip(under) {
+        // (turning about its waterline under the hull's middle, not the
+        // middle of its box: a mast set that metres up)
+        let pivot = waterline_pivot(a.root, a.turn, a.centre, a.half, a.level);
+        let size = Hull {
+            length: 2.0 * a.half.x,
+            beam: 2.0 * a.half.y,
+        };
+        targets.push((a.id, under, a.forward.extend(0.0), pivot, size));
+        hulls.push((a.id, a.root, a.turn, a.centre, a.half));
     }
     let keep: Vec<_> = targets.iter().map(|t| t.0).collect();
     // what leaves the water (or is selected) eases back to flat first
     for id in world.water_ride.release(&keep, time) {
         set_riding(world, &id, false);
     }
-    for (id, heave, tilt, centre) in targets {
-        // (turning about the hull's centre, where the sea was read)
-        if world.water_ride.follow(id, time, heave, tilt, centre) {
+    for (id, under, forward, pivot, size) in targets {
+        if world.water_ride.follow(id, time, under, forward, pivot, size) {
             set_riding(world, &id, true);
         }
     }
@@ -146,7 +177,7 @@ fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3
         };
         let feet = p - Vec3::Z * (o.scale.z.abs() * 0.5);
         for &(id, root, r, centre, half) in hulls {
-            let Some((heave, tilt, _)) = world.water_ride.pose(&id) else {
+            let Some((heave, tilt, pivot)) = world.water_ride.pose(&id) else {
                 continue;
             };
             // aboard: over it (with a 20 cm margin), its feet from its
@@ -156,10 +187,10 @@ fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3
                 continue;
             }
             // where the drawn deck takes the feet: lifted, and turned with it
-            // about the hull's centre (movement::water_ride::place)
+            // about its waterline (movement::water_ride::place)
             on.push((
                 o.full_id,
-                crate::movement::water_ride::deck_shift(root + r * centre, heave, tilt, feet),
+                crate::movement::water_ride::deck_shift(root + r * pivot, heave, tilt, feet),
             ));
             break;
         }
