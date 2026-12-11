@@ -190,7 +190,11 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
                 let behind = super::select::head_begin(ui);
                 let width = galley.size().x;
                 crate::ui::widgets::paint_on_baseline(ui.painter(), galley, at, baseline, p.muted_dim);
-                super::select::head_end(ui, behind, egui::Rect::from_min_size(egui::pos2(at, r.top()), egui::vec2(width, r.height())));
+                super::select::head_end(
+                    ui,
+                    behind,
+                    egui::Rect::from_min_size(egui::pos2(at, r.top()), egui::vec2(width, r.height())),
+                );
             }
             x = 4.0 + w;
         }

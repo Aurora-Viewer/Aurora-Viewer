@@ -732,15 +732,11 @@ fn on_head(row: &Row, pos: Pos2) -> bool {
     if row.heads.is_empty() {
         return false;
     }
-    let first_row_top = row
-        .pieces
-        .iter()
-        .min_by_key(|p| p.start)
-        .map(|p| match &p.shape {
-            Shape::Galley { pos: origin, visual } => visual.galley.rect.top() + origin.y,
-            Shape::Atom(r) => r.top(),
-            Shape::AtomRows(rows) => rows.first().map_or(f32::INFINITY, |r| r.top()),
-        });
+    let first_row_top = row.pieces.iter().min_by_key(|p| p.start).map(|p| match &p.shape {
+        Shape::Galley { pos: origin, visual } => visual.galley.rect.top() + origin.y,
+        Shape::Atom(r) => r.top(),
+        Shape::AtomRows(rows) => rows.first().map_or(f32::INFINITY, |r| r.top()),
+    });
     if first_row_top.is_some_and(|top| pos.y < top) {
         return true;
     }
@@ -1115,15 +1111,27 @@ mod tests {
         assert_eq!((a.text.as_str(), b.text.as_str()), ("first line", "second line"));
         // on a head, above the text, left of it on the head's band
         assert_eq!(hit(&drawn, heads[0].center()).map(|(p, _)| p), Some(Point::start(5)));
-        assert_eq!(hit(&drawn, Pos2::new(300.0, heads[0].center().y)).map(|(p, _)| p), Some(Point::start(5)));
+        assert_eq!(
+            hit(&drawn, Pos2::new(300.0, heads[0].center().y)).map(|(p, _)| p),
+            Some(Point::start(5))
+        );
         assert_eq!(hit(&drawn, heads[1].center()).map(|(p, _)| p), Some(Point::start(6)));
-        assert_eq!(hit(&drawn, Pos2::new(heads[1].left() - 3.0, heads[1].center().y)).map(|(p, _)| p), Some(Point::start(6)));
+        assert_eq!(
+            hit(&drawn, Pos2::new(heads[1].left() - 3.0, heads[1].center().y)).map(|(p, _)| p),
+            Some(Point::start(6))
+        );
         // on the texts' first letters
         let text_of = |r: &Row| r.pieces.first().map(Piece::rect).expect("a text piece");
         let first = text_of(a);
-        assert_eq!(hit(&drawn, Pos2::new(first.left() + 1.0, first.center().y)).map(|(p, _)| p), Some(Point::text(5, 0)));
+        assert_eq!(
+            hit(&drawn, Pos2::new(first.left() + 1.0, first.center().y)).map(|(p, _)| p),
+            Some(Point::text(5, 0))
+        );
         let second = text_of(b);
-        assert_eq!(hit(&drawn, Pos2::new(second.left() + 1.0, second.center().y)).map(|(p, _)| p), Some(Point::text(6, 0)));
+        assert_eq!(
+            hit(&drawn, Pos2::new(second.left() + 1.0, second.center().y)).map(|(p, _)| p),
+            Some(Point::text(6, 0))
+        );
         // the heads stand before the text in the selection's order
         assert!(Point::start(6) < Point::text(6, 0) && Point::end(5) < Point::start(6));
     }

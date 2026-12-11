@@ -8628,8 +8628,11 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        // a drag copies the texts, never the times and names (#5416)
-        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // a drag from the first message's first letter copies its text
+        // alone (#5416); the second one takes the time and name the drag
+        // crosses to reach it, as in Firestorm's transcript
+        assert_eq!(lines[0], "hello there", "{text:?}");
+        assert!(lines[1].starts_with('[') && lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
         // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,
