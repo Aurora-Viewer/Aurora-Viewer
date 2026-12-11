@@ -153,8 +153,10 @@ pub(super) fn read(
             let translation = (parent.inverse() * basis * globals[node]).w_axis.truncate();
             let local = Mat4::from_translation(translation);
             rests[index] = parent_rest * local;
+            // A collision volume takes the file's translation but the
+            // skeleton's rotation then scale (LLGLTFLoader::buildOverrideMatrix).
             let rest = if joint.is_collision_volume {
-                support_rest * local * Mat4::from_scale(joint.scale)
+                support_rest * local * Mat4::from_quat(maya_q_xyz(joint.rot_euler_deg)) * Mat4::from_scale(joint.scale)
             } else {
                 rests[index]
             };

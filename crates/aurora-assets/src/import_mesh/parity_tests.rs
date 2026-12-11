@@ -368,6 +368,69 @@ fn mesh_import_parity_gltf_bind_turned_from_rest_lands_where_the_file_rests() {
 }
 
 #[test]
+fn mesh_import_parity_gltf_collision_volume_binds_keep_the_volume_rotation() {
+    // LLGLTFLoader::buildOverrideMatrix: a collision volume's rest takes the
+    // translation from the file, then the rotation and scale from
+    // avatar_skeleton.xml, rotation first. A file rigged to a turned volume
+    // (L_FOOT is turned 10 degrees, L_HAND -3, 0, -10) at the viewer's own
+    // rest must land where the file's rest puts it.
+    let rig = skeleton();
+    let basis = Mat4::from_rotation_x(std::f32::consts::FRAC_PI_2);
+    let chains: [&[&str]; 2] = [
+        &["mPelvis", "mHipLeft", "mKneeLeft", "mAnkleLeft", "L_FOOT"],
+        &[
+            "mPelvis",
+            "mTorso",
+            "mChest",
+            "mCollarLeft",
+            "mShoulderLeft",
+            "mElbowLeft",
+            "mWristLeft",
+            "L_HAND",
+        ],
+    ];
+    for chain in chains {
+        let joints: Vec<usize> = chain.iter().map(|name| rig.find(name).expect(name)).collect();
+        let globals: Vec<Mat4> = joints.iter().map(|&j| basis.inverse() * rig.joints[j].world).collect();
+        let bytes: Vec<_> = globals
+            .iter()
+            .flat_map(|m| m.inverse().to_cols_array().into_iter().flat_map(f32::to_le_bytes))
+            .collect();
+        let nodes: Vec<_> = (0..joints.len())
+            .map(|i| {
+                let local = if i == 0 {
+                    globals[0]
+                } else {
+                    globals[i - 1].inverse() * globals[i]
+                };
+                let mut node = json!({"name": chain[i], "matrix": local.to_cols_array()});
+                if i + 1 < joints.len() {
+                    node["children"] = json!([i + 1]);
+                }
+                node
+            })
+            .collect();
+        let json = json!({"asset":{"version":"2.0"},"buffers":[{"uri":"bind.bin","byteLength":bytes.len()}],
+            "bufferViews":[{"buffer":0,"byteLength":bytes.len()}],
+            "accessors":[{"bufferView":0,"componentType":5126,"count":joints.len(),"type":"MAT4"}],
+            "nodes":nodes,"skins":[{"joints":(0..joints.len()).collect::<Vec<_>>(),"inverseBindMatrices":0}]});
+        let doc = Document::parse_mesh(json.to_string().as_bytes(), |_| Ok(bytes.clone())).expect("document");
+        let nodes = doc.json["nodes"].as_array().expect("nodes");
+        let file_globals = gltf_skin::globals(nodes).expect("global rests");
+        let skin = gltf_skin::read(&doc, 0, nodes, &file_globals, basis, &rig, &mut Vec::new()).expect("converted skin");
+        let volume = *joints.last().expect("volume");
+        // A point 9 cm out from the volume, toward the toe of a shoe on L_FOOT.
+        let file_rest = rig.joints[volume].world_position() + Vec3::new(0.09, 0.02, 0.01);
+        let viewer_rest = (rig.joints[volume].world * skin.inverse_bind[joints.len() - 1]).transform_point3(file_rest);
+        assert!(
+            viewer_rest.distance(file_rest) < 0.0001,
+            "{}: {viewer_rest:?} != {file_rest:?}",
+            chain.last().expect("volume name")
+        );
+    }
+}
+
+#[test]
 fn mesh_import_parity_gltf_large_source_palette_prunes_after_usage() {
     let rig = skeleton();
     let mut doc = simple_gltf(json!([{"mesh":0,"skin":0}]), json!([0]));
