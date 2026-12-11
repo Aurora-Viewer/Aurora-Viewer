@@ -133,6 +133,15 @@ fn paint_selector_label(ui: &mut egui::Ui, p: &Palette, label: &str, tip: &str, 
     }
 }
 
+fn selector_combo_width(ui: &egui::Ui, fill_row: bool) -> f32 {
+    if fill_row {
+        let navigation = 2.0 * (widgets::SMALL_ICON_BUTTON_SIDE + ui.spacing().item_spacing.x);
+        (ui.available_width() - navigation).max(1.0)
+    } else {
+        COMBO_W
+    }
+}
+
 #[derive(Default)]
 pub struct EnvironmentUi {
     /// The Weather window's clean-up button was pressed (taken by the app:
@@ -232,7 +241,7 @@ impl EnvironmentUi {
         .help(aurora_i18n::tr!("ui-environment-choose-a-sky-water-or-day-cycle-from-your"))
         .show(ctx, p, open, |ui| {
             let mut weather_open = self.weather_open;
-            self.selector_body(
+            self.selector_body_with_width(
                 ui,
                 p,
                 view,
@@ -242,6 +251,7 @@ impl EnvironmentUi {
                 lighting,
                 Some(&mut weather_open),
                 &mut out,
+                true,
             );
             self.weather_open = weather_open;
         });
@@ -338,6 +348,23 @@ impl EnvironmentUi {
         weather_open: Option<&mut bool>,
         out: &mut Vec<EnvAction>,
     ) {
+        self.selector_body_with_width(ui, p, view, loading, time_of_day, label_w, lighting, weather_open, out, false);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn selector_body_with_width(
+        &mut self,
+        ui: &mut egui::Ui,
+        p: &Palette,
+        view: LocalView,
+        loading: bool,
+        time_of_day: Option<u8>,
+        label_w: f32,
+        lighting: &mut bool,
+        weather_open: Option<&mut bool>,
+        out: &mut Vec<EnvAction>,
+        fill_row: bool,
+    ) {
         ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
         let [sky, water, day, time] = selector_labels();
         // Quick preferences passes a wide column; the Environment window's
@@ -365,7 +392,7 @@ impl EnvironmentUi {
                 ui.horizontal(|ui| {
                     paint_selector_label(ui, p, label, tip, label_w);
                     ui.add_enabled_ui(free, |ui| {
-                        if let Some(a) = self.list_row(ui, p, kind, shown) {
+                        if let Some(a) = self.list_row(ui, p, kind, shown, selector_combo_width(ui, fill_row)) {
                             out.push(a);
                         }
                     });
@@ -484,7 +511,7 @@ impl EnvironmentUi {
     }
 
     /// One list with its < > arrows.
-    fn list_row(&mut self, ui: &mut egui::Ui, p: &Palette, kind: SettingsKind, shown: Shown) -> Option<EnvAction> {
+    fn list_row(&mut self, ui: &mut egui::Ui, p: &Palette, kind: SettingsKind, shown: Shown, width: f32) -> Option<EnvAction> {
         let salt = ("env_list", kind as u8);
         // opened by `settings_list` itself: its combo sits in a child `Ui`,
         // whose ids are not this one's
@@ -498,7 +525,7 @@ impl EnvironmentUi {
             self.search_list = None;
             ui.data_mut(|d| d.insert_temp(demo_open_id(&salt), text.to_owned()));
         }
-        settings_list(ui, p, &self.catalog, kind, shown, salt, COMBO_W).map(|id| EnvAction::Pick(kind, id))
+        settings_list(ui, p, &self.catalog, kind, shown, salt, width).map(|id| EnvAction::Pick(kind, id))
     }
 
     /// "Personal lighting": edits the local sky at once. Returns
@@ -1175,6 +1202,62 @@ pub(crate) fn colour_names() -> [&'static str; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn standalone_selector_uses_remaining_row_width() {
+        let theme = crate::theme::Theme::default();
+        let p = theme.palette();
+        let catalog = SettingsCatalog::default();
+
+        for text_size in [1.0, 1.5, 2.0] {
+            for row_width in [420.0, 480.0] {
+                for fill_row in [false, true] {
+                    let ctx = egui::Context::default();
+                    theme.apply(&ctx, text_size);
+
+                    let mut output = ctx.run_ui(
+                        egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, Vec2::new(1000.0, 800.0))),
+                            ..Default::default()
+                        },
+                        |ui| {
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(row_width, 30.0),
+                                egui::Layout::left_to_right(egui::Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
+                                    paint_selector_label(ui, &p, "Water environment", "", 120.0);
+                                    ui.add_enabled_ui(true, |ui| {
+                                        let right = ui.available_rect_before_wrap().right();
+                                        let width = selector_combo_width(ui, fill_row);
+
+                                        if fill_row {
+                                            assert!(width > COMBO_W);
+                                        } else {
+                                            assert_eq!(width, COMBO_W);
+                                        }
+
+                                        settings_list(ui, &p, &catalog, SettingsKind::Water, Shown::Shared, "selector_width_test", width);
+
+                                        let remaining = right - ui.min_rect().right();
+
+                                        assert!(remaining >= -1.0, "selector exceeds row by {} points", -remaining,);
+
+                                        if fill_row {
+                                            assert!(remaining.abs() <= 1.0, "unused row width: {remaining}",);
+                                        } else {
+                                            assert!(remaining > 1.0);
+                                        }
+                                    });
+                                },
+                            );
+                        },
+                    );
+                    output.textures_delta.clear();
+                }
+            }
+        }
+    }
 
     #[test]
     fn scrolling_environment_popup_keeps_its_width_across_frames_and_filtering() {
