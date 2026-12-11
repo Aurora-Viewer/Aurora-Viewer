@@ -199,7 +199,7 @@ impl Picker {
                                         p.violet_light,
                                         16.0,
                                     );
-                                    let label = tree::label(ui, tree::name(&row.name, p), *selected == row.id, egui::Sense::click(), None);
+                                    let label = tree::label(ui, tree::name(&row.name, p), *selected == row.id, egui::Sense::click(), false);
                                     #[cfg(test)]
                                     ui.ctx().data_mut(|data| {
                                         data.insert_temp(egui::Id::unique(("import_destination_row", row.id)), label.rect)

@@ -117,6 +117,18 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   the team's PRs never wait. To see the
   plan without changing anything: Actions › Review slots › Run workflow
   (dry run ticked), or `./scripts/pr-slots.ps1 -Sweep -DryRun`.
+- **Bugfix freeze** (since 2026-12-09): until the major bugs are fixed,
+  only bugfixes are reviewed. The PR description workflow's freeze job puts
+  every new PR that is not a bugfix on hold: the `on-hold` label and one
+  comment saying why (the team's PRs too). A bugfix is a PR whose title
+  starts with `fix`, `perf` or `revert`, unless it links a Feature or Epic
+  issue and no Bug issue. Dependabot's PRs are not touched. A PR that
+  really fixes a bug: remove its label by hand, and the freeze leaves it
+  alone from then on. To see what the job would do with a PR:
+  `./scripts/pr-freeze.ps1 -Pr <n> -DryRun`. **To end the freeze**: set
+  the repository variable `BUGFIX_FREEZE` to `off` (Settings › Secrets and
+  variables › Actions › Variables); the PRs already on hold keep their
+  label until a maintainer removes it.
 - **Review claims**: several maintainers review at once, so whoever starts
   on someone else's PR claims it first: `./scripts/review-claim.ps1 -Claim
   <n>` makes you its assignee, and refuses a PR another maintainer has

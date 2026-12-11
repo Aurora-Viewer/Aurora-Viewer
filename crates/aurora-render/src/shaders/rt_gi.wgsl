@@ -263,6 +263,8 @@ const WEIGHT_MAX: f32 = 1.0e4;
 // the depth `scene_tex` was drawn with, when it is kept beside it
 // (`params.scene.w`); this frame's opaque prepass otherwise
 @group(0) @binding(21) var scene_depth_tex: texture_depth_2d;
+// the weather's memory, for the snow lying where a ray lands (rt_snow.wgsl)
+@group(0) @binding(30) var snow_memory: texture_2d<f32>;
 // last frame's picks (`Pick`): xyz the hit, w its rays and normal
 // (`pack_tail`); rgb the hit's light, a the pick's weight
 @group(0) @binding(14) var prev_hit: texture_2d<f32>;
@@ -1078,7 +1080,14 @@ fn gi_trace_pixel(id: vec3<u32>) {
         let hit = origin + dir * t;
         var one = vec3<f32>(0.0);
         var facing = vec3<f32>(0.0);
-        let before = seen_before(hit, dir);
+        var before = seen_before(hit, dir);
+        // a hit the lying snow covers is lit here, on the screen or not
+        // (rt_snow.wgsl): the screen's colour lacks the flat snow (drawn
+        // after the copy) and holds deep snow, and brightening it by the
+        // snow's share over the hit's texture went up to 12 times
+        if (before.seen && snow_on_hit(params.lit, hit, before.normal) > 0.0) {
+            before.seen = false;
+        }
         if (before.seen && params.scene.w < 0.5) {
             one = before.light;
             facing = before.normal;
@@ -1102,7 +1111,10 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 let shadows = diag() != DIAG_NO_HIT_SHADOWS;
                 let lamps = Lamps(u32(params.lamps.x), params.lamps.y > 0.5 && shadows, chance(id.xy, frame, 40u + ray).x);
                 let reach = select(0.0, params.mode.x, shadows);
-                one = gi_hit_radiance(params.lit, s, hit, dir * t, base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, params.half.z, 0.01 + 0.002 * (dist + t), reach, posed, lamps);
+                // (the snow lying there, on screen or not: rt_snow.wgsl)
+                let snow = snow_on_hit(params.lit, hit, s.normal);
+                let base = mix(base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow_hit_albedo(params.lit), snow);
+                one = gi_hit_radiance(params.lit, s, hit, dir * t, base, snow, params.half.z, 0.01 + 0.002 * (dist + t), reach, posed, lamps);
             }
             facing = s.normal;
         }
