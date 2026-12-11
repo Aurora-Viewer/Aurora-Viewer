@@ -16,7 +16,7 @@ use glam::{Mat4, Vec3, Vec4};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 
-const SHADER: &str = r#"
+pub(crate) const SHADER: &str = r#"
 @group(0) @binding(0) var depth: texture_depth_2d;
 @group(0) @binding(1) var<uniform> pixel: vec4<u32>;
 @group(0) @binding(2) var<storage, read_write> out: array<f32, 4>;
