@@ -32,6 +32,7 @@
 use super::Rig;
 use aurora_assets::Animation;
 use glam::{Quat, Vec3};
+use std::time::{Duration, Instant};
 
 /// LLKeyframeWalkMotion: below this ground speed (m/s), the walk eases back
 /// to its authored pace (`MIN_WALK_SPEED`).
@@ -154,6 +155,67 @@ pub(super) fn natural_speed(anim: &Animation, joints: &[Option<usize>], rig: &Ri
     paces.sort_by(f32::total_cmp);
     let pace = paces[n / 2];
     (PACE_RANGE.0..=PACE_RANGE.1).contains(&pace).then_some(pace)
+}
+
+/// Half-life (s) of the ground velocity's smoothing: the drawn position
+/// steps with each update and interpolation, the rate must not.
+const TRACK_HALF_LIFE: f32 = 0.15;
+/// A step faster than this (m/s) is a teleport, a region crossing or a sit
+/// target, not a walk: the track starts again.
+const TRACK_JUMP: f32 = 30.0;
+/// A gap longer than this (an avatar out of view) starts the track again.
+const TRACK_GAP: Duration = Duration::from_millis(500);
+
+/// An avatar's horizontal ground velocity, from where it is drawn frame to
+/// frame. The simulator's reported velocity does not follow every move:
+/// held Stop moving (Space) brakes a walk to a crawl in steps, and our own
+/// avatar is drawn ahead of it when Aurora predicts its movement. The feet
+/// must keep pace with the body as it is seen, so its drawn motion counts.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct GroundTrack {
+    pos: Vec3,
+    at: Instant,
+    velocity: Vec3,
+}
+
+impl GroundTrack {
+    pub(crate) fn new(pos: Vec3, at: Instant) -> Self {
+        Self {
+            pos,
+            at,
+            velocity: Vec3::ZERO,
+        }
+    }
+
+    /// When it was last fed, to forget avatars no longer drawn.
+    pub(crate) fn at(&self) -> Instant {
+        self.at
+    }
+
+    /// Feed the drawn root position at `now`; returns the smoothed
+    /// horizontal velocity (region frame, m/s).
+    pub(crate) fn update(&mut self, pos: Vec3, now: Instant) -> Vec3 {
+        let Some(dt) = now.checked_duration_since(self.at) else {
+            return self.velocity;
+        };
+        if dt > TRACK_GAP || !pos.is_finite() {
+            *self = Self::new(pos, now);
+            return self.velocity;
+        }
+        let secs = dt.as_secs_f32();
+        if secs < 1.0e-3 {
+            return self.velocity;
+        }
+        let step = (pos - self.pos).with_z(0.0) / secs;
+        self.pos = pos;
+        self.at = now;
+        if step.length() > TRACK_JUMP {
+            self.velocity = Vec3::ZERO;
+            return self.velocity;
+        }
+        self.velocity += (step - self.velocity) * super::interpolant(secs, TRACK_HALF_LIFE);
+        self.velocity
+    }
 }
 
 /// The smoothed rate magnitude after `dt` seconds, easing towards what the
@@ -297,6 +359,26 @@ mod tests {
         // standing still returns to the authored pace
         assert!((settle(None, 2.0) - 1.0).abs() < 1e-3);
         assert!((settle(ahead(0.05), 2.0) - 1.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn the_ground_track_follows_drawn_motion_and_skips_jumps() {
+        let t0 = Instant::now();
+        let at = |s: f32| t0 + Duration::from_secs_f32(s);
+        let mut track = GroundTrack::new(Vec3::ZERO, t0);
+        let mut v = Vec3::ZERO;
+        // a braked crawl at 0.6 m/s, 60 frames a second, with a little bob
+        for i in 1..=120 {
+            let s = i as f32 / 60.0;
+            v = track.update(Vec3::new(0.6 * s, 0.0, 0.05 * (s * 9.0).sin()), at(s));
+        }
+        assert!((v.x - 0.6).abs() < 0.01 && v.z == 0.0, "{v}");
+        // a teleport does not read as a sprint
+        v = track.update(Vec3::new(200.0, 0.0, 0.0), at(2.0 + 1.0 / 60.0));
+        assert_eq!(v, Vec3::ZERO);
+        // nor does coming back into view after a while
+        v = track.update(Vec3::new(260.0, 0.0, 0.0), at(5.0));
+        assert_eq!(v, Vec3::ZERO);
     }
 
     #[test]
