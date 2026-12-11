@@ -1848,7 +1848,7 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
                 .into(),
             ),
         });
-        let draw = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        let draw = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("depth"),
             layout: None,
             vertex: wgpu::VertexState {
@@ -1923,7 +1923,7 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
                 label: Some(entry),
                 source: wgpu::ShaderSource::Wgsl(source.into()),
             });
-            let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
+            let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
                 label: Some(entry),
                 layout: None,
                 module: &module,
@@ -1968,7 +1968,7 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
             let row = (full.0 * texel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
             let read = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("read"),
-                size: u64::from(row * full.1),
+                size: crate::readback::readback_size(u64::from(row * full.1)),
                 usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
                 mapped_at_creation: false,
             });
