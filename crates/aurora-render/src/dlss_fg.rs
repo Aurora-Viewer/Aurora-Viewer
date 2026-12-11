@@ -940,8 +940,7 @@ mod tests {
     use super::{FAILURES_LOGGED_EVERY, Failures};
 
     /// The first failure of a run is logged, then one in 600, never the
-    /// frames between: 3 lines for the 1,476 failing frames of #6254's
-    /// demo run, not 1,476.
+    /// frames between: 3 lines for 1,476 failures in a row, not 1,476.
     #[test]
     fn failures_logged_first_then_one_in_600() {
         let mut failures = Failures::default();
