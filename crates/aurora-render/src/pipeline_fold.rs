@@ -56,7 +56,7 @@ use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
@@ -1059,34 +1059,76 @@ fn start<P: Send + 'static>(
     switches: Switches,
     set: fn(Vec<wgpu::RenderPipeline>) -> Option<P>,
 ) -> Option<(Receiver<Option<P>>, JoinHandle<()>)> {
-    let (tx, done) = std::sync::mpsc::sync_channel(1);
     let (device, lost) = (device.clone(), lost.clone());
     let (what, sources, broken) = (job.what, job.sources.clone(), job.broken);
-    SESSION.lock().begin(switches);
     // this renderer's cache, as `start_pipeline_build` takes it
     let cache = crate::pipeline_cache::capture(&device);
+    start_worker(
+        &SESSION,
+        switches,
+        move || lost.get(),
+        move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
+            compile(&device, what, &sources, read.as_deref(), switches, broken).and_then(set)
+        },
+    )
+}
+
+/// Runs `make`, which makes the set of `switches`, on a thread of its own,
+/// and tells `session` what came of it. `lost`: whether the device is.
+fn start_worker<P: Send + 'static>(
+    session: &'static Mutex<Session>,
+    switches: Switches,
+    lost: impl Fn() -> bool + Send + 'static,
+    make: impl FnOnce() -> Option<P> + Send + 'static,
+) -> Option<(Receiver<Option<P>>, JoinHandle<()>)> {
+    let (tx, done) = std::sync::mpsc::sync_channel(1);
+    session.lock().begin(switches);
+    let mut underway = Underway {
+        session,
+        switches,
+        lost,
+        running: false,
+        made: None,
+        done: tx,
+    };
     std::thread::Builder::new()
         .name("aurora-pipeline-fold".into())
         .spawn(move || {
-            let _cache = crate::pipeline_cache::enter(&cache);
-            let made = compile(&device, what, &sources, read.as_deref(), switches, broken);
-            // (a lost device refuses them all, and the one after it may not)
-            let refused = made.is_none() && !lost.get();
-            if refused && switches.water.is_some() {
-                refuse_water_for_session("a set was refused");
-            }
-            if SESSION.lock().end(switches, refused) {
-                refuse_for_session("a second set was refused");
-            }
-            // (the pipelines made again meanwhile: dropped)
-            let _ = tx.send(made.and_then(set));
+            underway.running = true;
+            underway.made = make();
         })
-        .inspect_err(|e| {
-            SESSION.lock().end(switches, false);
-            log::warn!("pipeline fold: cannot start the worker, the generic pipelines draw: {e}");
-        })
+        .inspect_err(|e| log::warn!("pipeline fold: cannot start the worker, the generic pipelines draw: {e}"))
         .ok()
         .map(|worker| (done, worker))
+}
+
+/// A set being made. Dropped with its worker, however that ends, it tells
+/// the session and the folding what came of it: a worker that panicked
+/// (naga can, #5810) and said nothing would hold every later set back.
+struct Underway<P, L: Fn() -> bool> {
+    session: &'static Mutex<Session>,
+    switches: Switches,
+    lost: L,
+    /// The worker started.
+    running: bool,
+    made: Option<P>,
+    done: SyncSender<Option<P>>,
+}
+
+impl<P, L: Fn() -> bool> Drop for Underway<P, L> {
+    fn drop(&mut self) {
+        // (a lost device refuses them all, and the one after it may not)
+        let refused = self.running && self.made.is_none() && !(self.lost)();
+        if refused && self.switches.water.is_some() {
+            refuse_water_for_session("a set was refused");
+        }
+        if self.session.lock().end(self.switches, refused) {
+            refuse_for_session("a second set was refused");
+        }
+        // (the pipelines made again meanwhile: dropped)
+        let _ = self.done.send(self.made.take());
+    }
 }
 
 #[cfg(test)]
@@ -1772,6 +1814,28 @@ mod tests {
         assert!(fold.frame(Some(a), |_| panic!("gone once")).is_none());
         assert!(fold.refused);
         assert_eq!(fold.sets(), 0);
+    }
+
+    /// A worker that panics (naga can: #5810) is its set's refusal: the
+    /// next set is compiled, and this one is not again.
+    #[test]
+    fn a_worker_that_panics_is_one_refusal() {
+        static SESSION: Mutex<Session> = Mutex::new(Session::new());
+        let (a, b) = (switches(1), switches(2));
+        let run = |s, lost: bool, make: fn() -> Option<u32>| {
+            let (done, worker) = start_worker(&SESSION, s, move || lost, make).expect("starts");
+            // (an error for a panic)
+            let _ = worker.join();
+            done.try_recv()
+        };
+        assert_eq!(run(a, false, || panic!("this test's")), Ok(None));
+        assert!(!SESSION.lock().allows(a), "refused");
+        assert!(SESSION.lock().allows(b), "the next");
+        // a lost device's is not
+        assert_eq!(run(b, true, || panic!("this test's")), Ok(None));
+        assert!(SESSION.lock().allows(b));
+        assert_eq!(run(b, false, || Some(7)), Ok(Some(7)));
+        assert!(SESSION.lock().allows(b));
     }
 
     #[test]
