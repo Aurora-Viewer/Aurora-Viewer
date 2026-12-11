@@ -521,7 +521,8 @@ static GPU_LOST: OnceLock<Vec<u8>> = OnceLock::new();
 /// once on Windows too.
 static CARD_TROUBLED: AtomicBool = AtomicBool::new(false);
 
-/// The viewer closes because the graphics card is stalled or lost
+/// The viewer closes because the graphics card is stalled or lost, or
+/// because no renderer could be made again without the VR runtime's device
 /// (app/gpu_stall.rs), whether or not a loss was recorded first: the end of
 /// `main` skips the libraries' exit ([`end_process`]).
 pub fn closing_on_card_trouble() {
@@ -1023,35 +1024,49 @@ fn exit_code(result: &anyhow::Result<()>) -> i32 {
 }
 
 /// Ends this process at once with `code`, without the exit handlers and
-/// the libraries' detach: `_exit` on Linux, `TerminateProcess` on Windows,
-/// the usual exit elsewhere. Rust's and C's output are flushed first. For
-/// [`end_process`],
-/// and for the exit guard of a close while the card is stalled or lost
-/// (app/gpu_stall.rs), which would otherwise run the same exit from its own
-/// thread.
-pub fn end_at_once(code: i32) -> ! {
+/// the libraries' detach, Rust's and C's output flushed first: for
+/// [`end_process`]. See [`end_unflushed`].
+#[cfg(any(target_os = "linux", windows))]
+fn end_at_once(code: i32) -> ! {
     let _ = std::io::stdout().flush();
     #[cfg(target_os = "linux")]
-    // SAFETY: fflush(NULL) flushes every C output stream; _exit then ends
-    // the process at once, and nothing of it runs afterwards.
+    // SAFETY: fflush(NULL) flushes every C output stream.
     unsafe {
         libc::fflush(std::ptr::null_mut());
-        libc::_exit(code);
     }
     #[cfg(windows)]
     {
         unsafe extern "C" {
             fn fflush(stream: *mut std::ffi::c_void) -> i32;
         }
-        // SAFETY: fflush(NULL) flushes every stream of the C runtime;
-        // TerminateProcess then ends this process at once, every thread with
-        // it, without the libraries' detach, and nothing of it runs
-        // afterwards when it succeeds.
+        // SAFETY: fflush(NULL) flushes every stream of the C runtime.
         unsafe {
             fflush(std::ptr::null_mut());
-            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
-            TerminateProcess(GetCurrentProcess(), code as u32);
         }
+    }
+    end_unflushed(code)
+}
+
+/// Ends this process at once with `code`, without the exit handlers and
+/// the libraries' detach: `_exit` on Linux, `TerminateProcess` on Windows,
+/// the usual exit elsewhere. Nothing is flushed: the exit guard of a close
+/// while the card is stalled or lost (app/gpu_stall.rs) calls it, its log
+/// already written, and a thread stuck in the driver may hold an output
+/// stream's lock that a flush would wait for.
+pub fn end_unflushed(code: i32) -> ! {
+    #[cfg(target_os = "linux")]
+    // SAFETY: _exit ends the process at once, and nothing of it runs
+    // afterwards.
+    unsafe {
+        libc::_exit(code);
+    }
+    #[cfg(windows)]
+    // SAFETY: TerminateProcess ends this process at once, every thread with
+    // it, without the libraries' detach, and nothing of it runs afterwards
+    // when it succeeds.
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        TerminateProcess(GetCurrentProcess(), code as u32);
     }
     // TerminateProcess returned (it failed) on Windows, or another system:
     // std::process::exit, the error already printed (on Windows
@@ -1156,7 +1171,8 @@ mod tests {
 
     /// The end of `main` on Windows, in a test process of its own that gets
     /// the way to end in this variable: `calm` (no trouble with the card),
-    /// `stalled`, `recovered` and `lost` (each marker the app sets), or
+    /// `stalled`, `recovered`, `closing` and `lost` (each marker the app
+    /// sets), or
     /// `lost-error` (a loss and an error).
     #[cfg(windows)]
     const END_WINDOWS: &str = "AURORA_TEST_END_WINDOWS";
@@ -1164,8 +1180,8 @@ mod tests {
     /// After a loss or a stall of the card, the end of `main` on Windows
     /// ends the process without the C runtime's exit (an `atexit` handler
     /// never runs) and without ExitProcess (its fiber-local callbacks never
-    /// run), with `main`'s exit code and error line and Rust's
-    /// unended output; with the card never troubled, the result goes back
+    /// run), with `main`'s exit code and error line and Rust's and C's
+    /// buffered output; with the card never troubled, the result goes back
     /// to `main` and the exit is the usual one, handler and callback included.
     #[cfg(windows)]
     #[test]
@@ -1173,6 +1189,7 @@ mod tests {
         unsafe extern "C" {
             fn atexit(handler: extern "C" fn()) -> i32;
             fn exit(code: i32) -> !;
+            fn puts(text: *const std::ffi::c_char) -> i32;
         }
         extern "C" fn handler() {
             let mut out = std::io::stdout();
@@ -1191,9 +1208,12 @@ mod tests {
                 FlsSetValue(slot, std::ptr::dangling::<u8>().cast());
             }
             print!("Rust output, no line end");
+            // SAFETY: a string literal, ended by its NUL.
+            unsafe { puts(c"C output".as_ptr()) };
             match mode.as_str() {
                 "stalled" => gpu_stalled(7, None, false),
                 "recovered" => gpu_recovered(1200, false),
+                "closing" => closing_on_card_trouble(),
                 "lost" | "lost-error" => gpu_lost(),
                 _ => {}
             }
@@ -1220,6 +1240,7 @@ mod tests {
             ("calm", 5, true),
             ("stalled", 0, false),
             ("recovered", 0, false),
+            ("closing", 0, false),
             ("lost", 0, false),
             ("lost-error", 1, false),
         ] {
@@ -1232,6 +1253,7 @@ mod tests {
             let err = String::from_utf8_lossy(&run.stderr);
             assert_eq!(run.status.code(), Some(code), "{mode}: {out}\n{err}");
             assert!(out.contains("Rust output, no line end"), "{mode}: {out}");
+            assert!(out.contains("C output"), "{mode}: {out}");
             assert_eq!(out.contains("the exit handler ran"), handler_ran, "{mode}: {out}");
             assert_eq!(out.contains("the fiber-local callback ran"), handler_ran, "{mode}: {out}");
             assert_eq!(err.contains("Error: the event loop failed"), mode == "lost-error", "{mode}: {err}");

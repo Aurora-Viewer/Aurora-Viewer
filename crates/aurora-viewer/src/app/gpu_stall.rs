@@ -239,8 +239,9 @@ impl App {
             withdraw_all(Duration::from_secs(1));
             crate::logging::drain(crate::logging::DRAIN_WAIT);
             // without the libraries' exit and detach, which can fault in
-            // the graphics driver after a loss (crash::end_process)
-            crate::crash::end_at_once(0);
+            // the graphics driver after a loss (crash::end_process), and
+            // without a flush a stuck thread's lock could hold up
+            crate::crash::end_unflushed(0);
         });
         self.shutdown(event_loop);
     }
