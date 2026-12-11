@@ -293,8 +293,9 @@ family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 `Intel Arc`, `Apple M2`, with ` laptop` for a laptop chip) and the system
 (Windows, macOS, Linux). A GPU loss adds the work the card had in hand
 (`hang`, `fault`, `at startup`, from the "GPU work at the loss" row). An
-unexpected shutdown adds how it ended (system restarted, viewer and
-watcher stopped together, ended from outside, or the exit code) and the
+unexpected shutdown adds how it ended (system restarted, out-of-memory
+kill, viewer and watcher stopped together, ended from outside, or the exit
+code) and the
 window (never shown, not answering, answering). The version, the driver
 and the model inside the family stay out, so the reports of one group
 land on one issue, renamed for example

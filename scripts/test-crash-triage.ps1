@@ -278,6 +278,9 @@ try {
     $restart = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | not seen: Windows started again right after (system crash, power loss or forced restart) |')
     Assert-Triage ((Get-ReportSignature $restart @()).Frames[2] -eq 'system restarted') 'A restart of the system has its own group.'
     Assert-Triage ((Get-ReportSignature $restart @()).Id -ne $shutdownSig.Id -and $shutdownSig.Id -ne $lostSig.Id) 'Each way of ending is its own group.'
+    $oomKill = Read-CrashReport (New-Report 'Unexpected shutdown' @() '| End of session | seen in the kernel log: the out-of-memory killer ended the viewer (PC memory full) |')
+    Assert-Triage ((Get-ReportSignature $oomKill @()).Frames[2] -eq 'out-of-memory kill') "An out-of-memory kill keys: $(@((Get-ReportSignature $oomKill @()).Frames) -join '|')"
+    Assert-Triage ((Get-ReportSignature $oomKill @()).Id -ne $shutdownSig.Id) 'An out-of-memory kill has its own group.'
     # A window that answered again just before the end stays with the
     # windows that answered: the same exit code keeps one group.
     $lateFreeze = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |`n| Window | answering again 1 s before the end, after not answering for about 12 s |")

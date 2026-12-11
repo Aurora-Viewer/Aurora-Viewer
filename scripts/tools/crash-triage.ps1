@@ -306,6 +306,7 @@ function Get-GpuLossKind($Report) {
 function Get-ShutdownKind($Report) {
     $end = [string]$Report.EndOfSession
     if ($end.Contains('started again right after')) { return 'system restarted' }
+    if ($end.Contains('out-of-memory killer')) { return 'out-of-memory kill' }
     if ($end.Contains('stopped together')) { return 'viewer and watcher stopped together' }
     if ($Report.ExitCode -eq '0x00000001') { return 'ended from outside' }
     if ($Report.ExitCode) { return "exit code $($Report.ExitCode)" }
