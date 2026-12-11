@@ -3325,7 +3325,9 @@ fn fs_reflect_blend(in: VsOut, @builtin(front_facing) front: bool) -> @location(
     if ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w) {
         discard;
     }
+    in_blend_shade = true;
     var c = shade_material(in, m).color;
+    in_blend_shade = false;
     c.a = c.a * rez_alpha(rec, in);
     if (c.a < 0.004) {
         discard;
@@ -4105,7 +4107,9 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             let surface = portal_surface(rec, in.uv, portal_aa);
             light = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos) * surface.alpha;
         } else {
+            in_blend_shade = true;
             let c = shade_material(in, m).color;
+            in_blend_shade = false;
             let lit = clamp(c.a * rez, 0.0, 1.0);
             light = c.rgb * lit;
             a8 = u32(lit * 255.0 + 0.5);

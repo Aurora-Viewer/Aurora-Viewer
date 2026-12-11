@@ -1265,11 +1265,20 @@ fn probe_mix(col0_in: vec3<f32>, col1_in: vec3<f32>, w0: f32, w1: f32, dw1: f32,
 // `automatic`: false for water, which only samples the default probe and
 // the manual ones. Same sums, in the same order, as sample_probes_ex, which
 // AURORA_PROBE_WALK=0 brings back to compare.
+var<private> in_blend_shade: bool = false;
+
 fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeLookup, want_b: bool, automatic: bool, amblit: vec3<f32>) -> ProbePair {
     var out: ProbePair;
     out.b = vec4<f32>(0.0);
-    let walk = frame_light_mode_w() & 0xffu;
     let outside = default_probe_outside(frag);
+    if (in_blend_shade) {
+        out.a = vec4<f32>(probe_tap(0u, a.dir, a, amblit, outside), 1.0);
+        if (want_b) {
+            out.b = vec4<f32>(probe_tap(0u, b.dir, b, amblit, outside), 1.0);
+        }
+        return out;
+    }
+    let walk = frame_light_mode_w() & 0xffu;
     if (walk == PROBE_WALK_PER_LOOKUP) {
         out.a = sample_probes_ex(pos, a.dir, a.lod, a.irradiance, amblit, !automatic, outside);
         if (want_b) {
