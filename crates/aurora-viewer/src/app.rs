@@ -15450,6 +15450,12 @@ impl App {
             .take()
             .and_then(|image| self.cursor_shown.cursor(event_loop, &image));
         let icon = full.platform_output.cursor_icon;
+        // the links to open go to the system as the reference viewers hand
+        // them over, not through egui-winit's `webbrowser` (open_path.rs);
+        // last, after every command of the frame (Open media's included)
+        for url in crate::open_path::take_open_urls(&mut full.platform_output.commands) {
+            crate::open_path::open_url(&url);
+        }
         // no input method in a masked password field (#4383)
         crate::ui::password_ime::apply(&mut full.platform_output);
         gfx.egui_state
