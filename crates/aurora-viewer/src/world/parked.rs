@@ -25,12 +25,13 @@
 //! its circuit does not send again what it already sent. Back in the region
 //! within those seconds, only the avatars and what they wear came anew.
 //!
-//! So the objects of a region farther than [`OUT_OF_REACH`] from the agent's
-//! are parked: taken out of the store, which frees everything the scene
-//! held for them, and kept here with the object events their region still
-//! sends. They return as they were when the region is entered again or back
-//! in reach, and go for good with the region (`RegionRemoved`). Its coarse
-//! locations wait with them: the avatars there are not around either.
+//! So the objects of a region out of reach of the agent's ([`reach_for`]:
+//! twice the draw distance asked for, [`OUT_OF_REACH`] at most) are parked:
+//! taken out of the store, which frees everything the scene held for them,
+//! and kept here with the object events their region still sends. They
+//! return as they were when the region is entered again or back in reach,
+//! and go for good with the region (`RegionRemoved`). Its coarse locations
+//! wait with them: the avatars there are not around either.
 
 use super::World;
 use super::objects::{ObjKey, Object};
