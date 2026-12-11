@@ -557,6 +557,12 @@ pub struct OptionsUi {
     /// The cogs to open with a row taken from the search or a link: its own
     /// and every cog around it.
     open_parent: Vec<egui::Id>,
+    /// The folded section to unfold for a row shown by "Go to", a link or
+    /// a reveal (`fold_key`).
+    open_group: Option<String>,
+    /// The modified rows of each section, by `fold_key` (the count pass):
+    /// a folded heading says how many it hides.
+    group_modified: HashMap<String, usize>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
     flash: Option<(RowFlash, f64)>,
     flash_scroll: bool,
@@ -847,6 +853,7 @@ impl OptionsUi {
         }
         self.pending_setting = Some(path);
         self.open_parent.clear();
+        self.open_group = None;
         self.count_stale = true;
         self.reveal = None;
         self.go_to = None;
@@ -877,6 +884,7 @@ impl OptionsUi {
         if matches!(self.go_to, Some((_, _, Some(RowFlash::Link(_))))) {
             self.go_to = None;
             self.open_parent.clear();
+            self.open_group = None;
         }
         self.undo_link_mode();
     }
@@ -988,6 +996,9 @@ pub struct OptionsResult {
     pub refresh_devices: bool,
     /// Every setting went back to its default.
     pub reset: bool,
+    /// A section was folded or unfolded (`Settings::preferences_folded`):
+    /// save, nothing to apply.
+    pub folds_changed: bool,
     /// The settings of one page went back to their defaults.
     pub reset_section: Option<Page>,
     /// "Reset window positions and sizes": the app does it after the window
@@ -2151,6 +2162,7 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     // in use: no row sees it until then
     let held = if exact { None } else { st.pending_setting.take() };
     let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
+    cx.st.group_modified.clear();
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
@@ -2764,6 +2776,10 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     // the rows behind a cog shown by "Go to"
     let cogs = std::mem::take(&mut st.open_parent);
     st.open_subs.extend(cogs);
+    // and the folded section around it
+    if let Some(group) = st.open_group.take() {
+        r.folds_changed |= s.preferences_folded.remove(&group);
+    }
     if let Some((page, tab, row)) = st.go_to.take() {
         // a link's row opens: the game-control mode it showed stays
         st.link_restore = None;
