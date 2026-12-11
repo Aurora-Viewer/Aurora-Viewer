@@ -2702,6 +2702,10 @@ pub struct FrameParams {
     /// there once the drawing comes back (its steps' time is capped at a
     /// second, `RainWet::advance`).
     pub scene_paused: bool,
+    /// The sun's shadows are on in the settings, and off in this frame only
+    /// because the world is not on screen yet (the login and loading
+    /// screens): the world's first frame turns them on.
+    pub shadows_to_come: bool,
     /// Aurora Weather: the footprints kept in the region, oldest first, each
     /// x, y (m), heading (rad), half length (m), the sole's height (m), the
     /// snow fallen when it was pressed (`snow_fallen`'s count), how hard it
@@ -3005,8 +3009,12 @@ pub struct RenderStats {
     /// GPU draw lists: objects in view (a frame or two late).
     pub visible_objects: Option<u32>,
     /// GPU time by kind of element (ms), in [`GpuElement::ALL`] order;
-    /// None without in-pass timestamps.
+    /// None without timestamps between passes.
     pub gpu_elements: Option<[f32; GpuElement::ALL.len()]>,
+    /// `gpu_elements` are timed pass by pass (Apple GPUs: no timestamps
+    /// inside a pass): the terrain and sky are in the objects' time, the
+    /// water surface, glow and wet ground in the blended faces'.
+    pub gpu_by_pass: bool,
     /// Triangles of the blended faces of the scene pass.
     pub blend_triangles: u64,
     /// Local lights of the frame's list and its reflection probes: what a

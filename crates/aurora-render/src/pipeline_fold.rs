@@ -24,6 +24,8 @@
 //!   switches are not those of a set made, the frame draws with the generic
 //!   pipelines. The last [`MAX_SETS`] sets are kept: a switch that goes back
 //!   and forth (the water's reflection in and out of view) costs nothing.
+//! - **Only the world's switches have a set compiled** ([`settled`]): the
+//!   login and loading screens draw without the sun's shadows.
 //! - **Every other view keeps the generic pipelines**: the reflections, the
 //!   probes' captures, the shadows, a photo's tiles.
 //!
@@ -39,6 +41,8 @@
 
 use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
+use crate::device_lost::DeviceLost;
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -448,13 +452,71 @@ pub(super) fn folded_label(label: &str) -> String {
 }
 
 /// The folding is off for the rest of the session, in every renderer of
-/// the process: a set was refused or its worker could not start
+/// the process: [`MAX_REFUSED`] sets were refused, or a set's worker failed
 /// ([`Folder::frame`]), or a frame was rejected for a folded pipeline
-/// ([`note_gpu_error`]). A driver that could not compile one set fails the
-/// next ones too: on an M3 (2026-12-09) each change of graphics preset
-/// made new pipelines and a new folding, and Apple's compiler crashed
-/// again for each (26 crash reports in one session).
+/// ([`note_gpu_error`]).
 static SESSION_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// What the workers of every renderer of the process compile and were
+/// refused.
+static SESSION: Mutex<Session> = Mutex::new(Session::new());
+
+/// Sets refused before the folding is off for the session. Apple's compiler
+/// crashes on some sets and takes the others: on an M5 (macOS 27.2), it
+/// refuses those without the sun's shadows, and the ones with them draw the
+/// world a tenth faster. But each refusal is a crash of that compiler, and
+/// a change of graphics preset makes new pipelines and a new folding (26
+/// crash reports in one session on an M3, 2026-12-09): a set refused once
+/// is not compiled again, and a second one is the last.
+const MAX_REFUSED: usize = 2;
+
+/// The sets compiled in this session, by their switches. The pipelines made
+/// again (other shader paths, another graphics preset) do not bring back a
+/// set that was refused: Apple's compiler refused it there too. And they do
+/// not wait for the worker of the ones before them, so it is the worker that
+/// says what came of its set.
+struct Session {
+    refused: Vec<Switches>,
+    compiling: Vec<Switches>,
+}
+
+impl Session {
+    const fn new() -> Self {
+        Self {
+            refused: Vec::new(),
+            compiling: Vec::new(),
+        }
+    }
+
+    /// Whether the set of `switches` may be compiled: were all those still
+    /// compiling refused, this one would be the [`MAX_REFUSED`]th at the
+    /// most.
+    fn allows(&self, switches: Switches) -> bool {
+        self.refused.len() + self.compiling.len() < MAX_REFUSED && !self.refused.contains(&switches) && !self.compiling.contains(&switches)
+    }
+
+    fn begin(&mut self, switches: Switches) {
+        self.compiling.push(switches);
+    }
+
+    /// The set of `switches` is made, or `refused`; whether the folding
+    /// ends there.
+    fn end(&mut self, switches: Switches, refused: bool) -> bool {
+        self.compiling.retain(|s| *s != switches);
+        if refused {
+            self.refused.push(switches);
+        }
+        self.refused.len() >= MAX_REFUSED
+    }
+}
+
+/// Whether a frame may have a set compiled. `remade`: the pipelines are
+/// being made again, and the folding with them. `paused` and
+/// `shadows_to_come` (`FrameParams`): the frame's sun shadows are off where
+/// the scene's are on, a set no scene would be drawn with.
+pub(super) fn settled(remade: bool, paused: bool, shadows_to_come: bool) -> bool {
+    !remade && !paused && !shadows_to_come
+}
 
 fn refuse_for_session(why: &str) {
     if !SESSION_REFUSED.swap(true, Ordering::Relaxed) {
@@ -566,8 +628,8 @@ pub(super) struct Fold<P> {
     pending: Option<(Switches, Receiver<Option<P>>)>,
     /// The switches of the last frame, and for how many frames in a row.
     held: Option<(Switches, u32)>,
-    /// A set was refused, or its worker could not start: nothing more is
-    /// compiled for these pipelines.
+    /// A set's worker failed, or the folding is off for the session:
+    /// nothing more is compiled for these pipelines.
     refused: bool,
 }
 
@@ -649,8 +711,10 @@ impl<P> Fold<P> {
                 log::info!("pipeline fold: a set made for the frame's switches ({} kept)", self.made.len());
                 self.pending = None;
             }
-            // (refused, said by the worker; or the worker is gone)
-            Ok(None) | Err(TryRecvError::Disconnected) => {
+            // (refused, said by the worker: [`SESSION`] keeps it)
+            Ok(None) => self.pending = None,
+            // (the worker is gone)
+            Err(TryRecvError::Disconnected) => {
                 self.refused = true;
                 self.pending = None;
             }
@@ -680,12 +744,13 @@ pub(super) struct Folder {
 impl Folder {
     /// The set the frame of `words` draws with (none: the generic
     /// pipelines). A worker it starts joins `workers`, which the renderer
-    /// waits for before it closes; none is started unless `settled`: the
-    /// pipelines are being made again, and this folding with them. None
-    /// once the folding is off for the session ([`SESSION_REFUSED`]).
+    /// waits for before it closes; none is started unless `settled`
+    /// ([`settled`]), nor for a set refused ([`Session`]). None once the
+    /// folding is off for the session ([`SESSION_REFUSED`]).
     pub(super) fn frame(
         &mut self,
         device: &wgpu::Device,
+        lost: &DeviceLost,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
@@ -694,9 +759,9 @@ impl Folder {
             self.fold.refuse();
             return None;
         }
-        let drawn = self.frame_folding(device, workers, words, settled);
+        let drawn = self.frame_folding(device, lost, workers, words, settled);
         if self.fold.refused {
-            refuse_for_session("a set was refused");
+            refuse_for_session("a set's worker failed");
             return None;
         }
         drawn
@@ -705,6 +770,7 @@ impl Folder {
     fn frame_folding(
         &mut self,
         device: &wgpu::Device,
+        lost: &DeviceLost,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
@@ -717,12 +783,12 @@ impl Folder {
         let now = Switches::of(words, self.more.groups(clock))
             .filter(|_| folds)
             .map(|s| s.pruned(pruned));
-        if !settled {
+        if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
             return self.fold.frame_idle(now);
         }
         let read = &self.read;
         self.fold.frame(now, |switches| {
-            let (done, worker) = start(device, sources, read.clone(), switches)?;
+            let (done, worker) = start(device, lost, sources, read.clone(), switches)?;
             workers.retain(|w| !w.is_finished());
             workers.push(worker);
             Some(done)
@@ -734,22 +800,33 @@ impl Folder {
 /// which hands the pipelines to [`pipeline_batch`]'s workers.
 fn start(
     device: &wgpu::Device,
+    lost: &DeviceLost,
     sources: &Arc<[Source; SLOTS]>,
     read: Option<Arc<naga::Module>>,
     switches: Switches,
 ) -> Option<(Receiver<Option<Set>>, JoinHandle<()>)> {
     let (tx, done) = std::sync::mpsc::sync_channel(1);
-    let (device, sources) = (device.clone(), sources.clone());
+    let (device, lost, sources) = (device.clone(), lost.clone(), sources.clone());
+    SESSION.lock().begin(switches);
     // this renderer's cache, as `start_pipeline_build` takes it
     let cache = crate::pipeline_cache::capture(&device);
     std::thread::Builder::new()
         .name("aurora-pipeline-fold".into())
         .spawn(move || {
             let _cache = crate::pipeline_cache::enter(&cache);
-            // (refused when the pipelines were made again meanwhile: dropped)
-            let _ = tx.send(compile(&device, &sources, read.as_deref(), switches));
+            let set = compile(&device, &sources, read.as_deref(), switches);
+            // (a lost device refuses them all, and the one after it may not)
+            let refused = set.is_none() && !lost.get();
+            if SESSION.lock().end(switches, refused) {
+                refuse_for_session("a second set was refused");
+            }
+            // (the pipelines made again meanwhile: dropped)
+            let _ = tx.send(set);
         })
-        .inspect_err(|e| log::warn!("pipeline fold: cannot start the worker, the generic pipelines draw: {e}"))
+        .inspect_err(|e| {
+            SESSION.lock().end(switches, false);
+            log::warn!("pipeline fold: cannot start the worker, the generic pipelines draw: {e}");
+        })
         .ok()
         .map(|worker| (done, worker))
 }
@@ -1224,35 +1301,123 @@ mod tests {
         }
     }
 
+    /// A set the device refused, arriving at once.
+    fn refused() -> Option<Receiver<Option<u32>>> {
+        let (tx, rx) = sync_channel(1);
+        tx.send(None).expect("room for one");
+        Some(rx)
+    }
+
     #[test]
-    fn a_refused_set_stops_the_folding() {
-        // the device refused a pipeline
+    fn a_refused_set_leaves_the_folding_to_the_others() {
         let mut fold = Fold::<u32>::default();
-        let a = switches(1);
-        let refused = || {
-            let (tx, rx) = sync_channel(1);
-            tx.send(None).expect("room for one");
-            Some(rx)
-        };
+        let (a, b) = (switches(1), switches(2));
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| refused()).is_none());
         }
-        for _ in 0..3 * HOLD_FRAMES {
-            assert!(fold.frame(Some(a), |_| panic!("refused once")).is_none());
+        // (the session keeps `a` from here on: `Session::allows`)
+        for _ in 0..HOLD_FRAMES {
+            assert!(fold.frame(Some(b), |_| made(2)).is_none());
         }
-        // the worker could not start
+        assert!(!fold.refused);
+        assert_eq!(fold.frame(Some(b), |_| panic!("made already")).as_deref(), Some(&2));
+    }
+
+    #[test]
+    fn a_worker_that_fails_stops_the_folding() {
+        // it could not start
         let mut fold = Fold::<u32>::default();
+        let a = switches(1);
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| None).is_none());
         }
         assert!(fold.frame(Some(a), |_| panic!("could not start once")).is_none());
-        // the worker is gone without an answer
+        assert!(fold.refused);
+        // it is gone without an answer
         let mut fold = Fold::<u32>::default();
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| Some(sync_channel(1).1)).is_none());
         }
         assert!(fold.frame(Some(a), |_| panic!("gone once")).is_none());
+        assert!(fold.refused);
         assert_eq!(fold.sets(), 0);
+    }
+
+    #[test]
+    fn a_second_refused_set_ends_the_folding() {
+        let (a, b, c) = (switches(1), switches(2), switches(3));
+        let mut session = Session::new();
+        session.begin(a);
+        assert!(!session.end(a, true), "the first");
+        assert!(!session.allows(a));
+        assert!(session.allows(b), "other switches");
+        session.begin(b);
+        assert!(session.end(b, true), "the second");
+        for s in [a, b, c] {
+            assert!(!session.allows(s));
+        }
+    }
+
+    #[test]
+    fn a_set_made_may_be_made_again() {
+        let mut session = Session::new();
+        for s in [1, 2, 3, 1].map(switches) {
+            assert!(session.allows(s));
+            session.begin(s);
+            assert!(!session.allows(s), "compiling");
+            assert!(!session.end(s, false));
+        }
+    }
+
+    /// A worker outlives the pipelines it compiles for: one that may still
+    /// be refused counts as if it were.
+    #[test]
+    fn the_sets_still_compiling_count_among_those_refused() {
+        let (a, b, c) = (switches(1), switches(2), switches(3));
+        let mut session = Session::new();
+        session.begin(a);
+        session.begin(b);
+        assert!(!session.allows(c), "both may be refused");
+        session.end(a, false);
+        assert!(session.allows(c));
+        session.end(b, true);
+        session.begin(c);
+        assert!(!session.allows(a), "c may be the second");
+        session.end(c, false);
+        assert!(session.allows(a));
+    }
+
+    /// The graphics preset changed over and over, each time with other
+    /// switches and before the last set's worker is through, on a device
+    /// that refuses every set.
+    #[test]
+    fn pipelines_made_again_and_again_see_two_refusals_at_the_most() {
+        let mut session = Session::new();
+        let mut compiling = Vec::new();
+        let mut refusals = 0;
+        for change in 0..100 {
+            let now = switches(change % 7);
+            if session.allows(now) {
+                session.begin(now);
+                compiling.push(now);
+            }
+            // (a worker ends five changes later, its pipelines long gone)
+            if change % 5 == 4 {
+                for s in compiling.drain(..) {
+                    session.end(s, true);
+                    refusals += 1;
+                }
+            }
+        }
+        assert_eq!(refusals, MAX_REFUSED);
+    }
+
+    #[test]
+    fn no_set_is_compiled_for_switches_no_scene_is_drawn_with() {
+        assert!(settled(false, false, false));
+        assert!(!settled(true, false, false), "the pipelines are being made again");
+        assert!(!settled(false, true, false), "the 3D drawing is paused");
+        assert!(!settled(false, false, true), "the world's sun shadows are to come");
     }
 
     #[test]

@@ -4391,6 +4391,11 @@ pub fn sort_by_name_toggle(ui: &mut egui::Ui, p: &Palette, by_name: &mut bool, t
     clicked
 }
 
+/// `icon_button` with a side of its own, in logical points.
+pub fn icon_button_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, side: f32) -> bool {
+    sized_icon_button(ui, p, icon, tip, enabled, false, side)
+}
+
 /// Flat icon toggle with a larger glyph and hit target, in logical points.
 pub fn icon_toggle_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, on: bool, side: f32) -> bool {
     sized_icon_button(ui, p, icon, tip, true, on, side)
@@ -4973,18 +4978,52 @@ fn action_button_inner(
     resp
 }
 
+/// The measures of `action_menu_button`: its icon, the gap before its label,
+/// its chevron, its two side paddings and the size of its text.
+const MENU_BUTTON_ICON: f32 = 15.0;
+const MENU_BUTTON_GAP: f32 = 7.0;
+const MENU_BUTTON_CHEVRON: f32 = 13.0;
+const MENU_BUTTON_PAD: f32 = 22.0;
+const MENU_BUTTON_FONT: f32 = 12.5;
+
+/// What the icon of `action_menu_button` takes before its label: the icon
+/// alone when there is none.
+fn menu_button_lead(label: &str) -> f32 {
+    if label.is_empty() {
+        MENU_BUTTON_ICON
+    } else {
+        MENU_BUTTON_ICON + MENU_BUTTON_GAP
+    }
+}
+
+/// The icon, the label (`text` wide) and the chevron of `action_menu_button`.
+fn menu_button_content(label: &str, text: f32) -> f32 {
+    menu_button_lead(label) + text + 5.0 + MENU_BUTTON_CHEVRON
+}
+
+/// The width `action_menu_button` takes with `label`: a line that holds
+/// the button and something else knows whether both fit before it lays
+/// them out.
+pub fn action_menu_button_width(ui: &egui::Ui, label: &str) -> f32 {
+    let text = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), egui::FontId::proportional(MENU_BUTTON_FONT), Color32::PLACEHOLDER)
+        .size()
+        .x;
+    menu_button_content(label, text) + MENU_BUTTON_PAD
+}
+
 /// `action_button` that opens a menu: the chevron after its label says so,
 /// and the face stays lit while the menu is `open`. Its height is `height`,
 /// its width fits the content.
 pub fn action_menu_button(ui: &mut egui::Ui, p: &Palette, icon: &str, label: &str, open: bool, height: f32) -> egui::Response {
-    const ICON: f32 = 15.0;
-    const GAP: f32 = 7.0;
-    const CHEVRON: f32 = 13.0;
-    let font = egui::FontId::proportional(12.5);
+    const ICON: f32 = MENU_BUTTON_ICON;
+    const CHEVRON: f32 = MENU_BUTTON_CHEVRON;
+    let font = egui::FontId::proportional(MENU_BUTTON_FONT);
     let galley = ui.painter().layout_no_wrap(label.to_owned(), font, p.ink);
-    let lead = if label.is_empty() { ICON } else { ICON + GAP };
-    let content = lead + galley.size().x + 5.0 + CHEVRON;
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(content + 22.0, height), Sense::click());
+    let lead = menu_button_lead(label);
+    let content = menu_button_content(label, galley.size().x);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(content + MENU_BUTTON_PAD, height), Sense::click());
     let hot = resp.hovered() || resp.has_focus();
     let fill = if open {
         p.violet.gamma_multiply(0.28)
