@@ -1661,3 +1661,117 @@ fn name_tag_size_and_height_are_bounded_like_the_legacy_viewer() {
     .sanitized();
     assert_eq!((s.name_tag_size, s.name_tag_offset), (100.0, 0.0));
 }
+
+#[test]
+fn the_badge_picker_hides_only_what_it_unticks() {
+    use crate::settings::PlateBadges;
+    use crate::world::contact_sets::Appearance;
+    use crate::world::contact_sets::appearance::SetIcon;
+    let c = Content {
+        in_voice: true,
+        typing: true,
+        friend: true,
+        too_complex: true,
+        blocked: true,
+        appearance: std::sync::Arc::new(Appearance {
+            icons: vec![SetIcon {
+                set: "Friends".into(),
+                icon: 2,
+                color: [1.0, 0.5, 0.0, 1.0],
+            }],
+            ..Appearance::default()
+        }),
+        ..content()
+    };
+    let all = badges_shown(Level::Full, &c, &PlateBadges::default());
+    assert_eq!(all, badges(Level::Full, &c), "every badge by default");
+    assert_eq!(all.len(), 6);
+    let none = PlateBadges {
+        voice: false,
+        typing: false,
+        friend: false,
+        complexity: false,
+        blocked: false,
+        contact_sets: false,
+        status_dot: false,
+    };
+    assert_eq!(badges_shown(Level::Full, &c, &none).len(), 0);
+    let no_voice = PlateBadges {
+        voice: false,
+        ..PlateBadges::default()
+    };
+    let b = badges_shown(Level::Compact, &c, &no_voice);
+    assert_eq!(b.len(), 5);
+    assert!(!b.iter().any(|b| b == Badge::Voice));
+    // the team's mark is not a choice
+    let staff = Content {
+        mark: Some(crate::world::staff::Mark::Aurora),
+        ..content()
+    };
+    assert!(
+        badges_shown(Level::Icon, &staff, &none)
+            .iter()
+            .any(|b| matches!(b, Badge::Staff(_)))
+    );
+}
+
+#[test]
+fn the_level_distances_and_the_crowd_limit_follow_preferences() {
+    // defaults are the constants
+    for d in [5.0, 15.0, 20.0, 40.0, 60.0] {
+        assert_eq!(level_within(d, None, FULL_DISTANCE, COMPACT_DISTANCE), level_for(d, None));
+    }
+    assert_eq!(level_within(10.0, None, 8.0, 20.0), Level::Compact);
+    assert_eq!(level_within(25.0, None, 8.0, 20.0), Level::Far);
+    assert_eq!(level_within(30.0, None, 30.0, 60.0), Level::Full);
+    // the margin still keeps a plate from flickering at the threshold
+    assert_eq!(level_within(9.0, Some(Level::Full), 8.0, 20.0), Level::Full);
+    assert_eq!(crowd_level_of(Level::Full, 2, false, 3), Level::Full);
+    assert_eq!(crowd_level_of(Level::Full, 3, false, 3), Level::Compact);
+    assert_eq!(
+        crowd_level_of(Level::Full, MAX_FULL, false, MAX_FULL),
+        crowd_level(Level::Full, MAX_FULL, false)
+    );
+}
+
+#[test]
+fn friends_can_have_a_plate_style_of_their_own() {
+    use crate::settings::PlateStyle;
+    let mut plates = Plates {
+        style: PlateStyle::Icon,
+        ..Plates::default()
+    };
+    let friend = Content { friend: true, ..content() };
+    assert_eq!(plates.style_of(&friend), PlateStyle::Icon, "same as the others by default");
+    plates.style_friends = Some(PlateStyle::Plates);
+    assert_eq!(plates.style_of(&friend), PlateStyle::Plates);
+    assert_eq!(plates.style_of(&content()), PlateStyle::Icon);
+}
+
+#[test]
+fn plate_distances_and_crowd_limit_are_bounded() {
+    use crate::settings::Settings;
+    let s = Settings::default();
+    assert_eq!(
+        (s.plate_full_distance, s.plate_compact_distance, s.plate_max_full),
+        (FULL_DISTANCE, COMPACT_DISTANCE, MAX_FULL as u32)
+    );
+    // the compact range never closes: at least the hysteresis on both ends
+    let s = Settings {
+        plate_full_distance: 30.0,
+        plate_compact_distance: 10.0,
+        plate_max_full: 0,
+        ..Settings::default()
+    }
+    .sanitized();
+    assert_eq!(s.plate_compact_distance, 30.0 + crate::settings::PLATE_COMPACT_MIN_SPAN);
+    assert_eq!(s.plate_max_full, 1);
+    let s = Settings {
+        plate_full_distance: f32::NAN,
+        plate_compact_distance: 999.0,
+        ..Settings::default()
+    }
+    .sanitized();
+    assert_eq!((s.plate_full_distance, s.plate_compact_distance), (FULL_DISTANCE, 128.0));
+    const { assert!(crate::settings::PLATE_COMPACT_MIN_SPAN >= 2.0 * LEVEL_MARGIN) };
+}

@@ -105,13 +105,21 @@ pub fn styled_level(style: crate::settings::PlateStyle, level: Level) -> Level {
 
 /// Level of a plate at `distance`, given the level it had: it changes only
 /// `LEVEL_MARGIN` past a threshold.
+#[cfg(test)]
 pub fn level_for(distance: f32, previous: Option<Level>) -> Level {
+    level_within(distance, previous, FULL_DISTANCE, COMPACT_DISTANCE)
+}
+
+/// `level_for` with Preferences › Avatars' "Full plates up to" and
+/// "Compact plates up to" in place of `FULL_DISTANCE` and
+/// `COMPACT_DISTANCE`.
+pub fn level_within(distance: f32, previous: Option<Level>, full_at: f32, compact_at: f32) -> Level {
     let m = LEVEL_MARGIN;
     let (full, compact) = match previous {
-        None => (FULL_DISTANCE, COMPACT_DISTANCE),
-        Some(Level::Full) => (FULL_DISTANCE + m, COMPACT_DISTANCE + m),
-        Some(Level::Compact | Level::Icon | Level::Name) => (FULL_DISTANCE - m, COMPACT_DISTANCE + m),
-        Some(Level::Far) => (FULL_DISTANCE - m, COMPACT_DISTANCE - m),
+        None => (full_at, compact_at),
+        Some(Level::Full) => (full_at + m, compact_at + m),
+        Some(Level::Compact | Level::Icon | Level::Name) => (full_at - m, compact_at + m),
+        Some(Level::Far) => (full_at - m, compact_at - m),
     };
     if distance <= full {
         Level::Full
@@ -184,8 +192,15 @@ pub fn bounce_grow(t: f64) -> f32 {
 /// Level of a plate among the others: `level` is what its distance gives,
 /// `rank` its place among the plates near enough to be complete (0 for the
 /// nearest), `was_full` whether it was complete in the last frame.
+#[cfg(test)]
 pub fn crowd_level(level: Level, rank: usize, was_full: bool) -> Level {
-    let limit = if was_full { MAX_FULL + FULL_RANK_MARGIN } else { MAX_FULL };
+    crowd_level_of(level, rank, was_full, MAX_FULL)
+}
+
+/// `crowd_level` with Preferences › Avatars' "Most full plates" in place
+/// of `MAX_FULL`.
+pub fn crowd_level_of(level: Level, rank: usize, was_full: bool, max_full: usize) -> Level {
+    let limit = if was_full { max_full + FULL_RANK_MARGIN } else { max_full };
     if level == Level::Full && rank >= limit {
         Level::Compact
     } else {
@@ -466,26 +481,36 @@ pub fn sub_lines(level: Level, c: &Content) -> [Option<SubLine<'_>>; 2] {
 /// request of 2026-11-28, after the design team's review), and the icon,
 /// too small for the team's tag, shows its mark as a badge after the
 /// microphone.
+#[cfg(test)]
 pub fn badges(level: Level, c: &Content) -> Badges {
+    badges_shown(level, c, &crate::settings::PlateBadges::default())
+}
+
+/// `badges`, keeping those Preferences › Avatars › "Badges on plates"
+/// shows; the Aurora team's and Linden Lab's marks always stay.
+pub fn badges_shown(level: Level, c: &Content, shown: &crate::settings::PlateBadges) -> Badges {
     let mut b = Badges::default();
     if level == Level::Far {
         return b;
     }
     let staff = c.mark.filter(|_| level == Level::Icon).map(Badge::Staff);
     for (on, badge) in [
-        (c.in_voice, Some(Badge::Voice)),
+        (c.in_voice && shown.voice, Some(Badge::Voice)),
         (true, staff),
-        (c.typing, Some(Badge::Typing)),
-        (c.friend && !c.appearance.replace_friend, Some(Badge::Friend)),
+        (c.typing && shown.typing, Some(Badge::Typing)),
+        (c.friend && !c.appearance.replace_friend && shown.friend, Some(Badge::Friend)),
         (
-            c.too_complex,
+            c.too_complex && shown.complexity,
             Some(if c.render_never { Badge::RenderNever } else { Badge::TooComplex }),
         ),
-        (c.blocked, Some(Badge::Blocked)),
+        (c.blocked && shown.blocked, Some(Badge::Blocked)),
     ] {
         if let Some(badge) = badge.filter(|_| on) {
             b.push(badge);
         }
+    }
+    if !shown.contact_sets {
+        return b;
     }
     for icon in c.appearance.icons.iter().take(8) {
         b.push(Badge::Contact {
@@ -998,6 +1023,20 @@ pub struct Plates {
     pub friends_only_full: bool,
     /// Preferences › Aurora › "Plate style": complete, icon or name only.
     pub style: crate::settings::PlateStyle,
+    /// Preferences › Aurora › "Plate style for friends" (None: `style`).
+    pub style_friends: Option<crate::settings::PlateStyle>,
+    /// Preferences › Avatars › "Badges on plates".
+    pub badges: crate::settings::PlateBadges,
+    /// Preferences › Avatars › "Full plates up to" and "Compact plates up
+    /// to", in metres, and "Most full plates"; 0 reads as the default
+    /// (`FULL_DISTANCE`, `COMPACT_DISTANCE`, `MAX_FULL`), for a
+    /// `Plates::default()` the app has not set yet.
+    pub full_distance: f32,
+    pub compact_distance: f32,
+    pub max_full: usize,
+    /// Preferences › Avatars › "Picture on full plates" switched off: text
+    /// full plates (the icon only plate keeps its picture).
+    pub no_picture: bool,
     /// Preferences › Avatars › "Name tag size", 1 for 100 %: every measure
     /// of the plates follows it (`paint::Env::scale`). 0 reads as 1, for a
     /// `Plates::default()` the app has not set yet.
@@ -1040,6 +1079,14 @@ fn grows(from: Level, to: Level) -> bool {
 }
 
 impl Plates {
+    /// The style of `c`'s plate: a friend's own when one is chosen.
+    pub fn style_of(&self, c: &Content) -> crate::settings::PlateStyle {
+        match self.style_friends {
+            Some(style) if c.friend => style,
+            _ => self.style,
+        }
+    }
+
     /// A click on `id`'s plate at `now`, for the click combo: counted,
     /// and the plate pressed in. None when it has no plate on screen.
     pub fn click(&mut self, id: Uuid, now: f64) -> Option<combo::Hit> {
@@ -1067,6 +1114,11 @@ impl Plates {
         if self.size > 0.0 {
             env.scale = SCALE * self.size;
         }
+        env.badges = self.badges;
+        env.picture = !self.no_picture;
+        let or = |v: f32, default: f32| if v > 0.0 { v } else { default };
+        let (full_at, compact_at) = (or(self.full_distance, FULL_DISTANCE), or(self.compact_distance, COMPACT_DISTANCE));
+        let max_full = if self.max_full > 0 { self.max_full } else { MAX_FULL };
         // nearest first (`tags` ends with them): the level of each plate,
         // the complete ones limited in number, and the blur for the first ones
         let mut glass_left = if p.panel_alpha < 255 { MAX_GLASS } else { 0 };
@@ -1095,16 +1147,17 @@ impl Plates {
         for (i, tag) in tags.iter().enumerate().rev() {
             // a far icon's distance level is Far, for the margin back in
             let previous = self.entries.get(&tag.id).map(|e| if e.far { Level::Far } else { e.level });
-            let mut level = level_for(tag.distance, previous);
-            if self.style == crate::settings::PlateStyle::Plates {
+            let mut level = level_within(tag.distance, previous, full_at, compact_at);
+            let style = self.style_of(&tag.content);
+            if style == crate::settings::PlateStyle::Plates {
                 level = preferred_level(level, &tag.content, self.friends_only_full);
                 if level == Level::Full {
-                    level = crowd_level(level, rank, previous == Some(Level::Full));
+                    level = crowd_level_of(level, rank, previous == Some(Level::Full), max_full);
                     rank += 1;
                 }
             } else {
-                far[i] = self.style == crate::settings::PlateStyle::Icon && level == Level::Far;
-                level = styled_level(self.style, level);
+                far[i] = style == crate::settings::PlateStyle::Icon && level == Level::Far;
+                level = styled_level(style, level);
             }
             let hovered = hover == Some(tag.id);
             level = hover_level(level, hovered, self.expand_on_hover);
@@ -1226,7 +1279,8 @@ impl Plates {
             if self.click_combo && entry.combo.busy(now) {
                 combo::paint(&env, surface, &entry.combo, self.tally.get(tag.id), tag.fade, self.still);
             }
-            if matches!(entry.level, Level::Full | Level::Icon) && matches!(tag.picture, Picture::Wanted) {
+            let pictured = entry.level == Level::Icon || (entry.level == Level::Full && !self.no_picture);
+            if pictured && matches!(tag.picture, Picture::Wanted) {
                 waiting.push(tag.id);
             }
         }

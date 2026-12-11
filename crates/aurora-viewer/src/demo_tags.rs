@@ -74,6 +74,47 @@ pub fn plate_style() -> Option<crate::settings::PlateStyle> {
     })
 }
 
+/// AURORA_PLATE_OPTIONS=<key=value,…>: the plates' other Preferences for
+/// this run, without touching the shared settings (docs/TESTING.md):
+/// `friends=plates|icon|name|same`, `badges=-voice-typing-friend-complexity
+/// -blocked-sets-dot` (the ones hidden), `full=<m>`, `compact=<m>`,
+/// `max=<n>`, `picture=0|1`. Unknown keys are warned about and skipped.
+pub fn apply_plate_options(plates: &mut crate::ui::nameplate::Plates) {
+    static OPTIONS: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    let Some(options) = OPTIONS.get_or_init(|| std::env::var("AURORA_PLATE_OPTIONS").ok()) else {
+        return;
+    };
+    use crate::settings::PlateStyle;
+    for (key, value) in options.split(',').filter_map(|kv| kv.trim().split_once('=')) {
+        match (key.trim(), value.trim()) {
+            ("friends", "same") => plates.style_friends = None,
+            ("friends", "plates" | "full") => plates.style_friends = Some(PlateStyle::Plates),
+            ("friends", "icon") => plates.style_friends = Some(PlateStyle::Icon),
+            ("friends", "name") => plates.style_friends = Some(PlateStyle::Name),
+            ("badges", hidden) => {
+                for badge in hidden.split('-').filter(|b| !b.is_empty()) {
+                    let b = &mut plates.badges;
+                    match badge {
+                        "voice" => b.voice = false,
+                        "typing" => b.typing = false,
+                        "friend" => b.friend = false,
+                        "complexity" => b.complexity = false,
+                        "blocked" => b.blocked = false,
+                        "sets" => b.contact_sets = false,
+                        "dot" => b.status_dot = false,
+                        other => log::warn!("AURORA_PLATE_OPTIONS: unknown badge {other:?}"),
+                    }
+                }
+            }
+            ("full", v) => plates.full_distance = v.parse().unwrap_or(plates.full_distance),
+            ("compact", v) => plates.compact_distance = v.parse().unwrap_or(plates.compact_distance),
+            ("max", v) => plates.max_full = v.parse().unwrap_or(plates.max_full),
+            ("picture", v) => plates.no_picture = v == "0",
+            (key, value) => log::warn!("AURORA_PLATE_OPTIONS: unknown option {key}={value}"),
+        }
+    }
+}
+
 /// AURORA_NAME_TAG_SIZE=<percent> and AURORA_NAME_TAG_OFFSET=<metres>: the
 /// name tags' size and height for this run, bounded like Preferences,
 /// without touching the shared settings (docs/TESTING.md).

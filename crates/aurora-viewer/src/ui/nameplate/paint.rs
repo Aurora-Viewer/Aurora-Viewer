@@ -66,6 +66,10 @@ pub(super) struct Env<'a> {
     /// Mockup pixels to points: `SCALE`, times Preferences › Avatars ›
     /// "Name tag size".
     pub scale: f32,
+    /// Preferences › Avatars › "Badges on plates".
+    pub badges: crate::settings::PlateBadges,
+    /// Preferences › Avatars › "Picture on full plates".
+    pub picture: bool,
 }
 
 impl<'a> Env<'a> {
@@ -80,6 +84,8 @@ impl<'a> Env<'a> {
             tint: base_tint(p),
             friend: None,
             scale: SCALE,
+            badges: Default::default(),
+            picture: true,
             skin: {
                 use std::hash::{Hash, Hasher};
                 let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -235,7 +241,13 @@ fn line(env: &Env<'_>, text: &str, format: TextFormat, max_width: f32) -> Arc<Ga
 
 pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
     let p = env.p;
-    let m = Metrics::of(level, env.scale);
+    let mut m = Metrics::of(level, env.scale);
+    // "Picture on full plates" off: the text starts where a compact
+    // pill's does, and no status dot (it sits on the picture)
+    if level == Level::Full && !env.picture {
+        m.photo = 0.0;
+        m.pad_left = Metrics::of(Level::Compact, env.scale).pad_left;
+    }
     let colors = crate::ui::colors::get();
     // FSTagShowDistanceColors: unless a contact set or the relation colors
     // the name (the Legacy Viewer's special_color_override)
@@ -294,7 +306,7 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
         }),
         subs: [subs[0].as_ref().map(size), subs[1].as_ref().map(size)],
     };
-    let badges = super::badges(level, c);
+    let badges = super::badges_shown(level, c, &env.badges);
     // the staff's tag, its letters in the mark's colors; not on the far pill
     let staff = c.mark.filter(|_| !matches!(level, Level::Far | Level::Icon)).map(|mark| {
         let look = Look::new(mark);
@@ -309,7 +321,7 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
         name_tail,
         subs,
         badges,
-        dot: super::status_dot(level, c),
+        dot: super::status_dot(level, c).filter(|_| env.badges.status_dot && m.photo > 0.0),
         staff,
     }
 }

@@ -13209,6 +13209,7 @@ What the inventory must show with these scenarios:
 | `AURORA_ANCHOR_CENTRES=every` | The centre of every worn object recomputed at every frame, as before |
 | `AURORA_NAME_TAGS=classic`, `plate` or `alt` | Style of the avatar name tags for this launch |
 | `AURORA_PLATE_STYLE=plates` (or `full`), `icon` or `name` | Look of the name plates for this launch: complete, icon only or name only |
+| `AURORA_PLATE_OPTIONS=<key=value,…>` | The plates' other Preferences for this launch: friends' style, badges, distances, crowd limit, picture |
 | `AURORA_NAME_TAG_SIZE=<percent>` | Size of every name tag for this launch (75 to 150) |
 | `AURORA_NAME_TAG_OFFSET=<metres>` | Height of every name tag for this launch (-0.5 to 0.5) |
 | `AURORA_LABEL_OCCLUSION=0` | Name tags and floating texts drawn over the scene, as before, instead of behind what is in front of them |
@@ -13441,6 +13442,14 @@ What the inventory must show with these scenarios:
   `objects=` of `perf summary`, the `avatar … shown after` lines, and the
   `simulator bandwidth:` lines, which tell what is asked at first and at
   each change (losses, or the viewer falling behind).
+- **`AURORA_PLATE_OPTIONS`**: a comma list, for the whole run, without
+  saving: `friends=plates|icon|name|same` (Preferences › Aurora › "Plate
+  style for friends"), `badges=-voice-typing-friend-complexity-blocked-sets-dot`
+  (the badges hidden, Preferences › Avatars › "Badges on plates"),
+  `full=<m>` and `compact=<m>` ("Full plates up to", "Compact plates up
+  to"), `max=<n>` ("Most full plates") and `picture=0` ("Picture on full
+  plates" off). An unknown key or badge is warned about in the log and
+  skipped.
 - **`AURORA_NAME_TAG_SIZE`** and **`AURORA_NAME_TAG_OFFSET`**: Preferences ›
   Avatars › "Name tag size" and "Name tag height" for the whole run,
   bounded like the sliders, without saving them. The size scales the

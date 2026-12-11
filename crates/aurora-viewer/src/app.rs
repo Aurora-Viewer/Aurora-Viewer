@@ -19012,6 +19012,18 @@ impl App {
                 self.plates.size = crate::demo::tags::tag_size().unwrap_or(self.settings.name_tag_size) / 100.0;
                 // AURORA_PLATE_STYLE: the plates' look for this run, without saving it
                 self.plates.style = crate::demo::tags::plate_style().unwrap_or(self.settings.plate_style);
+                {
+                    let s = &self.settings;
+                    let plates = &mut self.plates;
+                    plates.style_friends = s.plate_style_friends;
+                    plates.badges = s.plate_badges;
+                    plates.full_distance = s.plate_full_distance;
+                    plates.compact_distance = s.plate_compact_distance;
+                    plates.max_full = s.plate_max_full as usize;
+                    plates.no_picture = !s.plate_picture;
+                    // AURORA_PLATE_OPTIONS: these for this run, without saving them
+                    crate::demo::tags::apply_plate_options(plates);
+                }
                 // AURORA_DEMO_FRIEND_PLATES=1: the setting for this run, without saving it
                 self.plates.friends_only_full =
                     self.settings.plates_friends_only_full || (self.demo && std::env::var_os("AURORA_DEMO_FRIEND_PLATES").is_some());

@@ -401,6 +401,17 @@ pub fn page(cx: &mut Cx, tab: usize) {
                             (PlateStyle::Name, tr!("ui-options-aurora-plate-style-name"), false),
                         ],
                     );
+                    cx.combo(
+                        tr!("ui-options-aurora-plate-style-friends"),
+                        tr!("ui-options-aurora-plate-style-friends-help"),
+                        &field!(plate_style_friends),
+                        &[
+                            (None, tr!("ui-options-aurora-plate-style-friends-same")),
+                            (Some(PlateStyle::Plates), tr!("ui-options-aurora-plate-style-full")),
+                            (Some(PlateStyle::Icon), tr!("ui-options-aurora-plate-style-icon")),
+                            (Some(PlateStyle::Name), tr!("ui-options-aurora-plate-style-name")),
+                        ],
+                    );
                 });
                 cx.wide().choice(
                     tr!("ui-options-aurora-look-at"),

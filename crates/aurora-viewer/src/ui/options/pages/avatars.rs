@@ -135,6 +135,48 @@ pub fn page(cx: &mut Cx, tab: usize) {
             cx.group(tr!("ui-options-aurora-avatar-plates"), |cx| {
                 let classic = cx.s.classic_name_tags;
                 cx.greyed(classic);
+                use crate::settings::PlateBadges;
+                cx.checks(
+                    tr!("ui-options-plate-badges"),
+                    tr!("ui-options-plate-badges-help"),
+                    &field!(plate_badges),
+                    &[
+                        (tr!("ui-options-plate-badge-voice"), |b: &mut PlateBadges| &mut b.voice),
+                        (tr!("ui-options-plate-badge-typing"), |b: &mut PlateBadges| &mut b.typing),
+                        (tr!("ui-options-plate-badge-friend"), |b: &mut PlateBadges| &mut b.friend),
+                        (tr!("ui-options-plate-badge-complexity"), |b: &mut PlateBadges| &mut b.complexity),
+                        (tr!("ui-options-plate-badge-blocked"), |b: &mut PlateBadges| &mut b.blocked),
+                        (tr!("ui-options-plate-badge-sets"), |b: &mut PlateBadges| &mut b.contact_sets),
+                        (tr!("ui-options-plate-badge-dot"), |b: &mut PlateBadges| &mut b.status_dot),
+                    ],
+                );
+                cx.toggle(
+                    tr!("ui-options-plate-picture"),
+                    tr!("ui-options-plate-picture-help"),
+                    &field!(plate_picture),
+                );
+                let (lo, hi) = crate::settings::PLATE_FULL_DISTANCE_RANGE.into_inner();
+                cx.slider_whole(
+                    tr!("ui-options-plate-full-distance"),
+                    tr!("ui-options-plate-full-distance-help"),
+                    &field!(plate_full_distance),
+                    lo..=hi,
+                    " m",
+                );
+                cx.slider_whole(
+                    tr!("ui-options-plate-compact-distance"),
+                    tr!("ui-options-plate-compact-distance-help"),
+                    &field!(plate_compact_distance),
+                    lo + crate::settings::PLATE_COMPACT_MIN_SPAN..=crate::settings::PLATE_COMPACT_DISTANCE_MAX,
+                    " m",
+                );
+                cx.slider(
+                    tr!("ui-options-plate-max-full"),
+                    tr!("ui-options-plate-max-full-help"),
+                    &field!(plate_max_full),
+                    crate::settings::PLATE_MAX_FULL_RANGE,
+                    "",
+                );
                 cx.toggle(
                     tr!("ui-options-plates-hover-expand"),
                     tr!("ui-options-plates-hover-expand-help"),

@@ -51,6 +51,51 @@ pub const NAME_TAG_OFFSET_MAX: f32 = 0.5;
 /// The name tags' size, in percent.
 pub const NAME_TAG_SIZE_MIN: f32 = 75.0;
 pub const NAME_TAG_SIZE_MAX: f32 = 150.0;
+/// Where a name plate turns compact, then becomes the far name pill, in
+/// metres (`ui::nameplate::FULL_DISTANCE`, `COMPACT_DISTANCE` by default).
+pub const PLATE_FULL_DISTANCE_RANGE: std::ops::RangeInclusive<f32> = 5.0..=40.0;
+pub const PLATE_COMPACT_DISTANCE_MAX: f32 = 128.0;
+/// The compact range is at least this deep: the levels' hysteresis
+/// (`ui::nameplate::LEVEL_MARGIN`) on both of its ends.
+pub const PLATE_COMPACT_MIN_SPAN: f32 = 3.0;
+/// How many full plates show at once in a crowd (`ui::nameplate::MAX_FULL`).
+pub const PLATE_MAX_FULL_RANGE: std::ops::RangeInclusive<u32> = 1..=32;
+
+/// Which badges the name plates show (Preferences › Avatars › "Badges on
+/// plates"), all of them by default. The Aurora team's and Linden Lab's
+/// marks are not a choice.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct PlateBadges {
+    /// The green microphone in the voice channel.
+    pub voice: bool,
+    /// The bouncing typing dots.
+    pub typing: bool,
+    /// The friends' green heart.
+    pub friend: bool,
+    /// Too complex, or never fully rendered by their own setting.
+    pub complexity: bool,
+    pub blocked: bool,
+    /// The contact sets' symbols, where their markers land
+    /// (`ui/contact_markers.rs`): off, a marker fades instead.
+    pub contact_sets: bool,
+    /// The online status dot on the picture.
+    pub status_dot: bool,
+}
+
+impl Default for PlateBadges {
+    fn default() -> Self {
+        PlateBadges {
+            voice: true,
+            typing: true,
+            friend: true,
+            complexity: true,
+            blocked: true,
+            contact_sets: true,
+            status_dot: true,
+        }
+    }
+}
 
 /// `value`, or `fallback` for a NaN or an infinity read from a file.
 fn finite_or(value: f32, fallback: f32) -> f32 {
@@ -1407,6 +1452,16 @@ pub struct Settings {
     pub classic_name_tags: bool,
     /// The name plates' look: complete, icon only or name only.
     pub plate_style: PlateStyle,
+    /// The friends' plates in a style of their own (None: as the others').
+    pub plate_style_friends: Option<PlateStyle>,
+    pub plate_badges: PlateBadges,
+    /// Where a plate turns compact and becomes the far pill, in metres.
+    pub plate_full_distance: f32,
+    pub plate_compact_distance: f32,
+    /// The most full plates at once, nearest first (the others compact).
+    pub plate_max_full: u32,
+    /// The profile picture on the full plates (on); off, a text plate.
+    pub plate_picture: bool,
     /// Complete name plates for friends only: the others stop at the
     /// compact pill (off by default).
     pub plates_friends_only_full: bool,
@@ -2855,6 +2910,12 @@ impl Default for Settings {
             camera_shots: Vec::new(),
             camera_views: Default::default(),
             plate_style: PlateStyle::Plates,
+            plate_style_friends: None,
+            plate_badges: PlateBadges::default(),
+            plate_full_distance: 15.0,
+            plate_compact_distance: 40.0,
+            plate_max_full: 8,
+            plate_picture: true,
             plates_friends_only_full: false,
             plates_friend_tint: true,
             plates_hover_expand: true,
@@ -3984,6 +4045,12 @@ impl Settings {
         // preferences' "Tags Offset" step)
         self.name_tag_offset = (finite_or(self.name_tag_offset, 0.0).clamp(NAME_TAG_OFFSET_MIN, NAME_TAG_OFFSET_MAX) * 10.0).round() / 10.0;
         self.name_tag_size = finite_or(self.name_tag_size, 100.0).clamp(NAME_TAG_SIZE_MIN, NAME_TAG_SIZE_MAX);
+        let (lo, hi) = PLATE_FULL_DISTANCE_RANGE.into_inner();
+        self.plate_full_distance = finite_or(self.plate_full_distance, 15.0).clamp(lo, hi);
+        self.plate_compact_distance = finite_or(self.plate_compact_distance, 40.0)
+            .clamp(self.plate_full_distance + PLATE_COMPACT_MIN_SPAN, PLATE_COMPACT_DISTANCE_MAX);
+        let (lo, hi) = PLATE_MAX_FULL_RANGE.into_inner();
+        self.plate_max_full = self.plate_max_full.clamp(lo, hi);
         self.name_tag_show_seconds = if self.name_tag_show_seconds.is_finite() {
             self.name_tag_show_seconds.clamp(1.0, 60.0)
         } else {

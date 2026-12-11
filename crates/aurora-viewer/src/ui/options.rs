@@ -984,6 +984,29 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &
     changed
 }
 
+/// The switches of one setting in a drop-down list that stays open while
+/// they are ticked (`menu::toggle` rows); it shows how many are on.
+fn checks<T>(ui: &mut egui::Ui, p: &Palette, value: &mut T, items: &[(&str, fn(&mut T) -> &mut bool)]) -> bool {
+    let on = items.iter().filter(|(_, get)| *get(value)).count();
+    let shown = match on {
+        n if n == items.len() => aurora_i18n::tr!("ui-options-checks-all").to_owned(),
+        0 => aurora_i18n::tr!("ui-options-checks-none").to_owned(),
+        n => aurora_i18n::tr!("ui-options-checks-some", shown = n, total = items.len()).to_owned(),
+    };
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(ui.scope_id().with("checks"))
+        .width(COMBO_W)
+        .selected_text(shown)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            for (label, get) in items {
+                changed |= super::menu::toggle(ui, p, "", label, get(value));
+            }
+        });
+    changed
+}
+
 /// `combo` whose choices with a reason cannot be picked: greyed, the
 /// reason shown on hover.
 fn combo_blocked<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &str, Option<&str>)]) -> bool {
