@@ -19250,3 +19250,9 @@ resolved URL on the clipboard, including the scheme for a scheme-less link.
 Repeat with previews enabled and disabled, in nearby chat, private IMs and
 group conversations, using the available chat styles. Ordinary left clicks,
 text selection and the surrounding message menu remain unchanged.
+
+Also right-click a web hyperlink in an incoming IM toast while its
+conversation is closed. The same Open and Copy link actions are available
+through the shared `text_with_links` / `text_with_links_emoji` renderer,
+which also serves script dialogs, the notification center and the
+teleport-failed dialog.
