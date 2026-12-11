@@ -4401,8 +4401,10 @@ pub fn icon_toggle_sized(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, 
     sized_icon_button(ui, p, icon, tip, true, on, side)
 }
 
+pub(super) const SMALL_ICON_BUTTON_SIDE: f32 = 20.0;
+
 fn small_icon_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, on: bool) -> bool {
-    sized_icon_button(ui, p, icon, tip, enabled, on, 20.0)
+    sized_icon_button(ui, p, icon, tip, enabled, on, SMALL_ICON_BUTTON_SIDE)
 }
 
 fn sized_icon_button(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, enabled: bool, on: bool, side: f32) -> bool {
