@@ -266,8 +266,14 @@ struct Work {
     /// The submissions not seen finished yet, oldest first, each with its
     /// time; at most [`OUTSTANDING_MAX`]. Past it the last entry stands for
     /// every submission since its own: it takes the newest one's token and
-    /// keeps its own time, so that no unfinished work goes uncounted.
+    /// keeps its own time, so that no unfinished work goes uncounted. An
+    /// entry's time is the end of its `queue.submit` ([`Work::queued`]):
+    /// the GPU had the work no earlier, and a thread slow or paused in the
+    /// call is not the GPU finishing nothing.
     outstanding: std::collections::VecDeque<(Submission, Instant)>,
+    /// The token of the newest entry of [`Work::outstanding`] that is its
+    /// own submission's, not one that later submissions folded into.
+    pushed: u64,
     /// The start of the last wgpu call that handed over its news of
     /// finished work: a `queue.submit` the device took (which polls the
     /// device and runs the callbacks of the work done, wgpu-core 30
@@ -291,10 +297,23 @@ impl Work {
         self.submitted = Some((submission, now));
         if self.outstanding.len() < OUTSTANDING_MAX {
             self.outstanding.push_back((submission, now));
+            self.pushed = submission.token;
         } else if let Some(last) = self.outstanding.back_mut() {
             last.0 = submission;
         }
         submission
+    }
+
+    /// The `queue.submit` of `submission` returned at `now`: its entry, if
+    /// still its own, is timed from there. One folded into keeps the time
+    /// of the first submission it stands for.
+    fn queued(&mut self, submission: Submission, now: Instant) {
+        if self.pushed != submission.token {
+            return;
+        }
+        if let Some(entry) = self.outstanding.iter_mut().rev().find(|(s, _)| s.token == submission.token) {
+            entry.1 = entry.1.max(now);
+        }
     }
 
     /// A queue finishes its work in order: `submission` done, every earlier
@@ -438,8 +457,21 @@ impl DeviceLost {
         }
     }
 
-    /// wgpu just handed over its news of finished work, in a submit or a
-    /// poll that began at `began`: see [`Work::checked`].
+    /// The `queue.submit` of `submission` returned, its news of finished
+    /// work handed over if it began at `news` ([`Work::queued`],
+    /// [`Work::checked`]).
+    fn queued(&self, submission: Submission, news: Option<Instant>) {
+        let now = Instant::now();
+        if let Ok(mut w) = self.work.lock() {
+            w.queued(submission, now);
+            if let Some(began) = news {
+                w.checked = Some(w.checked.map_or(began, |c| c.max(began)));
+            }
+        }
+    }
+
+    /// wgpu just handed over its news of finished work, in a poll that
+    /// began at `began`: see [`Work::checked`].
     fn checked(&self, began: Instant) {
         if let Ok(mut w) = self.work.lock() {
             w.checked = Some(w.checked.map_or(began, |c| c.max(began)));
@@ -467,9 +499,10 @@ pub(crate) fn note_gpu_error() {
 }
 
 /// `queue.submit` noted for the line of a device loss: the submission is
-/// noted before the call, and the GPU's own news of its end marks it
-/// finished. Every submit of the render thread goes through it: the
-/// frame's, the journal's copies, a skipped frame's uploads. A submit
+/// noted before the call, its wait timed from the call's return, and the
+/// GPU's own news of its end marks it finished. Every submit of the
+/// render thread goes through it: the frame's, the journal's copies, a
+/// skipped frame's uploads. A submit
 /// with an error during it is no news of the work: wgpu-core 30 returns
 /// from a rejected one before it reads the GPU's progress (an error of
 /// another thread at the same time only skips one news).
@@ -483,9 +516,7 @@ pub fn submit_tracked(
     let errors = GPU_ERRORS.load(Ordering::Relaxed);
     let began = Instant::now();
     let index = queue.submit(commands);
-    if GPU_ERRORS.load(Ordering::Relaxed) == errors {
-        lost.checked(began);
-    }
+    lost.queued(submission, (GPU_ERRORS.load(Ordering::Relaxed) == errors).then_some(began));
     let lost = lost.clone();
     queue.on_submitted_work_done(move || lost.finished(submission));
     index
@@ -1216,6 +1247,39 @@ mod tests {
         w.finished(newest, t0 + ms(1302));
         assert!(w.outstanding.is_empty());
         assert!(w.at_loss(t0 + ms(1303)).ends_with(GPU_WORK_VERDICTS[0]));
+    }
+
+    /// A submission is timed from the end of its `queue.submit`: a thread
+    /// slow in the call, with nothing else for the GPU, is not a stall. One
+    /// folded into past the limit keeps the time of the first it stands
+    /// for.
+    #[test]
+    fn a_submission_is_timed_from_its_submit_s_end() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut w = Work::default();
+        // 0.6 s in the call, a poll at once, then a fault in the next one
+        let first = w.submitting(1, t0);
+        w.checked = Some(t0);
+        w.queued(first, t0 + ms(600));
+        w.checked = Some(t0 + ms(601));
+        let next = w.submitting(2, t0 + ms(602));
+        let line = w.at_loss(t0 + ms(603));
+        assert!(line.ends_with(GPU_WORK_VERDICTS[2]), "{line}");
+        // its own call returning is no time for an earlier entry
+        w.queued(next, t0 + ms(602));
+        assert_eq!(w.outstanding.front().map(|(_, at)| *at), Some(t0 + ms(600)));
+
+        let mut w = Work::default();
+        let sent: Vec<Submission> = (0..OUTSTANDING_MAX as u64).map(|i| w.submitting(i, t0)).collect();
+        let folded = w.submitting(100, t0 + ms(900));
+        w.queued(folded, t0 + ms(900));
+        w.finished(sent[OUTSTANDING_MAX - 2], t0 + ms(100));
+        assert_eq!(w.outstanding.len(), 1);
+        w.checked = Some(t0 + ms(950));
+        w.submitting(101, t0 + ms(950));
+        let line = w.at_loss(t0 + ms(951));
+        assert!(line.ends_with(GPU_WORK_VERDICTS[4]), "{line}");
     }
 
     /// A wait that timed out read the GPU's progress too; an error before
