@@ -33,10 +33,55 @@ pub(super) struct ChestFit {
     pub pecs: [Option<PecFit>; 2],
 }
 
+#[derive(Clone, Copy, Debug)]
+pub(super) struct SampledChestVert {
+    pub pos: [f32; 3],
+    pub joints: [u8; 4],
+    pub weights: [f32; 4],
+}
+
+#[derive(Clone, Debug, Default)]
+pub(super) struct SampledChestFace {
+    pub verts: Vec<SampledChestVert>,
+}
+
+/// Compact strided vertex samples extracted once off the main thread per
+/// `(mesh_uuid, lod)` so `fit_chest_surfaces` produces the exact same surface
+/// fit without re-decoding high-LOD meshes on the main thread.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SampledChestMesh {
+    pub faces: Vec<SampledChestFace>,
+}
+
+impl SampledChestMesh {
+    pub(super) fn from_faces(faces: &[MeshFace]) -> Self {
+        let faces = faces
+            .iter()
+            .map(|face| {
+                if face.positions.is_empty() || face.joints.len() != face.positions.len() || face.weights.len() != face.positions.len() {
+                    return SampledChestFace::default();
+                }
+                let stride = (face.positions.len() / 1600).max(1);
+                let mut verts = Vec::with_capacity(face.positions.len().div_ceil(stride));
+                for vi in (0..face.positions.len()).step_by(stride) {
+                    verts.push(SampledChestVert {
+                        pos: face.positions[vi],
+                        joints: face.joints[vi],
+                        weights: face.weights[vi],
+                    });
+                }
+                SampledChestFace { verts }
+            })
+            .collect();
+        Self { faces }
+    }
+}
+
 pub(super) struct ChestMeshInput<'a> {
     pub skin: &'a SkinInfo,
     pub bounds: &'a [JointBounds],
     pub faces: Option<&'a [MeshFace]>,
+    pub sampled: Option<&'a SampledChestMesh>,
     pub hidden_faces: u64,
 }
 
@@ -136,9 +181,9 @@ pub(super) fn fit_chest_surfaces<'a>(
 
     for input in meshes {
         bounds_fallback.push((input.skin, input.bounds));
-        let Some(faces) = input.faces else {
+        if input.sampled.is_none() && input.faces.is_none() {
             continue;
-        };
+        }
         let skin = input.skin;
         if skin.joint_names.is_empty() || skin.inverse_bind.is_empty() {
             continue;
@@ -175,51 +220,64 @@ pub(super) fn fit_chest_surfaces<'a>(
             })
             .collect();
 
-        for (fi, face) in faces.iter().enumerate() {
-            if !face_shown(input.hidden_faces, fi)
-                || face.positions.is_empty()
-                || face.joints.len() != face.positions.len()
-                || face.weights.len() != face.positions.len()
-            {
-                continue;
-            }
-            let stride = (face.positions.len() / 1600).max(1);
-            for vi in (0..face.positions.len()).step_by(stride) {
-                let joints = face.joints[vi];
-                let weights = face.weights[vi];
-                let mut w_sum = 0.0f32;
-                let mut w_body = 0.0f32;
-                let mut w_l = 0.0f32;
-                let mut w_r = 0.0f32;
-                for k in 0..4 {
-                    let w = weights[k];
-                    let j = joints[k] as usize;
-                    if w > 0.0 && j < n_joints {
-                        w_sum += w;
-                        if is_body[j] {
-                            w_body += w;
-                        }
-                        if is_l[j] {
-                            w_l += w;
-                        }
-                        if is_r[j] {
-                            w_r += w;
-                        }
+        let mut sample_vert = |raw_pos: [f32; 3], joints: [u8; 4], weights: [f32; 4]| {
+            let mut w_sum = 0.0f32;
+            let mut w_body = 0.0f32;
+            let mut w_l = 0.0f32;
+            let mut w_r = 0.0f32;
+            for k in 0..4 {
+                let w = weights[k];
+                let j = joints[k] as usize;
+                if w > 0.0 && j < n_joints {
+                    w_sum += w;
+                    if is_body[j] {
+                        w_body += w;
+                    }
+                    if is_l[j] {
+                        w_l += w;
+                    }
+                    if is_r[j] {
+                        w_r += w;
                     }
                 }
-                if w_sum <= 1e-4 || (w_body / w_sum) < 0.35 {
+            }
+            if w_sum <= 1e-4 || (w_body / w_sum) < 0.35 {
+                return;
+            }
+            let raw = Vec3::from_array(raw_pos);
+            let mut p_skel = Vec3::ZERO;
+            for k in 0..4 {
+                let w = weights[k];
+                let j = joints[k] as usize;
+                if w > 0.0 && j < n_joints {
+                    p_skel += transforms[j].transform_point3(raw) * (w / w_sum);
+                }
+            }
+            push_sample(p_skel, w_l / w_sum, w_r / w_sum);
+        };
+
+        if let Some(sampled) = input.sampled {
+            for (fi, face) in sampled.faces.iter().enumerate() {
+                if !face_shown(input.hidden_faces, fi) || face.verts.is_empty() {
                     continue;
                 }
-                let raw = Vec3::from_array(face.positions[vi]);
-                let mut p_skel = Vec3::ZERO;
-                for k in 0..4 {
-                    let w = weights[k];
-                    let j = joints[k] as usize;
-                    if w > 0.0 && j < n_joints {
-                        p_skel += transforms[j].transform_point3(raw) * (w / w_sum);
-                    }
+                for v in &face.verts {
+                    sample_vert(v.pos, v.joints, v.weights);
                 }
-                push_sample(p_skel, w_l / w_sum, w_r / w_sum);
+            }
+        } else if let Some(faces) = input.faces {
+            for (fi, face) in faces.iter().enumerate() {
+                if !face_shown(input.hidden_faces, fi)
+                    || face.positions.is_empty()
+                    || face.joints.len() != face.positions.len()
+                    || face.weights.len() != face.positions.len()
+                {
+                    continue;
+                }
+                let stride = (face.positions.len() / 1600).max(1);
+                for vi in (0..face.positions.len()).step_by(stride) {
+                    sample_vert(face.positions[vi], face.joints[vi], face.weights[vi]);
+                }
             }
         }
     }
@@ -980,6 +1038,7 @@ mod tests {
                 skin: &addon_skin,
                 bounds: &[],
                 faces: Some(&faces),
+                sampled: None,
                 hidden_faces: 0,
             }),
             None,
@@ -1085,6 +1144,7 @@ mod tests {
                 skin: &skin,
                 bounds: &[],
                 faces: Some(&faces),
+                sampled: None,
                 hidden_faces: 0,
             }),
             None,
@@ -1097,6 +1157,30 @@ mod tests {
             fitted_top_z <= actual_top_z + 0.014,
             "collarbone pec weight bleed must NOT balloon fitted breast dome high above actual upper slope: fitted_top={fitted_top_z:.4}, actual_top={actual_top_z:.4}"
         );
+
+        // Pre-sampled chest meshes must produce the exact same ChestFit as raw faces.
+        let sampled = SampledChestMesh::from_faces(&faces);
+        let fit_sampled = fit_chest_surfaces(
+            &hair,
+            rig,
+            &neutral,
+            std::iter::once(ChestMeshInput {
+                skin: &skin,
+                bounds: &[],
+                faces: None,
+                sampled: Some(&sampled),
+                hidden_faces: 0,
+            }),
+            None,
+        );
+        assert_eq!(fit_sampled.wall.map(|w| (w.offset, w.radii)), fit.wall.map(|w| (w.offset, w.radii)));
+        for side in 0..2 {
+            assert_eq!(
+                fit_sampled.pecs[side].map(|p| (p.offset, p.radii)),
+                fit.pecs[side].map(|p| (p.offset, p.radii)),
+                "sampled chest fit must match raw face fit bit-for-bit on side {side}"
+            );
+        }
 
         // Back hair anywhere behind or inside the chest (`x <= +0.09 m`) must get STRICTLY 0.0
         // front_lock and side_with_rest so it can NEVER be warped forward through the body!

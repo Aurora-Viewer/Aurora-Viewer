@@ -2391,7 +2391,7 @@ impl HairPhysics {
 /// One response per connected sheet, including duplicated vertices along UV/material seams.
 /// Positions are in mesh rest space and are shared by all instances of this LOD.
 pub(super) fn hair_card_responses(faces: &[Option<super::picking::PickFace>]) -> Vec<Vec<u8>> {
-    use std::collections::HashMap;
+    use crate::fast_hash::FastMap;
     fn root(parents: &mut [usize], mut i: usize) -> usize {
         while parents[i] != i {
             parents[i] = parents[parents[i]];
@@ -2399,18 +2399,21 @@ pub(super) fn hair_card_responses(faces: &[Option<super::picking::PickFace>]) ->
         }
         i
     }
+    let total_verts: usize = faces.iter().flatten().map(|f| f.positions.len()).sum();
+    let total_tris: usize = faces.iter().flatten().map(|f| f.indices.len() / 3).sum();
     // Connect sheets across manifold edges, including UV/material seams. A single
     // coincident point or a fan of edges at the scalp does not join the loose tips.
-    let mut parents = Vec::new();
-    let mut triangles = Vec::new();
-    let mut edges = HashMap::<(usize, usize), (usize, usize, u32)>::new();
-    let mut coincident = HashMap::<[usize; 3], usize>::new();
-    let mut points = Vec::new();
-    let mut welded = HashMap::new();
+    let mut parents = Vec::with_capacity(total_tris);
+    let mut triangles = Vec::with_capacity(total_tris);
+    let mut edges = FastMap::<(usize, usize), (usize, usize, u32)>::with_capacity_and_hasher(total_tris * 2, Default::default());
+    let mut coincident = FastMap::<[usize; 3], usize>::with_capacity_and_hasher(total_tris, Default::default());
+    let mut points = Vec::with_capacity(total_verts);
+    let mut welded = FastMap::with_capacity_and_hasher(total_verts, Default::default());
     let mut face_ids = Vec::with_capacity(faces.len());
     for face in faces {
         let mut ids = Vec::new();
         if let Some(face) = face {
+            ids.reserve(face.positions.len());
             for p in &face.positions {
                 let key = p.map(|x| if x == 0.0 { 0 } else { x.to_bits() });
                 ids.push(*welded.entry(key).or_insert_with(|| {
@@ -2460,7 +2463,7 @@ pub(super) fn hair_card_responses(faces: &[Option<super::picking::PickFace>]) ->
             parents[b] = a;
         }
     }
-    let mut bounds = HashMap::new();
+    let mut bounds = FastMap::default();
     for (i, tri) in triangles.iter().enumerate() {
         let (lo, hi) = bounds.entry(root(&mut parents, i)).or_insert((points[tri[0]], points[tri[0]]));
         for &v in tri {
@@ -4682,6 +4685,7 @@ mod tests {
                 skin: &body_skin,
                 bounds: &[],
                 faces: Some(&body_faces),
+                sampled: None,
                 hidden_faces: 0,
             }),
             None,
@@ -5036,6 +5040,7 @@ mod tests {
                 skin: &body_skin,
                 bounds: &[],
                 faces: Some(&body_faces),
+                sampled: None,
                 hidden_faces: 0,
             }),
             None,
