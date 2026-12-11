@@ -2,7 +2,8 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llinventory/llfoldertype.cpp, newview/llinventorybridge.cpp,
 //   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
-//   newview/llinventoryfunctions.cpp, newview/llinventorypanel.cpp,
+//   newview/llinventoryfunctions.cpp, newview/llinventoryobserver.cpp,
+//   newview/llinventoryobserver.h, newview/llinventorypanel.cpp,
 //   newview/llinventorypanel.h, newview/llpanelmaininventory.cpp,
 //   newview/llpanelmaininventory.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
@@ -337,7 +338,12 @@ pub fn picker_order(ctx: &egui::Context, inv: &Inventory) -> std::sync::Arc<Pick
     // A flattened selector still keeps the user's items before Library.
     let ranks = [false, true]
         .into_iter()
-        .flat_map(|library| view.entries.iter().filter(move |entry| entry.library == library))
+        .flat_map(|library| {
+            view.order
+                .iter()
+                .filter_map(|id| view.entries.get(id))
+                .filter(move |entry| entry.library == library)
+        })
         .enumerate()
         .map(|(rank, entry)| (entry.id, rank))
         .collect();
@@ -416,11 +422,35 @@ impl Default for Filters {
         }
     }
 }
+/// The Worn tab (`tab` 3 of the inventory window).
+pub(super) const WORN_TAB: usize = 3;
+
 impl Filters {
+    /// A tab's own filters before any change: the defaults, but the Worn tab
+    /// leaves the links out, as the Legacy Viewer's Worn panel filters with
+    /// `FILTERLINK_EXCLUDE_LINKS` (LLPanelMainInventory::postBuild,
+    /// indra/newview/llpanelmaininventory.cpp; #5100). Choosing Include or
+    /// Only there shows them, and Clear returns to this.
+    pub fn for_tab(tab: usize) -> Self {
+        let mut filters = Self::default();
+        if tab == WORN_TAB {
+            filters.links = Links::Exclude;
+        }
+        filters
+    }
+
+    /// Something filters the main inventory tab's list.
     pub fn active(&self) -> bool {
+        self.active_in(0)
+    }
+
+    /// Something filters `tab`'s list beyond its own defaults
+    /// ([`Filters::for_tab`]): the Worn tab leaving links out is not a
+    /// filter the user set.
+    pub fn active_in(&self, tab: usize) -> bool {
         self.types != u32::MAX
             || self.permissions != 0
-            || self.links != Links::Include
+            || self.links != Self::for_tab(tab).links
             || self.creator != Creator::All
             || self.age != Age::Any
             || self.always_folders
@@ -461,6 +491,11 @@ pub struct InventoryPreferences {
     /// Received, Recent, Worn and Favorites keep their own finder defaults.
     /// The existing filter_defaults setting remains the main inventory's.
     pub tab_filter_defaults: [Filters; 4],
+    /// Which of `tab_filter_defaults` were saved on purpose (Keep by
+    /// default, or Recent's own memory); `false` for settings from before
+    /// it, which load as untouched. An untouched tab starts from its own
+    /// defaults (`start_filters`), the Worn tab without links.
+    pub tab_filters_saved: [bool; 4],
     pub last_logout: i64,
     /// How far back the Recent tab goes, in hours; 0: since the last logout.
     /// The Recent Items panel's own filter keeps its "Since Logoff" or its
@@ -539,6 +574,7 @@ impl Default for InventoryPreferences {
             double_click_add_clothes: false,
             filter_defaults: Filters::default(),
             tab_filter_defaults: Default::default(),
+            tab_filters_saved: [false; 4],
             last_logout: 0,
             recent_hours: 0,
             warn_task_move: true,
@@ -862,10 +898,28 @@ impl InventoryPreferences {
         }
     }
 
+    /// The filters a tab starts from: the ones saved for it (Keep by
+    /// default, Recent's memory). A Worn slot never saved on purpose (new,
+    /// reset, or from settings before the saved marker) leaves links out,
+    /// its own default ([`Filters::for_tab`]), and keeps its other fields:
+    /// Include there was only the plain default, never a choice to show
+    /// links on Worn.
+    pub(super) fn start_filters(&self, tab: usize) -> Filters {
+        let mut filters = self.filters_for(tab).clone();
+        let marked = tab > 0 && self.tab_filters_saved[tab.min(4) - 1];
+        if tab == WORN_TAB && !marked && filters.links == Links::Include {
+            filters.links = Filters::for_tab(WORN_TAB).links;
+        }
+        filters
+    }
+
+    /// A tab's saved filters, to change: marked saved, so that what is
+    /// written there is kept even when it equals the plain defaults.
     pub(super) fn filters_for_mut(&mut self, tab: usize) -> &mut Filters {
         if tab == 0 {
             &mut self.filter_defaults
         } else {
+            self.tab_filters_saved[tab.min(4) - 1] = true;
             &mut self.tab_filter_defaults[tab.min(4) - 1]
         }
     }
@@ -990,18 +1044,66 @@ impl SortContext {
     }
 }
 
+/// What a folder's entry and the scopes read from it: a change of parent,
+/// type or Library flag moves whole branches (Trash, outfits, Library),
+/// so the view is built again; a new name or star changes its entry only.
+#[derive(Clone, PartialEq)]
+struct FolderShape {
+    parent: Uuid,
+    kind: i32,
+    library: bool,
+    name: String,
+    favorite: bool,
+}
+
+impl FolderShape {
+    fn of(f: &crate::world::inventory::Folder) -> Self {
+        Self {
+            parent: f.info.parent,
+            kind: f.info.type_default,
+            library: f.library,
+            name: f.info.name.clone(),
+            favorite: f.info.favorite,
+        }
+    }
+}
+
+/// Item changes the view follows one by one (`ViewCache::update`); past
+/// this many it sorts everything again.
+const UPDATE_MAX: usize = 4096;
+
+/// Up to this many entries move one by one in the order; more are merged in
+/// one pass.
+const FEW: usize = 16;
+
 #[derive(Default)]
 pub struct ViewCache {
-    version: Option<(Uuid, Uuid, u64, Sort, &'static str, u64)>,
+    /// What the order was built for: the roots, the sort, the language and
+    /// the sort context. The inventory's generation is followed apart
+    /// (`generation`), each change of it by the records it changed.
+    basis: Option<(Uuid, Uuid, Sort, &'static str, u64)>,
+    generation: Option<u64>,
     context: SortContext,
-    entries: Vec<Entry>,
+    /// Every folder and item, by id.
+    entries: IdMap<Entry>,
+    /// Every entry, sorted (`compare`).
+    order: Vec<Uuid>,
     children: IdMap<Vec<Uuid>>,
     result_children: IdMap<Vec<Uuid>>,
     folders: IdSet,
+    /// Each folder as the entries were built from it (`update`).
+    shapes: IdMap<FolderShape>,
+    /// The item journal's revision the entries follow (`Items::changed_since`).
+    items_revision: u64,
+    /// The folders in the Trash and in the outfit folders (`within`).
+    trash: IdSet,
+    outfits: IdSet,
+    /// Each folder's newest direct item.
+    newest: IdMap<i64>,
     /// A folder's date: its newest descendant's (see `prepare`).
     folder_dates: IdMap<i64>,
     revision: u64,
-    /// Bumped by every rebuild of the sorted entries (`prepare`).
+    /// Bumped at every change of the inventory or of the order (`prepare`).
     built: u64,
     query: Option<Query>,
     pub results: Vec<Uuid>,
@@ -1030,93 +1132,155 @@ impl ViewCache {
         self.context = context;
     }
 
+    /// Bring the sorted entries up to date with the inventory. A change of
+    /// the inventory is followed from the records it changed, like the
+    /// Second Life viewer's inventory panels, which only add, move or
+    /// remove the items an LLInventoryObserver names
+    /// (LLInventoryPanel::itemChanged, indra/newview/llinventorypanel.cpp):
+    /// each wear or detach of an account of 17,000 folders and 300,000
+    /// items rebuilt and sorted every entry, one frame of 100 to 200 ms.
+    /// Everything is built again when folders moved, appeared or went (the
+    /// Trash, outfit and Library scopes follow them), for a new sort or
+    /// language, or when too many records changed to follow.
     pub fn prepare(&mut self, inv: &Inventory, sort: Sort) {
         let context = match sort.column {
             Some(SortColumn::Creator | SortColumn::Worn) => self.context.fingerprint,
             _ => 0,
         };
-        let version = (inv.root, inv.lib_root, inv.generation, sort, aurora_i18n::language(), context);
-        if self.version == Some(version) {
+        let basis = (inv.root, inv.lib_root, sort, aurora_i18n::language(), context);
+        if self.basis == Some(basis) && self.generation == Some(inv.generation) {
             return;
         }
+        if self.basis == Some(basis) {
+            if !self.update(inv, sort) {
+                self.rebuild(inv, sort);
+            }
+        } else if self
+            .basis
+            .is_some_and(|(root, library, _, language, _)| (root, library, language) == (basis.0, basis.1, basis.3))
+            && self.generation == Some(inv.generation)
+        {
+            // another sort of the same entries
+            self.sort_all(inv, sort);
+        } else {
+            self.rebuild(inv, sort);
+        }
+        self.basis = Some(basis);
+        self.generation = Some(inv.generation);
+        // the plain tree reads the folders' states too: it lists again at
+        // every change
+        self.built = self.built.wrapping_add(1);
+    }
+
+    /// The entry of a folder, sort keys apart.
+    fn folder_entry(&self, inv: &Inventory, id: Uuid, f: &crate::world::inventory::Folder) -> Entry {
+        let kind = f.info.type_default;
+        // FT_OUTFIT, merchant folders, obsolete outbox and ensembles are
+        // ordinary editable folders, despite having a nonnegative type.
+        // 100: OpenSim's My Suitcase (FT_MY_SUITCASE, a protected
+        // folder in llfoldertype.cpp), with the other system folders
+        let protected = matches!(kind, 0..=3 | 5..=7 | 8 | 10 | 13 | 15 | 16 | 20 | 21 | 23 | 46 | 48 | 49 | 50 | 52 | 56 | 57 | 100);
+        let group = if id == inv.lib_root {
+            4
+        } else if kind == 14 {
+            1
+        } else if protected {
+            0
+        } else {
+            2
+        };
+        Entry {
+            id,
+            parent: f.info.parent,
+            name: folder_name(inv, id).to_lowercase(),
+            desc: String::new(),
+            // dated from its items (`date_folders`)
+            date: self.folder_dates.get(&id).copied().unwrap_or(0),
+            group,
+            folder: true,
+            trash: self.trash.contains(&id),
+            outfit: self.outfits.contains(&id),
+            library: rules::library(inv, id),
+            key: String::new(),
+            rank: 0,
+        }
+    }
+
+    /// The entry of an item, sort keys apart: it is where its folder is.
+    fn item_entry(&self, inv: &Inventory, id: Uuid, it: &aurora_net::inventory::InvItem) -> Entry {
+        Entry {
+            id,
+            parent: it.parent,
+            name: it.name.to_lowercase(),
+            desc: it.desc.to_lowercase(),
+            date: it.created_at,
+            group: 3,
+            folder: false,
+            trash: self.trash.contains(&it.parent),
+            outfit: self.outfits.contains(&it.parent),
+            library: rules::library(inv, id),
+            key: String::new(),
+            rank: 0,
+        }
+    }
+
+    /// What a column sorts `e` by (`Entry::key`, `Entry::rank`).
+    fn sort_key(&self, inv: &Inventory, column: SortColumn, e: &mut Entry) {
+        e.key.clear();
+        e.rank = 0;
+        if e.folder {
+            // a folder counts what it holds, once loaded
+            if column == SortColumn::Count
+                && let Some(f) = inv.folders.get(&e.id)
+                && f.state == crate::world::inventory::FetchState::Fetched
+            {
+                e.rank = 1 + (f.items.len() + f.children.len()) as u32;
+            }
+            return;
+        }
+        match column {
+            SortColumn::Kind => e.key = super::aurora::rows::kind_name(inv, e.id).to_lowercase(),
+            SortColumn::Description => e.key.clone_from(&e.desc),
+            SortColumn::Rights => e.rank = rights_rank(inv, e.id),
+            SortColumn::Creator => {
+                let name = inv.items.get(&e.id).filter(|it| it.asset_type != 25).and_then(|it| {
+                    self.context
+                        .creators
+                        .get(&super::aurora::rows::creator_key(inv, it))
+                        .cloned()
+                        .flatten()
+                });
+                e.rank = u32::from(name.is_none());
+                e.key = name.unwrap_or_default().to_lowercase();
+            }
+            SortColumn::Worn => {
+                let original = rules::original(inv, e.id).unwrap_or(e.id);
+                e.rank = u32::from(self.context.worn.contains(&original));
+            }
+            SortColumn::Count => {}
+        }
+    }
+
+    /// Build every entry again, then sort them.
+    fn rebuild(&mut self, inv: &Inventory, sort: Sort) {
         // Trash and outfits by folder, once each; an item is where its folder is.
         let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
-        let trash = within(inv, &roots(&[14]));
-        let outfits = within(inv, &roots(&[46, 48]));
-        let metadata = |id: Uuid, parent, name, desc, date, group, folder: bool| {
-            let at = if folder { id } else { parent };
-            Entry {
-                id,
-                parent,
-                name,
-                desc,
-                date,
-                group,
-                folder,
-                trash: trash.contains(&at),
-                outfit: outfits.contains(&at),
-                library: rules::library(inv, id),
-                key: String::new(),
-                rank: 0,
-            }
-        };
-        self.entries = inv
-            .folders
-            .par_iter()
-            .map(|(id, f)| {
-                let kind = f.info.type_default;
-                // FT_OUTFIT, merchant folders, obsolete outbox and ensembles are
-                // ordinary editable folders, despite having a nonnegative type.
-                // 100: OpenSim's My Suitcase (FT_MY_SUITCASE, a protected
-                // folder in llfoldertype.cpp), with the other system folders
-                let protected =
-                    matches!(kind, 0..=3 | 5..=7 | 8 | 10 | 13 | 15 | 16 | 20 | 21 | 23 | 46 | 48 | 49 | 50 | 52 | 56 | 57 | 100);
-                let group = if *id == inv.lib_root {
-                    4
-                } else if kind == 14 {
-                    1
-                } else if protected {
-                    0
-                } else {
-                    2
-                };
-                // dated below, from their items
-                metadata(
-                    *id,
-                    f.info.parent,
-                    folder_name(inv, *id).to_lowercase(),
-                    String::new(),
-                    0,
-                    group,
-                    true,
-                )
-            })
-            .chain(inv.items.par_iter().map(|(id, it)| {
-                metadata(
-                    *id,
-                    it.parent,
-                    it.name.to_lowercase(),
-                    it.desc.to_lowercase(),
-                    it.created_at,
-                    3,
-                    false,
-                )
-            }))
-            .collect();
+        self.trash = within(inv, &roots(&[14]));
+        self.outfits = within(inv, &roots(&[46, 48]));
         // A folder has no server creation date: the Legacy Viewer uses its
         // newest descendant. Each folder's newest item climbs its ancestors
         // until one is already as new (they are then all as new above it).
         // The bound also stops malformed parent cycles.
         let mut newest: IdMap<i64> = IdMap::default();
-        for entry in self.entries.iter().filter(|e| !e.folder && inv.folders.contains_key(&e.parent)) {
+        for it in inv.items.values().filter(|it| inv.folders.contains_key(&it.parent)) {
             newest
-                .entry(entry.parent)
-                .and_modify(|d| *d = (*d).max(entry.date))
-                .or_insert(entry.date);
+                .entry(it.parent)
+                .and_modify(|d| *d = (*d).max(it.created_at))
+                .or_insert(it.created_at);
         }
         let mut dates: IdMap<i64> = IdMap::default();
-        for (folder, date) in newest {
-            let mut id = folder;
+        for (folder, date) in &newest {
+            let (mut id, date) = (*folder, *date);
             for _ in 0..=inv.folders.len() {
                 let Some(f) = inv.folders.get(&id) else { break };
                 match dates.get_mut(&id) {
@@ -1129,61 +1293,396 @@ impl ViewCache {
                 id = f.info.parent;
             }
         }
-        for entry in self.entries.iter_mut().filter(|e| e.folder) {
-            entry.date = dates.get(&entry.id).copied().unwrap_or(0);
-        }
+        self.newest = newest;
         self.folder_dates = dates;
-        if let Some(column) = sort.column {
-            let context = &self.context;
-            self.entries.par_iter_mut().for_each(|e| {
-                if e.folder {
-                    // a folder counts what it holds, once loaded
-                    if column == SortColumn::Count
-                        && let Some(f) = inv.folders.get(&e.id)
-                        && f.state == crate::world::inventory::FetchState::Fetched
-                    {
-                        e.rank = 1 + (f.items.len() + f.children.len()) as u32;
-                    }
-                    return;
-                }
-                match column {
-                    SortColumn::Kind => e.key = super::aurora::rows::kind_name(inv, e.id).to_lowercase(),
-                    SortColumn::Description => e.key.clone_from(&e.desc),
-                    SortColumn::Rights => e.rank = rights_rank(inv, e.id),
-                    SortColumn::Creator => {
-                        let name = inv
-                            .items
-                            .get(&e.id)
-                            .filter(|it| it.asset_type != 25)
-                            .and_then(|it| context.creators.get(&super::aurora::rows::creator_key(inv, it)).cloned().flatten());
-                        e.rank = u32::from(name.is_none());
-                        e.key = name.unwrap_or_default().to_lowercase();
-                    }
-                    SortColumn::Worn => {
-                        let original = rules::original(inv, e.id).unwrap_or(e.id);
-                        e.rank = u32::from(context.worn.contains(&original));
-                    }
-                    SortColumn::Count => {}
-                }
-            });
-        }
-        self.entries.par_sort_unstable_by(|a, b| compare(a, b, sort));
+        let this = &*self;
+        let list: Vec<Entry> = inv
+            .folders
+            .par_iter()
+            .map(|(id, f)| this.folder_entry(inv, *id, f))
+            .chain(inv.items.par_iter().map(|(id, it)| this.item_entry(inv, *id, it)))
+            .collect();
+        self.shapes = inv.folders.iter().map(|(id, f)| (*id, FolderShape::of(f))).collect();
         self.folders = inv.folders.keys().copied().collect();
+        self.items_revision = inv.items.revision();
+        self.entries = IdMap::default();
+        self.order_entries(inv, sort, list);
+    }
+
+    /// Sort every entry, and list each folder's children in that order.
+    fn sort_all(&mut self, inv: &Inventory, sort: Sort) {
+        let list = std::mem::take(&mut self.entries).into_values().collect();
+        self.order_entries(inv, sort, list);
+    }
+
+    /// Sort `list` by `sort` and make it the entries: the order, each
+    /// folder's children and the index by id. The list is sorted where it
+    /// lies, then indexed: sorting through the index was twice as slow.
+    fn order_entries(&mut self, inv: &Inventory, sort: Sort, mut list: Vec<Entry>) {
+        if let Some(column) = sort.column {
+            let this = &*self;
+            list.par_iter_mut().for_each(|e| this.sort_key(inv, column, e));
+        }
+        list.par_sort_unstable_by(|a, b| compare(a, b, sort));
+        self.order = list.iter().map(|e| e.id).collect();
         // Keep the lists' memory: a folder gone keeps an empty list.
         self.children.values_mut().for_each(Vec::clear);
-        for entry in &self.entries {
-            self.children.entry(entry.parent).or_default().push(entry.id);
+        for e in &list {
+            self.children.entry(e.parent).or_default().push(e.id);
         }
-        // The library stays last, without modifying its server parent or
-        // re-sorting the system folders alphabetically with ordinary folders.
+        let mut entries = std::mem::take(&mut self.entries);
+        entries.clear();
+        entries.reserve(list.len());
+        entries.extend(list.into_iter().map(|e| (e.id, e)));
+        self.entries = entries;
+        self.library_last(inv);
+        self.query = None;
+    }
+
+    /// The library stays last, without modifying its server parent or
+    /// re-sorting the system folders alphabetically with ordinary folders.
+    fn library_last(&mut self, inv: &Inventory) {
         if !inv.lib_root.is_nil() && inv.lib_root != inv.root && inv.folders.contains_key(&inv.lib_root) {
             let root = self.children.entry(inv.root).or_default();
             root.retain(|id| *id != inv.lib_root);
             root.push(inv.lib_root);
         }
-        self.version = Some(version);
-        self.built = self.built.wrapping_add(1);
+    }
+
+    /// Follow the items the inventory wrote since the last call, and the
+    /// folders renamed or starred: each changed entry leaves its place and
+    /// takes its new one, and the folders that held it are dated again.
+    /// False when it cannot: the order is then built again (`rebuild`).
+    fn update(&mut self, inv: &Inventory, sort: Sort) -> bool {
+        // A sort by type, rights, creator or worn reads a link's original,
+        // or a folder's contents: those change with records it does not
+        // name.
+        if matches!(
+            sort.column,
+            Some(SortColumn::Kind | SortColumn::Rights | SortColumn::Creator | SortColumn::Worn | SortColumn::Count)
+        ) {
+            return false;
+        }
+        let Some(changed) = inv.items.changed_since(self.items_revision) else {
+            return false;
+        };
+        let mut items = IdSet::default();
+        for id in changed {
+            items.insert(id);
+            if items.len() > UPDATE_MAX {
+                return false;
+            }
+        }
+        // Folders added (a load's replies, a delivery) or taken away are
+        // followed like items; a folder that moved, or changed its kind,
+        // changes what its whole subtree is (Trash, outfits, Library).
+        let mut added = Vec::new();
+        let mut renamed = Vec::new();
+        let mut starred = false;
+        for (id, f) in &inv.folders {
+            let Some(shape) = self.shapes.get(id) else {
+                // a new Trash or outfit root moves whole subtrees
+                if matches!(f.info.type_default, 14 | 46 | 48) {
+                    return false;
+                }
+                added.push(*id);
+                continue;
+            };
+            if shape.parent != f.info.parent || shape.kind != f.info.type_default || shape.library != f.library {
+                return false;
+            }
+            if shape.name != f.info.name {
+                renamed.push(*id);
+            } else if shape.favorite != f.info.favorite {
+                starred = true;
+            }
+        }
+        let removed: Vec<Uuid> = if inv.folders.len() == self.shapes.len() + added.len() {
+            Vec::new()
+        } else {
+            self.shapes.keys().filter(|id| !inv.folders.contains_key(id)).copied().collect()
+        };
+        if items.len() + added.len() + removed.len() > UPDATE_MAX {
+            return false;
+        }
+        // an item id that is a folder's too would be two entries
+        if items
+            .iter()
+            .any(|id| inv.folders.contains_key(id) || self.entries.get(id).is_some_and(|e| e.folder))
+        {
+            return false;
+        }
+        self.items_revision = inv.items.revision();
+        if !added.is_empty() || !removed.is_empty() {
+            self.follow_folders(inv, &added, &removed);
+        }
+        let mut touched = IdSet::default();
+        for id in &removed {
+            touched.extend(self.shapes.remove(id).map(|shape| shape.parent));
+        }
+        touched.extend(added.iter().copied());
+        for id in &renamed {
+            if let Some(f) = inv.folders.get(id) {
+                self.shapes.insert(*id, FolderShape::of(f));
+            }
+        }
+        if starred {
+            for (id, f) in &inv.folders {
+                if let Some(shape) = self.shapes.get_mut(id) {
+                    shape.favorite = f.info.favorite;
+                }
+            }
+        }
+        if items.is_empty() && renamed.is_empty() && added.is_empty() && removed.is_empty() {
+            // nothing listed changed (fetch states, versions): the results
+            // stay, unless a star changed which folders Favorites shows
+            if starred {
+                self.query = None;
+            }
+            return true;
+        }
+        let mut changes: Vec<(Uuid, Option<Entry>)> = Vec::with_capacity(items.len() + renamed.len() + added.len() + removed.len());
+        for id in items {
+            let new = inv.items.get(&id).map(|it| self.item_entry(inv, id, it));
+            match (self.entries.get(&id), &new) {
+                (None, None) => continue,
+                (old, new) => {
+                    touched.extend(old.map(|e| e.parent));
+                    touched.extend(new.as_ref().map(|e| e.parent));
+                }
+            }
+            changes.push((id, new));
+        }
+        for id in renamed.into_iter().chain(added) {
+            let Some(f) = inv.folders.get(&id) else { continue };
+            changes.push((id, Some(self.folder_entry(inv, id, f))));
+        }
+        changes.extend(removed.into_iter().map(|id| (id, None)));
+        let moving: Vec<Uuid> = changes.iter().map(|(id, _)| *id).collect();
+        self.unlist(&moving, sort);
+        for (id, entry) in changes {
+            match entry {
+                Some(mut entry) => {
+                    if let Some(column) = sort.column {
+                        self.sort_key(inv, column, &mut entry);
+                    }
+                    self.entries.insert(id, entry);
+                }
+                None => {
+                    self.entries.remove(&id);
+                }
+            }
+        }
+        let listed: Vec<Uuid> = moving.into_iter().filter(|id| self.entries.contains_key(id)).collect();
+        self.list(&listed, sort);
+        // the folders' dates, from the folders that lost or gained an item;
+        // a folder whose date changed moves (the date sorts, or breaks the
+        // ties of equal names)
+        let Some(redated) = self.date_folders(inv, touched) else {
+            return false;
+        };
+        // A folder above several of them is dated once for each: it leaves
+        // its place and takes its new one once.
+        let mut ids: Vec<Uuid> = redated
+            .iter()
+            .map(|(id, _)| *id)
+            .filter(|id| self.entries.contains_key(id))
+            .collect();
+        ids.sort_unstable();
+        ids.dedup();
+        self.unlist(&ids, sort);
+        for (id, date) in redated {
+            if let Some(e) = self.entries.get_mut(&id) {
+                e.date = date;
+            }
+        }
+        self.list(&ids, sort);
+        self.library_last(inv);
         self.query = None;
+        true
+    }
+
+    /// The folder sets of folders added and taken away, before their
+    /// entries are listed: a new folder is in the Trash or an outfit folder
+    /// when its parent is (parents added in the same batch included).
+    fn follow_folders(&mut self, inv: &Inventory, added: &[Uuid], removed: &[Uuid]) {
+        for id in removed {
+            self.children.remove(id);
+            self.folders.remove(id);
+            self.trash.remove(id);
+            self.outfits.remove(id);
+            self.newest.remove(id);
+            self.folder_dates.remove(id);
+        }
+        let new: IdSet = added.iter().copied().collect();
+        // Each new folder climbs its new ancestors to a known one; bounded
+        // by the batch, so a parent cycle among them ends there.
+        let within = |set: &IdSet, start: Uuid| {
+            let mut id = start;
+            for _ in 0..=new.len() {
+                let Some(parent) = inv.folders.get(&id).map(|f| f.info.parent) else {
+                    return false;
+                };
+                if set.contains(&parent) {
+                    return true;
+                }
+                if !new.contains(&parent) {
+                    return false;
+                }
+                id = parent;
+            }
+            false
+        };
+        let trash: Vec<Uuid> = added.iter().copied().filter(|id| within(&self.trash, *id)).collect();
+        let outfits: Vec<Uuid> = added.iter().copied().filter(|id| within(&self.outfits, *id)).collect();
+        self.trash.extend(trash);
+        self.outfits.extend(outfits);
+        for id in added {
+            if let Some(f) = inv.folders.get(id) {
+                self.shapes.insert(*id, FolderShape::of(f));
+            }
+            self.folders.insert(*id);
+        }
+    }
+
+    /// Where `id` sorts among `ids` (sorted), by its current entry.
+    fn place(&self, ids: &[Uuid], id: Uuid, sort: Sort) -> Result<usize, usize> {
+        let Some(entry) = self.entries.get(&id) else {
+            return Err(ids.len());
+        };
+        ids.binary_search_by(|other| match self.entries.get(other) {
+            Some(other) => compare(other, entry, sort),
+            None => Ordering::Less,
+        })
+    }
+
+    /// Take `ids` out of the order and of their folders' lists, found by
+    /// their current entries (a few), or by a pass over the order.
+    fn unlist(&mut self, ids: &[Uuid], sort: Sort) {
+        if ids.is_empty() {
+            return;
+        }
+        let gone: IdSet = ids.iter().copied().collect();
+        let mut order = std::mem::take(&mut self.order);
+        if ids.len() <= FEW {
+            for id in ids {
+                match self.place(&order, *id, sort) {
+                    Ok(at) if order[at] == *id => {
+                        order.remove(at);
+                    }
+                    _ => order.retain(|other| other != id),
+                }
+            }
+        } else {
+            order.retain(|id| !gone.contains(id));
+        }
+        self.order = order;
+        let parents: IdSet = ids.iter().filter_map(|id| self.entries.get(id)).map(|e| e.parent).collect();
+        for parent in parents {
+            if let Some(list) = self.children.get_mut(&parent) {
+                list.retain(|id| !gone.contains(id));
+            }
+        }
+    }
+
+    /// Put `ids` in the order and in their folders' lists, by their current
+    /// entries: one by one (a few), or merged in one pass over the order.
+    fn list(&mut self, ids: &[Uuid], sort: Sort) {
+        if ids.is_empty() {
+            return;
+        }
+        let mut sorted: Vec<Uuid> = ids.to_vec();
+        sorted.sort_unstable_by(|a, b| compare(&self.entries[a], &self.entries[b], sort));
+        let order = std::mem::take(&mut self.order);
+        self.order = if ids.len() <= FEW {
+            let mut order = order;
+            for id in &sorted {
+                if let Err(at) = self.place(&order, *id, sort) {
+                    order.insert(at, *id);
+                }
+            }
+            order
+        } else {
+            let mut merged = Vec::with_capacity(order.len() + sorted.len());
+            let (mut old, mut new) = (order.into_iter().peekable(), sorted.iter().copied().peekable());
+            loop {
+                let take_new = match (old.peek(), new.peek()) {
+                    (Some(a), Some(b)) => compare(&self.entries[b], &self.entries[a], sort) == Ordering::Less,
+                    (None, Some(_)) => true,
+                    (_, None) => false,
+                };
+                let next = if take_new { new.next() } else { old.next() };
+                match next {
+                    Some(id) => merged.push(id),
+                    None => break,
+                }
+            }
+            merged
+        };
+        for id in sorted {
+            let parent = self.entries[&id].parent;
+            let mut list = self.children.remove(&parent).unwrap_or_default();
+            if let Err(at) = self.place(&list, id, sort) {
+                list.insert(at, id);
+            }
+            self.children.insert(parent, list);
+        }
+    }
+
+    /// Date again the folders in `touched` and their ancestors, from their
+    /// direct items and their subfolders. Returns the folders whose date
+    /// changed, with their new date, or None on a parent cycle (dated
+    /// again from scratch then).
+    fn date_folders(&mut self, inv: &Inventory, touched: IdSet) -> Option<Vec<(Uuid, i64)>> {
+        let mut redated = Vec::new();
+        for folder in &touched {
+            if !inv.folders.contains_key(folder) {
+                continue;
+            }
+            let newest = self
+                .children
+                .get(folder)
+                .into_iter()
+                .flatten()
+                .filter_map(|id| self.entries.get(id))
+                .filter(|e| !e.folder)
+                .map(|e| e.date)
+                .max();
+            match newest {
+                Some(date) => self.newest.insert(*folder, date),
+                None => self.newest.remove(folder),
+            };
+        }
+        let mut seen = IdSet::default();
+        for start in touched {
+            let mut id = start;
+            seen.clear();
+            while let Some(f) = inv.folders.get(&id) {
+                if !seen.insert(id) {
+                    return None;
+                }
+                let date = self
+                    .children
+                    .get(&id)
+                    .into_iter()
+                    .flatten()
+                    .filter(|child| self.folders.contains(*child))
+                    .filter_map(|child| self.folder_dates.get(child).copied())
+                    .chain(self.newest.get(&id).copied())
+                    .max();
+                let old = self.folder_dates.get(&id).copied();
+                if old == date {
+                    break;
+                }
+                match date {
+                    Some(date) => self.folder_dates.insert(id, date),
+                    None => self.folder_dates.remove(&id),
+                };
+                redated.push((id, date.unwrap_or(0)));
+                id = f.info.parent;
+            }
+        }
+        Some(redated)
     }
 
     /// Changes whenever the sorted children change (see `prepare`).
@@ -1194,7 +1693,7 @@ impl ViewCache {
     /// The rendered sort, without the model generation: a late Delete respects
     /// a new sort while ordinary inventory updates keep the same intent.
     pub(super) fn selection_sort(&self) -> Option<Sort> {
-        self.version.map(|(_, _, _, sort, _, _)| sort)
+        self.basis.map(|(_, _, sort, _, _)| sort)
     }
 
     /// The date a folder sorts by: its newest descendant's, 0 when it holds
@@ -1338,8 +1837,17 @@ impl ViewCache {
         let recent = recent_cutoff(prefs, time);
         let recent_limit = tab == 2 && !smart.is_some_and(|q| q.uses(SmartField::Date));
         let matcher = smart.map(|q| Matcher::new(q, &query.names, recent, time));
+        // The rules replace the quick filters, but the Worn tab keeps its
+        // links filter (by default leaving them out, `Filters::for_tab`), so
+        // an empty query or a name rule does not list the links again; a
+        // Link rule of the query says what it wants of them instead.
+        let worn_links = (tab == WORN_TAB && !smart.is_some_and(|q| q.uses(SmartField::Link))).then_some(filters.links);
         let folder_names: HashMap<Uuid, &str> = if smart.is_some_and(|q| q.uses(SmartField::Folder)) {
-            self.entries.iter().filter(|e| e.folder).map(|e| (e.id, e.name.as_str())).collect()
+            self.entries
+                .values()
+                .filter(|e| e.folder)
+                .map(|e| (e.id, e.name.as_str()))
+                .collect()
         } else {
             HashMap::new()
         };
@@ -1353,8 +1861,9 @@ impl ViewCache {
         ]
         .map(|(bit, words)| (bit, format!(" ({})", words.to_lowercase())));
         self.results = self
-            .entries
+            .order
             .par_iter()
+            .filter_map(|id| self.entries.get(id))
             .filter(|e| {
                 if !scope.contains(if e.folder { &e.id } else { &e.parent }) {
                     return false;
@@ -1420,7 +1929,10 @@ impl ViewCache {
                     if recent_limit && (e.date <= 0 || e.date < recent) {
                         return false;
                     }
-                    if tab == 3 && (!query.worn.contains(&original_id) || e.outfit) {
+                    if tab == WORN_TAB && (!query.worn.contains(&original_id) || e.outfit) {
+                        return false;
+                    }
+                    if worn_links.is_some_and(|links| (links == Links::Only && !linked) || (links == Links::Exclude && linked)) {
                         return false;
                     }
                     if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
@@ -1470,7 +1982,7 @@ impl ViewCache {
                 if age != Age::Any && (e.date <= 0 || if age == Age::Older { e.date > cutoff } else { e.date < cutoff }) {
                     return false;
                 }
-                if tab == 3 && (!query.worn.contains(&original_id) || e.outfit) {
+                if tab == WORN_TAB && (!query.worn.contains(&original_id) || e.outfit) {
                     return false;
                 }
                 if tab == 4 && !favored.contains(&e.parent) && !it.favorite {
@@ -1563,8 +2075,9 @@ impl ViewCache {
             // Nested stars remain inside their favorite folder, never also
             // at the root. Read the record's flag, not a link's original.
             let top = self
-                .entries
+                .order
                 .iter()
+                .filter_map(|id| self.entries.get(id))
                 .filter(|e| {
                     included.contains(&e.id)
                         && !favored.contains(&e.parent)
@@ -1634,6 +2147,18 @@ pub struct TreeState {
 impl TreeState {
     pub fn collapse_folders(&mut self, folders: impl IntoIterator<Item = Uuid>, tab: usize) {
         self.closed[tab.min(4)].extend(folders);
+        self.key = None;
+    }
+
+    /// The folders closed on a tab: what a search saves and puts back, like
+    /// `LLSaveFolderState` (indra/newview/llinventoryfunctions.cpp).
+    pub fn closed_folders(&self, tab: usize) -> HashSet<Uuid> {
+        self.closed[tab.min(4)].clone()
+    }
+
+    /// Put back the folders a search saved (`closed_folders`).
+    pub fn restore_closed(&mut self, closed: HashSet<Uuid>, tab: usize) {
+        self.closed[tab.min(4)] = closed;
         self.key = None;
     }
 
@@ -1928,6 +2453,7 @@ mod tests {
             name: name.into(),
             created_at: date,
             creator: id(99),
+            owner: id(99),
             asset_type: 6,
             inv_type: 6,
             owner_mask: rules::COPY | rules::MODIFY | rules::TRANSFER,
@@ -2142,6 +2668,7 @@ mod tests {
         let mut inv = Inventory {
             root: id(1),
             lib_root: id(3),
+            owner: id(99),
             ..Default::default()
         };
         for (n, kind, name) in [
@@ -2178,6 +2705,149 @@ mod tests {
         let mut cache = ViewCache::default();
         cache.search(inv, inv.root, "", prefs, filters, tab, None, facts, facts.agent, 1000);
         cache.results
+    }
+
+    /// #5100: the Worn tab's own default leaves the links out, as the Legacy
+    /// Viewer's Worn panel (`FILTERLINK_EXCLUDE_LINKS`); choosing Include or
+    /// Only shows them, an advanced Link rule finds them, and that default is
+    /// not shown as a filter set by the user.
+    #[test]
+    fn the_worn_tab_leaves_links_out_by_default_and_shows_them_on_request() {
+        use super::super::smart::{Field, Node, Rule};
+        let (mut inv, mut facts) = fixture();
+        let mut link = item(91, id(4), "A older", 100);
+        link.asset_type = 24;
+        link.asset_id = id(10);
+        inv.add_items(vec![link]);
+        facts.worn.insert(id(10));
+        let prefs = InventoryPreferences::default();
+        let worn = Filters::for_tab(WORN_TAB);
+        assert_eq!(worn.links, Links::Exclude);
+        assert!(!worn.active_in(WORN_TAB), "its own default is no filter there");
+        assert!(worn.active_in(0), "the same filters elsewhere are one");
+        assert_eq!(prefs.start_filters(WORN_TAB), worn, "a new window starts from it");
+        let shown = search(&inv, &facts, &prefs, &worn, WORN_TAB);
+        assert!(shown.contains(&id(10)), "the worn item is listed: {shown:?}");
+        assert!(!shown.contains(&id(91)), "its link is not: {shown:?}");
+        let include = Filters {
+            links: Links::Include,
+            ..worn.clone()
+        };
+        assert!(include.active_in(WORN_TAB));
+        let shown = search(&inv, &facts, &prefs, &include, WORN_TAB);
+        assert!(shown.contains(&id(10)) && shown.contains(&id(91)), "Include shows both: {shown:?}");
+        let only = Filters {
+            links: Links::Only,
+            ..worn.clone()
+        };
+        let shown = search(&inv, &facts, &prefs, &only, WORN_TAB);
+        assert!(
+            shown.contains(&id(91)) && !shown.contains(&id(10)),
+            "Only shows the link: {shown:?}"
+        );
+        let link_rule = smart(
+            vec![Node::Rule(Rule {
+                field: Field::Link,
+                ..Rule::default()
+            })],
+            false,
+        );
+        let shown = search(&inv, &facts, &prefs, &link_rule, WORN_TAB);
+        assert!(shown.contains(&id(91)), "an advanced Link rule finds it: {shown:?}");
+        // the other tabs keep including links
+        assert_eq!(Filters::for_tab(0), Filters::default());
+    }
+
+    /// #5100 review: in advanced mode the Worn tab keeps its links filter,
+    /// so an empty query or a name rule leaves the link out as quick search
+    /// does, Only keeps just the link, and a Link rule still finds it.
+    #[test]
+    fn the_worn_tab_leaves_links_out_in_advanced_search_too() {
+        use super::super::smart::{Field, Group, Node, Op, Rule, SmartQuery};
+        let (mut inv, mut facts) = fixture();
+        let mut link = item(91, id(4), "A older", 100);
+        link.asset_type = 24;
+        link.asset_id = id(10);
+        inv.add_items(vec![link]);
+        facts.worn.insert(id(10));
+        let prefs = InventoryPreferences::default();
+        let advanced = |nodes: Vec<Node>, links: Links| Filters {
+            smart: Some(SmartQuery {
+                root: Group {
+                    any: false,
+                    not: false,
+                    nodes,
+                },
+            }),
+            links,
+            ..Filters::for_tab(WORN_TAB)
+        };
+        let name = || vec![Node::Rule(Rule::text(Field::Name, Op::Contains, "older"))];
+        for (what, nodes) in [("an empty query", Vec::new()), ("a name rule", name())] {
+            let shown = search(&inv, &facts, &prefs, &advanced(nodes.clone(), Links::Exclude), WORN_TAB);
+            assert!(shown.contains(&id(10)), "{what}: the worn item is listed: {shown:?}");
+            assert!(!shown.contains(&id(91)), "{what}: its link is not: {shown:?}");
+            let shown = search(&inv, &facts, &prefs, &advanced(nodes.clone(), Links::Include), WORN_TAB);
+            assert!(
+                shown.contains(&id(10)) && shown.contains(&id(91)),
+                "{what}: Include shows both: {shown:?}"
+            );
+            let shown = search(&inv, &facts, &prefs, &advanced(nodes, Links::Only), WORN_TAB);
+            assert!(
+                shown.contains(&id(91)) && !shown.contains(&id(10)),
+                "{what}: Only shows the link: {shown:?}"
+            );
+        }
+        let link_rule = vec![Node::Rule(Rule {
+            field: Field::Link,
+            ..Rule::default()
+        })];
+        let shown = search(&inv, &facts, &prefs, &advanced(link_rule, Links::Exclude), WORN_TAB);
+        assert!(shown.contains(&id(91)), "a Link rule finds it: {shown:?}");
+        // the other tabs' advanced search is unchanged: the rules alone decide
+        let shown = search(&inv, &facts, &prefs, &advanced(Vec::new(), Links::Exclude), 0);
+        assert!(shown.contains(&id(91)), "the main tab still lists it: {shown:?}");
+    }
+
+    /// #5100 review: a Worn tab saved with links included (Keep by default)
+    /// keeps them; an untouched one, and settings from before the saved
+    /// marker, start without links; Reset there is the tab's own default,
+    /// no filter.
+    #[test]
+    fn the_worn_tab_keeps_links_saved_on_purpose_and_resets_to_its_default() {
+        let untouched = InventoryPreferences::default();
+        assert_eq!(untouched.start_filters(WORN_TAB).links, Links::Exclude);
+        let old: InventoryPreferences = serde_json::from_str(r#"{"tab_filter_defaults":[{},{},{},{}]}"#).expect("settings from before");
+        assert_eq!(old.start_filters(WORN_TAB).links, Links::Exclude, "loads as untouched");
+        // a slot from before the marker that differs in another field: its
+        // Include was only the plain default, so links stay out, the rest kept
+        let mut old = InventoryPreferences::default();
+        old.tab_filter_defaults[WORN_TAB - 1] = Filters {
+            creator: Creator::Me,
+            ..Filters::default()
+        };
+        let start = old.start_filters(WORN_TAB);
+        assert_eq!(start.links, Links::Exclude, "an unmarked Include leaves links out");
+        assert_eq!(start.creator, Creator::Me, "and its other fields are kept");
+        // a choice of Only from then is a real one and stays
+        old.tab_filter_defaults[WORN_TAB - 1].links = Links::Only;
+        assert_eq!(old.start_filters(WORN_TAB).links, Links::Only);
+        // the other tabs start from their slot as it is
+        old.tab_filter_defaults[0].creator = Creator::Me;
+        assert_eq!(old.start_filters(1), old.tab_filter_defaults[0]);
+        let mut kept = InventoryPreferences::default();
+        // Keep by default with Include chosen on Worn
+        kept.filters_for_mut(WORN_TAB).clone_from(&Filters {
+            links: Links::Include,
+            ..Filters::for_tab(WORN_TAB)
+        });
+        assert_eq!(kept.start_filters(WORN_TAB).links, Links::Include, "saved Include is kept");
+        let reloaded: InventoryPreferences = serde_json::from_str(&serde_json::to_string(&kept).expect("save")).expect("reload");
+        assert_eq!(reloaded.start_filters(WORN_TAB).links, Links::Include, "and survives a reload");
+        // Reset (and Clear) give the tab's own defaults: no filter on Worn
+        let reset = Filters::for_tab(WORN_TAB);
+        assert_eq!(reset.links, Links::Exclude);
+        assert!(!reset.active_in(WORN_TAB));
     }
 
     #[test]
@@ -2499,6 +3169,25 @@ mod tests {
     }
 
     #[test]
+    fn resorting_a_warm_inventory_matches_a_new_index() {
+        let (inv, _) = fixture();
+        let mut warm = ViewCache::default();
+        for column in [
+            Some(SortColumn::Count),
+            Some(SortColumn::Creator),
+            Some(SortColumn::Description),
+            None,
+        ] {
+            let sort = Sort { column, ..Sort::default() };
+            warm.prepare(&inv, sort);
+            let mut cold = ViewCache::default();
+            cold.prepare(&inv, sort);
+            assert_eq!(warm.children, cold.children);
+            assert_eq!(warm.folder_dates, cold.folder_dates);
+        }
+    }
+
+    #[test]
     fn each_folder_keeps_its_view_only_when_asked() {
         let (a, b) = (Uuid::from_u128(1), Uuid::from_u128(2));
         let mut prefs = InventoryPreferences::default();
@@ -2749,7 +3438,7 @@ mod tests {
         inv.add_items(vec![item(15, id(30), "in a cycle", 70)]);
         let mut cache = ViewCache::default();
         cache.prepare(&inv, Sort::default());
-        let date = |n| cache.entries.iter().find(|e| e.id == id(n)).map(|e| e.date);
+        let date = |n| cache.entries.get(&id(n)).map(|e| e.date);
         assert_eq!([date(2), date(7), date(8)], [Some(900); 3]);
         assert_eq!(date(1), Some(900), "the root holds the newest of all");
         assert_eq!([date(30), date(31)], [Some(70); 2]);
@@ -3548,5 +4237,239 @@ mod tests {
         assert!(run(&by_alice, &facts).contains(&id(10)), "a name arriving refreshes the results");
         let by_bob = smart(vec![Node::Rule(Rule::text(Field::Creator, Op::Contains, "bob"))], false);
         assert!(run(&by_bob, &facts).is_empty(), "a changed rule refreshes the results");
+    }
+
+    /// The order, the folders' lists and dates, and a search, as a cache
+    /// built from scratch has them.
+    fn assert_same_view(warm: &mut ViewCache, inv: &Inventory, sort: Sort, facts: &Facts, step: usize) {
+        let mut cold = ViewCache::default();
+        cold.prepare(inv, sort);
+        assert_eq!(warm.order, cold.order, "order after step {step} ({sort:?})");
+        let lists = |cache: &ViewCache| -> std::collections::BTreeMap<Uuid, Vec<Uuid>> {
+            cache
+                .children
+                .iter()
+                .filter(|(_, list)| !list.is_empty())
+                .map(|(parent, list)| (*parent, list.clone()))
+                .collect()
+        };
+        assert_eq!(lists(warm), lists(&cold), "lists after step {step}");
+        for id in inv.folders.keys() {
+            assert_eq!(warm.folder_date(*id), cold.folder_date(*id), "date of {id} after step {step}");
+        }
+        for id in &cold.order {
+            let (a, b) = (&warm.entries[id], &cold.entries[id]);
+            assert_eq!(
+                (&a.name, &a.desc, a.date, a.parent, a.trash, a.outfit, a.library, a.group),
+                (&b.name, &b.desc, b.date, b.parent, b.trash, b.outfit, b.library, b.group),
+                "entry {id} after step {step}"
+            );
+        }
+        let prefs = InventoryPreferences {
+            sort,
+            recent_sort: sort,
+            ..Default::default()
+        };
+        for (text, tab) in [("", 2), ("b", 0), ("", 4)] {
+            warm.search(
+                inv,
+                inv.root,
+                text,
+                &prefs,
+                &Filters::default(),
+                tab,
+                None,
+                facts,
+                facts.agent,
+                1000,
+            );
+            cold.search(
+                inv,
+                inv.root,
+                text,
+                &prefs,
+                &Filters::default(),
+                tab,
+                None,
+                facts,
+                facts.agent,
+                1000,
+            );
+            assert_eq!(warm.results, cold.results, "search {text:?} on tab {tab} after step {step}");
+            let results = |cache: &ViewCache| -> std::collections::BTreeMap<Uuid, Vec<Uuid>> {
+                cache.result_children.iter().map(|(k, v)| (*k, v.clone())).collect()
+            };
+            assert_eq!(results(warm), results(&cold), "result tree {text:?} on tab {tab} after step {step}");
+        }
+    }
+
+    #[test]
+    fn following_changes_matches_a_view_built_again() {
+        let sorts = [
+            Sort::default(),
+            Sort {
+                by_date: false,
+                ..Sort::default()
+            },
+            Sort {
+                folders_by_name: false,
+                system_first: false,
+                ..Sort::default()
+            },
+            Sort {
+                folders_by_name: false,
+                descending: true,
+                ..Sort::default()
+            },
+            Sort {
+                column: Some(SortColumn::Description),
+                ..Sort::default()
+            },
+        ];
+        for sort in sorts {
+            let (mut inv, facts) = fixture();
+            for n in 20..32 {
+                let parent = if n < 24 { inv.root } else { id(20 + (n % 4)) };
+                folder(&mut inv, n, parent, -1, &format!("folder {}", n % 5));
+            }
+            inv.add_items(
+                (100..400)
+                    .map(|n| item(n, id(20 + n % 12), &format!("b item {}", n % 37), (n as i64 * 7919) % 1000))
+                    .collect(),
+            );
+            inv.generation += 1;
+            let mut warm = ViewCache::default();
+            warm.prepare(&inv, sort);
+            // a small generator: the same steps every run
+            let mut seed = 0x2545_f491_u64;
+            let mut next = |m: u64| {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                seed % m
+            };
+            let mut fresh = 1_000_u128;
+            let mut created: Vec<Uuid> = Vec::new();
+            for step in 0..240 {
+                let target = id(100 + u128::from(next(300)));
+                // the Trash and an outfit folder too: their entries change scope
+                let folder_id = match next(14) {
+                    12 => id(5),
+                    13 => id(6),
+                    k => id(20 + u128::from(k)),
+                };
+                match next(10) {
+                    // a worn attachment's link, then its removal (one AIS reply each)
+                    0 => {
+                        let mut link = item(fresh, folder_id, "b link", i64::try_from(next(1000)).unwrap_or(0));
+                        link.asset_type = 24;
+                        link.asset_id = target;
+                        inv.remove(&[]);
+                        inv.add_items(vec![link]);
+                        fresh += 1;
+                    }
+                    1 => inv.remove(&[target]),
+                    2 => {
+                        if let Some(it) = inv.items.get_mut(&target) {
+                            it.name = format!("b renamed {}", next(50));
+                        }
+                    }
+                    3 => {
+                        if let Some(it) = inv.items.get_mut(&target) {
+                            it.parent = folder_id;
+                        }
+                    }
+                    4 => {
+                        if let Some(it) = inv.items.get_mut(&target) {
+                            it.created_at = i64::try_from(next(2000)).unwrap_or(0);
+                            it.desc = format!("Desc {}", next(9));
+                        }
+                    }
+                    5 => {
+                        // a folder renamed or starred
+                        if let Some(f) = inv.folders.get_mut(&folder_id) {
+                            if next(2) == 0 {
+                                f.info.name = format!("folder {}", next(7));
+                            } else {
+                                f.info.favorite = !f.info.favorite;
+                            }
+                        }
+                    }
+                    6 => {
+                        // many records at once (a folder's readback)
+                        let items = (0..40)
+                            .map(|k| {
+                                fresh += 1;
+                                item(fresh, id(20 + (k % 12)), "b batch", i64::try_from(next(1000)).unwrap_or(0))
+                            })
+                            .collect();
+                        inv.add_items(items);
+                    }
+                    7 => {
+                        // a delivery: a new folder, a subfolder in it and
+                        // their items, in one reply (in the Trash or an
+                        // outfit folder too)
+                        fresh += 1;
+                        let top = fresh;
+                        folder(&mut inv, top, folder_id, -1, &format!("box {}", next(5)));
+                        fresh += 1;
+                        let sub = fresh;
+                        folder(&mut inv, sub, id(top), -1, "contents");
+                        created.push(id(top));
+                        let items = (0..3)
+                            .map(|k| {
+                                fresh += 1;
+                                let parent = if k == 0 { id(top) } else { id(sub) };
+                                item(fresh, parent, "b boxed", i64::try_from(next(3000)).unwrap_or(0))
+                            })
+                            .collect();
+                        inv.add_items(items);
+                    }
+                    8 if !created.is_empty() => {
+                        // a folder deleted with what it holds
+                        let gone = created.swap_remove(usize::try_from(next(created.len() as u64)).unwrap_or(0));
+                        inv.remove(&[gone]);
+                    }
+                    _ => {}
+                }
+                inv.generation += 1;
+                warm.prepare(&inv, sort);
+                assert_same_view(&mut warm, &inv, sort, &facts, step);
+            }
+        }
+    }
+
+    /// A folder above several folders dated in one change is dated once for
+    /// each of them, and still takes one place in the order: past `FEW`
+    /// folders the order is merged in one pass, where a folder named twice
+    /// was listed twice (a second row in a search and on the Favorites tab).
+    #[test]
+    fn a_folder_dated_twice_in_one_change_keeps_one_place() {
+        let (mut inv, facts) = fixture();
+        let root = inv.root;
+        folder(&mut inv, 20, root, -1, "shared");
+        for n in 40..64 {
+            folder(&mut inv, n, id(20), -1, &format!("branch {n}"));
+        }
+        let sort = Sort::default();
+        let mut warm = ViewCache::default();
+        warm.prepare(&inv, sort);
+        // Two replies fill every branch, the newest item in the last branch
+        // then in the first: whichever branch is dated first, a later one
+        // dates the folders above them again.
+        for (step, newest_last) in [true, false].into_iter().enumerate() {
+            let base = 1000 * (step as u128 + 1);
+            inv.add_items(
+                (40..64_u128)
+                    .map(|n| {
+                        let date = base + if newest_last { n } else { 200 - n };
+                        item(base + n, id(n), "b item", i64::try_from(date).unwrap_or(0))
+                    })
+                    .collect(),
+            );
+            inv.generation += 1;
+            warm.prepare(&inv, sort);
+            assert_same_view(&mut warm, &inv, sort, &facts, step);
+        }
     }
 }

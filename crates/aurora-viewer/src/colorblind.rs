@@ -337,6 +337,11 @@ pub fn palette(mut p: Palette, v: Vision) -> Palette {
                 &mut p.danger_dim,
                 &mut p.indigo_light,
                 &mut p.axis_z,
+                &mut p.marks.violet,
+                &mut p.marks.violet_light,
+                &mut p.marks.violet_pale,
+                &mut p.marks.indigo_light,
+                &mut p.marks.navy,
                 &mut p.on_accent,
             ] {
                 let grey = [luminance(linear(*c)); 3];

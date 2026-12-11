@@ -63,7 +63,8 @@ const LINE_KEY: &str = "aurora_line";
 
 /// What the transcript thread answers.
 enum Reply {
-    State(u64, StateLoad),
+    /// The state, and the `@recvim` masks' file read with it.
+    State(u64, StateLoad, Option<String>),
     Archives(u64, Vec<Uuid>, bool),
     Prepared(u64, Option<PreparedArchive>),
     Published(u64, Option<ArchiveScan>),
@@ -447,7 +448,10 @@ impl World {
     fn chat_service_reply(&mut self, reply: Reply) {
         let m = &mut self.chat_service.manager;
         match reply {
-            Reply::State(t, s) => m.state_loaded(t, s),
+            Reply::State(t, s, masks) => {
+                m.masks_loaded(t, masks.as_deref());
+                m.state_loaded(t, s);
+            }
             Reply::Archives(t, ids, any) => m.archives_listed(t, ids, any),
             Reply::Prepared(t, p) => m.archive_prepared(t, p),
             Reply::Published(t, s) => m.rows_published(t, s),
@@ -464,9 +468,20 @@ impl World {
     fn chat_service_action(&mut self, action: Action) {
         match action {
             Action::Http { id, url, body } => self.groups.out.push(NetCommand::ChatServiceRequest { id, url, body }),
-            Action::LoadState { ticket } => self.storage_job(Reply::State(ticket, StateLoad::Unsafe), move |s| {
-                Reply::State(ticket, s.load_state())
+            Action::LoadState { ticket } => self.storage_job(Reply::State(ticket, StateLoad::Unsafe, None), move |s| {
+                Reply::State(ticket, s.load_state(), s.load_masks())
             }),
+            // nothing waits for it: a failure keeps the last file
+            Action::SaveMasks(contents) => {
+                if let Some(storage) = self.chat_service.storage.clone() {
+                    self.chat_log.run_job(move || {
+                        let s = storage.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                        if !s.write_masks(&contents) {
+                            log::warn!("Chat Service history: the @recvim masks could not be saved");
+                        }
+                    });
+                }
+            }
             Action::ListArchives { ticket } => self.storage_job(Reply::Archives(ticket, Vec::new(), false), move |s| {
                 let (ids, any) = s.enumerate();
                 Reply::Archives(ticket, ids, any)
@@ -1042,6 +1057,18 @@ impl World {
             names: &self.social.avatar_names,
         };
         self.chat_service.manager.note_activity(from, Instant::now(), &env);
+        self.chat_service.dirty = true;
+    }
+
+    /// RLVa's `@recvim` masked the IM from `from` that just entered its
+    /// session as `text`: the service's copy of it shows and is kept as
+    /// `text` too, at a later login as well (chat_service/masks.rs). Its
+    /// live line pairs with that copy like any receipt (`direct_incoming`).
+    pub(super) fn direct_masked(&mut self, from: Uuid, text: &str) {
+        if !self.is_direct(&from) {
+            return;
+        }
+        self.chat_service.manager.note_masked(from, grid_now(), text);
         self.chat_service.dirty = true;
     }
 
