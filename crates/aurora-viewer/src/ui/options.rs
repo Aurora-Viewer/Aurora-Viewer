@@ -1789,9 +1789,10 @@ fn run_page(cx: &mut Cx, page: Page, tab: Option<usize>) {
 }
 
 /// What Preferences says of each setting, in the interface's language: its
-/// path (`camera.fov`, with no space), the row's label and its hint. For the
-/// Debug Settings window, whose list is the settings themselves.
-pub fn describe_settings() -> Vec<(String, String, String)> {
+/// path (`camera.fov`, with no space), the row's label, its hint and the
+/// label's other names (lower case). For the Debug Settings window, whose
+/// list is the settings themselves.
+pub fn describe_settings() -> Vec<(String, String, String, Vec<String>)> {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut s = Settings::default();
@@ -1806,7 +1807,7 @@ pub fn describe_settings() -> Vec<(String, String, String)> {
         }
         out = std::mem::take(&mut cx.described)
             .into_iter()
-            .map(|(path, label, hint)| (path.replace(' ', ""), label, hint))
+            .map(|(path, label, hint, keywords)| (path.replace(' ', ""), label, hint, keywords))
             .collect();
     });
     out

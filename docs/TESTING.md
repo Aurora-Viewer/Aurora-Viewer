@@ -8139,6 +8139,8 @@ name in folders of those names.
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Customize interface" window at frame 300;
 `aurora-menu-bottom`, `aurora-menu-left` and `aurora-menu-right` put the Aurora
 menu's button in that bar (see `AURORA_DEMO_MENU_SEARCH`);
+`search=<words>` opens it with those words in its search (`search=parcel borders`
+finds Property lines by its other names, `search=proprty lines` by a typo);
 `split-controls` shows the independent status, balance, clock, FPS and three
 audio controls in the composed top row. `split-controls-side` and
 `split-controls-bottom` move those controls to the sides and bottom;

@@ -257,6 +257,16 @@ pub(crate) struct Tile {
     pub button: ToolButton,
     pub category: Category,
     pub group: bool,
+    /// The key of the menu entry this tile is (or stands for, through
+    /// [`alias`]): its other names are `menu-keywords-<key>`.
+    pub menu_key: Option<String>,
+}
+
+/// The key of a menu command: the last segment of its path
+/// (`menu:common-world/world-show-more/world-property-lines`).
+fn menu_key(command: &str) -> Option<String> {
+    let path = command.strip_prefix(commands::PREFIX)?;
+    Some(path.rsplit('/').next().unwrap_or(path).to_owned())
 }
 
 /// Keep the first visit focused on everyday controls. Remaining native menu
@@ -330,8 +340,35 @@ impl Tile {
         }
     }
 
+    /// `filter` (a [`sort_key`]) is in the label, the command or one of the
+    /// menu entry's other names ("parcel borders" finds Property lines).
     pub fn matches(&self, filter: &str) -> bool {
-        filter.is_empty() || sort_key(&self.label()).contains(filter) || self.button.command.contains(filter)
+        filter.is_empty()
+            || sort_key(&self.label()).contains(filter)
+            || self.button.command.contains(filter)
+            || self.keywords().iter().any(|k| k.contains(filter))
+    }
+
+    /// Every word of `filter` is in the label or the other names, or one
+    /// letter off one of their words: the editor's second look, once nothing
+    /// matches as typed. Search reaches Main and Advanced alike.
+    pub fn near(&self, filter: &str) -> bool {
+        let mut text = sort_key(&self.label());
+        for k in self.keywords() {
+            text.push(' ');
+            text.push_str(&k);
+        }
+        let mut words = filter.split_whitespace().peekable();
+        words.peek().is_some() && words.all(|w| text.contains(w) || crate::ui::search_words::near(w, &text))
+    }
+
+    fn keywords(&self) -> Vec<String> {
+        self.menu_key.as_deref().map_or_else(Vec::new, |key| {
+            crate::ui::search_words::keywords("menu-keywords", key)
+                .iter()
+                .map(|k| sort_key(k))
+                .collect()
+        })
     }
 }
 
@@ -343,6 +380,7 @@ pub(crate) fn entries(layout: &Layout, settings: &ToolbarSettings, menu: &comman
         })
         .map(|button| Tile {
             category: category(&button.command),
+            menu_key: menu_key(&button.command),
             button,
             group: false,
         })
@@ -365,12 +403,14 @@ pub(crate) fn entries(layout: &Layout, settings: &ToolbarSettings, menu: &comman
             if !settings.placed(&tiles[*index].button.command, layout) && settings.placed(&entry.button.command, layout) {
                 tiles[*index].button = entry.button.clone();
             }
+            tiles[*index].menu_key = menu_key(&entry.button.command);
             continue;
         }
         tiles.push(Tile {
             button: entry.button.clone(),
             category: category(&entry.button.command),
             group: entry.group,
+            menu_key: menu_key(&entry.button.command),
         });
     }
     // the user's floating blocks: their buttons, placed or not
@@ -383,6 +423,7 @@ pub(crate) fn entries(layout: &Layout, settings: &ToolbarSettings, menu: &comman
                 button: floating.button(id),
                 category: Category::Interface,
                 group: false,
+                menu_key: None,
             }),
     );
     tiles.sort_by_cached_key(|tile| (tile.category, sort_key(&tile.label())));

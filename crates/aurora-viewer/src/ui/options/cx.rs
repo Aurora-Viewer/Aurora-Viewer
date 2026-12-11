@@ -478,8 +478,9 @@ pub(super) struct Cx<'a> {
     current_link: String,
     link_buf: String,
     pub collected: Vec<(Page, &'static str)>,
-    /// `Mode::Collect`: each setting a row edits, with its label and hint.
-    pub described: Vec<(&'static str, String, String)>,
+    /// `Mode::Collect`: each setting a row edits, with its label, its hint
+    /// and the label's other names (`prefs-keywords-<key>`).
+    pub described: Vec<(&'static str, String, String, Vec<String>)>,
     /// `Mode::Collect`: each row's link ids, with its label and whether the
     /// row links to that one destination only.
     pub linked: Vec<(String, String, bool)>,
@@ -918,8 +919,12 @@ impl<'a> Cx<'a> {
                 }
                 let mut paths = Vec::new();
                 t.paths(&mut paths);
-                self.described
-                    .extend(paths.iter().map(|path| (*path, label.to_owned(), hint.to_owned())));
+                let keywords = label_keywords(label);
+                self.described.extend(
+                    paths
+                        .iter()
+                        .map(|path| (*path, label.to_owned(), hint.to_owned(), keywords.clone())),
+                );
                 let first = self.linked.len();
                 if self.current_link.is_empty() {
                     let sole = paths.len() == 1;
