@@ -993,6 +993,11 @@ pub struct InventoryUi {
     pub new_folders: HashSet<Uuid>,
     /// The pending change's folder is one of `new_folders`.
     pub created_rename: bool,
+    /// Client folder IDs a drop creates (`drag::drop_cargo`): a folder
+    /// copied or linked by a drop is not selected once it exists, where a
+    /// paste's is (`expect_created`). Selecting it took the explorer into
+    /// the drop's folder (#6208). Taken like `new_folders`.
+    dropped_folders: HashSet<Uuid>,
     pub merchant_requested: bool,
     pub merchant: bool,
     pub pending: Option<Uuid>,
@@ -1459,12 +1464,15 @@ impl InventoryUi {
     }
 
     /// A change about to be sent from this pane: its first new folder is
-    /// selected once the server answers (`finish_created`), shown on the
+    /// selected once the server answers (`finish_created`), unless a drop
+    /// made it (`dropped_folders`), shown on the
     /// All tab when it is `in_all`'s (the mark the "+" left, taken whether
     /// the change is sent or not), renamed when it is a New Folder's
     /// (`rename`, from `take_new_folder`).
     pub fn expect_created(&mut self, change: &Mutation, in_all: Option<Uuid>, rename: bool) {
-        self.created_selection = created_folder(change);
+        // a drop's folder is left alone: Firestorm's folder drops select
+        // nothing (LLFolderBridge::dragCategoryIntoFolder)
+        self.created_selection = created_folder(change).filter(|id| !self.dropped_folders.remove(id));
         self.created_in_all = in_all.is_some() && in_all == self.created_selection;
         self.created_rename = rename && self.created_selection.is_some();
     }
@@ -5098,6 +5106,49 @@ mod tests {
             assert_eq!(st.selected, Some(id), "the copy of {source} is selected");
             assert!(st.rename.is_none(), "the copy of {source} is not renamed");
         }
+    }
+
+    #[test]
+    fn a_folder_copied_by_a_drop_leaves_the_folder_shown() {
+        // #6208: a Ctrl-drop on another tab or on the folder column selected
+        // the copy, which took the tab in use into the drop's folder
+        use crate::world::inventory::undo::tests_support::{fixture, folder};
+        let (mut inv, ids) = fixture();
+        let root = inv.root;
+        let look = Uuid::from_u128(41);
+        folder(&mut inv, look, root, "Look", -1);
+        inv.generation += 1;
+
+        let mut st = InventoryUi {
+            browse: root,
+            selected: Some(look),
+            ..Default::default()
+        };
+        let mut actions = Vec::new();
+        drag::drop_cargo(
+            &inv,
+            &[look],
+            ids.objects,
+            drag::DropMode::Copy,
+            &mut st,
+            &InventoryPreferences::default(),
+            &Facts::default(),
+            &mut actions,
+        );
+        let Ok([InvAction::Edit(change)]) = <[InvAction; 1]>::try_from(actions) else {
+            panic!("one inventory change");
+        };
+
+        let copy = created_by(&mut inv, &mut st, change);
+        assert_ne!(copy, look, "a copy");
+        assert_eq!(st.selected, Some(look), "the selection stays");
+        assert_eq!(st.reveal, None, "nothing takes the explorer elsewhere");
+
+        // a paste still selects its copy
+        let none = HashSet::new();
+        let change = rules::paste(&inv, &[look], ids.objects, false, false, &none, &none).expect("the paste is allowed");
+        let pasted = created_by(&mut inv, &mut st, change);
+        assert_eq!(st.selected, Some(pasted));
     }
 
     #[test]
