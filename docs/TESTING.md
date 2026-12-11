@@ -15293,6 +15293,7 @@ What the inventory must show with these scenarios:
 | `AURORA_RT_REFLECTIONS=1` or `0` | Ray-traced reflections forced on or off for this launch |
 | `AURORA_GI=0` | The traced indirect light without the global illumination probes, whatever Preferences say: its hits keep the sky's light, and the sky's ambient reaches every place |
 | `AURORA_RT_GI_QUALITY=low`, `medium` or `high` | The traced indirect light's ray tracing quality for this launch (`high`, today's image, by default) |
+| `AURORA_RT_GI_GRID=quality` | The traced indirect light keeps its quality's grid at every world size, as before the grid followed the size |
 | `AURORA_RT_SUN_SOFTNESS=<0 to 4>` | The traced sun's softness for this launch, in place of Preferences' (0.2 by default) |
 | `AURORA_RT_SUN_MORE=<0 to 3072>` | The further rays the traced sun may send a frame at sharp shadows' edges, for each 1024 pixels of the view, in place of the ray tracing quality's (to measure them) |
 | `AURORA_RT_SUN_MORE_PASS=reuse`, `own` or `alt` | The pass that traces the traced sun's further rays, in place of the one chosen by what the rays meet: the reuse (as before), a pass of their own, or the two in turn (to compare them) |
@@ -16317,6 +16318,14 @@ What the inventory must show with these scenarios:
   of each 4 x 4, 512 probes and one neighbour in the reuse. Every one keeps
   the light on: compare the walls' and the avatars' indirect light, and the
   `rt gi:` line's rays and times.
+  Past 1.4 times 2560 x 1440 world pixels (a 4K screen, also at 83 %),
+  the grid is one step coarser than the quality's, so that the indirect
+  light traces about the rays it traces at that size (rt_shadows.rs
+  `gi_grid_step_at`; the log says `indirect light traced on a grid of …`).
+  **`AURORA_RT_GI_GRID=quality`** keeps the quality's grid at every size,
+  to compare the two: at 3187 x 1704 in a dense forest with a crowd
+  (`AURORA_DEMO_PLANTS=dense AURORA_DEMO_CROWD=20,6`, Deluxe, RTX 5080
+  Laptop GPU) the `rt gi:` line's trace and reuse go from about 15 ms to 8.
   **`AURORA_RT_GI_DIAG`** is a diagnosis, never a setting: the image it
   gives is not the viewer's. Each value leaves one part of the traced
   indirect light's work out (rt_gi.wgsl `DIAG_*`): `opaque`, the view's
