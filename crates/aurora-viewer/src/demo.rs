@@ -5141,7 +5141,7 @@ pub fn face_mapping_events() -> Vec<NetEvent> {
 /// agent: banned from it, or `group` (not in its group), `list` (not on its
 /// access list), `pass` (not on its list, and it sells passes).
 pub fn ban_collision(mode: &str) -> NetEvent {
-    let (kind, use_pass) = match mode {
+    let (kind, use_pass) = match mode.split(':').next().unwrap_or_default() {
         "group" => (2, false),
         "list" => (3, false),
         "pass" => (3, true),
@@ -5160,6 +5160,13 @@ pub fn ban_collision(mode: &str) -> NetEvent {
         use_pass,
         bitmap,
     }
+}
+
+/// AURORA_DEMO_BAN=<reason>:<metres>: how far above where it stands our
+/// avatar is put in flight, along the wall.
+pub fn ban_lift(mode: &str) -> Option<f32> {
+    let metres = mode.split_once(':')?.1.trim().parse::<f32>().ok()?;
+    (metres.is_finite() && metres > 0.0).then(|| metres.min(4000.0))
 }
 
 /// Offline world map: (grid x, grid y, name, access).

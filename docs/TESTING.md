@@ -8096,7 +8096,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_AVATAR_WELCOME=<page>\|sl` | Avatar Welcome Pack window open at start on this page (`sl`: the Second Life page) |
 | `AURORA_DEMO_DESTINATIONS=compact\|wide\|legacy\|empty\|<page>\|sl` | Destinations window open at start: Aurora's window on a made-up guide, the Legacy web window, or a web page (`sl`: the Second Life guide) |
 | `AURORA_DEMO_MARKETPLACE_LISTINGS=<mode>` | Marketplace listings window open on a simulated SLM server |
-| `AURORA_DEMO_BAN=1\|group\|list\|pass` | Ban lines: the wall of a parcel that refuses the avatar, for each reason |
+| `AURORA_DEMO_BAN=1\|group\|list\|pass[:<metres>]` | Ban lines: the wall of a parcel that refuses the avatar, for each reason, from the ground or in flight |
 | `AURORA_DEMO_RESTRICTED=1` | Parcel that forbids everything |
 | `AURORA_DEMO_FREEZE=1` or `<seconds>` | The avatar frozen by an estate manager, then released |
 | `AURORA_DEMO_SIM_CONSOLE=1` or `open` | The region console of estate managers (Advanced › Region console) |
@@ -12943,7 +12943,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   high), `group` not in its group (blue), `list` not on its access list
   (amber), `pass` not on the list of a parcel that sells passes (green);
   the last three are 50 m high. Start next to it with
-  `AURORA_DEMO_POS="189,30"`. Look for: the grid lit around the avatar,
+  `AURORA_DEMO_POS="189,30"`. `:<metres>` after the reason (`group:40`)
+  puts the avatar in flight that far above where it stands, at frame
+  240; the keys fly it up and down the wall too. Look for: the grid lit around the avatar,
   fixed in the world, which follows the avatar when it flies up; the
   ribbon at its waist with the reason's icon and words, in the
   interface's language, read from left to right from both sides of the
