@@ -109,55 +109,65 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
         return;
     };
     let since = unix.saturating_sub(120);
-    // A system started after the last sign of life: the session ran in the
-    // boot before, and its lines end there. Read past the new boot, the
-    // query's newest 1,000 lines would be that boot's start-up alone.
+    // A system started after the last sign of life: the session ran in an
+    // earlier boot, and its lines end there. Read past it, the query's newest
+    // 1,000 lines would be a later boot's start-up alone.
     let boot = sysinfo::System::boot_time();
     let restarted = (boot > unix).then_some(boot);
     let until = query_until(unix, restarted);
     let since_arg = format!("@{since}");
     let until_arg = format!("@{until}");
     let deadline = Instant::now() + COLLECTION_BUDGET;
+    // The system may have started more than once since: the session's own
+    // boot, by its id, keeps a boot in between out of the query too.
+    let session_boot = restarted
+        .and_then(|_| session_boot_id(unix, deadline))
+        .map(|id| format!("_BOOT_ID={id}"));
     let result = output_before(
-        std::process::Command::new("journalctl").args([
+        std::process::Command::new("journalctl")
             // The kernel's messages of every boot in the window: `-k` would
             // keep the current boot only, and a GPU hang often needed a reboot.
-            "_TRANSPORT=kernel",
-            "--lines=1000",
-            "--since",
-            &since_arg,
-            "--until",
-            &until_arg,
-            "--output=short-unix",
-            "--no-pager",
-        ]),
+            .arg("_TRANSPORT=kernel")
+            .args(&session_boot)
+            .args([
+                "--lines=1000",
+                "--since",
+                &since_arg,
+                "--until",
+                &until_arg,
+                "--output=short-unix",
+                "--no-pager",
+            ]),
         deadline,
     );
-    // dmesg too when journalctl cannot start: a system without systemd.
     let journal = result.ok().filter(|output| output.status.success());
+    // dmesg too when the journal gave no kernel line: journalctl cannot start
+    // (a system without systemd), or the user may not read the system's
+    // journal, where it prints "-- No entries --" and exits 0.
+    let read_journal = journal
+        .as_ref()
+        .is_some_and(|output| has_dated_line(&String::from_utf8_lossy(&output.stdout)));
+    let dmesg = (!read_journal)
+        .then(|| output_before(std::process::Command::new("dmesg").args(["--time-format=raw"]), deadline).ok())
+        .flatten()
+        .filter(|output| output.status.success());
     let capped;
-    let (lines, records_capped) = if let Some(output) = journal {
-        capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
+    let (lines, records_capped) = if let Some(output) = dmesg {
+        capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
         let text = String::from_utf8_lossy(&output.stdout);
-        note_oom_kill(dir, before_boot(&text, restarted), pid);
-        parse_journal(&text)
-    } else {
-        let fallback = output_before(std::process::Command::new("dmesg").args(["--time-format=raw"]), deadline);
-        let Ok(fallback) = fallback else {
-            let _ = std::fs::write(dir.join("os-gpu-events.status"), public_status(None));
-            return;
-        };
-        if !fallback.status.success() {
-            let _ = std::fs::write(dir.join("os-gpu-events.status"), public_status(None));
-            return;
-        }
-        capped = fallback.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
-        let text = String::from_utf8_lossy(&fallback.stdout);
         // dmesg holds this boot only.
         if restarted.is_none() {
             note_oom_kill(dir, dmesg_in_window(&text, boot, since, until), pid);
         }
         parse_dmesg(&text, boot, since, until)
+    } else if let Some(output) = journal {
+        capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
+        let text = String::from_utf8_lossy(&output.stdout);
+        note_oom_kill(dir, before_boot(&text, restarted), pid);
+        parse_journal(&text)
+    } else {
+        let _ = std::fs::write(dir.join("os-gpu-events.status"), public_status(None));
+        return;
     };
     let status = kernel_status(&lines, capped || records_capped);
     if lines.is_empty() {
@@ -460,6 +470,47 @@ fn query_until(unix: u64, restarted: Option<u64>) -> u64 {
     restarted.map_or(until, |boot| until.min(boot))
 }
 
+/// Whether journalctl's output holds a kernel line, not only its
+/// "-- No entries --".
+#[cfg(target_os = "linux")]
+fn has_dated_line(text: &str) -> bool {
+    text.lines().any(|line| journal_unix(line).is_some())
+}
+
+/// The id of the boot the session ran in, from the journal's list of boots
+/// (`journalctl --list-boots --output=json`, systemd 251 and later). None
+/// when the list cannot be read: the query then ends at the current boot.
+#[cfg(target_os = "linux")]
+fn session_boot_id(unix: u64, deadline: Instant) -> Option<String> {
+    // Half a second at most: the kernel query needs the rest of the budget.
+    let deadline = deadline.min(Instant::now() + Duration::from_millis(500));
+    let output = output_before(
+        std::process::Command::new("journalctl").args(["--list-boots", "--output=json", "--no-pager"]),
+        deadline,
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    session_boot(&String::from_utf8_lossy(&output.stdout), unix)
+}
+
+/// The last boot of the list that started at or before the last sign of
+/// life (`first_entry` in microseconds). Its id is 32 hexadecimal digits;
+/// anything else is not passed to the query.
+#[cfg(target_os = "linux")]
+fn session_boot(list: &str, unix: u64) -> Option<String> {
+    let boots: Vec<serde_json::Value> = serde_json::from_str(list).ok()?;
+    boots
+        .iter()
+        .filter_map(|boot| Some((boot.get("first_entry")?.as_u64()?, boot.get("boot_id")?.as_str()?)))
+        .filter(|(first, _)| first / 1_000_000 <= unix)
+        .max_by_key(|(first, _)| *first)
+        .map(|(_, id)| id)
+        .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        .map(str::to_owned)
+}
+
 /// The journal lines of the session's boot: a kill line dated in the next
 /// boot (the query ends on its whole second) is another process's.
 #[cfg(target_os = "linux")]
@@ -569,6 +620,32 @@ mod tests {
             ["1059.9 host kernel: Out of memory: Killed process 9 (x)"]
         );
         assert_eq!(before_boot(text, None).count(), 2);
+    }
+
+    #[test]
+    fn the_session_boot_is_the_last_one_started_before_its_end() {
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        let list = format!(
+            r#"[{{"index":-2,"boot_id":"{a}","first_entry":500000000,"last_entry":1000500000}},
+                {{"index":-1,"boot_id":"{b}","first_entry":1060000000,"last_entry":1100000000}},
+                {{"index":0,"boot_id":"{c}","first_entry":90000000000,"last_entry":90000000001}}]"#,
+            c = "c".repeat(32)
+        );
+        // Two restarts since the last sign of life: the first boot is the session's.
+        assert_eq!(session_boot(&list, 1_000), Some(a));
+        assert_eq!(session_boot(&list, 1_060), Some(b));
+        assert_eq!(session_boot(&list, 100), None);
+        // systemd before 251 prints a table, not JSON; an id that is not one stays out.
+        assert_eq!(session_boot("IDX BOOT ID FIRST ENTRY LAST ENTRY\n  0 5c2c Thu", 1_000), None);
+        assert_eq!(session_boot(r#"[{"boot_id":"-n","first_entry":0}]"#, 1_000), None);
+    }
+
+    #[test]
+    fn an_empty_journal_is_not_a_read_one() {
+        assert!(!has_dated_line("-- No entries --\n"));
+        assert!(!has_dated_line(""));
+        assert!(has_dated_line("-- No entries --\n1059.9 host kernel: x"));
     }
 
     #[test]
