@@ -20073,6 +20073,11 @@ impl App {
         self.options_ui.flycam_active = self.joystick.active;
         let before_camera = self.settings.camera.clone();
         let mut res = ui::options::show(ctx, p, &self.skin.icons, &mut self.settings, &mut self.options_ui, &mut open);
+        // a section folded or unfolded: kept for the next start (demo
+        // mode: this session only, never the file)
+        if res.folds_changed && !self.demo {
+            self.settings.save();
+        }
         if res.show_contacts_tab_on {
             self.dock_contacts();
         }
