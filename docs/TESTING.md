@@ -7522,6 +7522,8 @@ other names the item's place, and works on an account that has an item of that
 name in folders of those names.
 
 `AURORA_DEMO_TOOLBAR`: `1` opens the "Customize interface" window at frame 300;
+`search=<words>` opens it with those words in its search (`search=parcel borders`
+finds Property lines by its other names, `search=proprty lines` by a typo);
 `split-controls` shows the independent status, balance, clock, FPS and three
 audio controls in the composed top row. `split-controls-side` and
 `split-controls-bottom` move those controls to the sides and bottom;

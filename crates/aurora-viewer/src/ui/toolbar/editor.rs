@@ -462,6 +462,8 @@ impl ToolbarUi {
                 }
             });
             let filter = super::sort_key(self.search.trim());
+            // nothing as typed: the tiles one letter off ("proprty lines")
+            let typos = !filter.is_empty() && !all.iter().any(|entry| entry.in_view(self.advanced_catalogue, &filter));
             egui::ScrollArea::vertical()
                 .id_salt(("toolbar_tiles", self.advanced_catalogue, !filter.is_empty()))
                 .max_height(ui.available_height().max(0.0))
@@ -477,7 +479,14 @@ impl ToolbarUi {
                         }
                         let shown: Vec<_> = all
                             .iter()
-                            .filter(|entry| entry.category == category && entry.in_view(self.advanced_catalogue, &filter))
+                            .filter(|entry| {
+                                entry.category == category
+                                    && if typos {
+                                        entry.near(&filter)
+                                    } else {
+                                        entry.in_view(self.advanced_catalogue, &filter)
+                                    }
+                            })
                             .collect();
                         if shown.is_empty() {
                             continue;
@@ -1607,6 +1616,14 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
         return Vec::new();
     };
     if mode.starts_with("notecard-") {
+        return Vec::new();
+    }
+    // `search=<words>`: the window open on that search (other names, typos)
+    if let Some(query) = mode.strip_prefix("search=") {
+        if frame == 300 {
+            state.open = true;
+            state.search = query.into();
+        }
         return Vec::new();
     }
     if mode.starts_with("notice") {

@@ -1067,7 +1067,7 @@ fn catalogue(layout: &Layout) -> Vec<ToolButton> {
 
 /// A label as the dictionary orders it: lower case, without accents
 /// (LLFloaterToybox sorts with the language's collation).
-fn sort_key(text: &str) -> String {
+pub(crate) fn sort_key(text: &str) -> String {
     let mut key = String::with_capacity(text.len());
     for c in text.chars().flat_map(char::to_lowercase) {
         match c {

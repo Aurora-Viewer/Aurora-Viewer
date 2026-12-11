@@ -376,8 +376,9 @@ pub(super) struct Cx<'a> {
     // Reuse the row's path buffer across this page pass.
     row_paths: Vec<&'static str>,
     pub collected: Vec<(Page, &'static str)>,
-    /// `Mode::Collect`: each setting a row edits, with its label and hint.
-    pub described: Vec<(&'static str, String, String)>,
+    /// `Mode::Collect`: each setting a row edits, with its label, its hint
+    /// and the label's other names (`prefs-keywords-<key>`).
+    pub described: Vec<(&'static str, String, String, Vec<String>)>,
     /// `Mode::Collect`: the catalogue key of each row's label, with its
     /// page (the keys `prefs-keywords-<key>` may name).
     #[cfg(test)]
@@ -736,8 +737,12 @@ impl<'a> Cx<'a> {
                 }
                 let mut paths = Vec::new();
                 t.paths(&mut paths);
-                self.described
-                    .extend(paths.iter().map(|path| (*path, label.to_owned(), hint.to_owned())));
+                let keywords = label_keywords(label);
+                self.described.extend(
+                    paths
+                        .iter()
+                        .map(|path| (*path, label.to_owned(), hint.to_owned(), keywords.clone())),
+                );
                 self.collected.extend(paths.into_iter().map(|p| (self.page, p)));
                 return false;
             }

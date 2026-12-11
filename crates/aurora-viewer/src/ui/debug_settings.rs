@@ -51,8 +51,9 @@ const REFRESH: Duration = Duration::from_millis(500);
 /// "Copied" stays on the button this long.
 const COPIED_FOR: Duration = Duration::from_secs(2);
 
-/// What Preferences says of a setting: its row's label and hint.
-type Words = (String, String);
+/// What Preferences says of a setting: its row's label, its hint and the
+/// label's other names (`prefs-keywords-<key>`, lower case).
+type Words = (String, String, Vec<String>);
 
 #[derive(Default)]
 pub struct DebugSettingsUi {
@@ -89,10 +90,34 @@ fn words_of<'a>(words: &'a HashMap<String, Words>, key: &str) -> Option<&'a Word
 }
 
 /// `onUpdateFilter`: the name or the comment holds the search, in any case.
+/// Aurora also reads the other names Preferences' search knows the row by
+/// ("view distance" finds `draw_distance`).
 fn matches(entry: &Entry, words: Option<&Words>, lower_query: &str) -> bool {
     lower_query.is_empty()
         || entry.key.to_lowercase().contains(lower_query)
-        || words.is_some_and(|(label, hint)| label.to_lowercase().contains(lower_query) || hint.to_lowercase().contains(lower_query))
+        || words.is_some_and(|(label, hint, keywords)| {
+            label.to_lowercase().contains(lower_query)
+                || hint.to_lowercase().contains(lower_query)
+                || keywords.iter().any(|k| k.contains(lower_query))
+        })
+}
+
+/// The second look, once nothing matches as typed: every word of the query
+/// is in the name, the label or the other names, or one letter off one of
+/// their words ("shadwos"). The hint is left out: its many words would find
+/// a near one for almost any typo.
+fn near(entry: &Entry, words: Option<&Words>, lower_query: &str) -> bool {
+    let mut text = entry.key.to_lowercase();
+    if let Some((label, _, keywords)) = words {
+        text.push(' ');
+        text.push_str(&label.to_lowercase());
+        for k in keywords {
+            text.push(' ');
+            text.push_str(k);
+        }
+    }
+    let mut query = lower_query.split_whitespace().peekable();
+    query.peek().is_some() && query.all(|w| text.contains(w) || crate::ui::search_words::near(w, &text))
 }
 
 /// A value as the list and the default line write it. A float is an `f32`
@@ -197,7 +222,7 @@ impl DebugSettingsUi {
         if self.words.is_empty() || self.words_language != language {
             self.words = crate::ui::options::describe_settings()
                 .into_iter()
-                .map(|(path, label, hint)| (path, (label, hint)))
+                .map(|(path, label, hint, keywords)| (path, (label, hint, keywords)))
                 .collect();
             self.words_language = language;
         }
@@ -215,13 +240,21 @@ impl DebugSettingsUi {
     /// The indices of the listed settings.
     fn shown(&self, changed_only: bool) -> Vec<usize> {
         let query = self.filter.trim().to_lowercase();
-        self.entries
-            .iter()
-            .enumerate()
-            .filter(|(_, e)| !changed_only || e.changed())
-            .filter(|(_, e)| matches(e, words_of(&self.words, &e.key), &query))
-            .map(|(i, _)| i)
-            .collect()
+        let listed = |found: fn(&Entry, Option<&Words>, &str) -> bool| -> Vec<usize> {
+            self.entries
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| !changed_only || e.changed())
+                .filter(|(_, e)| found(e, words_of(&self.words, &e.key), &query))
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let exact = listed(matches);
+        if exact.is_empty() && !query.is_empty() {
+            listed(near)
+        } else {
+            exact
+        }
     }
 
     fn select(&mut self, key: Option<String>) {
@@ -275,7 +308,7 @@ impl DebugSettingsUi {
         ui.label(RichText::new(kind_name(&entry)).size(11.5).color(p.muted));
         ui.add_space(4.0);
         match words_of(&self.words, &entry.key) {
-            Some((label, hint)) => {
+            Some((label, hint, _)) => {
                 ui.label(RichText::new(label).color(p.ink));
                 if !hint.is_empty() {
                     ui.label(RichText::new(hint).size(11.5).color(p.muted));
@@ -444,7 +477,11 @@ mod tests {
     #[test]
     fn search_reads_the_name_and_the_words_in_any_case() {
         let e = entry("camera.fov", json!(""), json!(""));
-        let words = ("Field of view".to_owned(), "The angle the camera sees".to_owned());
+        let words = (
+            "Field of view".to_owned(),
+            "The angle the camera sees".to_owned(),
+            vec!["zoom level".to_owned()],
+        );
         assert!(matches(&e, None, ""));
         assert!(matches(&e, None, "fov"));
         assert!(matches(&e, None, "camera.f"));
@@ -452,11 +489,36 @@ mod tests {
         assert!(matches(&e, Some(&words), "angle"));
         assert!(matches(&e, Some(&words), "field"));
         assert!(!matches(&e, Some(&words), "brightness"));
+        assert!(matches(&e, Some(&words), "zoom"));
+        // one letter off the name or the label, never the hint
+        assert!(near(&e, Some(&words), "feild"));
+        assert!(near(&e, None, "camere"));
+        assert!(!near(&e, Some(&words), "angel"));
+    }
+
+    /// The list finds a setting by the other names Preferences knows its row
+    /// by, and by a typo only once nothing matches as typed.
+    #[test]
+    fn search_finds_a_setting_by_its_other_names_and_forgives_a_typo() {
+        let s = Settings::default();
+        let mut st = DebugSettingsUi::default();
+        st.refresh(&s);
+        let mut listed = |query: &str| -> Vec<String> {
+            st.filter = query.to_owned();
+            st.shown(false).into_iter().map(|i| st.entries[i].key.clone()).collect()
+        };
+        let view = listed("view distance");
+        assert!(view.iter().any(|k| k == "draw_distance"), "{view:?}");
+        let jelly = listed("jelly dolls");
+        assert!(jelly.iter().any(|k| k.ends_with("max_complexity")), "{jelly:?}");
+        let shadows = listed("shadwos");
+        assert!(shadows.iter().any(|k| k.contains("shadow")), "{shadows:?}");
+        assert!(listed("qzxwvk").is_empty());
     }
 
     #[test]
     fn a_setting_takes_the_words_of_its_section_row() {
-        let words = HashMap::from([("camera".to_owned(), ("Camera".to_owned(), String::new()))]);
+        let words = HashMap::from([("camera".to_owned(), ("Camera".to_owned(), String::new(), Vec::new()))]);
         assert_eq!(words_of(&words, "camera.fov").map(|w| w.0.as_str()), Some("Camera"));
         assert_eq!(words_of(&words, "camera").map(|w| w.0.as_str()), Some("Camera"));
         assert!(words_of(&words, "cameras").is_none());
@@ -476,7 +538,7 @@ mod tests {
     fn preferences_describe_settings_of_the_list() {
         let words: HashMap<String, Words> = crate::ui::options::describe_settings()
             .into_iter()
-            .map(|(path, label, hint)| (path, (label, hint)))
+            .map(|(path, label, hint, keywords)| (path, (label, hint, keywords)))
             .collect();
         assert!(words_of(&words, "camera.fov").is_some());
         let defaults = registry::defaults();
