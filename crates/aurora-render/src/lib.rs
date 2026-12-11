@@ -202,6 +202,7 @@ pub mod types;
 mod ui_blur;
 mod ui_frame;
 mod ui_glass;
+pub mod ui_kept;
 mod ui_world;
 pub mod upload;
 mod vr_control;

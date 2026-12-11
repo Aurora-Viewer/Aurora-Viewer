@@ -161,6 +161,7 @@ pub mod experiences;
 pub mod favorites;
 pub mod fit_poses;
 pub mod flying_at_exit;
+pub mod footprints;
 mod friend_join;
 pub mod friend_rights;
 pub mod friends_only;
@@ -758,6 +759,8 @@ pub struct World {
     /// Objects of the regions out of reach, until their simulator closes
     /// them or they are in reach again (parked.rs).
     parked: HashMap<RegionHandle, parked::Parked>,
+    /// Metres beyond which a region is parked (parked::reach_for).
+    reach: f64,
     appearances: HashMap<Uuid, (AvatarAppearance, u64)>,
     /// The worn objects each avatar's last AvatarAppearance listed, kept
     /// even when the message itself is dropped (stale, no parameters): the
@@ -953,6 +956,8 @@ pub struct World {
     rlva_location_hidden: bool,
     /// Derendered objects and residents, and the asset blacklist.
     pub derender: derender::Derender,
+    /// The ground the meshes cover, for the maps.
+    pub footprints: footprints::Footprints,
     /// "Show Friends Only" beside it (`friends_only.rs`).
     pub friends_only: friends_only::State,
     /// Our groups and the group / conference chat sessions.
@@ -1358,6 +1363,7 @@ impl World {
             coarse: HashMap::new(),
             region_left: None,
             parked: HashMap::new(),
+            reach: parked::OUT_OF_REACH,
             appearances: HashMap::new(),
             listed_worn: HashMap::new(),
             avatar_poses: HashMap::new(),
@@ -1441,6 +1447,7 @@ impl World {
             rlva_hover_privacy: Default::default(),
             rlva_location_hidden: false,
             derender: derender::Derender::default(),
+            footprints: Default::default(),
             friends_only: Default::default(),
             groups: groups::GroupChats::default(),
             calls: calls::Calls::default(),
