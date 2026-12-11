@@ -5916,10 +5916,7 @@ impl App {
                     self.world.eep.request_local(asset, kind);
                 }
             }
-            Step::Shared => {
-                self.world.eep.clear_local();
-                self.panels.time_of_day = 0;
-            }
+            Step::Shared => self.env_actions([crate::ui::environment::EnvAction::Shared]),
             Step::EditLighting => {
                 self.world.eep.edit_personal(crate::demo::env::edit_lighting);
             }

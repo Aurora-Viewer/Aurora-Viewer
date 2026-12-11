@@ -6004,7 +6004,7 @@ both open states and the selection count. Capture at frame 620.
   with no day (`default`: Firestorm's default day asset, the built-in
   default sky offline) or replies for another parcel and
   another region (`stale`: ignored).
-- **`AURORA_DEMO_ENV_SELECT=1|lighting|list|list-picked|search|search-none|search-back|photo-list|order|order-az`**:
+- **`AURORA_DEMO_ENV_SELECT=1|lighting|lighting-shared|list|list-picked|search|search-none|search-back|photo-list|order|order-az`**:
   environment picker
   (`demo_env.rs`), with a library containing an
   "Environments" folder and a Settings folder in the inventory, whose

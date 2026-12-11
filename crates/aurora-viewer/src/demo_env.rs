@@ -20,6 +20,9 @@
 //!   "Shared environment" (3800, 5 s crossfade back to the region).
 //! - `lighting`: the selector and "Personal lighting" open on the region
 //!   sky; a sky is picked (2600), then edited (2900: brightness, haze, sun).
+//! - `lighting-shared`: as `lighting`, then "Shared environment" is chosen
+//!   (3300): Personal lighting closes, with its notice, and the sky is the
+//!   region's again instead of a frozen copy of it.
 //! - `list`: the selector with its sky list open (2500).
 //! - `list-picked`: a sky picked (2400), then its list open (2500): the
 //!   "Shared environment" entry can be picked, the sky is the selected row.
@@ -580,7 +583,7 @@ pub fn step(frame: u64) -> Option<Step> {
     if !select_enabled() {
         return None;
     }
-    let lighting = scenario() == "lighting";
+    let lighting = matches!(scenario(), "lighting" | "lighting-shared");
     if scenario() == "photo-list" {
         return (frame == 900).then_some(Step::PhotoList);
     }
@@ -608,6 +611,7 @@ pub fn step(frame: u64) -> Option<Step> {
         }
         2600 => Step::Pick(SettingsKind::Sky, u(0x204)),
         2900 if lighting => Step::EditLighting,
+        3300 if scenario() == "lighting-shared" => Step::Shared,
         2900 => Step::Pick(SettingsKind::Water, u(0x302)),
         3200 if !lighting => Step::Next(SettingsKind::Sky),
         3500 if !lighting => Step::Pick(SettingsKind::Day, u(0x402)),
