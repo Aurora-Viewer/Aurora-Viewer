@@ -228,6 +228,12 @@ fn found_in(label: &str, words: &[String]) -> Option<(usize, usize)> {
     })
 }
 
+/// The key of a group in `Settings::preferences_folded`: its page, tab
+/// and heading.
+pub(super) fn fold_key(page: Page, tab: usize, title: &str) -> String {
+    format!("{}/{tab}/{title}", page.key())
+}
+
 /// Per page: the modified rows and the search hits (`Count`).
 #[derive(Default, Clone)]
 pub(super) struct Counts {
@@ -316,6 +322,8 @@ pub(super) struct Cx<'a> {
     page: Page,
     tab: usize,
     group: String,
+    /// The current group's `fold_key` (none for an untitled one).
+    group_key: Option<String>,
     /// The search or modified view still has to title the current group.
     group_untitled: bool,
     /// The last row declared: the parent of the `subs` that follow, and
@@ -403,6 +411,7 @@ impl<'a> Cx<'a> {
             page: Page::Aurora,
             tab: 0,
             group: String::new(),
+            group_key: None,
             group_untitled: false,
             last: None,
             parent: None,
@@ -545,19 +554,43 @@ impl<'a> Cx<'a> {
         self.end_block();
         self.end_line();
         let before = std::mem::replace(&mut self.group, title.to_owned());
+        let key = (!title.is_empty()).then(|| fold_key(self.page, self.tab, title));
+        let before_key = std::mem::replace(&mut self.group_key, key);
         // an untitled group (Phototools' collapsing sections name theirs)
-        // draws no title bar
-        if self.mode == Mode::Show && !title.is_empty() {
-            self.group_title(title);
+        // draws no title bar; a titled one folds under it on its page (the
+        // search and the modified view always show their rows)
+        let mut folded = false;
+        if self.mode == Mode::Show
+            && let Some(key) = self.group_key.clone()
+        {
+            folded = self.s.preferences_folded.contains(&key);
+            let hidden = if folded {
+                self.st.group_modified.get(&key).copied().unwrap_or(0)
+            } else {
+                0
+            };
+            if self.group_title(title, folded, hidden) {
+                if folded {
+                    self.s.preferences_folded.remove(&key);
+                } else {
+                    self.s.preferences_folded.insert(key);
+                }
+                folded = !folded;
+                self.r.folds_changed = true;
+            }
         }
         self.group_untitled = matches!(self.mode, Mode::Search | Mode::Modified);
-        body(self);
+        if !folded {
+            body(self);
+        }
         self.end_block();
         self.end_line();
         if !title.is_empty() && (self.mode == Mode::Show || (self.mode.draws() && !self.group_untitled)) {
-            self.ui.add_space(14.0);
+            // folded headings read as one list
+            self.ui.add_space(if folded { 2.0 } else { 14.0 });
         }
         self.group = before;
+        self.group_key = before_key;
         self.group_untitled = false;
         self.greyed = false;
         self.last = None;
@@ -706,10 +739,24 @@ impl<'a> Cx<'a> {
                 {
                     self.st.go_to = Some((self.page, self.tab, Some(RowFlash::Link(id))));
                     self.st.open_parent = self.parent.as_ref().map(|p| p.id);
+                    self.st.open_group = self.group_key.clone();
                     self.st.pending_setting = None;
                 }
                 if modified {
                     Counts::add(&mut self.counts.modified, self.page);
+                    if let Some(key) = &self.group_key {
+                        *self.st.group_modified.entry(key.clone()).or_default() += 1;
+                    }
+                }
+                // a row asked by its label in a folded section: unfold it
+                if self
+                    .st
+                    .reveal
+                    .is_some_and(|(page, tab, l)| page == self.page && tab == self.tab && l == label)
+                    && let Some(key) = &self.group_key
+                    && self.s.preferences_folded.contains(key)
+                {
+                    self.st.open_group = Some(key.clone());
                 }
                 if !self.words.is_empty() && self.matches(label, hint, &next.keywords) {
                     Counts::add(&mut self.counts.hits, self.page);
@@ -985,20 +1032,64 @@ impl<'a> Cx<'a> {
         self.ui.painter().set(shape, Shape::rect_filled(rect, radius, self.p.field));
     }
 
-    fn group_title(&mut self, title: &str) {
+    /// A group's heading: a click folds the rows under it. `hidden`: the
+    /// modified rows a folded group hides. True when clicked.
+    fn group_title(&mut self, title: &str, folded: bool, hidden: usize) -> bool {
         let p = self.p;
+        let (rect, resp) = self.ui.allocate_exact_size(vec2(self.ui.available_width(), 26.0), Sense::click());
+        let upper = title.ui_upper();
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::DisclosureTriangle, true, upper.as_str()));
+        // lit, and with the caret, of the interface's collapsing sections
+        // (`widgets::collapsing`, whose own layout cannot hold the rows'
+        // two columns nor fold them from the count pass)
+        let hot = resp.hovered() || resp.has_focus();
+        if hot {
+            self.ui
+                .painter()
+                .rect_filled(rect, self.ui.visuals().window_corner_radius, p.raised);
+        }
+        let ink = if hot { p.ink } else { p.muted };
         let font = egui::FontId::new(11.0, crate::ui::fonts::semibold(self.ui.ctx()));
-        let galley = self.ui.painter().layout_no_wrap(title.ui_upper(), font, p.muted);
-        let (rect, _) = self.ui.allocate_exact_size(vec2(self.ui.available_width(), 26.0), Sense::hover());
-        let text_left = rect.left() + 4.0;
-        crate::ui::widgets::paint_row_text(self.ui.painter(), galley.clone(), text_left, rect.center().y, p.muted);
-        let line_left = text_left + galley.size().x + 10.0;
+        let galley = self.ui.painter().layout_no_wrap(upper.clone(), font, ink);
+        // the caret in the gutter of the modified dots, the title over the
+        // rows' labels
+        let caret = if folded { "caret-right-filled" } else { "caret-down-filled" };
+        crate::ui::widgets::paint_glyph(
+            self.ui.painter(),
+            caret,
+            pos2(rect.left() + GUTTER / 2.0 + 1.0, rect.center().y),
+            12.0,
+            ink,
+        );
+        let text_left = rect.left() + GUTTER;
+        crate::ui::widgets::paint_row_text(self.ui.painter(), galley.clone(), text_left, rect.center().y, ink);
+        let mut line_left = text_left + galley.size().x + 10.0;
+        if hidden > 0 {
+            // the settings changed in there, as the sidebar counts them
+            let note = self.ui.painter().layout_no_wrap(
+                aurora_i18n::tr!("ui-options-group-modified", count = hidden).to_owned(),
+                egui::FontId::proportional(11.5),
+                p.violet_light,
+            );
+            self.ui
+                .painter()
+                .circle_filled(pos2(line_left + 1.0, rect.center().y), 3.0, p.violet_light);
+            crate::ui::widgets::paint_row_text(self.ui.painter(), note.clone(), line_left + 9.0, rect.center().y, p.violet_light);
+            line_left += 9.0 + note.size().x + 10.0;
+        }
         if line_left < rect.right() {
             self.ui
                 .painter()
                 .hline(line_left..=rect.right(), rect.center().y, crate::ui::widgets::divider_stroke(&p));
         }
+        let tip = if folded {
+            aurora_i18n::tr!("ui-options-group-unfold")
+        } else {
+            aurora_i18n::tr!("ui-options-group-fold")
+        };
+        let clicked = resp.on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked();
         self.ui.add_space(2.0);
+        clicked
     }
 
     /// The title of a group in the search and the modified view: where its
@@ -1255,6 +1346,7 @@ impl<'a> Cx<'a> {
             if resp.clicked() {
                 self.st.go_to = Some((self.page, self.tab, Some(RowFlash::GoTo(id))));
                 self.st.open_parent = self.parent.as_ref().map(|p| p.id);
+                self.st.open_group = self.group_key.clone();
             }
         }
 

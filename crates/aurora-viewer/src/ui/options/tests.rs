@@ -966,6 +966,51 @@ fn click(at: egui::Pos2) -> Vec<Vec<egui::Event>> {
     ]
 }
 
+/// A section folds under its heading: its rows leave the page but not the
+/// search, the folded heading says how many changed settings it hides, a
+/// fold changes no setting, and a link to one of its rows unfolds it.
+#[test]
+fn a_folded_section_hides_its_rows_until_a_link_unfolds_it() {
+    use aurora_i18n::UiUpper;
+
+    let mut frames = Frames::new();
+    let (mut s, mut st, mut r) = (Settings::default(), OptionsUi::default(), OptionsResult::default());
+    s.chat_timestamps_nearby = !s.chat_timestamps_nearby;
+    let title = aurora_i18n::tr!("common-nearby-chat");
+    let row = aurora_i18n::tr!("ui-options-show-time");
+    let hidden = aurora_i18n::tr!("ui-options-group-modified", count = 1);
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, Vec::new());
+    }
+    let rows = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().filter(|t| t.source == row).count();
+    let shown = rows(&texts);
+    assert!(shown > 0, "the section's rows are on the page");
+    assert!(!texts.iter().any(|t| t.source == hidden), "an open section names no hidden change");
+
+    let at = texts
+        .iter()
+        .find(|t| t.source == title.ui_upper())
+        .expect("the section's heading")
+        .rect
+        .center();
+    for events in click(at) {
+        texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, events);
+    }
+    let key = cx::fold_key(Page::Chat, 0, title);
+    assert!(s.preferences_folded.contains(&key), "the click folds it");
+    assert!(r.folds_changed, "the fold is saved");
+    assert!(!r.changed, "a fold applies no setting");
+    assert!(rows(&texts) < shown, "its rows leave the page");
+    assert!(texts.iter().any(|t| t.source == hidden), "its heading names the changed setting");
+    let query = cx::fold(row);
+    assert!(counts(&mut s, &query).hits(Page::Chat) >= 1, "the search still finds its rows");
+
+    st.open_setting("chat_timestamps_nearby".to_owned());
+    page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Chat, 0, Vec::new());
+    assert_eq!(st.open_group.as_deref(), Some(key.as_str()), "a link unfolds its section");
+}
+
 #[test]
 fn group_titles_are_chosen_in_one_dropdown_and_reset_together() {
     use crate::world::names::GroupTitles;
@@ -1318,7 +1363,9 @@ fn parcel_visibility_lists_show_full_names_and_regions_with_separate_remove_cont
                 let scope = text(&shapes, &aurora_i18n::tr!("parcel-visibility-parcels").to_uppercase()).pos;
                 let exceptions = text(&shapes, &heading_label.to_uppercase()).pos;
                 assert!(filtering.y < scope.y && scope.y < exceptions.y, "three separate sections in order");
-                exceptions + egui::vec2(14.0, 0.0)
+                // the heading's chevron sits in the rows' gutter: its
+                // text over their labels
+                exceptions
             } else {
                 text(&shapes, heading_label).pos
             };

@@ -8111,6 +8111,12 @@ ui-options-copy-setting-link = Copy link to setting
 ui-options-setting-unavailable = This setting is unavailable.
 ui-options-show-related = Show the { $count } related settings
 ui-options-hide-related = Hide the { $count } related settings
+ui-options-group-fold = Fold this section
+ui-options-group-unfold = Unfold this section
+ui-options-group-modified = { $count ->
+    [one] { $count } setting changed
+   *[other] { $count } settings changed
+    }
 ui-options-section-world = World and rendering
 ui-options-section-communication = Communication
 ui-options-section-system = System

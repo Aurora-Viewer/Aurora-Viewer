@@ -527,6 +527,12 @@ pub struct OptionsUi {
     pending_setting: Option<String>,
     /// The cog to open with a row taken from the search.
     open_parent: Option<egui::Id>,
+    /// The folded section to unfold for a row shown by "Go to", a link or
+    /// a reveal (`fold_key`).
+    open_group: Option<String>,
+    /// The modified rows of each section, by `fold_key` (the count pass):
+    /// a folded heading says how many it hides.
+    group_modified: HashMap<String, usize>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
     flash: Option<(RowFlash, f64)>,
     flash_scroll: bool,
@@ -781,6 +787,7 @@ impl OptionsUi {
     pub fn open_setting(&mut self, path: String) {
         self.pending_setting = Some(path);
         self.open_parent = None;
+        self.open_group = None;
         self.count_stale = true;
         self.reveal = None;
         self.go_to = None;
@@ -893,6 +900,9 @@ pub struct OptionsResult {
     pub refresh_devices: bool,
     /// Every setting went back to its default.
     pub reset: bool,
+    /// A section was folded or unfolded (`Settings::preferences_folded`):
+    /// save, nothing to apply.
+    pub folds_changed: bool,
     /// The settings of one page went back to their defaults.
     pub reset_section: Option<Page>,
     /// "Reset window positions and sizes": the app does it after the window
@@ -1608,6 +1618,7 @@ pub(super) fn setting_link_label(path: &str) -> String {
 fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
     let query = st.query.clone();
     let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
+    cx.st.group_modified.clear();
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
@@ -2033,6 +2044,10 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
     // the rows behind a cog shown by "Go to"
     if let Some(parent) = st.open_parent.take() {
         st.open_subs.insert(parent);
+    }
+    // and the folded section around it
+    if let Some(group) = st.open_group.take() {
+        r.folds_changed |= s.preferences_folded.remove(&group);
     }
     if let Some((page, tab, row)) = st.go_to.take() {
         st.open(page, tab);

@@ -1844,6 +1844,9 @@ pub struct Settings {
     /// The column of the conversations' workspace stays a rail at any
     /// window width (its button; off, the column follows the window).
     pub chat_column_collapsed: bool,
+    /// The Preferences sections folded under their heading, by page, tab
+    /// and heading (`ui/options/cx.rs`, `fold_key`).
+    pub preferences_folded: std::collections::BTreeSet<String>,
     /// Pictures and videos under the links of the Conversations window
     /// (Preferences › Chat; `link_preview.rs`).
     pub link_previews: crate::link_preview::Settings,
@@ -3273,6 +3276,7 @@ impl Default for Settings {
             plate_ctrl_click: PlateClick::Nothing,
             chat_style: ChatStyle::Aurora,
             chat_column_collapsed: false,
+            preferences_folded: Default::default(),
             link_previews: Default::default(),
             gifs: Default::default(),
             conversation_options: Default::default(),
