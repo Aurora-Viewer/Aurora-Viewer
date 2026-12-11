@@ -829,6 +829,9 @@ photo at a quarter of each side (the log counts it in no part), whose depth
 GTAO's samples read past each tile: in a close-up (the camera a metre from
 the avatar, looking down at its feet), the occlusion's wide gradients must
 run across the borders without a step, the same as the photo in one pass.
+With `AURORA_DEMO_NEON_ROOM=1`, `AURORA_AO=gtao:2`, `AURORA_SSIL=1` and
+`AURORA_SSIL_INTENSITY=4`, the neons' glow on the walls and the ceiling is in
+the photo as in the window, in one part or in tiles.
 The screen-space reflections fade only at the photo's edges, not along the
 tiles' borders. With `AURORA_DEBUG_SHADOWS=1`, the sun's shadows are those of the
 photo in one pass, in every tile (the shadow of the box on the right of the
