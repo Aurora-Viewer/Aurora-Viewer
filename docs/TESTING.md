@@ -17088,10 +17088,9 @@ What the inventory must show with these scenarios:
   meets when Apple's compiler fails on a folded pipeline (wgpu calls that
   an internal error). `refused`: each set is refused (the log says
   `pipeline fold: a folded pipeline was refused`) and not compiled again;
-  a second one, for other switches or the shaders of other paths, turns
-  the folding off (`pipeline fold: off for the rest of the session (a
-  second set was refused)`), nothing more is compiled, and the image
-  stays as it is throughout. `accepted`: the set is drawn
+  a second one, for other switches, turns the folding off (`pipeline
+  fold: off for the rest of the session (a second set was refused)`). The
+  image stays as it is throughout. `accepted`: the set is drawn
   anyway, as before the refusal caught Metal's failures: about 15 frames
   after the switches settle the frame with the set is rejected (`wgpu
   error: ... RenderPipeline with 'opaque (folded)' label is invalid`), and

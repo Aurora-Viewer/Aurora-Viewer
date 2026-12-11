@@ -41,7 +41,6 @@
 
 use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
-use crate::shader_paths::ShaderPaths;
 use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -410,9 +409,8 @@ impl Recorder {
     /// The folding of a `Pipelines` made from a module that is `foldable`
     /// ([`foldable`]).
     /// `read`: the scene's module as `shader_prune` read it, for the sets'
-    /// own fragment modules (none: the pruning is off). `paths`: those it
-    /// was made with.
-    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>, paths: ShaderPaths) -> Folder {
+    /// own fragment modules (none: the pruning is off).
+    pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>) -> Folder {
         let sources: Vec<Source> = self.sources.into_inner().into_iter().flatten().collect();
         let sources = <[Source; SLOTS]>::try_from(sources).ok().filter(|_| foldable);
         if sources.is_none() {
@@ -422,7 +420,6 @@ impl Recorder {
         Folder {
             sources: sources.map(Arc::new),
             read,
-            paths,
             fold: Fold::default(),
             mode: Mode::from_env(),
             more: More::from_env(),
@@ -463,32 +460,32 @@ static SESSION_REFUSED: AtomicBool = AtomicBool::new(false);
 static REFUSALS: Mutex<Refusals> = Mutex::new(Refusals { sets: Vec::new() });
 
 /// Sets refused before the folding is off for the session. Apple's compiler
-/// crashes on some sets and takes the others: on an M5 (macOS 27.2), the
-/// set without the sun's shadows in the shaders of every path, while the
-/// set with them draws the world a tenth faster. But each refusal is a
-/// crash of that compiler, and a change of graphics preset makes new
-/// pipelines and a new folding (26 crash reports in one session on an M3,
-/// 2026-12-09): a set refused once is not compiled again, and a second one
-/// is the last.
+/// crashes on some sets and takes the others: on an M5 (macOS 27.2), it
+/// refuses those without the sun's shadows, and the ones with them draw the
+/// world a tenth faster. But each refusal is a crash of that compiler, and
+/// a change of graphics preset makes new pipelines and a new folding (26
+/// crash reports in one session on an M3, 2026-12-09): a set refused once
+/// is not compiled again, and a second one is the last.
 const MAX_REFUSED: usize = 2;
 
-/// The sets the device refused: the switches, and the paths of the shaders
-/// they were folded in.
+/// The switches of the sets the device refused. The pipelines made again
+/// (other shader paths, another graphics preset) do not bring one back:
+/// Apple's compiler refused it there too.
 #[derive(Default)]
 struct Refusals {
-    sets: Vec<(ShaderPaths, Switches)>,
+    sets: Vec<Switches>,
 }
 
 impl Refusals {
     /// Whether the set of `switches` may be compiled.
-    fn allows(&self, paths: ShaderPaths, switches: Switches) -> bool {
-        self.sets.len() < MAX_REFUSED && !self.sets.contains(&(paths, switches))
+    fn allows(&self, switches: Switches) -> bool {
+        self.sets.len() < MAX_REFUSED && !self.sets.contains(&switches)
     }
 
     /// The set of `switches` was refused; whether the folding ends there.
-    fn add(&mut self, paths: ShaderPaths, switches: Switches) -> bool {
-        if !self.sets.contains(&(paths, switches)) {
-            self.sets.push((paths, switches));
+    fn add(&mut self, switches: Switches) -> bool {
+        if !self.sets.contains(&switches) {
+            self.sets.push(switches);
         }
         self.sets.len() >= MAX_REFUSED
     }
@@ -725,8 +722,6 @@ pub(super) struct Folder {
     sources: Option<Arc<[Source; SLOTS]>>,
     /// The scene's module read, for the sets' own fragment modules.
     read: Option<Arc<naga::Module>>,
-    /// The paths that module was made with.
-    paths: ShaderPaths,
     fold: Fold<Set>,
     mode: Mode,
     more: More,
@@ -752,7 +747,7 @@ impl Folder {
         }
         let drawn = self.frame_folding(device, workers, words, settled);
         for switches in &self.fold.turned_down {
-            if REFUSALS.lock().add(self.paths, *switches) {
+            if REFUSALS.lock().add(*switches) {
                 refuse_for_session("a second set was refused");
             }
         }
@@ -778,7 +773,7 @@ impl Folder {
         let now = Switches::of(words, self.more.groups(clock))
             .filter(|_| folds)
             .map(|s| s.pruned(pruned))
-            .filter(|s| REFUSALS.lock().allows(self.paths, *s));
+            .filter(|s| REFUSALS.lock().allows(*s));
         if !settled {
             return self.fold.frame_idle(now);
         }
@@ -1340,31 +1335,18 @@ mod tests {
     #[test]
     fn a_second_refused_set_ends_the_folding() {
         let (a, b, c) = (switches(1), switches(2), switches(3));
-        let all = ShaderPaths::ALL;
         let mut refusals = Refusals::default();
-        assert!(refusals.allows(all, a));
-        assert!(!refusals.add(all, a), "the first");
-        assert!(!refusals.allows(all, a));
-        assert!(refusals.allows(all, b), "other switches");
-        // the same set, from another renderer that was compiling it too
-        assert!(!refusals.add(all, a), "known already");
-        assert!(refusals.allows(all, b));
-        assert!(refusals.add(all, b), "the second");
+        assert!(refusals.allows(a));
+        assert!(!refusals.add(a), "the first");
+        assert!(!refusals.allows(a));
+        assert!(refusals.allows(b), "other switches");
+        // the same set, from another renderer or the pipelines made again
+        assert!(!refusals.add(a), "known already");
+        assert!(refusals.allows(b));
+        assert!(refusals.add(b), "the second");
         for s in [a, b, c] {
-            assert!(!refusals.allows(all, s));
+            assert!(!refusals.allows(s));
         }
-    }
-
-    /// The same switches in the shaders of other paths are another set:
-    /// what the compiler refused is gone once a path it held is.
-    #[test]
-    fn the_shaders_paths_are_part_of_what_was_refused() {
-        let a = switches(1);
-        let mut refusals = Refusals::default();
-        refusals.add(ShaderPaths::ALL, a);
-        assert!(refusals.allows(ShaderPaths::SCREEN, a));
-        assert!(refusals.add(ShaderPaths::SCREEN, a), "refused too: the second");
-        assert!(!refusals.allows(ShaderPaths::NONE, a));
     }
 
     #[test]

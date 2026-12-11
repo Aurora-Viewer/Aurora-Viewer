@@ -8952,7 +8952,7 @@ impl Backend {
         );
         let mut done = batch.run(device);
         let pipelines = Pipelines {
-            fold: fold.finish(pipeline_fold::foldable(&src), read, paths),
+            fold: fold.finish(pipeline_fold::foldable(&src), read),
             creation_preview: creation_preview.resolve(&mut done),
             physics_fill: physics_fill.resolve(&mut done),
             physics_wire: physics_wire.resolve(&mut done),
