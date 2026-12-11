@@ -589,7 +589,8 @@ fn conversation_rows(cx: &mut Cx) {
             &styles,
         );
     });
-    // PlainTextChatHistory (on, Firestorm's default, #6086): the Lines
+    // PlainTextChatHistory (Firestorm's default, on for a new install,
+    // #6086): the Lines
     // style's messages as one line of text each; the other styles have
     // their own looks
     cx.conditional(cx.s.chat_style == crate::settings::ChatStyle::Legacy, |cx| {

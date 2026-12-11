@@ -95,8 +95,9 @@ pub struct Settings {
     /// text lines (`ui/chat/plain.rs`). On, Firestorm's default; the
     /// Second Life viewer defaults to the header strips (PlainTextChatHistory
     /// 0) and so does Alchemy (AlchemyChatHistoryStyle 0, settings_alchemy.xml). The Lines style is Firestorm's look, so it
-    /// takes Firestorm's default (#6086); a settings file without the key
-    /// takes it too. The other styles never read it.
+    /// takes Firestorm's default (#6086) on a new install; a settings file
+    /// from before the option keeps the header strips (`Settings::sanitized`,
+    /// version 52). The other styles never read it.
     pub plain_text: bool,
 }
 
@@ -538,15 +539,15 @@ mod tests {
     }
 
     /// PlainTextChatHistory is on, as in Firestorm, whose look the Lines
-    /// style is: a file saved before the option (its block without the key)
-    /// reads it on too, and one that turned it off keeps it off.
+    /// style is; a saved choice is read back as it is (an earlier settings
+    /// file is turned off once by `Settings::sanitized`).
     #[test]
-    fn plain_text_is_firestorms_default_for_old_files_too() {
+    fn plain_text_is_firestorms_default() {
         assert!(Settings::default().plain_text);
-        let old: Settings = serde_json::from_str(r#"{"show_you":true}"#).expect("a block without the key");
-        assert!(old.plain_text && old.show_you);
         let off: Settings = serde_json::from_str(r#"{"plain_text":false}"#).expect("the option off");
         assert!(!off.plain_text);
+        let on: Settings = serde_json::from_str(r#"{"plain_text":true}"#).expect("the option on");
+        assert!(on.plain_text);
     }
 
     #[test]

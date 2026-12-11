@@ -11335,7 +11335,7 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   conversation's top bar and the name tags keep it. With Avatars › Names
   showing no username, the switch changes nothing.
 - **`AURORA_CHAT_PLAIN_TEXT=0|1`**: Preferences › Chat › Conversations ›
-  "Plain text messages" (Firestorm's PlainTextChatHistory, on by default)
+  "Plain text messages" (Firestorm's PlainTextChatHistory, on for a new install)
   for the run, in any build (nothing saved). It changes the Lines (Legacy)
   style only, in the nearby chat and every conversation (#6086). `1`, the
   default: each message is one line of text, "[12:34] Name: text" (the
