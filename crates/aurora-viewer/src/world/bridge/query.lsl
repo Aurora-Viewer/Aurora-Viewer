@@ -1,10 +1,10 @@
-// Aurora LSL Bridge query and posing-consent services v1.44: the Legacy Viewer's getZOffsets
+// Aurora LSL Bridge query, posing-consent and physics-sync services v1.46: the Legacy Viewer's getZOffsets
 // and getScriptInfo equivalents (fsradar.cpp, fs_resources/EBEDD1D2-*.lsltxt,
 // originally LGPL 2.1). A separate script beside the movement controller:
 // Mono gives each script its own 64 KB, and a query can never halt Movelock.
 // It has its own HTTP-in URL and token, and never touches physics.
 string FOLDER = "__FOLDER__";
-string VERSION = "1.44";
+string VERSION = "1.46";
 string gURL;
 key gToken;
 key gURLRequest;
@@ -12,6 +12,11 @@ key gOwner;
 integer DISCOVERY_CHANNEL;
 integer gListener;
 integer gPoseListener;
+integer PHYSICS_CHANNEL = -1947861205;
+integer gPhysicsListener;
+string gPhysicsHex;
+integer gPhysicsAsked;
+float gNextPhysicsReply;
 // Posing consent is asked as any posing HUD asks it: a dialog to the resident,
 // answered with its buttons or with "stop" in local chat, whatever viewer they
 // use. Nothing goes to another viewer (Second Life's shared experience policy).
@@ -75,6 +80,10 @@ initialize() {
     gNextHello = 0.0;
     gOwner = llGetOwner();
     llListenRemove(gListener);
+    llListenRemove(gPhysicsListener);
+    gPhysicsListener = 0;
+    gPhysicsAsked = FALSE;
+    gNextPhysicsReply = 0.0;
     // Same owner-filtered, root-addressed probe and channel as the movement controller.
     DISCOVERY_CHANNEL = -0x10000000 - (integer)("0x" + llGetSubString((string)llGetKey(), 0, 6));
     gListener = llListen(DISCOVERY_CHANNEL, "", gOwner, "auroraHello|" + (string)llGetKey());
@@ -151,20 +160,51 @@ query(key request, string kind, string targets) {
             details += [llGetPos(), RAD_TO_DEG * llRot2Euler(llList2Rot(details, 13))];
         }
         llHTTPResponse(request, 200, llList2Json(JSON_ARRAY, [(string)object] + details));
+    } else if (kind == "physics") {
+        if (!gPhysicsListener) gPhysicsListener = llListen(PHYSICS_CHANNEL, "", NULL_KEY, "");
+        if (targets == "ask") {
+            gPhysicsAsked = TRUE;
+            llRegionSay(PHYSICS_CHANNEL, "AP1?");
+            llHTTPResponse(request, 200, "[]");
+        } else if (targets == "clear") {
+            if (gPhysicsHex != "") {
+                gPhysicsHex = "";
+                llRegionSay(PHYSICS_CHANNEL, "AP1|clear");
+            }
+            if (!gPhysicsAsked) {
+                gPhysicsAsked = TRUE;
+                llRegionSay(PHYSICS_CHANNEL, "AP1?");
+            }
+            llHTTPResponse(request, 200, "[]");
+        } else if ((llStringLength(targets) == 70 || llStringLength(targets) == 78) && llGetSubString(targets, 0, 3) == "set,") {
+            gPhysicsHex = llGetSubString(targets, 4, -1);
+            llRegionSay(PHYSICS_CHANNEL, "AP1|" + gPhysicsHex);
+            if (!gPhysicsAsked) {
+                gPhysicsAsked = TRUE;
+                llRegionSay(PHYSICS_CHANNEL, "AP1?");
+            }
+            llHTTPResponse(request, 200, "[]");
+        } else llHTTPResponse(request, 400, "invalid");
     } else llHTTPResponse(request, 400, "invalid");
 }
 
 default {
     // Login restores script globals before attach; revoke old pairing at once.
-    on_rez(integer start) { gPaired = FALSE; }
+    on_rez(integer start) {
+        gPaired = FALSE;
+        gPhysicsHex = "";
+    }
     state_entry() { if (llGetAttached()) initialize(); }
     attach(key wearer) {
         if (wearer) initialize();
         else {
             gPaired = FALSE;
             llListenRemove(gListener);
+            llListenRemove(gPhysicsListener);
             forgetPoses();
             gListener = 0;
+            gPhysicsListener = 0;
+            gPhysicsHex = "";
             llSetTimerEvent(0.0);
             llReleaseURL(gURL);
             gURL = "";
@@ -176,12 +216,34 @@ default {
         else if (llGetAttached() && (change & (CHANGED_REGION | CHANGED_REGION_START | CHANGED_TELEPORT))) {
             // Answer the viewer's first probe in the new region at once.
             gNextHello = 0.0;
+            gPhysicsAsked = FALSE;
+            gNextPhysicsReply = 0.0;
             // A consent holds within one region.
             forgetPoses();
             requestURL();
         }
     }
     listen(integer channel, string name, key sender, string message) {
+        if (channel == PHYSICS_CHANNEL) {
+            if (!llGetAttached() || !gPaired) return;
+            key owner = llGetOwnerKey(sender);
+            if (!validKey(owner) || owner == gOwner) return;
+            if (message == "AP1?") {
+                if (gPhysicsHex != "" && llGetTime() >= gNextPhysicsReply) {
+                    gNextPhysicsReply = llGetTime() + 0.35;
+                    llRegionSayTo(owner, PHYSICS_CHANNEL, "AP1|" + gPhysicsHex);
+                }
+                return;
+            }
+            if (message == "AP1|clear") {
+                llOwnerSay("<auroraPhysics>" + (string)owner + "|clear</auroraPhysics>");
+                return;
+            }
+            if ((llStringLength(message) == 70 || llStringLength(message) == 78) && llGetSubString(message, 0, 3) == "AP1|") {
+                llOwnerSay("<auroraPhysics>" + (string)owner + "|" + llGetSubString(message, 4, -1) + "</auroraPhysics>");
+            }
+            return;
+        }
         if (channel == POSE_DIALOG_CHANNEL || channel == STOP_CHANNEL) {
             // The resident's own answer: dialog buttons and local chat come
             // from their avatar's key, which no object can speak as.
@@ -224,6 +286,7 @@ default {
         gNextHello = llGetTime() + 5.0;
         // The grant may arrive after this probe, but never speak before it.
         gPaired = TRUE;
+        if (!gPhysicsListener) gPhysicsListener = llListen(PHYSICS_CHANNEL, "", NULL_KEY, "");
         announce();
     }
     timer() { requestURL(); }

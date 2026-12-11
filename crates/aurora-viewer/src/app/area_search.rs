@@ -795,7 +795,7 @@ fn nearest_first(rows: &[(Row, ObjKey)]) -> Vec<(Uuid, ObjKey)> {
     waiting.into_iter().map(|(_, id, key)| (id, key)).collect()
 }
 
-fn property_commands(packets: HashMap<aurora_net::RegionHandle, Vec<u32>>, kept: &HashSet<ObjKey>) -> Vec<NetCommand> {
+pub(super) fn property_commands(packets: HashMap<aurora_net::RegionHandle, Vec<u32>>, kept: &HashSet<ObjKey>) -> Vec<NetCommand> {
     let mut out = Vec::new();
     for (handle, local_ids) in packets {
         let deselect: Vec<_> = local_ids

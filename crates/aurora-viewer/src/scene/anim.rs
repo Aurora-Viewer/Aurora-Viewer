@@ -54,13 +54,24 @@ pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 
 /// Palette entries reserved per skeleton instance: its joints, the anchors
 /// of the objects it wears (anchors.rs), the weights of its live morphs
-/// (live_morphs.rs), the snow on it (avatar_snow.rs), then enhanced water
-/// on it (avatar_wet.rs).
-pub const PALETTE_JOINTS: usize = AVATAR_WATER + 1;
+/// (live_morphs.rs), the snow and water on it, its soft-tissue
+/// contact deformer (enhanced_physics.rs), then its GPU hair physics field
+/// (hair_physics.rs).
+pub const PALETTE_JOINTS: usize = AVATAR_HAIR_PHYSICS + AVATAR_HAIR_MATRICES;
 
 /// The first palette entry of the snow on the avatar (a block of
 /// `avatar_snow::ENTRIES` matrices): after the live morphs' weights.
 pub const AVATAR_SNOW: usize = super::live_morphs::WEIGHTS + super::live_morphs::WEIGHT_MATRICES;
+
+/// First palette entry of an avatar's GPU soft-tissue contact deformer.
+pub const AVATAR_SOFT_DEFORM: usize = AVATAR_WATER + 1;
+/// Matrices reserved per skeleton for GPU soft-tissue contact deformation.
+pub const AVATAR_SOFT_MATRICES: usize = aurora_render::AVATAR_SOFT_MATRICES as usize;
+
+/// First palette entry of an avatar's GPU hair weight-transfer & physics field.
+pub const AVATAR_HAIR_PHYSICS: usize = AVATAR_SOFT_DEFORM + AVATAR_SOFT_MATRICES;
+/// Matrices reserved per skeleton for GPU hair physics deformation.
+pub const AVATAR_HAIR_MATRICES: usize = aurora_render::AVATAR_HAIR_MATRICES as usize;
 
 // the shaders find them as these (common.wgsl)
 /// The palette entry of enhanced water on the avatar (its water line and
@@ -69,6 +80,8 @@ pub const AVATAR_WATER: usize = AVATAR_SNOW + super::avatar_snow::ENTRIES;
 
 const _: () = assert!(AVATAR_SNOW == aurora_render::AVATAR_SNOW as usize);
 const _: () = assert!(AVATAR_WATER == aurora_render::AVATAR_WATER as usize);
+const _: () = assert!(AVATAR_SOFT_DEFORM == aurora_render::AVATAR_SOFT_DEFORM as usize);
+const _: () = assert!(AVATAR_HAIR_PHYSICS == aurora_render::AVATAR_HAIR_PHYSICS as usize);
 const _: () = assert!(PALETTE_JOINTS == aurora_render::PALETTE_STRIDE as usize);
 
 /// First anchor matrix of a palette; the joints are below it.

@@ -769,6 +769,10 @@ pub struct World {
     /// Bakes the scene swapped in, by avatar (`refresh_bakes`).
     bake_refreshes: HashMap<Uuid, u64>,
     shape_preview: Option<Vec<u8>>,
+    aurora_physics_own: Option<HashMap<i32, f32>>,
+    remote_aurora_physics: HashMap<Uuid, HashMap<i32, f32>>,
+    remote_aurora_physics_gen: HashMap<Uuid, u64>,
+    physics_editor_mode: Option<crate::scene::body_physics::Mode>,
     preview_bakes: HashMap<usize, Uuid>,
     /// Our own bakes as last sent (local_bakes.rs). The region does not send
     /// our appearance back after a change (OpenSim sends it to the others),
@@ -1168,6 +1172,8 @@ pub struct World {
     /// fully, 2 always fully (Settings::render_exceptions), copied from the
     /// settings each frame for the menus of the people lists.
     pub render_exceptions: std::collections::HashMap<Uuid, u8>,
+    /// Per-avatar physics overrides (#1786): 1 always Enhanced, 2 always Legacy, 3 off.
+    pub physics_exceptions: std::collections::HashMap<Uuid, u8>,
     /// The place a teleport leaves (grid, region, position), taken at its
     /// TeleportFinish (LLAgent::setTeleportState(TELEPORT_MOVING) saves the
     /// "back" SLURL there) and said on its arrival, its SLURL made then as
@@ -1379,6 +1385,10 @@ impl World {
             appearance_counter: 1,
             bake_refreshes: HashMap::new(),
             shape_preview: None,
+            aurora_physics_own: None,
+            remote_aurora_physics: HashMap::new(),
+            remote_aurora_physics_gen: HashMap::new(),
+            physics_editor_mode: None,
             preview_bakes: HashMap::new(),
             local_bakes: HashMap::new(),
             shape_preview_generation: 0,
@@ -1534,6 +1544,7 @@ impl World {
             chat_hide_usernames: false,
             hide_object_returns: false,
             render_exceptions: Default::default(),
+            physics_exceptions: Default::default(),
             tp_back_slurl: None,
             social_history: Default::default(),
             social_grid: String::new(),
@@ -3319,6 +3330,72 @@ impl World {
         }
     }
 
+    /// Embedded Aurora-only Enhanced physics weights (`20000..=20032` mapped to
+    /// `10000..=10032`) from our worn physics wearable or active physics draft.
+    pub fn set_own_aurora_physics(&mut self, weights: Option<HashMap<i32, f32>>) {
+        if self.aurora_physics_own != weights {
+            self.aurora_physics_own = weights;
+            self.shape_preview_generation = self.shape_preview_generation.wrapping_add(1);
+        }
+    }
+
+    pub fn own_aurora_physics(&self) -> Option<&HashMap<i32, f32>> {
+        self.aurora_physics_own.as_ref()
+    }
+
+    /// Store or clear an in-world whispered Aurora Enhanced physics profile
+    /// (`<auroraPhysics>`) for another nearby Aurora avatar.
+    pub fn set_remote_aurora_physics(&mut self, avatar: Uuid, weights: Option<HashMap<i32, f32>>) {
+        if avatar.is_nil() || avatar == self.agent_id {
+            return;
+        }
+        let changed = match &weights {
+            Some(w) => self.remote_aurora_physics.get(&avatar) != Some(w),
+            None => self.remote_aurora_physics.contains_key(&avatar),
+        };
+        if !changed {
+            return;
+        }
+        match weights {
+            Some(w) => {
+                if self.remote_aurora_physics.len() >= 256
+                    && !self.remote_aurora_physics.contains_key(&avatar)
+                    && let Some(stale) = self
+                        .remote_aurora_physics
+                        .keys()
+                        .find(|id| !self.appearances.contains_key(id))
+                        .copied()
+                        .or_else(|| self.remote_aurora_physics.keys().next().copied())
+                {
+                    self.remote_aurora_physics.remove(&stale);
+                }
+                self.remote_aurora_physics.insert(avatar, w);
+            }
+            None => {
+                self.remote_aurora_physics.remove(&avatar);
+            }
+        }
+        let entry = self.remote_aurora_physics_gen.entry(avatar).or_insert(0);
+        *entry = entry.wrapping_add(1);
+    }
+
+    pub fn remote_aurora_physics(&self, avatar: &Uuid) -> Option<&HashMap<i32, f32>> {
+        self.remote_aurora_physics.get(avatar)
+    }
+
+    /// Live solver-mode preview while switching between `Aurora (Enhanced)` and
+    /// `Legacy fallback` tabs inside the Physics Editor.
+    pub fn set_physics_editor_mode(&mut self, mode: Option<crate::scene::body_physics::Mode>) {
+        if self.physics_editor_mode != mode {
+            self.physics_editor_mode = mode;
+            self.shape_preview_generation = self.shape_preview_generation.wrapping_add(1);
+        }
+    }
+
+    pub fn physics_editor_mode(&self) -> Option<crate::scene::body_physics::Mode> {
+        self.physics_editor_mode
+    }
+
     pub fn server_visual_params(&self) -> &[u8] {
         self.appearances
             .get(&self.agent_id)
@@ -3580,7 +3657,7 @@ impl World {
             + if *avatar == self.agent_id {
                 self.shape_preview_generation
             } else {
-                0
+                self.remote_aurora_physics_gen.get(avatar).copied().unwrap_or(0)
             }
     }
 

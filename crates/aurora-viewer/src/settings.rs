@@ -2242,9 +2242,30 @@ pub struct Settings {
     /// AvatarPhysics: the bounce of the avatars that wear a physics layer
     /// (scene/body_physics.rs).
     pub avatar_physics: bool,
+    /// Avatar physics solver (#1786): 0 Legacy, 1 Enhanced.
+    pub avatar_physics_mode: u8,
+    /// Who gets Enhanced mode when `avatar_physics_mode == 1`: 0 Me,
+    /// 1 Friends, 2 Everyone.
+    pub avatar_physics_apply_to: u8,
+    /// Overall motion scale (`0.0..=1.0`) for avatar physics (#1786).
+    pub avatar_physics_strength: f32,
+    pub avatar_physics_ears: f32,
+    pub avatar_physics_tail: f32,
+    pub avatar_physics_belly: f32,
+    pub avatar_physics_butt: f32,
+    pub avatar_physics_breasts: f32,
+    pub avatar_physics_hair: f32,
+    pub avatar_physics_hair_wind: f32,
     /// RenderAvatarPhysicsLODFactor, 0 to 1: at 1 every avatar moves; below,
     /// avatars small on screen keep their shape; 0 stops the physics.
     pub avatar_physics_detail: f32,
+    /// Per-avatar physics overrides (#1786): avatar id -> 1 always Enhanced,
+    /// 2 always Legacy, 3 off.
+    pub physics_exceptions: Vec<(String, u8)>,
+    /// Local Aurora Enhanced physics profiles per worn wearable item UUID (#1786):
+    /// kept strictly local so server-uploaded `LLWearable` assets contain only
+    /// standard `10000..=10032` Legacy fallback parameters.
+    pub aurora_physics_profiles: std::collections::BTreeMap<String, Vec<(i32, f32)>>,
     /// Per-avatar exceptions (LLRenderMuteList): avatar id -> 1 never render
     /// fully (silhouette), 2 always render fully.
     pub render_exceptions: Vec<(String, u8)>,
@@ -3388,7 +3409,19 @@ impl Default for Settings {
             avatar_cache: true,
             complexity_mode: 0,
             avatar_physics: true,
+            avatar_physics_mode: 1,
+            avatar_physics_apply_to: 2,
+            avatar_physics_strength: 1.0,
+            avatar_physics_ears: 1.0,
+            avatar_physics_tail: 1.0,
+            avatar_physics_belly: 1.0,
+            avatar_physics_butt: 1.0,
+            avatar_physics_breasts: 1.0,
+            avatar_physics_hair: 1.0,
+            avatar_physics_hair_wind: 1.0,
             avatar_physics_detail: 1.0,
+            physics_exceptions: Vec::new(),
+            aurora_physics_profiles: std::collections::BTreeMap::new(),
             render_exceptions: Vec::new(),
             tag_complexity: true,
             tag_complexity_too_complex_only: true,
@@ -3642,6 +3675,28 @@ impl Settings {
 
     pub fn render_exceptions_map(&self) -> std::collections::HashMap<uuid::Uuid, u8> {
         self.render_exceptions
+            .iter()
+            .filter_map(|(id, m)| Some((uuid::Uuid::parse_str(id).ok()?, *m)))
+            .collect()
+    }
+
+    /// Avatar physics override (#1786): 0 preferences, 1 always Enhanced,
+    /// 2 always Legacy, 3 off.
+    pub fn physics_exception(&self, id: &uuid::Uuid) -> u8 {
+        let s = id.to_string();
+        self.physics_exceptions.iter().find(|(x, _)| *x == s).map_or(0, |(_, m)| *m)
+    }
+
+    pub fn set_physics_exception(&mut self, id: uuid::Uuid, mode: u8) {
+        let s = id.to_string();
+        self.physics_exceptions.retain(|(x, _)| *x != s);
+        if (1..=3).contains(&mode) {
+            self.physics_exceptions.push((s, mode));
+        }
+    }
+
+    pub fn physics_exceptions_map(&self) -> std::collections::HashMap<uuid::Uuid, u8> {
+        self.physics_exceptions
             .iter()
             .filter_map(|(id, m)| Some((uuid::Uuid::parse_str(id).ok()?, *m)))
             .collect()
@@ -4249,6 +4304,20 @@ impl Settings {
         self.autotune.sanitize();
         self.local_light_count = self.local_light_count.min(crate::scene::lights::MAX_LIGHTS as u32);
         self.complexity_mode = self.complexity_mode.min(2);
+        self.avatar_physics_mode = self.avatar_physics_mode.min(1);
+        self.avatar_physics_apply_to = self.avatar_physics_apply_to.min(2);
+        for value in [
+            &mut self.avatar_physics_strength,
+            &mut self.avatar_physics_hair,
+            &mut self.avatar_physics_hair_wind,
+            &mut self.avatar_physics_breasts,
+            &mut self.avatar_physics_butt,
+            &mut self.avatar_physics_belly,
+            &mut self.avatar_physics_tail,
+            &mut self.avatar_physics_ears,
+        ] {
+            *value = if value.is_finite() { value.clamp(0.0, 1.0) } else { 1.0 };
+        }
         self.avatar_physics_detail = if self.avatar_physics_detail.is_finite() {
             self.avatar_physics_detail.clamp(0.0, 1.0)
         } else {
@@ -4261,6 +4330,28 @@ impl Settings {
         } else {
             1000.0
         };
+        self.physics_exceptions
+            .retain(|(id, m)| uuid::Uuid::parse_str(id).is_ok() && (1..=3).contains(m));
+        self.aurora_physics_profiles.retain(|id, pairs| {
+            if uuid::Uuid::parse_str(id).is_err() {
+                return false;
+            }
+            pairs.retain_mut(|(pid, val)| {
+                let Some(param) = crate::physics_editor::param_by_id(*pid).or_else(|| crate::physics_editor::aurora_soft_param_by_id(*pid))
+                else {
+                    return false;
+                };
+                if !val.is_finite() {
+                    return false;
+                }
+                *val = val.clamp(param.min, param.max);
+                true
+            });
+            !pairs.is_empty()
+        });
+        while self.aurora_physics_profiles.len() > 2048 {
+            self.aurora_physics_profiles.pop_first();
+        }
         self.render_exceptions
             .retain(|(id, m)| uuid::Uuid::parse_str(id).is_ok() && (1..=2).contains(m));
         self.ssao = self.ssao.min(2);

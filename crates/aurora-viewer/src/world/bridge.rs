@@ -48,11 +48,11 @@ pub const NAME: &str = "#Aurora Bridge v1.0";
 pub(crate) const POINT: u8 = 31;
 // Stable inventory/script names let upgrades replace the existing controller
 // instead of wearing two bridges with competing physics.
-const VERSION: &str = "1.44";
+const VERSION: &str = "1.46";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
-const PRIVATE_TAGS: [&str; 9] = [
+const PRIVATE_TAGS: [&str; 10] = [
     // The retired IK relay's tags: a bridge made before its removal runs it
     // until `RETIRED_IK_NAME` is deleted from the worn object.
     "<auroraBridgeIK>",
@@ -60,6 +60,7 @@ const PRIVATE_TAGS: [&str; 9] = [
     "<auroraBridge>",
     "<auroraBridgeQuery>",
     "<auroraPose>",
+    "<auroraPhysics>",
     "<auroraPortal>",
     "<auroraMoveLock>",
     "<auroraBridgeError>",
@@ -1481,6 +1482,27 @@ impl Bridge {
                             consent.sync(world, now);
                             consent.receive(world, &chat.message, now);
                             world.poser_consent = consent;
+                        }
+                        if let Some(body) = chat
+                            .message
+                            .strip_prefix("<auroraPhysics>")
+                            .and_then(|s| s.strip_suffix("</auroraPhysics>"))
+                            && self.available()
+                            && world
+                                .objects
+                                .index_of_uuid(&self.object)
+                                .and_then(|i| world.objects.get(i))
+                                .is_some_and(|o| Some(o.key.region) == world.main_region)
+                            && let Some((owner_str, payload)) = body.split_once('|')
+                            && let Ok(owner) = Uuid::parse_str(owner_str)
+                            && !owner.is_nil()
+                            && owner != world.agent_id
+                        {
+                            if payload == "clear" {
+                                world.set_remote_aurora_physics(owner, None);
+                            } else if let Some(weights) = crate::physics_editor::decode_whisper_hex(payload) {
+                                world.set_remote_aurora_physics(owner, Some(weights));
+                            }
                         }
                         if let Some(boot) = boot_status(&chat.message, self.folder)
                             && world

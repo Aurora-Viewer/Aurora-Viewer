@@ -1075,6 +1075,97 @@ fn quality(cx: &mut Cx) {
         );
         let off = !cx.s.avatar_physics;
         cx.subs(off, |cx| {
+            cx.choice(
+                tr!("ui-options-avatar-physics-mode"),
+                tr!("ui-options-avatar-physics-mode-help"),
+                &field!(avatar_physics_mode),
+                &[
+                    (0u8, tr!("ui-options-avatar-physics-legacy"), false),
+                    (1u8, tr!("ui-options-avatar-physics-enhanced"), true),
+                ],
+            );
+            let legacy = cx.s.avatar_physics_mode == 0;
+            cx.greyed(legacy);
+            cx.stepped(
+                tr!("ui-options-avatar-physics-apply-to"),
+                tr!("ui-options-avatar-physics-apply-to-help"),
+                &field!(avatar_physics_apply_to),
+                &[
+                    tr!("ui-options-avatar-physics-me"),
+                    tr!("common-friends"),
+                    tr!("ui-options-avatar-physics-everyone"),
+                ],
+            );
+            cx.greyed(false);
+            cx.row(
+                tr!("ui-options-avatar-physics-strength"),
+                tr!("ui-options-avatar-physics-strength-help"),
+                &field!(avatar_physics_strength),
+                |ui, s| {
+                    ui.add(
+                        egui::Slider::new(&mut s.avatar_physics_strength, 0.0..=1.0)
+                            .custom_parser(aurora_i18n::parse_number)
+                            .step_by(0.05)
+                            .fixed_decimals(2)
+                            .trailing_fill(true),
+                    )
+                    .changed()
+                },
+            );
+            let part_help = tr!("ui-options-avatar-physics-part-help");
+            let enhanced_help = tr!("ui-options-avatar-physics-part-enhanced-help");
+            for (label, part, hint, enhanced_only) in [
+                (
+                    tr!("ui-options-avatar-physics-hair"),
+                    field!(avatar_physics_hair),
+                    enhanced_help,
+                    true,
+                ),
+                (
+                    tr!("ui-options-avatar-physics-hair-wind"),
+                    field!(avatar_physics_hair_wind),
+                    tr!("ui-options-avatar-physics-hair-wind-help"),
+                    true,
+                ),
+                (
+                    tr!("ui-options-avatar-physics-breasts"),
+                    field!(avatar_physics_breasts),
+                    part_help,
+                    false,
+                ),
+                (tr!("ui-options-avatar-physics-butt"), field!(avatar_physics_butt), part_help, false),
+                (
+                    tr!("ui-options-avatar-physics-belly"),
+                    field!(avatar_physics_belly),
+                    part_help,
+                    false,
+                ),
+                (
+                    tr!("ui-options-avatar-physics-tail"),
+                    field!(avatar_physics_tail),
+                    enhanced_help,
+                    true,
+                ),
+                (
+                    tr!("ui-options-avatar-physics-ears"),
+                    field!(avatar_physics_ears),
+                    enhanced_help,
+                    true,
+                ),
+            ] {
+                cx.greyed(legacy && enhanced_only);
+                cx.row(label, hint, &part, |ui, s| {
+                    ui.add(
+                        egui::Slider::new((part.get_mut)(s), 0.0..=1.0)
+                            .step_by(0.01)
+                            .custom_formatter(|value, _| format!("{:.0}%", value * 100.0))
+                            .custom_parser(|text| aurora_i18n::parse_number(text.trim().trim_end_matches('%').trim()).map(|n| n / 100.0))
+                            .trailing_fill(true),
+                    )
+                    .changed()
+                });
+            }
+            cx.greyed(false);
             cx.row(
                 tr!("ui-options-avatar-physics-detail"),
                 tr!("ui-options-avatar-physics-detail-help"),

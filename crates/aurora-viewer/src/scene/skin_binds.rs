@@ -34,13 +34,97 @@ pub(super) struct SkinBinds {
     list: Vec<SkinBind>,
     /// (first binding, count) of each rigged mesh.
     ranges: HashMap<Uuid, (u32, u32)>,
+    cards: HashMap<super::GeomKey, HairCardRange>,
+    /// Per-avatar 32-slice packed body collision surface map range (`base`).
+    body_maps: HashMap<Uuid, u32>,
     /// Free ranges of `list` (its capacity is the list's length).
     free: Option<RangeAllocator>,
     /// Ranges of `list` not sent to the GPU yet.
     dirty: Vec<Range<usize>>,
 }
 
+struct HairCardRange {
+    base: u32,
+    len: u32,
+    // First packed response block (one-based) for each material face.
+    faces: Vec<u32>,
+}
+
 impl SkinBinds {
+    pub(super) fn hair_cards(&mut self, key: super::GeomKey, geom: &super::GpuGeom, rig: &Rig) -> &[u32] {
+        if !self.cards.contains_key(&key) {
+            self.system(rig);
+            let responses = super::hair_physics::hair_card_responses(&geom.pick_faces);
+            // Each float holds three exact bytes. A block holds 48 vertex responses.
+            let len = responses.iter().map(|face| face.len().div_ceil(48) as u32).sum();
+            let base = if len == 0 { 0 } else { self.alloc(len) };
+            let mut next = base;
+            let mut faces = Vec::with_capacity(responses.len());
+            for face in responses {
+                faces.push(if face.is_empty() { 0 } else { next + 1 });
+                for block in face.chunks(48) {
+                    for (i, bytes) in block.chunks(3).enumerate() {
+                        let word = bytes.iter().enumerate().fold(0u32, |w, (j, b)| w | (u32::from(*b) << (8 * j)));
+                        self.list[next as usize].inverse_bind[i / 4][i % 4] = word as f32;
+                    }
+                    next += 1;
+                }
+            }
+            self.mark(base as usize..next as usize);
+            self.cards.insert(key, HairCardRange { base, len, faces });
+        }
+        &self.cards[&key].faces
+    }
+
+    pub(super) fn release_hair_cards(&mut self, key: &super::GeomKey) {
+        if let Some(range) = self.cards.remove(key)
+            && range.len != 0
+            && let Some(free) = &mut self.free
+        {
+            free.free(range.base, range.len);
+        }
+    }
+
+    /// Upload or update in-place the 32-slice packed body collision surface map
+    /// for `owner`, returning its base index in `skin_binds`.
+    pub(super) fn set_body_map(&mut self, owner: Uuid, binds: &[SkinBind; super::hair_chest::BODY_MAP_SLICES], rig: &Rig) -> u32 {
+        self.system(rig);
+        let len = super::hair_chest::BODY_MAP_SLICES as u32;
+        let base = if let Some(&existing) = self.body_maps.get(&owner) {
+            existing
+        } else {
+            let b = self.alloc(len);
+            self.body_maps.insert(owner, b);
+            b
+        };
+        let start = base as usize;
+        let end = start + super::hair_chest::BODY_MAP_SLICES;
+        self.list[start..end].copy_from_slice(binds);
+        self.mark(start..end);
+        base
+    }
+
+    /// Existing base index of an avatar's body collision surface map, if allocated.
+    pub(super) fn body_map_base(&self, owner: &Uuid) -> Option<u32> {
+        self.body_maps.get(owner).copied()
+    }
+
+    /// Release any per-avatar body surface map ranges for avatars no longer present.
+    pub(super) fn retain_body_maps(&mut self, mut keep: impl FnMut(&Uuid) -> bool) {
+        let len = super::hair_chest::BODY_MAP_SLICES as u32;
+        let free = &mut self.free;
+        self.body_maps.retain(|owner, &mut base| {
+            if keep(owner) {
+                true
+            } else {
+                if let Some(alloc) = free.as_mut() {
+                    alloc.free(base, len);
+                }
+                false
+            }
+        });
+    }
+
     pub(super) fn list(&self) -> &[SkinBind] {
         &self.list
     }
@@ -186,6 +270,57 @@ mod tests {
     }
 
     #[test]
+    fn hair_physics_card_blocks_follow_face_vertices_and_reuse_their_range() {
+        use crate::scene::{GeomKey, GpuGeom, picking::PickFace};
+        use glam::Vec3;
+
+        // Triangle strips of different sizes; the second card starts within a packed word
+        // and spans two storage blocks. The mesh also has a missing material face.
+        let mut positions = Vec::new();
+        let mut indices = Vec::new();
+        for (card, rows) in [(0, 5), (1, 23)] {
+            let start = positions.len() as u16;
+            for row in 0..rows {
+                for edge in 0..2 {
+                    positions.push([card as f32 * 0.15 + edge as f32 * 0.02, 0.0, -0.01 * row as f32]);
+                }
+                if row > 0 {
+                    let a = start + 2 * (row - 1);
+                    indices.extend([a, a + 1, a + 2, a + 2, a + 1, a + 3]);
+                }
+            }
+        }
+        let geom = GpuGeom {
+            faces: vec![],
+            min: Vec3::ZERO,
+            max: Vec3::ONE,
+            joint_bounds: vec![],
+            pick_faces: vec![None, Some(PickFace::new(positions, vec![], indices))],
+        };
+        let key = GeomKey::Mesh {
+            id: Uuid::from_u128(42),
+            lod: 3,
+            alt: 0,
+        };
+        let rig = rig(4);
+        let mut binds = SkinBinds::default();
+        let addresses = binds.hair_cards(key, &geom, &rig).to_vec();
+        let base = addresses[1] - 1;
+        assert_eq!(addresses[0], 0);
+        let unpack = |i: usize| {
+            let word = (i % 48) / 3;
+            let n = binds.list[base as usize + i / 48].inverse_bind[word / 4][word % 4] as u32;
+            (n >> ((i % 3) * 8)) & 255
+        };
+        assert!((0..10).all(|i| unpack(i) == unpack(0)));
+        assert!((10..56).all(|i| unpack(i) == unpack(10)));
+        assert_ne!(unpack(0), unpack(10));
+        assert_eq!(binds.hair_cards(key, &geom, &rig), addresses);
+        binds.release_hair_cards(&key);
+        assert_eq!(binds.hair_cards(key, &geom, &rig), addresses);
+    }
+
+    #[test]
     fn system_binds_come_first_and_meshes_follow() {
         let rig = rig(4);
         let mut b = SkinBinds::default();
@@ -301,5 +436,41 @@ mod tests {
         assert!(sent(&mut b).is_empty());
         b.release(&Uuid::from_u128(5));
         assert_eq!(b.counts(), (8, 9));
+    }
+
+    #[test]
+    fn hair_body_maps_update_in_place_and_release_when_avatar_leaves() {
+        let rig = rig(4);
+        let mut b = SkinBinds::default();
+        let av1 = Uuid::from_u128(101);
+        let av2 = Uuid::from_u128(102);
+        let packed_a = [SkinBind {
+            inverse_bind: [[1.0; 4]; 4],
+            joint: [1, 2, 3, 0],
+        }; super::super::hair_chest::BODY_MAP_SLICES];
+        let packed_b = [SkinBind {
+            inverse_bind: [[2.0; 4]; 4],
+            joint: [4, 5, 6, 0],
+        }; super::super::hair_chest::BODY_MAP_SLICES];
+
+        let base1 = b.set_body_map(av1, &packed_a, &rig);
+        assert_eq!(b.body_map_base(&av1), Some(base1));
+        assert_eq!(b.list()[base1 as usize].joint, [1, 2, 3, 0]);
+        let _ = sent(&mut b);
+
+        // Outfit change updates in-place without moving the GPU slot or growing the buffer.
+        let base1_again = b.set_body_map(av1, &packed_b, &rig);
+        assert_eq!(base1_again, base1);
+        assert_eq!(b.list()[base1 as usize].joint, [4, 5, 6, 0]);
+        assert_eq!(
+            sent(&mut b),
+            [(base1 as usize, base1 as usize + super::super::hair_chest::BODY_MAP_SLICES)]
+        );
+
+        // Removing av1 frees its 32-entry range so av2 reuses the exact same slot.
+        b.retain_body_maps(|id| *id != av1);
+        assert_eq!(b.body_map_base(&av1), None);
+        let base2 = b.set_body_map(av2, &packed_a, &rig);
+        assert_eq!(base2, base1);
     }
 }
