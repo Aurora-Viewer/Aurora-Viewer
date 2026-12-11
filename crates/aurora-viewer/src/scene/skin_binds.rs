@@ -35,6 +35,8 @@ pub(super) struct SkinBinds {
     /// (first binding, count) of each rigged mesh.
     ranges: HashMap<Uuid, (u32, u32)>,
     cards: HashMap<super::GeomKey, HairCardRange>,
+    /// Per-avatar 32-slice packed body collision surface map range (`base`).
+    body_maps: HashMap<Uuid, u32>,
     /// Free ranges of `list` (its capacity is the list's length).
     free: Option<RangeAllocator>,
     /// Ranges of `list` not sent to the GPU yet.
@@ -81,6 +83,46 @@ impl SkinBinds {
         {
             free.free(range.base, range.len);
         }
+    }
+
+    /// Upload or update in-place the 32-slice packed body collision surface map
+    /// for `owner`, returning its base index in `skin_binds`.
+    pub(super) fn set_body_map(&mut self, owner: Uuid, binds: &[SkinBind; super::hair_chest::BODY_MAP_SLICES], rig: &Rig) -> u32 {
+        self.system(rig);
+        let len = super::hair_chest::BODY_MAP_SLICES as u32;
+        let base = if let Some(&existing) = self.body_maps.get(&owner) {
+            existing
+        } else {
+            let b = self.alloc(len);
+            self.body_maps.insert(owner, b);
+            b
+        };
+        let start = base as usize;
+        let end = start + super::hair_chest::BODY_MAP_SLICES;
+        self.list[start..end].copy_from_slice(binds);
+        self.mark(start..end);
+        base
+    }
+
+    /// Existing base index of an avatar's body collision surface map, if allocated.
+    pub(super) fn body_map_base(&self, owner: &Uuid) -> Option<u32> {
+        self.body_maps.get(owner).copied()
+    }
+
+    /// Release any per-avatar body surface map ranges for avatars no longer present.
+    pub(super) fn retain_body_maps(&mut self, mut keep: impl FnMut(&Uuid) -> bool) {
+        let len = super::hair_chest::BODY_MAP_SLICES as u32;
+        let free = &mut self.free;
+        self.body_maps.retain(|owner, &mut base| {
+            if keep(owner) {
+                true
+            } else {
+                if let Some(alloc) = free.as_mut() {
+                    alloc.free(base, len);
+                }
+                false
+            }
+        });
     }
 
     pub(super) fn list(&self) -> &[SkinBind] {
@@ -394,5 +436,41 @@ mod tests {
         assert!(sent(&mut b).is_empty());
         b.release(&Uuid::from_u128(5));
         assert_eq!(b.counts(), (8, 9));
+    }
+
+    #[test]
+    fn hair_body_maps_update_in_place_and_release_when_avatar_leaves() {
+        let rig = rig(4);
+        let mut b = SkinBinds::default();
+        let av1 = Uuid::from_u128(101);
+        let av2 = Uuid::from_u128(102);
+        let packed_a = [SkinBind {
+            inverse_bind: [[1.0; 4]; 4],
+            joint: [1, 2, 3, 0],
+        }; super::super::hair_chest::BODY_MAP_SLICES];
+        let packed_b = [SkinBind {
+            inverse_bind: [[2.0; 4]; 4],
+            joint: [4, 5, 6, 0],
+        }; super::super::hair_chest::BODY_MAP_SLICES];
+
+        let base1 = b.set_body_map(av1, &packed_a, &rig);
+        assert_eq!(b.body_map_base(&av1), Some(base1));
+        assert_eq!(b.list()[base1 as usize].joint, [1, 2, 3, 0]);
+        let _ = sent(&mut b);
+
+        // Outfit change updates in-place without moving the GPU slot or growing the buffer.
+        let base1_again = b.set_body_map(av1, &packed_b, &rig);
+        assert_eq!(base1_again, base1);
+        assert_eq!(b.list()[base1 as usize].joint, [4, 5, 6, 0]);
+        assert_eq!(
+            sent(&mut b),
+            [(base1 as usize, base1 as usize + super::super::hair_chest::BODY_MAP_SLICES)]
+        );
+
+        // Removing av1 frees its 32-entry range so av2 reuses the exact same slot.
+        b.retain_body_maps(|id| *id != av1);
+        assert_eq!(b.body_map_base(&av1), None);
+        let base2 = b.set_body_map(av2, &packed_a, &rig);
+        assert_eq!(base2, base1);
     }
 }

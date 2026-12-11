@@ -351,6 +351,12 @@ fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>
     let factors = soft_skin_factors(flags.z, m3, joints, weights);
     if (factors.y <= 1e-4) { return vec3<f32>(0.0); }
     let m1 = palettes[idx + 1u];
+    let frame = palettes[idx + 10u];
+    let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
+    let stride = cheek_displacement(frame, lobes);
+    if (m1[3].y == 0.0) {
+        return stride;
+    }
     let m2 = palettes[idx + 2u];
 
     let w0 = rt_soft_dome(length(p_skel - m0[0].xyz) * m0[0].w, m0[0].w);
@@ -364,12 +370,9 @@ fn avatar_soft_offset_rt(flags: vec4<u32>, joints: vec4<u32>, weights: vec4<f32>
 
     let part_gain = vec4<f32>(1.0) - m3[2].yyzw;
     var comp = vec4<f32>(w0 * g_chest, w1 * g_chest, w2 * g_torso, w3 * g_butt) * (m1[3].z * factors.x) * part_gain;
-    let frame = palettes[idx + 10u];
-    let lobes = cheek_weights(frame, p_skel, factors.y) * m1[3].w;
-    let stride = cheek_displacement(frame, lobes);
     comp.w = max(comp.w, (lobes.x + lobes.y) * m1[3].z * part_gain.w * select(0.0, 1.0, m1[3].x > 0.0));
 
-    if (max(max(comp.x, comp.y), max(comp.z, comp.w)) <= 1e-4 || m1[3].y == 0.0) {
+    if (max(max(comp.x, comp.y), max(comp.z, comp.w)) <= 1e-4) {
         return stride;
     }
     let max_d_region = max(
@@ -649,6 +652,190 @@ fn rt_hair_torso_cap_push(
     // Bias the slide along the shell; an escape direction can point into it.
     let slide = escape_dir - n_rad * dot(escape_dir, n_rad);
     return (n_rad + slide * (0.72 * tilt)) * push;
+}
+
+fn rt_hair_body_map_r(bind_idx: u32, it: u32) -> f32 {
+    let word = it >> 1u;
+    let packed = u32(skin_binds[bind_idx].inverse_bind[word >> 2u][word & 3u]);
+    let q = (packed >> ((it & 1u) * 12u)) & 4095u;
+    return f32(q) * 0.00015;
+}
+
+fn rt_hair_body_map_push(
+    map_base: u32,
+    m25: mat4x4<f32>,
+    m26: mat4x4<f32>,
+    m27: mat4x4<f32>,
+    p: vec3<f32>,
+    before: vec3<f32>,
+    chest_fwd: vec3<f32>,
+    escape_dir: vec3<f32>,
+    anti_tunnel: f32,
+    front_lock: f32,
+    back_lock: f32,
+    rest_pose: vec4<f32>,
+) -> vec3<f32> {
+    let p0 = m25[0].xyz;
+    let p1 = m25[1].xyz;
+    let p2 = m25[2].xyz;
+    let p3 = m25[3].xyz;
+    let p4 = vec3<f32>(m26[0].w, m26[1].w, m26[2].w);
+    let spine_len = max(m25[0].w, 0.25);
+    let u1 = m25[1].w;
+    let u2 = m25[2].w;
+    let u3 = m25[3].w;
+    let max_r_body = m26[3].w;
+
+    let ab0 = p1 - p0;
+    let ab0_2 = max(dot(ab0, ab0), 1e-8);
+    let tr0 = dot(p - p0, ab0) / ab0_2;
+    let t0 = clamp(tr0, 0.0, 1.0);
+    let c0 = p0 + ab0 * t0;
+    let d0 = length(p - c0);
+    let s_bot = tr0 * sqrt(ab0_2);
+
+    let ab1 = p2 - p1;
+    let ab1_2 = max(dot(ab1, ab1), 1e-8);
+    let t1 = clamp(dot(p - p1, ab1) / ab1_2, 0.0, 1.0);
+    let c1 = p1 + ab1 * t1;
+    let d1 = length(p - c1);
+
+    let ab2 = p3 - p2;
+    let ab2_2 = max(dot(ab2, ab2), 1e-8);
+    let t2 = clamp(dot(p - p2, ab2) / ab2_2, 0.0, 1.0);
+    let c2 = p2 + ab2 * t2;
+    let d2 = length(p - c2);
+
+    let ab3 = p4 - p3;
+    let ab3_2 = max(dot(ab3, ab3), 1e-8);
+    let tr3 = dot(p - p3, ab3) / ab3_2;
+    let t3 = clamp(tr3, 0.0, 1.0);
+    let c3 = p3 + ab3 * t3;
+    let d3 = length(p - c3);
+    let s_top = (tr3 - 1.0) * sqrt(ab3_2);
+
+    let d_min = min(min(d0, d1), min(d2, d3));
+    if (d_min > max_r_body + 0.09) {
+        return vec3<f32>(0.0);
+    }
+    let w0 = exp(-(d0 - d_min) / 0.022);
+    let w1 = exp(-(d1 - d_min) / 0.022);
+    let w2 = exp(-(d2 - d_min) / 0.022);
+    let w3 = exp(-(d3 - d_min) / 0.022);
+    let inv_w = 1.0 / max(w0 + w1 + w2 + w3, 1e-6);
+
+    let end_bot = (w0 * inv_w) * max(-s_bot, 0.0);
+    let end_top = (w3 * inv_w) * max(s_top, 0.0);
+    if (end_top > 0.032 || end_bot > 0.048) {
+        return vec3<f32>(0.0);
+    }
+    let end_w = (1.0 - smoothstep(0.0, 0.028, end_top)) * (1.0 - smoothstep(0.0, 0.045, end_bot));
+    if (end_w <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+
+    let origin = (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3) * inv_w;
+    let u = clamp(((u1 * t0) * w0 + mix(u1, u2, t1) * w1 + mix(u2, u3, t2) * w2 + mix(u3, 1.0, t3) * w3) * inv_w, 0.0, 1.0);
+    let fwd_acc = (mix(m26[0].xyz, m26[1].xyz, t0) * w0
+        + mix(m26[1].xyz, m26[2].xyz, t1) * w1
+        + mix(m26[2].xyz, m26[3].xyz, t2) * w2
+        + m26[3].xyz * w3) * inv_w;
+    let left_acc = (mix(m27[0].xyz, m27[1].xyz, t0) * w0
+        + mix(m27[1].xyz, m27[2].xyz, t1) * w1
+        + mix(m27[2].xyz, m27[3].xyz, t2) * w2
+        + m27[3].xyz * w3) * inv_w;
+    let fwd = select(vec3<f32>(1.0, 0.0, 0.0), normalize(fwd_acc), dot(fwd_acc, fwd_acc) > 1e-6);
+    let left_o = left_acc - fwd * dot(left_acc, fwd);
+    let left = select(vec3<f32>(0.0, 1.0, 0.0), normalize(left_o), dot(left_o, left_o) > 1e-6);
+    let up = cross(fwd, left);
+
+    let fz = clamp(u * 31.0, 0.0, 31.0);
+    let iz0 = min(u32(floor(fz)), 30u);
+    let iz1 = iz0 + 1u;
+    let tz = clamp(fz - f32(iz0), 0.0, 1.0);
+    let j0 = skin_binds[map_base + iz0].joint;
+    let j1 = skin_binds[map_base + iz1].joint;
+    let cx = mix(bitcast<f32>(j0.x), bitcast<f32>(j1.x), tz);
+    let cy = mix(bitcast<f32>(j0.y), bitcast<f32>(j1.y), tz);
+    let r_max_local = max(bitcast<f32>(j0.z), bitcast<f32>(j1.z));
+
+    let center_p = origin + fwd * cx + left * cy;
+    let rel = p - center_p;
+    let dx = dot(rel, fwd);
+    let dy = dot(rel, left);
+    let r_cur = length(vec2<f32>(dx, dy));
+    let skin_margin = 0.004;
+    if (r_cur > r_max_local + skin_margin + 0.024) {
+        return vec3<f32>(0.0);
+    }
+
+    let theta = atan2(dy, dx);
+    let tf = (theta + 3.14159265359) * 5.09295817894 - 0.5;
+    let tf_floor = floor(tf);
+    let it0 = u32((i32(tf_floor) + 32) & 31);
+    let it1 = (it0 + 1u) & 31u;
+    let tt = clamp(tf - tf_floor, 0.0, 1.0);
+
+    let r00 = rt_hair_body_map_r(map_base + iz0, it0);
+    let r10 = rt_hair_body_map_r(map_base + iz0, it1);
+    let r01 = rt_hair_body_map_r(map_base + iz1, it0);
+    let r11 = rt_hair_body_map_r(map_base + iz1, it1);
+    let r_z0 = mix(r00, r10, tt);
+    let r_z1 = mix(r01, r11, tt);
+    let r_surf = mix(r_z0, r_z1, tz);
+    if (r_surf <= 1e-4) {
+        return vec3<f32>(0.0);
+    }
+
+    let fl = front_lock * (1.0 - smoothstep(u3 - 0.05, u3 + 0.02, u));
+    let fallback_er = select(chest_fwd, -chest_fwd, back_lock > fl);
+    let e_r = select(fallback_er, (fwd * dx + left * dy) / max(r_cur, 1e-4), r_cur > 1e-4);
+    let e_t_raw = cross(up, e_r);
+    let e_t = select(left, normalize(e_t_raw), dot(e_t_raw, e_t_raw) > 1e-6);
+    let dr_dtheta = mix(r10 - r00, r11 - r01, tz) * 5.09295817894;
+    let dr_dz = (r_z1 - r_z0) * (31.0 / spine_len);
+    let slope_t = clamp(dr_dtheta / max(r_surf, 0.04), -0.85, 0.85);
+    let slope_z = clamp(dr_dz, -0.75, 0.75);
+    let n_raw = e_r - e_t * slope_t - up * slope_z;
+    let n_surf = select(e_r, normalize(n_raw), dot(n_raw, n_raw) > 1e-6);
+
+    let load = rest_pose.w * smoothstep(-0.25, 0.45, dot(n_surf, rest_pose.xyz));
+    let rest_gap = dot(before - center_p, e_r) - r_surf;
+    let clearance = skin_margin + rt_hair_support_clearance(rest_gap, load, 0.011);
+    var pen_rad = r_surf + clearance - r_cur;
+    if (pen_rad > -0.006) {
+        if (back_lock > 0.25 && dx > 0.0) {
+            pen_rad = max(pen_rad, back_lock * dx * 1.35);
+        } else if (fl > 0.25 && dx < 0.0) {
+            pen_rad = max(pen_rad, fl * (-dx) * 1.35);
+        }
+    }
+    let pen_perp = pen_rad * max(dot(n_surf, e_r), 0.45);
+    let pen = rt_soft_ramp(pen_perp, 0.006) * end_w;
+    if (pen <= 1e-5) {
+        return vec3<f32>(0.0);
+    }
+
+    let center_fade = smoothstep(0.05 * r_surf, 0.45 * r_surf, r_cur);
+    let eff_fade = center_fade + (1.0 - center_fade) * (0.85 * max(fl, back_lock));
+    let push_mag = pen * eff_fade;
+    let fwd_n = dot(n_surf, chest_fwd);
+    if (fl > 1e-4 && fwd_n < 0.0) {
+        let biased = n_surf + chest_fwd * (-fwd_n * 1.80 * fl);
+        let n_fwd = select(chest_fwd, normalize(biased), dot(biased, biased) > 1e-6);
+        return n_fwd * push_mag;
+    }
+    if (back_lock > 1e-4 && fwd_n > 0.0) {
+        let biased = n_surf - chest_fwd * (fwd_n * 1.65 * back_lock) + escape_dir * (0.45 * back_lock * fwd_n);
+        let n_back = select(-chest_fwd, normalize(biased), dot(biased, biased) > 1e-6);
+        return n_back * push_mag;
+    }
+    if (anti_tunnel <= 1e-4) {
+        return n_surf * push_mag;
+    }
+    let tilt = anti_tunnel * rt_hair_smootherstep(-0.10, 0.65, fwd_n);
+    let slide = escape_dir - n_surf * dot(escape_dir, n_surf);
+    return (n_surf + slide * (0.72 * tilt)) * push_mag;
 }
 
 // Once a lock is in front of the chest, resolve it smoothly over the fitted anterior
@@ -996,7 +1183,11 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
         let p_before_col = p_skel;
         let support = palettes[h_base + 62u];
         let rest_pose = support[2];
+        let body_map_1 = u32(max(support[3].w, 0.0) + 0.5);
+        let use_body_map = body_map_1 > 0u && (body_map_1 + 31u) <= arrayLength(&skin_binds);
+        let m25 = palettes[h_base + 25u];
         let m26 = palettes[h_base + 26u];
+        let m27 = palettes[h_base + 27u];
         let m32 = palettes[h_base + 32u];
         let m33 = palettes[h_base + 33u];
         let prone_w = length(m33[1].xyz);
@@ -1006,7 +1197,8 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
         let rear_rest = 1.0 - rt_hair_smootherstep(-0.025 * hs, 0.025 * hs, rel.x);
         let head_front = rt_hair_smootherstep(0.005 * hs, 0.060 * hs, rel.x);
         let has_front = front_centers[3].w > 0.5;
-        let chest_origin = select(palettes[h_base + 25u][3].xyz, front_radii[3].xyz, has_front);
+        let fallback_chest_origin = select(m25[3].xyz, m25[2].xyz, use_body_map);
+        let chest_origin = select(fallback_chest_origin, front_radii[3].xyz, has_front);
         let front_rest_raw = select(
             hair_rest,
             p_orig,
@@ -1016,11 +1208,12 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
         let front_lock = hair_chest_front_lock(p_before_col, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
         let front_side_pre = hair_chest_side(p_before_col, p_before_col, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
         let sh_diff = m26[1].xyz - m26[3].xyz;
-        let chest_left_raw = select(
+        let chest_left_cap = select(
             vec3<f32>(0.0, 1.0, 0.0),
             normalize(sh_diff),
             m26[1].w > 1e-4 && m26[3].w > 1e-4 && dot(sh_diff, sh_diff) > 1e-4,
         );
+        let chest_left_raw = select(chest_left_cap, m27[2].xyz, use_body_map);
         let chest_left_orth = chest_left_raw - chest_fwd * dot(chest_left_raw, chest_fwd);
         let chest_left = select(vec3<f32>(0.0, 1.0, 0.0), normalize(chest_left_orth), dot(chest_left_orth, chest_left_orth) > 1e-4);
         let lat_w = select(clamp(rel.y / (0.045 * hs), -1.0, 1.0), clamp(h0[2].w, -1.0, 1.0), abs(h0[2].w) > 0.05);
@@ -1031,10 +1224,19 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
         let rear_pose = 1.0 - smoothstep(0.015, 0.085, torso_front);
         let anti_tunnel = prone_w * rear_rest * rear_pose;
         let cap_scale = max(push_w, col_w);
+        let ci_start = select(0u, 3u, use_body_map);
         for (var iter = 0u; iter < 3u; iter++) {
             var push = vec3<f32>(0.0);
             var max_pen = 0.0;
-            for (var ci = 0u; ci < 7u; ci++) {
+            if (use_body_map) {
+                let bm = rt_hair_body_map_push(
+                    body_map_1 - 1u, m25, m26, m27, p_skel, p_before_col,
+                    chest_fwd, escape_dir, anti_tunnel, front_lock, back_lock, rest_pose,
+                );
+                push += bm;
+                max_pen = max(max_pen, length(bm));
+            }
+            for (var ci = ci_start; ci < 7u; ci++) {
                 let m = palettes[h_base + 25u + ci];
                 var c0: vec3<f32>;
                 if (ci <= 2u || ci == 6u) {

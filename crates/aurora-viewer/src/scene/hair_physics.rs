@@ -45,12 +45,13 @@ use super::appendage_physics::{
     resolve_chain_collisions, smoothstep,
 };
 use super::enhanced_physics::{EnhancedRig, shaped_targets};
-use super::hair_chest::{ChestSurface, PecFit, WallFit};
+use super::hair_chest::{BodySurfaceMap, ChestSurface, LimbFit, LiveSpine, PecFit, WallFit};
 use super::picking::PickFace;
 use aurora_assets::SkinInfo;
 use aurora_render::{AVATAR_HAIR_MARK, AVATAR_HAIR_MATRICES, AVATAR_HAIR_PHYSICS};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use std::f32::consts::TAU;
+use std::sync::Arc;
 
 /// Number of directional multi-link hair guide strands surrounding the head.
 pub const HAIR_STRANDS: usize = 6;
@@ -461,7 +462,7 @@ impl Default for HairStrandGeom {
 }
 
 /// Measured per-avatar hair silhouette (computed once per outfit/appearance rebuild).
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct HairGeometry {
     pub skull_center_h: Vec3,
     pub skull_radii: Vec3,
@@ -477,6 +478,10 @@ pub struct HairGeometry {
     pub back_y_bias: f32,
     pub(super) pec_fit: [Option<PecFit>; 2],
     pub(super) wall_fit: Option<WallFit>,
+    pub(super) body_map: Option<Arc<BodySurfaceMap>>,
+    /// Base index in `skin_binds` where the 32-slice `body_map` is uploaded for GPU shaders.
+    pub(super) body_map_base: Option<u32>,
+    pub(super) limb_fit: LimbFit,
 }
 
 impl Default for HairGeometry {
@@ -492,6 +497,9 @@ impl Default for HairGeometry {
             back_y_bias: 0.0,
             pec_fit: [None; 2],
             wall_fit: None,
+            body_map: None,
+            body_map_base: None,
+            limb_fit: LimbFit::default(),
         }
     }
 }
@@ -805,6 +813,9 @@ impl HairGeometry {
             back_y_bias,
             pec_fit: [None; 2],
             wall_fit: None,
+            body_map: None,
+            body_map_base: None,
+            limb_fit: LimbFit::default(),
         }
     }
 }
@@ -993,6 +1004,7 @@ pub struct HairContacts {
     pub surfaces: [AppendageSurface; MAX_HAIR_SURFACES],
     pub capsules: [AppendageCapsule; MAX_HAIR_CAPSULES],
     pub(super) front: Option<ChestSurface>,
+    pub(super) body_spine: Option<LiveSpine>,
 }
 
 impl Default for HairContacts {
@@ -1001,6 +1013,7 @@ impl Default for HairContacts {
             surfaces: [AppendageSurface::default(); MAX_HAIR_SURFACES],
             capsules: [AppendageCapsule::default(); MAX_HAIR_CAPSULES],
             front: None,
+            body_spine: None,
         }
     }
 }
@@ -1211,18 +1224,21 @@ pub fn build_hair_body_capsules(
     let breast_l = breast_cap(hrig.pec_l, 0, 1.0);
     let breast_r = breast_cap(hrig.pec_r, 1, -1.0);
 
-    // [8..10] Left & Right Upper Arms
-    let arm_l = sh_l.zip(el_l).map(|(s, e)| (s, 0.056 * bs, e, 0.044 * bs));
-    let arm_r = sh_r.zip(el_r).map(|(s, e)| (s, 0.056 * bs, e, 0.044 * bs));
+    // [8..10] Left & Right Upper Arms (measured directly from worn body mesh when available!)
+    let (arm_l_ra, arm_l_rb) = geom.limb_fit.upper_arm[0].unwrap_or((0.056 * bs, 0.044 * bs));
+    let (arm_r_ra, arm_r_rb) = geom.limb_fit.upper_arm[1].unwrap_or((0.056 * bs, 0.044 * bs));
+    let arm_l = sh_l.zip(el_l).map(|(s, e)| (s, arm_l_ra, e, arm_l_rb));
+    let arm_r = sh_r.zip(el_r).map(|(s, e)| (s, arm_r_ra, e, arm_r_rb));
 
     // [10..12] Left & Right Forearms + Hands (extends 9 cm into fingers to brush hair aside!)
-    let hand_cap = |el: Option<Vec3>, wr: Option<Vec3>| -> Option<(Vec3, f32, Vec3, f32)> {
+    let hand_cap = |el: Option<Vec3>, wr: Option<Vec3>, fit: Option<(f32, f32)>| -> Option<(Vec3, f32, Vec3, f32)> {
         let (e, w) = el.zip(wr)?;
         let dir = (w - e).normalize_or(Vec3::NEG_Z);
-        Some((e, 0.040 * bs, w + dir * (0.090 * bs), 0.044 * bs))
+        let (ra, rb) = fit.unwrap_or((0.040 * bs, 0.044 * bs));
+        Some((e, ra, w + dir * (0.090 * bs), rb))
     };
-    let fore_l = hand_cap(el_l, wr_l);
-    let fore_r = hand_cap(el_r, wr_r);
+    let fore_l = hand_cap(el_l, wr_l, geom.limb_fit.forearm[0]);
+    let fore_r = hand_cap(el_r, wr_r, geom.limb_fit.forearm[1]);
 
     // [12] Lower Torso / Belly / Pelvis / Butt (keeps waist-length ponytails outside back & butt!)
     let butt_r = shaped_radii.map_or(0.115 * bs, |rs| rs[3]);
@@ -1238,7 +1254,8 @@ pub fn build_hair_body_capsules(
         let cranium_c = head_pos + head_rot * (geom.skull_center_h * 0.88);
         let cranium_r = (geom.skull_radii.x * 0.72).clamp(0.060, 0.115);
         let jaw_c = head_pos + head_rot * Vec3::new(0.042 * head_scale, 0.0, -0.012 * head_scale);
-        (cranium_c, cranium_r, jaw_c, 0.056 * head_scale)
+        let jaw_r = geom.limb_fit.jaw_radius.unwrap_or(0.056 * head_scale);
+        (cranium_c, cranium_r, jaw_c, jaw_r)
     });
 
     [
@@ -1634,10 +1651,17 @@ impl HairPhysics {
         }
         self.last_contacts = *contacts;
         self.last_floor_z = pose.floor_z_world;
-        let front_contact = contacts.front.and_then(|surface| {
+        let skel_xform = {
             let skel_to_world = Mat4::from_scale_rotation_translation(pose.skel_scale, pose.skel_rot, pose.skel_pos);
-            (skel_to_world.determinant().abs() > 1e-8).then(|| (surface, skel_to_world, skel_to_world.inverse()))
-        });
+            (skel_to_world.determinant().abs() > 1e-8).then(|| (skel_to_world, skel_to_world.inverse()))
+        };
+        let front_contact = contacts.front.zip(skel_xform).map(|(surface, (w, inv))| (surface, w, inv));
+        let body_contact = geom
+            .body_map
+            .as_deref()
+            .zip(contacts.body_spine)
+            .zip(skel_xform)
+            .map(|((map, spine), (w, inv))| (map, spine, w, inv));
 
         // Rhythmic femoral walking bob (2x step bounce) + subtle lateral sway (strictly zero when still).
         let inv_h = 1.0 / h.max(1e-4);
@@ -2035,6 +2059,50 @@ impl HairPhysics {
                                 pose.floor_z_world,
                                 HAIR_CONTACT_MARGIN,
                             );
+                            if let Some((body_map, spine, to_world, to_skel)) = body_contact {
+                                let chest_fwd_s = spine.fwd[2];
+                                let chest_left_s = spine.left[2];
+                                let escape_dir_s = (chest_left_s * (0.82 * strand_side) - chest_fwd_s * 0.58).normalize_or(-chest_fwd_s);
+                                let support_up_s = to_skel.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
+                                let rest_pose_s = support_up_s.extend(self.recline);
+                                let margin = (link_r * 0.55).max(0.003);
+                                let mut best_corr = Vec3::ZERO;
+                                for u in [1.0f32, 0.55f32] {
+                                    let sample_w = pivot_w.lerp(hit.pos, u);
+                                    let p_s = to_skel.transform_point3(sample_w);
+                                    let before_s = to_skel.transform_point3(pivot_w.lerp(target_tip_w, u));
+                                    let torso_front = (before_s - spine.pts[2]).dot(chest_fwd_s);
+                                    let fl = if s >= 3 {
+                                        smoothstep(-0.065, -0.015, torso_front + 0.080)
+                                    } else {
+                                        0.0
+                                    };
+                                    let bl = if s <= 2 { 1.0 - smoothstep(0.065, 0.125, torso_front) } else { 0.0 };
+                                    let at = if s <= 2 {
+                                        prone_w * (1.0 - smoothstep(0.015, 0.085, torso_front))
+                                    } else {
+                                        0.0
+                                    };
+                                    let push_s =
+                                        body_map.push(&spine, p_s, before_s, chest_fwd_s, escape_dir_s, at, fl, bl, rest_pose_s, margin);
+                                    let corr_w = to_world.transform_vector3(push_s);
+                                    if corr_w.length_squared() > best_corr.length_squared() {
+                                        best_corr = corr_w;
+                                    }
+                                }
+                                let corr = best_corr.clamp_length_max(0.095);
+                                let body_push = corr.length();
+                                if body_push > 1e-5 {
+                                    let dir = (hit.pos + corr - pivot_w).normalize_or(target_dir_w);
+                                    hit.pos = pivot_w + dir * bone_len;
+                                    hit.damp = hit.damp.min(0.84);
+                                    let n = corr / body_push;
+                                    if body_push > hit.pushed {
+                                        hit.pushed = body_push;
+                                        hit.normal = n;
+                                    }
+                                }
+                            }
                             if let Some((front, to_world, to_skel)) = front_contact {
                                 let head_front = if s >= 3 { 1.0 } else { 0.0 };
                                 // Back strands (`s <= 2`) must NEVER get front-recovery pull inside
@@ -2325,10 +2393,27 @@ impl HairPhysics {
             .to_cols_array_2d()
         };
         let body_caps = build_hair_body_capsules(hrig, erig, rig, base, geom, palette);
-        for ci in 0..7usize {
-            palette[h_base + 25 + ci] = pack_cap_pair(body_caps[2 * ci], body_caps[2 * ci + 1]);
-        }
         let front = chest_surface(hrig, rig, geom, &body_caps, palette).map_or([[[0.0; 4]; 4]; 2], ChestSurface::palette);
+        let body_map_slot_1 = if let (Some(map), Some(base_idx)) = (geom.body_map.as_deref(), geom.body_map_base)
+            && let Some(live_spine) = LiveSpine::from_palette(hrig, map, palette)
+        {
+            // When the exact mesh-fitted body surface map is active, H[25..28] carries the live
+            // articulated spine polyline replacing the 7 puffy torso capsules (`neck`, `upper_chest`,
+            // `trap_l/r`, `back_l/r`, `lower_torso`), while H[28..31] and H[31][2..4] keep live
+            // breast fallback + measured arms, forearms, and jaw/cranium!
+            let spine_mats = live_spine.palette();
+            palette[h_base + 25..h_base + 28].copy_from_slice(&spine_mats);
+            for ci in 3..6usize {
+                palette[h_base + 25 + ci] = pack_cap_pair(body_caps[2 * ci], body_caps[2 * ci + 1]);
+            }
+            palette[h_base + 31] = pack_cap_pair(None, body_caps[13]);
+            (base_idx + 1) as f32
+        } else {
+            for ci in 0..7usize {
+                palette[h_base + 25 + ci] = pack_cap_pair(body_caps[2 * ci], body_caps[2 * ci + 1]);
+            }
+            0.0f32
+        };
         palette[h_base + 63..h_base + 65].copy_from_slice(&front);
 
         // H[32..34]: Closest 3 temporally-smoothed solid world obstacles + floor plane in skeleton space.
@@ -2377,7 +2462,7 @@ impl HairPhysics {
         let anti_tunnel_vec = chest_fwd_s * (self.last_prone_w * (1.0 - 0.48 * self.recline));
         let support_up = world_to_skel.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
         palette[h_base + 62][2] = support_up.extend(self.recline).to_array();
-        palette[h_base + 62][3] = chest_fwd_s.extend(0.0).to_array();
+        palette[h_base + 62][3] = chest_fwd_s.extend(body_map_slot_1).to_array();
         palette[h_base + 33] = Mat4::from_cols(
             Vec4::new(floor_n.x, floor_n.y, floor_n.z, floor_d),
             Vec4::new(anti_tunnel_vec.x, anti_tunnel_vec.y, anti_tunnel_vec.z, floor_act),
@@ -2524,6 +2609,18 @@ fn soft_contact_ramp(u: f32, eps: f32) -> f32 {
 #[cfg(test)]
 pub fn eval_hair_rigged_vertex_ref(
     palette: &[[[f32; 4]; 4]],
+    joints: [usize; 4],
+    inv_binds: [Mat4; 4],
+    weights: [f32; 4],
+    vp: Vec3,
+) -> (Vec3, f32) {
+    eval_hair_rigged_vertex_with_body_map_ref(palette, None, joints, inv_binds, weights, vp)
+}
+
+#[cfg(test)]
+pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
+    palette: &[[[f32; 4]; 4]],
+    body_map: Option<&BodySurfaceMap>,
     joints: [usize; 4],
     inv_binds: [Mat4; 4],
     weights: [f32; 4],
@@ -2878,12 +2975,20 @@ pub fn eval_hair_rigged_vertex_ref(
         let hs = (skull_r.x / 0.118).clamp(0.65, 1.65);
         let rel = p_head_rest - skull_c;
         let prone_w = m33.y_axis.truncate().length();
-        let forward = Vec4::from_array(palette[h_base + 62][3]).truncate();
+        let support3 = Vec4::from_array(palette[h_base + 62][3]);
+        let use_body_map = support3.w > 0.5 && body_map.is_some();
+        let live_spine = use_body_map.then(|| LiveSpine::from_packed(palette[h_base + 25], palette[h_base + 26], palette[h_base + 27]));
+        let forward = support3.truncate();
         let chest_fwd = if forward.length_squared() > 0.5 { forward } else { Vec3::X };
         let front = ChestSurface::from_palette(palette[h_base + 63], palette[h_base + 64], chest_fwd);
         let rear_rest = 1.0 - smootherstep(-0.025 * hs, 0.025 * hs, rel.x);
         let head_front = smootherstep(0.005 * hs, 0.060 * hs, rel.x);
-        let chest_origin = front.map_or(Vec4::from_array(palette[h_base + 25][3]).truncate(), |s| s.origin);
+        let fallback_origin = if use_body_map {
+            Vec4::from_array(palette[h_base + 25][2]).truncate()
+        } else {
+            Vec4::from_array(palette[h_base + 25][3]).truncate()
+        };
+        let chest_origin = front.map_or(fallback_origin, |s| s.origin);
         let front_rest_raw = if (p_orig - chest_origin).dot(chest_fwd) > (hair_rest - chest_origin).dot(chest_fwd) {
             p_orig
         } else {
@@ -2894,11 +2999,15 @@ pub fn eval_hair_rigged_vertex_ref(
         let front_side_pre = front.map_or(0.0, |surface| {
             surface.side_with_rest(p_before_col, p_before_col, front_rest, head_front)
         });
-        let sh_diff = m26.y_axis.truncate() - m26.w_axis.truncate();
-        let chest_left_raw = if m26.y_axis.w > 1e-4 && m26.w_axis.w > 1e-4 && sh_diff.length_squared() > 1e-4 {
-            sh_diff.normalize()
+        let chest_left_raw = if let Some(sp) = live_spine {
+            sp.left[2]
         } else {
-            Vec3::Y
+            let sh_diff = m26.y_axis.truncate() - m26.w_axis.truncate();
+            if m26.y_axis.w > 1e-4 && m26.w_axis.w > 1e-4 && sh_diff.length_squared() > 1e-4 {
+                sh_diff.normalize()
+            } else {
+                Vec3::Y
+            }
         };
         let chest_left = (chest_left_raw - chest_fwd * chest_left_raw.dot(chest_fwd)).normalize_or(Vec3::Y);
         let lat_w = if h0.z_axis.w.abs() > 0.05 {
@@ -2912,10 +3021,27 @@ pub fn eval_hair_rigged_vertex_ref(
         let rear_pose = 1.0 - smoothstep(0.015, 0.085, torso_front);
         let anti_tunnel = prone_w * rear_rest * rear_pose;
         let cap_scale = push_w.max(col_w);
+        let ci_start = if use_body_map { 3usize } else { 0usize };
         for _ in 0..3 {
             let mut push = Vec3::ZERO;
             let mut max_pen = 0.0f32;
-            for ci in 0..7usize {
+            if let (Some(map), Some(sp)) = (body_map, live_spine) {
+                let bm = map.push(
+                    &sp,
+                    p_skel,
+                    p_before_col,
+                    chest_fwd,
+                    escape_dir,
+                    anti_tunnel,
+                    front_lock,
+                    back_lock,
+                    rest_pose,
+                    0.004,
+                );
+                push += bm;
+                max_pen = max_pen.max(bm.length());
+            }
+            for ci in ci_start..7usize {
                 let m = Mat4::from_cols_array_2d(&palette[h_base + 25 + ci]);
                 let c0 = if ci <= 2 || ci == 6 {
                     push_torso_cap(
@@ -5123,5 +5249,125 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn hair_body_surface_map_eliminates_waist_and_back_ballooning_in_full_pipeline() {
+        let lib = crate::scene::avatar::AvatarLibrary::load();
+        let rig = &lib.rig;
+        let erig = EnhancedRig::new(rig).expect("enhanced rig");
+        let hrig = HairRig::new(rig).expect("hair rig");
+        let base = SkeletonBase {
+            local_pos: rig.local_pos.clone(),
+            scale: rig.scale.clone(),
+        };
+        let neutral = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+        let head = hrig.head;
+        let chest = hrig.body_bones[1].unwrap();
+        let torso = hrig.body_bones[2].unwrap();
+        let spine_neutral = LiveSpine::from_neutral(&hrig, &neutral).expect("neutral spine");
+
+        // Bake a slender fitted BodySurfaceMap (`waist rx = 0.062 m`, `upper back rx = 0.072 m`, `neck rx = 0.044 m`).
+        let mut radii = [[0.0f32; super::super::hair_chest::BODY_MAP_ANGLES]; super::super::hair_chest::BODY_MAP_SLICES];
+        let mut slice_max_r = [0.0f32; super::super::hair_chest::BODY_MAP_SLICES];
+        for iz in 0..super::super::hair_chest::BODY_MAP_SLICES {
+            let u = iz as f32 / (super::super::hair_chest::BODY_MAP_SLICES - 1) as f32;
+            let (rx, ry) = if u >= spine_neutral.knots[2] {
+                (0.044f32, 0.044f32)
+            } else if u >= spine_neutral.knots[1] {
+                (0.072f32, 0.125f32)
+            } else if u >= spine_neutral.knots[0] {
+                (0.062f32, 0.095f32)
+            } else {
+                (0.088f32, 0.135f32)
+            };
+            for it in 0..super::super::hair_chest::BODY_MAP_ANGLES {
+                let theta = -std::f32::consts::PI + (it as f32 + 0.5) * (TAU / super::super::hair_chest::BODY_MAP_ANGLES as f32);
+                let r = (rx * theta.cos()).hypot(ry * theta.sin());
+                radii[iz][it] = r;
+                slice_max_r[iz] = slice_max_r[iz].max(r);
+            }
+        }
+        let body_map = Arc::new(BodySurfaceMap {
+            radii,
+            centers: [[0.0, 0.0]; super::super::hair_chest::BODY_MAP_SLICES],
+            slice_max_r,
+            knots: spine_neutral.knots,
+            spine_len: spine_neutral.spine_len,
+            max_r: 0.140,
+        });
+
+        let mut geom = HairGeometry {
+            skull_center_h: Vec3::new(0.01, 0.0, 0.055),
+            skull_radii: Vec3::new(0.118, 0.108, 0.148),
+            max_length: 0.60,
+            active_mask: 0b0011_1111,
+            wall_fit: Some(WallFit {
+                offset: Vec3::new(0.012, 0.0, 0.025),
+                radii: Vec3::new(0.072, 0.130, 0.185),
+            }),
+            body_map: Some(body_map.clone()),
+            body_map_base: Some(42),
+            ..Default::default()
+        };
+        for s in 0..HAIR_STRANDS {
+            let root_h = geom.skull_center_h + ZONE_DEFAULT_ROOT_OFF[s];
+            let hang_h = ZONE_DEFAULT_HANG[s].normalize();
+            let seg = 0.60 / HAIR_LINKS as f32;
+            geom.strands[s] = HairStrandGeom {
+                active: true,
+                zone_dir_h: ZONE_DIRS_H[s].normalize(),
+                sharpness: ZONE_SHARPNESS[s],
+                root_h,
+                hang_h,
+                total_length: 0.60,
+                chain: ChainGeometry {
+                    link_vecs: [hang_h * seg; HAIR_LINKS],
+                    link_lens: [seg; HAIR_LINKS],
+                    total_length: 0.60,
+                    active_links: HAIR_LINKS,
+                    from_mesh_bounds: true,
+                },
+                contact_span: 0.0,
+            };
+        }
+
+        let skel_to_world = Mat4::from_translation(Vec3::new(0.0, 0.0, 1.0));
+        let mut pal: Vec<[[f32; 4]; 4]> = neutral.iter().map(|m| m.to_cols_array_2d()).collect();
+        pal.resize(crate::scene::anim::PALETTE_JOINTS, Mat4::IDENTITY.to_cols_array_2d());
+
+        let shaped = build_hair_body_capsules(&hrig, Some(&erig), rig, &base, &geom, &pal);
+        let front = chest_surface(&hrig, rig, &geom, &shaped, &pal);
+        let live_spine = LiveSpine::from_palette(&hrig, &body_map, &pal).expect("live spine");
+        let contacts = HairContacts {
+            front,
+            body_spine: Some(live_spine),
+            ..Default::default()
+        };
+        let pose = HairPose::from_palette(&hrig, skel_to_world, &pal, Some(0.0));
+        let mut phys = HairPhysics::default();
+        for _ in 0..160 {
+            phys.substep(&geom, &pose, &contacts, 1.0 / 120.0);
+        }
+        phys.write_hair_deform(&hrig, Some(&erig), rig, &base, &geom, skel_to_world, 1.0, 1.0, &mut pal);
+        assert_eq!(pal[AVATAR_HAIR_PHYSICS as usize + 62][3][3], 43.0);
+
+        // Long hair vertex sitting just 1.2 cm behind the slender 6.2 cm waist (`x = torso.x - 0.074 m`)
+        // must hug closely without being shoved backward to `torso.x - 0.115 m` like the old capsules!
+        let waist_pos = neutral[torso].w_axis.truncate();
+        let hair_p = Vec3::new(waist_pos.x - 0.074, 0.0, waist_pos.z);
+        let (out, _) = eval_hair_rigged_vertex_with_body_map_ref(
+            &pal,
+            Some(&body_map),
+            [head, chest, 0, 0],
+            [neutral[head].inverse(), neutral[chest].inverse(), Mat4::IDENTITY, Mat4::IDENTITY],
+            [0.2, 0.8, 0.0, 0.0],
+            hair_p,
+        );
+        let dist_behind_waist = waist_pos.x - out.x;
+        assert!(
+            (0.062..=0.095).contains(&dist_behind_waist),
+            "back hair at waist must hug the fitted 6.2 cm waist (neither clipping inside nor ballooning past 9.5 cm): dist={dist_behind_waist:.4} m, out={out:?}"
+        );
     }
 }

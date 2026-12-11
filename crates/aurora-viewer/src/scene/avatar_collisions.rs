@@ -1377,14 +1377,36 @@ impl Scene {
         };
 
         if owner == wearer_id {
-            let self_caps = extract_world_capsules(erig, palette, skel_to_world, self.avatar_colliders.get(&owner), now);
-            push_caps(&self_caps, true, &mut cap_n, &mut out);
-
-            // Inject precision shaped body capsules (neck, left/right trapezius-shoulders,
-            // wide left/right scapula-ribcage lobes, LIVE shaped breasts, and lower torso/butt)
-            // at `flags = 0` so CPU guide strands wrap cleanly around the body with zero clipping!
+            let mut self_caps = extract_world_capsules(erig, palette, skel_to_world, self.avatar_colliders.get(&owner), now);
             let (skel_scale, _, _) = skel_to_world.to_scale_rotation_translation();
             let rad_scale = ((skel_scale.x.abs() + skel_scale.y.abs() + skel_scale.z.abs()) / 3.0).clamp(0.4, 2.5);
+            out.body_spine = geom
+                .body_map
+                .as_deref()
+                .and_then(|map| super::hair_chest::LiveSpine::from_palette(hrig, map, palette));
+            if out.body_spine.is_some() {
+                // Exact mesh-fitted BodySurfaceMap replaces the oversized 10.5 cm torso core cylinder.
+                self_caps[3].active = false;
+            }
+            for (side, base_slot) in [(0usize, 4usize), (1usize, 18usize)] {
+                if let Some((ra, rb)) = geom.limb_fit.upper_arm[side]
+                    && self_caps[base_slot].active
+                {
+                    self_caps[base_slot].radius = 0.5 * (ra + rb) * rad_scale;
+                }
+                if let Some((ra, rb)) = geom.limb_fit.forearm[side] {
+                    if self_caps[base_slot + 1].active {
+                        self_caps[base_slot + 1].radius = (0.75 * ra + 0.25 * rb) * rad_scale;
+                    }
+                    if self_caps[base_slot + 2].active {
+                        self_caps[base_slot + 2].radius = (0.25 * ra + 0.75 * rb) * rad_scale;
+                    }
+                }
+            }
+            push_caps(&self_caps, true, &mut cap_n, &mut out);
+
+            // Inject precision shaped body capsules when the fitted body surface map is not yet ready
+            // (fallback during initial streaming or partial meshes), keeping CPU strands collision-safe.
             let torso_vel = if self_caps[3].active {
                 (0.5 * (self_caps[3].vel_a + self_caps[3].vel_b)).clamp_length_max(MAX_HAIR_COL_VEL)
             } else {
@@ -1392,40 +1414,42 @@ impl Scene {
             };
             let shaped = super::hair_physics::build_hair_body_capsules(hrig, Some(erig), rig, base, geom, palette);
             out.front = super::hair_physics::chest_surface(hrig, rig, geom, &shaped, palette);
-            for &idx in &[0usize, 1, 2, 3, 4, 5, 6, 7, 12] {
-                if cap_n >= MAX_HAIR_CAPSULES {
-                    break;
+            if out.body_spine.is_none() {
+                for &idx in &[0usize, 1, 2, 3, 4, 5, 6, 7, 12] {
+                    if cap_n >= MAX_HAIR_CAPSULES {
+                        break;
+                    }
+                    // When the fitted anterior chest/breast surface is active, let it resolve front
+                    // breast contacts coherently instead of letting radial breast capsules shove
+                    // front strands backward into the ribcage.
+                    if out.front.is_some() && (idx == 6 || idx == 7) {
+                        continue;
+                    }
+                    let Some((a_s, ra, b_s, rb)) = shaped[idx] else {
+                        continue;
+                    };
+                    let a_w = skel_to_world.transform_point3(a_s);
+                    let b_w = skel_to_world.transform_point3(b_s);
+                    let r_w = 0.5 * (ra + rb) * rad_scale;
+                    if !(a_w.is_finite() && b_w.is_finite() && r_w > 1e-4) {
+                        continue;
+                    }
+                    let cmin = a_w.min(b_w) - Vec3::splat(r_w);
+                    let cmax = a_w.max(b_w) + Vec3::splat(r_w);
+                    if cmax.cmplt(hair_box.0).any() || cmin.cmpgt(hair_box.1).any() {
+                        continue;
+                    }
+                    out.capsules[cap_n] = AppendageCapsule {
+                        a: a_w,
+                        b: b_w,
+                        vel_a: torso_vel,
+                        vel_b: torso_vel,
+                        radius: r_w,
+                        flags: 0,
+                        active: true,
+                    };
+                    cap_n += 1;
                 }
-                // When the fitted anterior chest/breast surface is active, let it resolve front
-                // breast contacts coherently instead of letting radial breast capsules shove
-                // front strands backward into the ribcage.
-                if out.front.is_some() && (idx == 6 || idx == 7) {
-                    continue;
-                }
-                let Some((a_s, ra, b_s, rb)) = shaped[idx] else {
-                    continue;
-                };
-                let a_w = skel_to_world.transform_point3(a_s);
-                let b_w = skel_to_world.transform_point3(b_s);
-                let r_w = 0.5 * (ra + rb) * rad_scale;
-                if !(a_w.is_finite() && b_w.is_finite() && r_w > 1e-4) {
-                    continue;
-                }
-                let cmin = a_w.min(b_w) - Vec3::splat(r_w);
-                let cmax = a_w.max(b_w) + Vec3::splat(r_w);
-                if cmax.cmplt(hair_box.0).any() || cmin.cmpgt(hair_box.1).any() {
-                    continue;
-                }
-                out.capsules[cap_n] = AppendageCapsule {
-                    a: a_w,
-                    b: b_w,
-                    vel_a: torso_vel,
-                    vel_b: torso_vel,
-                    radius: r_w,
-                    flags: 0,
-                    active: true,
-                };
-                cap_n += 1;
             }
         }
         for (other_id, col) in &self.avatar_colliders {
@@ -1451,7 +1475,8 @@ impl Scene {
             return;
         };
 
-        let mut enhanced_roots: Vec<(Uuid, Vec3)> = Vec::new();
+        let mut enhanced_roots = std::mem::take(&mut self.enhanced_roots_tmp);
+        enhanced_roots.clear();
         for (&owner, physics) in &self.physics {
             if physics.is_enhanced()
                 && let Some(idx) = world.objects.index_of_uuid(&owner)
@@ -1462,6 +1487,7 @@ impl Scene {
         }
         if enhanced_roots.is_empty() {
             self.avatar_colliders.clear();
+            self.enhanced_roots_tmp = enhanced_roots;
             return;
         }
 
@@ -1507,6 +1533,7 @@ impl Scene {
                 },
             );
         }
+        self.enhanced_roots_tmp = enhanced_roots;
     }
 }
 
