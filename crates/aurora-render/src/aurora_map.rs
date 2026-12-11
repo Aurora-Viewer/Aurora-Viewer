@@ -418,7 +418,7 @@ mod tests {
 
     #[test]
     fn the_sky_shader_knows_the_maps_width() {
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         assert!(env.contains(&format!("const AURORA_MAP_WIDTH: f32 = {SKY_WIDTH}.0;")));
         // and fades at dusk as `night` does
         assert!(env.contains("let night = 1.0 - smoothstep(-0.2, 0.0, normalize(frame.sky_sun.xyz).z);"));

@@ -190,6 +190,9 @@ pub fn derive(skin: Palette, colors: &InterfaceColors) -> (Palette, Adjusted) {
                 &mut p.rose,
                 &mut p.teal,
                 &mut p.axis_z,
+                // the marks keep the skin's hue whatever the accent; the
+                // pale one colours text (the Officer chip)
+                &mut p.marks.violet_pale,
             ] {
                 *c = readable(*c, p.panel, TEXT);
             }

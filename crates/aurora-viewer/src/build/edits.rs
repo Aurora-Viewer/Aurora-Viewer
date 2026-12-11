@@ -701,6 +701,8 @@ impl BuildTool {
     /// (`indra/newview/llselectmgr.cpp`, originally LGPL 2.1). With Edit Linked
     /// Parts, every selected prim is renamed. Otherwise the property targets,
     /// the roots, are sent per region. Permissions stay on `prop_targets`.
+    /// A worn attachment selected alone also queues the same edit for its
+    /// inventory item (`worn_item_edits`, sent by the app).
     pub fn set_name(&mut self, world: &World, name: &str, description: bool) {
         let targets = if self.selection_linked {
             self.sel_prims(world)
@@ -754,6 +756,22 @@ impl BuildTool {
                     name: name.to_owned(),
                 });
             }
+        }
+        // LLPanelPermissions::onCommitName and onCommitDesc
+        // (indra/newview/llpanelpermissions.cpp, the same in the Second Life
+        // viewer, Firestorm and Alchemy): a worn attachment selected alone
+        // (one node) also renames or describes its inventory item, or the
+        // item keeps its old text once the attachment is taken off (#6072).
+        // An empty name leaves the item as it is. The app applies it only to
+        // an item the inventory window may rename (`actions::renameable`):
+        // stricter than the three viewers, which leave it to the server.
+        let renamed = if description { &description_targets } else { &name_targets };
+        if let [idx] = self.sel_prims(world)[..]
+            && renamed.contains(&idx)
+            && (description || !name.is_empty())
+            && let Some(item) = world.objects.get(idx).and_then(|o| o.attachment_item_id())
+        {
+            self.worn_item_edits.push((item, description, name.to_owned()));
         }
     }
 
