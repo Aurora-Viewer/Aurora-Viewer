@@ -45,6 +45,13 @@
 //! An IME layout that opens while no field has the keyboard is kept as the
 //! state to give the next field, when none was kept on leaving.
 //!
+//! A masked password field is the exception: the IME is off there, as
+//! `ui/password_ime.rs` asks (#4383), detached by winit rather than kept
+//! attached and closed, so that its own on/off key cannot open it behind
+//! the dots; nothing is kept until the next ordinary field. `ime_keep`
+//! runs before `password_ime::apply`, which would otherwise hide that
+//! request from it.
+//!
 //! Applied to the viewer's own window (`App`) and to each window of the
 //! interface outside it (`outside.rs`), each with its own state. Linux and
 //! macOS keep egui-winit's handling.
@@ -93,6 +100,9 @@ pub struct ImeKeep {
     /// A composition is in progress (winit's `Ime::Preedit` with text).
     preedit: bool,
     saved: Option<Saved>,
+    /// A masked password field had the keyboard at the last frame (only to
+    /// log the change).
+    password: bool,
 }
 
 impl ImeKeep {
@@ -110,6 +120,22 @@ impl ImeKeep {
     /// before egui-winit applies it; `imm` is asked only with a layout that
     /// may be an IME.
     pub fn frame(&mut self, imm: &mut impl Imm, ime: &mut Option<IMEOutput>) {
+        // a masked password field has no input method at all (#4383,
+        // ui/password_ime.rs): egui-winit is handed no request, so winit
+        // detaches the IME and its on/off key cannot open it there, and
+        // nothing is kept for the frames after; the next field attaches it
+        // again and is kept from there
+        if ime.as_ref().is_some_and(|request| request.purpose == egui::IMEPurpose::Password) {
+            if !std::mem::replace(&mut self.password, true) {
+                log::debug!("ime: off in a masked password field");
+            }
+            *ime = None;
+            self.last = None;
+            self.field = false;
+            self.preedit = false;
+            return;
+        }
+        self.password = false;
         // the interrupt is an association toggle in winit: only for a
         // composition there is to end
         if let Some(request) = ime.as_mut()

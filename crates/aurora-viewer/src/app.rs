@@ -15454,7 +15454,8 @@ impl App {
             .take()
             .and_then(|image| self.cursor_shown.cursor(event_loop, &image));
         // the IME stays attached to the window, opened and closed instead
-        // (ime_keep.rs, #2161)
+        // (ime_keep.rs, #2161), except in a masked password field (#4383):
+        // ime_keep goes before password_ime::apply, which would hide it
         #[cfg(windows)]
         crate::ime_keep::win32::frame(&mut self.ime_keep, &gfx.window, &mut full.platform_output.ime);
         let icon = full.platform_output.cursor_icon;

@@ -261,3 +261,44 @@ fn a_composition_in_progress_is_cancelled_when_the_field_lets_go() {
             .should_interrupt_composition
     );
 }
+
+fn password() -> Option<IMEOutput> {
+    field(false).map(|request| IMEOutput {
+        purpose: egui::IMEPurpose::Password,
+        ..request
+    })
+}
+
+/// A masked password field has no input method at all (#4383): egui-winit
+/// is handed no request, so winit detaches the IME and its on/off key
+/// cannot open it; it is not kept attached and closed as for the world.
+/// The next ordinary field attaches it again and is kept from there.
+#[test]
+fn a_masked_password_field_turns_the_ime_off_and_keeps_nothing() {
+    let (mut keep, mut imm) = (ImeKeep::default(), Fake::new(JAPANESE, true));
+    // from a chat field to the password field, then to the world
+    frame(&mut keep, &mut imm, field(false));
+    assert_eq!(frame(&mut keep, &mut imm, password()), None, "off in the field");
+    assert_eq!(frame(&mut keep, &mut imm, password()), None);
+    assert_eq!(frame(&mut keep, &mut imm, None), None, "not attached again after it");
+    assert!(imm.calls.is_empty(), "detached, never closed: {:?}", imm.calls);
+    // the next chat field: attached and kept as before
+    assert!(frame(&mut keep, &mut imm, field(false)).is_some());
+    assert!(frame(&mut keep, &mut imm, None).is_some(), "kept attached");
+    assert_eq!(imm.calls, ["close"]);
+    // a password field first of all: nothing handed on, nothing called
+    let (mut keep, mut imm) = (ImeKeep::default(), Fake::new(KOREAN, true));
+    assert_eq!(frame(&mut keep, &mut imm, password()), None);
+    assert_eq!(frame(&mut keep, &mut imm, None), None);
+    assert!(imm.calls.is_empty());
+    // a composition left in the chat field does not reach the password field
+    let (mut keep, mut imm) = (ImeKeep::default(), Fake::new(JAPANESE, true));
+    frame(&mut keep, &mut imm, field(false));
+    keep.on_ime(&Ime::Preedit("かな".into(), Some((0, 6))));
+    assert_eq!(frame(&mut keep, &mut imm, password()), None);
+    assert!(
+        !frame(&mut keep, &mut imm, field(true))
+            .expect("a field's request")
+            .should_interrupt_composition
+    );
+}
