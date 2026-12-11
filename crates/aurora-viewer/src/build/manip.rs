@@ -28,7 +28,7 @@
 
 #[cfg(test)]
 use super::bounds_of;
-use super::draw::{Painter3d, axis_color, fade};
+use super::draw::{GRIDLINE, Painter3d, axis_color, fade, manip_grey};
 use super::geom::{Cam, nearest_on_line, ray_plane, round_to, seg_distance, subdivision_level};
 use super::object_snap::{self, Constraint};
 use super::{Bounds, BuildSettings, EditMode, Grid, Mods, PrimLimits, selection_bounds};
@@ -879,7 +879,7 @@ impl Manip {
             let (shaft, head, width) = if selected {
                 (pal.violet_light, pal.violet_light, STROKE_PX.1 * k)
             } else {
-                (fade(pal.ink, 0.85), axis_color(&pal, i), STROKE_PX.0 * k)
+                (fade(GRIDLINE, 0.85), axis_color(&pal, i), STROKE_PX.0 * k)
             };
             let a = g * unit(i);
             let sc = self.arrow_scale[i].max(1.0);
@@ -911,7 +911,7 @@ impl Manip {
         let off_unit = dist_axis.rem_euclid(smallest);
         let n = ((0.5 * guide / smallest).floor() as i32).clamp(1, 400);
         let (so, sa) = (d.snap_offset, d.snap_axis);
-        let white = p.pal.ink;
+        let white = GRIDLINE;
         for side in [1.0f32, -1.0] {
             let base = center + sa * so * side;
             let ext = guide * 0.5 + off_unit;
@@ -999,13 +999,17 @@ impl Manip {
             if let (Some(sc), Some(edge)) = (cam.project(c), cam.project(c + cam.up * r)) {
                 let rp = sc.distance(edge);
                 let free = self.hover == Some(Part::Free);
-                p.painter.circle_filled(sc, rp, fade(pal.ink, if free { 0.14 } else { 0.07 }));
+                // a neutral grey whatever the theme (#5214), Firestorm's 0.7
+                // (LLManipRotate::render). An Aurora difference: Firestorm's
+                // sphere is a constant 0.3 alpha; here it is fainter at rest
+                // and takes 0.3 under the cursor, which shows the pick.
+                p.painter.circle_filled(sc, rp, manip_grey(0.7, if free { 0.3 } else { 0.15 }));
                 // on the circle the roll is picked on, clear of the three rings
                 let wpx = (w / r * rp).max(2.0);
                 let (col, width, k) = if self.hover == Some(Part::Roll) {
-                    (pal.violet_light, stroke.1, self.ring_scale[3])
+                    (manip_grey(0.8, 0.8), stroke.1, self.ring_scale[3])
                 } else {
-                    (fade(pal.muted, 0.75), stroke.0, 1.0)
+                    (manip_grey(0.7, 0.6), stroke.0, 1.0)
                 };
                 p.painter
                     .circle_stroke(sc, (rp + wpx) * k, Stroke::new(width + 2.0, fade(pal.navy, 0.3)));
@@ -1028,7 +1032,9 @@ impl Manip {
                     let t = k as f32 / N as f32 * std::f32::consts::TAU;
                     c + (u * t.cos() + v * t.sin()) * rr
                 };
-                let color = if hl { pal.violet_light } else { axis_color(&pal, i) };
+                // a ring keeps its axis color when hovered or dragged, as in
+                // Firestorm: brighter, wider and larger (#5214)
+                let color = if hl { axis_color(&pal, i) } else { fade(axis_color(&pal, i), 0.8) };
                 let width = if hl { stroke.1 + 0.5 } else { stroke.0 };
                 let back = if active.is_some() { 0.3 } else { 0.35 };
                 for k in 0..N {
@@ -1051,7 +1057,7 @@ impl Manip {
             let a = d.axis;
             let (ax1, ax2) = snap_axes(a, d.grid.rotation);
             let opacity = s.grid_opacity;
-            let white = pal.ink;
+            let white = GRIDLINE;
             const N: usize = 96;
             for k in 0..N {
                 let t0 = k as f32 / N as f32 * std::f32::consts::TAU;
@@ -1112,8 +1118,8 @@ impl Manip {
                         corner(v)
                     };
                     let q = [mk(-1.0, -1.0), mk(1.0, -1.0), mk(1.0, 1.0), mk(-1.0, 1.0)];
-                    p.tri_plain(q[0], q[1], q[2], fade(pal.ink, 0.06));
-                    p.tri_plain(q[0], q[2], q[3], fade(pal.ink, 0.06));
+                    p.tri_plain(q[0], q[1], q[2], fade(GRIDLINE, 0.06));
+                    p.tri_plain(q[0], q[2], q[3], fade(GRIDLINE, 0.06));
                 }
             }
             p.flush();
@@ -1130,7 +1136,7 @@ impl Manip {
             // guideline from the fixed point through the handle
             let handle = handle_pos(&d.bounds, d.part);
             let dir = (handle - d.anchor).normalize_or_zero();
-            p.line(d.anchor - dir * 256.0, d.anchor + dir * 256.0, fade(pal.ink, 0.5), 1.0);
+            p.line(d.anchor - dir * 256.0, d.anchor + dir * 256.0, fade(GRIDLINE, 0.5), 1.0);
             if s.snap
                 && let Some((start, line_dir, unit_m, value_scale)) = d.scale_line
             {
@@ -1158,8 +1164,8 @@ impl Manip {
             }
             let hl = self.hover == Some(part) || active == Some(part);
             let (fill, outline) = match part {
-                Part::Corner(_) | Part::Face(..) if hl => (pal.violet_light, Stroke::new(2.5 * f.size, pal.ink)),
-                Part::Corner(_) => (fade(pal.ink, 0.9), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
+                Part::Corner(_) | Part::Face(..) if hl => (pal.violet_light, Stroke::new(2.5 * f.size, GRIDLINE)),
+                Part::Corner(_) => (fade(GRIDLINE, 0.9), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
                 Part::Face(i, _) => (axis_color(&pal, i), Stroke::new(2.0 * f.size, fade(pal.navy, 0.5))),
                 _ => continue,
             };
@@ -2249,7 +2255,7 @@ fn draw_plane_grid(p: &mut Painter3d, s: &BuildSettings, f: &Frame, d: &Drag, i:
                 if alpha > 0.01 {
                     let p0 = piv + b * off_b + a * t;
                     let p1 = piv + b * off_b + a * t1;
-                    p.line(p0, p1, fade(p.pal.ink, alpha * 0.6), 1.0);
+                    p.line(p0, p1, fade(GRIDLINE, alpha * 0.6), 1.0);
                 }
                 t = t1;
             }
@@ -2263,7 +2269,7 @@ fn draw_plane_grid(p: &mut Painter3d, s: &BuildSettings, f: &Frame, d: &Drag, i:
 fn draw_scale_ruler(p: &mut Painter3d, s: &BuildSettings, start: Vec3, dir: Vec3, unit_m: f32, value_scale: f32, in_snap: bool) {
     let cam = p.cam;
     let opacity = s.grid_opacity;
-    let white = p.pal.ink;
+    let white = GRIDLINE;
     let side = dir.cross(cam.at).try_normalize().unwrap_or(cam.up);
     let side = if side.dot(cam.up) < 0.0 { -side } else { side };
     let off = cam.meters_for_pixels(start, SNAP_GUIDE_SCREEN_OFFSET * cam.width);
