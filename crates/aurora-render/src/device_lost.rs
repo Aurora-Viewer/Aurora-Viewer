@@ -274,6 +274,10 @@ struct Work {
     /// The token of the newest entry of [`Work::outstanding`] that is its
     /// own submission's, not one that later submissions folded into.
     pushed: u64,
+    /// The newest submission whose `queue.submit` has returned: a poll
+    /// begun after it that finds wgpu's queue empty saw it finished
+    /// ([`DeviceLost::poll_with`]).
+    returned: Option<Submission>,
     /// The start of the last wgpu call that handed over its news of
     /// finished work: a `queue.submit` the device took (which polls the
     /// device and runs the callbacks of the work done, wgpu-core 30
@@ -312,6 +316,9 @@ impl Work {
     /// still its own, is timed from there. One folded into keeps the time
     /// of the first submission it stands for.
     fn queued(&mut self, submission: Submission, now: Instant) {
+        if self.returned.is_none_or(|r| r.token < submission.token) {
+            self.returned = Some(submission);
+        }
         if self.pushed != submission.token {
             return;
         }
@@ -482,11 +489,13 @@ impl DeviceLost {
     }
 
     /// News of finished work from a call that began at `began`, unless the
-    /// loss is marked: wgpu rejects a call on a lost device before it reads
-    /// the GPU's progress, and keeps that error from the device's handler
-    /// (the device-lost callback has it), so a submit of another thread
-    /// while the callback runs would pass for news. Read under the lock the
-    /// line of the loss is taken under.
+    /// loss is marked: wgpu rejects a submit on a lost device before it
+    /// reads the GPU's progress, and keeps that error from the device's
+    /// handler (the device-lost callback has it), so a submit of another
+    /// thread while the callback runs would pass for news; a poll still
+    /// reads the fence, but of a device already lost, which says nothing of
+    /// the work before. Read under the lock the line of the loss is taken
+    /// under.
     fn news(&self, w: &mut Work, began: Instant) {
         if !self.get() {
             w.checked = Some(w.checked.map_or(began, |c| c.max(began)));
@@ -592,10 +601,33 @@ impl DeviceLost {
             wgpu::PollType::Wait { timeout, .. } => *timeout,
             wgpu::PollType::Poll => None,
         };
+        let returned = self.work.lock().ok().and_then(|w| w.returned);
         let began = Instant::now();
         let result = poll_guarded(device, poll);
-        self.polled(result.as_ref(), began, timeout, Instant::now());
+        let now = Instant::now();
+        self.polled(result.as_ref(), began, timeout, now);
+        if matches!(result, Some(Ok(wgpu::PollStatus::QueueEmpty))) {
+            self.emptied(returned, now);
+        }
         result
+    }
+
+    /// A poll found wgpu's queue empty: every submission it had when the
+    /// poll began is done (wgpu-core 30 `Device::maintain` returns
+    /// `QueueEmpty` once no submission is left active), `returned` and the
+    /// ones before it among them. Their callbacks may not have run yet: the
+    /// frame generation pacer's poll can take them off the queue and run
+    /// them later, on its own thread. Not once the loss is marked
+    /// ([`DeviceLost::news`]).
+    fn emptied(&self, returned: Option<Submission>, now: Instant) {
+        let Some(submission) = returned else {
+            return;
+        };
+        if let Ok(mut w) = self.work.lock()
+            && !self.get()
+        {
+            w.finished(submission, now);
+        }
     }
 
     /// What a poll that began at `began` and returned at `now` tells: the
@@ -1230,6 +1262,25 @@ mod tests {
         assert!(line.ends_with(GPU_WORK_VERDICTS[2]), "{line}");
     }
 
+    /// A card left idle after its last finish has not stalled: the stall
+    /// counts from the oldest unfinished submission when that came later,
+    /// so a fault in the first work after the pause is a fault.
+    #[test]
+    fn an_idle_card_has_not_stalled() {
+        let ms = Duration::from_millis;
+        let t0 = Instant::now();
+        let mut w = Work::default();
+        let first = w.submitting(1, t0);
+        w.finished(first, t0 + ms(5));
+        w.checked = Some(t0 + ms(5));
+        // a second with nothing to draw, then a frame, polled, that faults
+        let second = w.submitting(2, t0 + ms(1000));
+        w.queued(second, t0 + ms(1001));
+        w.checked = Some(t0 + ms(1005));
+        let line = w.at_loss(t0 + ms(1010));
+        assert!(line.ends_with(GPU_WORK_VERDICTS[2]), "{line}");
+    }
+
     /// Work finished during a render thread stall has no news until the next
     /// submit or poll: until then it is not counted as unfinished, so a
     /// fault in the first submission after the stall is not called a hang.
@@ -1484,10 +1535,10 @@ mod tests {
     }
 
     /// Once the loss is marked, no call is news of the work: wgpu rejects a
-    /// submit or a poll on a lost device before it reads the GPU's
-    /// progress, and keeps that error from the device's handler. A submit
-    /// of the render thread while another thread's callback runs keeps the
-    /// verdict the news before the loss gave.
+    /// submit on a lost device before it reads the GPU's progress, and
+    /// keeps that error from the device's handler; a poll reads a device
+    /// already lost. A submit of the render thread while another thread's
+    /// callback runs keeps the verdict the news before the loss gave.
     #[test]
     fn no_call_is_news_once_the_loss_is_marked() {
         let ms = Duration::from_millis;
@@ -1508,6 +1559,57 @@ mod tests {
             !lost.work_at_loss().ends_with(GPU_WORK_VERDICTS[4]),
             "a rejected call made the stall"
         );
+    }
+
+    /// A poll that finds the queue empty saw done every submission whose
+    /// submit had returned when it began, before their callbacks run: not
+    /// one still in its submit, and nothing once the loss is marked.
+    #[test]
+    fn an_empty_queue_finished_the_work_submitted_before_the_poll() {
+        let ms = Duration::from_millis;
+        let lost = DeviceLost::default();
+        let t0 = Instant::now();
+        let first = lost.submitting(1);
+        lost.queued(first, Some(t0), t0 + ms(1));
+        let second = lost.submitting(2);
+        lost.queued(second, Some(t0 + ms(2)), t0 + ms(3));
+        let returned = lost.work.lock().ok().and_then(|w| w.returned);
+        assert_eq!(returned, Some(second));
+        // a third still in its submit when the poll began
+        let third = lost.submitting(3);
+        lost.emptied(returned, t0 + ms(10));
+        let left = |lost: &DeviceLost| {
+            lost.work
+                .lock()
+                .map(|w| w.outstanding.iter().map(|(s, _)| s.token).collect::<Vec<_>>())
+                .unwrap_or_default()
+        };
+        assert_eq!(left(&lost), vec![third.token]);
+        lost.queued(third, Some(t0 + ms(11)), t0 + ms(12));
+        lost.lost.store(true, Ordering::Release);
+        lost.emptied(Some(third), t0 + ms(20));
+        assert_eq!(left(&lost), vec![third.token]);
+    }
+
+    /// On the GPU: a submission whose callback never runs (as when the
+    /// pacer's poll took it) is seen finished by a wait that finds the
+    /// queue empty.
+    #[test]
+    fn a_wait_that_empties_the_queue_finishes_the_submissions_before_it() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let lost = DeviceLost::default();
+        let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
+        // the submit without its callback
+        let (_, _) = tracked(&lost, 1, || queue.submit([empty]));
+        assert!(lost.work.lock().is_ok_and(|w| w.outstanding.len() == 1));
+        assert!(lost.wait(&device));
+        assert!(lost.work.lock().is_ok_and(|w| w.outstanding.is_empty() && w.finished.is_some()));
     }
 
     #[test]
