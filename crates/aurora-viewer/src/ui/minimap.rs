@@ -46,6 +46,7 @@ use crate::scene::Scene;
 use crate::settings::{MapSettings, MiniAvatarNameFormat};
 use crate::theme::Palette;
 use crate::world::World;
+use crate::world::worldmap::{Refusal, WorldMap};
 use aurora_net::RegionHandle;
 use egui::{Color32, Pos2, Rect, Sense, Stroke, Vec2, pos2, vec2};
 use glam::Vec3;
@@ -134,8 +135,15 @@ const SCALE_BAR_MAX: f32 = 36.0;
 const BUTTON_ZOOM_FACTOR: f32 = 1.5;
 const PARCEL_FOR_SALE: [u8; 4] = [255, 255, 128, 192];
 const PARCEL_AUCTION: [u8; 4] = [128, 0, 255, 102];
-/// Cells of the collision parcel (ban lines), MiniMapCollisionParcels.
-const PARCEL_COLLISION: [u8; 4] = [255, 128, 128, 192];
+/// The cells of the collision parcel (ban lines, MiniMapCollisionParcels)
+/// take the color of its refusal (`Refusal::color`, the ban walls' too) at
+/// the opacity Firestorm gives them. Deliberate difference:
+/// LLNetMap::renderPropertyLinesForRegion fills them with one light red,
+/// (255, 128, 128, 192), whatever the reason.
+const COLLISION_ALPHA: u8 = 192;
+/// The radius of the collision parcel's mark and the side of its icon.
+const REFUSAL_RADIUS: f32 = 9.0;
+const REFUSAL_ICON_SIDE: f32 = 13.0;
 
 // object flags (object_flags.h)
 const FLAGS_USE_PHYSICS: u32 = 1 << 0;
@@ -213,6 +221,8 @@ pub struct MiniMap {
     follow: f32,
     objects: Option<Raster>,
     parcels: Option<Raster>,
+    /// What `parcels` was drawn with: Show › Land for sale, Banned parcels.
+    parcels_filled: (bool, bool),
     terrain: HashMap<RegionHandle, LocalTerrain>,
     /// Right click: global position and avatars under the pointer.
     popup: Option<((f64, f64), Vec<Uuid>)>,
@@ -221,7 +231,17 @@ pub struct MiniMap {
     /// Avatars ringed as selected: the People window's map only
     /// (LLNetMap::setSelected), the floater never sets them.
     selected: Vec<Uuid>,
+    /// The collision parcel's mark (`refusal_mark`), found for the parcels
+    /// of this generation (`WorldMap::overlay_generation`).
+    refused: Option<(u64, Option<RefusalMark>)>,
+    /// The icon of that mark, drawn for this refusal at this many pixels
+    /// (`refusal_icon`).
+    refusal_icon: Option<(Refusal, u32, egui::TextureHandle)>,
 }
+
+/// Where the mark of the collision parcel goes (global metres), and its
+/// refusal.
+type RefusalMark = ((f64, f64), Refusal);
 
 /// Map frame: global meters <-> screen points around `origin`, the place of
 /// the world drawn at `center`.
@@ -1072,6 +1092,37 @@ fn draw_camera(painter: &egui::Painter, p: &Palette, c: Pos2, opacity: f32) {
     }
 }
 
+/// Where the mark of the collision parcel goes, with its refusal: on the
+/// parcel (`Collision::anchor`), in a region whose parcel cells are known,
+/// as its fill (`rasterize_parcels`).
+fn refusal_mark(map: &WorldMap) -> Option<RefusalMark> {
+    let c = map.collision.as_ref()?;
+    let (per_edge, ..) = map.overlays.get(&c.handle)?;
+    let (x, y) = c.anchor(*per_edge)?;
+    let (ox, oy) = aurora_net::handle_to_origin(c.handle);
+    Some(((f64::from(ox) + f64::from(x), f64::from(oy) + f64::from(y)), c.refusal()))
+}
+
+/// The mark of the collision parcel: the icon of its refusal in the dark
+/// ink of the ban walls' ribbon, on a disc of its color ringed like the
+/// other marks. Ours: Firestorm only fills the parcel's cells. `icon` is
+/// drawn at its own pixels (`MiniMap::refusal_icon`), so the mark stands on
+/// whole pixels.
+fn draw_refusal(painter: &egui::Painter, c: Pos2, refusal: Refusal, icon: Option<&egui::TextureHandle>) {
+    let scale = painter.pixels_per_point();
+    let side = icon.map_or(REFUSAL_ICON_SIDE, |icon| icon.size()[0] as f32 / scale);
+    let corner = egui::emath::GuiRounding::round_to_pixels(c - Vec2::splat(side * 0.5), scale);
+    let place = Rect::from_min_size(corner, Vec2::splat(side));
+    let [r, g, b] = refusal.color();
+    draw_dot(painter, place.center(), REFUSAL_RADIUS, Color32::from_rgb(r, g, b), MARK_RING);
+    if let Some(icon) = icon {
+        let [r, g, b] = Refusal::INK;
+        let mut mesh = egui::Mesh::with_texture(icon.id());
+        mesh.add_rect_with_uv(place, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::from_rgb(r, g, b));
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
 /// The margin of the scale and of the buttons in their corner of the map.
 const CHIP_MARGIN: f32 = 6.0;
 const BUTTON_SIDE: f32 = 18.0;
@@ -1372,13 +1423,18 @@ impl MiniMap {
         }
         if opts.mini_property_lines {
             let overlay_gen = world.map.overlay_generation;
-            let stale = self.parcels.as_ref().is_none_or(|r| {
-                r.scale != scale
-                    || r.size != img
-                    || r.generation != overlay_gen
-                    || (r.center.0 - cam_g.0).hypot(r.center.1 - cam_g.1) > PARCEL_RECENTER_M
-            });
+            // (drawn again at once when Show changes what fills the cells,
+            // as the collision parcel's mark comes and goes)
+            let filled = (opts.mini_for_sale, opts.mini_collision);
+            let stale = self.parcels_filled != filled
+                || self.parcels.as_ref().is_none_or(|r| {
+                    r.scale != scale
+                        || r.size != img
+                        || r.generation != overlay_gen
+                        || (r.center.0 - cam_g.0).hypot(r.center.1 - cam_g.1) > PARCEL_RECENTER_M
+                });
             if stale {
+                self.parcels_filled = filled;
                 let tpm = img as f32 / (diag / ppm);
                 let ci = rasterize_parcels(world, cam_g, img, tpm, opts.mini_for_sale, opts.mini_collision);
                 self.parcels = Some(store_raster(
@@ -1399,6 +1455,10 @@ impl MiniMap {
         } else {
             self.parcels = None;
         }
+        // (the collision parcel's mark goes with its filled cells)
+        let refused = (opts.mini_property_lines && opts.mini_collision)
+            .then(|| self.refusal_mark(world))
+            .flatten();
 
         let k = super::colors::get();
         let own = super::colors::c(k.map_me);
@@ -1411,6 +1471,15 @@ impl MiniMap {
         // the camera itself once it has left the avatar, under the marks
         if self.follow > 0.0 {
             draw_camera(&painter, p, apex, self.follow);
+        }
+
+        // --- the collision parcel's mark, under the avatars ---
+        if let Some(((gx, gy), refusal)) = refused {
+            let at = view.to_screen(gx, gy);
+            if rect.expand(REFUSAL_RADIUS).contains(at) {
+                let icon = self.refusal_icon(ui.ctx(), refusal);
+                draw_refusal(&painter, at, refusal, icon.as_ref());
+            }
         }
 
         // --- avatars ---
@@ -1976,6 +2045,30 @@ impl MiniMap {
     pub fn prune(&mut self, world: &World) {
         self.terrain.retain(|h, _| world.regions.contains_key(h));
     }
+
+    /// The icon of the collision parcel's mark, drawn at the pixels it
+    /// shows at: the interface's own raster is 64 pixels wide, and the UI
+    /// renderer, which has no mipmaps, shrinks it to a blur at this size.
+    fn refusal_icon(&mut self, ctx: &egui::Context, refusal: Refusal) -> Option<egui::TextureHandle> {
+        let pixels = (REFUSAL_ICON_SIDE * ctx.pixels_per_point()).round().max(1.0) as u32;
+        if self.refusal_icon.as_ref().is_none_or(|(of, at, _)| (*of, *at) != (refusal, pixels)) {
+            let image = super::icons::raster(refusal.icon(), pixels)?;
+            let texture = ctx.load_texture("minimap-refusal", image, egui::TextureOptions::LINEAR);
+            self.refusal_icon = Some((refusal, pixels, texture));
+        }
+        self.refusal_icon.as_ref().map(|(.., texture)| texture.clone())
+    }
+
+    /// The mark of the collision parcel, while its region is there. Found
+    /// again when the parcels change, not at every frame.
+    fn refusal_mark(&mut self, world: &World) -> Option<RefusalMark> {
+        let generation = world.map.overlay_generation;
+        if self.refused.is_none_or(|(of, _)| of != generation) {
+            self.refused = Some((generation, refusal_mark(&world.map)));
+        }
+        let (_, mark) = self.refused?;
+        mark.filter(|_| world.map.collision.as_ref().is_some_and(|c| world.regions.contains_key(&c.handle)))
+    }
 }
 
 /// The map image of the About Land and Region headers, an Aurora-only
@@ -2169,6 +2262,10 @@ fn rasterize_parcels(world: &World, center: (f64, f64), size: usize, tpm: f32, f
             continue;
         }
         let banned = world.map.collision.as_ref().filter(|c| collision && c.handle == *h);
+        let refused = banned.map(|c| {
+            let [r, g, b] = c.refusal().color();
+            [r, g, b, COLLISION_ALPHA]
+        });
         if let Some((cx, cy, data)) = world.map.overlays.get(h) {
             for j in 0..*cy {
                 for i in 0..*cx {
@@ -2182,12 +2279,12 @@ fn rasterize_parcels(world: &World, center: (f64, f64), size: usize, tpm: f32, f
                     let (bx, by) = to_tex(gx + 4.0, gy);
                     let kind = b & 0x07;
                     let sale = for_sale && (kind == 4 || kind == 5);
-                    if sale || banned.is_some_and(|c| c.cell(i, j, *cx)) {
-                        let c = match kind {
-                            4 if sale => PARCEL_FOR_SALE,
-                            5 if sale => PARCEL_AUCTION,
-                            _ => PARCEL_COLLISION,
-                        };
+                    let fill = match kind {
+                        4 if sale => Some(PARCEL_FOR_SALE),
+                        5 if sale => Some(PARCEL_AUCTION),
+                        _ => refused.filter(|_| banned.is_some_and(|c| c.cell(i, j, *cx))),
+                    };
+                    if let Some(c) = fill {
                         for y in ay..by {
                             for x in ax..bx {
                                 put(x, y, c);
@@ -2434,6 +2531,99 @@ mod dot_tests {
             (red, plain, true),
             "an exception keeps its mark"
         );
+    }
+}
+
+#[cfg(test)]
+mod refusal_tests {
+    use super::*;
+
+    const REASONS: [(&str, Refusal); 4] = [
+        ("1", Refusal::Banned),
+        ("group", Refusal::Group),
+        ("list", Refusal::List),
+        ("pass", Refusal::Pass),
+    ];
+
+    /// The demo's world with the parcel that refuses our avatar
+    /// (AURORA_DEMO_BAN: the 64 m at the south-east corner of the region),
+    /// its region's parcel cells known and plain.
+    fn refused(mode: &str) -> (World, RegionHandle) {
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        world.apply(crate::demo::ban_collision(mode));
+        let handle = world.map.collision.as_ref().expect("a collision parcel").handle;
+        for sequence in 0..4 {
+            world.map.apply_overlay(handle, (256, 256), sequence, &[0; 1024]);
+        }
+        (world, handle)
+    }
+
+    #[test]
+    fn the_cells_of_the_collision_parcel_take_the_color_of_its_refusal() {
+        for (mode, refusal) in REASONS {
+            let (world, handle) = refused(mode);
+            let (ox, oy) = aurora_net::handle_to_origin(handle);
+            // 128 texels of one metre around the middle of the parcel
+            let middle = (f64::from(ox) + 224.0, f64::from(oy) + 32.0);
+            let at = |image: &egui::ColorImage, east: i32, north: i32| image.pixels[((64 - north) * 128 + 64 + east) as usize];
+            let shown = rasterize_parcels(&world, middle, 128, 1.0, false, true);
+            let [r, g, b] = refusal.color();
+            let color = Color32::from_rgba_unmultiplied(r, g, b, COLLISION_ALPHA);
+            assert_eq!(at(&shown, 0, 0), color, "{mode}");
+            assert_eq!(at(&shown, 20, -20), color, "{mode}");
+            // the cells west and north of the parcel are left alone
+            assert_eq!(at(&shown, -40, 0), Color32::TRANSPARENT, "{mode}");
+            assert_eq!(at(&shown, 0, 40), Color32::TRANSPARENT, "{mode}");
+            // Show › Banned parcels off: no fill
+            let hidden = rasterize_parcels(&world, middle, 128, 1.0, false, false);
+            assert_eq!(at(&hidden, 0, 0), Color32::TRANSPARENT, "{mode}");
+        }
+    }
+
+    #[test]
+    fn the_collision_parcel_is_marked_at_its_middle_with_its_refusal() {
+        for (mode, refusal) in REASONS {
+            let (world, handle) = refused(mode);
+            let (ox, oy) = aurora_net::handle_to_origin(handle);
+            let middle = (f64::from(ox) + 224.0, f64::from(oy) + 32.0);
+            assert_eq!(refusal_mark(&world.map), Some((middle, refusal)));
+            // the map keeps it for these parcels
+            let mut map = MiniMap::default();
+            assert_eq!(map.refusal_mark(&world), Some((middle, refusal)));
+            assert_eq!(map.refused, Some((world.map.overlay_generation, Some((middle, refusal)))));
+        }
+        // no parcel cells known for its region: no fill, so no mark
+        let mut bare = WorldMap::default();
+        bare.apply_collision(1, 1, false, vec![0xFF; 512]);
+        assert_eq!(refusal_mark(&bare), None);
+        assert_eq!(refusal_mark(&WorldMap::default()), None);
+    }
+
+    #[test]
+    fn the_icon_of_every_refusal_is_drawn_at_the_pixels_of_its_mark() {
+        for (_, refusal) in REASONS {
+            // (the mark's icon at 100 %, 150 % and 200 %)
+            for pixels in [13, 20, 26] {
+                let image = crate::ui::icons::raster(refusal.icon(), pixels).expect("an icon");
+                assert_eq!(image.size, [pixels as usize; 2]);
+                // a mask that shows something, clear in its corner
+                assert!(image.pixels.iter().any(|p| p.a() > 200), "{refusal:?}");
+                assert_eq!(image.pixels[0].a(), 0, "{refusal:?}");
+            }
+        }
+        assert!(crate::ui::icons::raster("no-such-icon", 13).is_none());
+    }
+
+    #[test]
+    fn the_mark_goes_with_the_region_of_its_parcel() {
+        let (mut world, handle) = refused("group");
+        let mut map = MiniMap::default();
+        assert!(map.refusal_mark(&world).is_some());
+        world.regions.remove(&handle);
+        assert_eq!(map.refusal_mark(&world), None);
     }
 }
 

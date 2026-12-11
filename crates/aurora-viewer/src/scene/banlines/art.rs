@@ -7,7 +7,8 @@
 //! table already has. Each ends clear at its four edges: the sampler
 //! repeats a picture past them.
 
-use super::layout::{Art, GLOW_TALL, GLOW_UNDER, PLATEAU_MARGIN, RIBBON_TALL, RING_AT, Reason, bell};
+use super::layout::{Art, GLOW_TALL, GLOW_UNDER, PLATEAU_MARGIN, RIBBON_TALL, RING_AT, bell};
+use crate::world::worldmap::Refusal;
 use resvg::{tiny_skia, usvg};
 
 /// A picture with its smaller levels: width, height and RGBA of each.
@@ -93,25 +94,19 @@ pub fn shared() -> Vec<Mips> {
         .collect()
 }
 
-/// The icon of each reason: the ones the interface already has for a
-/// block, a group, a lock and a pass (Tabler; the filled ones where they
-/// exist).
-pub fn icon(reason: Reason) -> &'static [u8] {
-    match reason {
-        Reason::Banned => include_bytes!("../../../assets/icons/tabler/outline/ban.svg"),
-        Reason::Group => include_bytes!("../../../assets/icons/tabler/outline/users-group.svg"),
-        Reason::List => include_bytes!("../../../assets/icons/tabler/filled/lock.svg"),
-        Reason::Pass => include_bytes!("../../../assets/icons/tabler/filled/ticket.svg"),
-    }
+/// The drawing of each reason's icon (`Refusal::icon`), from the
+/// interface's set.
+pub fn icon(reason: Refusal) -> Option<&'static [u8]> {
+    crate::ui::icons::svg(reason.icon())
 }
 
 /// The words of each reason, in the interface's language.
-pub fn words(reason: Reason) -> &'static str {
+pub fn words(reason: Refusal) -> &'static str {
     match reason {
-        Reason::Banned => aurora_i18n::tr!("world-ban-wall-banned"),
-        Reason::Group => aurora_i18n::tr!("world-ban-wall-group"),
-        Reason::List => aurora_i18n::tr!("world-ban-wall-list"),
-        Reason::Pass => aurora_i18n::tr!("world-ban-wall-pass"),
+        Refusal::Banned => aurora_i18n::tr!("world-ban-wall-banned"),
+        Refusal::Group => aurora_i18n::tr!("world-ban-wall-group"),
+        Refusal::List => aurora_i18n::tr!("world-ban-wall-list"),
+        Refusal::Pass => aurora_i18n::tr!("world-ban-wall-pass"),
     }
 }
 
@@ -228,7 +223,8 @@ mod tests {
 
     #[test]
     fn every_reason_has_its_label() {
-        for reason in [Reason::Banned, Reason::Group, Reason::List, Reason::Pass] {
+        let icon = |reason| icon(reason).expect("an icon");
+        for reason in [Refusal::Banned, Refusal::Group, Refusal::List, Refusal::Pass] {
             let drawn = label(icon(reason), "Access denied").expect("a label");
             let (wide, tall, pixels) = &drawn.mips[0];
             assert_eq!((*wide, *tall), LABEL_SIZE);
@@ -246,8 +242,8 @@ mod tests {
             assert!(!covered(drawn.width + 0.01, drawn.width + 0.03));
         }
         // words too long for the picture are drawn smaller, whole
-        let long = label(icon(Reason::Group), &"Group members only ".repeat(4)).expect("a label");
+        let long = label(icon(Refusal::Group), &"Group members only ".repeat(4)).expect("a label");
         assert!(long.share[0] <= 1.0 && long.share[1] < 0.5);
-        assert!(label(icon(Reason::Banned), "").is_none());
+        assert!(label(icon(Refusal::Banned), "").is_none());
     }
 }
