@@ -1561,15 +1561,21 @@ fn legacy_water_punctual(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f3
 // The water line on what stands in the water, from the water's side
 // (water_pixel): a thin pale line of the sky and the sun in the water
 // climbing it, on the pixels whose scene behind the surface (`d0` at `uv`)
-// lies within about a pixel (`footprint`, m) under it. Only on steep faces
-// standing clear of the terrain under them, within the grid that knows that
-// terrain: never along a beach, nor over a deck awash.
-fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32,footprint:f32)->vec3<f32> {
+// lies within about a pixel under it. Only on steep faces standing clear of
+// the terrain under them, within the grid that knows that terrain: never
+// along a beach, nor over a deck awash.
+fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f32> {
     let hit=world_from_depth(uv,d0);
     let g=water_fx_uv(hit.xy);
     if(any(g<vec2<f32>(0.0)) || any(g>vec2<f32>(1.0))){return color;}
     let clearance=surface.z-hit.z;
-    let width=max(0.006,footprint*1.2);
+    // (a pixel's height up the face, where it stands: by the water's own
+    // footprint, a pixel along the water, metres long seen low across it,
+    // the line stood many pixels tall and white on every far wall, post and
+    // buoy, 2026-12-11)
+    let eye=frame.camera_pos.xyz-hit;
+    let far=max(length(eye),1e-3);
+    let width=max(0.006,1.2*far*1.15*frame.screen.w/max(length(eye.xy)/far,0.2));
     if(clearance<-0.01 || clearance>width){return color;}
     let obstacle=smoothstep(0.15,0.4,hit.z-water_fx_bed(hit.xy).x);
     if(obstacle<=0.0){return color;}
@@ -1585,7 +1591,7 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32,footprin
         let h=normalize(normalize(frame.sun_dir.xyz)+v);
         glow+=frame.sun_color.rgb*frame.sun_dir.w*pow(max(dot(curve,h),0.0),80.0)*0.8;
     }
-    return mix(color,glow,line*0.6);
+    return mix(color,glow,line*0.45);
 }
 
 // The sun glint under which its shadow is not looked up (water_pixel):
@@ -2389,7 +2395,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     // seen through the surface lies just under it, at the waves' surface
     // here, ripples and all
     if(water_fx.wet.w>0.0 && d0>0.0) {
-        color=water_meniscus(color,in.world_pos,uv,d0,footprint);
+        color=water_meniscus(color,in.world_pos,uv,d0);
     }
     color = rain_dull(color, rain.w);
     // waterF.glsl: frag_color = min(vec4(1), max(color, vec4(0))). The
