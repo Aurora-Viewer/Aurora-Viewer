@@ -2951,3 +2951,68 @@ fn the_chat_page_leads_to_the_conversations_style() {
     assert_eq!(s.chat_style, style);
     assert!(!r.changed);
 }
+
+/// #3239, #5166: Preferences are saved once each time they close, closed by
+/// their cross (within the frame) or by the toolbar button, the menu entry
+/// and Ctrl+P (`toggle_floater`, between two frames), and never while they
+/// stay open or closed.
+#[test]
+fn preferences_save_once_whatever_closes_them() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    let frame = |panel: bool, watch: &mut SaveOnClose| usize::from(watch.closed(panel));
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "never opened: nothing to save");
+    // the toolbar button, the menu entry or Ctrl+P
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(panel);
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 0, "open: no save every frame");
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    assert!(!panel, "closed between two frames");
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 1, "the toggle's closing saves once");
+    // opened again, then closed by the cross or Close within a frame
+    panel = true;
+    saves += frame(panel, &mut watch);
+    panel = false;
+    for _ in 0..3 {
+        saves += frame(panel, &mut watch);
+    }
+    assert_eq!(saves, 2, "the cross's closing saves once too");
+}
+
+/// #3239, #5166: a close while Preferences are not drawn (the Loading screen,
+/// the interface hidden: `draw_options` is skipped, Ctrl+P still toggles)
+/// is seen by the app's per-frame check, once, even when they open again
+/// before they are drawn.
+#[test]
+fn a_close_while_preferences_are_not_drawn_saves_once() {
+    let ctx = egui::Context::default();
+    let mut watch = SaveOnClose::default();
+    let mut panel = false;
+    let mut saves = 0;
+    // drawn and open
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(panel));
+    // not drawn from now on: Ctrl+P closes, the frames go on
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    for _ in 0..3 {
+        saves += usize::from(watch.closed(panel));
+    }
+    assert_eq!(saves, 1, "closed while not drawn: saved once");
+    // opened and closed again, a frame apart, still not drawn
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(panel));
+    crate::ui::widgets::toggle_floater(&ctx, WINDOW, &mut panel);
+    saves += usize::from(watch.closed(panel));
+    assert_eq!(saves, 2);
+}

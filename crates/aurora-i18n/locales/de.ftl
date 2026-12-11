@@ -7751,7 +7751,6 @@ common-empty-trash = Papierkorb leeren
 ui-options-clear-cache = Cache leeren
 ui-options-cache-folder = Speicherort
 ui-options-cache-folder-help = Der Ordner des Caches. Ein neuer Ordner gilt ab dem nächsten Start; der Cache im alten wird dann entfernt und bei Bedarf erneut heruntergeladen.
-ui-options-cache-folder-next-start = Beim nächsten Start: { $path } (der aktuelle Cache wird entfernt)
 ui-options-change-folder = Ordner wechseln
 ui-options-default-folder = Standardordner
 ui-profile-real-life = Echtes Leben

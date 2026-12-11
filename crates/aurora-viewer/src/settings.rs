@@ -4618,6 +4618,11 @@ impl Settings {
     /// What is written to the file: the user's own graphics values while
     /// the photo quality raises them, no user name unless remembered.
     pub(crate) fn to_saved(&self) -> Settings {
+        self.to_saved_holding(crate::cache_location::scripted_hold())
+    }
+
+    /// `to_saved`, with the demo's scripted cache folder `hold` (`None`: none).
+    pub(crate) fn to_saved_holding(&self, hold: Option<&crate::cache_location::ScriptedHold>) -> Settings {
         let mut copy = self.clone();
         copy.remember_hover_account();
         copy.shared_autoresponse();
@@ -4635,6 +4640,10 @@ impl Settings {
         // own values the hold leaves alone)
         if let Some(hold) = copy.autotune_hold.take() {
             hold.restore(&mut copy);
+        }
+        // the demo's scripted cache folder is never written (cache_location.rs)
+        if let Some(hold) = hold {
+            copy.cache_location = hold.saved(&copy.cache_location).to_owned();
         }
         if !copy.remember_username {
             copy.username.clear();
@@ -7801,6 +7810,26 @@ mod tests {
         let loaded = Settings::load_from(&path);
 
         assert!(!loaded.glow);
+        let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
+    }
+
+    #[test]
+    fn camera_follow_body_part_off_survives_saving_and_loading_settings() {
+        // #5166: Head chosen, saved, then Disabled again: the next start
+        // must read Disabled.
+        let path = scratch_settings_file();
+        let mut settings = Settings::default();
+        settings.camera.third_person_follow_joint = Some(crate::camera::CameraFollowJoint::Head);
+        settings.save_to(&path);
+        let mut loaded = Settings::load_from(&path);
+        assert_eq!(
+            loaded.camera.third_person_follow_joint,
+            Some(crate::camera::CameraFollowJoint::Head)
+        );
+        loaded.camera.third_person_follow_joint = None;
+        loaded.save_to(&path);
+        let reopened = Settings::load_from(&path);
+        assert_eq!(reopened.camera.third_person_follow_joint, None, "{}", read_back(&path)["camera"]);
         let _ = std::fs::remove_dir_all(path.parent().expect("settings directory"));
     }
 

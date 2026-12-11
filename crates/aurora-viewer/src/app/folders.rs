@@ -1,10 +1,14 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/llfloaterpreference.cpp
+// Firestorm and Alchemy sources (indra/):
+//   [Firestorm] newview/llfloaterpreference.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Alchemy] newview/llfloaterpreference.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
-// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// Project, Inc. Alchemy's changes to these sources: Copyright (C) Alchemy
+// Viewer Project. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
 // is distributed here under GPL-3.0-or-later.
 // See NOTICE.md.
@@ -119,10 +123,14 @@ impl App {
         }
     }
 
-    fn set_folder(&mut self, folder: Folder, location: String) {
+    pub(super) fn set_folder(&mut self, folder: Folder, location: String) {
         match folder {
             Folder::Cache => {
                 if self.settings.cache_location != location {
+                    // LLFloaterPreference::changeCachePath (Firestorm and
+                    // Alchemy): a folder other than the one in use moves the
+                    // cache at the next start, said at once (CacheWillBeMoved)
+                    self.options_ui.cache_move_notice = crate::cache_location::pending(&location);
                     self.settings.cache_location = location;
                     self.folders.settings_changed = true;
                 }

@@ -7721,7 +7721,6 @@ common-empty-trash = Vaciar la Papelera
 ui-options-clear-cache = Vaciar la caché
 ui-options-cache-folder = Ubicación
 ui-options-cache-folder-help = La carpeta de la caché. Una carpeta nueva se aplica en el próximo inicio; la caché de la anterior se elimina entonces y se vuelve a descargar según se necesite.
-ui-options-cache-folder-next-start = En el próximo inicio: { $path } (se eliminará la caché actual)
 ui-options-change-folder = Cambiar la carpeta
 ui-options-default-folder = Carpeta predeterminada
 ui-profile-real-life = Vida real

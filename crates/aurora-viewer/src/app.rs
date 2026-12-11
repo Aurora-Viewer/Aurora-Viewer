@@ -1278,6 +1278,8 @@ pub struct App {
     /// The Saved regions window (ui/far_regions.rs).
     far_regions_ui: ui::far_regions::FarRegionsUi,
     options_ui: ui::options::OptionsUi,
+    /// Preferences saved once whenever they close, by any path (#3239, #5166).
+    options_close_save: ui::options::SaveOnClose,
     grids_ui: ui::grids::Manager,
     audio_ui: ui::audio::AudioUi,
     /// The nearby media panel under the media button (app/nearby_media.rs).
@@ -2720,6 +2722,7 @@ impl App {
             far_limits: None,
             far_regions_ui: Default::default(),
             options_ui: Default::default(),
+            options_close_save: Default::default(),
             grids_ui: Default::default(),
             audio_ui: Default::default(),
             nearby_media: Default::default(),
@@ -15009,6 +15012,22 @@ impl App {
             ui::inventory::aurora_demo(&ctx, self.frame_count);
             ui::inventory::folder_colors_demo_frame(&ctx, &mut self.inventory_ui, &self.settings.inventory, self.frame_count);
             ui::inventory::bulk_permissions_demo(self.frame_count, &mut self.inventory_ui);
+            // AURORA_DEMO_CACHE_MOVE=<folder>: that folder chosen as the
+            // cache's at frame 600, as the folder dialog would (#3239): the
+            // notice, and the row showing the move waiting for the restart.
+            // The settings file keeps the location it had at the launch
+            // (`cache_location::ScriptedHold`); its OK is pressed at frame
+            // 1200, for the capture of the row.
+            if matches!(self.frame_count, 600 | 1200)
+                && let Some(folder) = crate::cache_location::scripted_folder()
+            {
+                if self.frame_count == 600 {
+                    ui::widgets::open_floater(&self.egui_ctx, ui::options::WINDOW, &mut self.panels.settings);
+                    self.set_folder(ui::options::Folder::Cache, folder);
+                } else {
+                    self.options_ui.cache_move_notice = None;
+                }
+            }
             // AURORA_DEMO_INVENTORY=recent-date-cleared: the search field's
             // clear button, pressed (#5494)
             if self.frame_count == 900
@@ -15501,6 +15520,13 @@ impl App {
         crate::theme::apply_motion(&self.egui_ctx, self.settings.reduce_motion);
         crate::ui::aurora_bg::snow::update(&self.egui_ctx, self.settings.reduce_motion);
         self.demo_gains_tick(Instant::now());
+        // Preferences saved once per closing, whatever closed them (their
+        // cross or Close in `draw_options`, or the toolbar button, the menu
+        // entry and Ctrl+P through toggle_floater), followed here on every
+        // frame, whether they are drawn or not (Loading, interface hidden)
+        if self.options_close_save.closed(self.panels.settings) {
+            self.settings.save();
+        }
         if actions.settings_changed || std::mem::take(&mut self.snapshots.settings_changed) {
             crate::language_file::select(&self.settings.language, self.settings.custom_language);
             crate::crash::update(&self.skin.theme, &self.settings);
@@ -20301,9 +20327,6 @@ impl App {
             self.uninstall_asked();
         }
         self.uninstall_window(ctx, p);
-        if self.panels.settings && !open {
-            self.settings.save();
-        }
         self.panels.settings = open;
     }
 

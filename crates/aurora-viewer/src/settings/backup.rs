@@ -351,6 +351,41 @@ impl Settings {
 mod tests {
     use super::*;
 
+    /// #3239: the demo's scripted cache folder (AURORA_DEMO_CACHE_MOVE) is
+    /// never written, even once the settings were replaced by a backup
+    /// restored, Debug Settings or Reset everything, which carry the
+    /// current folder over without anything of the demo.
+    #[test]
+    fn a_scripted_demo_cache_folder_is_never_saved_after_a_restore() {
+        let hold = crate::cache_location::ScriptedHold {
+            scripted: "/tmp/demo-chosen".into(),
+            stored: "/the/folder/of/the/file".into(),
+        };
+        let current = Settings {
+            cache_location: hold.scripted.clone(),
+            ..Settings::default()
+        };
+        let backup = Backup::new(&Settings::default(), None);
+        let restored = backup.settings(&current).expect("backup settings");
+        assert_eq!(restored.cache_location, hold.scripted, "the restore keeps this PC's folder");
+        let dir = scratch();
+        let path = dir.join("settings.json");
+        restored.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(
+            Settings::load_from(&path).cache_location,
+            hold.stored,
+            "the file keeps its own folder"
+        );
+        // Reset everything: the defaults, the folder chosen by hand saved
+        let reset = Settings {
+            cache_location: "/picked/by/hand".into(),
+            ..Settings::default()
+        };
+        reset.to_saved_holding(Some(&hold)).write_saved(&path);
+        assert_eq!(Settings::load_from(&path).cache_location, "/picked/by/hand");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     fn scratch() -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!("aurora-settings-backup-{}", Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();

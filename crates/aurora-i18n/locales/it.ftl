@@ -7685,7 +7685,6 @@ common-empty-trash = Svuota cestino
 ui-options-clear-cache = Svuota la cache
 ui-options-cache-folder = Posizione
 ui-options-cache-folder-help = La cartella della cache. Una nuova cartella si applica al prossimo avvio; la cache contenuta in quella vecchia viene poi rimossa e, se serve, scaricata di nuovo.
-ui-options-cache-folder-next-start = Al prossimo avvio: { $path } (la cache attuale verrà rimossa)
 ui-options-change-folder = Cambia cartella
 ui-options-default-folder = Cartella predefinita
 ui-profile-real-life = Vita reale

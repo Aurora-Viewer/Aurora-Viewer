@@ -7674,7 +7674,6 @@ common-empty-trash = 清空垃圾桶
 ui-options-clear-cache = 清除快取
 ui-options-cache-folder = 位置
 ui-options-cache-folder-help = 快取所在的資料夾。新資料夾在下次啟動時生效；舊資料夾中的快取隨後被刪除，並按需重新下載。
-ui-options-cache-folder-next-start = 下次啟動時：{ $path }（目前快取將被刪除）
 ui-options-change-folder = 更改資料夾
 ui-options-default-folder = 預設資料夾
 ui-profile-real-life = 現實生活
