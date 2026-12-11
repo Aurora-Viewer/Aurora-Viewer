@@ -107,6 +107,8 @@ pub enum Item {
     FollowEdit,
     #[serde(rename = "wheelOnHover")]
     WheelOnHover,
+    #[serde(rename = "stretchLinksets")]
+    StretchLinksets,
     #[serde(rename = "actions")]
     Actions,
     #[serde(rename = "nav-section-general")]
@@ -134,7 +136,7 @@ pub enum Item {
 
 pub const MANIPULATION_ITEMS: [Item; 4] = [Item::MoveMode, Item::RotateMode, Item::StretchMode, Item::AlignMode];
 
-pub const ITEMS: [Item; 31] = [
+pub const ITEMS: [Item; 32] = [
     Item::MoveMode,
     Item::ScaleBoth,
     Item::StretchTextures,
@@ -156,6 +158,7 @@ pub const ITEMS: [Item; 31] = [
     Item::LandGroup,
     Item::FollowEdit,
     Item::WheelOnHover,
+    Item::StretchLinksets,
     Item::General,
     Item::Shape,
     Item::Features,
@@ -244,6 +247,7 @@ impl Item {
                 | Self::LandGroup
                 | Self::FollowEdit
                 | Self::WheelOnHover
+                | Self::StretchLinksets
         ) {
             Panel::Settings
         } else {
@@ -599,6 +603,8 @@ pub struct Options {
     /// Absent from notecards exported before it existed: off.
     #[serde(default)]
     pub wheel_on_hover: bool,
+    #[serde(default)]
+    pub stretch_linksets: bool,
     /// Absent from notecards exported before they existed: add or take out
     /// the object, the default.
     #[serde(default)]
@@ -664,6 +670,7 @@ impl Profile {
                 land_group: s.rez_under_land_group,
                 follow_edit: s.follow_edit_object,
                 wheel_on_hover: s.wheel_on_hover,
+                stretch_linksets: s.stretch_linksets,
                 shift_click: s.shift_click,
                 ctrl_click: s.ctrl_click,
                 ctrl_right_click: s.ctrl_right_click,
@@ -748,6 +755,7 @@ impl Profile {
         s.rez_under_land_group = self.options.land_group;
         s.follow_edit_object = self.options.follow_edit;
         s.wheel_on_hover = self.options.wheel_on_hover;
+        s.stretch_linksets = self.options.stretch_linksets;
         s.shift_click = self.options.shift_click;
         s.ctrl_click = self.options.ctrl_click;
         s.ctrl_right_click = self.options.ctrl_right_click;
@@ -777,6 +785,22 @@ impl Profile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The one-axis linkset stretch is an Aurora option: a notecard keeps
+    /// it, and one exported before it existed leaves it off.
+    #[test]
+    fn the_linkset_stretch_option_survives_a_notecard() {
+        let settings = super::super::BuildSettings {
+            stretch_linksets: true,
+            ..Default::default()
+        };
+        let tool = super::super::BuildTool::default();
+        let value = serde_json::to_value(Profile::capture(&tool, &settings)).unwrap();
+        assert_eq!(value["options"]["stretchLinksets"], true);
+        let mut old = value;
+        old["options"].as_object_mut().unwrap().remove("stretchLinksets");
+        assert!(!Profile::read(&old.to_string()).unwrap().options.stretch_linksets);
+    }
 
     #[test]
     fn former_mode_group_expands_in_place_and_retains_its_destination() {
@@ -980,6 +1004,7 @@ mod tests {
                 Item::LandGroup,
                 Item::FollowEdit,
                 Item::WheelOnHover,
+                Item::StretchLinksets,
             ]
         );
     }
