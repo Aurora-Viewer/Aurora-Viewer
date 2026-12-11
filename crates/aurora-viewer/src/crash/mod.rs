@@ -354,6 +354,12 @@ pub fn thread_died() -> Option<&'static str> {
 }
 
 pub fn finished(success: bool) {
+    // a loss only the renderer saw, after the last frame (while the close
+    // waits, or as the renderer is let go of): reported as the loss it is,
+    // not as a clean close the next start deletes
+    if GPU_LOST.get().is_none() && aurora_render::loss_details().is_some() {
+        gpu_lost();
+    }
     if let Some(session) = SESSION.get() {
         end_session(&session.dir, success, GPU_LOST.get().map(Vec::as_slice));
     }
@@ -514,7 +520,8 @@ pub fn gpu_lost_at_start() {
 /// memory as well, for [`finished`] to write again ([`end_session`]).
 static GPU_LOST: OnceLock<Vec<u8>> = OnceLock::new();
 
-/// The graphics card was lost in this process, recovered or not, or held a
+/// The graphics card was lost in this process, recovered or not (a new
+/// renderer's start included, [`new_device_lost`]), or held a
 /// frame long enough to be recorded ([`gpu_stalled`], answered since or
 /// not), or the viewer closes while it is stalled or lost
 /// ([`closing_on_card_trouble`]): [`end_process`] then ends the process at
@@ -526,6 +533,14 @@ static CARD_TROUBLED: AtomicBool = AtomicBool::new(false);
 /// (app/gpu_stall.rs), whether or not a loss was recorded first: the end of
 /// `main` skips the libraries' exit ([`end_process`]).
 pub fn closing_on_card_trouble() {
+    CARD_TROUBLED.store(true, Ordering::Relaxed);
+}
+
+/// A new renderer's device was lost while it started, and the start is made
+/// again (app/gpu_recovery.rs): the next start forgets the loss
+/// (`aurora_render::loss_details`), and a reopen without the VR runtime that
+/// then succeeds records no recovery, so the card is marked here.
+pub fn new_device_lost() {
     CARD_TROUBLED.store(true, Ordering::Relaxed);
 }
 
@@ -986,7 +1001,8 @@ fn demo_end(code: u32) -> ! {
 ///
 /// On Windows the same once the graphics card was lost or stalled in this
 /// process ([`CARD_TROUBLED`], or a loss the renderer saw that the app did
-/// not handle yet, `aurora_render::loss_details`): after a GPU loss and a
+/// not handle, `aurora_render::loss_details`, which [`finished`]
+/// reports): after a GPU loss and a
 /// recovery that failed, the process faulted in NVIDIA's shader compiler
 /// (nvgpucomp64) below the C runtime's exit after `main` returned
 /// (`__scrt_common_main_seh`, then ucrtbase, kernel32 and ntdll; #6266), and

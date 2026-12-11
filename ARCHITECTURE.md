@@ -5158,7 +5158,8 @@ whose watcher died with it (process tree ended, Windows gone) gets its
 duration from `alive.txt`. The app saves the render thread's stack in
 `gpu-stall.txt` when the GPU keeps a frame (`app/gpu_stall.rs`), reported as
 "GPU not responding", and `gpu-lost.txt` when it closes after a device loss,
-reported as "GPU device lost". At the first loss of a run of losses (none
+reported as "GPU device lost" (`crash::finished` writes it too for a loss
+only the renderer saw, after the last frame). At the first loss of a run of losses (none
 in the 5 minutes before it), the state kept at the loss is written to
 `state-at-loss.txt` (`crash::note_state_at_loss`), which the report shows as
 "State at the GPU loss" and takes the Risk factors from: after a recovery,
