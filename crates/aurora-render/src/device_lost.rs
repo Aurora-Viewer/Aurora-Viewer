@@ -499,13 +499,18 @@ pub(crate) fn note_gpu_error() {
 }
 
 /// `queue.submit` noted for the line of a device loss: the submission is
-/// noted before the call, its wait timed from the call's return, and the
-/// GPU's own news of its end marks it finished. Every submit of the
-/// render thread goes through it: the frame's, the journal's copies, a
-/// skipped frame's uploads. A submit
-/// with an error during it is no news of the work: wgpu-core 30 returns
-/// from a rejected one before it reads the GPU's progress (an error of
-/// another thread at the same time only skips one news).
+/// noted before the call, and the GPU's own news of its end marks it
+/// finished. Its entry in the unfinished work is timed from the call's
+/// return, for the stall; the age of the newest submission is still
+/// counted from before the call, as it was (a call that blocks across a
+/// reset is the hang's own time). Every submit of the render thread goes
+/// through it: the frame's, the journal's copies, a skipped frame's
+/// uploads. A submit with an error during it is no news of the work:
+/// wgpu-core 30 returns from a rejected one before it reads the GPU's
+/// progress (an error of another thread at the same time only skips one
+/// news). Nor is one inside a [`crate::gpu_alloc::scoped`] (DLSS's
+/// setup): its scopes take a refusal there, and the device's handler
+/// never counts it.
 pub fn submit_tracked(
     lost: &DeviceLost,
     queue: &wgpu::Queue,
@@ -516,7 +521,8 @@ pub fn submit_tracked(
     let errors = GPU_ERRORS.load(Ordering::Relaxed);
     let began = Instant::now();
     let index = queue.submit(commands);
-    lost.queued(submission, (GPU_ERRORS.load(Ordering::Relaxed) == errors).then_some(began));
+    let news = GPU_ERRORS.load(Ordering::Relaxed) == errors && !crate::gpu_alloc::in_scope();
+    lost.queued(submission, news.then_some(began));
     let lost = lost.clone();
     queue.on_submitted_work_done(move || lost.finished(submission));
     index
@@ -1249,10 +1255,10 @@ mod tests {
         assert!(w.at_loss(t0 + ms(1303)).ends_with(GPU_WORK_VERDICTS[0]));
     }
 
-    /// A submission is timed from the end of its `queue.submit`: a thread
-    /// slow in the call, with nothing else for the GPU, is not a stall. One
-    /// folded into past the limit keeps the time of the first it stands
-    /// for.
+    /// A submission's entry is timed from the end of its `queue.submit`: a
+    /// thread slow in the call, with nothing else for the GPU, is not a
+    /// stall (the newest's age is still from before the call). One folded
+    /// into past the limit keeps the time of the first it stands for.
     #[test]
     fn a_submission_is_timed_from_its_submit_s_end() {
         let ms = Duration::from_millis;
@@ -1351,6 +1357,45 @@ mod tests {
         assert_eq!(lost.work.lock().map(|w| w.checked).ok(), Some(None));
         let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
         submit_tracked(&lost, &queue, 2, [empty]);
+        assert!(lost.work.lock().is_ok_and(|w| w.checked.is_some()));
+    }
+
+    /// Inside a `gpu_alloc::scoped`, a submit the device rejected goes to
+    /// the scope, not to the device's handler: no submit there is news of
+    /// the work. Out of it, one the device took is.
+    #[test]
+    fn a_submit_inside_an_error_scope_is_no_news_of_the_work() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            eprintln!("no GPU adapter: skipped");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        device.on_uncaptured_error(Arc::new(|_: wgpu::Error| note_gpu_error()));
+        let buffer = |usage| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 16,
+                usage,
+                mapped_at_creation: false,
+            })
+        };
+        let (from, to) = (buffer(wgpu::BufferUsages::COPY_SRC), buffer(wgpu::BufferUsages::COPY_DST));
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        encoder.copy_buffer_to_buffer(&from, 0, &to, 0, 16);
+        let copy = encoder.finish();
+        from.destroy();
+        let lost = DeviceLost::default();
+        let ((), refused) = crate::gpu_alloc::scoped_error(&device, || {
+            submit_tracked(&lost, &queue, 1, [copy]);
+            let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
+            submit_tracked(&lost, &queue, 2, [empty]);
+        });
+        assert!(refused.is_some(), "the scope did not take the refusal");
+        assert_eq!(lost.work.lock().map(|w| w.checked).ok(), Some(None));
+        let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
+        submit_tracked(&lost, &queue, 3, [empty]);
         assert!(lost.work.lock().is_ok_and(|w| w.checked.is_some()));
     }
 
