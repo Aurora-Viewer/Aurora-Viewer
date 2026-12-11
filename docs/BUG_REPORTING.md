@@ -119,8 +119,8 @@ What each part tells the one who fixes it:
   makes it read "seen in the kernel log: the out-of-memory killer ended the
   viewer", "at its memory limit (control group)" when the kernel names one.
   After a restart only the journal is read, up to the next boot's start,
-  and with systemd 251 or later only the session's own boot; the kernel
-  line stays local. No such line says nothing: the journal may be
+  and with systemd 251 or later only the session's own boot (every boot
+  when that one has no line in the window); the kernel line stays local. No such line says nothing: the journal may be
   unreadable to the user with `dmesg` restricted, the line pushed out by
   1,000 later kernel lines or outside the window, the viewer in a container
   with its own process numbers, and systemd-oomd's kills are not kernel
@@ -188,7 +188,8 @@ What each part tells the one who fixes it:
   `gpu-errors-private.txt`.
 - **OS GPU reset records** (GPU loss or stall, or when the OS recorded
   something): what the operating system noted of a GPU reset from two
-  minutes before to five minutes after the session's end. Linux: the kernel
+  minutes before to five minutes after the session's end (on Linux, up to
+  the next boot's start when the system restarted). Linux: the kernel
   lines of a GPU driver (`journalctl`, or `dmesg` when the journal gives
   no kernel line and the system has not restarted since), published as fixed
   labels (`amdgpu timeout`, `DRM reset`). Windows: Display 4101 and
@@ -303,7 +304,11 @@ family from the GPU row (`NVIDIA RTX 30`, `AMD RX 9000`, `AMD integrated`,
 unexpected shutdown adds how it ended (system restarted, out-of-memory
 kill, viewer and watcher stopped together, ended from outside, or the exit
 code) and the
-window (never shown, not answering, answering). The version, the driver
+window (never shown, not answering, answering). A `Freeze` or a `GPU not
+responding` whose "End of session" row names the out-of-memory killer
+(Linux) is grouped the same way, as an unexpected shutdown by an
+out-of-memory kill: its stack is where the viewer waited while the system
+ran out of memory. The version, the driver
 and the model inside the family stay out, so the reports of one group
 land on one issue, renamed for example
 `Crash: GPU device lost, NVIDIA RTX 30, hang (Windows)`. The comment of

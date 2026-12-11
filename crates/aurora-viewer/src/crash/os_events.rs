@@ -123,24 +123,40 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
     let session_boot = restarted
         .and_then(|_| session_boot_id(unix, deadline))
         .map(|id| format!("_BOOT_ID={id}"));
-    let result = output_before(
-        std::process::Command::new("journalctl")
-            // The kernel's messages of every boot in the window: `-k` would
-            // keep the current boot only, and a GPU hang often needed a reboot.
-            .arg("_TRANSPORT=kernel")
-            .args(&session_boot)
-            .args([
-                "--lines=1000",
-                "--since",
-                &since_arg,
-                "--until",
-                &until_arg,
-                "--output=short-unix",
-                "--no-pager",
-            ]),
-        deadline,
-    );
-    let journal = result.ok().filter(|output| output.status.success());
+    let query = |boot: Option<&String>| {
+        output_before(
+            std::process::Command::new("journalctl")
+                // The kernel's messages of the window, from the session's
+                // boot when it is known: `-k` would keep the current boot
+                // only, and a GPU hang often needed a reboot.
+                .arg("_TRANSPORT=kernel")
+                .args(boot)
+                .args([
+                    "--lines=1000",
+                    "--since",
+                    &since_arg,
+                    "--until",
+                    &until_arg,
+                    "--output=short-unix",
+                    "--no-pager",
+                ]),
+            deadline,
+        )
+        .ok()
+        .filter(|output| output.status.success())
+    };
+    let mut journal = query(session_boot.as_ref());
+    // A clock ahead at boot and set back during the session dates the
+    // session's boot after its end, and the id picked is an older boot's,
+    // with no line in the window: every boot then, still ending at the
+    // current one.
+    if session_boot.is_some()
+        && !journal
+            .as_ref()
+            .is_some_and(|output| has_dated_line(&String::from_utf8_lossy(&output.stdout)))
+    {
+        journal = query(None);
+    }
     // dmesg too when the journal gave no kernel line: journalctl cannot start
     // (a system without systemd), or the user may not read the system's
     // journal, where it prints "-- No entries --" and exits 0. Never after a

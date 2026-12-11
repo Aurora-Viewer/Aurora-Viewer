@@ -284,6 +284,15 @@ try {
     $cgroupKill = Read-CrashReport ((New-Report 'Unexpected shutdown' @() '| End of session | seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group) |') -replace 'Windows 11 Pro \(26200, x86_64\)', 'Linux (Arch Linux) (7.3.8, x86_64)')
     $cgroupFrames = @((Get-ReportSignature $cgroupKill @()).Frames)
     Assert-Triage ($cgroupFrames[2] -eq 'out-of-memory kill' -and $cgroupFrames[-1] -eq 'Linux') "A control group's limit on Linux keys: $($cgroupFrames -join '|')"
+    # A window that froze while the system thrashed, then the kill: grouped
+    # with the kills, not by the stack it waited in.
+    $killedFrozen = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |`n| Window | not answering for about 30 s at the end |")
+    $killedFrozenSig = Get-ReportSignature $killedFrozen (Get-SymbolizedFrames $killedFrozen $symFile)
+    Assert-Triage ((@($killedFrozenSig.Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|out-of-memory kill|window not answering|Windows') "A frozen window the killer ended keys: $(@($killedFrozenSig.Frames) -join '|')"
+    Assert-Triage ((Get-TriageTitle $killedFrozen $killedFrozenSig) -eq 'Crash: unexpected shutdown, NVIDIA RTX 40, out-of-memory kill, window not answering (Windows)') 'A frozen window the killer ended has the kills'' title.'
+    # A freeze the killer did not end keeps its stack.
+    $frozen = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') '| Window | not answering for about 30 s at the end |')
+    Assert-Triage (-not (Get-ReportSignature $frozen (Get-SymbolizedFrames $frozen $symFile)).Grouped) 'A freeze without a kill is signed by its stack.'
     # A window that answered again just before the end stays with the
     # windows that answered: the same exit code keeps one group.
     $lateFreeze = Read-CrashReport (New-Report 'Unexpected shutdown' @() "| Exit code | 0xCFFFFFFF (ended by Windows as not responding) |`n| Window | answering again 1 s before the end, after not answering for about 12 s |")
