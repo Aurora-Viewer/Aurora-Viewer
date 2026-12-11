@@ -941,6 +941,13 @@ fn rasterize_svg(bytes: &[u8], px: u32) -> Option<egui::ColorImage> {
     rasterize_mask(bytes, px, false)
 }
 
+/// An embedded Tabler icon drawn `px` pixels wide, a white mask like the
+/// set's: for an icon shown far smaller than `RASTER_PX`, which the UI
+/// renderer would shrink without mipmaps (the mini-map's marks).
+pub(crate) fn raster(name: &str, px: u32) -> Option<egui::ColorImage> {
+    rasterize_svg(svg(name)?, px)
+}
+
 fn rasterize_mask(bytes: &[u8], px: u32, shortcut: bool) -> Option<egui::ColorImage> {
     // A black shortcut outline knocks out the base glyph. Reading the rendered
     // premultiplied white channel retains that gap and antialiasing in our tinted mask.

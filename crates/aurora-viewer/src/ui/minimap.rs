@@ -142,8 +142,8 @@ const PARCEL_AUCTION: [u8; 4] = [128, 0, 255, 102];
 /// (255, 128, 128, 192), whatever the reason.
 const COLLISION_ALPHA: u8 = 192;
 /// The radius of the collision parcel's mark and the side of its icon.
-const REFUSAL_RADIUS: f32 = 8.0;
-const REFUSAL_ICON_SIDE: f32 = 12.0;
+const REFUSAL_RADIUS: f32 = 9.0;
+const REFUSAL_ICON_SIDE: f32 = 13.0;
 
 // object flags (object_flags.h)
 const FLAGS_USE_PHYSICS: u32 = 1 << 0;
@@ -234,6 +234,9 @@ pub struct MiniMap {
     /// The collision parcel's mark (`refusal_mark`), found for the parcels
     /// of this generation (`WorldMap::overlay_generation`).
     refused: Option<(u64, Option<RefusalMark>)>,
+    /// The icon of that mark, drawn for this refusal at this many pixels
+    /// (`refusal_icon`).
+    refusal_icon: Option<(Refusal, u32, egui::TextureHandle)>,
 }
 
 /// Where the mark of the collision parcel goes (global metres), and its
@@ -1102,18 +1105,20 @@ fn refusal_mark(map: &WorldMap) -> Option<RefusalMark> {
 
 /// The mark of the collision parcel: the icon of its refusal in the dark
 /// ink of the ban walls' ribbon, on a disc of its color ringed like the
-/// other marks. Ours: Firestorm only fills the parcel's cells.
-fn draw_refusal(painter: &egui::Painter, c: Pos2, refusal: Refusal) {
+/// other marks. Ours: Firestorm only fills the parcel's cells. `icon` is
+/// drawn at its own pixels (`MiniMap::refusal_icon`), so the mark stands on
+/// whole pixels.
+fn draw_refusal(painter: &egui::Painter, c: Pos2, refusal: Refusal, icon: Option<&egui::TextureHandle>) {
+    let scale = painter.pixels_per_point();
+    let side = icon.map_or(REFUSAL_ICON_SIDE, |icon| icon.size()[0] as f32 / scale);
+    let corner = egui::emath::GuiRounding::round_to_pixels(c - Vec2::splat(side * 0.5), scale);
+    let place = Rect::from_min_size(corner, Vec2::splat(side));
     let [r, g, b] = refusal.color();
-    draw_dot(painter, c, REFUSAL_RADIUS, Color32::from_rgb(r, g, b), MARK_RING);
-    if let Some(texture) = super::icons::global(refusal.icon()) {
+    draw_dot(painter, place.center(), REFUSAL_RADIUS, Color32::from_rgb(r, g, b), MARK_RING);
+    if let Some(icon) = icon {
         let [r, g, b] = Refusal::INK;
-        let mut mesh = egui::Mesh::with_texture(texture.id());
-        mesh.add_rect_with_uv(
-            Rect::from_center_size(c, Vec2::splat(REFUSAL_ICON_SIDE)),
-            Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-            Color32::from_rgb(r, g, b),
-        );
+        let mut mesh = egui::Mesh::with_texture(icon.id());
+        mesh.add_rect_with_uv(place, Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), Color32::from_rgb(r, g, b));
         painter.add(egui::Shape::mesh(mesh));
     }
 }
@@ -1472,7 +1477,8 @@ impl MiniMap {
         if let Some(((gx, gy), refusal)) = refused {
             let at = view.to_screen(gx, gy);
             if rect.expand(REFUSAL_RADIUS).contains(at) {
-                draw_refusal(&painter, at, refusal);
+                let icon = self.refusal_icon(ui.ctx(), refusal);
+                draw_refusal(&painter, at, refusal, icon.as_ref());
             }
         }
 
@@ -2040,6 +2046,19 @@ impl MiniMap {
         self.terrain.retain(|h, _| world.regions.contains_key(h));
     }
 
+    /// The icon of the collision parcel's mark, drawn at the pixels it
+    /// shows at: the interface's own raster is 64 pixels wide, and the UI
+    /// renderer, which has no mipmaps, shrinks it to a blur at this size.
+    fn refusal_icon(&mut self, ctx: &egui::Context, refusal: Refusal) -> Option<egui::TextureHandle> {
+        let pixels = (REFUSAL_ICON_SIDE * ctx.pixels_per_point()).round().max(1.0) as u32;
+        if self.refusal_icon.as_ref().is_none_or(|(of, at, _)| (*of, *at) != (refusal, pixels)) {
+            let image = super::icons::raster(refusal.icon(), pixels)?;
+            let texture = ctx.load_texture("minimap-refusal", image, egui::TextureOptions::LINEAR);
+            self.refusal_icon = Some((refusal, pixels, texture));
+        }
+        self.refusal_icon.as_ref().map(|(.., texture)| texture.clone())
+    }
+
     /// The mark of the collision parcel, while its region is there. Found
     /// again when the parcels change, not at every frame.
     fn refusal_mark(&mut self, world: &World) -> Option<RefusalMark> {
@@ -2581,6 +2600,21 @@ mod refusal_tests {
         bare.apply_collision(1, 1, false, vec![0xFF; 512]);
         assert_eq!(refusal_mark(&bare), None);
         assert_eq!(refusal_mark(&WorldMap::default()), None);
+    }
+
+    #[test]
+    fn the_icon_of_every_refusal_is_drawn_at_the_pixels_of_its_mark() {
+        for (_, refusal) in REASONS {
+            // (the mark's icon at 100 %, 150 % and 200 %)
+            for pixels in [13, 20, 26] {
+                let image = crate::ui::icons::raster(refusal.icon(), pixels).expect("an icon");
+                assert_eq!(image.size, [pixels as usize; 2]);
+                // a mask that shows something, clear in its corner
+                assert!(image.pixels.iter().any(|p| p.a() > 200), "{refusal:?}");
+                assert_eq!(image.pixels[0].a(), 0, "{refusal:?}");
+            }
+        }
+        assert!(crate::ui::icons::raster("no-such-icon", 13).is_none());
     }
 
     #[test]
