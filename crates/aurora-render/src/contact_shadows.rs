@@ -1530,6 +1530,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn the_variants_that_keep_the_image_draw_bends_mask() {
+        let _gpu = crate::test_gpu::lock();
         let (w, h) = (320u32, 192u32);
         // a ground rising towards the camera, a box nearer, sky along the top
         let Some(rig) = Rig::new(
@@ -1621,6 +1622,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn a_face_turned_from_the_light_takes_no_shadow_of_its_own_mesh() {
+        let _gpu = crate::test_gpu::lock();
         let (w, h) = (320u32, 192u32);
         let Some(rig) = Rig::new(
             w,
@@ -1697,6 +1699,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn a_face_takes_no_shadow_of_the_next_face_round_a_hollow() {
+        let _gpu = crate::test_gpu::lock();
         let (w, h) = (320u32, 192u32);
         // the light on the left, a little further from the camera than the
         // crease's plane
@@ -1753,6 +1756,7 @@ mod tests {
     #[test]
     #[ignore = "requires a GPU"]
     fn a_ground_seen_level_under_an_overhead_sun_stays_lit() {
+        let _gpu = crate::test_gpu::lock();
         let (w, h) = (256u32, 2048u32);
         // the ground from the horizon at mid height down, sky above
         let Some(rig) = Rig::new(w, h, "return max(0.00005 * (pos.y - 1024.0), 0.0);") else {
