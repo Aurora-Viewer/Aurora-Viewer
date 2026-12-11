@@ -86,6 +86,8 @@ fn click_frame(frame: &[f32; LAPS], render: &RenderStats) -> String {
             .max_by(|a, b| a.1.total_cmp(&b.1))
             .map_or(("", 0.0), |(e, ms)| (e.key(), ms));
         line += &format!(" gpu={:.1} g_{top}={ms:.1}", g.iter().sum::<f32>());
+    } else if let Some(ms) = render.gpu_ms {
+        line += &format!(" gpu={ms:.1}");
     }
     line
 }
@@ -450,6 +452,10 @@ struct Period {
     /// debris, deep snow's surface.
     gpu_weather: [f32; 7],
     gpu_frames: u32,
+    /// The frames' whole GPU time, for the GPUs that time a frame but not
+    /// its elements (Apple GPUs: renderer.rs `GpuTimer::marks`).
+    gpu_total: f32,
+    gpu_total_frames: u32,
     /// Parts of the shadows and depth GPU time (`ShadowStats::gpu_ms`).
     gpu_shadow: [f32; 5],
     gpu_shadow_frames: u32,
@@ -736,6 +742,10 @@ impl FrameProfile {
         if let Some(g) = render.gpu_elements {
             add(&mut p.gpu, &g);
             p.gpu_frames += 1;
+        }
+        if let Some(ms) = render.gpu_ms {
+            p.gpu_total += ms;
+            p.gpu_total_frames += 1;
         }
         if let Some(d) = render.gpu_depth {
             add(&mut p.gpu_depth, &d);
@@ -1060,7 +1070,13 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     );
     out.push_str(&outside_text(p.outside_draws, p.outside_ms, p.outside_ms_max, n));
     let gpu_n = p.gpu_frames.max(1) as f32;
-    let _ = write!(out, " | gpu={:.2}", p.gpu.iter().sum::<f32>() / gpu_n);
+    // without the elements, the frames' own time
+    let gpu = if p.gpu_frames > 0 {
+        p.gpu.iter().sum::<f32>() / gpu_n
+    } else {
+        p.gpu_total / p.gpu_total_frames.max(1) as f32
+    };
+    let _ = write!(out, " | gpu={gpu:.2}");
     for (el, ms) in GpuElement::ALL.iter().zip(p.gpu) {
         let _ = write!(out, " g_{}={:.3}", el.key(), ms / gpu_n);
     }
