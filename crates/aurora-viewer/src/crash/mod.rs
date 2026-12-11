@@ -946,12 +946,17 @@ pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
     if aurora_render::runtime_device_kept() {
         let code = exit_code(&result);
         let _ = std::io::stdout().flush();
-        // SAFETY: ends this process at once, without the libraries' detach;
-        // nothing of it runs afterwards.
+        // SAFETY: fflush(NULL) flushes every C output stream of the C
+        // runtime; TerminateProcess then ends this process at once, without
+        // the libraries' detach, and nothing of it runs afterwards.
         unsafe {
             use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            libc::fflush(std::ptr::null_mut());
             TerminateProcess(GetCurrentProcess(), code as u32);
         }
+        // Refused (a security program that hooks it): the usual exit, with
+        // the error already printed.
+        std::process::exit(code);
     }
     #[allow(unreachable_code)]
     {
