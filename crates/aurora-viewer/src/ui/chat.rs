@@ -2771,8 +2771,9 @@ pub(crate) struct EmoteName<'a> {
     /// The name's own colour (a plain text line gives it the senders'
     /// colour, `plain.rs`); None: the action's.
     pub color: Option<Color32>,
-    /// The name's own style, added to the action's (a plain text line gives
-    /// it a moderator's name style, FSModNameStyle); None: the action's.
+    /// The name's own style, in place of the action's (a plain text line
+    /// gives it a moderator's name style, FSModNameStyle, and the emote's
+    /// italics); None: the action's.
     pub emphasis: Option<super::fonts::TextEmphasis>,
     /// Underlined under the pointer when it is a link, as a plain text
     /// line's names are (FSChatHistory's "UNDERLINE" hover style).
@@ -2852,10 +2853,7 @@ fn emote_name(
         pieces.push((m, mark.map(|mark| mark.wash)));
     }
     pieces.push((at..emote.name.len(), None));
-    let emphasis = emote.emphasis.map_or(emphasis, |own| super::fonts::TextEmphasis {
-        italics: emphasis.italics || own.italics,
-        strong: emphasis.strong || own.strong,
-    });
+    let emphasis = emote.emphasis.unwrap_or(emphasis);
     let color = emote.color.unwrap_or(color);
     let underline = |ui: &egui::Ui, r: &egui::Response| {
         if emote.underline && r.hovered() {
@@ -8682,7 +8680,7 @@ mod tests {
         let text = row("hello there");
         // the time, the name and its colon on the text's row, before it
         assert!(
-            texts.iter().filter(|t| t.source == stamp).count() >= 3,
+            texts.iter().filter(|t| t.source == stamp).count() >= 4,
             "a time on each line: {:?}",
             sources(&texts)
         );

@@ -164,7 +164,12 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, look: 
                             // senders' colour (`irc_me`: the agent link with
                             // no delimiter)
                             color: Some(name_color),
-                            emphasis: Some(name_emphasis),
+                            // the moderator's name style, never the text's
+                            // (FSModTextStyle), in the emote's italics
+                            emphasis: Some(crate::ui::fonts::TextEmphasis {
+                                italics: true,
+                                strong: name_emphasis.strong,
+                            }),
                             underline: true,
                         },
                         &action,

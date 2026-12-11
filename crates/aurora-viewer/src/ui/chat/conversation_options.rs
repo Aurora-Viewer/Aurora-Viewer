@@ -36,9 +36,10 @@
 //! - FSIMSystemMessageBrackets: the system's lines in brackets
 //!   (FSChatHistory::appendMessage);
 //! - FSIMChatHistoryFade, adapted: the Legacy Viewer fades the instant
-//!   messages it copies into the nearby chat (FIRE-2899) and the times of
-//!   history lines in its plain-text look, neither of which Aurora has; here
-//!   it fades the history lines themselves, which both viewers already grey;
+//!   messages it copies into the nearby chat (FIRE-2899), which Aurora does
+//!   not have, and the times of history lines in its plain-text look; here
+//!   it fades the history lines themselves, which both viewers already grey,
+//!   their times and names included in the plain text look (`plain.rs`);
 //! - FSOpenIMContainerOnOfflineMessage: the Conversations window opens when
 //!   messages kept while we were offline arrive (LLIMMgr::addMessage,
 //!   llimview.cpp; the flag is `Social::offline_ims`);
