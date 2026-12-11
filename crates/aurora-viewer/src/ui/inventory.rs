@@ -2201,13 +2201,23 @@ fn item_row(
         let font_id = egui::FontId::proportional(13.0);
         let shown = it.name.as_str();
         let mut label = super::widgets::name_with_suffix(shown, "", font_id, p.ink);
-        if worn.is_some()
-            && let Some(section) = label.sections.first_mut()
-        {
-            super::widgets::embolden(ui, &mut section.format);
+        let style = rows::label_style(worn.is_some(), it.asset_type);
+        if let Some(section) = label.sections.first_mut() {
+            if style.bold {
+                super::widgets::embolden(ui, &mut section.format);
+            }
+            section.format.italics = style.italics;
         }
-        // The same worn tag as Aurora's rows and Appearance, before the rights.
-        let tag = worn.map(|worn| (p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
+        // The same worn and link tags as Aurora's rows and Appearance, before
+        // the rights (Firestorm's " (worn)" and " (link)" suffixes).
+        let mut tags = Vec::new();
+        if let Some(worn) = worn {
+            tags.push((p, worn, super::widgets::reserve_row_tag(ui, &mut label, worn, p), true));
+        }
+        if style.link {
+            let link = rows::link_tag(inv, *id);
+            tags.push((p, link, super::widgets::reserve_row_tag(ui, &mut label, link, p), false));
+        }
         let permissions = permissions::Permissions::inventory(inv, *id).map(|permissions| permissions.with_next_owner(st.show_next_owner));
         if let Some(permissions) = permissions {
             // Keep each item's rights next to its name: a very long sibling
@@ -2221,8 +2231,8 @@ fn item_row(
                     label,
                     st.selection.contains(id),
                     egui::Sense::click_and_drag(),
-                    worn.is_some(),
-                    tag,
+                    style.bold,
+                    &tags,
                 )
             })
             .inner;
@@ -2342,7 +2352,7 @@ fn folder_row(
             let text = aurora_i18n::tr!("inventory-pill-protected");
             (p, text, super::widgets::reserve_row_tag(ui, &mut job, text, p), false)
         });
-        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag);
+        let r = super::widgets::inventory_item_label_tagged(ui, job, state.selection.contains(&id), sense, false, tag.as_slice());
         ui.set_opacity(opacity);
         if folder_response(ui, p, inv, id, r, Some(lead), open, state, prefs, facts, actions).double_clicked() && (branches || flat) {
             *open = !*open;
@@ -2875,6 +2885,9 @@ fn row_width(
     let mut label = super::widgets::name_with_suffix(&label, "", egui::FontId::proportional(13.0), p.ink);
     if !folder && let Some(worn) = facts.worn_label(inv, id) {
         super::widgets::reserve_row_tag(ui, &mut label, worn, p);
+    }
+    if !folder && inv.items.get(&id).is_some_and(|it| rows::label_style(false, it.asset_type).link) {
+        super::widgets::reserve_row_tag(ui, &mut label, rows::link_tag(inv, id), p);
     }
     if folder && locked {
         super::widgets::reserve_row_tag(ui, &mut label, aurora_i18n::tr!("inventory-pill-protected"), p);

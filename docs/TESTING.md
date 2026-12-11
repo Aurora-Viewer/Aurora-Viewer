@@ -9067,7 +9067,9 @@ failure. Grid validation and any paid upload are performed by the human.
   for demo item types and all seventeen wearable subtypes, plus a folder link and
   a broken link. Expand the context-test folder and scroll through it: valid links
   keep their target's type icon and tint with the shortcut arrow at the lower left;
-  the broken link keeps the generic link icon. Compare the Legacy and Aurora layouts.
+  the broken link keeps the generic link icon. Compare the Legacy and Aurora layouts:
+  in both, a link's name is in italics with a "Link" tag after it (#5102); a worn
+  link is in bold, with its Worn tag before the Link tag.
 
 - **`AURORA_DEMO_INVENTORY=hover-photo|hover-photo-object|aurora-hover-photo|aurora-hover-photo-object`**:
   hover the synthetic texture or an object with a saved picture after frame 600.
