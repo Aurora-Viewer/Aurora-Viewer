@@ -358,6 +358,22 @@ pub fn parse_full(b: &msgs::object_update::ObjectData) -> Option<ObjectUpdate> {
     })
 }
 
+/// The parent's local id of one `ObjectUpdateCompressed` data blob (0 for a
+/// root), read from its fixed header without decoding the rest: the object
+/// cache finds the children of a killed root with it (objcache.rs `kill`).
+pub fn compressed_parent(data: &[u8]) -> Option<u32> {
+    let mut dp = Dp::new(data);
+    // full id, local id, pcode, state, crc, material, click action, scale,
+    // position, rotation: as in `parse_compressed`
+    dp.take(16 + 4 + 1 + 1 + 4 + 1 + 1 + 12 + 12 + 12)?;
+    let flags = dp.u32()?;
+    dp.take(16)?; // owner id
+    if flags & 0x80 != 0 {
+        dp.take(12)?; // angular velocity
+    }
+    Some(if flags & 0x20 != 0 { dp.u32()? } else { 0 })
+}
+
 /// The id and local id of an `ObjectUpdateCompressed` blob, what comes first
 /// in it: to name one that does not decode.
 pub fn compressed_ids(data: &[u8]) -> Option<(Uuid, u32)> {
@@ -829,6 +845,8 @@ mod tests {
             },
         };
         let back = parse_compressed(&encode_compressed(&u), u.update_flags).expect("decodes");
+        // the parent read alone, after an angular velocity
+        assert_eq!(compressed_parent(&encode_compressed(&u)), Some(7));
         assert_eq!(
             (back.local_id, back.full_id, back.parent_id, back.pcode),
             (42, u.full_id, 7, u.pcode)
@@ -862,6 +880,8 @@ mod tests {
         };
         let back = parse_compressed(&encode_compressed(&bare), 0).expect("decodes");
         assert_eq!((back.parent_id, back.texture_entry.is_none(), back.texture_anim), (0, true, None));
+        assert_eq!(compressed_parent(&encode_compressed(&bare)), Some(0));
+        assert_eq!(compressed_parent(&[0; 10]), None, "too short");
         assert_eq!(back.extra, ExtraParams::default());
     }
 

@@ -30,18 +30,135 @@
 //! originally LGPL 2.1), and the shader keeps what depends on the hit.
 //!
 //! A face that mirrors shows the sky in the view (common.wgsl `sky_color`),
-//! so a hit that mirrors sends the same sky: the rows end with what
+//! so a hit that mirrors sends the same sky: the rows go on with what
 //! `atmos_eval` takes from the frame (rt_light.wgsl `sky_along`).
+//!
+//! Aurora Weather's lying snow (env.wgsl `snow_lying`) is drawn over the
+//! view's pixels, not traced: a hit the view does not show took the bare
+//! surface under it. The last rows say where the hits find it
+//! (shaders/rt_snow.wgsl, [`snow_rows`]).
 
 use crate::types::SkyParams;
 use glam::Vec3;
 
 /// `HitLight`'s rows: the five of the sun and the hemisphere
-/// (rt_shadows.rs `TraceLight::lit`), then [`SKY_ROWS`].
-pub(crate) const ROWS: usize = 5 + SKY_ROWS;
+/// (rt_shadows.rs `TraceLight::lit`), then [`SKY_ROWS`], then
+/// [`SNOW_ROWS`].
+pub(crate) const ROWS: usize = 5 + SKY_ROWS + SNOW_ROWS;
 pub(crate) const SKY_ROWS: usize = 11;
+pub(crate) const SNOW_ROWS: usize = 3;
 pub(crate) type HitLightU = [[f32; 4]; ROWS];
 pub(crate) type SkyRows = [[f32; 4]; SKY_ROWS];
+pub(crate) type SnowRows = [[f32; 4]; SNOW_ROWS];
+
+/// The frame uniform's weather values the hits take the lying snow from,
+/// as the view's pixels read them (env.wgsl `snow_lying`, `snow_covers`).
+pub(crate) struct SnowFrame {
+    /// `rain_wet`: the weather memory's corner (xy) and side (z, m; 0
+    /// without it).
+    pub memory: [f32; 4],
+    /// `rain_look.w`: above 0.25 while snow falls (env.wgsl `snowing`).
+    pub falling: f32,
+    /// `snow_cover`: y the snow lying in the open, z its flags (+8: "Snow
+    /// settles" off, env.wgsl `snow_hidden`).
+    pub cover: [f32; 4],
+    /// `snow_far.x`: how far the snow is drawn (m).
+    pub far: f32,
+    /// `weather_tint`: [1] the snow's tint, used when [2].z is 1
+    /// (common.wgsl `snow_tint`).
+    pub tint: [[f32; 4]; 4],
+    pub eye: Vec3,
+}
+
+/// A traced pass's pipeline with the lying snow compiled in (rt_snow.wgsl
+/// `RT_SNOW`). The pass's own pipeline leaves the snow's code out: skipped,
+/// it still slowed the rays by 1.3% (0.016 of 1.22 ms at 1600 × 1000).
+/// This one is compiled the first frame with snow, on a thread of its own;
+/// the pass draws with its own until it is made, and keeps it for the next
+/// snowfall.
+pub(crate) struct SnowPipeline {
+    made: std::sync::Arc<std::sync::OnceLock<wgpu::ComputePipeline>>,
+    make: std::sync::Mutex<Option<Box<dyn FnOnce() -> wgpu::ComputePipeline + Send>>>,
+}
+
+impl SnowPipeline {
+    /// For the pipeline of `module`'s `entry` on `layout`, made on this
+    /// thread's pipeline cache.
+    pub(crate) fn new(
+        device: &wgpu::Device,
+        label: &'static str,
+        layout: &wgpu::PipelineLayout,
+        module: &wgpu::ShaderModule,
+        entry: &'static str,
+    ) -> Self {
+        use crate::pipeline_cache::CachedPipelines;
+        let (device, layout, module) = (device.clone(), layout.clone(), module.clone());
+        let cache = crate::pipeline_cache::capture(&device);
+        let make = move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
+            device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: Some(label),
+                layout: Some(&layout),
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[("RT_SNOW", 1.0)],
+                    ..Default::default()
+                },
+                cache: None,
+            })
+        };
+        Self {
+            made: Default::default(),
+            make: std::sync::Mutex::new(Some(Box::new(make))),
+        }
+    }
+
+    /// The pipeline to draw with: `plain` without snow (`snow` false, the
+    /// rows of [`snow_rows`] zero) or while this one is being made.
+    pub(crate) fn pick<'a>(&'a self, plain: &'a wgpu::ComputePipeline, snow: bool) -> &'a wgpu::ComputePipeline {
+        if !snow {
+            return plain;
+        }
+        if let Some(made) = self.made.get() {
+            return made;
+        }
+        if let Some(make) = self.make.lock().ok().and_then(|mut m| m.take()) {
+            let made = self.made.clone();
+            let _ = std::thread::Builder::new()
+                .name("aurora-rt-snow".into())
+                .spawn(move || {
+                    let _ = made.set(make());
+                })
+                .inspect_err(|e| log::warn!("traced snow: cannot start the worker, the rays go on without it: {e}"));
+        }
+        plain
+    }
+}
+
+/// Whether `rows` lay snow on the hits (its pipelines, [`SnowPipeline`]).
+pub(crate) fn snowing(rows: &SnowRows) -> bool {
+    rows[0][2] > 0.0
+}
+
+/// `HitLight`'s snow rows (shaders/rt_snow.wgsl): the memory's corner,
+/// side and the snow's distance, the eye, the snow's tint. All zero (no
+/// snow, nothing read by the hits) where no snow may show: none falls nor
+/// lies (env.wgsl `snow_about`), "Snow settles" is off, there is no
+/// memory, or `on` is false (`AURORA_RT_SNOW`).
+pub(crate) fn snow_rows(s: &SnowFrame, on: bool) -> SnowRows {
+    let about = s.falling > 0.25 || s.cover[1] > 1e-4;
+    let hidden = ((s.cover[2] + 0.5) as u32 & 8) != 0;
+    if !on || !about || hidden || s.memory[2] <= 0.0 {
+        return [[0.0; 4]; SNOW_ROWS];
+    }
+    let tint = if s.tint[2][2] < 0.5 { [1.0; 4] } else { s.tint[1] };
+    [
+        [s.memory[0], s.memory[1], s.memory[2], s.far],
+        s.eye.extend(0.0).to_array(),
+        [tint[0], tint[1], tint[2], 0.0],
+    ]
+}
 
 /// `HitLight` from `sunlit` on. `shadow_lift`: the share of the sun's
 /// light its shadows let through (the frame uniform's `soft.y`).
@@ -100,6 +217,60 @@ pub(crate) fn sky_rows(s: &SkyParams, shadow_lift: f32) -> SkyRows {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn snowy() -> SnowFrame {
+        SnowFrame {
+            memory: [64.0, 72.0, 128.0, 0.4],
+            falling: 1.0,
+            cover: [0.6, 0.5, 0.0, 3.0],
+            far: 96.0,
+            tint: [[0.0; 4]; 4],
+            eye: Vec3::new(128.0, 136.0, 25.0),
+        }
+    }
+
+    #[test]
+    fn the_hits_find_the_snow_where_the_view_draws_it() {
+        let rows = snow_rows(&snowy(), true);
+        assert_eq!(rows[0], [64.0, 72.0, 128.0, 96.0]);
+        assert_eq!(rows[1], [128.0, 136.0, 25.0, 0.0]);
+        // untinted: white
+        assert_eq!(rows[2], [1.0, 1.0, 1.0, 0.0]);
+        // lying after the fall stopped
+        let lying = SnowFrame { falling: 0.0, ..snowy() };
+        assert_eq!(snow_rows(&lying, true), rows);
+        // tinted snow (ash): its colour
+        let mut ash = snowy();
+        ash.tint[1] = [0.4, 0.4, 0.45, 1.0];
+        ash.tint[2][2] = 1.0;
+        assert_eq!(snow_rows(&ash, true)[2], [0.4, 0.4, 0.45, 0.0]);
+    }
+
+    #[test]
+    fn the_hits_take_no_snow_where_none_shows() {
+        let none = [[0.0; 4]; SNOW_ROWS];
+        // rain, nothing lying
+        let rain = SnowFrame {
+            falling: 0.2,
+            cover: [0.0, 0.0, 0.0, 3.0],
+            ..snowy()
+        };
+        assert_eq!(snow_rows(&rain, true), none);
+        // "Snow settles" off
+        let mut hidden = snowy();
+        hidden.cover[2] += 8.0;
+        assert_eq!(snow_rows(&hidden, true), none);
+        // melting (flag 1) still shows
+        let mut melting = snowy();
+        melting.cover[2] = 1.0;
+        assert_ne!(snow_rows(&melting, true), none);
+        // no memory
+        let mut empty = snowy();
+        empty.memory = [0.0; 4];
+        assert_eq!(snow_rows(&empty, true), none);
+        // the switch
+        assert_eq!(snow_rows(&snowy(), false), none);
+    }
 
     fn sky() -> SkyParams {
         SkyParams {

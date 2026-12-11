@@ -33,6 +33,9 @@
 //   newview/app_settings/shaders/class1/environment/waterFogF.glsl
 //     Copyright (C) 2005-2023, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   llimagej2coj/llimagej2coj.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/app_settings/settings.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
@@ -212,7 +215,7 @@ struct Frame {
     lightning: vec4<f32>,       // the lightning's glow: xy the way to it, z its height (sine), w how bright
     aurora: vec4<f32>,          // the aurora: x how bright (0: none), y its heading (rad, clockwise from north), z its foot's height (0..1), w colours (0 green, 1 violet, 2 red)
     photo: vec4<f32>,           // the main view of a photo tile: its part of the photo (left, top, width, height); zero otherwise
-    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise
+    tex_lod: vec4<f32>,         // x: the material textures' mip bias (FSR drawing the world smaller than the window, fsr.rs mip_bias); 0 otherwise. y: 1 = the objects fade at the draw distance (object.wgsl edge_gone; main view)
     soft: vec4<f32>,            // x: 1 = the soft shadows' mask is read (main view), y: share of the light the sun's shadows let through (1 - intensity), z: projectors' light size in metres (0: the 5-tap filter), main view only; w: skip Ignore Object in the narrowed pick view
     snow_stamp_z: array<vec4<f32>, 4>, // the soles' heights of snow_stamps (m), four to a vec4
     snow_far: vec4<f32>,        // x how far the snow lying is drawn (m), whatever falls (while it snows and while it melts); y the rough snow texture's slot (0: none); zw the corner of deep snow's base map (snow_base)
@@ -235,6 +238,13 @@ struct Frame {
     // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
     // leaves', [2..4] the paper's (debris.wgsl)
     debris_pictures: array<vec4<u32>, 4>,
+    // The footprints' map's depths (renderer.rs SnowTrail::base_uniform): x
+    // the snow fallen they are kept at, y the factor the snow fallen since
+    // scales them by (env.wgsl `snow_pressed`, `snow_bank`…); zw unused
+    snow_trail_base: vec4<f32>,
+    // The map carried over (env.wgsl `fs_snow_trail_carry`): xy the texel
+    // offset to the map before, z the factor its depths are scaled by
+    snow_trail_carry: vec4<f32>,
 };
 
 // How fast what falls falls, and how far flakes swing (1: as before).
@@ -341,6 +351,10 @@ const FOLD_SKY_OBJ_LIGHT_W: f32 = 0.0;
 const FOLD_TEX_LOD_X: f32 = 0.0;
 const FOLD_MIRROR_UNSET: u32 = 0u;
 const FOLD_PROBES_ENABLED: u32 = 0u;
+// The water's own, in its sets alone (pipeline_fold.rs `WaterSwitches`): the
+// eye is over the water, and no rain falls on it. Off, the uniforms are read.
+const FOLD_WATER_ABOVE: bool = false;
+const FOLD_WATER_DRY: bool = false;
 
 fn frame_light_mode_w() -> u32 {
     if (FOLD_FRAME) { return FOLD_LIGHT_MODE_W; }
@@ -685,6 +699,9 @@ struct SkinBind {
 // object.wgsl avatar_wet_memory).
 @group(1) @binding(5) var<storage, read> avatar_wet: array<vec4<u32>>;
 const AVATAR_WET_JOINTS: u32 = 256u;
+// by record, from this frame's culling (cull.wgsl masks): y the face's fade
+// at the draw distance (object.wgsl edge_gone)
+@group(1) @binding(6) var<storage, read> edge_fades: array<vec2<u32>>;
 
 // Bindless textures pooled in pages (textures.rs): a slot's location packs
 // the page (high 16 bits) and its layer (low 16 bits).
@@ -797,7 +814,7 @@ fn next_light(walk: ptr<function, LightWalk>) -> i32 {
 // list reaches the fragment without being in its set. That never happens:
 // the image is the one the whole list gives.
 fn light_tiles_checked(col: vec3<f32>, world_pos: vec3<f32>, frag: vec2<f32>) -> vec3<f32> {
-    if (frame_light_mode_y() == 0u) {
+    if (!DEBUG_PATH || frame_light_mode_y() == 0u) {
         return col;
     }
     let held = light_set(world_pos, frag);
@@ -870,7 +887,7 @@ const PROBE_CAPTURE_DOME: u32 = 0x80000u;
 // Probes are sampled in the main view and in the captures of the probes
 // themselves (planar reflections and the sky-only default probe see the sky).
 fn probes_on() -> bool {
-    return probe_set_enabled() != 0u && (!in_reflection_pass() || (frame_light_mode_z() & PROBE_CAPTURE_LIT) != 0u);
+    return PROBE_PATH && probe_set_enabled() != 0u && (!in_reflection_pass() || (frame_light_mode_z() & PROBE_CAPTURE_LIT) != 0u);
 }
 
 // What the pass multiplies the probes' irradiance by (refParams.x).
@@ -1550,8 +1567,14 @@ fn sky_color(dir: vec3<f32>) -> vec3<f32> {
     return srgb_to_linear(c) * frame.sky_cloud_pd2.w;
 }
 
+// The cloud texture at a Second Life texture coordinate. The Second Life
+// viewer decodes its textures bottom row first (LLImageJ2COJ::decodeImpl), so
+// its v = 0 is the bottom of the image; ours are stored top row first, so v
+// is turned over here, as for the rainbow and the projectors. Without it every
+// cloud texture lay mirrored north to south over the sky, and a pattern with a
+// direction (streaks) seemed to scroll the wrong way on Y (#6068).
 fn cloud_noise(uv: vec2<f32>) -> f32 {
-    return sample_tex_level(frame.tex_slots.x, uv, 0.0).x;
+    return sample_tex_level(frame.tex_slots.x, vec2<f32>(uv.x, 1.0 - uv.y), 0.0).x;
 }
 
 /// Cloud layer over the sky (cloudsV/F.glsl), in the sky's sRGB-like space.
@@ -1715,6 +1738,7 @@ fn water_fog_view(pos_rel:vec3<f32>,kd:f32)->WaterFog {
 }
 
 fn camera_underwater() -> bool {
+    if (FOLD_WATER_ABOVE) { return false; }
     if(frame_water_air().y > 0.5 || in_reflection_pass()) { return false; }
     let depth = frame.cam_up.w-frame.camera_pos.z;
     // Outside the bounded wake height the side is already known. Ordinary
@@ -1790,6 +1814,7 @@ const FOG_SHELTERED_DENSITY: f32 = 0.0;
 const FOG_SHELTERED_SKY: f32 = 0.25;
 
 fn fog_mode() -> u32 {
+    if (!WEATHER_PATH) { return FOG_MODE_OFF; }
     return u32(frame_fog_mode()) & 3u;
 }
 
@@ -2066,7 +2091,16 @@ fn water_source_density() -> f32 {
 }
 
 fn apply_fog(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    if (water_fogs_source(world_pos)) {
+    return apply_fog_known(col, world_pos, water_fogs_source(world_pos));
+}
+
+// `apply_fog` for a caller that has already asked `water_fogs_source` of
+// `world_pos` (`in_water`): the test is asked once. With the wind's waves it
+// works the sea out at the point, and every call of it is that code again in
+// the compiled shader, which the drivers' compilers pay for (an Apple GPU's
+// gave up on the impostors' cards, which asked twice).
+fn apply_fog_known(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
+    if (in_water) {
         if(!camera_underwater() && water_excluded(world_pos)){return apply_air_fog(col,world_pos);}
         let wf=water_fog_view(world_pos-frame.camera_pos.xyz,water_source_density());
         return col*wf.transmission+wf.color;
@@ -2080,9 +2114,11 @@ fn apply_fog(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
 // fog-coloured quad in thick fog. `weather_fog` is affine in its colour
 // (`col * T + L`), so its light is what it gives a black surface. The haze
 // and the water's fog stay as `apply_fog` has them.
-fn apply_fog_additive(col: vec3<f32>, world_pos: vec3<f32>) -> vec3<f32> {
-    let fogged = apply_fog(col, world_pos);
-    let weather = !water_fogs_source(world_pos) || (!camera_underwater() && water_excluded(world_pos));
+// `in_water`: `water_fogs_source` of the point, asked by the caller
+// (`apply_fog_known`).
+fn apply_fog_additive(col: vec3<f32>, world_pos: vec3<f32>, in_water: bool) -> vec3<f32> {
+    let fogged = apply_fog_known(col, world_pos, in_water);
+    let weather = !in_water || (!camera_underwater() && water_excluded(world_pos));
     if (!weather || fog_mode() == FOG_MODE_OFF) { return fogged; }
     return max(fogged - weather_fog(vec3<f32>(0.0), world_pos), vec3<f32>(0.0));
 }
@@ -2309,7 +2345,7 @@ fn screen_motion(cur: vec4<f32>, prev: vec4<f32>) -> vec2<f32> {
 // of the sky; cubed, the occlusion being too faint to read as it is.
 fn debug_view(col: vec3<f32>, world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> vec3<f32> {
     let view = frame_light_mode_z() & 0xffu;
-    if (view == 0u) {
+    if (!DEBUG_PATH || view == 0u) {
         return col;
     }
     if (view == 2u) {
@@ -2382,48 +2418,80 @@ var<private> layer_sun: vec4<f32> = vec4<f32>(1.0);
 var<private> has_layer_direct: bool;
 var<private> layer_ao: f32 = 1.0;
 // A fiber that misses the foreground guide falls back to the sun's shadow
-// maps at its fragment and to unshadowed local lighting.
+// maps at its fragment (`layer_confidence`), and to the lamps' shadow of the
+// nearest strand in its pixel, then to unshadowed local lighting
+// (`layer_lamp_share`).
 var<private> fiber_direct: bool;
 var<private> layer_confidence: f32;
+var<private> layer_lamp_share: f32;
 
+// How far behind the strand the guide holds another one takes its lamps'
+// shadow whole, and where it takes none of it (m): a hair's depth. And how
+// little it counts beside a texel that is the fragment's own.
+const STRAND_REACH: vec2<f32> = vec2<f32>(0.2, 0.4);
+const STRAND_LEAST: f32 = 1e-3;
+
+// The guide holds two see-through surfaces a pixel: the nearest one in its
+// upper half and, of the rigged ones, the furthest in its lower half
+// (rt_lights.wgsl `cs_layer_direct`): the top a hair hangs before, the
+// strands against a neck. A fragment takes what was traced on the one it
+// is of; one between the two, theirs by how near each is.
 fn read_layer_direct(frag: vec2<f32>, dist: f32) {
-    let size = vec2<i32>(textureDimensions(layer_direct_tex));
+    let size = vec2<i32>(textureDimensions(layer_direct_tex)) / vec2<i32>(1, 2);
     let at = screen_uv(frag) * vec2<f32>(size) - 0.5;
     let base = vec2<i32>(floor(at));
     let f = fract(at);
     var sun = vec4<f32>(0.0);
     var lamps = vec3<f32>(0.0);
     var weights = 0.0;
+    var lamp_weights = 0.0;
+    var lamp_share = 0.0;
     var ao = 0.0;
     var ao_weights = 0.0;
     // The legacy AO buffer is spatially filtered. Filter its samples on this
     // receiver too, including near its edge where the next pixel is the floor.
     let border = select(0, 1, !fiber_direct && frame_misc().x > 0.5 && frame_misc().x < 1.5);
-    for (var y = -border; y <= 1+border; y++) {
-        for (var x = -border; x <= 1+border; x++) {
-            let pos = vec2<i32>(x,y);
-            let q = clamp(base + pos, vec2<i32>(0), size - 1);
-            let packed = textureLoad(layer_direct_tex, q, 0);
-            if (packed.x == 0u || (packed.w != 0u) != fiber_direct) { continue; }
-            let on = layer_on_surface(dist, bitcast<f32>(packed.x));
-            let offset = abs(vec2<f32>(pos) - f);
-            let local = unpack4x8unorm(packed.z);
-            let wide = max(vec2<f32>(0.0), 2.0 - offset);
-            let aw = wide.x * wide.y * on;
-            ao += local.w * aw;
-            ao_weights += aw;
-            let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
-            let w = bilinear.x * bilinear.y * on;
-            sun += unpack4x8unorm(packed.y) * w;
-            lamps += local.rgb * w;
-            weights += w;
+    let side = 2 + 2 * border;
+    let near = side * side;
+    for (var k = 0; k < near + select(0, near, fiber_direct); k++) {
+        // (most fragments lie on the nearest surface)
+        if (k == near && weights > 0.999) { break; }
+        let pos = vec2<i32>(k % side, (k / side) % side) - border;
+        let q = clamp(base + pos, vec2<i32>(0), size - 1) + vec2<i32>(0, select(0, size.y, k >= near));
+        let packed = textureLoad(layer_direct_tex, q, 0);
+        if (packed.x == 0u || ((packed.w & 1u) != 0u) != fiber_direct) { continue; }
+        let there = bitcast<f32>(packed.x);
+        let on = layer_on_surface(dist, there);
+        let offset = abs(vec2<f32>(pos) - f);
+        let local = unpack4x8unorm(packed.z);
+        let wide = max(vec2<f32>(0.0), 2.0 - offset);
+        let aw = wide.x * wide.y * on;
+        ao += local.w * aw;
+        ao_weights += aw;
+        let bilinear = max(vec2<f32>(0.0), 1.0 - offset);
+        let w = bilinear.x * bilinear.y * on;
+        sun += unpack4x8unorm(packed.y) * w;
+        weights += w;
+        // (the second bit: `AURORA_RT_AB`'s `strands` taken out)
+        var strand = 0.0;
+        if (fiber_direct && (packed.w & 2u) == 0u && bilinear.x * bilinear.y > 0.0) {
+            let gap = abs(there - dist);
+            strand = 1.0 - smoothstep(STRAND_REACH.x, STRAND_REACH.y, gap);
+            lamp_share = max(lamp_share, strand);
+            strand *= SCREEN_LAYER_REACH / max(gap, SCREEN_LAYER_REACH);
         }
+        let lw = bilinear.x * bilinear.y * max(on, STRAND_LEAST * strand);
+        lamps += local.rgb * lw;
+        lamp_weights += lw;
+    }
+    layer_lamp_share = max(lamp_share, min(weights, 1.0));
+    if (lamp_weights > 0.0) {
+        layer_lamps = lamps / lamp_weights;
     }
     if (weights > 1e-5) {
         // Transmission is conditional on the sun ray arriving, as it is
         // for the primary shadow history. Keep the shadow factor separate.
         layer_sun = vec4<f32>(sun.rgb / max(sun.w, 1e-6), sun.w / weights);
-        layer_lamps = lamps / weights;
         layer_ao = ao / max(ao_weights, 1e-5);
         has_layer_direct = true;
         layer_confidence = min(weights, 1.0);
@@ -2531,7 +2599,7 @@ fn traced_fade_coverage(alpha: f32, mean: f32, variation: f32) -> f32 {
 // what the shadow map is too coarse to show, taken as the darker of the
 // two (sun_shadow). 1 elsewhere: other views, blended faces, off.
 fn contact_visibility(frag: vec2<f32>) -> f32 {
-    if (!SHADOW_PATH || frame_contact().x < 0.5 || in_reflection_pass()) {
+    if (!SHADOW_PATH || !SCREEN_PATH || frame_contact().x < 0.5 || in_reflection_pass()) {
         return 1.0;
     }
     let p = vec2<i32>(frag);
@@ -2557,7 +2625,7 @@ fn local_share(frag: vec2<f32>) -> vec3<f32> {
     if (fiber_direct) {
         // The solid-depth pixel can be the shirt or arm behind a curl. Its
         // lamp visibility stays with that surface even if their depths nearly match.
-        return mix(vec3<f32>(1.0), layer_lamps, layer_confidence);
+        return mix(vec3<f32>(1.0), layer_lamps, layer_lamp_share);
     }
     return mix(layer_lamps, textureLoad(contact_tex, p, 0).gba, traced_room_share);
 }
@@ -2633,6 +2701,25 @@ const SOFT_PATH: bool = true;
 // stands.
 const SHADOW_PATH: bool = true;
 
+// The other optional features' paths, `true` here; the scene's pipelines
+// are compiled with those the frames have not used for a while set to
+// `false` (shader_paths.rs, renderer.rs `common_shader_for`). Each is ANDed
+// into the runtime test of its feature, so a frame with the feature off
+// draws the same with or without it; without it, Apple's compiler no longer
+// sizes the registers of every object shader for code the frame never runs
+// (spills of 1 to 1.5 KB a thread on an M6). The lines are matched as they
+// stand, and so are the tests of every path (`SOFT_PATH`, `TRACE_PATH` and
+// `SHADOW_PATH` too): `!X_PATH || `, `X_PATH && ` and one-line
+// `if (!X_PATH) { … }`. A path that is on leaves its tests out of the
+// source (`ShaderPaths::apply`): naga writes `!true || a` as branches of
+// its own, which Apple's M5 compiler crashed on (fs_reflect, #5549).
+const SCREEN_PATH: bool = true;   // SSAO / GTAO, contact shadows, screen GI
+const PROBE_PATH: bool = true;    // reflection probes
+const MIRROR_PATH: bool = true;   // the planar mirror
+const WATER_FX_PATH: bool = true; // water effects (caustics, the light under it)
+const WEATHER_PATH: bool = true;  // Aurora Weather's fog
+const DEBUG_PATH: bool = true;    // debug views, light tile and NaN checks
+
 // The sun's soft shadow at a pixel of the main view (soft_shadows.wgsl): the
 // light the mask lets through, or -1 where it does not hold for the surface
 // being shaded: it was made for the surface of the depth prepass at that
@@ -2668,10 +2755,8 @@ fn soft_shadow(world_pos: vec3<f32>, frag: vec2<f32>) -> f32 {
 fn sun_shadow(world_pos: vec3<f32>, n: vec3<f32>, vertex_depth: f32, frag: vec2<f32>) -> f32 {
     // (what the path below gives without the shadows: nothing traced, no
     // mask, `shadow_factor` 1)
-    if (!SHADOW_PATH) {
-        return 1.0;
-    }
-    if (fiber_direct) {
+    if (!SHADOW_PATH) { return 1.0; }
+    if (TRACE_PATH && fiber_direct) {
         var visibility = layer_sun.w;
         if (layer_confidence < 1.0) {
             visibility = mix(shadow_factor(world_pos, n, vertex_depth), visibility, layer_confidence);
@@ -2911,7 +2996,7 @@ fn screen_terms() -> f32 {
 
 fn screen_ao(frag: vec2<f32>) -> f32 {
     let share = screen_terms();
-    if (frame_misc().x < 0.5 || in_reflection_pass()) {
+    if (!SCREEN_PATH || frame_misc().x < 0.5 || in_reflection_pass()) {
         return 1.0;
     }
     let foreground = select(1.0, max(layer_ao - surface_occlusion, 0.0), has_layer_direct && !fiber_direct && frame_misc().x < 1.5);
@@ -2931,7 +3016,7 @@ fn screen_ao(frag: vec2<f32>) -> f32 {
 // gone.
 fn screen_indirect(frag: vec2<f32>) -> vec3<f32> {
     let share = screen_terms();
-    if ((frame_light_mode_z() & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
+    if (!SCREEN_PATH || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u || in_reflection_pass()) {
         return vec3<f32>(0.0);
     }
     let fiber = fiber_bounce * (1.0 - screen_gi_weight);
@@ -2970,7 +3055,7 @@ fn screen_sky(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if (!traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
+    if (!SCREEN_PATH || !traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return fiber_sky.x; }
@@ -2992,7 +3077,7 @@ fn screen_open(frag: vec2<f32>) -> f32 {
     if (in_reflection_pass()) {
         return reflection_open();
     }
-    if (!traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
+    if (!SCREEN_PATH || !traced_mode(TRACED_SKY) || (frame_light_mode_z() & SCREEN_INDIRECT) == 0u) {
         return 1.0;
     }
     if (screen_gi_weight <= 0.0) { return fiber_sky.y; }
@@ -3065,7 +3150,7 @@ fn cone_specular_occlusion(bent: vec3<f32>, visibility: f32, r: vec3<f32>, rough
 // `r` (world) and the perceptual `roughness`, from GTAO's bent normal
 // (frame.sky_ll.w), or `otherwise` (what the reflection took before).
 fn specular_occlusion(frag: vec2<f32>, r: vec3<f32>, roughness: f32, otherwise: f32) -> f32 {
-    if (frame_sky_ll().w < 0.5 || frame_misc().x < 1.5 || in_reflection_pass()) {
+    if (!SCREEN_PATH || frame_sky_ll().w < 0.5 || frame_misc().x < 1.5 || in_reflection_pass()) {
         return otherwise;
     }
     // GTAO's result: .g the visibility blurred for this, .ba the bent
@@ -3093,7 +3178,7 @@ fn specular_occlusion(frag: vec2<f32>, r: vec3<f32>, roughness: f32, otherwise: 
 /// the mirror pass's camera: exact on the plane, and a tilted or normal
 /// mapped face looks up the same direction the cube map would.
 fn mirror_tap(world_pos: vec3<f32>, r: vec3<f32>, gloss: f32) -> vec4<f32> {
-    if (frame_mirror_unset() || in_reflection_pass()) {
+    if (!MIRROR_PATH || frame_mirror_unset() || in_reflection_pass()) {
         return vec4<f32>(0.0);
     }
     let lp = (frame.mirror_box * vec4<f32>(world_pos, 1.0)).xyz;
@@ -3343,7 +3428,7 @@ fn perturb_normal(n: vec3<f32>, p: vec3<f32>, uv: vec2<f32>, vt: vec3<f32>, vt_s
 // the turn, so the mean stands for both.
 fn normal_map_occlusion(n: vec3<f32>, nm: vec3<f32>, p: vec3<f32>, view_z: f32) -> f32 {
     // (misc.x 2: GTAO, whose occlusion is not that kernel's)
-    if (frame_misc().x < 0.5 || frame_misc().x > 1.5 || in_reflection_pass()) {
+    if (!SCREEN_PATH || frame_misc().x < 0.5 || frame_misc().x > 1.5 || in_reflection_pass()) {
         return 0.0;
     }
     // surface offset of one pixel right and of one pixel down (in the plane
@@ -4144,7 +4229,7 @@ struct WaterFxEvent { position: vec4<f32>, motion: vec4<f32>, params: vec4<f32> 
 // displacement and slopes, then the foam; `fine` in water_fx says whether
 // they hold this frame's sea and their tiles
 @group(0) @binding(45) var water_fine: texture_2d_array<f32>;
-fn water_fx_on(bit: u32) -> bool { return (water_fx.counts.z & bit) != 0u; }
+fn water_fx_on(bit: u32) -> bool { return WATER_FX_PATH && (water_fx.counts.z & bit) != 0u; }
 fn water_fx_uv(p: vec2<f32>) -> vec2<f32> { return (p - water_fx.area.xy) / max(water_fx.area.z,1.0); }
 fn water_fx_bed(p: vec2<f32>) -> vec2<f32> {
     let uv = water_fx_uv(p);
@@ -4244,16 +4329,20 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         let row=320+c*384;
         let d00=textureLoad(water_ground,vec2<i32>(i.x,row+i.y),0);let d10=textureLoad(water_ground,vec2<i32>(j.x,row+i.y),0);
         let d01=textureLoad(water_ground,vec2<i32>(i.x,row+j.y),0);let d11=textureLoad(water_ground,vec2<i32>(j.x,row+j.y),0);
-        let s00=textureLoad(water_ground,vec2<i32>(i.x,row+128+i.y),0);let s10=textureLoad(water_ground,vec2<i32>(j.x,row+128+i.y),0);
-        let s01=textureLoad(water_ground,vec2<i32>(i.x,row+128+j.y),0);let s11=textureLoad(water_ground,vec2<i32>(j.x,row+128+j.y),0);
         let d=mix(mix(d00,d10,f.x),mix(d01,d11,f.x),f.y);
-        let s=mix(mix(s00,s10,f.x),mix(s01,s11,f.x),f.y);
         // (the long chop's shortest waves are 10 m, the ripples' and the
         // lakes' chop's ~2 m on the whole: a pixel past a fraction of them
         // aliases them)
         let k=select(2.5,0.63,c==0);
         let att=(1.0-smoothstep(0.5,2.0,k*footprint))*w;
         o.offset+=d.xyz*w;
+        // (not read where they have faded out)
+        var s=vec4<f32>(0.0);
+        if(att>0.0){
+            let s00=textureLoad(water_ground,vec2<i32>(i.x,row+128+i.y),0);let s10=textureLoad(water_ground,vec2<i32>(j.x,row+128+i.y),0);
+            let s01=textureLoad(water_ground,vec2<i32>(i.x,row+128+j.y),0);let s11=textureLoad(water_ground,vec2<i32>(j.x,row+128+j.y),0);
+            s=mix(mix(s00,s10,f.x),mix(s01,s11,f.x),f.y);
+        }
         if(!(fine && c==1 && water_fine_on())){o.slope+=s.xy*att;}
         // The fold the whitecaps are cut from, read as a Catmull-Rom spline
         // where a texel spans more than a pixel (the surface's own reading,
@@ -4275,23 +4364,25 @@ fn water_fx_ocean(p: vec2<f32>, footprint: f32, fine: bool, at: WaterSeaAt) -> W
         let near=1.0-smoothstep(texel*0.5,texel*1.5,footprint);
         // (low quality keeps the bilinear one. The spline is read with the
         // foam's, from the foam map, which holds the fold's terms too:
-        // water_fft.rs `pack_fold`)
+        // water_fft.rs `pack_fold`. Only the long chop leaves any foam,
+        // water_fft.rs `linger`: the others' spline is read for their
+        // fold alone, and their foam never)
         var spline=vec4<f32>(0.0);
-        if(fine && water_fx.counts.w>0u){spline=water_fx_ocean_fold_foam(row+256,i,f);}
+        if(fine && water_fx.counts.w>0u && (c==0 || (near>0.0 && att>0.0))){spline=water_fx_ocean_fold_foam(row+256,i,f);}
         if(fine && near>0.0 && water_fx.counts.w>0u){even=mix(jac,spline.xyz,near);}
         o.jacobian+=jac*att;
         o.fold+=even*att;
         // (the foam is the drawn surface's alone, `fine`: the waves' shape
         // and what floats on it do not read it. Low quality takes it
         // bilinear, 4 reads for 16)
-        if(fine){
+        if(fine && c==0){
             var foam=0.0;
             if(water_fx.counts.w>0u){foam=spline.w;}
             else{
                 foam=mix(mix(textureLoad(water_ground,vec2<i32>(i.x,row+256+i.y),0).x,textureLoad(water_ground,vec2<i32>(j.x,row+256+i.y),0).x,f.x),
                     mix(textureLoad(water_ground,vec2<i32>(i.x,row+256+j.y),0).x,textureLoad(water_ground,vec2<i32>(j.x,row+256+j.y),0).x,f.x),f.y);
             }
-            o.foam=max(o.foam,foam*select(att,w,c==0));
+            o.foam=max(o.foam,foam*w);
         }
     }
     return o;
@@ -4409,10 +4500,16 @@ fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
     let reach = max(water_fx.sea.wind.w, 0.05);
     if (world_pos.z >= still + reach) { return false; }
     if (world_pos.z < still - reach) { return true; }
+    // (the three steps back, then the wave there: one call written once,
+    // which is the waves' code once in the compiled shader, not twice)
     var q = world_pos.xy;
-    for (var i = 0; i < 3; i++) { q = world_pos.xy - water_fx_wave(q, still).xy; }
+    var wave = vec3<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        wave = water_fx_wave(q, still);
+        if (i < 3) { q = world_pos.xy - wave.xy; }
+    }
     let margin = 0.05 + 0.004 * distance(world_pos, frame.camera_pos.xyz);
-    return world_pos.z < still + water_fx_wave(q, still).z - margin;
+    return world_pos.z < still + wave.z - margin;
 }
 // Enhanced water's surface height at `p` over the region water at `level`
 // (as vs_water draws it: the waves at the place they moved here from, one

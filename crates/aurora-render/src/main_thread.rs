@@ -457,7 +457,19 @@ impl Renderer {
     /// The device is opened with ray queries where the graphics card has
     /// them, whatever the settings ask (`GpuInfo::ray_tracing`): ray
     /// tracing turned on later needs no other device.
-    pub fn new<W>(window: Arc<W>, width: u32, height: u32, vsync: bool, gpu: &str, xr: bool) -> Result<Renderer, RenderError>
+    ///
+    /// `start`: the settings of the first frames, asked once the card is
+    /// known. The scene's pipelines are compiled for them, once;
+    /// `apply_settings` applies the rest of them, or others.
+    pub fn new<W>(
+        window: Arc<W>,
+        width: u32,
+        height: u32,
+        vsync: bool,
+        gpu: &str,
+        xr: bool,
+        start: impl FnOnce(&GpuInfo) -> RenderSettings,
+    ) -> Result<Renderer, RenderError>
     where
         W: wgpu::rwh::HasWindowHandle + wgpu::rwh::HasDisplayHandle + Send + Sync + 'static,
     {
@@ -468,6 +480,12 @@ impl Renderer {
             desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").is_some());
             desc
         };
+        // the card opened through the VR runtime, watched by the viewer
+        // (`start_progress::VrStep`): over once the device is open and the
+        // runtime's eye size read, or as soon as the start goes on without
+        // the runtime
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let mut vr_step = xr.then(crate::start_progress::VrStep::begin);
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         #[allow(unused_mut)] // reassigned only by the Windows AMD-layer fallback below
         let mut xr_graphics = {
@@ -483,6 +501,7 @@ impl Renderer {
                         if demo_xr {
                             return Err(RenderError::Device(e.to_string()));
                         }
+                        vr_step = None;
                         None
                     }
                 }
@@ -553,6 +572,7 @@ impl Renderer {
                 // and cannot later open an adapter from a different one.
                 drop(instance);
                 xr_graphics = None;
+                vr_step = None;
                 instance = wgpu::Instance::new(desc());
                 // a device from the plain instance has no DLSS extensions
                 crate::dlss::forget_instance();
@@ -696,6 +716,15 @@ impl Renderer {
             max_textures,
             ray_tracing,
         } = o;
+        // the runtime's own eye size, its last call of the VR step; the
+        // renderer's setup after it is not the runtime's
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let xr_resolution = xr_graphics.as_ref().and_then(|g| {
+            let (runtime, system) = g.binding();
+            crate::xr_frame::default_resolution(&runtime, system, device.limits().max_texture_dimension_2d)
+        });
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        drop(vr_step);
         let adapters: Vec<String> = candidates.into_iter().filter(|c| c.surface).map(|c| c.name).collect();
         // The same error every frame (a write into a buffer that could not
         // be made) wrote millions of lines a minute: once, then a count.
@@ -705,6 +734,9 @@ impl Renderer {
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
+            // (a frame rejected for a folded pipeline: the generic ones
+            // draw from the next, pipeline_fold.rs)
+            crate::renderer::note_fold_gpu_error(&text);
             if matches!(e, wgpu::Error::OutOfMemory { .. }) {
                 crate::gpu_alloc::note_full();
             }
@@ -821,12 +853,8 @@ impl Renderer {
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let vr = Arc::new(crate::vr_control::Control::new(false));
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        if let Some((runtime, system)) = xr_graphics.as_ref().map(|g| g.binding()) {
-            vr.set_default_resolution(crate::xr_frame::default_resolution(
-                &runtime,
-                system,
-                device.limits().max_texture_dimension_2d,
-            ));
+        if xr_graphics.is_some() {
+            vr.set_default_resolution(xr_resolution);
         }
         // the compiled pipelines of the earlier starts (pipeline_cache.rs),
         // before the first one is made
@@ -861,6 +889,7 @@ impl Renderer {
             tex_layout: textures.layout.clone(),
             tex_layout_entries: textures.layout_entries.clone(),
             instance_flags: desc().flags,
+            start: start(&info),
             scene: scene_gpu(
                 &records,
                 &cull,
@@ -1792,12 +1821,27 @@ impl Renderer {
         // SAFETY: `window` goes with the surface, in the change then in the
         // backend's entry, and both drop the surface first (their field
         // order, outside.rs).
+        #[cfg(not(windows))]
         let surface = unsafe {
             let target =
                 wgpu::SurfaceTargetUnsafe::from_display_and_window(&*window, &*window).map_err(|e| RenderError::Surface(e.to_string()))?;
             self.instance.create_surface_unsafe(target)
         }
         .map_err(|e| RenderError::Surface(e.to_string()))?;
+        // Windows: made by the render thread, which destroys it too
+        // (outside.rs `NewSurface`, #5344), from the handles read here
+        // (winit gives them to this thread alone); a surface that cannot
+        // be made comes back as `Failed`
+        #[cfg(windows)]
+        let surface: crate::outside::NewSurface = {
+            // SAFETY: as above
+            let target = unsafe { wgpu::SurfaceTargetUnsafe::from_display_and_window(&*window, &*window) }
+                .map_err(|e| RenderError::Surface(e.to_string()))?;
+            let handles = crate::outside::Handles(target);
+            let instance = self.instance.clone();
+            // SAFETY: the change's `keep` holds the window past the surface
+            Box::new(move || unsafe { handles.surface(&instance) })
+        };
         self.outside.changes.push(crate::outside::Change::Open {
             key,
             surface,
@@ -2533,12 +2577,13 @@ fn open_device(
     } else {
         return Err(RenderError::Device(crate::adapter_choice::Lack::FirstInstance.message()));
     }
-    // The fragment stage of the world passes reads five storage buffers
+    // The fragment stage of the world passes reads six storage buffers
     // (the frame group's 9, 16 and 24, the night sky's stars in stars.rs;
-    // the records; the texture pages), one more than wgpu's downlevel
-    // minimum. Drivers with descriptor indexing give far more: say so here
-    // rather than fail when the pipelines are made.
-    const FRAGMENT_STORAGE_BUFFERS: u32 = 5;
+    // the records and their fades at the draw distance; the texture
+    // pages), two more than wgpu's downlevel minimum. Drivers with
+    // descriptor indexing give far more: say so here rather than fail when
+    // the pipelines are made.
+    const FRAGMENT_STORAGE_BUFFERS: u32 = 6;
     if alim.max_storage_buffers_per_shader_stage < FRAGMENT_STORAGE_BUFFERS {
         return Err(RenderError::Device(
             crate::adapter_choice::Lack::StorageBuffers {

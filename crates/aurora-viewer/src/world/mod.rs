@@ -161,7 +161,9 @@ pub mod experiences;
 pub mod favorites;
 pub mod fit_poses;
 pub mod flying_at_exit;
+pub mod footprints;
 mod friend_join;
+pub mod friend_rights;
 pub mod friends_only;
 pub mod group_ban_all;
 pub mod group_data;
@@ -695,6 +697,9 @@ pub struct World {
     pub chat_objects: HashMap<(Uuid, SystemTime), crate::slapp::RemoteObject>,
     /// What each avatar said lately, for the bubbles above its head.
     pub bubble_chat: bubble_chat::BubbleChat,
+    /// What each object said lately in nearby chat, for the bubbles above
+    /// it (Preferences › Chat, an Aurora option).
+    pub object_bubble_chat: bubble_chat::BubbleChat,
     /// Follows `chat` for the view.
     pub chat_clock: transcripts::LineClock,
     pub chat_unread: usize,
@@ -754,6 +759,8 @@ pub struct World {
     /// Objects of the regions out of reach, until their simulator closes
     /// them or they are in reach again (parked.rs).
     parked: HashMap<RegionHandle, parked::Parked>,
+    /// Metres beyond which a region is parked (parked::reach_for).
+    reach: f64,
     appearances: HashMap<Uuid, (AvatarAppearance, u64)>,
     /// The worn objects each avatar's last AvatarAppearance listed, kept
     /// even when the message itself is dropped (stale, no parameters): the
@@ -949,6 +956,8 @@ pub struct World {
     rlva_location_hidden: bool,
     /// Derendered objects and residents, and the asset blacklist.
     pub derender: derender::Derender,
+    /// The ground the meshes cover, for the maps.
+    pub footprints: footprints::Footprints,
     /// "Show Friends Only" beside it (`friends_only.rs`).
     pub friends_only: friends_only::State,
     /// Our groups and the group / conference chat sessions.
@@ -1329,6 +1338,7 @@ impl World {
             chat: VecDeque::new(),
             chat_objects: HashMap::new(),
             bubble_chat: Default::default(),
+            object_bubble_chat: Default::default(),
             chat_clock: Default::default(),
             chat_unread: 0,
             nearby_news: false,
@@ -1353,6 +1363,7 @@ impl World {
             coarse: HashMap::new(),
             region_left: None,
             parked: HashMap::new(),
+            reach: parked::OUT_OF_REACH,
             appearances: HashMap::new(),
             listed_worn: HashMap::new(),
             avatar_poses: HashMap::new(),
@@ -1436,6 +1447,7 @@ impl World {
             rlva_hover_privacy: Default::default(),
             rlva_location_hidden: false,
             derender: derender::Derender::default(),
+            footprints: Default::default(),
             friends_only: Default::default(),
             groups: groups::GroupChats::default(),
             calls: calls::Calls::default(),
@@ -1835,6 +1847,8 @@ impl World {
     /// object it rezzes for that item. One taken off on purpose, no longer
     /// in the Current Outfit, or with no item of ours (temporary) is
     /// removed, as before: nothing would bring it back or take it off.
+    /// A pending Current Outfit read or a missing item record is not an
+    /// unlink. Keep the carried object while waiting for inventory.
     fn drop_left_behind(&mut self, now: Instant) {
         const LEFT_BEHIND_AFTER: f32 = 15.0;
         // (what is kept is looked at again this often, not every frame)
@@ -1874,21 +1888,23 @@ impl World {
         let mut asked = Vec::new();
         for i in left {
             let Some(o) = self.objects.get(i) else { continue };
-            let kept = o
+            let Some(item) = o
                 .attachment_item_id()
                 .filter(|item| !item.is_nil() && *item != o.full_id && !arrived.contains(item))
                 .filter(|item| !self.taken_off.contains(item))
-                .filter(|item| linked.as_ref().is_some_and(|linked| linked.contains(item)))
-                .and_then(|item| self.inventory.items.get(&item));
-            match kept {
-                Some(item) => {
-                    if self.left_behind_asked.insert(item.id) {
-                        let mut request = outfit::attach_request(item, self.agent_id);
-                        request.point = o.attachment_point();
-                        asked.push(request);
-                    }
-                }
-                None => gone.push(i),
+            else {
+                gone.push(i);
+                continue;
+            };
+            let Some(linked) = &linked else { continue };
+            if !linked.contains(&item) {
+                gone.push(i);
+            } else if let Some(item) = self.inventory.items.get(&item)
+                && self.left_behind_asked.insert(item.id)
+            {
+                let mut request = outfit::attach_request(item, self.agent_id);
+                request.point = o.attachment_point();
+                asked.push(request);
             }
         }
         if !asked.is_empty() {
@@ -3731,6 +3747,10 @@ impl World {
                 if hidden > 0 {
                     log::info!("invisible: hidden again from {hidden} friend(s) the login still showed us to");
                 }
+                let given = self.status.resume_give_back(&mut self.social, &mut self.groups.out);
+                if given > 0 {
+                    log::info!("invisible: online right given back again to {given} friend(s) the login still showed hidden");
+                }
                 self.social_history = social_history::History::load(
                     &crate::settings::accounts_dir(),
                     l.agent_id,
@@ -5366,7 +5386,23 @@ impl World {
                 // LLAvatarTracker::processChange
                 for (related, r) in rights {
                     if agent == self.agent_id {
-                        if let Some(f) = self.social.friends.iter_mut().find(|f| f.id == related) {
+                        // what the server holds, whether shown or not
+                        self.status.rights_confirmed(related, r, std::time::Instant::now());
+                        // the answer to our grant: see friend_rights
+                        let shown = match self.social.rights_sync.answered(related, r) {
+                            friend_rights::Answer::Show(r) => Some(r),
+                            friend_rights::Answer::Keep => None,
+                            friend_rights::Answer::Send(w) => {
+                                self.groups.out.push(aurora_net::NetCommand::GrantUserRights {
+                                    friend: related,
+                                    rights: w,
+                                });
+                                None
+                            }
+                        };
+                        if let Some(r) = shown
+                            && let Some(f) = self.social.friends.iter_mut().find(|f| f.id == related)
+                        {
                             f.rights_given = r;
                         }
                     } else if let Some(f) = self.social.friends.iter_mut().find(|f| f.id == agent) {
@@ -5854,10 +5890,20 @@ impl World {
         if heard_from(kind, self.status.dnd) {
             self.last_speaker = Some(c.source_id);
         }
-        // the bubble above the speaker's head: residents only, ourselves
-        // included, never while we are in do not disturb
-        // (process_chat_from_simulator, LLVOAvatar::addChat)
-        if matches!(kind, ChatKind::Local(_) | ChatKind::Own(_)) && !self.status.dnd {
+        // the bubbles: a resident's line (ourselves included) above their
+        // head, never while we are in do not disturb
+        // (process_chat_from_simulator, LLVOAvatar::addChat); an object's
+        // said, whispered or shouted line above it, by the same rules, in a
+        // store of its own (the reference viewers have no such bubbles: only
+        // an avatar gets addChat there). llOwnerSay, llRegionSayTo and the
+        // debug channel stay in the chat.
+        let dnd = self.status.dnd;
+        let store = match kind {
+            ChatKind::Local(_) | ChatKind::Own(_) => Some(&mut self.bubble_chat),
+            ChatKind::Object(_) => Some(&mut self.object_bubble_chat),
+            _ => None,
+        };
+        if let Some(store) = store.filter(|_| !dnd) {
             use bubble_chat::Voice;
             let voice = match c.chat_type {
                 ChatType::Whisper => Some(Voice::Whisper),
@@ -5866,7 +5912,7 @@ impl World {
                 _ => None,
             };
             if let Some(voice) = voice {
-                self.bubble_chat.add(
+                store.add(
                     c.source_id,
                     bubble_chat::Utterance {
                         text: c.message.clone(),
@@ -6039,6 +6085,11 @@ impl World {
             // the Chat Service's capture and activity, offline too
             // (processNewMessage, LL viewer 26.5)
             self.direct_incoming(im.from_agent_id, line_time, &line_text, &im.message, im.offline, im.timestamp);
+            // under @recvim the grid's history still keeps the real text
+            // (#5246): its copy is masked the same
+            if rlva_filter == rlva::communication::Received::Masked {
+                self.direct_masked(im.from_agent_id, &im.message);
+            }
             // sessionAdded with has_offline_msg: the log marks it unread
             if im.offline && opened {
                 self.log_conversation(im.from_agent_id, true);
@@ -10521,6 +10572,34 @@ mod motion_tests {
         assert_eq!((w.key.region, w.key.local_id), (there, 7002));
         world.flush_arrival(t + Duration::from_secs(61));
         assert_eq!(world.objects.index_of_uuid(&worn.full_id), Some(worn_idx));
+    }
+
+    #[test]
+    fn worn_object_survives_incomplete_inventory_during_teleport() {
+        let item = Uuid::from_u128(LINKED_ITEM);
+        let cof = Uuid::from_u128(0x11);
+        for waiting_for_folder in [true, false] {
+            let (mut world, avatar, worn, here, there) = linked_worn_fixture();
+            let original = world.inventory.items.remove(&item).expect("original");
+            if waiting_for_folder {
+                world.inventory.folders.get_mut(&cof).expect("COF").state = inventory::FetchState::Fetching;
+                world.inventory.items.insert(item, original.clone());
+            }
+            arrive_without_attachments(&mut world, &avatar, here, there);
+            let t = Instant::now();
+            world.flush_arrival(t);
+            world.flush_arrival(t + Duration::from_secs(16));
+            assert!(world.objects.index_of_uuid(&worn.full_id).is_some());
+            assert!(asked_again(&world).is_empty());
+
+            world.inventory.folders.get_mut(&cof).expect("COF").state = inventory::FetchState::Fetched;
+            world.inventory.items.insert(item, original);
+            world.flush_arrival(t + Duration::from_secs(18));
+            assert!(world.objects.index_of_uuid(&worn.full_id).is_some());
+            assert_eq!(asked_again(&world), [(item, 2, true)]);
+            world.flush_arrival(t + Duration::from_secs(20));
+            assert_eq!(asked_again(&world), [(item, 2, true)]);
+        }
     }
 
     /// The region rezzes the item again under a new object id (it had lost

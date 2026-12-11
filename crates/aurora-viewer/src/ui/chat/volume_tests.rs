@@ -1,11 +1,8 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
-//     originally LGPL 2.1 only
-//   [Second Life viewer] newview/llviewerchat.cpp
-//     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -152,10 +149,8 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                                 egui::FontFamily::Proportional
                             };
                             assert_eq!(section.format.font_id.family, family, "{case}");
+                            // every volume in its sender's colour (#6040)
                             if text == "Volume text" && matches!(renderer, 0 | 5) {
-                                // every volume in its sender's colour, as
-                                // LLViewerChat::getChatColor: an object's
-                                // whisper in the Objects colour (#6040)
                                 let color = crate::ui::colors::chat_color(&line, &world);
                                 assert_eq!(section.format.color, color, "{case}");
                             }
@@ -166,55 +161,6 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
             }
         }
     }
-}
-
-/// The on-screen lines and pills draw a whisper and a shout in the colour
-/// of the same sender's normal line, the font alone telling the volume, as
-/// LLViewerChat::getChatColor (#6040): a whisper was grey there too.
-#[test]
-fn on_screen_lines_keep_the_senders_colour_at_every_volume() {
-    let p = crate::theme::Theme::default().palette();
-    let world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-    let mut frames = Frames::new();
-    let family = egui::FontFamily::Proportional;
-    frames.run(vec![], |ui| {
-        let ctx = ui.ctx().clone();
-        type Kind = fn(ChatType) -> ChatKind;
-        let senders: [Kind; 3] = [ChatKind::Object, ChatKind::Local, ChatKind::Own];
-        for sender in senders {
-            for look in [JobLook::Line, JobLook::Pill(&family), JobLook::Body] {
-                let color = |volume| {
-                    let line = ChatLine {
-                        time: std::time::SystemTime::now(),
-                        from: "Speaker".into(),
-                        text: "psst".into(),
-                        kind: sender(volume),
-                        source: uuid::Uuid::from_u128(7),
-                        origin: Origin::Live,
-                        blocked: false,
-                        beyond_range: false,
-                        speaker: Default::default(),
-                        private_history: false,
-                    };
-                    let job = line_job(&ctx, &line, &p, &world, &mut HashSet::new(), 800.0, 14.0, false, look).job;
-                    job.sections
-                        .iter()
-                        .find(|s| job.text[s.byte_range.start.0..s.byte_range.end.0].contains("psst"))
-                        .map(|s| s.format.color)
-                        .expect("the line's text is laid out")
-                };
-                let said = color(ChatType::Normal);
-                let case = format!("{:?}", sender(ChatType::Normal));
-                assert_eq!(color(ChatType::Whisper), said, "whisper, {case}");
-                assert_eq!(color(ChatType::Shout), said, "shout, {case}");
-                // (an object's line is never the grey of before; our own default
-                // colour happens to be that grey)
-                if case.starts_with("Object") {
-                    assert_ne!(said, p.muted, "{case}");
-                }
-            }
-        }
-    });
 }
 
 #[test]

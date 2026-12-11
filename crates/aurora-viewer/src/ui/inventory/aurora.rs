@@ -1,8 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
-//   newview/llinventorygallery.cpp, newview/llinventorygallery.h
-//     Copyright (C) 2010-2023, Linden Research, Inc.
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llinventoryobserver.cpp, newview/llinventoryobserver.h,
+//   newview/llinventorypanel.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -155,6 +157,7 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-system-folders"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
+            | "aurora-recent-date-cleared"
             | "aurora-gallery-large"
             | "aurora-explorer"
             | "aurora-explorer-path"
@@ -254,12 +257,27 @@ pub fn sync_state(p: &Palette, inv: &Inventory, st: &InventoryUi) -> (egui::Colo
     }
 }
 
-/// What the shortcuts count, kept until the inventory, the recent cutoff
-/// or what is worn changes, and rebuilt at most twice a second.
+/// What the shortcuts count. Counted once, then followed from the items
+/// the inventory changes (`Items::changed_since`), as the Second Life
+/// viewer's panels follow an LLInventoryObserver's changed ids: counting
+/// 300,000 items again cost a frame of about 40 ms at every wear or detach.
+/// Everything is counted again when the folders move, the recent cutoff or
+/// the searched folders change, at most twice a second.
 #[derive(Default)]
 pub struct Counts {
-    key: Option<(u64, i64, usize, bool, bool, bool)>,
+    /// The cutoff, the searched folders and the folders' places it counted
+    /// with (`Counts::shape`).
+    key: Option<(i64, bool, bool, bool, u64)>,
     at: Option<std::time::Instant>,
+    generation: Option<u64>,
+    /// The item journal's revision the counts follow.
+    revision: u64,
+    /// The folders the Recent count leaves out (Trash, outfits, Library,
+    /// as the options say).
+    skipped: view::IdSet,
+    cutoff: i64,
+    recent_ids: view::IdSet,
+    favorite_items: view::IdSet,
     pub recent: usize,
     pub favorites: usize,
     pub received: usize,
@@ -267,42 +285,101 @@ pub struct Counts {
 }
 
 impl Counts {
-    fn update(&mut self, inv: &Inventory, prefs: &InventoryPreferences, worn: usize) {
+    /// The folders' places and types, order-free: a change of any moves
+    /// what the scopes hold.
+    fn shape(inv: &Inventory) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut sum = inv.folders.len() as u64;
+        for (id, f) in &inv.folders {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (id, f.info.parent, f.info.type_default, f.library).hash(&mut hasher);
+            sum = sum.wrapping_add(hasher.finish());
+        }
+        sum
+    }
+
+    fn is_recent(&self, it: &aurora_net::inventory::InvItem) -> bool {
+        it.created_at > 0 && it.created_at >= self.cutoff && !self.skipped.contains(&it.parent)
+    }
+
+    fn update(&mut self, inv: &Inventory, prefs: &InventoryPreferences) {
         use rayon::prelude::*;
+        if self.generation == Some(inv.generation) && self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+            return;
+        }
         let cutoff = view::recent_cutoff(prefs, view::now());
         let key = (
-            inv.generation,
             cutoff,
-            worn,
             prefs.search_trash,
             prefs.search_library,
             prefs.search_outfits,
+            Self::shape(inv),
         );
-        if self.key == Some(key) || self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
-            return;
+        let followed = self.key == Some(key)
+            && inv
+                .items
+                .changed_since(self.revision)
+                .map(|changed| {
+                    for id in changed {
+                        match inv.items.get(&id) {
+                            Some(it) => {
+                                if self.is_recent(it) {
+                                    self.recent_ids.insert(id);
+                                } else {
+                                    self.recent_ids.remove(&id);
+                                }
+                                if it.favorite {
+                                    self.favorite_items.insert(id);
+                                } else {
+                                    self.favorite_items.remove(&id);
+                                }
+                            }
+                            None => {
+                                self.recent_ids.remove(&id);
+                                self.favorite_items.remove(&id);
+                            }
+                        }
+                    }
+                })
+                .is_some();
+        if !followed {
+            if self.key.is_some() && self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
+                return;
+            }
+            let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
+            let mut skipped = view::IdSet::default();
+            // The Recent tab's items (LLInventoryFilter::checkAgainstFilterType
+            // with the "since logout" age), in the folders it searches.
+            if !prefs.search_trash {
+                skipped.extend(view::within(inv, &roots(&[14])));
+            }
+            if !prefs.search_outfits {
+                skipped.extend(view::within(inv, &roots(&[46, 48])));
+            }
+            if !prefs.search_library {
+                skipped.extend(view::within(inv, &[inv.lib_root]));
+            }
+            self.skipped = skipped;
+            self.cutoff = cutoff;
+            let this = &*self;
+            let recent_ids = inv
+                .items
+                .par_iter()
+                .filter(|(_, it)| this.is_recent(it))
+                .map(|(id, _)| *id)
+                .collect();
+            // Count explicit favorites, not every outfit link whose original
+            // has a star (LLInventoryFavoritesItemsPanel::findAndInitRootContent).
+            let favorite_items = inv.items.par_iter().filter(|(_, it)| it.favorite).map(|(id, _)| *id).collect();
+            self.recent_ids = recent_ids;
+            self.favorite_items = favorite_items;
+            self.key = Some(key);
         }
-        self.key = Some(key);
+        self.revision = inv.items.revision();
+        self.generation = Some(inv.generation);
         self.at = Some(std::time::Instant::now());
-        let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
-        let trash = view::within(inv, &roots(&[14]));
-        let outfits = view::within(inv, &roots(&[46, 48]));
-        let library = view::within(inv, &[inv.lib_root]);
-        // The Recent tab's items (LLInventoryFilter::checkAgainstFilterType
-        // with the "since logout" age), in the folders it searches.
-        self.recent = inv
-            .items
-            .par_iter()
-            .filter(|(_, it)| {
-                it.created_at > 0
-                    && it.created_at >= cutoff
-                    && (prefs.search_trash || !trash.contains(&it.parent))
-                    && (prefs.search_outfits || !outfits.contains(&it.parent))
-                    && (prefs.search_library || !library.contains(&it.parent))
-            })
-            .count();
-        // Count explicit favorites, not every outfit link whose original
-        // has a star (LLInventoryFavoritesItemsPanel::findAndInitRootContent).
-        self.favorites = inv.items.values().filter(|it| it.favorite).count() + inv.folders.values().filter(|f| f.info.favorite).count();
+        self.recent = self.recent_ids.len();
+        self.favorites = self.favorite_items.len() + inv.folders.values().filter(|f| f.info.favorite).count();
         let held = |kind: i32| {
             rules::system(inv, kind)
                 .and_then(|id| inv.folders.get(&id))
@@ -338,8 +415,9 @@ pub(super) fn contents(
         explorer: false,
     });
     controls::init_filters(st, prefs);
-    if st.scope.is_nil() {
-        st.counts.update(inv, prefs, facts.worn.len());
+    // the counts are the sidebar's, which the narrow window has not
+    if st.scope.is_nil() && layout != Layout::Compact {
+        st.counts.update(inv, prefs);
     }
     // A folder window's explorer stays under its folder.
     let base = base(inv, st);
@@ -2405,7 +2483,7 @@ mod tests {
         ]);
         let prefs = InventoryPreferences::default();
         let mut counts = Counts::default();
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.recent, 1, "the trash is not searched by default");
         assert_eq!(counts.favorites, 2, "a favourite item and a favourite folder");
         assert_eq!(counts.received, 1);
@@ -2459,18 +2537,16 @@ mod tests {
         }]);
         let prefs = InventoryPreferences::default();
         let mut counts = Counts::default();
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 2, "one explicit item and one explicit folder, not their aliases");
         assert!(rules::is_favorite(&inv, id(100)) && rules::is_favorite(&inv, id(20)));
         inv.items.get_mut(&id(100)).expect("link").favorite = true;
         inv.generation += 1;
-        counts.at = None;
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 3, "an explicitly flagged link still counts");
         inv.items.get_mut(&id(10)).expect("original").favorite = false;
         inv.generation += 1;
-        counts.at = None;
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 2, "a changed original must not add or remove alias entries");
     }
 }

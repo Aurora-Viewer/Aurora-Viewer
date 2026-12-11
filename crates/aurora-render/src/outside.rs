@@ -5,7 +5,9 @@
 //! One device, one queue and one egui renderer draw every window: the
 //! textures the interface loaded (the fonts, the pictures) are the main
 //! window's, and nothing is made twice. The main thread opens a surface on
-//! the native window (`Renderer::open_outside`) and hands the window's
+//! the native window (`Renderer::open_outside`; on Windows it reads the
+//! window's handles, and the render thread makes the surface from them,
+//! [`NewSurface`]) and hands the window's
 //! shapes over when what it shows changed (`Renderer::draw_outside`); the
 //! render thread owns the surface from then on. It draws the windows
 //! outside once the viewer's own frame is submitted and presented, each in
@@ -59,11 +61,51 @@ pub enum OutsideEvent {
     Failed(u64, String),
 }
 
+/// The surface of a window outside, as the main thread hands it over: made
+/// there, or on Windows made by the render thread, which destroys it too
+/// (at the renderer's end, the thread that drops the renderer, once the
+/// render thread is joined): Streamline's interposer notes each Win32
+/// surface in a list it does not lock (its `vkCreateWin32SurfaceKHR` and
+/// `vkDestroySurfaceKHR`). There the surface is also set to make its
+/// swapchains past Streamline (dlss.rs `swapchains_past_streamline`,
+/// #5344): true when it was.
+#[cfg(not(windows))]
+pub(crate) type NewSurface = wgpu::Surface<'static>;
+#[cfg(windows)]
+pub(crate) type NewSurface = Box<dyn FnOnce() -> Result<(wgpu::Surface<'static>, bool), String> + Send>;
+
+/// Windows: a native window's handles, read on the event loop's thread
+/// (winit gives a Win32 window's handle to no other, `HandleError::Unavailable`)
+/// for the render thread to make its surface from.
+#[cfg(windows)]
+pub(crate) struct Handles(pub(crate) wgpu::SurfaceTargetUnsafe);
+
+// SAFETY: a Win32 window's handle and its module's are numbers valid on
+// every thread of the process (`vkCreateWin32SurfaceKHR` takes them on
+// any); the change's `keep` holds the window until its surface is gone.
+#[cfg(windows)]
+unsafe impl Send for Handles {}
+
+#[cfg(windows)]
+impl Handles {
+    /// The surface on the window, its swapchains made past Streamline when
+    /// the instance is its interposer's (true then).
+    ///
+    /// # Safety
+    /// The window must outlive the surface.
+    pub(crate) unsafe fn surface(self, instance: &wgpu::Instance) -> Result<(wgpu::Surface<'static>, bool), String> {
+        // SAFETY: the caller's promise, and the handles are the window's own
+        let surface = unsafe { instance.create_surface_unsafe(self.0) }.map_err(|e| e.to_string())?;
+        let past = crate::dlss::swapchains_past_streamline(instance, &surface)?;
+        Ok((surface, past))
+    }
+}
+
 pub(crate) enum Change {
     Open {
         key: u64,
         // dropped before `keep` (field order): the window outlives its surface
-        surface: wgpu::Surface<'static>,
+        surface: NewSurface,
         keep: KeepAlive,
         width: u32,
         height: u32,
@@ -102,25 +144,37 @@ struct Entry {
     keep: KeepAlive,
 }
 
-/// Linux with DLSS: a window outside had a swapchain made in this process,
-/// even one closed since, or on a device a GPU recovery replaced
-/// ([`device_kept_at_exit`]).
-#[cfg(all(feature = "dlss", target_os = "linux"))]
+/// Windows, and Linux with DLSS: a window outside had a swapchain made in
+/// this process, even one closed since, or on a device a GPU recovery
+/// replaced ([`device_kept_at_exit`]).
+#[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
 static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 /// Why the viewer's device is left to the process at its exit, never
-/// destroyed, or None to destroy it: on Linux, once sl-ngx's presenter ran
-/// (frame generation, or Reflex alone) and a window outside had a swapchain
-/// on the same device, the teardown that follows (destroying the device, or
-/// unloading the driver with the instance) faults in a thread of the NVIDIA
-/// driver, after sl-ngx's shutdown or without it. A render thread left
-/// behind in the GPU keeps it whatever the flags say: its last frame may
-/// still start the presenter or make the swapchain after this is read, then
-/// drop the device's last reference as it ends. The flags are for the
+/// destroyed, or None to destroy it. On Windows, once Streamline loaded
+/// frame generation and a window outside had a swapchain on the same device,
+/// destroying the device faults in the driver after Streamline's shutdown,
+/// even with that swapchain made past Streamline and destroyed before it
+/// (#5344). On Linux, once sl-ngx's presenter ran (frame generation, or
+/// Reflex alone) and a window outside had a swapchain on the same device,
+/// the teardown that follows (destroying the device, or unloading the driver
+/// with the instance) faults in a thread of the NVIDIA driver, after
+/// sl-ngx's shutdown or without it. A render thread left behind in the GPU
+/// keeps it whatever the flags say: its last frame may still start frame
+/// generation or the presenter, or make the swapchain, after this is read,
+/// then drop the device's last reference as it ends. The flags are for the
 /// process, not the device: after a GPU recovery the device kept may be one
-/// the presenter never ran on, which costs nothing more. The process ends
-/// right after, and the system frees what it held.
+/// they never ran on, which costs nothing more. The process ends right
+/// after, and the system frees what it held.
 pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
+            crate::dlss::fg_ever_loaded(),
+        )
+    }
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     {
         kept_at_exit(
@@ -129,18 +183,19 @@ pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
             crate::dlss::presenter_ever_started(),
         )
     }
-    #[cfg(not(all(feature = "dlss", target_os = "linux")))]
+    #[cfg(not(any(windows, all(feature = "dlss", target_os = "linux"))))]
     {
         None
     }
 }
 
-/// [`device_kept_at_exit`]'s rule: a render thread left behind (which may
-/// still start the presenter and make a swapchain), or the presenter ran
-/// and a swapchain outside was made.
+/// [`device_kept_at_exit`]'s rule, with the reason: a render thread left
+/// behind, by itself (it may still start frame generation or the presenter
+/// and make a swapchain); otherwise frame generation or the presenter ran
+/// (`presenter_ran`) and a swapchain outside was made.
 #[cfg_attr(
-    not(all(feature = "dlss", target_os = "linux")),
-    allow(dead_code, reason = "Linux's DLSS presenter only, tested everywhere")
+    not(any(windows, all(feature = "dlss", target_os = "linux"))),
+    allow(dead_code, reason = "Windows' frame generation and Linux's DLSS presenter only, tested everywhere")
 )]
 fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_ran: bool) -> Option<&'static str> {
     if thread_left_behind {
@@ -247,6 +302,18 @@ impl Surfaces {
                     height,
                     sync,
                 } => {
+                    #[cfg(windows)]
+                    let (surface, past) = match surface() {
+                        Ok(made) => made,
+                        Err(why) => {
+                            log::warn!("window outside {key:x}: {why}");
+                            drop(keep);
+                            self.events.push(OutsideEvent::Failed(key, why));
+                            continue;
+                        }
+                    };
+                    #[cfg(not(windows))]
+                    let past = false;
                     let made = if adapter.is_surface_supported(&surface) {
                         configuration(&surface.get_capabilities(adapter), format, width, height, sync)
                     } else {
@@ -263,13 +330,14 @@ impl Surfaces {
                             if lost.get() {
                                 log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
                             } else {
-                                #[cfg(all(feature = "dlss", target_os = "linux"))]
+                                #[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
                                 SWAPCHAIN_MADE.store(true, std::sync::atomic::Ordering::Relaxed);
                                 log::info!(
-                                    "window outside {key:x}: {} x {}, presentation {:?}",
+                                    "window outside {key:x}: {} x {}, presentation {:?}{}",
                                     config.width,
                                     config.height,
-                                    config.present_mode
+                                    config.present_mode,
+                                    if past { ", its swapchain made past Streamline" } else { "" }
                                 );
                             }
                             self.entries.insert(
@@ -327,6 +395,7 @@ impl Surfaces {
         lost: &crate::device_lost::DeviceLost,
         egui: &mut egui_wgpu::Renderer,
         previews: &mut crate::preview::Cache,
+        kept: &mut crate::ui_kept::UiKept,
         second_view: Option<egui::TextureId>,
         look_thumbs: Option<&crate::look_thumbs::LookThumbs>,
         index: u64,
@@ -346,7 +415,7 @@ impl Surfaces {
                 continue;
             }
             entry.rest_until = None;
-            if entry.draw(*key, device, queue, lost, egui, previews, second_view, look_thumbs, index) {
+            if entry.draw(*key, device, queue, lost, egui, previews, kept, second_view, look_thumbs, index) {
                 drawn.windows += 1;
             }
             let took = now.elapsed();
@@ -392,6 +461,7 @@ impl Entry {
         lost: &crate::device_lost::DeviceLost,
         egui: &mut egui_wgpu::Renderer,
         previews: &mut crate::preview::Cache,
+        kept: &mut crate::ui_kept::UiKept,
         second_view: Option<egui::TextureId>,
         look_thumbs: Option<&crate::look_thumbs::LookThumbs>,
         index: u64,
@@ -437,6 +507,9 @@ impl Entry {
             second_view,
             look_thumbs,
         );
+        // a mini-map on a second screen: its objects from buffers of their
+        // own, as in the viewer's frame
+        kept.resolve(device, queue, &mut ui.primitives, [width, height], ui.pixels_per_point);
         // after the acquire and the previews, right before the upload, which
         // is guarded too: a device lost meanwhile leaves this window's frame
         // to the new renderer (#3844)
@@ -482,7 +555,8 @@ impl Entry {
 /// viewer's frame; what is painted
 /// through the viewer's frame (the glass, the labels in the world, the
 /// markers of its passes) has nothing to read here and goes. egui-wgpu
-/// gets meshes only.
+/// gets meshes only, and the meshes kept on the GPU, which the caller
+/// resolves (`UiKept::resolve`).
 #[allow(clippy::too_many_arguments)]
 fn drawable(
     primitives: &mut Vec<egui::ClippedPrimitive>,
@@ -507,7 +581,7 @@ fn drawable(
         pixels_per_point,
     );
     crate::look_thumbs::resolve(look_thumbs, primitives);
-    primitives.retain(|p| matches!(p.primitive, Primitive::Mesh(_)));
+    primitives.retain(|p| matches!(p.primitive, Primitive::Mesh(_)) || crate::ui_kept::is_kept(&p.primitive));
 }
 
 /// Whether the shapes of two passes of a window outside draw the same
@@ -544,6 +618,7 @@ fn same_callback(a: &egui::PaintCallback, b: &egui::PaintCallback) -> bool {
     crate::preview_mesh::same(a, b)
         .or_else(|| crate::preview::same(a, b))
         .or_else(|| crate::panorama::same(a, b))
+        .or_else(|| crate::ui_kept::same(a, b))
         .unwrap_or_else(|| {
             let kind = |c: &egui::PaintCallback| std::any::Any::type_id(&*c.callback);
             kind(a) == kind(b)
