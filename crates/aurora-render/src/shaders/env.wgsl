@@ -1569,13 +1569,14 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
     let g=water_fx_uv(hit.xy);
     if(any(g<vec2<f32>(0.0)) || any(g>vec2<f32>(1.0))){return color;}
     let clearance=surface.z-hit.z;
-    // (a pixel's height up the face, where it stands: by the water's own
-    // footprint, a pixel along the water, metres long seen low across it,
-    // the line stood many pixels tall and white on every far wall, post and
-    // buoy, 2026-12-11)
+    // (some two and a half pixels up the face, where it stands, as it drew
+    // near the camera: by the water's own footprint, a pixel along the
+    // water, metres long seen low across it, the line stood many pixels
+    // tall and white on every far wall, post and buoy; at a pixel and a
+    // fifth up the face, it was gone near the camera, 2026-12-11)
     let eye=frame.camera_pos.xyz-hit;
     let far=max(length(eye),1e-3);
-    let width=max(0.006,1.2*far*1.15*frame.screen.w/max(length(eye.xy)/far,0.2));
+    let width=max(0.006,2.5*far*1.15*frame.screen.w/max(length(eye.xy)/far,0.2));
     if(clearance<-0.01 || clearance>width){return color;}
     let obstacle=smoothstep(0.15,0.4,hit.z-water_fx_bed(hit.xy).x);
     if(obstacle<=0.0){return color;}
@@ -1591,7 +1592,7 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
         let h=normalize(normalize(frame.sun_dir.xyz)+v);
         glow+=frame.sun_color.rgb*frame.sun_dir.w*pow(max(dot(curve,h),0.0),80.0)*0.8;
     }
-    return mix(color,glow,line*0.45);
+    return mix(color,glow,line*0.6);
 }
 
 // The sun glint under which its shadow is not looked up (water_pixel):
