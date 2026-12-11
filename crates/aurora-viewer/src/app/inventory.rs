@@ -141,6 +141,41 @@ impl App {
                 self.world.inventory.server_updated(Vec::new(), vec![item]);
             }
         }
+        // `wear`: an outfit link made then taken away, as the replies of a
+        // wear and a detach apply them (`remove` of what the reply removed,
+        // nothing for a new link, then the new records)
+        static WEARS: AtomicU64 = AtomicU64::new(0);
+        if let Some(due) = (elapsed.as_millis() as u64).checked_div(big.wear_ms)
+            && WEARS.swap(due, Ordering::Relaxed) != due
+            && let Some(folder) = crate::world::appearance::cof(&self.world.inventory).or(Some(self.world.inventory.root))
+            && let Some(target) = self.world.inventory.items.get(&crate::world::inventory::demo::BIG_LINKED).cloned()
+        {
+            let link_id = Uuid::from_u128(29_000_000);
+            let started = Instant::now();
+            let what = if self.world.inventory.items.contains_key(&link_id) {
+                self.world.inventory.remove(&[link_id]);
+                "taken off"
+            } else {
+                let link = aurora_net::inventory::InvItem {
+                    id: link_id,
+                    parent: folder,
+                    asset_id: target.id,
+                    asset_type: 24,
+                    inv_type: target.inv_type,
+                    name: target.name.clone(),
+                    ..target
+                };
+                self.world.inventory.remove(&[]);
+                self.world.inventory.server_updated(Vec::new(), vec![link]);
+                "worn"
+            };
+            log::info!(
+                "demo inventory {what}: {:.1} ms for {} items in {} folders",
+                started.elapsed().as_secs_f64() * 1000.0,
+                self.world.inventory.items.len(),
+                self.world.inventory.folders.len()
+            );
+        }
     }
 
     fn take_task_inventory(&mut self, mut request: crate::build::task_inventory::TransferRequest) {

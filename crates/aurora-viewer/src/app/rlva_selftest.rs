@@ -40,8 +40,20 @@ impl App {
         if self.rlva_selftest.runner.event(&mut self.world, &event) {
             return;
         }
-        if let Some(event) = self.bridge_runtime.receive(&mut self.world, event, Instant::now(), sent) {
+        // (named only while profiling: a slow one says which event it was)
+        let name = self.frame_profile.enabled().then(|| crate::frame_profile::debug_head(&event, 48));
+        let started = Instant::now();
+        let app_event = self.bridge_runtime.receive(&mut self.world, event, started, sent);
+        if let Some(name) = &name {
+            crate::frame_profile::slow_step(&format!("world event {name}"), started);
+        }
+        if let Some(event) = app_event {
+            let app_name = name.is_some().then(|| crate::frame_profile::debug_head(&event, 48));
+            let started = Instant::now();
             self.on_app_event(event);
+            if let Some(app_name) = &app_name {
+                crate::frame_profile::slow_step(&format!("app event {app_name}"), started);
+            }
         }
     }
 
