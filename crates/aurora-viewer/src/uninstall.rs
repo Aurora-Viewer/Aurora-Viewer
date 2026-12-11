@@ -239,9 +239,18 @@ pub enum Kind {
     Cache,
     ChosenCache,
     Logs,
+    /// The running viewers' status files (`instances.rs`).
+    Instances,
     MediaPlugins,
+    /// The ffmpeg pack the Director's recording downloads
+    /// (`director_ffmpeg::pack_root`).
+    FfmpegPack,
     Transcripts,
     BlenderBackups,
+    /// The LiveMesh link's secret files (`blender_live::token`).
+    BlenderLive,
+    /// The NVIDIA DLSS files Preferences installs (a `dlss` build only).
+    Dlss,
     /// The desktop entry and icon a Linux user installed from the archive.
     MenuEntry,
     /// The viewer's own executable (its bundle on macOS).
@@ -350,13 +359,17 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
     ];
     out.extend(chosen_cache.iter().map(|dir| (Kind::ChosenCache, dir.clone())));
     out.push((Kind::Logs, crate::logging::logs_dir()));
+    out.push((Kind::Instances, crate::instances::folder()));
     out.push((Kind::MediaPlugins, crate::settings::media_plugins_dir()));
+    out.push((Kind::FfmpegPack, crate::director_ffmpeg::pack_root()));
     out.extend(transcripts.iter().cloned().map(|dir| (Kind::Transcripts, dir)));
     out.extend(
         blender
             .iter()
             .filter_map(|b| b.backups.clone().map(|dir| (Kind::BlenderBackups, dir))),
     );
+    out.extend(crate::blender_live::token_folder().map(|dir| (Kind::BlenderLive, dir)));
+    out.extend(dlss_listed(aurora_render::dlss_folder(), aurora_render::dlss_default_folder()).map(|dir| (Kind::Dlss, dir)));
     // docs/LINUX.md, "Start the viewer": installed by the user, from the archive
     if cfg!(target_os = "linux")
         && let Some(base) = directories::BaseDirs::new()
@@ -369,6 +382,18 @@ pub fn folder_candidates(chosen_cache: &[PathBuf], transcripts: &[PathBuf], blen
         out.push((Kind::Viewer, viewer_location(&exe)));
     }
     out
+}
+
+/// The DLSS folder to list (`in_use`: where DLSS takes its files; `default`:
+/// the folder the viewer creates for them, None in a build without DLSS):
+/// only the default one, while DLSS uses it (with no `AURORA_DLSS_DIR`, or
+/// one naming that same folder). Another folder `AURORA_DLSS_DIR` names is
+/// the user's and may hold anything else (their home, an SDK): it is never
+/// offered for deletion, and a parent folder listed would swallow the other
+/// entries (`remaining`).
+pub fn dlss_listed(in_use: Option<PathBuf>, default: Option<PathBuf>) -> Option<PathBuf> {
+    let default = default?;
+    (in_use? == default).then_some(default)
 }
 
 /// The interface's name of a part.
@@ -415,9 +440,13 @@ pub fn kind_label(kind: Kind) -> &'static str {
         Kind::Cache => tr!("uninstall-kind-cache"),
         Kind::ChosenCache => tr!("uninstall-kind-chosen-cache"),
         Kind::Logs => tr!("uninstall-kind-logs"),
+        Kind::Instances => tr!("uninstall-kind-instances"),
         Kind::MediaPlugins => tr!("uninstall-kind-media-plugins"),
+        Kind::FfmpegPack => tr!("uninstall-kind-ffmpeg-pack"),
         Kind::Transcripts => tr!("uninstall-kind-transcripts"),
         Kind::BlenderBackups => tr!("uninstall-kind-blender-backups"),
+        Kind::BlenderLive => tr!("uninstall-kind-blender-live"),
+        Kind::Dlss => tr!("uninstall-kind-dlss"),
         Kind::MenuEntry => tr!("uninstall-kind-menu-entry"),
         Kind::Viewer => tr!("uninstall-kind-viewer"),
     }

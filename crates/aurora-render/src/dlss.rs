@@ -2397,19 +2397,26 @@ mod imp {
     }
 
     /// The folder the viewer looks in for the user's two files.
-    /// `AURORA_DLSS_DIR`, else `$XDG_DATA_HOME/aurora-dlss` (Linux) or
-    /// `%LOCALAPPDATA%\aurora-dlss` (Windows).
+    /// `AURORA_DLSS_DIR`, else [`default_folder`].
     pub(crate) fn folder_named() -> Option<String> {
-        std::env::var("AURORA_DLSS_DIR").ok().filter(|d| !d.is_empty()).or_else(|| {
-            #[cfg(target_os = "linux")]
-            let data = std::env::var("XDG_DATA_HOME")
-                .ok()
-                .filter(|d| !d.is_empty())
-                .or_else(|| Some(format!("{}/.local/share", std::env::var("HOME").ok()?)))?;
-            #[cfg(windows)]
-            let data = std::env::var("LOCALAPPDATA").ok().filter(|d| !d.is_empty())?;
-            Some(std::path::Path::new(&data).join("aurora-dlss").to_string_lossy().into_owned())
-        })
+        std::env::var("AURORA_DLSS_DIR")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(default_folder)
+    }
+
+    /// The folder the viewer creates for them when `AURORA_DLSS_DIR` names
+    /// none: `$XDG_DATA_HOME/aurora-dlss` (Linux) or
+    /// `%LOCALAPPDATA%\aurora-dlss` (Windows).
+    pub(crate) fn default_folder() -> Option<String> {
+        #[cfg(target_os = "linux")]
+        let data = std::env::var("XDG_DATA_HOME")
+            .ok()
+            .filter(|d| !d.is_empty())
+            .or_else(|| Some(format!("{}/.local/share", std::env::var("HOME").ok()?)))?;
+        #[cfg(windows)]
+        let data = std::env::var("LOCALAPPDATA").ok().filter(|d| !d.is_empty())?;
+        Some(std::path::Path::new(&data).join("aurora-dlss").to_string_lossy().into_owned())
     }
 
     /// The jitter's sign given to DLSS: where the image moved, as FSR takes
@@ -7639,6 +7646,10 @@ mod imp {
         None
     }
 
+    pub(crate) fn default_folder() -> Option<String> {
+        None
+    }
+
     pub(crate) fn instance(_: &wgpu::InstanceDescriptor) -> Option<wgpu::Instance> {
         None
     }
@@ -7891,9 +7902,9 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
 #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
 pub(crate) use imp::win_reflex_sleep;
 pub(crate) use imp::{
-    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size,
-    reflex_ready, reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device,
-    rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex,
+    Dlss, closing, default_folder, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, hooks_swapchains, instance, left_behind,
+    optimal_size, reflex_ready, reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked,
+    rr_device, rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex,
     set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]

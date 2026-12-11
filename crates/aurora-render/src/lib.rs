@@ -75,6 +75,18 @@ pub fn dlss_retry() {
 pub fn dlss_wanted(setting: bool) -> bool {
     dlss::wanted(setting)
 }
+/// The folder DLSS takes the user's files from, which Preferences' install
+/// writes: `AURORA_DLSS_DIR`, else [`dlss_default_folder`]. None in a build
+/// without DLSS.
+pub fn dlss_folder() -> Option<std::path::PathBuf> {
+    dlss::folder_named().map(std::path::PathBuf::from)
+}
+/// The folder the viewer creates for the DLSS files when `AURORA_DLSS_DIR`
+/// names none: `aurora-dlss` in the user's local data folder. None in a
+/// build without DLSS, which never creates it.
+pub fn dlss_default_folder() -> Option<std::path::PathBuf> {
+    dlss::default_folder().map(std::path::PathBuf::from)
+}
 /// Whether MetalFX draws now: Preferences reads it each frame, since MetalFX
 /// can refuse a scaler after the device opened (`MetalFxSupport::Failed`).
 pub fn metalfx_support() -> MetalFxSupport {

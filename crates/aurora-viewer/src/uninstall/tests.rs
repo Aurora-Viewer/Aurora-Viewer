@@ -302,3 +302,306 @@ fn the_printed_report_names_every_part_and_place() {
     assert!(text.contains(aurora_i18n::tr!("uninstall-dry-run")), "{text}");
     assert!(!report.failed());
 }
+
+/// A token of Rust source, enough to read a call: comments and spaces are
+/// gone, a string literal of any form (`"…"`, `r#"…"#`, `b"…"`, `br"…"`,
+/// `c"…"`, `cr"…"`) is one token with its text, so what it holds is never
+/// read as code. A char literal is one token too: dropped, `("x", 'y')`
+/// would read as a trailing comma.
+#[derive(Debug, PartialEq)]
+enum Token {
+    Ident(String),
+    Str(String),
+    Char,
+    Punct(char),
+}
+
+fn tokens(source: &str) -> Vec<Token> {
+    let chars: Vec<char> = source.chars().collect();
+    let at = |i: usize| chars.get(i).copied();
+    // the text of a quoted string from its opening quote; the index after it
+    let quoted = |mut i: usize| {
+        let start = i + 1;
+        i += 1;
+        while i < chars.len() && chars[i] != '"' {
+            i += if chars[i] == '\\' { 2 } else { 1 };
+        }
+        let text: String = chars[start..i.min(chars.len())].iter().collect();
+        (text, i + 1)
+    };
+    // the text of a raw string from its first `#` or quote; the index after it
+    let raw = |mut i: usize| {
+        let hashes = chars[i..].iter().take_while(|c| **c == '#').count();
+        i += hashes + 1;
+        let start = i;
+        while i < chars.len() && !(chars[i] == '"' && (1..=hashes).all(|k| at(i + k) == Some('#'))) {
+            i += 1;
+        }
+        let text: String = chars[start..i.min(chars.len())].iter().collect();
+        (text, i + 1 + hashes)
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c.is_whitespace() {
+            i += 1;
+        } else if c == '/' && at(i + 1) == Some('/') {
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+        } else if c == '/' && at(i + 1) == Some('*') {
+            // block comments nest in Rust
+            let mut depth = 0;
+            while i < chars.len() {
+                if chars[i] == '/' && at(i + 1) == Some('*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && at(i + 1) == Some('/') {
+                    depth -= 1;
+                    i += 2;
+                    if depth == 0 {
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+        } else if c.is_alphanumeric() || c == '_' {
+            let start = i;
+            while i < chars.len() && (chars[i].is_alphanumeric() || chars[i] == '_') {
+                i += 1;
+            }
+            let word: String = chars[start..i].iter().collect();
+            let raw_prefix = matches!(word.as_str(), "r" | "br" | "cr");
+            let hashes = chars[i..].iter().take_while(|c| **c == '#').count();
+            if raw_prefix && at(i + hashes) == Some('"') {
+                let (text, next) = raw(i);
+                out.push(Token::Str(text));
+                i = next;
+            } else if matches!(word.as_str(), "b" | "c") && at(i) == Some('"') {
+                let (text, next) = quoted(i);
+                out.push(Token::Str(text));
+                i = next;
+            } else if word == "r" && hashes == 1 {
+                // a raw identifier: r#type
+                i += 1;
+            } else {
+                out.push(Token::Ident(word));
+            }
+        } else if c == '"' {
+            let (text, next) = quoted(i);
+            out.push(Token::Str(text));
+            i = next;
+        } else if c == '\'' && (at(i + 2) == Some('\'') || at(i + 1) == Some('\\')) {
+            // a char literal ('"', '\n'); a lifetime is read as a quote and a name
+            i += 1;
+            while i < chars.len() && chars[i] != '\'' {
+                i += if chars[i] == '\\' { 2 } else { 1 };
+            }
+            i += 1;
+            out.push(Token::Char);
+        } else {
+            out.push(Token::Punct(c));
+            i += 1;
+        }
+    }
+    out
+}
+
+/// The folder names the viewer's code joins to its local data folder, or
+/// puts beside its logs or media plugins: `data_local_dir().join("…")`,
+/// `logs_dir().with_file_name("…")`, `media_plugins_dir().with_file_name("…")`,
+/// whatever the spaces, comments and form of the string literal.
+fn data_folders_written(source: &str) -> std::collections::BTreeSet<String> {
+    let tokens = tokens(source);
+    let mut names = std::collections::BTreeSet::new();
+    for (at, call) in tokens.windows(7).enumerate() {
+        let [
+            Token::Ident(base),
+            Token::Punct('('),
+            Token::Punct(')'),
+            Token::Punct('.'),
+            Token::Ident(method),
+            Token::Punct('('),
+            Token::Str(name),
+        ] = call
+        else {
+            continue;
+        };
+        // the call closes after the name, a trailing comma allowed
+        let closes = matches!(tokens.get(at + 7), Some(Token::Punct(')')))
+            || matches!(tokens.get(at + 7..at + 9), Some([Token::Punct(','), Token::Punct(')')]));
+        if !closes {
+            continue;
+        }
+        let wanted = match base.as_str() {
+            "data_local_dir" => "join",
+            "logs_dir" | "media_plugins_dir" => "with_file_name",
+            _ => continue,
+        };
+        if method == wanted {
+            names.insert(name.clone());
+        }
+    }
+    names
+}
+
+#[test]
+fn the_source_scan_reads_split_calls_and_skips_comments_and_literals() {
+    let source = r####"
+        fn one() -> PathBuf {
+            dirs.data_local_dir()
+                .join("new-pack")
+        }
+        // dirs.data_local_dir().join("in-a-line-comment")
+        /* dirs.data_local_dir().join("in-a-block-comment") /* nested */ */
+        fn two() -> PathBuf {
+            let quote = '"'; // a char literal does not open a string
+            crate::logging::logs_dir()
+                .with_file_name( "beside-the-logs" )
+        }
+        const TEXT: &str = "data_local_dir().join(\"in-a-string\") // not a comment";
+        const RAW: &str = r#"data_local_dir().join("in-a-raw-string")"#;
+        const RAW2: &str = r##"a "# inside, then data_local_dir().join("still-raw")"##;
+        fn three<'a>(dir: &'a Path) -> PathBuf {
+            crate::settings::media_plugins_dir().with_file_name("beside-the-plugins")
+        }
+        fn four(d: &Dirs) -> PathBuf {
+            let bytes = br#"" /*"#; d.data_local_dir().join("after-a-byte-raw-string")
+        }
+        fn five(d: &Dirs) -> PathBuf {
+            let c_text = cr##"" */ "##; d.data_local_dir().join(r"raw-argument")
+        }
+        fn six(d: &Dirs) -> PathBuf {
+            d.data_local_dir().join(r#"hashed-raw-argument"#)
+        }
+        fn seven(d: &Dirs) -> (PathBuf, PathBuf) {
+            (d.data_local_dir().join("trailing-comma",), d.data_local_dir().join(r#"raw-trailing-comma"#,))
+        }
+        fn eight(d: &Dirs) -> (PathBuf, PathBuf, PathBuf) {
+            // a second argument, a char literal included, is not a folder name
+            (d.data_local_dir().join("x", 'y'), d.data_local_dir().join(r#"x"#, '\n'), d.data_local_dir().join("x", b'y',))
+        }
+    "####;
+    let names: Vec<String> = data_folders_written(source).into_iter().collect();
+    assert_eq!(
+        names,
+        [
+            "after-a-byte-raw-string",
+            "beside-the-logs",
+            "beside-the-plugins",
+            "hashed-raw-argument",
+            "new-pack",
+            "raw-argument",
+            "raw-trailing-comma",
+            "trailing-comma",
+        ]
+    );
+}
+
+#[test]
+fn a_dlss_folder_other_than_the_default_is_never_listed() {
+    let root = std::env::temp_dir().join(format!("aurora-uninstall-dlss-{}", std::process::id()));
+    let custom = root.join("home");
+    std::fs::create_dir_all(&custom).expect("custom folder");
+    std::fs::write(custom.join("thesis.odt"), b"not the viewer's").expect("unrelated file");
+    let default = root.join("data/aurora-dlss");
+    // AURORA_DLSS_DIR names another folder of the user's: nothing to delete there
+    assert_eq!(dlss_listed(Some(custom.clone()), Some(default.clone())), None);
+    assert_eq!(dlss_listed(Some(PathBuf::from("/")), Some(default.clone())), None);
+    // the folder the viewer made, while DLSS uses it: with no
+    // AURORA_DLSS_DIR, or one that names that same folder
+    assert_eq!(dlss_listed(Some(default.clone()), Some(default.clone())), Some(default.clone()));
+    let same = root.join("data/./aurora-dlss/");
+    assert_eq!(dlss_listed(Some(same), Some(default.clone())), Some(default.clone()));
+    // a build without DLSS
+    assert_eq!(dlss_listed(None, None), None);
+    // and the custom folder cannot swallow the other entries
+    let candidates: Vec<(Kind, PathBuf)> = [(Kind::Logs, custom.join("logs")), (Kind::Settings, root.join("config"))]
+        .into_iter()
+        .chain(dlss_listed(Some(root.clone()), Some(default)).map(|dir| (Kind::Dlss, dir)))
+        .collect();
+    let left = remaining(candidates, |_| true);
+    assert_eq!(left.len(), 2);
+    assert!(left.iter().all(|r| r.path != root && !r.kinds.contains(&Kind::Dlss)));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[test]
+fn every_folder_the_viewer_writes_in_its_data_folder_is_listed() {
+    // #5832: the ffmpeg pack, the LiveMesh secrets and the viewers' status
+    // files were left behind unlisted. Every folder the sources join to the
+    // local data folder, or put beside the logs or the media plugins, has a
+    // row here naming the helper its writer uses, and the list holds that
+    // exact path: a folder added in the sources fails until it is listed.
+    fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
+        for entry in std::fs::read_dir(dir).expect("source folder").flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                sources(&path, out);
+            } else if path.extension().is_some_and(|e| e == "rs") {
+                out.push(path);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    sources(&Path::new(env!("CARGO_MANIFEST_DIR")).join("src"), &mut files);
+    let this_file = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/uninstall/tests.rs");
+    let mut written = std::collections::BTreeSet::new();
+    for file in files.iter().filter(|f| **f != this_file) {
+        written.extend(data_folders_written(&std::fs::read_to_string(file).expect("source")));
+    }
+    let writers: [(&str, Kind, Option<PathBuf>); 5] = [
+        ("logs", Kind::Logs, Some(crate::logging::logs_dir())),
+        ("instances", Kind::Instances, Some(crate::instances::folder())),
+        ("media-plugins", Kind::MediaPlugins, Some(crate::settings::media_plugins_dir())),
+        ("ffmpeg", Kind::FfmpegPack, Some(crate::director_ffmpeg::pack_root())),
+        ("blender-live", Kind::BlenderLive, crate::blender_live::token_folder()),
+    ];
+    let named: std::collections::BTreeSet<String> = writers.iter().map(|(name, ..)| (*name).to_owned()).collect();
+    assert_eq!(
+        written, named,
+        "a folder the viewer writes needs its row here and its place in folder_candidates"
+    );
+    let listed = folder_candidates(&[], &[], &[]);
+    for (name, kind, path) in writers {
+        let path = path.expect("the user's data folder");
+        assert_eq!(path.file_name().and_then(|n| n.to_str()), Some(name));
+        assert!(
+            listed.contains(&(kind, path.clone())),
+            "{name}: {} not listed as {kind:?}",
+            path.display()
+        );
+    }
+    // the DLSS folder: the default one of a DLSS build, while DLSS uses it
+    // (no AURORA_DLSS_DIR, or one naming that same folder); never in a
+    // build without DLSS
+    let dlss: Vec<&PathBuf> = listed
+        .iter()
+        .filter(|(kind, _)| *kind == Kind::Dlss)
+        .map(|(_, path)| path)
+        .collect();
+    let dlss_build = cfg!(all(
+        feature = "dlss",
+        any(target_os = "linux", all(windows, target_arch = "x86_64"))
+    ));
+    let data = if cfg!(windows) {
+        std::env::var_os("LOCALAPPDATA").filter(|d| !d.is_empty()).map(PathBuf::from)
+    } else {
+        std::env::var_os("XDG_DATA_HOME")
+            .filter(|d| !d.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local/share")))
+    };
+    let default = data.map(|data| data.join("aurora-dlss"));
+    let in_use = std::env::var_os("AURORA_DLSS_DIR")
+        .filter(|d| !d.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| default.clone());
+    if let Some(default) = default.as_ref().filter(|default| dlss_build && in_use.as_ref() == Some(*default)) {
+        assert_eq!(dlss, [default]);
+    } else {
+        assert!(dlss.is_empty(), "{dlss:?}");
+    }
+}
