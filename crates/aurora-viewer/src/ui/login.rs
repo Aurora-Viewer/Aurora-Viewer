@@ -192,13 +192,13 @@ pub enum LoginAction {
     Accessibility,
 }
 
-/// "Second Life client · Rust · <graphics API>" under the name (login
+/// "Viewer for Second Life® · Rust · <graphics API>" under the name (login
 /// screen, its carousel, About), with the API this build draws with.
 pub(crate) fn client_tagline() -> &'static str {
     if cfg!(target_os = "macos") {
-        aurora_i18n::tr!("ui-login-second-life-client-rust-metal")
+        aurora_i18n::tr!("ui-login-viewer-for-second-life-rust-metal")
     } else {
-        aurora_i18n::tr!("ui-login-second-life-client-rust-vulkan")
+        aurora_i18n::tr!("ui-login-viewer-for-second-life-rust-vulkan")
     }
 }
 
