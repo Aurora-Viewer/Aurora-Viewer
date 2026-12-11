@@ -2256,6 +2256,21 @@ fn shadow_taps(span: f32, texel: f32) -> u32 {
     return clamp(u32(ceil(span / texel - 1e-3)) + 1u, 4u, 7u);
 }
 
+// Tap spacing along x (tile coordinates) such that `taps` taps cover a whole
+// number of two-column periods: the half shadow of blended glass blocks every
+// other shadow-map column (fs_shadow in object.wgsl), and taps that do not
+// span an even number of columns leave part of those stripes as bands. Kept
+// within a texel of `step` where the ramps must still meet (more than 4 taps).
+// Mirrored by `shadow_cull::shadow_step_x`, which the tests check.
+fn shadow_step_x(step: f32, texel: f32, taps: u32) -> f32 {
+    let n = f32(taps);
+    var k = clamp(round(n * step / (2.0 * texel)), 1.0, n - 1.0);
+    if (taps > 4u) {
+        k = min(k, floor(n * 0.5));
+    }
+    return 2.0 * k * texel / n;
+}
+
 // Shadow of one cascade (1 lit, 0 shadowed); -1 when the point is outside
 // its tile, so that a blend never takes light from a cascade that does not
 // see the point.
@@ -2288,6 +2303,7 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
         taps = 4u;
     }
     let step = span / f32(taps - 1u);
+    let step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);
     let center = 0.5 * f32(taps - 1u);
     let tile = vec2<f32>(f32(cascade % 2u), f32(cascade / 2u));
     let atlas = vec2<f32>(textureDimensions(shadow_map));
@@ -2312,7 +2328,7 @@ fn cascade_shadow(world_pos: vec3<f32>, n: vec3<f32>, cascade: u32) -> f32 {
     var sum = 0.0;
     for (var y = 0u; y < taps; y++) {
         for (var x = 0u; x < taps; x++) {
-            let o = (vec2<f32>(f32(x), f32(y)) - center) * step;
+            let o = (vec2<f32>(f32(x), f32(y)) - center) * step_v;
             // clamped to the centers of the tile's edge texels: the same
             // result as the clamp-to-edge of a separate texture, never a
             // texel of the neighbouring tile

@@ -286,6 +286,20 @@ pub fn shadow_taps(span_texels: f32) -> u32 {
     ((span_texels - 1e-3).ceil().max(0.0) as u32 + 1).clamp(4, 7)
 }
 
+/// Tap spacing along x, in texels, for `taps` taps of nominal spacing `step`
+/// (`shadow_step_x` in common.wgsl): the taps cover a whole number of
+/// two-column periods, so that the stripes of a blended face's half shadow
+/// (every other shadow-map column) average to an even half whatever the
+/// penumbra.
+pub fn shadow_step_x(step: f32, taps: u32) -> f32 {
+    let n = taps as f32;
+    let mut k = (n * step / 2.0).round().clamp(1.0, n - 1.0);
+    if taps > 4 {
+        k = k.min((n * 0.5).floor());
+    }
+    2.0 * k / n
+}
+
 /// Caster planes of the three cascades. `near[k]`, `far[k]`: the distances
 /// from the camera between which a pixel may read cascade `k`
 /// (`cascade_reach`); `texel[k]`: its texel in metres.
@@ -741,6 +755,37 @@ mod tests {
             })
             .sum::<f32>()
             / taps as f32
+    }
+
+    /// A blended face's half shadow blocks every other column of the shadow
+    /// map: the filter averages those stripes to an even half at every
+    /// penumbra size and sub-texel position (no bands through glass).
+    #[test]
+    fn shadow_filter_evens_out_alternating_columns() {
+        for span in [1.5f32, 2.0, 2.4, 3.0, 3.5, 4.0, 4.5, 5.0, 6.0] {
+            let taps = shadow_taps(span);
+            let step = shadow_step_x(span / (taps - 1) as f32, taps);
+            if taps > 4 {
+                assert!(step <= 1.0 + 1e-4, "span {span}: step {step}");
+            }
+            let mut phase = 0.0f32;
+            while phase < 2.0 {
+                let mut sum = 0.0;
+                for i in 0..taps {
+                    let x = phase + (i as f32 - 0.5 * (taps - 1) as f32) * step;
+                    // bilinear compare tap over columns of alternating 0 and 1
+                    let c = (x - 0.5).floor();
+                    let f = x - 0.5 - c;
+                    let lit = |col: f32| if (col as i32).rem_euclid(2) == 0 { 0.0 } else { 1.0 };
+                    sum += lit(c) * (1.0 - f) + lit(c + 1.0) * f;
+                }
+                let mean = sum / taps as f32;
+                // what is left is a high harmonic of the bilinear stripes (under 2 %
+                // of the stripes' contrast), far below a visible band
+                assert!((mean - 0.5).abs() < 0.02, "span {span} phase {phase}: {mean}");
+                phase += 0.07;
+            }
+        }
     }
 
     /// The shadow filter's taps are never more than a texel apart, and its

@@ -145,6 +145,21 @@ fn legacy_taps(span: f32, texel: f32) -> u32 {
     return clamp(u32(ceil(span / texel - 1e-3)) + 1u, 4u, 7u);
 }
 
+// Tap spacing along x (tile coordinates) such that `taps` taps cover a whole
+// number of two-column periods: the half shadow of blended glass blocks every
+// other shadow-map column (fs_shadow in object.wgsl), and taps that do not
+// span an even number of columns leave part of those stripes as bands. Kept
+// within a texel of `step` where the ramps must still meet (more than 4 taps).
+// Same as `shadow_step_x` of common.wgsl (this module is compiled alone).
+fn shadow_step_x(step: f32, texel: f32, taps: u32) -> f32 {
+    let n = f32(taps);
+    var k = clamp(round(n * step / (2.0 * texel)), 1.0, n - 1.0);
+    if (taps > 4u) {
+        k = min(k, floor(n * 0.5));
+    }
+    return 2.0 * k * texel / n;
+}
+
 // The filter of `cascade_shadow` (common.wgsl), taps and spacing as they
 // are there, on the same receiver bias; `radius`: the cascade's half extent
 // in metres, `texel` its texel in tile coordinates.
@@ -154,11 +169,12 @@ fn legacy_filter(uv: vec2<f32>, depth: f32, radius: f32, texel: f32, tile: vec2<
     let span = 3.0 * spacing;
     let taps = legacy_taps(span, texel);
     let step = span / f32(taps - 1u);
+    let step_v = vec2<f32>(shadow_step_x(step, texel, taps), step);
     let center = 0.5 * f32(taps - 1u);
     var sum = 0.0;
     for (var y = 0u; y < taps; y++) {
         for (var x = 0u; x < taps; x++) {
-            let o = (vec2<f32>(f32(x), f32(y)) - center) * step;
+            let o = (vec2<f32>(f32(x), f32(y)) - center) * step_v;
             let t = clamp(uv + o, vec2<f32>(0.5 * texel), vec2<f32>(1.0 - 0.5 * texel));
             sum += textureSampleCompareLevel(shadow_map, shadow_sampler, (t + tile) * tile_scale, depth);
         }
