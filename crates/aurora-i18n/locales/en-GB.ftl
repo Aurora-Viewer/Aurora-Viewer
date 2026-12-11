@@ -207,6 +207,10 @@ color-picker-save-slot = Save the current colour here
 
 color-picker-saved = Colour saved in the palette.
 
+color-picker-palette = Saved colours
+
+color-picker-slot-hint = Click to use this colour. Right-click to save the current colour here.
+
 color-picker-apply-hint = Preview the colour on the object while choosing.
 
 color-picker-open = Open the colour picker
