@@ -125,6 +125,65 @@ pub fn fit_hull(samples: &[(f32, f32, f32)]) -> HullSea {
     }
 }
 
+/// A floating linkset's boxes in its root's frame (`hull_box`): its hull's
+/// centre and half size, and the top of the whole linkset (what stands on
+/// its deck or its cabin's roof rides with it).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HullBox {
+    pub centre: Vec3,
+    pub half: Vec3,
+    pub top: f32,
+}
+
+/// How far over the water a prim may start and still be part of the hull
+/// (m): over the linkset's lowest point when the whole of it stands higher.
+const HULL_REACH: f32 = 0.5;
+
+/// The corners of a box (`centre`, `rotation`, `half` size).
+fn box_corners(centre: Vec3, rotation: Quat, half: Vec3) -> [Vec3; 8] {
+    std::array::from_fn(|i| {
+        let s = Vec3::new(
+            if i & 1 == 0 { -1.0 } else { 1.0 },
+            if i & 2 == 0 { -1.0 } else { 1.0 },
+            if i & 4 == 0 { -1.0 } else { 1.0 },
+        );
+        centre + rotation * (s * half)
+    })
+}
+
+/// A linkset's hull from its `prims` (each its centre, rotation and half
+/// size in the root's frame), the root at height `root_z` turned `turn`,
+/// over still water at `level`: the box round the prims that reach down to
+/// the water (`HULL_REACH`), not the masts, booms, sails and bowsprit above
+/// it. By its whole box a sailboat was as long as its bowsprit and boom and
+/// as wide as its boom swung out: the sea was read over water it did not
+/// cover, and it held itself up over a trough on crests beyond its sides,
+/// its keel out of the water (2026-12-11).
+pub fn hull_box(prims: &[(Vec3, Quat, Vec3)], root_z: f32, turn: Quat, level: Option<f32>) -> Option<HullBox> {
+    let boxes: Vec<[Vec3; 8]> = prims.iter().map(|&(c, r, h)| box_corners(c, r, h)).collect();
+    let height = |c: &Vec3| root_z + (turn * *c).z;
+    let lowest = boxes.iter().flatten().map(height).fold(f32::INFINITY, f32::min);
+    if !lowest.is_finite() {
+        return None;
+    }
+    let reach = level.filter(|l| l.is_finite()).map_or(lowest, |l| l.max(lowest)) + HULL_REACH;
+    let (mut lo, mut hi, mut top) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY), f32::NEG_INFINITY);
+    for corners in &boxes {
+        top = corners.iter().map(|c| c.z).fold(top, f32::max);
+        if corners.iter().map(height).fold(f32::INFINITY, f32::min) <= reach {
+            for c in corners {
+                lo = lo.min(*c);
+                hi = hi.max(*c);
+            }
+        }
+    }
+    (lo.is_finite() && hi.is_finite() && top.is_finite()).then(|| HullBox {
+        centre: (lo + hi) * 0.5,
+        half: (hi - lo) * 0.5,
+        top,
+    })
+}
+
 /// What a hull turns about, in its root's frame: the middle of its box
 /// (`centre` and `half`, in the frame of the root at `root` turned
 /// `rotation`) across the water, at the still water's `level` (world, m)
@@ -228,10 +287,9 @@ impl Ride {
 pub struct Rides {
     rides: HashMap<Uuid, Ride>,
     /// The roots that may float (full ids: an object index found 0.5 s
-    /// ago may hold another object since) with their hull (the linkset's
-    /// box in the root's frame: centre and half size), and when they were
-    /// last looked for.
-    pub candidates: Vec<(Uuid, Vec3, Vec3)>,
+    /// ago may hold another object since) with their hull (`hull_box`),
+    /// and when they were last looked for.
+    pub candidates: Vec<(Uuid, HullBox)>,
     pub scan_at: f32,
     /// Avatars standing on a riding deck, by full id.
     standing: HashMap<Uuid, Standing>,
@@ -470,6 +528,41 @@ mod tests {
         // a box all above the water (a hull riding high): its bottom
         let pivot = waterline_pivot(root, Quat::IDENTITY, Vec3::new(0.0, 0.0, 2.0), Vec3::new(3.0, 1.0, 1.0), 20.0);
         assert!((pivot.z - 1.0).abs() < 1e-4, "{pivot:?}");
+    }
+
+    /// A sailboat's hull is its hull: not its mast, its boom swung out over
+    /// the water, nor its bowsprit, which all stand over it. A linkset riding
+    /// high over the water takes its lowest prims; its top is the whole
+    /// linkset's.
+    #[test]
+    fn a_sailboat_is_sized_by_its_hull_not_its_rig() {
+        let prims = [
+            // the hull, 10 m by 3 m, its bottom 1 m under the root
+            (Vec3::new(0.0, 0.0, 0.0), Quat::IDENTITY, Vec3::new(5.0, 1.5, 1.0)),
+            // a mast 12 m tall, stepped on the deck
+            (Vec3::new(1.0, 0.0, 7.0), Quat::IDENTITY, Vec3::new(0.1, 0.1, 6.0)),
+            // the boom swung out 4 m over the water to port, 1.5 m over the deck
+            (Vec3::new(-1.0, 3.0, 2.5), Quat::from_rotation_z(1.2), Vec3::new(2.5, 0.08, 0.08)),
+            // a bowsprit 2 m past the bow
+            (Vec3::new(6.0, 0.0, 0.8), Quat::IDENTITY, Vec3::new(1.0, 0.05, 0.05)),
+        ];
+        let hull = hull_box(&prims, 20.2, Quat::IDENTITY, Some(20.0)).expect("a hull");
+        assert!(
+            (hull.half - Vec3::new(5.0, 1.5, 1.0)).length() < 1e-4 && hull.centre.length() < 1e-4,
+            "{hull:?}"
+        );
+        assert!((hull.top - 13.0).abs() < 1e-4, "{hull:?}");
+        // heeled by the simulator: still its hull
+        let heeled = hull_box(&prims, 20.2, Quat::from_rotation_x(0.3), Some(20.0)).expect("a hull");
+        assert!(
+            (heeled.half.x - 5.0).abs() < 1e-4 && (heeled.half.y - 1.5).abs() < 1e-4,
+            "{heeled:?}"
+        );
+        // riding 3 m over the water: its lowest prim, the hull, still
+        let high = hull_box(&prims, 24.0, Quat::IDENTITY, Some(20.0)).expect("a hull");
+        assert!((high.half - Vec3::new(5.0, 1.5, 1.0)).length() < 1e-4, "{high:?}");
+        assert!(hull_box(&[], 20.0, Quat::IDENTITY, Some(20.0)).is_none());
+        assert!(hull_box(&prims[..1], 20.0, Quat::IDENTITY, Some(f32::NAN)).is_some());
     }
 
     /// A plane under the hull gives its slopes; a wave a little shorter than

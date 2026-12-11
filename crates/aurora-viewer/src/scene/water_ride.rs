@@ -9,7 +9,7 @@
 
 use super::Scene;
 use crate::frame_par::Grain;
-use crate::movement::water_ride::{Hull, HullSea, fit_hull, hull_points, waterline_pivot};
+use crate::movement::water_ride::{Hull, HullBox, HullSea, fit_hull, hull_box, hull_points, waterline_pivot};
 use crate::world::World;
 use aurora_render::water_sea::Sea;
 use aurora_render::{WaterEffects, WaterGround};
@@ -34,6 +34,7 @@ struct Afloat {
     turn: glam::Quat,
     centre: Vec3,
     half: Vec3,
+    top: f32,
     level: f32,
     forward: Vec2,
 }
@@ -72,14 +73,15 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             .into_iter()
             .take(MAX_RIDERS)
             .filter_map(|(_, i)| {
-                let (centre, half) = linkset_hull(world, i)?;
-                Some((world.objects.get(i)?.full_id, centre, half))
+                let (p, r, _) = Scene::object_transform_raw(world, i, Instant::now(), 0, None)?;
+                let level = ground.sample(p.truncate()).map(|g| g[1]);
+                Some((world.objects.get(i)?.full_id, linkset_hull(world, i, p, r, level)?))
             })
             .collect();
     }
     let now = Instant::now();
     let mut afloat = Vec::new();
-    for &(id, centre, half) in &world.water_ride.candidates {
+    for &(id, HullBox { centre, half, top }) in &world.water_ride.candidates {
         // (by its id: the index it had at the scan may hold another object
         // since)
         let Some(i) = world.objects.index_of_uuid(&id) else {
@@ -112,6 +114,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             turn: r,
             centre,
             half,
+            top,
             level,
             forward: (r * Vec3::X).truncate().normalize_or(Vec2::X),
         });
@@ -141,7 +144,7 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
             beam: 2.0 * a.half.y,
         };
         targets.push((a.id, under, a.forward.extend(0.0), pivot, size));
-        hulls.push((a.id, a.root, a.turn, a.centre, a.half));
+        hulls.push((a.id, a.root, a.turn, a.centre, a.half, a.top));
     }
     let keep: Vec<_> = targets.iter().map(|t| t.0).collect();
     // what leaves the water (or is selected) eases back to flat first
@@ -157,12 +160,16 @@ pub fn update(world: &mut World, settings: WaterEffects, sea: &Sea, ground: &Wat
     world.water_ride.stand(&on, time);
 }
 
-/// The avatars standing on the deck of a riding hull (`hulls`: id, root
-/// position and rotation, the hull's centre and half size in the root's
-/// frame), and how far the deck carries their feet now. The simulator keeps
-/// them on its flat deck; drawn, they ride with it (a seated one already
-/// does, as a child of the linkset).
-fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3, Vec3)], now: Instant) -> Vec<(uuid::Uuid, Vec3)> {
+/// The riding hulls for `standing_on_decks`: id, root position and
+/// rotation, the hull's centre and half size and the linkset's top in the
+/// root's frame.
+type Decks = [(uuid::Uuid, Vec3, glam::Quat, Vec3, Vec3, f32)];
+
+/// The avatars standing on the deck of a riding hull (`hulls`), and how far
+/// the deck carries their feet now. The simulator keeps them on its flat
+/// deck; drawn, they ride with it (a seated one already does, as a child of
+/// the linkset).
+fn standing_on_decks(world: &World, hulls: &Decks, now: Instant) -> Vec<(uuid::Uuid, Vec3)> {
     if hulls.is_empty() {
         return Vec::new();
     }
@@ -176,14 +183,16 @@ fn standing_on_decks(world: &World, hulls: &[(uuid::Uuid, Vec3, glam::Quat, Vec3
             continue;
         };
         let feet = p - Vec3::Z * (o.scale.z.abs() * 0.5);
-        for &(id, root, r, centre, half) in hulls {
+        for &(id, root, r, centre, half, top) in hulls {
             let Some((heave, tilt, pivot)) = world.water_ride.pose(&id) else {
                 continue;
             };
-            // aboard: over it (with a 20 cm margin), its feet from its
-            // bottom to just above its top (a deck, a cabin, its roof)
+            // aboard: over its hull (with a 20 cm margin), its feet from its
+            // bottom to just above the linkset's top (a deck, a cabin, its
+            // roof)
             let local = r.inverse() * (feet - (root + r * centre));
-            if local.x.abs() > half.x + 0.2 || local.y.abs() > half.y + 0.2 || local.z < -half.z || local.z > half.z + 0.6 {
+            let up = (r.inverse() * (feet - root)).z;
+            if local.x.abs() > half.x + 0.2 || local.y.abs() > half.y + 0.2 || local.z < -half.z || up > top + 0.6 {
                 continue;
             }
             // where the drawn deck takes the feet: lifted, and turned with it
@@ -209,31 +218,20 @@ fn set_riding(world: &mut World, id: &uuid::Uuid, riding: bool) {
     world.objects.touch(i);
 }
 
-/// The linkset of root `idx` as a box in the root's frame: its centre and
-/// half size, round the root and every prim linked to it (their positions
-/// and rotations are the root's frame's).
-fn linkset_hull(world: &World, idx: usize) -> Option<(Vec3, Vec3)> {
-    let root = world.objects.get(idx)?;
-    let corners = |centre: Vec3, rotation: glam::Quat, half: Vec3| {
-        (0..8).map(move |i| {
-            let s = Vec3::new(
-                if i & 1 == 0 { -1.0 } else { 1.0 },
-                if i & 2 == 0 { -1.0 } else { 1.0 },
-                if i & 4 == 0 { -1.0 } else { 1.0 },
-            );
-            centre + rotation * (s * half)
-        })
-    };
-    let (mut lo, mut hi) = (Vec3::splat(f32::INFINITY), Vec3::splat(f32::NEG_INFINITY));
-    let mut add = |p: Vec3| {
-        lo = lo.min(p);
-        hi = hi.max(p);
-    };
-    corners(Vec3::ZERO, glam::Quat::IDENTITY, root.scale.abs() * 0.5).for_each(&mut add);
-    for &c in world.objects.children_of(&root.key) {
-        if let Some(child) = world.objects.get(c).filter(|c| !c.is_avatar()) {
-            corners(child.position, child.rotation, child.scale.abs() * 0.5).for_each(&mut add);
-        }
-    }
-    (lo.is_finite() && hi.is_finite()).then(|| ((lo + hi) * 0.5, (hi - lo) * 0.5))
+/// The hull of the linkset of root `idx`, at `root` turned `turn`, over
+/// still water at `level` (`hull_box`, from the root and every prim linked
+/// to it: their positions and rotations are the root's frame's).
+fn linkset_hull(world: &World, idx: usize, root: Vec3, turn: glam::Quat, level: Option<f32>) -> Option<HullBox> {
+    let o = world.objects.get(idx)?;
+    let prims: Vec<(Vec3, glam::Quat, Vec3)> = std::iter::once((Vec3::ZERO, glam::Quat::IDENTITY, o.scale.abs() * 0.5))
+        .chain(
+            world
+                .objects
+                .children_of(&o.key)
+                .iter()
+                .filter_map(|&c| world.objects.get(c).filter(|c| !c.is_avatar()))
+                .map(|c| (c.position, c.rotation, c.scale.abs() * 0.5)),
+        )
+        .collect();
+    hull_box(&prims, root.z, turn, level)
 }
