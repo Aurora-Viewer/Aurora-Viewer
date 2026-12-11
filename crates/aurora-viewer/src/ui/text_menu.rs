@@ -210,6 +210,17 @@ impl TextMenu {
         self.open.is_some()
     }
 
+    /// A Paste chosen outside this menu (the script editor's own menus and
+    /// toolbar) runs like this menu's: `field` takes the focus back, the
+    /// clipboard is read before the next frame and played there as the
+    /// Event::Paste of Ctrl+V. Read during the click, Windows often gives
+    /// nothing for text copied outside the viewer (#5040).
+    pub fn paste_into(&mut self, ctx: &Context, field: Id) {
+        ctx.memory_mut(|m| m.request_focus(field));
+        self.paste = None;
+        self.pending = Some((field, Pending::Entry(Entry::Paste)));
+    }
+
     pub fn dismiss(&mut self) {
         self.open = None;
     }

@@ -51,9 +51,9 @@ const TOOL: f32 = 26.0;
 /// What the window asks of the app.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
-    /// "Open chat transcript…": the History window on its file.
+    /// "Open chat history…": the History window on its file.
     Transcript(Conversation),
-    /// "Open chat transcript externally…": the file in the system's viewer.
+    /// "Open chat history externally…": the file in the system's viewer.
     TranscriptExternally(Conversation),
     /// The row's cross (onRemoveBtnClicked).
     Remove { session: Uuid, time: i64 },

@@ -74,6 +74,12 @@ pub(crate) struct Inputs<'a> {
     /// guides (`RenderSettings::rr_guides`); None without them
     pub gbuf: Option<&'a wgpu::TextureView>,
     pub albedo: Option<&'a wgpu::TextureView>,
+    /// a second depth and motion for frame generation, where the two above
+    /// are not all it reads: with Ray Reconstruction, whose own copies
+    /// leave the faint blended faces out (renderer.rs `RrInputs`), the
+    /// occlusion's depth and the motion beside it, every blended face
+    /// drawn over both. It reads the nearer of the two surfaces (`FgIn`)
+    pub fg: Option<(&'a wgpu::TextureView, &'a wgpu::TextureView)>,
 }
 
 /// The frame's values (fsr.rs `FrameInputs`).
@@ -1936,6 +1942,21 @@ mod imp {
     #[cfg(windows)]
     static FG_LOADED: AtomicBool = AtomicBool::new(false);
 
+    /// Windows: an `slInit` of this process was asked to load frame
+    /// generation, even one shut down since, or one that failed: a failed
+    /// start only keeps a device more at exit ([`fg_ever_loaded`]).
+    #[cfg(windows)]
+    static FG_EVER_LOADED: AtomicBool = AtomicBool::new(false);
+
+    /// Windows: whether Streamline was ever asked to load frame generation in
+    /// this process: the device then stays to the process at the viewer's
+    /// exit once a window outside had a swapchain, as it does by itself after
+    /// a render thread was left behind (`outside::device_kept_at_exit`).
+    #[cfg(windows)]
+    pub(crate) fn fg_ever_loaded() -> bool {
+        FG_EVER_LOADED.load(Ordering::Relaxed)
+    }
+
     /// The frame generation setting as the renderer is made: on Windows,
     /// whether Streamline loads frame generation at its start.
     pub(crate) fn set_fg_at_start(setting: bool) {
@@ -2191,6 +2212,21 @@ mod imp {
     /// presenter's swapchain.
     #[cfg(target_os = "linux")]
     const PRESENTER_LOW_LATENCY2: u32 = 1 << 0;
+
+    /// Linux: sl-ngx was asked to make a presenter in this process (frame
+    /// generation, or Reflex alone), even one ended since, or one that
+    /// failed: a failed start only keeps a device more at exit
+    /// ([`presenter_ever_started`]).
+    #[cfg(target_os = "linux")]
+    static PRESENTER_EVER: AtomicBool = AtomicBool::new(false);
+
+    /// Linux: whether sl-ngx's presenter was ever asked to start in this
+    /// process: the device then stays to the process at the viewer's exit
+    /// once a window outside had a swapchain (`outside::device_kept_at_exit`).
+    #[cfg(target_os = "linux")]
+    pub(crate) fn presenter_ever_started() -> bool {
+        PRESENTER_EVER.load(Ordering::Relaxed)
+    }
 
     /// Linux: what the device opened with for sl-ngx's presenter: None
     /// without its queue, else the `SlngxPresenterDeviceBits` enabled.
@@ -2641,6 +2677,7 @@ mod imp {
             let fg = FG_AT_START.load(Ordering::Relaxed);
             let reflex = fg || REFLEX_AT_START.load(Ordering::Relaxed);
             FG_LOADED.store(fg, Ordering::Relaxed);
+            FG_EVER_LOADED.fetch_or(fg, Ordering::Relaxed);
             REFLEX_LOADED.store(reflex, Ordering::Relaxed);
             (fg, reflex)
         };
@@ -3014,7 +3051,10 @@ mod imp {
     /// still works (renderer.rs, `Backend`'s drop: the viewer's exit, or a
     /// switch to or from VR): Streamline is let go there now, as when the next
     /// device opens, and the device is no longer held here, so the Vulkan
-    /// device is destroyed with its renderer and Streamline shut down before it.
+    /// device is destroyed with its renderer and Streamline shut down before
+    /// it; at the exit, after frame generation and a window outside, or a
+    /// render thread left behind, the device is left to the process instead
+    /// (`outside::device_kept_at_exit`).
     /// Bounded as [`let_go`] is: an exit never waits on Streamline for longer.
     ///
     /// Only `device`'s own: this may come late, from a render thread left
@@ -3186,6 +3226,94 @@ mod imp {
     #[cfg(windows)]
     pub(crate) fn forget_instance() {
         INSTANCE.store(false, Ordering::Relaxed);
+    }
+
+    /// Windows: `surface`, a window outside the viewer's (outside.rs), makes
+    /// its swapchains past Streamline, when `instance` was made through its
+    /// interposer ([`made`]): with automatic hooking the interposer hooks
+    /// every swapchain the device makes, and frame generation supports one,
+    /// the main window's (DLSS-G programming guide §4.0, *Handle multiple
+    /// swap-chains*; ProgrammingGuide §2.16; #5344). The surface's swapchain
+    /// functions (make, images, acquire, present, destroy) are loaded for the
+    /// same `VkInstance` through the system's loader, `vulkan-1.dll`, which the
+    /// interposer itself passes the calls on to: the interposer wraps no
+    /// handle, so the device, its queue and the surface are the same, and
+    /// Streamline never sees those swapchains. Its plugins stay loaded: the
+    /// main window keeps frame generation and Reflex, and nothing is let go
+    /// of. wgpu's waits for the device (before a swapchain is made again or
+    /// destroyed) still go through the interposer, as the device's do.
+    ///
+    /// Ok(true): the surface makes its swapchains past Streamline; Ok(false):
+    /// Streamline is not loaded, or the instance is not the interposer's
+    /// (logged), nothing to keep apart.
+    /// Err when it is and the swapchain cannot be kept from it (the system's
+    /// loader cannot be loaded, the surface takes no other functions): frame
+    /// generation would take the swapchain, so the window must not be opened
+    /// outside. Before the surface is first configured.
+    #[cfg(windows)]
+    pub(crate) fn swapchains_past_streamline(instance: &wgpu::Instance, surface: &wgpu::Surface<'_>) -> Result<bool, String> {
+        use wgpu::hal::api::Vulkan;
+        let Some(lib) = sl::loaded() else {
+            return Ok(false);
+        };
+        // SAFETY: read only, the instance lives through the call
+        let Some(hal) = (unsafe { instance.as_hal::<Vulkan>() }) else {
+            log::warn!("DLSS frame generation: window outside: not a Vulkan instance, its swapchain made as usual");
+            return Ok(false);
+        };
+        let shared = hal.shared_instance();
+        // (the entry `interposer_entry` gives is the interposer's own
+        // vkGetInstanceProcAddr, compared by address)
+        if shared.entry().static_fn().get_instance_proc_addr as usize != lib.get_instance_proc_addr as usize {
+            log::info!("DLSS frame generation: window outside: the instance is not Streamline's, its swapchain made as usual");
+            return Ok(false);
+        }
+        let Some(entry) = system_loader() else {
+            return Err(String::from(
+                "the system's Vulkan loader (vulkan-1.dll) could not be loaded to keep its swapchain from DLSS frame generation",
+            ));
+        };
+        // SAFETY: the interposer made this `VkInstance` through the system's
+        // loader and hands its handle on unwrapped, so that loader's
+        // functions take it, and its device's handles
+        let functions = unsafe { ash::Instance::load(entry.static_fn(), shared.raw_instance().handle()) };
+        // SAFETY: read only, the surface lives through the call
+        let Some(hal_surface) = (unsafe { surface.as_hal::<Vulkan>() }) else {
+            return Err(String::from(
+                "its surface is not a Vulkan one, frame generation would take its swapchain",
+            ));
+        };
+        // SAFETY: `functions` is loaded for the instance the surface was
+        // made from (`instance`'s), and the caller has not configured it yet
+        if unsafe { hal_surface.set_swapchain_instance(functions) } {
+            Ok(true)
+        } else {
+            Err(String::from(
+                "its surface takes no other swapchain functions, frame generation would take its swapchain",
+            ))
+        }
+    }
+
+    /// Windows: the system's Vulkan loader, loaded once and kept for the
+    /// process (the swapchains [`swapchains_past_streamline`] gives it
+    /// call its functions until they go). The interposer loaded it already:
+    /// a module of that name already in the process is the one Windows
+    /// gives back.
+    #[cfg(windows)]
+    fn system_loader() -> Option<&'static ash::Entry> {
+        static LOADER: std::sync::OnceLock<Option<ash::Entry>> = std::sync::OnceLock::new();
+        LOADER
+            .get_or_init(|| {
+                // SAFETY: the system's loader, as wgpu-hal loads it, kept loaded
+                match unsafe { ash::Entry::load() } {
+                    Ok(entry) => Some(entry),
+                    Err(e) => {
+                        log::error!("DLSS frame generation: vulkan-1.dll: {e}");
+                        None
+                    }
+                }
+            })
+            .as_ref()
     }
 
     /// A Vulkan instance with the DLSS extensions, when DLSS is wanted.
@@ -3873,7 +4001,19 @@ mod imp {
                 refusal_shown();
                 return None;
             }
-            match self::start(lib, device) {
+            // NGX's first start after a driver update rebuilds its cache,
+            // seconds on the render thread: setup, not a stuck card
+            let begun = std::time::Instant::now();
+            let setup = crate::setup_work::begin("DLSS's start");
+            let counted = setup.counted();
+            let started = self::start(lib, device);
+            drop(setup);
+            log::info!(
+                "DLSS: start took {:.1} ms{}",
+                begun.elapsed().as_secs_f64() * 1000.0,
+                if counted { ", counted as the render thread's setup" } else { "" }
+            );
+            match started {
                 Ok(()) => {
                     // (a refusal shown before, of this device before a
                     // retry, is over: DLSS runs, and Preferences no longer
@@ -4226,7 +4366,11 @@ mod imp {
             // the queue (family 0, index 1) is used by nothing else, the
             // device was opened with what `bits` says
             let made = with_started(lib, device, lost, false, |st| unsafe {
+                // counted from inside the lock: a wait on it (another
+                // renderer's DLSS work) is no setup of this thread's
+                let _setup = crate::setup_work::begin("DLSS frame generation's presenter");
                 let mut raw = std::ptr::null_mut();
+                PRESENTER_EVER.store(true, Ordering::Relaxed);
                 let r = (fns.create)(&desc, &mut raw);
                 if r != vk::Result::SUCCESS || raw.is_null() {
                     return Err(format!("slngxPresenterCreate: {r}"));
@@ -5005,6 +5149,7 @@ mod imp {
             return None;
         }
         let begun = std::time::Instant::now();
+        let mut counted = false;
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("DLSS feature"),
         });
@@ -5014,6 +5159,13 @@ mod imp {
         // once the library recorded into it; the viewport's feature is the
         // library's until freed
         let made = with_started(lib, device, lost, true, |st| unsafe {
+            // seconds the first time after a driver update (NGX's cache);
+            // counted from inside the lock, so a wait on it (another
+            // renderer's DLSS work) is no setup of this thread's, and
+            // ended with the library's work: a submit held in the driver
+            // below is a stall like a frame's
+            let setup = crate::setup_work::begin("DLSS's feature creation");
+            counted = setup.counted();
             let [_, mut lo, mut hi] = sizes(lib, display, mode, rr)?;
             if rr {
                 // one size, the one the frames are drawn at
@@ -5089,9 +5241,10 @@ mod imp {
                 crate::device_lost::submit_tracked(lost, queue, lost.last_frame(), [encoder.finish()]);
                 working(report);
                 log::info!(
-                    "DLSS: {}feature made in {:.1} ms",
+                    "DLSS: {}feature made in {:.1} ms{}",
                     if rr { "Ray Reconstruction " } else { "" },
-                    begun.elapsed().as_secs_f64() * 1000.0
+                    begun.elapsed().as_secs_f64() * 1000.0,
+                    if counted { ", counted as the render thread's setup" } else { "" }
                 );
                 Some(made)
             }
@@ -5241,6 +5394,21 @@ mod imp {
         /// this frame's token and constants, taken by frame generation
         /// ([`Dlss::generate`])
         fg_frame: Option<(usize, sl::Constants)>,
+        /// the feature (viewport) a frame was generated for
+        /// ([`Dlss::generate`]): NGX makes frame generation's at the first,
+        /// a second on a cold cache
+        fg_made: Option<u32>,
+        /// Windows: the feature (viewport) evaluated once, Streamline
+        /// making it at its first evaluate ([`create`])
+        #[cfg(windows)]
+        evaluated: Option<u32>,
+        /// frame generation's own depth and motion ([`FgIn`]); None where it
+        /// reads the feature's
+        fg_in: Option<FgIn>,
+        /// frame generation ran on the last frame ([`Dlss::generate`],
+        /// Windows' [`Dlss::fg_present`] asked on): its own inputs are drawn
+        /// for this one
+        fg_ran: bool,
         /// Windows' frame generation, made at the present ([`Dlss::fg_begin`])
         #[cfg(windows)]
         fg_win: FgWin,
@@ -5248,6 +5416,64 @@ mod imp {
         /// ([`Presenter::begin`]), the one Reflex's markers name
         #[cfg(target_os = "linux")]
         frame_token: Option<usize>,
+    }
+
+    /// The depth and the motion frame generation reads under Ray
+    /// Reconstruction (`Inputs::fg`). RR's own copies hold the surface its
+    /// guides describe: a faint blended face (the fringe of a hair, a glass)
+    /// keeps the motion of what is behind it there, and frame generation
+    /// moved it with the background, smearing it beside the head while the
+    /// camera turned. Its own are the nearer of that surface and the
+    /// occlusion's depth with every blended face's motion (dlss_motion.wgsl
+    /// `fs_motion`): RR's copies alone hold the avatar impostor cards.
+    /// Drawn only on a frame after one frame generation ran on; the
+    /// textures are made on the first and let go once it has been off for
+    /// [`FG_IN_IDLE`] frames.
+    struct FgIn {
+        pipeline: wgpu::RenderPipeline,
+        group: wgpu::BindGroup,
+        /// its depth and its motion
+        own: Option<(wgpu::TextureView, wgpu::TextureView)>,
+        /// the video memory refused them: the feature's are read
+        refused: bool,
+        /// drawn for this frame
+        drawn: bool,
+        /// frames since frame generation last ran
+        idle: u32,
+    }
+
+    /// Frames without frame generation before [`FgIn`]'s textures are let
+    /// go: a modal's blur or a resize turns it off for a moment.
+    const FG_IN_IDLE: u32 = 120;
+
+    /// The pass of [`FgIn`] reads the occlusion's depth and the prepass's
+    /// motion (`fg`), Ray Reconstruction's copies of both (`inputs`) and
+    /// the frame's values (dlss_motion.wgsl `fs_motion`).
+    fn fg_group(
+        device: &wgpu::Device,
+        pipeline: &wgpu::RenderPipeline,
+        buffer: &wgpu::Buffer,
+        fg: (&wgpu::TextureView, &wgpu::TextureView),
+        inputs: &Inputs,
+    ) -> wgpu::BindGroup {
+        let view = |binding, view| wgpu::BindGroupEntry {
+            binding,
+            resource: wgpu::BindingResource::TextureView(view),
+        };
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("DLSS FG inputs"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[
+                view(0, fg.0),
+                view(1, fg.1),
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: buffer.as_entire_binding(),
+                },
+                view(4, inputs.depth),
+                view(5, inputs.motion),
+            ],
+        })
     }
 
     /// Windows' frame generation, for the main window's DLSS: this
@@ -5267,6 +5493,15 @@ mod imp {
         /// presents with frame generation asked, and the state's last
         /// status, for the log
         presents: u64,
+        /// the feature (viewport) presented once with frame generation
+        /// asked: Streamline makes frame generation's at that present
+        /// ([`Dlss::fg_presenting`])
+        presented: Option<u32>,
+        /// the feature (viewport) of the last present without a DLSS
+        /// frame that was counted ([`Dlss::fg_presenting`]): such a
+        /// present (frame generation asked off, which failed) is counted
+        /// once, not each time while turning it off keeps failing
+        presented_bare: Option<u32>,
         status: Option<u32>,
         /// frames presented and frames drawn, running totals while it is
         /// asked on: each present's state adds the frames presented since
@@ -5770,7 +6005,7 @@ mod imp {
                 label: Some("DLSS inputs"),
                 source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_motion.wgsl").into()),
             });
-            let pass = |label, entry_point, targets: &[Option<wgpu::ColorTargetState>]| {
+            let pass = |label, entry_point, targets: &[Option<wgpu::ColorTargetState>], depth_stencil: Option<wgpu::DepthStencilState>| {
                 use crate::pipeline_cache::CachedPipelines as _;
                 device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
                     label: Some(label),
@@ -5788,13 +6023,18 @@ mod imp {
                         targets,
                     }),
                     primitive: Default::default(),
-                    depth_stencil: None,
+                    depth_stencil,
                     multisample: Default::default(),
                     multiview_mask: None,
                     cache: None,
                 })
             };
-            let pipeline = pass("DLSS inputs", "fs_main", &[Some(MOTION_FORMAT.into()), Some(OUTPUT_FORMAT.into())]);
+            let pipeline = pass(
+                "DLSS inputs",
+                "fs_main",
+                &[Some(MOTION_FORMAT.into()), Some(OUTPUT_FORMAT.into())],
+                None,
+            );
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("DLSS inputs"),
                 size: std::mem::size_of::<MotionU>() as u64,
@@ -5802,6 +6042,25 @@ mod imp {
                 mapped_at_creation: false,
             });
             let group = inputs_group(device, &pipeline, &buffer, inputs);
+            let fg_in = inputs.fg.map(|fg| {
+                // (the shader writes the depth of the nearer surface)
+                let depth = wgpu::DepthStencilState {
+                    format: fg.0.texture().format(),
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::Always),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                };
+                let pipeline = pass("DLSS FG inputs", "fs_motion", &[Some(MOTION_FORMAT.into())], Some(depth));
+                FgIn {
+                    group: fg_group(device, &pipeline, &buffer, fg, inputs),
+                    pipeline,
+                    own: None,
+                    refused: false,
+                    drawn: false,
+                    idle: 0,
+                }
+            });
             let alpha = (!ngx_alpha && !is("AURORA_DLSS_ALPHA", "0")).then(|| {
                 let pipeline = pass(
                     "DLSS alpha",
@@ -5811,6 +6070,7 @@ mod imp {
                         blend: None,
                         write_mask: wgpu::ColorWrites::ALPHA,
                     })],
+                    None,
                 );
                 let group = alpha_group(device, &pipeline, inputs.color);
                 (pipeline, group)
@@ -5843,6 +6103,11 @@ mod imp {
                 lost: lost.clone(),
                 rr,
                 fg_frame: None,
+                fg_made: None,
+                #[cfg(windows)]
+                evaluated: None,
+                fg_in,
+                fg_ran: false,
                 #[cfg(windows)]
                 fg_win: FgWin::default(),
                 #[cfg(target_os = "linux")]
@@ -5889,9 +6154,23 @@ mod imp {
                     *group = show_group(&self.device, pipeline, albedo);
                 }
             }
+            // (`fits` kept the kind, and with it whether frame generation
+            // has inputs of its own; its textures, at the render size, stay.
+            // Without them now, they go with the views below: the last
+            // frame generation read them through Streamline too)
+            let fg_own = match (&mut self.fg_in, inputs.fg) {
+                (Some(fg), Some(read)) => {
+                    fg.group = fg_group(&self.device, &fg.pipeline, &self.buffer, read, inputs);
+                    fg.drawn = false;
+                    None
+                }
+                (Some(_), None) => self.fg_in.take().and_then(|fg| fg.own),
+                (None, _) => None,
+            };
             let held = (
                 std::mem::replace(&mut self.color, inputs.color.clone()),
                 std::mem::replace(&mut self.depth, inputs.depth.clone()),
+                fg_own,
             );
             self.queue.on_submitted_work_done(move || drop(held));
             self.reset = true;
@@ -5899,7 +6178,8 @@ mod imp {
 
         /// The bytes of DLSS's own textures, Ray Reconstruction's guides
         /// included (wgpu's counters measure the TAA history without a DLSS
-        /// kept, `Backend::remake_taa`).
+        /// kept, `Backend::remake_taa`). Without frame generation's own
+        /// inputs ([`FgIn`]): the count sizes the photos, which have none.
         pub fn bytes(&self) -> u64 {
             let guides = self.rr.as_ref().map(|rr| [&rr.diffuse, &rr.specular, &rr.normals]);
             [&self.motion, &self.safe, &self.output]
@@ -6060,9 +6340,22 @@ mod imp {
                 pass.draw(0..3, 0..1);
             }
             self.fg_frame = None;
+            self.fg_inputs(encoder);
             #[cfg(windows)]
             self.fg_copy_inputs(encoder);
+            // NVIDIA's Streamline (Windows) makes the feature at its first
+            // evaluate ([`create`]), each feature's (a new one after a
+            // model change or a failed evaluate, one per photo or film
+            // frame); on Linux `create` made it, and an evaluate is a
+            // frame's work
+            // (counted in `evaluate`, under the lock; a failed evaluate,
+            // which may have stopped before Streamline's, leaves the next
+            // counted)
             let commands = self.evaluate(encoder, f);
+            #[cfg(windows)]
+            if commands.is_ok() {
+                self.evaluated = Some(self.viewport);
+            }
             match commands {
                 Ok((commands, token, constants)) => {
                     self.fg_frame = Some((token, constants));
@@ -6257,6 +6550,11 @@ mod imp {
                 if st.start != self.start {
                     return None;
                 }
+                // Windows: the feature's first evaluate, where Streamline
+                // makes it, counted from inside the lock (a wait on it is
+                // no setup of this thread's)
+                #[cfg(windows)]
+                let _setup = (self.evaluated != Some(self.viewport)).then(|| crate::setup_work::begin("DLSS's first frame"));
                 Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
                     // Windows' frame generation: the frame's own token,
@@ -6424,7 +6722,8 @@ mod imp {
             if self.fg_win.token.is_none() || !fg_ready() || self.fg_win.inputs_held.is_some() {
                 return;
             }
-            let (depth, motion) = (self.depth.texture(), self.motion.texture());
+            let (depth, motion) = self.fg_views();
+            let (depth, motion) = (depth.texture(), motion.texture());
             let fits =
                 |copy: &wgpu::TextureView, of: &wgpu::Texture| copy.texture().size() == of.size() && copy.texture().format() == of.format();
             if !self.fg_win.inputs.as_ref().is_some_and(|[d, m]| fits(d, depth) && fits(m, motion)) {
@@ -6641,6 +6940,9 @@ mod imp {
                     }
                     self.fg_win.asked = if on { frames } else { 0 };
                     self.fg_win.used |= on;
+                    // (its own inputs are drawn for the next frame,
+                    // `fg_inputs`)
+                    self.fg_ran = on;
                     if on {
                         self.fg_win.size = size;
                     }
@@ -6757,8 +7059,31 @@ mod imp {
         /// Windows' frame generation: the window's image is about to be
         /// presented (its PCL marker).
         #[cfg(windows)]
-        pub fn fg_presenting(&mut self) {
+        /// The present's start marker. The first present with frame
+        /// generation asked on a feature is counted as the render thread's
+        /// setup until the guard returned drops after the present:
+        /// Streamline makes frame generation's feature in it, seconds on a
+        /// cold NGX cache (as its Linux counterpart, `Dlss::generate`).
+        /// `scene`: the present carries a frame drawn with DLSS. Only such
+        /// a present spends the first present: one without (frame
+        /// generation being turned off, which failed) is counted too but
+        /// leaves the next with a frame counted. That one is counted once
+        /// per feature, so a run of them (video memory full, turning it
+        /// off failing each time) does not count every present.
+        #[must_use = "the setup ends when this is dropped, after the present"]
+        pub fn fg_presenting(&mut self, scene: bool) -> Option<crate::setup_work::Guard> {
             self.fg_mark(sl::pcl::PRESENT_START);
+            if self.fg_win.asked == 0 || self.fg_win.presented == Some(self.viewport) {
+                return None;
+            }
+            if scene {
+                self.fg_win.presented = Some(self.viewport);
+            } else if self.fg_win.presented_bare == Some(self.viewport) {
+                return None;
+            } else {
+                self.fg_win.presented_bare = Some(self.viewport);
+            }
+            Some(crate::setup_work::begin("DLSS frame generation's first present"))
         }
 
         /// Windows' frame generation was asked on for the last present: a
@@ -6860,6 +7185,106 @@ mod imp {
             }
         }
 
+        /// Frame generation's own depth and motion ([`FgIn`]), into
+        /// `encoder` beside the inputs' pass, on a frame after one frame
+        /// generation ran on: with it off (the setting, a modal's blur),
+        /// nothing is drawn, and its textures go after a while.
+        fn fg_inputs(&mut self, encoder: &mut wgpu::CommandEncoder) {
+            let runs = std::mem::take(&mut self.fg_ran);
+            let Some(fg) = &mut self.fg_in else { return };
+            fg.drawn = false;
+            if !runs {
+                fg.idle = fg.idle.saturating_add(1);
+                if fg.idle >= FG_IN_IDLE
+                    && let Some(own) = fg.own.take()
+                {
+                    // (the last frame generation read them through
+                    // Streamline, which wgpu does not see)
+                    self.queue.on_submitted_work_done(move || drop(own));
+                }
+                return;
+            }
+            fg.idle = 0;
+            if fg.refused {
+                return;
+            }
+            if fg.own.is_none() {
+                let size = self.motion.texture().size();
+                let device = &self.device;
+                let make = |label, format, usage| {
+                    device
+                        .create_texture(&wgpu::TextureDescriptor {
+                            label: Some(label),
+                            size,
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage,
+                            view_formats: &[],
+                        })
+                        .create_view(&Default::default())
+                };
+                // (read by Streamline as the feature's are; Windows copies
+                // them in turn, `fg_copy_inputs`)
+                let read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC;
+                let (made, refused) = crate::gpu_alloc::scoped(device, || {
+                    (
+                        make("DLSS FG depth of its own", self.depth.texture().format(), read),
+                        make("DLSS FG motion of its own", MOTION_FORMAT, self.motion.texture().usage() | read),
+                    )
+                });
+                if refused {
+                    fg.refused = true;
+                    log::warn!("DLSS frame generation: the video memory refused its own depth and motion: it reads DLSS's");
+                    return;
+                }
+                fg.own = Some(made);
+            }
+            let Some((depth, motion)) = &fg.own else { return };
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("DLSS FG inputs"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: motion,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&fg.pipeline);
+            pass.set_bind_group(0, &fg.group, &[]);
+            pass.draw(0..3, 0..1);
+            drop(pass);
+            fg.drawn = true;
+        }
+
+        /// The depth and the motion frame generation reads this frame: its
+        /// own where they were drawn ([`FgIn`]), else the feature's.
+        fn fg_views(&self) -> (wgpu::TextureView, wgpu::TextureView) {
+            match &self.fg_in {
+                Some(FgIn {
+                    own: Some((depth, motion)),
+                    drawn: true,
+                    ..
+                }) => (depth.clone(), motion.clone()),
+                _ => (self.depth.clone(), self.motion.clone()),
+            }
+        }
+
         /// Frame generation (prototype, `RenderSettings::dlss_fg`, Linux's sl-ngx
         /// only): the frame halfway between the last frame and this one,
         /// without the interface, written to `out`. `hudless` is this frame
@@ -6884,6 +7309,9 @@ mod imp {
             if !self.on() || self.lost.get() {
                 return Err(String::from("DLSS is off"));
             }
+            // the first frame is the one the library generated: one that
+            // stopped before it (a texture, the start) leaves the next to be
+            let first = self.fg_made != Some(self.viewport);
             let lost = "a texture is not Vulkan's";
             let mut hudless_r = resource(hudless, &self.adapter, false).ok_or(lost)?;
             let mut out_r = resource(out, &self.adapter, true).ok_or(lost)?;
@@ -6894,10 +7322,29 @@ mod imp {
                     state: wgpu::TextureUses::RESOURCE,
                 }
             };
+            // frame generation's own depth and motion, where this frame
+            // drew them (`FgIn`): tagged with the evaluate, they stand in
+            // for the frame's
+            let own_inputs = matches!(
+                &self.fg_in,
+                Some(FgIn {
+                    own: Some(_),
+                    drawn: true,
+                    ..
+                })
+            );
+            let (fg_depth, fg_motion) = self.fg_views();
+            let mut fg_r = match own_inputs {
+                true => Some((
+                    resource(&fg_depth, &self.adapter, false).ok_or(lost)?,
+                    resource(&fg_motion, &self.adapter, false).ok_or(lost)?,
+                )),
+                false => None,
+            };
             let transitions = [
                 read(hudless),
-                read(&self.depth),
-                read(&self.motion),
+                read(&fg_depth),
+                read(&fg_motion),
                 wgpu::TextureTransition {
                     texture: out.texture().clone(),
                     selector: None,
@@ -6924,6 +7371,13 @@ mod imp {
                 width: size.width,
                 height: size.height,
             };
+            let msize = fg_motion.texture().size();
+            let render = sl::Extent {
+                top: 0,
+                left: 0,
+                width: msize.width,
+                height: msize.height,
+            };
             let handle = sl::ViewportHandle::new(self.viewport);
             let lib = self.lib;
             // SAFETY: as in `evaluate`: under the lock, for the start that
@@ -6934,19 +7388,25 @@ mod imp {
                 if st.start != self.start {
                     return None;
                 }
+                // counted from inside the lock (a wait on it is no setup
+                // of this thread's)
+                let _setup = first.then(|| crate::setup_work::begin("DLSS frame generation's first frame"));
                 Some(own.as_hal_mut::<Vulkan, _, _>(|e| {
                     let cmd = e.ok_or("not a Vulkan encoder")?.raw_handle();
                     let token = token as sl::FrameToken;
                     sl::check((lib.set_constants)(&constants, token, &handle)).map_err(|e| format!("slSetConstants: {e}"))?;
-                    let tags = [
+                    let mut tags = vec![
                         sl::ResourceTag::new(&mut hudless_r, sl::buffer::HUDLESS_COLOR, extent),
                         sl::ResourceTag::new(&mut out_r, sl::buffer::SCALING_OUTPUT_COLOR, extent),
                     ];
-                    let inputs = [
-                        (&raw const handle).cast::<sl::Base>(),
-                        (&raw const tags[0]).cast::<sl::Base>(),
-                        (&raw const tags[1]).cast::<sl::Base>(),
-                    ];
+                    if let Some((depth, motion)) = &mut fg_r {
+                        tags.extend([
+                            sl::ResourceTag::new(depth, sl::buffer::DEPTH, render),
+                            sl::ResourceTag::new(motion, sl::buffer::MOTION_VECTORS, render),
+                        ]);
+                    }
+                    let mut inputs = vec![(&raw const handle).cast::<sl::Base>()];
+                    inputs.extend(tags.iter().map(|tag| (&raw const *tag).cast::<sl::Base>()));
                     sl::check((lib.evaluate)(sl::FEATURE_DLSS_G, token, inputs.as_ptr(), inputs.len() as u32, cmd))
                         .map_err(|e| format!("slEvaluateFeature (frame generation): {e}"))
                 }))
@@ -6954,6 +7414,11 @@ mod imp {
             .flatten()
             .ok_or("DLSS is no longer started for this feature")?;
             r?;
+            if first {
+                self.fg_made = Some(self.viewport);
+            }
+            // (its own inputs are drawn for the next frame, `fg_inputs`)
+            self.fg_ran = true;
             Ok((own.finish(), !reset))
         }
 
@@ -7005,6 +7470,7 @@ mod imp {
                 self.output.clone(),
                 guides,
                 fg_inputs,
+                self.fg_in.as_ref().and_then(|fg| fg.own.clone()),
             );
             let begun = std::time::Instant::now();
             // (frame generation's copies: an empty submission first, which
@@ -7168,6 +7634,16 @@ mod imp {
     #[cfg(windows)]
     pub(crate) fn forget_instance() {}
 
+    #[cfg(windows)]
+    pub(crate) fn fg_ever_loaded() -> bool {
+        false
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn swapchains_past_streamline(_: &wgpu::Instance, _: &wgpu::Surface<'_>) -> Result<bool, String> {
+        Ok(false)
+    }
+
     pub(crate) fn request_device(_: &wgpu::Adapter, _: &wgpu::DeviceDescriptor, _: wgpu::Limits) -> Option<(wgpu::Device, wgpu::Queue)> {
         None
     }
@@ -7316,7 +7792,7 @@ mod imp {
         }
 
         #[cfg(windows)]
-        pub fn fg_presenting(&mut self) {
+        pub fn fg_presenting(&mut self, _scene: bool) -> Option<crate::setup_work::Guard> {
             match self.0 {}
         }
 
@@ -7409,9 +7885,9 @@ pub(crate) use imp::{
     snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
-pub(crate) use imp::{Presenter, pause_presenter, present_pace, reflex_sleep, update};
+pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
 #[cfg(windows)]
-pub(crate) use imp::{forget_instance, reflex_rest, xr_entry};
+pub(crate) use imp::{fg_ever_loaded, forget_instance, reflex_rest, swapchains_past_streamline, xr_entry};
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 pub(crate) use imp::{opened_for_xr, opening_device, xr_device_extensions, xr_instance_extensions};
 
@@ -7440,7 +7916,7 @@ fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "9d4aa47441b81b8e07059cc18ab71071345ff0a2";
+pub(crate) const SL_NGX_COMMIT: &str = "80ffa641e83e8127f44a14b07cbafbc37b6065d1";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]

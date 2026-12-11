@@ -87,9 +87,15 @@ front window; Command+Shift+W and Control+Shift+W close every window).
 The mouse keeps the two keys apart: Control-click is not Command-click,
 and Command does not change the camera wheel.
 
+**Command-click on the world is a right click**, as in Firestorm and the
+Second Life viewer: it opens the menus. Command-drag orbits the camera, as a
+right-drag does in Aurora. In the windows Command-click picks several rows of
+a list, and the poser and the animation editor keep it while they are open. A
+two-finger click is a right click everywhere.
+
 A few shortcuts are labeled with the Control key (⌃), the same list as the
 Legacy Viewer: Nearby Chat (⌃H), Conversations (⌃T), the World Map (⌃M),
-Highlight Transparent (⌃⌥T), Snapshot to Disk (⌃`). Command runs those too,
+Highlight Transparent (⌃⌥T), Save photo to disk (⌃`). Command runs those too,
 except Nearby Chat and the World Map: macOS keeps Command+M for minimizing,
 so the World Map stays Control+M. Command+H hides the application, as it
 does in the Legacy Viewer, and Control+H opens Nearby Chat (or brings it
