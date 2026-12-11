@@ -157,7 +157,7 @@ const PICK_RAYS_MOVING: f32 = 8.0;
 // The changes the diagnosis `AURORA_RT_AB` takes out again in one launch,
 // and whether this frame runs with one (`params.jitter_back.z`,
 // rt_shadows.rs `gi_parts`). #5720's three: `follows`, the facing test of
-// `seen_before`, `other_side`; and the facing weight of `cs_gi_filter`. A
+// `seen_before`, `TWIN`; and the facing weight of `cs_gi_filter`. A
 // launch has all four.
 const PART_STILL: u32 = 1u;
 const PART_FACING: u32 = 2u;
@@ -765,22 +765,8 @@ fn pick_moves(hit: vec4<f32>) -> bool {
     return hit.w < 0.0;
 }
 
-// How far each way from a hit from behind its other side is looked for
-// (m).
-const TWIN: f32 = 0.002;
-
-// The face a ray meets from its front in the place of one it met from
-// behind.
-struct OtherSide {
-    record: u32,
-    primitive: u32,
-    bary: vec2<f32>,
-    found: bool,
-};
-
-// The face a ray meets from its front where it met a one-sided face from
-// behind, `t` along it, in that hit's level (`moving`: the posed one);
-// `found` false without one. With one, the two are the sides of one thing:
+// Look for a front face around a one-sided back face in the same level.
+// If found, the two are the sides of one thing:
 // what has no two-sided material is given both by two faces back to back
 // in one place (hair, leaves, cloth), and a ray takes either. Without one,
 // the ray started where no light comes from, inside a closed thing or
@@ -797,28 +783,8 @@ struct OtherSide {
 // "heat" under the feet that stays behind when walking off).
 // (Every face in the stretch is a candidate, the opaque ones too: a
 // skeleton's instance takes no facing cull, rt_shadows.rs.)
-fn other_side(moving: bool, origin: vec3<f32>, dir: vec3<f32>, t: f32) -> OtherSide {
-    var out = OtherSide(0u, 0u, vec2<f32>(0.0), false);
-    let ray = RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT, SOLID, max(t - TWIN, 0.0), t + TWIN, origin, dir);
-    var rq: ray_query;
-    if (moving) {
-        rayQueryInitialize(&rq, posed_tlas, ray);
-    } else {
-        rayQueryInitialize(&rq, scene_tlas, ray);
-    }
-    while (rayQueryProceed(&rq)) {
-        let c = rayQueryGetCandidateIntersection(&rq);
-        if (c.front_face && stops(c, moving, dir)) {
-            rayQueryConfirmIntersection(&rq);
-        }
-    }
-    let h = rayQueryGetCommittedIntersection(&rq);
-    if (h.kind != RAY_QUERY_INTERSECTION_NONE) {
-        let at = hit_of(moving, h.instance_custom_data, h.geometry_index, h.primitive_index);
-        out = OtherSide(at.record, at.primitive, h.barycentrics, true);
-    }
-    return out;
-}
+// The trace checks this distance (m) each way along the ray.
+const TWIN: f32 = 0.002;
 
 // How far along its direction what a kept pick met may have gone, either
 // way, and the pick still be of it (m): `follows`.
@@ -1016,16 +982,17 @@ fn gi_trace_pixel(id: vec3<u32>) {
     var missed = false;
     // the worths weighed so far, each over how likely its hit was drawn
     var sum = 0.0;
-    // The ray queries are declared out of the loop and initialised again at
-    // each ray. naga 30 gives a variable declared in a loop's body a store of
+    // Reuse one query for the entire bounce. The query stays outside
+    // the loop. naga 30 gives a variable declared in a loop's body a store of
     // its zero value at each turn, and a ray query's is an `OpConstantNull`
     // of `OpTypeRayQueryKHR`, which SPIR-V forbids (an opaque type has no
     // null): AMD's compiler (LLPC, an RX 9070 XT) crashed on it in
     // vkCreateComputePipelines (#4596), and it is an assignment Metal's
     // compiler refuses for a ray query. `rt_shaders_have_no_null_ray_query`
     // and `no_ray_query_is_declared_in_a_loop` check every traced pass.
+    // Each traversal finishes and its hit is copied before the next
+    // initialisation, including the search for the opposite face.
     var rq: ray_query;
-    var rp: ray_query;
     for (var ray = 0u; ray < rays; ray++) {
         let dir = cosine_dir(n, random2(vec2<u32>(id.xy), frame * RESET_RAYS + ray));
 
@@ -1034,43 +1001,34 @@ fn gi_trace_pixel(id: vec3<u32>) {
         var primitive = 0u;
         var bary = vec2<f32>(0.0);
         var moving = false;
-        // (the ray met its hit from the face's back, `other_side`)
+        // (the ray met its hit from the face's back, `TWIN`)
         var behind = false;
-        rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, params.mode.x, origin, dir));
-        while (rayQueryProceed(&rq)) {
-            if (stops(rayQueryGetCandidateIntersection(&rq), false, dir)) {
-                rayQueryConfirmIntersection(&rq);
+        // A posed hit can supersede the scene hit up to its distance.
+        // Only a miss in the scene on the first ray counts for the sky.
+        for (var pass_index = 0u; pass_index < 1u + u32(posed); pass_index++) {
+            let on_avatar = pass_index == 1u;
+            if (on_avatar) {
+                let reach = select(params.mode.x, t, t >= 0.0);
+                rayQueryInitialize(&rq, posed_tlas, RayDesc(posed_flags, SOLID, 0.0, reach, origin, dir));
+            } else {
+                rayQueryInitialize(&rq, scene_tlas, RayDesc(0u, SOLID, 0.0, params.mode.x, origin, dir));
             }
-        }
-        let hs = rayQueryGetCommittedIntersection(&rq);
-        if (hs.kind != RAY_QUERY_INTERSECTION_NONE) {
-            t = hs.t;
-            let h = hit_of(false, hs.instance_custom_data, hs.geometry_index, hs.primitive_index);
-            record = h.record;
-            primitive = h.primitive;
-            bary = hs.barycentrics;
-            behind = !hs.front_face;
-        } else if (ray == 0u) {
-            // (the scene's faces alone: the avatars hide no sky, `sky_seen`)
-            missed = true;
-        }
-        if (posed) {
-            let reach = select(params.mode.x, t, t >= 0.0);
-            rayQueryInitialize(&rp, posed_tlas, RayDesc(posed_flags, SOLID, 0.0, reach, origin, dir));
-            while (rayQueryProceed(&rp)) {
-                if (stops(rayQueryGetCandidateIntersection(&rp), true, dir)) {
-                    rayQueryConfirmIntersection(&rp);
+            while (rayQueryProceed(&rq)) {
+                if (stops(rayQueryGetCandidateIntersection(&rq), on_avatar, dir)) {
+                    rayQueryConfirmIntersection(&rq);
                 }
             }
-            let hp2 = rayQueryGetCommittedIntersection(&rp);
-            if (hp2.kind != RAY_QUERY_INTERSECTION_NONE) {
-                t = hp2.t;
-                let h = hit_of(true, hp2.instance_custom_data, hp2.geometry_index, hp2.primitive_index);
+            let candidate_hit = rayQueryGetCommittedIntersection(&rq);
+            if (candidate_hit.kind != RAY_QUERY_INTERSECTION_NONE) {
+                t = candidate_hit.t;
+                let h = hit_of(on_avatar, candidate_hit.instance_custom_data, candidate_hit.geometry_index, candidate_hit.primitive_index);
                 record = h.record;
                 primitive = h.primitive;
-                bary = hp2.barycentrics;
-                behind = !hp2.front_face;
-                moving = true;
+                bary = candidate_hit.barycentrics;
+                behind = !candidate_hit.front_face;
+                moving = on_avatar;
+            } else if (!on_avatar && ray == 0u) {
+                missed = true;
             }
         }
         // a miss brings nothing: it counts as a ray and is never the pick
@@ -1093,14 +1051,30 @@ fn gi_trace_pixel(id: vec3<u32>) {
             facing = before.normal;
         } else {
             if (behind && !two_sided(record) && part(PART_TWIN)) {
-                let other = other_side(moving, origin, dir, t);
-                // no light: it counts as a ray and is never the pick
-                if (!other.found) {
+                // FORCE_NO_OPAQUE makes even opaque triangles candidates.
+                // Keep the full face lookup for both kinds of geometry.
+                let twin = RayDesc(RAY_FLAG_FORCE_NO_OPAQUE | RAY_FLAG_TERMINATE_ON_FIRST_HIT,
+                    SOLID, max(t - TWIN, 0.0), t + TWIN, origin, dir);
+                if (moving) {
+                    rayQueryInitialize(&rq, posed_tlas, twin);
+                } else {
+                    rayQueryInitialize(&rq, scene_tlas, twin);
+                }
+                while (rayQueryProceed(&rq)) {
+                    let c = rayQueryGetCandidateIntersection(&rq);
+                    if (c.front_face && stops(c, moving, dir)) {
+                        rayQueryConfirmIntersection(&rq);
+                    }
+                }
+                let other = rayQueryGetCommittedIntersection(&rq);
+                // No light: it counts as a ray and is never the pick.
+                if (other.kind == RAY_QUERY_INTERSECTION_NONE) {
                     continue;
                 }
-                record = other.record;
-                primitive = other.primitive;
-                bary = other.bary;
+                let face = hit_of(moving, other.instance_custom_data, other.geometry_index, other.primitive_index);
+                record = face.record;
+                primitive = face.primitive;
+                bary = other.barycentrics;
             }
             let s = surface_at(record, primitive, bary, dir);
             if (before.seen) {
@@ -1114,7 +1088,95 @@ fn gi_trace_pixel(id: vec3<u32>) {
                 // (the snow lying there, on screen or not: rt_snow.wgsl)
                 let snow = snow_on_hit(params.lit, hit, s.normal);
                 let base = mix(base_color(s.record, s.uv, 2.0 + log2(1.0 + t)).rgb, snow_hit_albedo(params.lit), snow);
-                one = gi_hit_radiance(params.lit, s, hit, dir * t, base, snow, params.half.z, 0.01 + 0.002 * (dist + t), reach, posed, lamps);
+                // Follow gi_read in place so the probe tests can use rq. Only
+                // the scene hides a probe, whereas avatars cast direct shadows too.
+                var gathered: GiRead;
+                gi_shares = vec3<f32>(0.0);
+                if (gi.frame.y != 0u) {
+                    var blend = GiBlend(vec4<f32>(0.0), 0.0, 1.0);
+                    for (var c = 0u; c < GI_CASCADES; c++) {
+                        let w = gi_cascade_weight(c, hit);
+                        if (w <= 0.0 || (c == 0u && (gi.frame.w & GI_COARSE) != 0u)) {
+                            continue;
+                        }
+                        let grid = gi_grid(c, hit, s.normal, -(dir * t), 0.0);
+                        var corners: GiCascadeRead;
+                        for (var i = 0u; i < 8u; i++) {
+                            let p = gi_corner(c, i, grid, hit, s.normal);
+                            if (p.state == GI_SKIP) {
+                                continue;
+                            }
+                            var blocked = false;
+                            if (p.state == GI_TEST && gi_probe_rays && !(p.reach < 1e-3)) {
+                                let toward = p.delta / p.reach;
+                                let test = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL,
+                                    SOLID, 0.0, p.reach, p.position, toward);
+                                rayQueryInitialize(&rq, scene_tlas, test);
+                                while (rayQueryProceed(&rq)) {
+                                    let tri = rayQueryGetCandidateIntersection(&rq);
+                                    gi_note_candidate(tri);
+                                    if (stops(tri, false, toward)) {
+                                        rayQueryConfirmIntersection(&rq);
+                                    }
+                                }
+                                blocked = rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE;
+                            }
+                            corners = gi_add_corner(c, s.normal, p, blocked, corners);
+                        }
+                        let read = gi_resolve_cascade(corners);
+                        if (read.weight <= 0.0 && read.shut <= 0.0) {
+                            continue;
+                        }
+                        blend = gi_add_cascade(c, w, read, blend);
+                        if (blend.left <= 1e-3) {
+                            break;
+                        }
+                    }
+                    gathered = gi_resolve_read(blend);
+                }
+                // Same selection and order as hit_direct. Keep the lamp arrays
+                // local to this scope so they need not cross a function boundary.
+                var direct: Direct;
+                {
+                    let lit = params.lit;
+                    let offset = 0.01 + 0.002 * (dist + t);
+                    /*HIT_LIGHT_PLAN*/
+                    for (var k = 0u; k < rays; k++) {
+                        var blocked = false;
+                        if (!(to[k].w <= 0.0)) {
+                            let test = RayDesc(RAY_FLAG_TERMINATE_ON_FIRST_HIT | SHADOW_CULL,
+                                SOLID, 0.0, to[k].w, start, to[k].xyz);
+                            for (var level = 0u; level < 1u + u32(posed); level++) {
+                                let on_avatar = level == 1u;
+                                if (on_avatar) {
+                                    rayQueryInitialize(&rq, posed_tlas, test);
+                                } else {
+                                    rayQueryInitialize(&rq, scene_tlas, test);
+                                }
+                                while (rayQueryProceed(&rq)) {
+                                    if (stops(rayQueryGetCandidateIntersection(&rq), on_avatar, to[k].xyz)) {
+                                        rayQueryConfirmIntersection(&rq);
+                                    }
+                                }
+                                if (rayQueryGetCommittedIntersection(&rq).kind != RAY_QUERY_INTERSECTION_NONE) {
+                                    blocked = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!blocked) {
+                            if (k == 0u && sun) {
+                                d.free = 1.0;
+                            } else {
+                                d.lamps += brings[k];
+                            }
+                        }
+                    }
+                    direct = d;
+                }
+                let open = gi_sky_share(gathered);
+                let ambient = hemisphere(params.lit, s.normal) * open;
+                one = gi_shade_hit(params.lit, s, dir * t, base, snow, params.half.z, gathered, open, ambient, direct);
             }
             facing = s.normal;
         }

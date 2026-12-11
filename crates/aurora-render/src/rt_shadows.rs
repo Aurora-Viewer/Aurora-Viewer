@@ -5051,7 +5051,16 @@ pub(crate) fn source(parts: &[&str]) -> String {
         include_str!("shaders/rt_common.wgsl")
     );
     for part in parts {
-        src.push_str(part);
+        // A screen bounce traces the same lights as hit_direct, but with its
+        // existing query. Expand the shared selection in both scopes to keep
+        // the two arrays of rays and contributions local to their caller.
+        if let Some((before, after)) = part.split_once("/*HIT_LIGHT_PLAN*/") {
+            src.push_str(before);
+            src.push_str(include_str!("shaders/rt_hit_plan.wgsl"));
+            src.push_str(after);
+        } else {
+            src.push_str(part);
+        }
         src.push('\n');
     }
     src
@@ -9641,7 +9650,9 @@ mod tests {
     /// Vulkan 1.4 device with ray queries (`spirv_fix::writer_options`).
     #[test]
     fn rt_shaders_have_no_null_ray_query() {
+        const OP_TYPE_POINTER: u32 = 32;
         const OP_CONSTANT_NULL: u32 = 46;
+        const OP_VARIABLE: u32 = 59;
         const OP_TYPE_RAY_QUERY: u32 = 4472;
         let vulkan_1_4 = (1 << 22) | (4 << 12);
         let facts = crate::spirv_fix::VulkanFacts {
@@ -9718,11 +9729,17 @@ mod tests {
                     // the instructions after the 5-word header: word count in the
                     // high half of their first word, opcode in the low half
                     let (mut ray_query, mut at) = (None, 5);
+                    let mut query_pointer = None;
+                    let mut queries = 0;
                     while at < words.len() {
                         let (count, op) = ((words[at] >> 16) as usize, words[at] & 0xffff);
                         assert!(count > 0, "{name} {}: a broken instruction", entry.name);
                         if op == OP_TYPE_RAY_QUERY {
                             ray_query = Some(words[at + 1]);
+                        } else if op == OP_TYPE_POINTER && Some(words[at + 3]) == ray_query {
+                            query_pointer = Some(words[at + 1]);
+                        } else if op == OP_VARIABLE && Some(words[at + 1]) == query_pointer {
+                            queries += 1;
                         }
                         assert!(
                             !(op == OP_CONSTANT_NULL && Some(words[at + 1]) == ray_query),
@@ -9730,6 +9747,11 @@ mod tests {
                             entry.name
                         );
                         at += count;
+                    }
+                    // The compiled pass has one query for the entire bounce and
+                    // one in follows for a previous hit on a moving surface.
+                    if entry.name == "cs_gi" {
+                        assert_eq!(queries, 2, "{name}: screen bounce with snow={snow}");
                     }
                 }
             }
@@ -9831,6 +9853,7 @@ mod tests {
             ("rt_common", common),
             ("rt_lights", include_str!("shaders/rt_lights.wgsl")),
             ("rt_light", RT_LIGHT),
+            ("rt_hit_plan", include_str!("shaders/rt_hit_plan.wgsl")),
             ("rt_view", RT_VIEW),
             ("rt_gi", include_str!("shaders/rt_gi.wgsl")),
             ("rt_reflect", include_str!("shaders/rt_reflect.wgsl")),
