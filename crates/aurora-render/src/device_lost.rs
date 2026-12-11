@@ -1680,10 +1680,12 @@ mod tests {
 
     /// On the GPU: a swapchain configuration waits for the device without
     /// the record (wgpu's own wait, whose callbacks a refused swapchain
-    /// drops); the poll after it finishes in the record the work that wait
-    /// saw done.
+    /// drops, and before which a loss in the configuration is marked). The
+    /// record has waited first, so it is current when the configuration
+    /// runs; the poll after it finishes in the record what was submitted in
+    /// between and that wait saw done.
     #[test]
-    fn a_swapchain_configuration_finishes_the_work_its_wait_saw_done() {
+    fn a_swapchain_configuration_finds_the_record_current_and_leaves_it_so() {
         let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
@@ -1695,7 +1697,14 @@ mod tests {
         let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
         let (_, _) = tracked(&lost, 1, || queue.submit([empty]));
         crate::present::settled(&device, &lost, || {
-            // (wgpu's wait inside `Surface::configure`, the record not told)
+            assert!(
+                lost.work.lock().is_ok_and(|w| w.outstanding.is_empty()),
+                "the work before the configuration is finished in the record when it runs"
+            );
+            // (another thread's submit, then wgpu's wait inside
+            // `Surface::configure`, the record not told)
+            let empty = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default()).finish();
+            let (_, _) = tracked(&lost, 2, || queue.submit([empty]));
             let _ = device.poll(wgpu::PollType::wait_indefinitely());
             assert!(lost.work.lock().is_ok_and(|w| w.outstanding.len() == 1));
         });

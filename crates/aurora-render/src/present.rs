@@ -178,16 +178,22 @@ fn configure_locked(
     settled(device, lost, || surface.configure(device, config));
 }
 
-/// `configure`, then the GPU's progress read into the loss record without
-/// waiting. wgpu waits for the whole device inside a configuration, and
-/// when it then refuses the swapchain it drops the work-done callbacks that
-/// wait made due (wgpu-core 30 `Device::configure_surface`): work the GPU
-/// finished would stay unfinished in the record, and a loss a frame after
-/// the window came back would read as a GPU that had finished nothing since
-/// (`device_lost.rs`, `hang_or_fault`). The wait has just emptied the
-/// queue, so the poll finds it empty and finishes that work in the record
-/// ([`DeviceLost::poll_with`](crate::device_lost::DeviceLost::poll_with)).
+/// `configure` between two reads of the GPU's progress into the loss
+/// record. wgpu waits for the whole device inside a configuration, and its
+/// news never reaches the record: a refused swapchain drops the work-done
+/// callbacks that wait made due, and a device lost while the swapchain is
+/// made is written up before `configure` returns (wgpu-core 30
+/// `Device::configure_surface`). Work the GPU had finished would read as
+/// unfinished, and the loss as a GPU that had finished nothing
+/// (`device_lost.rs`, `hang_or_fault`). So the record waits for the device
+/// first ([`DeviceLost::wait`](crate::device_lost::DeviceLost::wait)):
+/// the same wait wgpu makes for a configuration it goes on with, which then
+/// finds nothing left, so it costs no GPU time. A poll after it, without waiting, finishes in the record what
+/// another thread submitted in between when wgpu's wait emptied the queue
+/// (a refusal for that work, `GpuWaitTimeout`, leaves it unfinished until
+/// later news). Neither reads a device already lost.
 pub(crate) fn settled(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, configure: impl FnOnce()) {
+    let _ = lost.wait(device);
     configure();
     lost.poll(device);
 }
