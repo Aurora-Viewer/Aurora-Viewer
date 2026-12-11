@@ -14214,7 +14214,8 @@ separate searches enabled and disabled; that preference controls only the text.
 - `big[:<items>]`: a long-time resident's inventory, 30,000 items by
   default in about a tenth as many folders, five levels deep (store
   brands, products, extras, fit packs) and a loose folder of 2,000 objects,
-  open with the first top folder, three of its brands and their products.
+  open with the first top folder, three of its brands and their products,
+  in the Legacy-style window (`aurora-big[:<items>]`: the same in Aurora's).
   Options after commas: `recent` (Recent tab), `search=<text>`,
   `toggle=<s>` (opens and closes the window every `s` seconds, to compare
   closed and open in one run; each change is logged as
@@ -14227,7 +14228,9 @@ separate searches enabled and disabled; that preference controls only the text.
   when every folder was sorted again at each reply; with `AURORA_DEMO_PERF=full` the Performance window stays open, its frame time graph flat while the Inventory window is closed), `replace`
   (opens Replace links on the first object, which a link of every fifty
   items points to: with `big:300000`, about 120,000 objects to choose
-  from; the frame rate must stay that of the window closed),
+  from; the frame rate must stay that of the window closed), `menu` (holds
+  the item menu open on nine selected objects of the loose folder, from the
+  fourth second),
   `appearance` (opens the Appearance window instead of the Inventory
   window: with `big:300000`, `AURORA_DEMO_OUTFITS=2000` and `churn=1000`,
   the outfits are not walked again at each change, `ui` stays near what it

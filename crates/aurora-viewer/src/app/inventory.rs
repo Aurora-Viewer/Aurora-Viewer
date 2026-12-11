@@ -146,6 +146,22 @@ impl App {
                 self.world.inventory.server_updated(Vec::new(), vec![item]);
             }
         }
+        // `menu`: the item menu on nine objects of the loose folder, once
+        // the window has shown them a moment, held open as long as the
+        // window is (a pointer that leaves it does not close it)
+        static MENU: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if big.menu && self.panels.inventory && elapsed.as_secs() >= 4 {
+            let ids: Vec<Uuid> = (0..9_u128)
+                .map(|n| Uuid::from_u128(21_000_000 + n))
+                .filter(|id| self.world.inventory.items.contains_key(id))
+                .collect();
+            if let Some(first) = ids.first().copied() {
+                if !MENU.swap(true, Ordering::Relaxed) {
+                    log::info!("demo inventory menu on {} items", ids.len());
+                }
+                self.inventory_ui.demo_menu_on(first, ids);
+            }
+        }
         // `wear`: an outfit link made then taken away, as the replies of a
         // wear and a detach apply them (`remove` of what the reply removed,
         // nothing for a new link, then the new records)
