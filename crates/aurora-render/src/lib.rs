@@ -1212,7 +1212,7 @@ fn water_fx_on(bit:u32)->bool {{return (enhanced && bit==256u) || (fine_wake!=0.
 fn in_reflection_pass()->bool {{return reflection;}}
 fn water_fx_bed(p:vec2<f32>)->vec2<f32> {{return vec2<f32>(0.0);}}
 fn water_wake_sample(p:vec2<f32>,level:f32)->vec4<f32> {{return vec4<f32>(0.0,0.0,fine_wake,0.0);}}
-fn water_fx_under_waves(p:vec3<f32>)->bool {{return false;}}
+fn water_fx_under_waves_noinline(p:vec3<f32>)->bool {{return false;}}
 fn water_drawn_over(p:vec3<f32>)->i32 {{return -1;}}
 var<private> frame:FogFrame;
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;

@@ -2070,14 +2070,14 @@ fn water_fogs_source(world_pos: vec3<f32>) -> bool {
     if (frame_water_air().y >= 0.5) { return false; }
     if (camera_underwater()) { return true; }
     // (with the wind's waves, under the surface drawn here:
-    // water_fx_under_waves)
+    // water_fx_under_waves_noinline)
     // (a reflection has no water drawn to ask, and what is under the still
     // water is cut away from it: the waves worked out again there, four
     // times a pixel, cost more than the rest of the reflection)
     if (water_fx_on(1u) && !in_reflection_pass()) {
         let drawn = water_drawn_over(world_pos);
         if (drawn >= 0) { return drawn == 1; }
-        return water_fx_under_waves(world_pos);
+        return water_fx_under_waves_noinline(world_pos);
     }
     // (past the connected regions, the void water's own level: far terrain)
     return world_pos.z < select(frame_water_air().z, camera_water_level(), in_water_area(world_pos.xy));
@@ -4443,7 +4443,7 @@ fn water_fx_ocean_tap(q:vec2<f32>,row:i32)->vec4<f32> {
 // written before the scene): 1 behind the water, 0 in front of it, -1 not
 // known here (a reflection, no water drawn at that pixel, a pixel the
 // water is kept out of, off the screen). The surface itself decides, to the
-// pixel: by the waves' shape worked out again here (water_fx_under_waves),
+// pixel: by the waves' shape worked out again here (water_fx_under_waves_noinline),
 // the shore just above a trough's waterline took the water's fog, dark
 // and without the weather's, and the bed just under it the weather's, a
 // pale band through the water, at every shore in a high sea (the human,
@@ -4495,7 +4495,9 @@ fn water_drawn_distance(uv: vec2<f32>, d: vec3<f32>) -> f32 {
 // (By water_surface_z, damped in the shallows where the mesh is not, one
 // step back, or with no margin, a band or a seam of shore between the two
 // kept the water's fog and none of the weather's.)
-fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
+// (`_noinline`: our naga keeps it a call on Metal. Apple's shader compiler
+// crashed on some of the scene's fragments with this code in them.)
+fn water_fx_under_waves_noinline(world_pos: vec3<f32>) -> bool {
     let still = water_fx_bed(world_pos.xy).y;
     let reach = max(water_fx.sea.wind.w, 0.05);
     if (world_pos.z >= still + reach) { return false; }

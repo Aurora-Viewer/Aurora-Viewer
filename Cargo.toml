@@ -94,7 +94,7 @@ unsafe_op_in_unsafe_fn = "warn"
 too_many_arguments = "allow"
 type_complexity = "allow"
 
-# wgpu 30.0.2 with eight commits on top, from the organisation's fork
+# wgpu 30.0.2 with nine commits on top, from the organisation's fork
 # `Aurora-Viewer/wgpu`, branch `aurora/v30.0.2-blas-update`, pinned by
 # `rev` (never delete or rewrite it, nor `aurora/v30.0.2-acquire-fence` and
 # the older `aurora/v30.0.1-*` branches that earlier builds pin):
@@ -122,18 +122,23 @@ type_complexity = "allow"
 #   window outside the viewer's makes them through the system's loader,
 #   past Streamline's interposer, whose frame generation supports one
 #   swapchain (dlss.rs `swapchains_past_streamline`, #5344); not upstream.
+# - naga's MSL writer writes a function whose name ends in `_noinline` with
+#   `__attribute__((noinline))` (Aurora-Viewer/wgpu#4): inlined into the
+#   scene's fragments, the wind's waves (common.wgsl
+#   `water_fx_under_waves_noinline`) made Apple's shader compiler crash on
+#   them (#6308); not upstream.
 # The whole family comes from it, so the crates keep sharing one
 # `wgpu-types` and one `naga`. Drop each commit with the release that
 # carries it, and this section once none is left.
 [patch.crates-io]
-naga = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-naga-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core-deps-apple = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core-deps-emscripten = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core-deps-wasm = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-core-deps-windows-linux-android = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-hal = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-naga-bridge = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
-wgpu-types = { git = "https://github.com/Aurora-Viewer/wgpu", rev = "ef2cadb6458c01a9e8c6416762559419f6c85143" }
+naga = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+naga-types = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-apple = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-emscripten = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-wasm = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-core-deps-windows-linux-android = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-hal = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-naga-bridge = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
+wgpu-types = { git = "https://github.com/PumpkinSpicePanda/wgpu", rev = "ce9908adca12cd13ceed2e7525de5e267c732b15" }
