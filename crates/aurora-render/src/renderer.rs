@@ -20803,7 +20803,7 @@ impl Backend {
             match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
                 Ok((commands, generated)) => {
                     fg_ran = true;
-                    fg.runs += 1;
+                    fg.ran();
                     fg.generated += u64::from(generated);
                     fg_generated = generated;
                     if fg.runs == 1 || fg.runs.is_multiple_of(600) {
@@ -20838,9 +20838,10 @@ impl Backend {
                     fg_cmds.push(commands);
                 }
                 Err(e) => {
-                    fg.broken();
-                    if fg.runs == 0 || fg.runs.is_multiple_of(600) {
-                        log::error!("DLSS frame generation failed after {} runs: {e}", fg.runs);
+                    // (the first of a run of failures, then one in 600:
+                    // `runs` does not move while it fails)
+                    if let Some(n) = fg.failed() {
+                        log::error!("DLSS frame generation failed after {} runs ({n} in a row): {e}", fg.runs);
                     }
                 }
             }

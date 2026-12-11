@@ -1248,8 +1248,12 @@ fn selected_messages_copy_from_the_menu_even_after_eviction() {
                     line("Jane", JANE, ChatKind::Im, "first selected message"),
                     line("Bob", BOB, ChatKind::Im, "second selected message"),
                 ];
-                // a drag's copy: the texts, never the times and names (#5416)
-                let expected = messages.iter().map(|l| l.text.to_string()).collect::<Vec<_>>().join("\n");
+                // a drag from the first message's first letter: its text
+                // alone; the second one with the time and name the drag
+                // crosses to reach it, as Firestorm's transcript copies them
+                let second = &messages[1];
+                let name = super::sender_name(&h.world, "", second);
+                let expected = format!("{}\n{}{}", messages[0].text, super::copy_prefix(second, &name), second.text);
                 if let Some(id) = conversation {
                     h.world.social.session_mut(id).lines = messages.into();
                 } else {
