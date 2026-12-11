@@ -1,0 +1,193 @@
+//! The second copy of one chat session message, arriving by the other path
+//! (#6319). A group chat that Aurora rejoined at login
+//! (IM_SESSION_GROUP_START, "Reopen conversations at login") can later
+//! receive a ChatterBoxInvitation from the grid that carries a message
+//! which also arrives as a regular IM_SESSION_SEND. The Second Life viewer
+//! shows whatever comes by both paths (LLViewerChatterBoxInvitation::post
+//! and the IM_SESSION_SEND case of LLIMProcessing::processNewMessage both
+//! call LLIMMgr::addMessage), and neither Firestorm nor Alchemy filters
+//! live copies: they only drop server history lines already shown
+//! (LLIMSession::addMessagesFromServerHistory). The grid seldom sends both
+//! to them because only Aurora rejoins group chats at login (Firestorm's
+//! FSRestoreOpenIMs reopens private IMs only).
+//!
+//! Aurora drops the later copy only when the two copies came by different
+//! paths, carry the same sender (UUID, never the name, which the paths can
+//! write differently) and the same trimmed text, and arrive within
+//! [`WINDOW`] of each other. Each earlier copy matches at most one later
+//! copy. A message sent twice comes by the same path twice, so it is always
+//! kept. Offline copies and the invitation that opens a session are never
+//! recorded (`World::on_session_invite`), so a chat opened by its invitation
+//! behaves as before.
+
+use std::time::{Duration, Instant};
+use uuid::Uuid;
+
+/// How far apart the two copies of one message may arrive. The copies seen
+/// on the grid came within the same second or so; 10 s leaves room for a
+/// slow event queue poll without merging a resident's later repeat.
+pub const WINDOW: Duration = Duration::from_secs(10);
+
+/// The path a session message came by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Path {
+    /// A ChatterBoxInvitation on the event queue.
+    Invitation,
+    /// An ImprovedInstantMessage (IM_SESSION_SEND, or IM_SESSION_INVITE
+    /// over UDP).
+    Im,
+}
+
+impl Path {
+    pub fn name(self) -> &'static str {
+        match self {
+            Path::Invitation => "invitation",
+            Path::Im => "IM_SESSION_SEND",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Arrival {
+    path: Path,
+    sender: Uuid,
+    text: String,
+    at: Instant,
+    /// Already matched by a copy from the other path.
+    matched: bool,
+}
+
+/// The recent messages of one session, by the path they came by.
+#[derive(Debug, Clone, Default)]
+pub struct Echoes {
+    recent: Vec<Arrival>,
+}
+
+/// A copy dropped: the path of the copy it repeats and how much later it came.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Echo {
+    pub first: Path,
+    pub gap: Duration,
+}
+
+impl Echoes {
+    /// A message arrives by `path` at `now`. `Some` when it repeats one that
+    /// came by the other path within [`WINDOW`]: that copy is shown, this one
+    /// is dropped. Otherwise it is recorded and `None` is returned.
+    pub fn arrive(&mut self, path: Path, sender: Uuid, text: &str, now: Instant) -> Option<Echo> {
+        self.recent.retain(|a| now.saturating_duration_since(a.at) <= WINDOW);
+        let text = text.trim();
+        let found = self
+            .recent
+            .iter_mut()
+            .find(|a| !a.matched && a.path != path && a.sender == sender && a.text == text);
+        if let Some(a) = found {
+            a.matched = true;
+            return Some(Echo {
+                first: a.path,
+                gap: now.saturating_duration_since(a.at),
+            });
+        }
+        self.recent.push(Arrival {
+            path,
+            sender,
+            text: text.to_owned(),
+            at: now,
+            matched: false,
+        });
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TESS: Uuid = Uuid::from_u128(7);
+    const ROB: Uuid = Uuid::from_u128(8);
+
+    #[test]
+    fn the_copy_from_the_other_path_is_dropped_in_either_order() {
+        let t = Instant::now();
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Invitation, TESS, "hello", t), None);
+        let echo = e.arrive(Path::Im, TESS, " hello ", t + Duration::from_millis(300));
+        assert_eq!(
+            echo,
+            Some(Echo {
+                first: Path::Invitation,
+                gap: Duration::from_millis(300)
+            })
+        );
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Im, TESS, "hello", t), None);
+        assert_eq!(
+            e.arrive(Path::Invitation, TESS, "hello", t + Duration::from_secs(2))
+                .map(|e| e.first),
+            Some(Path::Im)
+        );
+    }
+
+    #[test]
+    fn a_message_sent_twice_is_kept_back_to_back_seconds_apart_and_later() {
+        let t = Instant::now();
+        for gap in [Duration::ZERO, Duration::from_secs(3), Duration::from_secs(60)] {
+            let mut e = Echoes::default();
+            assert_eq!(e.arrive(Path::Im, TESS, "again", t), None);
+            assert_eq!(e.arrive(Path::Im, TESS, "again", t + gap), None, "{gap:?}");
+            assert_eq!(e.arrive(Path::Im, TESS, "again", t + gap * 2), None, "{gap:?}");
+        }
+    }
+
+    #[test]
+    fn each_copy_matches_once_so_a_repeat_after_the_echo_is_kept() {
+        let t = Instant::now();
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Invitation, TESS, "again", t), None);
+        assert!(e.arrive(Path::Im, TESS, "again", t).is_some(), "the echo");
+        assert_eq!(e.arrive(Path::Im, TESS, "again", t + Duration::from_secs(1)), None, "sent again");
+        // two sent, the invitation's copy last: one dropped, both shown
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Im, TESS, "again", t), None);
+        assert_eq!(e.arrive(Path::Im, TESS, "again", t), None);
+        assert!(e.arrive(Path::Invitation, TESS, "again", t).is_some());
+        assert!(e.arrive(Path::Invitation, TESS, "again", t).is_some(), "the second one's echo");
+        assert_eq!(
+            e.arrive(Path::Invitation, TESS, "again", t),
+            None,
+            "a fifth copy is a third message"
+        );
+    }
+
+    /// A busy chat over a long session: only the last few seconds are kept.
+    #[test]
+    fn only_the_messages_of_the_window_are_kept() {
+        let t = Instant::now();
+        let mut e = Echoes::default();
+        for i in 0..1000u64 {
+            e.arrive(Path::Im, TESS, &format!("line {i}"), t + Duration::from_secs(i));
+        }
+        assert_eq!(e.recent.len(), WINDOW.as_secs() as usize + 1, "the last 10 s, both ends included");
+        e.arrive(Path::Im, ROB, "later", t + Duration::from_secs(5000));
+        assert_eq!(e.recent.len(), 1);
+    }
+
+    #[test]
+    fn other_senders_other_texts_or_a_late_copy_are_not_echoes() {
+        let t = Instant::now();
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Invitation, TESS, "hi all", t), None);
+        assert_eq!(e.arrive(Path::Im, ROB, "hi all", t), None, "another sender");
+        assert_eq!(e.arrive(Path::Im, TESS, "hi all!", t), None, "another text");
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Invitation, TESS, "hi", t), None);
+        assert_eq!(
+            e.arrive(Path::Im, TESS, "hi", t + WINDOW + Duration::from_millis(1)),
+            None,
+            "too late"
+        );
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Invitation, TESS, "hi", t), None);
+        assert!(e.arrive(Path::Im, TESS, "hi", t + WINDOW).is_some(), "at the window's edge");
+    }
+}
