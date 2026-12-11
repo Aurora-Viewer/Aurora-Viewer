@@ -13104,7 +13104,7 @@ impl App {
                 self.settings.draw_distance
             };
             self.scene.synchronize_animations = self.settings.synchronize_animations;
-            self.scene.match_walk_speed = self.settings.match_walk_speed;
+            self.scene.walk_speed_match = self.settings.walk_speed_match;
             self.scene.ground_avatar_feet = self.settings.ground_avatar_feet;
             self.scene.ground_feet_while_moving = self.settings.ground_feet_while_moving;
             self.scene.ground_feet_max_height = self.settings.ground_feet_max_height;

@@ -42,6 +42,7 @@ mod pointing;
 use super::default_motions;
 use super::fetch_priority::urgent;
 use super::jobs::Jobs;
+use crate::settings::WalkSpeedMatch;
 use crate::world::PlayingAnimation;
 use aurora_assets::{Animation, Skeleton};
 use aurora_net::{FetchRequest, FetchResult, Fetcher, Lane};
@@ -666,10 +667,10 @@ pub struct Controller {
     /// The avatar's horizontal velocity in its own frame (+X ahead), for
     /// walk speed matching (gait.rs); None when unknown.
     pub(super) gait_velocity: Option<Vec3>,
-    /// Match the pace of any walking loop, an animation override's
-    /// included, not only the built-in walk, run and crouch-walk
+    /// How a walking loop other than the built-in walk, run and
+    /// crouch-walk (an animation override's) matches its pace
     /// (Preferences › Aurora › Animations).
-    pub(super) gait_overrides: bool,
+    pub(super) gait_overrides: WalkSpeedMatch,
     /// The animation-clock time walk speed matching last stepped.
     gait_last: Option<Instant>,
     pub(super) ground: Option<grounding::Frame>,
@@ -1108,7 +1109,8 @@ impl Controller {
     /// the difference from the clock. The built-in walk, run and crouch-walk
     /// (AGENT_WALK_ANIMS, by their signalled UUID) always match, within the
     /// Second Life viewer's 1.5; any other walking loop, an override's,
-    /// only with `gait_overrides`, within Aurora's limit. Edits, previews,
+    /// as `gait_overrides` says: never faster than authored, or within
+    /// Aurora's limit. Edits, previews,
     /// the poser and sits keep the authored pace.
     fn match_gait(&mut self, animation_now: Instant) {
         // MAX_TIME_DELTA is 2 s; a quarter keeps a hitch from jumping a step
@@ -1123,12 +1125,14 @@ impl Controller {
             let Some(natural) = m.anim.gait else {
                 continue;
             };
-            let built_in = default_motions::walk_adjusted(m.id);
-            let ground = if built_in || self.gait_overrides { ground } else { None };
-            let max = if built_in {
-                gait::BUILT_IN_RATE_MAX
+            let (ground, max) = if default_motions::walk_adjusted(m.id) {
+                (ground, gait::BUILT_IN_RATE_MAX)
             } else {
-                gait::OVERRIDE_RATE_MAX
+                match self.gait_overrides {
+                    WalkSpeedMatch::Off => (None, 1.0),
+                    WalkSpeedMatch::OwnPace => (ground, 1.0),
+                    WalkSpeedMatch::Full => (ground, gait::OVERRIDE_RATE_MAX),
+                }
             };
             let (magnitude, rate) = gait::step(m.gait_rate, ground, natural, max, dt);
             m.gait_rate = magnitude;

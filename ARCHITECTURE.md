@@ -2938,8 +2938,9 @@ upright). `Controller::match_gait` then eases each motion's rate towards
 ground speed over that pace every frame (the ground speed measured from where the avatar is drawn, `GroundTrack`, since the simulator's velocity misses a braked crawl and our predicted movement) and keeps the difference as a loop
 phase (`Motion::gait_phase`), read by `Motion::local_time`. The built-in
 walk, run and crouch-walk always match (within 1.5, as the Second Life
-viewer); any other walking loop, an animation override's, only with
-`Settings::match_walk_speed` (within 2).
+viewer); any other walking loop, an animation override's, as
+`Settings::walk_speed_match` says (`WalkSpeedMatch`: off, never faster than
+authored, or within 2).
 
 Object and attachment menus offer Object information immediately after Script
 information, without a preference. `world/bridge/services.rs` correlates these

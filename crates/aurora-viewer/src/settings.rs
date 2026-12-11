@@ -379,6 +379,25 @@ impl PresencePosition {
     }
 }
 
+/// How an animation override's walks and runs follow the avatar's ground
+/// speed (Preferences › Aurora › Animations, scene/anim/gait.rs). The
+/// built-in walk, run and crouch-walk match whatever this says, as the
+/// Second Life viewer's do.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum WalkSpeedMatch {
+    /// Authored pace, as the reference viewers play an override.
+    Off,
+    /// Slower when the avatar moves slower than the walk's pace (easing in
+    /// from a stop, a braked crawl), reversed walking backward, never faster
+    /// than authored: the simulator's quicker walk keeps the AO's own
+    /// cadence.
+    #[default]
+    OwnPace,
+    /// Also faster, up to `OVERRIDE_RATE_MAX`, to keep up with the
+    /// simulator's walk.
+    Full,
+}
+
 /// How the world map lays out its controls: over a map filling the window
 /// (the default), or in Firestorm's side panel next to the map (the legacy
 /// style, Preferences › Aurora).
@@ -1748,11 +1767,11 @@ pub struct Settings {
     /// elapsed time, including late loading and edit release. Off by default:
     /// the Legacy Viewer starts at asset activation and suspends during edits.
     pub synchronize_animations: bool,
-    /// Preferences › Aurora › Animations: an animation override's walk or
-    /// run plays faster or slower with the avatar's ground speed so that its
-    /// feet do not slide (scene/anim/gait.rs), as the Second Life viewer
-    /// does for its own walk only. On by default.
-    pub match_walk_speed: bool,
+    /// Preferences › Aurora › Animations: how an animation override's walk
+    /// or run follows the avatar's ground speed so that its feet slide less
+    /// (scene/anim/gait.rs), as the Second Life viewer does for its own walk
+    /// only. Up to its own pace by default.
+    pub walk_speed_match: WalkSpeedMatch,
     /// Preferences › Aurora › Behavior: make, wear and use the Aurora bridge
     /// (`world/bridge.rs`). On by default, as the Legacy Viewer's UseLSLBridge.
     pub use_bridge: bool,
@@ -3238,7 +3257,7 @@ impl Default for Settings {
             classic_hover_tips: false,
             predict_own_motion: false,
             synchronize_animations: false,
-            match_walk_speed: true,
+            walk_speed_match: WalkSpeedMatch::default(),
             use_bridge: true,
             sort_received_items: false,
             received_items_since: 0,

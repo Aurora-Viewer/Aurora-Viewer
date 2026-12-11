@@ -364,6 +364,10 @@ mod tests {
         // standing still returns to the authored pace
         assert!((settle(None, 2.0) - 1.0).abs() < 1e-3);
         assert!((settle(ahead(0.05), 2.0) - 1.0).abs() < 1e-3);
+        // up to own pace (limit 1): slows and reverses, never speeds up
+        assert!((settle(ahead(0.7), 1.0) - 0.5).abs() < 1e-3);
+        assert!((settle(ahead(3.2), 1.0) - 1.0).abs() < 1e-3);
+        assert!((settle(ahead(-3.2), 1.0) + 1.0).abs() < 1e-3);
     }
 
     #[test]
