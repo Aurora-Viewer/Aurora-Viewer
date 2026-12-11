@@ -757,7 +757,7 @@ struct Metrics {
     /// Width of the "+2" of the badges that do not fit.
     more: f32,
     dist: f32,
-    /// Width of the time since the arrival; none in the compact rows.
+    /// Width of the time since the arrival (Columns › Seen for).
     seen: f32,
     /// One quick action's button.
     button: Vec2,
@@ -773,7 +773,10 @@ const fn metrics(compact: bool) -> Metrics {
             gap: 4.0,
             more: 20.0,
             dist: COMPACT_DIST_W,
-            seen: 0.0,
+            // the column Firestorm's radar shows whenever it is on (#4941):
+            // the compact rows carry it too, dropped before the name
+            // shrinks, as the age is
+            seen: SEEN_W,
             button: Vec2::new(24.0, 20.0),
             names_min: 48.0,
         }
@@ -1023,11 +1026,7 @@ fn paint_rich(
         paint_age(ui, p, age, text, young, 12.0);
     }
     if let Some(seen) = end.seen {
-        let galley = ui
-            .painter()
-            .layout_no_wrap(seen_text(row.seen), FontId::proportional(11.0), p.muted_dim);
-        let left = seen.right() - galley.size().x;
-        crate::ui::widgets::paint_row_text(ui.painter(), galley, left, seen.center().y, p.muted_dim);
+        paint_seen(ui, p, seen, row.seen, 11.0);
     }
     // Keep the normal name layout underneath the hover controls.
     let width = (end.names_right - left).max(0.0);
@@ -1069,6 +1068,16 @@ fn paint_rich(
         hover_actions(ui, p, world, st, row, *pill, cells, &quick_actions(world, row), actions);
     }
     tip.or_else(|| (cut && pointer.is_some_and(|at| at.x >= left && at.x <= left + width)).then(|| row.name.clone()))
+}
+
+/// The time since the arrival (FSRadar's Seen column), `size` points
+/// high, against the right of its `cell`.
+fn paint_seen(ui: &egui::Ui, p: &Palette, cell: Rect, seconds: f64, size: f32) {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(seen_text(seconds), FontId::proportional(size), p.muted_dim);
+    let left = cell.right() - galley.size().x;
+    crate::ui::widgets::paint_row_text(ui.painter(), galley, left, cell.center().y, p.muted_dim);
 }
 
 /// Points a member of the Aurora team's tag takes after a name `font`
@@ -1124,6 +1133,9 @@ fn paint_compact(
     }
     if let (Some(age), Some((text, young))) = (end.age, age_text(row, data.settings)) {
         paint_age(ui, p, age, text, young, 11.0);
+    }
+    if let Some(seen) = end.seen {
+        paint_seen(ui, p, seen, row.seen, 10.5);
     }
     let width = (end.names_right - left).max(0.0);
     let name_color = if data.settings.color_names {
@@ -1499,6 +1511,17 @@ mod tests {
         );
         assert!(layout.age.is_some());
         assert!(layout.seen.is_none(), "Seen column bit is off");
+        // #4941: the compact rows follow Columns › Seen for as the rich ones do
+        for compact in [false, true] {
+            let row = Rect::from_min_size(Pos2::ZERO, Vec2::new(360.0, if compact { COMPACT_H } else { RICH_H }));
+            for seen in [false, true] {
+                let end = right_end(row, names_left(row, compact), 2, None, compact, 0.0, seen, true);
+                assert_eq!(end.seen.is_some(), seen, "compact {compact}, Seen {seen}");
+                if let (Some(cell), Some(age)) = (end.seen, end.age) {
+                    assert!(cell.right() <= age.left(), "the time sits left of the age");
+                }
+            }
+        }
     }
 
     #[test]

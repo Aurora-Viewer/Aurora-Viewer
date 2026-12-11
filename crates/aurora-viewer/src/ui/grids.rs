@@ -35,8 +35,10 @@ pub fn request_open(ctx: &Context) {
     ctx.request_repaint();
 }
 
-/// Shared by the old login form and the account cards, retaining a manually typed URI.
-pub fn selector(ui: &mut egui::Ui, catalogue: &[Grid], uri: &mut String) {
+/// Shared by the old login form and the account cards, retaining a manually
+/// typed URI. The account cards name it with an icon (`lead`) instead of a
+/// label beside it.
+pub fn selector(ui: &mut egui::Ui, catalogue: &[Grid], uri: &mut String, lead: Option<&crate::ui::login::MenuLead>) {
     let selected_uri = grids::service(uri).ok();
     let selected = match crate::login_accounts::grid(uri) {
         crate::settings::GridChoice::SecondLife => "Second Life",
@@ -47,20 +49,22 @@ pub fn selector(ui: &mut egui::Ui, catalogue: &[Grid], uri: &mut String) {
             .map_or(aurora_i18n::tr!("grids-custom"), |grid| grid.name.as_str()),
     }
     .to_owned();
-    egui::ComboBox::from_id_salt(ui.scope_id().with("grid_catalogue"))
+    let combo = egui::ComboBox::from_id_salt(ui.scope_id().with("grid_catalogue"))
         .width(ui.available_width())
-        .truncate()
-        .selected_text(selected)
-        .show_ui(ui, |ui| {
-            ui.selectable_value(uri, aurora_net::login::SL_MAIN_GRID.to_owned(), "Second Life");
-            ui.selectable_value(uri, aurora_net::login::SL_BETA_GRID.to_owned(), "Aditi");
-            for grid in catalogue {
-                ui.selectable_value(uri, grid.login.clone(), &grid.name);
-            }
-            if ui.button(aurora_i18n::tr!("grids-manage")).clicked() {
-                request_open(ui.ctx());
-            }
-        });
+        .truncate();
+    let shown = crate::ui::login::MenuLead::selected_text(lead, combo, selected).show_ui(ui, |ui| {
+        ui.selectable_value(uri, aurora_net::login::SL_MAIN_GRID.to_owned(), "Second Life");
+        ui.selectable_value(uri, aurora_net::login::SL_BETA_GRID.to_owned(), "Aditi");
+        for grid in catalogue {
+            ui.selectable_value(uri, grid.login.clone(), &grid.name);
+        }
+        if ui.button(aurora_i18n::tr!("grids-manage")).clicked() {
+            request_open(ui.ctx());
+        }
+    });
+    if let Some(lead) = lead {
+        lead.name(ui, shown.response, None);
+    }
 }
 
 #[derive(Default)]
@@ -375,7 +379,7 @@ impl Manager {
             let mut answer = None;
             let modal = widgets::Modal::new(egui::Id::unique("remove_grid")).show(ctx, |ui| {
                 ui.set_width(360.0);
-                ui.label(aurora_i18n::tr!("grids-remove-question", name = name));
+                crate::ui::widgets::dialog_text(ui, aurora_i18n::tr!("grids-remove-question", name = name));
                 ui.horizontal(|ui| {
                     if ui
                         .add_enabled_ui(can_edit, |ui| {

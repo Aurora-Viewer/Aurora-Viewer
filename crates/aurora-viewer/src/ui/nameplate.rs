@@ -906,7 +906,7 @@ pub struct Plates {
     waiting: Vec<Uuid>,
     /// Preferences › Aurora › "Full plates for friends only".
     pub friends_only_full: bool,
-    /// Preferences › Avatars › "Tint friends' plates": the friends' color
+    /// Preferences › Avatars › "Tint friends’ plates": the friends' color
     /// of Preferences › Colors, read each frame so a new color shows at once.
     pub friend_tint: bool,
     /// Preferences › Aurora › "Expand a plate on hover".

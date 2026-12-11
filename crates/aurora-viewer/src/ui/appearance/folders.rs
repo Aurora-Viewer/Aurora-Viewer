@@ -291,7 +291,10 @@ pub(super) fn dialogs(ctx: &egui::Context, p: &Palette, world: &World, st: &mut 
                 .iter()
                 .find(|e| e.id == *id)
                 .map_or(0, |e| e.outfits);
-            ui.label(aurora_i18n::tr!("ui-appearance-folders-delete-confirm", name = name, count = count));
+            crate::ui::widgets::dialog_text(
+                ui,
+                aurora_i18n::tr!("ui-appearance-folders-delete-confirm", name = name, count = count),
+            );
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {

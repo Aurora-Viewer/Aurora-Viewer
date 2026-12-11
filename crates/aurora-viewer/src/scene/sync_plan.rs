@@ -260,6 +260,14 @@ pub(super) struct SyncCtx<'a> {
     lod_factor: f32,
     tree_lod_factor: f32,
     fov_y: f32,
+    /// `Scene::lod_repair` and `lod_lighten`: which variant of a mesh
+    /// level is drawn.
+    lod_repair: bool,
+    lod_lighten: bool,
+    /// `Scene::worn_near`.
+    worn_near: Option<f32>,
+    /// A level is kept within the margin of lod_fade.rs (its setting).
+    lod_margin: bool,
     mesh_lod_overrides: &'a HashMap<crate::world::objects::ObjKey, u8>,
     mesh_lod_resets: &'a HashMap<crate::world::objects::ObjKey, super::mesh_inspection::LodReset>,
     surface_hidden: &'a std::collections::HashSet<usize>,
@@ -280,10 +288,18 @@ impl SyncCtx<'_> {
     /// animated object's animated box, anim_box.rs), other volumes the
     /// LOD-biased scale (LLVolume::mLODScaleBias).
     pub(super) fn lod_metrics(&self, idx: usize, o: &Object, pos: Vec3) -> (f32, f32) {
+        let (radius, distance, _) = self.lod_frame(idx, o, pos);
+        (radius, distance)
+    }
+
+    /// `lod_metrics`, and whether the object is a rigged mesh worn by an
+    /// avatar: its level comes from the avatar (`scene::worn_far`,
+    /// `MeshStreamer::mark_worn`).
+    pub(super) fn lod_frame(&self, idx: usize, o: &Object, pos: Vec3) -> (f32, f32, bool) {
         let world = self.world;
         let eye = self.eye;
         if let Some(radius) = super::plants::tree_lod_radius(o) {
-            return (radius, pos.distance(eye));
+            return (radius, pos.distance(eye), false);
         }
         if o.visual_volume().is_mesh() {
             let rigged = o
@@ -299,7 +315,8 @@ impl SyncCtx<'_> {
                 if !ow.is_avatar()
                     && let Some(b) = self.anim_boxes.get(&owner_id)
                 {
-                    return b.lod_metrics(eye);
+                    let (radius, distance) = b.lod_metrics(eye);
+                    return (radius, distance, false);
                 }
                 // avatars: diagonal of the animated extents
                 let radius = if ow.is_avatar() {
@@ -307,14 +324,42 @@ impl SyncCtx<'_> {
                 } else {
                     (ow.visual_scale_at(self.now).length() * 0.5).max(0.5)
                 };
-                return (radius, op.distance(eye));
+                return (radius, op.distance(eye), ow.is_avatar());
             }
-            return ((o.visual_scale_at(self.now) * 0.5).length(), pos.distance(eye));
+            return ((o.visual_scale_at(self.now) * 0.5).length(), pos.distance(eye), false);
         }
         (
             (lod_scale_bias(&o.visual_volume()) * o.visual_scale_at(self.now)).length(),
             pos.distance(eye),
+            false,
         )
+    }
+
+    /// The detail level of object `idx` at this size and distance
+    /// (`object_lod`): the Second Life viewer's, kept within the margin of
+    /// lod_fade.rs while its setting is on (from the level the object asked
+    /// for last, `ObjGpu::level`).
+    pub(super) fn level_for(&self, idx: usize, o: &Object, radius: f32, distance: f32) -> u8 {
+        let shown = if self.lod_margin {
+            self.gpu.get(idx).and_then(ObjGpu::level)
+        } else {
+            None
+        };
+        super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y, shown)
+    }
+
+    /// The lighter version of its high level object `idx` draws at this
+    /// size and distance (`scene::high_band`), kept within the margin of
+    /// lod_fade.rs while its setting is on, as `level_for` keeps a level:
+    /// a finer version at once, a coarser one only once the object is
+    /// smaller by the margin than where it starts.
+    pub(super) fn band_for(&self, idx: usize, radius: f32, distance: f32, worn: bool) -> u8 {
+        let band = |distance| super::high_band(radius, distance, self.lod_factor, self.fov_y, worn, self.worn_near);
+        let raw = band(distance);
+        match self.gpu.get(idx).and_then(ObjGpu::high_variant).filter(|_| self.lod_margin) {
+            Some(shown) if raw > shown => band(distance / (1.0 + super::lod_fade::MARGIN)).clamp(shown, raw),
+            _ => raw,
+        }
     }
 
     /// What the debug overlay shows of the detail level of object `idx`
@@ -328,15 +373,7 @@ impl SyncCtx<'_> {
         }
         let (pos, _, _) = self.transform(idx)?;
         let (radius, distance) = self.lod_metrics(idx, o, pos);
-        let level = |key: Option<GeomKey>| match key? {
-            GeomKey::Prim { lod, .. }
-            | GeomKey::Flexible { lod, .. }
-            | GeomKey::Sculpt { lod, .. }
-            | GeomKey::SculptPlaceholder { lod, .. }
-            | GeomKey::Mesh { lod, .. }
-            | GeomKey::Tree { lod, .. } => Some(lod),
-            GeomKey::Grass { .. } | GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => None,
-        };
+        let level = |key: Option<GeomKey>| key?.level();
         Some(LodInfo {
             at: g.center,
             bounds: g.radius,
@@ -346,7 +383,7 @@ impl SyncCtx<'_> {
                 self.mesh_lod_resets,
                 o,
                 false,
-                super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y),
+                self.level_for(idx, o, radius, distance),
             ),
             radius,
             distance,
@@ -489,15 +526,28 @@ impl SyncCtx<'_> {
             return Some(None);
         }
         let (pos, _, hud) = self.transform(idx)?;
-        let (radius, distance) = self.lod_metrics(idx, o, pos);
+        let (radius, distance, worn) = self.lod_frame(idx, o, pos);
         let lod = super::mesh_inspection::effective_lod(
             self.mesh_lod_overrides,
             self.mesh_lod_resets,
             o,
             hud,
-            super::object_lod(o, radius, distance, self.lod_factor, self.tree_lod_factor, self.fov_y),
+            self.level_for(idx, o, radius, distance),
         );
-        Some(Scene::object_geom_key(o, lod))
+        Some(self.variant(idx, o, lod, (radius, distance, worn)))
+    }
+
+    /// The geometry of the object at level `lod`, of the variant the
+    /// settings ask for at this size on screen (`Scene::mesh_variant`).
+    fn variant(&self, idx: usize, o: &Object, lod: u8, (radius, distance, worn): (f32, f32, bool)) -> Option<GeomKey> {
+        let lightened = super::mesh_inspection::high_lightened(
+            self.mesh_lod_overrides,
+            o,
+            self.lod_lighten,
+            lod,
+            self.band_for(idx, radius, distance, worn),
+        );
+        Scene::mesh_variant(self.meshes, self.lod_repair, lightened, Scene::object_geom_key(o, lod))
     }
 
     /// What this frame's sync does with an object. A transform-only update
@@ -540,15 +590,15 @@ impl SyncCtx<'_> {
             return full();
         }
         let (pos, _, hud) = xf;
-        let metrics = if hud { (0.0, 0.0) } else { self.lod_metrics(idx, o, pos) };
+        let metrics = if hud { (0.0, 0.0, false) } else { self.lod_frame(idx, o, pos) };
         let lod = super::mesh_inspection::effective_lod(
             self.mesh_lod_overrides,
             self.mesh_lod_resets,
             o,
             hud,
-            super::object_lod(o, metrics.0, metrics.1, self.lod_factor, self.tree_lod_factor, self.fov_y),
+            self.level_for(idx, o, metrics.0, metrics.1),
         );
-        let Some(key) = Scene::object_geom_key(o, lod) else {
+        let Some(key) = self.variant(idx, o, lod, metrics) else {
             return full();
         };
         if g.wanted_geom != Some(key) || g.geom != Some(key) {
@@ -584,7 +634,7 @@ impl SyncCtx<'_> {
             posed_rest: p.posed_rest,
             changed,
             clear_flags: o.render.needs_records,
-            lod: Some(metrics),
+            lod: Some((metrics.0, metrics.1)),
         })
     }
 
@@ -657,6 +707,10 @@ impl Scene {
             lod_factor: self.lod_factor,
             tree_lod_factor: self.tree_lod_factor,
             fov_y: self.fov_y,
+            lod_repair: self.lod_repair,
+            lod_lighten: self.lod_lighten,
+            worn_near: self.worn_near,
+            lod_margin: self.lod_fade.enabled,
             mesh_lod_overrides: &self.mesh_lod_overrides,
             mesh_lod_resets: &self.mesh_lod_resets,
             surface_hidden: &self.surface_hidden,

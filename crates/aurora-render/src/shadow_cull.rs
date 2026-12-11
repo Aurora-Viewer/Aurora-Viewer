@@ -3,6 +3,9 @@
 //   newview/pipeline.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/pipeline.cpp, newview/lldrawpool.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -45,13 +48,25 @@ pub mod path {
     /// cascade (`merged_from_finer`), which takes its depth from that finer
     /// map instead (shadow_merge.rs): most casters are drawn in one cascade.
     pub const MERGE: u32 = 8;
+    /// A one-sided face casts from its side turned to the light only: the
+    /// sun's, the moon's and the projectors' maps cull the faces they see
+    /// from behind, as LLPipeline::renderShadow does (GL_CULL_FACE, Second
+    /// Life viewer, indra/newview/pipeline.cpp, originally LGPL 2.1) and as
+    /// the traced shadows do (rt_shadows.rs `facing`). A dome or a backdrop
+    /// whose faces look inwards lets the sun in (#3895); a double-sided
+    /// material still casts from both its sides (LLRenderPass::pushGLTFBatch,
+    /// indra/newview/lldrawpool.cpp). Without it every face casts from both
+    /// sides, as before.
+    pub const SIDES: u32 = 16;
     pub const LEGACY: u32 = 0;
-    pub const NEW: u32 = TIGHT | DEPTH_ONLY | PIXEL_SPLITS | MERGE;
+    pub const NEW: u32 = TIGHT | DEPTH_ONLY | PIXEL_SPLITS | MERGE | SIDES;
     /// The new path with the cascades chosen as before: the image of
     /// `LEGACY` to the pixel.
     pub const VERTEX_SPLITS: u32 = TIGHT | DEPTH_ONLY;
     /// The path before `MERGE`: each cascade draws all its casters.
-    pub const SEPARATE: u32 = TIGHT | DEPTH_ONLY | PIXEL_SPLITS;
+    pub const SEPARATE: u32 = TIGHT | DEPTH_ONLY | PIXEL_SPLITS | SIDES;
+    /// The path before `SIDES`: every face casts from both its sides.
+    pub const BOTH_SIDES: u32 = TIGHT | DEPTH_ONLY | PIXEL_SPLITS | MERGE;
 }
 
 /// Paths the session goes through, one per profile period.
@@ -62,7 +77,9 @@ pub mod path {
 /// in turn, a second each, to compare them in the same session and under
 /// the same outside load; `merge` likewise `separate` one second in three
 /// (not two: work that comes back every other second would always fall on
-/// the same path).
+/// the same path); `sides` every face casting from both its sides, as
+/// before `path::SIDES`; `sides-ab` (with AURORA_PROFILE) two seconds of
+/// `sides`, then two of the new path.
 fn cycle() -> &'static [u32] {
     static CYCLE: OnceLock<Vec<u32>> = OnceLock::new();
     let profile = std::env::var_os("AURORA_PROFILE").is_some();
@@ -71,7 +88,9 @@ fn cycle() -> &'static [u32] {
         Ok("merge") if profile => vec![path::SEPARATE, path::NEW, path::NEW],
         Ok("splits") => vec![path::VERTEX_SPLITS],
         Ok("separate") => vec![path::SEPARATE],
-        Ok("" | "0" | "ab" | "merge") | Err(_) => vec![path::NEW],
+        Ok("sides") => vec![path::BOTH_SIDES],
+        Ok("sides-ab") if profile => vec![path::BOTH_SIDES, path::BOTH_SIDES, path::NEW, path::NEW],
+        Ok("" | "0" | "ab" | "merge" | "sides-ab") | Err(_) => vec![path::NEW],
         Ok(_) => vec![path::LEGACY],
     })
 }
@@ -108,6 +127,7 @@ pub fn path_name(bits: u32) -> &'static str {
         path::NEW => "new",
         path::LEGACY => "legacy",
         path::SEPARATE => "separate",
+        path::BOTH_SIDES => "both-sides",
         _ => "splits",
     }
 }

@@ -249,6 +249,9 @@ pub fn read_stitched(
         result.maintenance_needed = !matches!(scan.state, ArchiveState::Valid | ArchiveState::Absent);
         if scan.state == ArchiveState::Valid {
             archive_rows = scan.display_rows;
+            // RLVa's busy replies an archive kept before #5246 (masks.rs);
+            // the preview never holds one
+            archive_rows.retain(|row| !super::masks::rlva_reply(row, agent));
         }
     }
     let legacy = match family {

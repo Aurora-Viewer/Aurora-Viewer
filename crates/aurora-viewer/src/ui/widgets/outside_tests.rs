@@ -80,7 +80,14 @@ fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
     let p = crate::theme::Theme::default().palette();
     let name = "test tear-off gesture";
     let id = egui::Id::unique(name);
-    for (from_title, group) in [(false, None), (true, None), (true, Some(CascadeGroup::Texture))] {
+    // the last: tear-off left off in Preferences, the window slides off the
+    // screen as a Firestorm floater does and stays inside
+    for (from_title, group, tear_off) in [
+        (false, None, true),
+        (true, None, true),
+        (true, Some(CascadeGroup::Texture), true),
+        (true, None, false),
+    ] {
         let mut frames = elide_tests::Frames::new();
         let mut open = true;
         let mut body_point = egui::Pos2::ZERO;
@@ -91,6 +98,10 @@ fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
         {
             let mut draw = |ui: &mut egui::Ui| {
                 crate::ui::layout::frame(ui.ctx(), &p, false);
+                crate::ui::layout::set_window_tear_off(ui.ctx(), tear_off);
+                if !tear_off {
+                    crate::ui::layout::set_window_edges(ui.ctx(), crate::ui::layout::Edges::OPEN);
+                }
                 floater().show(ui.ctx(), &p, &mut open, |ui| {
                     body_point = ui.cursor().min + egui::vec2(35.0, 25.0);
                 });
@@ -105,6 +116,10 @@ fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
         let press = if from_title { title.center() } else { body_point };
         let mut draw = |ui: &mut egui::Ui| {
             crate::ui::layout::frame(ui.ctx(), &p, false);
+            crate::ui::layout::set_window_tear_off(ui.ctx(), tear_off);
+            if !tear_off {
+                crate::ui::layout::set_window_edges(ui.ctx(), crate::ui::layout::Edges::OPEN);
+            }
             floater().show(ui.ctx(), &p, &mut open, |_| {});
         };
         frames.run(
@@ -129,8 +144,14 @@ fn a_title_drag_reattaches_at_its_origin_without_holding_the_pointer() {
         }
         let outside = egui::pos2(frames.screen_size.x + 10.0, press.y);
         frames.run(vec![egui::Event::PointerMoved(outside)], &mut draw);
-        assert_eq!(crate::outside::wanted(&frames.ctx, id), from_title);
-        if !from_title {
+        assert_eq!(crate::outside::wanted(&frames.ctx, id), from_title && tear_off);
+        if !tear_off {
+            // still held by its title, past the right edge but its grip
+            let rect = frames.ctx.memory(|memory| memory.area_rect(id)).expect("floater kept inside");
+            assert!(rect.right() > frames.screen_size.x, "{rect:?}");
+            assert!(rect.left() < frames.screen_size.x, "{rect:?}");
+        }
+        if !(from_title && tear_off) {
             continue;
         }
 
