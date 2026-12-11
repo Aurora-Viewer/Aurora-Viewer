@@ -304,6 +304,18 @@ fn support_clearance(rest_gap: f32, load: f32, thickness: f32) -> f32 {
     load * (0.24 * (rest_gap + 0.065)).clamp(0.002, thickness)
 }
 
+// A cubic B-spline keeps both the radius and its slope continuous at the
+// sampled rings and around the azimuth seam. Its weights stay nonnegative,
+// so the reconstructed surface stays within the nearby measured bounds.
+fn body_map_spline(t: f32) -> (Vec4, Vec4) {
+    let v = 1.0 - t;
+    let t2 = t * t;
+    let v2 = v * v;
+    let weights = Vec4::new(v2 * v, 4.0 - 6.0 * t2 + 3.0 * t2 * t, 4.0 - 6.0 * v2 + 3.0 * v2 * v, t2 * t) / 6.0;
+    let slopes = 0.5 * Vec4::new(-v2, -4.0 * t + 3.0 * t2, 4.0 * v - 3.0 * v2, t2);
+    (weights, slopes)
+}
+
 impl BodySurfaceMap {
     /// Pack all 32 height slices into 32 `SkinBind` entries (1 entry per height slice):
     /// - `inverse_bind`: 16 exact 24-bit integer floats packing 32 x 12-bit radii (`0.15 mm` step).
@@ -333,6 +345,22 @@ impl BodySurfaceMap {
         })
     }
 
+    fn sample_profile(&self, slices: [usize; 4], height_w: Vec4, height_slope: Vec4, theta: f32) -> (f32, f32, f32) {
+        let bins_per_radian = BODY_MAP_ANGLES as f32 / TAU;
+        let bin = (theta + PI) * bins_per_radian - 0.5;
+        let first = bin.floor() as i32 - 1;
+        let angles: [usize; 4] = std::array::from_fn(|i| (first + i as i32).rem_euclid(BODY_MAP_ANGLES as i32) as usize);
+        let (angle_w, angle_slope) = body_map_spline(bin - bin.floor());
+        let rows = slices.map(|iz| Vec4::from_array(angles.map(|it| self.radii[iz][it])));
+        let radii = Vec4::from_array(rows.map(|row| row.dot(angle_w)));
+        let radial_slopes = Vec4::from_array(rows.map(|row| row.dot(angle_slope)));
+        (
+            radii.dot(height_w),
+            radial_slopes.dot(height_w) * bins_per_radian,
+            radii.dot(height_slope),
+        )
+    }
+
     /// Evaluate the exact fitted surface radius and smoothed outward push in skeleton space
     /// (mirrored identically by `hair_body_map_push` in `object.wgsl` and `rt_common.wgsl`).
     #[allow(clippy::too_many_arguments)]
@@ -359,12 +387,13 @@ impl BodySurfaceMap {
         }
         let fz = (sp.u * (BODY_MAP_SLICES - 1) as f32).clamp(0.0, (BODY_MAP_SLICES - 1) as f32);
         let iz0 = (fz.floor() as usize).min(BODY_MAP_SLICES - 2);
-        let iz1 = iz0 + 1;
+        let slices = [iz0.saturating_sub(1), iz0, iz0 + 1, (iz0 + 2).min(BODY_MAP_SLICES - 1)];
         let tz = (fz - iz0 as f32).clamp(0.0, 1.0);
+        let (height_w, height_slope) = body_map_spline(tz);
 
-        let cx = self.centers[iz0][0] + (self.centers[iz1][0] - self.centers[iz0][0]) * tz;
-        let cy = self.centers[iz0][1] + (self.centers[iz1][1] - self.centers[iz0][1]) * tz;
-        let r_max_local = self.slice_max_r[iz0].max(self.slice_max_r[iz1]);
+        let cx = Vec4::from_array(slices.map(|iz| self.centers[iz][0])).dot(height_w);
+        let cy = Vec4::from_array(slices.map(|iz| self.centers[iz][1])).dot(height_w);
+        let r_max_local = Vec4::from_array(slices.map(|iz| self.slice_max_r[iz])).dot(height_w);
 
         let center_p = sp.origin + sp.fwd * cx + sp.left * cy;
         let rel = p - center_p;
@@ -374,20 +403,7 @@ impl BodySurfaceMap {
         if r_cur > r_max_local + skin_margin + 0.024 {
             return Vec3::ZERO;
         }
-        let theta = dy.atan2(dx);
-        let tf = (theta + PI) * (BODY_MAP_ANGLES as f32 / TAU) - 0.5;
-        let tf_floor = tf.floor();
-        let it0 = ((tf_floor as i32) + BODY_MAP_ANGLES as i32).rem_euclid(BODY_MAP_ANGLES as i32) as usize;
-        let it1 = (it0 + 1) & (BODY_MAP_ANGLES - 1);
-        let tt = (tf - tf_floor).clamp(0.0, 1.0);
-
-        let r00 = self.radii[iz0][it0];
-        let r10 = self.radii[iz0][it1];
-        let r01 = self.radii[iz1][it0];
-        let r11 = self.radii[iz1][it1];
-        let r_z0 = r00 + (r10 - r00) * tt;
-        let r_z1 = r01 + (r11 - r01) * tt;
-        let r_surf = r_z0 + (r_z1 - r_z0) * tz;
+        let (r_surf, dr_dtheta, dr_du) = self.sample_profile(slices, height_w, height_slope, dy.atan2(dx));
         if r_surf <= 1e-4 {
             return Vec3::ZERO;
         }
@@ -401,8 +417,7 @@ impl BodySurfaceMap {
             chest_fwd
         };
         let e_t = sp.up.cross(e_r).normalize_or(sp.left);
-        let dr_dtheta = ((r10 - r00) + ((r11 - r01) - (r10 - r00)) * tz) * (BODY_MAP_ANGLES as f32 / TAU);
-        let dr_dz = (r_z1 - r_z0) * ((BODY_MAP_SLICES - 1) as f32 / spine.spine_len.max(0.25));
+        let dr_dz = dr_du * ((BODY_MAP_SLICES - 1) as f32 / spine.spine_len.max(0.25));
         let slope_t = (dr_dtheta / r_surf.max(0.04)).clamp(-0.85, 0.85);
         let slope_z = dr_dz.clamp(-0.75, 0.75);
         let n_surf = (e_r - e_t * slope_t - sp.up * slope_z).normalize_or(e_r);
@@ -410,17 +425,13 @@ impl BodySurfaceMap {
         let load = rest_pose.w * smoothstep(-0.25, 0.45, n_surf.dot(rest_pose.truncate()));
         let rest_gap = (before - center_p).dot(e_r) - r_surf;
         let clearance = skin_margin + support_clearance(rest_gap, load, 0.011);
-        let mut pen_rad = r_surf + clearance - r_cur;
-        // If a locked back strand penetrated past the spine centerline toward the front (or vice
-        // versa for a front strand), boost the inward escape magnitude so 3 iterations clear it
-        // cleanly out the proper anatomical side without warping through the body!
-        if pen_rad > -0.006 {
-            if back_lock > 0.25 && dx > 0.0 {
-                pen_rad = pen_rad.max(back_lock * dx * 1.35);
-            } else if fl > 0.25 && dx < 0.0 {
-                pen_rad = pen_rad.max(fl * (-dx) * 1.35);
-            }
-        }
+        let depth = r_surf + clearance - r_cur;
+        // Fade in the extra correction when a strand crosses onto the wrong
+        // side of the body, so touching the shell cannot trigger a jump.
+        let rear_recovery = back_lock * smoothstep(0.15, 0.35, back_lock) * dx.max(0.0);
+        let front_recovery = fl * smoothstep(0.15, 0.35, fl) * (-dx).max(0.0);
+        let recovery = 1.35 * rear_recovery.max(front_recovery);
+        let pen_rad = depth + smoothstep(0.0, 0.018, depth) * (recovery - depth).max(0.0);
         let pen_perp = pen_rad * n_surf.dot(e_r).max(0.45);
         let pen = soft_ramp(pen_perp, 0.006) * end_w;
         if pen <= 1e-5 {
@@ -839,26 +850,15 @@ fn bake_body_surface_map(
         }
     }
 
-    // 4. Gentle separable C1 smoothing (removes low-LOD facet jitter while preserving tight fit)
-    //    and exact 12-bit quantization so CPU and GPU read bit-for-bit identical surface radii.
-    let mut smooth = radii;
-    for iz in 0..BODY_MAP_SLICES {
-        for it in 0..BODY_MAP_ANGLES {
-            let a = radii[iz][(it + BODY_MAP_ANGLES - 1) & (BODY_MAP_ANGLES - 1)];
-            let b = radii[iz][it];
-            let c = radii[iz][(it + 1) & (BODY_MAP_ANGLES - 1)];
-            smooth[iz][it] = 0.15 * a + 0.70 * b + 0.15 * c;
-        }
-    }
+    // 4. Quantize once for identical CPU and GPU samples. The cubic lookup
+    // smooths across neighboring bins as it reconstructs the surface.
     let mut final_radii = [[0.0f32; BODY_MAP_ANGLES]; BODY_MAP_SLICES];
     let mut slice_max_r = [0.0f32; BODY_MAP_SLICES];
     let mut max_r = 0.0f32;
     for iz in 0..BODY_MAP_SLICES {
-        let za = iz.saturating_sub(1);
-        let zc = (iz + 1).min(BODY_MAP_SLICES - 1);
         let mut smax = 0.0f32;
         for it in 0..BODY_MAP_ANGLES {
-            let v = (0.15 * smooth[za][it] + 0.70 * smooth[iz][it] + 0.15 * smooth[zc][it]).clamp(0.022 * bs, 0.32 * bs);
+            let v = radii[iz][it].clamp(0.022 * bs, 0.32 * bs);
             let q = (v / BODY_MAP_R_STEP).round().clamp(0.0, BODY_MAP_R_MAX_Q as f32) as u32;
             let rq = q as f32 * BODY_MAP_R_STEP;
             final_radii[iz][it] = rq;
@@ -1844,6 +1844,42 @@ mod tests {
             origin: Vec3::ZERO,
             rotation: Quat::IDENTITY,
         }
+    }
+
+    #[test]
+    fn hair_body_map_radius_and_contact_slopes_cross_sample_boundaries_smoothly() {
+        let radii = std::array::from_fn(|iz| {
+            std::array::from_fn(|it| {
+                let theta = TAU * (it as f32 + 0.5) / BODY_MAP_ANGLES as f32 - PI;
+                0.09 + 0.025 * (theta * 3.0).sin() + if iz < 16 { 0.035 } else { 0.0 }
+            })
+        });
+        let map = BodySurfaceMap {
+            radii,
+            centers: [[0.0; 2]; BODY_MAP_SLICES],
+            slice_max_r: [0.15; BODY_MAP_SLICES],
+            knots: [0.25, 0.5, 0.75],
+            spine_len: 0.65,
+            max_r: 0.15,
+        };
+        let sample = |height: f32, angle: f32| {
+            let i = height.floor() as usize;
+            let (w, dw) = body_map_spline(height.fract());
+            Vec3::from(map.sample_profile([i - 1, i, i + 1, i + 2], w, dw, angle))
+        };
+        // Compare the radius and both derivatives across the sharp transition
+        // in the sampled shoulder and across each angular cell, including wrap.
+        for it in 0..BODY_MAP_ANGLES {
+            let theta = TAU * (it as f32 + 0.5) / BODY_MAP_ANGLES as f32 - PI;
+            let before = sample(15.9999, theta - 0.00001);
+            let after = sample(16.0001, theta + 0.00001);
+            assert!(before.abs_diff_eq(after, 0.0001), "{before:?} -> {after:?}");
+        }
+        assert!(sample(15.7, PI - 0.00001).abs_diff_eq(sample(15.7, -PI + 0.00001), 0.0001));
+        assert!(
+            sample(15.7, 0.1).z < -0.01,
+            "the shoulder slope should still follow the fitted surface"
+        );
     }
 
     #[test]

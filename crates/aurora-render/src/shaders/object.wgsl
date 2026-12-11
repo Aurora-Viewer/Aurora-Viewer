@@ -970,15 +970,37 @@ fn hair_torso_cap_push(
     return (n_rad + slide * (0.72 * tilt)) * push;
 }
 
-fn hair_body_map_r(bind_idx: u32, it: u32) -> f32 {
-    let word = it >> 1u;
-    let packed = u32(skin_binds[bind_idx].inverse_bind[word >> 2u][word & 3u]);
-    let q = (packed >> ((it & 1u) * 12u)) & 4095u;
-    return f32(q) * 0.00015;
+struct HairMapSpline {
+    weight: vec4<f32>,
+    slope: vec4<f32>,
+};
+
+fn hair_body_map_spline(t: f32) -> HairMapSpline {
+    let v = 1.0 - t;
+    let t2 = t * t;
+    let v2 = v * v;
+    let weight = vec4<f32>(v2 * v, 4.0 - 6.0 * t2 + 3.0 * t2 * t, 4.0 - 6.0 * v2 + 3.0 * v2 * v, t2 * t) / 6.0;
+    let slope = 0.5 * vec4<f32>(-v2, -4.0 * t + 3.0 * t2, 4.0 * v - 3.0 * v2, t2);
+    return HairMapSpline(weight, slope);
 }
 
-// Exact 32x32 spine-aligned worn-body surface map collision push (mirrored by
-// `hair_chest::BodySurfaceMap::push` on CPU and `rt_hair_body_map_push` in RT shadows).
+// Four adjacent azimuth samples span two or three packed words.
+fn hair_body_map_row(bind_idx: u32, first: u32) -> vec4<f32> {
+    let values = skin_binds[bind_idx].inverse_bind;
+    let a = first >> 1u;
+    let b = (a + 1u) & 15u;
+    let odd = (first & 1u) != 0u;
+    let c = select(b, (a + 2u) & 15u, odd);
+    let wa = u32(values[a >> 2u][a & 3u]);
+    let wb = u32(values[b >> 2u][b & 3u]);
+    let wc = u32(values[c >> 2u][c & 3u]);
+    let even_r = vec4<u32>(wa & 4095u, wa >> 12u, wb & 4095u, wb >> 12u);
+    let odd_r = vec4<u32>(wa >> 12u, wb & 4095u, wb >> 12u, wc & 4095u);
+    return vec4<f32>(select(even_r, odd_r, odd)) * 0.00015;
+}
+
+// Continuous contact radius and normals from the worn-body surface map.
+// The guide solver uses the same basis in BodySurfaceMap::push.
 fn hair_body_map_push(
     map_base: u32,
     m25: mat4x4<f32>,
@@ -1069,13 +1091,15 @@ fn hair_body_map_push(
 
     let fz = clamp(u * 31.0, 0.0, 31.0);
     let iz0 = min(u32(floor(fz)), 30u);
-    let iz1 = iz0 + 1u;
-    let tz = clamp(fz - f32(iz0), 0.0, 1.0);
-    let j0 = skin_binds[map_base + iz0].joint;
-    let j1 = skin_binds[map_base + iz1].joint;
-    let cx = mix(bitcast<f32>(j0.x), bitcast<f32>(j1.x), tz);
-    let cy = mix(bitcast<f32>(j0.y), bitcast<f32>(j1.y), tz);
-    let r_max_local = max(bitcast<f32>(j0.z), bitcast<f32>(j1.z));
+    let slices = vec4<u32>(max(iz0, 1u) - 1u, iz0, iz0 + 1u, min(iz0 + 2u, 31u)) + vec4<u32>(map_base);
+    let height = hair_body_map_spline(clamp(fz - f32(iz0), 0.0, 1.0));
+    let j0 = bitcast<vec4<f32>>(skin_binds[slices.x].joint);
+    let j1 = bitcast<vec4<f32>>(skin_binds[slices.y].joint);
+    let j2 = bitcast<vec4<f32>>(skin_binds[slices.z].joint);
+    let j3 = bitcast<vec4<f32>>(skin_binds[slices.w].joint);
+    let cx = dot(vec4<f32>(j0.x, j1.x, j2.x, j3.x), height.weight);
+    let cy = dot(vec4<f32>(j0.y, j1.y, j2.y, j3.y), height.weight);
+    let r_max_local = dot(vec4<f32>(j0.z, j1.z, j2.z, j3.z), height.weight);
 
     let center_p = origin + fwd * cx + left * cy;
     let rel = p - center_p;
@@ -1090,17 +1114,16 @@ fn hair_body_map_push(
     let theta = atan2(dy, dx);
     let tf = (theta + 3.14159265359) * 5.09295817894 - 0.5;
     let tf_floor = floor(tf);
-    let it0 = u32((i32(tf_floor) + 32) & 31);
-    let it1 = (it0 + 1u) & 31u;
-    let tt = clamp(tf - tf_floor, 0.0, 1.0);
-
-    let r00 = hair_body_map_r(map_base + iz0, it0);
-    let r10 = hair_body_map_r(map_base + iz0, it1);
-    let r01 = hair_body_map_r(map_base + iz1, it0);
-    let r11 = hair_body_map_r(map_base + iz1, it1);
-    let r_z0 = mix(r00, r10, tt);
-    let r_z1 = mix(r01, r11, tt);
-    let r_surf = mix(r_z0, r_z1, tz);
+    let first = u32((i32(tf_floor) + 31) & 31);
+    let angle = hair_body_map_spline(tf - tf_floor);
+    let rows = transpose(mat4x4<f32>(
+        hair_body_map_row(slices.x, first),
+        hair_body_map_row(slices.y, first),
+        hair_body_map_row(slices.z, first),
+        hair_body_map_row(slices.w, first),
+    ));
+    let radii = rows * angle.weight;
+    let r_surf = dot(radii, height.weight);
     if (r_surf <= 1e-4) {
         return vec3<f32>(0.0);
     }
@@ -1110,8 +1133,8 @@ fn hair_body_map_push(
     let e_r = select(fallback_er, (fwd * dx + left * dy) / max(r_cur, 1e-4), r_cur > 1e-4);
     let e_t_raw = cross(up, e_r);
     let e_t = select(left, normalize(e_t_raw), dot(e_t_raw, e_t_raw) > 1e-6);
-    let dr_dtheta = mix(r10 - r00, r11 - r01, tz) * 5.09295817894;
-    let dr_dz = (r_z1 - r_z0) * (31.0 / spine_len);
+    let dr_dtheta = dot(rows * angle.slope, height.weight) * 5.09295817894;
+    let dr_dz = dot(radii, height.slope) * (31.0 / spine_len);
     let slope_t = clamp(dr_dtheta / max(r_surf, 0.04), -0.85, 0.85);
     let slope_z = clamp(dr_dz, -0.75, 0.75);
     let n_raw = e_r - e_t * slope_t - up * slope_z;
@@ -1120,14 +1143,11 @@ fn hair_body_map_push(
     let load = rest_pose.w * smoothstep(-0.25, 0.45, dot(n_surf, rest_pose.xyz));
     let rest_gap = dot(before - center_p, e_r) - r_surf;
     let clearance = skin_margin + hair_support_clearance(rest_gap, load, 0.011);
-    var pen_rad = r_surf + clearance - r_cur;
-    if (pen_rad > -0.006) {
-        if (back_lock > 0.25 && dx > 0.0) {
-            pen_rad = max(pen_rad, back_lock * dx * 1.35);
-        } else if (fl > 0.25 && dx < 0.0) {
-            pen_rad = max(pen_rad, fl * (-dx) * 1.35);
-        }
-    }
+    let depth = r_surf + clearance - r_cur;
+    let rear_recovery = back_lock * smoothstep(0.15, 0.35, back_lock) * max(dx, 0.0);
+    let front_recovery = fl * smoothstep(0.15, 0.35, fl) * max(-dx, 0.0);
+    let recovery = 1.35 * max(rear_recovery, front_recovery);
+    let pen_rad = depth + smoothstep(0.0, 0.018, depth) * max(recovery - depth, 0.0);
     let pen_perp = pen_rad * max(dot(n_surf, e_r), 0.45);
     let pen = soft_ramp(pen_perp, 0.006) * end_w;
     if (pen <= 1e-5) {

@@ -2066,8 +2066,7 @@ impl HairPhysics {
                                 let support_up_s = to_skel.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
                                 let rest_pose_s = support_up_s.extend(self.recline);
                                 let margin = (link_r * 0.55).max(0.003);
-                                let mut best_corr = Vec3::ZERO;
-                                for u in [1.0f32, 0.55f32] {
+                                let sample_contact = |u: f32| {
                                     let sample_w = pivot_w.lerp(hit.pos, u);
                                     let p_s = to_skel.transform_point3(sample_w);
                                     let before_s = to_skel.transform_point3(pivot_w.lerp(target_tip_w, u));
@@ -2085,12 +2084,17 @@ impl HairPhysics {
                                     };
                                     let push_s =
                                         body_map.push(&spine, p_s, before_s, chest_fwd_s, escape_dir_s, at, fl, bl, rest_pose_s, margin);
-                                    let corr_w = to_world.transform_vector3(push_s);
-                                    if corr_w.length_squared() > best_corr.length_squared() {
-                                        best_corr = corr_w;
-                                    }
-                                }
-                                let corr = best_corr.clamp_length_max(0.095);
+                                    to_world.transform_vector3(push_s)
+                                };
+                                let tip = sample_contact(1.0);
+                                let middle = sample_contact(0.55);
+                                let tip_len = tip.length();
+                                let middle_len = middle.length();
+                                // A small overlap keeps the link from switching
+                                // abruptly between two similarly deep contacts.
+                                let blend_width = (0.35 * tip_len.max(middle_len)).max(1e-5);
+                                let tip_weight = smoothstep(-blend_width, blend_width, tip_len - middle_len);
+                                let corr = middle.lerp(tip, tip_weight).clamp_length_max(0.095);
                                 let body_push = corr.length();
                                 if body_push > 1e-5 {
                                     let dir = (hit.pos + corr - pivot_w).normalize_or(target_dir_w);
