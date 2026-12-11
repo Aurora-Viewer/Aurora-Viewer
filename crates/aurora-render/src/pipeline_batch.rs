@@ -1,7 +1,7 @@
 //! The scene's pipelines compiled together on worker threads
-//! (`Backend::make_pipelines`). A new build's first start finds no pipeline
-//! of its own in the cache (its identity names the build,
-//! `pipeline_cache.rs`): one after another on the making thread, the driver
+//! (`Backend::make_pipelines`). A first start, or that of a build whose
+//! shaders all changed, finds no pipeline of its own in the cache
+//! (`pipeline_cache.rs`): one after another on the making thread, the driver
 //! took 11 s for them on a fast PC, and over the 90 s an update's helper
 //! waits for the first frame on slower ones, which then rolled the update
 //! back. Drivers compile pipelines on several threads at once.
@@ -12,7 +12,7 @@
 //! [`crate::gpu_alloc::scoped_apart`] (`gpu_alloc::on_worker`): a pipeline
 //! refused at the start still makes the renderer again.
 
-use super::{PipeDesc, make_pipeline};
+use super::{PipeDesc, make_pipeline_folded};
 use std::cell::RefCell;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -22,26 +22,41 @@ use std::time::Instant;
 /// compile holds memory of its own.
 const MAX_WORKERS: usize = 12;
 
+/// The order the workers take pipelines in, from what each is compiled from
+/// (`keys`): the first of every key, then the seconds, and so on. Two of
+/// the same shaders side by side (a face's and its two-sided one) kept two
+/// workers for one's work: the driver makes the second wait for the first.
+fn order<K: PartialEq>(keys: &[K]) -> Vec<usize> {
+    let repeat = |i: &usize| keys[..*i].iter().filter(|k| **k == keys[*i]).count();
+    let mut order: Vec<usize> = (0..keys.len()).collect();
+    order.sort_by_cached_key(repeat);
+    order
+}
+
 /// A pipeline the batch will make.
 pub(super) struct Slot(usize);
 
 /// A [`PipeDesc`] whose texts outlive the closure that wrote it.
-struct Owned {
+#[derive(Clone)]
+pub(super) struct Owned {
     label: String,
     vs: String,
     fs: Option<String>,
     constants: Vec<(String, f64)>,
+    /// More constants for the fragment stage alone (pipeline_fold.rs).
+    fold: Vec<(String, f64)>,
     /// The rest of the description (its texts left empty).
     rest: PipeDesc<'static>,
 }
 
 impl Owned {
-    fn new(d: PipeDesc<'_>) -> Self {
+    pub(super) fn new(d: PipeDesc<'_>) -> Self {
         Self {
             label: d.label.to_owned(),
             vs: d.vs.to_owned(),
             fs: d.fs.map(str::to_owned),
             constants: d.constants.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+            fold: Vec::new(),
             rest: PipeDesc {
                 label: "",
                 vs: "",
@@ -51,21 +66,50 @@ impl Owned {
             },
         }
     }
+
+    /// This description with a fragment entry point no module has, which
+    /// every device refuses (`AURORA_PIPELINE_FOLD_BREAK`, pipeline_fold.rs).
+    pub(super) fn without_fragment_entry(&self) -> Self {
+        Self {
+            fs: Some("fs_absent_for_a_test".to_owned()),
+            ..self.clone()
+        }
+    }
 }
 
 struct Job<'a> {
     module: &'a wgpu::ShaderModule,
+    /// The fragment stage's module where it is not `module`
+    /// ([`Batch::add_folded`]).
+    fragment: Option<&'a wgpu::ShaderModule>,
     layout: &'a wgpu::PipelineLayout,
     desc: Owned,
 }
 
 impl Job<'_> {
+    /// What its shaders are compiled from ([`order`]).
+    fn key(&self) -> impl PartialEq + '_ {
+        let d = &self.desc;
+        (
+            std::ptr::from_ref(self.module),
+            self.fragment.map(std::ptr::from_ref),
+            &d.vs,
+            &d.fs,
+            &d.constants,
+            &d.fold,
+        )
+    }
+
     fn make(&self, device: &wgpu::Device) -> wgpu::RenderPipeline {
         let d = &self.desc;
-        let constants: Vec<(&str, f64)> = d.constants.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-        make_pipeline(
+        fn borrowed(c: &[(String, f64)]) -> Vec<(&str, f64)> {
+            c.iter().map(|(k, v)| (k.as_str(), *v)).collect()
+        }
+        let constants = borrowed(&d.constants);
+        make_pipeline_folded(
             device,
             self.module,
+            self.fragment,
             self.layout,
             PipeDesc {
                 label: &d.label,
@@ -74,6 +118,7 @@ impl Job<'_> {
                 constants: &constants,
                 ..d.rest
             },
+            &borrowed(&d.fold),
         )
     }
 }
@@ -89,8 +134,37 @@ impl<'a> Batch<'a> {
         let mut jobs = self.jobs.borrow_mut();
         jobs.push(Job {
             module,
+            fragment: None,
             layout,
             desc: Owned::new(d),
+        });
+        Slot(jobs.len() - 1)
+    }
+
+    /// A pipeline already described, made again with `fold` as constants of
+    /// its fragment stage (pipeline_fold.rs). `fragment`: that stage's
+    /// module when it has one made for these very constants
+    /// (`shader_prune::folded_module`), `module` otherwise.
+    pub(super) fn add_folded(
+        &self,
+        module: &'a wgpu::ShaderModule,
+        fragment: Option<&'a wgpu::ShaderModule>,
+        layout: &'a wgpu::PipelineLayout,
+        desc: &Owned,
+        fold: &[(&str, f64)],
+    ) -> Slot {
+        let mut jobs = self.jobs.borrow_mut();
+        jobs.push(Job {
+            module,
+            fragment,
+            layout,
+            desc: Owned {
+                // (named apart from the generic one: pipeline_fold.rs
+                // `note_gpu_error`)
+                label: super::pipeline_fold::folded_label(&desc.label),
+                fold: fold.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect(),
+                ..desc.clone()
+            },
         });
         Slot(jobs.len() - 1)
     }
@@ -109,21 +183,19 @@ impl<'a> Batch<'a> {
         // the workers take this thread's cache, its scope's on a renderer's
         // pipeline worker (pipeline_cache::enter)
         let cache = crate::pipeline_cache::capture(device);
+        let order = order(&jobs.iter().map(Job::key).collect::<Vec<_>>());
         let next = AtomicUsize::new(0);
         let mut ran = 0;
         std::thread::scope(|s| {
             for n in 0..workers {
-                let (jobs, made, next, parent, cache) = (&jobs, &made, &next, parent.as_deref(), &cache);
+                let (jobs, made, order, next, parent, cache) = (&jobs, &made, &order, &next, parent.as_deref(), &cache);
                 let spawned = std::thread::Builder::new()
                     .name(format!("aurora-pipelines-{n}"))
                     .spawn_scoped(s, move || {
                         let _cache = crate::pipeline_cache::enter(cache);
                         crate::gpu_alloc::on_worker(device, parent, || {
-                            loop {
-                                let i = next.fetch_add(1, Ordering::Relaxed);
-                                let (Some(job), Some(slot)) = (jobs.get(i), made.get(i)) else {
-                                    break;
-                                };
+                            while let Some(&i) = order.get(next.fetch_add(1, Ordering::Relaxed)) {
+                                let (job, slot) = (&jobs[i], &made[i]);
                                 let _ = slot.set(job.make(device));
                             }
                         });
@@ -164,15 +236,6 @@ impl Resolve for Slot {
     type Out = wgpu::RenderPipeline;
     fn resolve(self, done: &mut Done) -> wgpu::RenderPipeline {
         done.0[self.0].take().expect("a batch's slot is taken once, after its run")
-    }
-}
-
-/// A pipeline made outside the batch (its layout or module lived only in
-/// the closure that made it).
-impl Resolve for wgpu::RenderPipeline {
-    type Out = Self;
-    fn resolve(self, _: &mut Done) -> Self {
-        self
     }
 }
 
@@ -237,5 +300,19 @@ mod tests {
         assert!(owned.rest.unclipped_depth && !owned.rest.depth_write);
         assert_eq!(owned.rest.cull, Some(wgpu::Face::Back));
         assert_eq!(owned.rest.format, Some(wgpu::TextureFormat::Rgba16Float));
+        // (no constant of the fragment stage alone unless folded)
+        assert!(owned.fold.is_empty());
+    }
+
+    #[test]
+    fn a_pipeline_of_the_same_shaders_waits_for_the_others() {
+        // two pipelines of the same shaders side by side are one worker's
+        // work and another's wait
+        assert_eq!(order(&["opaque", "opaque", "mask", "mask", "blend"]), [0, 2, 4, 1, 3]);
+        // a third is after the second ones
+        assert_eq!(order(&[1, 1, 1, 2, 2]), [0, 3, 1, 4, 2]);
+        // nothing left out, nothing moved without a reason
+        assert_eq!(order(&[3, 1, 2]), [0, 1, 2]);
+        assert!(order::<u8>(&[]).is_empty());
     }
 }

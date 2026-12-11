@@ -225,7 +225,7 @@ pub enum FavoritesAccess {
     Dock,
 }
 
-/// What the system island shows (its right click, "Show in the island"),
+/// What the system island shows (its right click, "Show in island"),
 /// as Firestorm's status bar menu shows or hides its parts
 /// (menu_hide_navbar.xml); all shown by default.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -795,6 +795,9 @@ pub struct Settings {
     pub second_camera_framing: crate::camera::second::Framing,
     /// Fixed adjustment added to each automatic grounding estimate (metres).
     pub auto_hover_offset: f32,
+    /// Seconds our avatar takes to glide between its standing and crouching
+    /// heights (Hover Height › Crouching; 0 jumps). Aurora's own.
+    pub crouch_hover_glide: f32,
     /// None keeps the former shared hover options until the first login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) hover_height_accounts: Option<std::collections::HashMap<uuid::Uuid, hover_height::Preferences>>,
@@ -916,6 +919,8 @@ pub struct Settings {
     /// (an Aurora switch on the lists, off: the order since #812; the
     /// Legacy Viewer's lists are always by name).
     pub env_lists_by_name: bool,
+    /// The waves of enhanced water (the Aurora Weather window's "Sea").
+    pub sea: crate::weather::sea::SeaSettings,
     /// Which stars the night sky shows: the real sky over Paris (Aurora's
     /// default) or the Legacy Viewer's random stars (world/night_sky.rs).
     pub night_sky: crate::world::night_sky::NightSky,
@@ -950,17 +955,64 @@ pub struct Settings {
     pub planet_curvature: bool,
     /// The planet's radius (km), the Earth's by default.
     pub planet_radius_km: f32,
+    /// Far terrain (far_terrain/, Aurora's own): the land past the draw
+    /// distance, where Firestorm shows fog. Off by default, experimental.
+    pub far_terrain: bool,
+    /// How far it goes (km).
+    pub far_terrain_km: f32,
+    /// Light copies of the objects of the regions seen, on the far terrain
+    /// (far_terrain/objects.rs). Off by default, experimental.
+    pub far_objects: bool,
     /// GPU occlusion culling: objects hidden behind others are not drawn
     /// (Firestorm UseOcclusion, on by default). Renamed from `gpu_occlusion`
     /// (off while it cost more than it saved) so that saved settings take
     /// the new default.
     pub occlusion_culling: bool,
     pub lod_factor: f32,
+    /// A level of detail of a mesh that its creator left nearly empty, or as
+    /// heavy as the high level, is replaced by one Aurora generates from the
+    /// mesh (scene/meshes.rs, `aurora_assets::mesh_lod`). The Legacy Viewer
+    /// draws every level as uploaded. Off by default while it is marked
+    /// experimental (the human's request, 2026-12-09; it was on by default
+    /// from 2026-11-17 until then).
+    pub lod_repair: bool,
+    /// A mesh with a dense high level is drawn from a lighter version that
+    /// Aurora generates from it while the object does not fill the screen
+    /// (`scene::high_band`), and as uploaded up close. The Legacy Viewer has
+    /// one high level. Off by default while it is marked experimental, like
+    /// `lod_repair`.
+    pub lod_lighten: bool,
+    /// With `lod_lighten`, what an avatar wears is drawn as uploaded while
+    /// the avatar stands closer than `lod_worn_distance`; off, from its
+    /// lighter version at any distance (`Scene::worn_near`). Aurora's own;
+    /// on by default (the human's request, 2026-11-17).
+    pub lod_worn_original: bool,
+    /// That distance, in metres (`scene::WORN_NEAR` by default, within
+    /// `scene::WORN_NEAR_BOUNDS`).
+    pub lod_worn_distance: f32,
+    /// The test bar of these optimizations at the bottom of the screen
+    /// (app/lod_repair_bar.rs): their switches, a flash of the objects each
+    /// one changes and what each combination costs. Off by default (the
+    /// human's request, 2026-12-09); `AURORA_LOD_REPAIR_BAR=1` shows it for
+    /// a launch.
+    pub lod_test_bar: bool,
+    /// Smooth level-of-detail changes (scene/lod_fade.rs, Aurora's own): a
+    /// short dithered cross-fade from an object's old level to its new one,
+    /// and a margin before it takes a coarser one. The Second Life viewer,
+    /// Firestorm and Alchemy swap at once, with no margin. On by default;
+    /// `AURORA_LOD_FADE=0|1` overrides it for a launch.
+    pub smooth_lod: bool,
     /// RenderTreeLODFactor: the detail of Linden trees at a distance; 0 draws
     /// no tree nor grass (scene/tree_detail.rs). Preferences › Graphics
     /// "Trees", 0 to 1 (the Legacy slider starts at 0.125); the levels set
     /// 0 (Potato), 0.5 or 1 (Deluxe), as its featuretable.
     pub tree_lod_factor: f32,
+    /// Objects fade at the edge of the draw distance instead of popping
+    /// (scene/edge_fade.rs, Aurora's own: the Second Life viewer, Firestorm
+    /// and Alchemy have no such fade). On by default since version 50 (a
+    /// founder's decision, 2026-12-08); no graphics level sets it, as
+    /// `smooth_lod`.
+    pub object_fade: bool,
     /// Texture memory sized from the detected video memory (else `texture_budget_mb`).
     pub texture_budget_auto: bool,
     pub texture_budget_mb: u32,
@@ -987,11 +1039,27 @@ pub struct Settings {
     /// resized (Firestorm SnapEnabled, on).
     pub snap_windows: bool,
     /// Stops at the left, right and bottom edges of the viewer are off by
-    /// default. Windows may cross those edges with their title bars within
-    /// reach (`ui::layout::Edges`). The top edge always stops them.
+    /// default, as in Firestorm (LLFloaterView::adjustToFitScreen lets a
+    /// floater dragged by the user go partly off screen). Windows may cross
+    /// those edges with their title bars within reach (`ui::layout::Edges`).
+    /// The top edge always stops them. A file keeps the stops it holds.
     pub windows_stop_left: bool,
     pub windows_stop_right: bool,
     pub windows_stop_bottom: bool,
+    /// Which buttons the windows' title bars show, for every window and for
+    /// one kind of window (Preferences › Layout › Window title bars, and the
+    /// title bar's right-click menu; `ui::widgets::title_buttons`). Empty:
+    /// every button shown, as in Firestorm, whose FSHideHelpButtons (off)
+    /// hides the help button alone. The close cross is never hidden.
+    pub title_buttons: crate::ui::widgets::title_buttons::TitleButtons,
+    /// A window whose title bar is dragged past the viewer's edge becomes a
+    /// window of its own, outside the viewer's (`outside.rs`); off, it
+    /// slides off the screen as in Firestorm, where a floater never leaves
+    /// the viewer. Aurora's own, on: what a drag past the edge always did
+    /// before the switch (human request of 2026-12-03, Firestorm's way is
+    /// the user's choice). The title bar's button sends a window outside
+    /// either way.
+    pub windows_tear_off: bool,
     /// Performance opens with the session (Preferences › General, off):
     /// the user's choice only, not the window's state at exit. Off, the
     /// frame rate of the bars opens it.
@@ -1202,6 +1270,17 @@ pub struct Settings {
     /// Preferences > Chat). An Aurora option; the Legacy Viewer always groups
     /// emotes.
     pub group_emotes: bool,
+    /// The username beside the sender's display name on the message lines
+    /// of the nearby chat and every conversation, in every chat style
+    /// (Preferences › Chat), and in the other names chat paints
+    /// (`World::chat_name`). Off, they show the display name alone;
+    /// the name tags and a conversation's top bar keep it, as Avatars ›
+    /// Names says. An Aurora option, off by default (the human's decision of
+    /// 2026-12-03: shorter headers): Firestorm has no such switch, its chat
+    /// header follows the name tags' NameTagShowUsernames alone, on by
+    /// default (FSChatHistoryHeader, fschathistory.cpp). A settings file
+    /// without the key takes the default, so an update hides them too.
+    pub chat_show_usernames: bool,
     /// With it, the system lines of the conversations (calls, automatic
     /// replies) too (off, the human's choice of 2026-10-24).
     pub compact_im_system_lines: bool,
@@ -1288,6 +1367,10 @@ pub struct Settings {
     /// Three dots in the bubble of a resident who types
     /// (UseTypingBubbles, off).
     pub typing_bubbles: bool,
+    /// Nearby chat in bubbles above the objects that speak, in the Objects
+    /// colour (Appearance › Messages). Off; an Aurora option: neither
+    /// Firestorm nor the Second Life viewer draws a bubble over an object.
+    pub object_chat_bubbles: bool,
     /// Opacity of the bubbles' background (ChatBubbleOpacity, 0.5).
     pub chat_bubble_opacity: f32,
     /// The objects' floating texts (llSetText) fade from this far from the
@@ -1594,8 +1677,9 @@ pub struct Settings {
     /// The Aurora Pay window pays with its contactless terminal: the click
     /// held on a card until its four lights are on, or its Pay button that
     /// holds it in our place (`ui/pay/terminal.rs`); off, the Pay button
-    /// pays at the click. Aurora's own, on by default (the human's choice,
-    /// 2026-11-28); the Legacy look never shows it.
+    /// pays at the click. Aurora's own, under Preferences › Just for fun and
+    /// off by default (the human's choice, 2026-12-09; it was on under
+    /// Preferences › Aurora from 2026-11-28); the Legacy look never shows it.
     pub pay_contactless: bool,
     /// The Legacy Viewer's money tracker (floater_fs_money_tracker.xml)
     /// instead of the Aurora look of `ui/money_tracker/aurora.rs`.
@@ -1692,6 +1776,18 @@ pub struct Settings {
     pub ground_feet_while_moving: bool,
     /// Maximum vertical terrain correction in metres, relative to animation.
     pub ground_feet_max_height: f32,
+    /// Aurora only, "Dynamic ground sit": rest ground sits on the ground,
+    /// ours and other avatars' (custom sits bake one pelvis height for every
+    /// shape), and fit the legs to a slope. Its own group (Preferences ›
+    /// Avatars › Ground sit), with or without Aurora foot placement; off by
+    /// default.
+    pub ground_sit_height: bool,
+    /// Maximum ground-sit correction in metres, up or down.
+    pub ground_sit_max_height: f32,
+    /// Under Dynamic ground sit, experimental: resting hands reach their
+    /// ground, a raised knee straightens to bring its foot down, a lying back
+    /// bends to the slope. Off by default.
+    pub ground_sit_experimental_limbs: bool,
     /// Other avatars receiving Aurora leg correction, nearest in the camera
     /// frustum. Our avatar is outside this budget; zero means self only.
     pub ground_feet_max_avatars: u32,
@@ -1870,6 +1966,9 @@ pub struct Settings {
     pub fly_override_warned: bool,
     /// The Compass opens in its compact layout (AvatarAlignMini, off).
     pub avatar_align_mini: bool,
+    /// The vehicle instruments (wolf menu › Vehicles): the mode shown, none
+    /// by default, and what each shows.
+    pub vehicle_hud: crate::vehicle_hud::Prefs,
     /// A left click on an object whose click action is Sit does not sit
     /// (FSBlockClickSit, off); the menu's Sit still does.
     pub block_click_sit: bool,
@@ -1971,6 +2070,15 @@ pub struct Settings {
     /// FSR so a build without DLSS reads FSR. A choice of this computer's,
     /// not a graphics preset's.
     pub dlss: bool,
+    /// With FSR, on a Mac: Apple MetalFX's temporal upscaler draws in its
+    /// place (aurora-render metalfx.rs). Preferences shows it as its own
+    /// anti-aliasing choice; the file keeps FSR, as for `dlss`. Like `dlss`,
+    /// this computer's.
+    pub metalfx: bool,
+    /// With MetalFX: it reads FSR's generated reactive mask (experimental,
+    /// off by default; macOS 14.4 and later; aurora-render metalfx.rs). Like
+    /// `metalfx`, this computer's.
+    pub metalfx_reactive: bool,
     /// The model DLSS draws with: 0 NVIDIA's choice per mode, 1 K, 2 L,
     /// 3 M (`aurora_render::DlssModel`). Like `dlss`, this computer's.
     pub dlss_model: u8,
@@ -2322,6 +2430,17 @@ pub(crate) fn foot_height_limit(value: f32) -> f32 {
     }
 }
 
+pub(crate) const DEFAULT_GROUND_SIT_HEIGHT: f32 = 0.25;
+pub(crate) const MAX_GROUND_SIT_HEIGHT: f32 = 0.5;
+
+pub(crate) fn ground_sit_limit(value: f32) -> f32 {
+    if value.is_finite() {
+        value.clamp(0.0, MAX_GROUND_SIT_HEIGHT)
+    } else {
+        DEFAULT_GROUND_SIT_HEIGHT
+    }
+}
+
 /// Limits of Preferences › Appearance › Text size, a multiplier of every
 /// interface font. The Legacy Viewer stops at +2 points (FSFontSizeAdjustment,
 /// panel_preferences_UI.xml, about 1.2×); Aurora goes up to twice the size for
@@ -2335,6 +2454,13 @@ pub(crate) const BLOOM_STRENGTH: f32 = 0.5;
 pub(crate) const PLANET_RADIUS_KM: f32 = aurora_render::curvature::EARTH_RADIUS / 1000.0;
 pub(crate) const PLANET_RADIUS_KM_RANGE: std::ops::RangeInclusive<f32> =
     aurora_render::curvature::RADIUS_MIN / 1000.0..=aurora_render::curvature::RADIUS_MAX / 1000.0;
+
+/// Far terrain's distance (km) and its slider's range: down to a region's
+/// width, for the land of one region (an island) past a short draw distance.
+pub(crate) const FAR_TERRAIN_KM_DEFAULT: f32 = 8.0;
+pub(crate) const FAR_TERRAIN_KM: std::ops::RangeInclusive<f32> = 0.25..=16.0;
+/// Its slider's step (km).
+pub(crate) const FAR_TERRAIN_KM_STEP: f64 = 0.25;
 
 /// The sun's and the moon's rays' strength (`Settings::sun_rays_strength`).
 pub(crate) const SUN_RAYS_STRENGTH_DEFAULT: f32 = 0.5;
@@ -2363,7 +2489,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 49;
+const SETTINGS_VERSION: u32 = 52;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2469,7 +2595,9 @@ impl Default for ColorSettings {
             tag_mismatch: hex(0xE8EDFB),
             map_me: hex(0x8B5CF6),
             map_other: hex(0x4ADE80),
-            map_friend: hex(0x818CF8),
+            // gold since version 52: the indigo of the friends' tags and chat
+            // lines sank into the map tiles, next to our own violet
+            map_friend: hex(0xFBBF24),
             map_linden: hex(0xF472B6),
             map_muted: hex(0x6F7BA0),
             map_ranges: true,
@@ -2779,6 +2907,7 @@ impl Default for Settings {
             auto_hover_height: false,
             second_camera_framing: Default::default(),
             auto_hover_offset: 0.0,
+            crouch_hover_glide: crate::world::hover_height::DEFAULT_CROUCH_GLIDE,
             hover_height_accounts: None,
             hover_height_account: None,
             contacts: Default::default(),
@@ -2823,6 +2952,7 @@ impl Default for Settings {
             env_persist: true,
             weather: Default::default(),
             env_lists_by_name: false,
+            sea: Default::default(),
             night_sky: Default::default(),
             night_sky_place: Default::default(),
             night_sky_latitude: crate::world::night_sky::LATITUDE as f32,
@@ -2837,9 +2967,19 @@ impl Default for Settings {
             bloom_strength: BLOOM_STRENGTH,
             planet_curvature: false,
             planet_radius_km: PLANET_RADIUS_KM,
+            far_terrain: false,
+            far_terrain_km: FAR_TERRAIN_KM_DEFAULT,
+            far_objects: false,
             occlusion_culling: true,
             lod_factor: 2.0,
+            lod_repair: false,
+            lod_lighten: false,
+            lod_worn_original: true,
+            lod_worn_distance: crate::scene::WORN_NEAR,
+            lod_test_bar: false,
+            smooth_lod: true,
             tree_lod_factor: 0.5,
+            object_fade: true,
             texture_budget_auto: true,
             texture_budget_mb: 1536,
             max_texture_resolution: MAX_TEXTURE_RESOLUTION,
@@ -2852,6 +2992,8 @@ impl Default for Settings {
             windows_stop_left: false,
             windows_stop_right: false,
             windows_stop_bottom: false,
+            title_buttons: Default::default(),
+            windows_tear_off: true,
             // First launch (no settings file): the radar (People on its
             // first tab, top left), the mini-map (top right) and
             // Conversations (bottom right) are open, as asked by the human;
@@ -2946,6 +3088,7 @@ impl Default for Settings {
             script_errors_channel: 1,
             compact_automated_chat: false,
             group_emotes: false,
+            chat_show_usernames: false,
             compact_im_system_lines: false,
             blocked_chat: BlockedChat::Hidden,
             mark_unnamed_objects: false,
@@ -2970,6 +3113,7 @@ impl Default for Settings {
             chat_bubbles: false,
             chat_bubbles_hide_console: true,
             typing_bubbles: false,
+            object_chat_bubbles: false,
             chat_bubble_opacity: 0.5,
             floating_text_fade_distance: 8.0,
             floating_text_fade_range: 4.0,
@@ -3069,7 +3213,7 @@ impl Default for Settings {
             classic_profiles: false,
             profile_rights: true,
             classic_pay_window: false,
-            pay_contactless: true,
+            pay_contactless: false,
             legacy_money_tracker: false,
             classic_bars: false,
             place_bar_stretch: true,
@@ -3102,6 +3246,9 @@ impl Default for Settings {
             ground_avatar_feet: false,
             ground_feet_while_moving: false,
             ground_feet_max_height: DEFAULT_GROUND_FEET_HEIGHT,
+            ground_sit_height: false,
+            ground_sit_max_height: DEFAULT_GROUND_SIT_HEIGHT,
+            ground_sit_experimental_limbs: false,
             ground_feet_max_avatars: DEFAULT_GROUND_FEET_AVATARS,
             region_restart: Default::default(),
             collisions: Default::default(),
@@ -3164,6 +3311,7 @@ impl Default for Settings {
             quickjump: false,
             fly_override_warned: false,
             avatar_align_mini: false,
+            vehicle_hud: Default::default(),
             block_click_sit: false,
             rigged_click_animesh: true,
             rigged_click_own: false,
@@ -3194,6 +3342,8 @@ impl Default for Settings {
             fsr_quality: 1,
             fsr_sharpness: 80,
             dlss: false,
+            metalfx: false,
+            metalfx_reactive: false,
             dlss_model: 0,
             dlss_rr: false,
             dlss_fg: false,
@@ -3719,7 +3869,7 @@ impl Settings {
             }
         }
         // the shutter's switch of the interface sounds became the photos'
-        // own ("Quiet snapshots"): a shutter turned off there stays off
+        // own ("Quiet photos"): a shutter turned off there stays off
         if self.audio.ui.play.remove("Snapshot") == Some(false) {
             self.snapshot.sound = false;
         }
@@ -3768,6 +3918,7 @@ impl Settings {
         }
         self.group_snooze_minutes = self.group_snooze_minutes.min(GROUP_SNOOZE_MAX_MINUTES);
         self.ground_feet_max_height = foot_height_limit(self.ground_feet_max_height);
+        self.ground_sit_max_height = ground_sit_limit(self.ground_sit_max_height);
         self.ground_feet_max_avatars = self.ground_feet_max_avatars.min(MAX_GROUND_FEET_AVATARS);
         self.camera = std::mem::take(&mut self.camera).sanitized();
         crate::camera::presets::sanitize(&mut self.camera_shots);
@@ -4015,6 +4166,9 @@ impl Settings {
             // regions set the weather)
             self.weather.upgrade_to_switches();
         }
+        // (a migration of the weather that changes what a saved one means
+        // must also run on `weather.saved`)
+        self.weather.tidy_saved();
         // only the migration above reads the former region switch
         self.weather.former_region_weather = None;
         if self.settings_version < 44 {
@@ -4053,6 +4207,25 @@ impl Settings {
             // the one interface scale became two: the bars start where the
             // windows are, so nothing moves until one of them is changed
             self.bar_scale = self.ui_scale;
+        }
+        if self.settings_version < 50 {
+            // the objects' fade came off by default and experimental, then
+            // was turned on by default the same week (edge_fade.rs): an
+            // earlier file takes the new default once, a choice made since
+            // stays
+            self.object_fade = true;
+        }
+        if self.settings_version < 51 {
+            // the Pay window's contactless terminal went to Just for fun,
+            // off by default: every earlier file wrote the former "on", so
+            // it goes off once, and a choice made since stays
+            self.pay_contactless = false;
+        }
+        if self.settings_version < 52 && self.colors.map_friend == hex(0x818CF8) {
+            // new default: friends in gold on the maps; a colour chosen in
+            // the preferences stays, and so does the former indigo once it
+            // is picked again
+            self.colors.map_friend = ColorSettings::default().map_friend;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -4172,7 +4345,18 @@ impl Settings {
         } else {
             PLANET_RADIUS_KM
         };
+        self.far_terrain_km = if self.far_terrain_km.is_finite() {
+            self.far_terrain_km.clamp(*FAR_TERRAIN_KM.start(), *FAR_TERRAIN_KM.end())
+        } else {
+            FAR_TERRAIN_KM_DEFAULT
+        };
         self.lod_factor = self.lod_factor.clamp(0.5, 4.0);
+        self.lod_worn_distance = if self.lod_worn_distance.is_finite() {
+            let bounds = crate::scene::WORN_NEAR_BOUNDS;
+            self.lod_worn_distance.clamp(*bounds.start(), *bounds.end())
+        } else {
+            crate::scene::WORN_NEAR
+        };
         let area = |v: f32, default: f32| if v.is_finite() { v.clamp(0.0, 1.0e6) } else { default };
         self.large_surface_prim_threshold = area(self.large_surface_prim_threshold, 75.0);
         self.large_surface_sculpt_threshold = area(self.large_surface_sculpt_threshold, 150.0);
@@ -4524,6 +4708,12 @@ impl Settings {
         }
     }
 
+    /// The distance under which what an avatar wears is drawn as uploaded
+    /// (`Scene::worn_near`): none when the close-up is not kept.
+    pub fn lod_worn_near(&self) -> Option<f32> {
+        self.lod_worn_original.then_some(self.lod_worn_distance)
+    }
+
     /// The large surface protection the scene applies.
     pub fn surface_protection(&self) -> crate::scene::surface_area::Protection {
         crate::scene::surface_area::Protection {
@@ -4572,11 +4762,14 @@ impl Settings {
     /// Preferences, and the ray tracing quality's samples (its lamps' count
     /// is the slider's, which choosing a quality moves:
     /// ui/options/pages/graphics.rs `ray_tracing`). AURORA_RT_GI_QUALITY
-    /// sets the indirect light's alone for a launch (docs/TESTING.md).
+    /// sets the indirect light's alone for a launch, AURORA_RT_SUN_SOFTNESS
+    /// the sun's softness (docs/TESTING.md).
     fn rt_tuning(&self) -> aurora_render::RtTuning {
         let level = self.rt_quality.min(RT_QUALITY_HIGH);
         let base = aurora_render::RtTuning {
-            sun_softness: self.rt_sun_softness.clamp(0.0, RT_SOFTNESS_MAX),
+            sun_softness: aurora_render::RtTuning::sun_softness_from_env()
+                .unwrap_or(self.rt_sun_softness)
+                .clamp(0.0, RT_SOFTNESS_MAX),
             lamp_softness: self.rt_lamp_softness.clamp(0.0, RT_SOFTNESS_MAX),
             projectors: self.projector_shadows,
             probes: self.rt_gi_probes,
@@ -4635,6 +4828,8 @@ impl Settings {
             },
             fsr_sharpness: (self.fsr_sharpness > 0).then(|| self.fsr_sharpness.min(100) as f32 / 100.0),
             dlss: self.dlss,
+            metalfx: self.metalfx,
+            metalfx_reactive: self.metalfx_reactive,
             dlss_rr: self.dlss_rr,
             dlss_fg: self.dlss_fg,
             dlss_reflex: aurora_render::DlssReflex::from_index(self.dlss_reflex),
@@ -4658,6 +4853,14 @@ impl Settings {
             },
             hdr: self.hdr_emissive,
             shadow_resolution: self.shadow_params().0,
+            // (with the weather on: off, nothing of the snow is drawn, and
+            // the shadows' atlas, kept for the shelter map alone, was 16
+            // times its size for nothing)
+            shelter_resolution: if self.weather.deep_snow_wanted() && self.weather.in_effect().enabled {
+                2048
+            } else {
+                0
+            },
             projector_shadow_limit: if self.projector_shadows { self.projector_shadow_limit } else { 0 },
             ssao: self.ssao,
             ao_method: if self.ao_method == 1 {
@@ -4758,6 +4961,13 @@ pub struct MapSettings {
     pub world_grid_coords: bool,
     /// FSWorldMapDoubleclickTeleport.
     pub world_double_click_tp: bool,
+    /// After a teleport the world map keeps showing the place it showed,
+    /// instead of centring on the agent as LLFloaterWorldMap::
+    /// onTeleportFinished does (the default). Not in Firestorm.
+    pub world_keep_place_on_teleport: bool,
+    /// The world map as a globe at every zoom (its Globe switch; not in
+    /// Firestorm). Off, the flat map, whose widest view goes on to the globe.
+    pub world_globe: bool,
     /// ShowBanLines: 0 hidden, 1 on collision, 2 on proximity.
     pub ban_lines: u8,
 }
@@ -4790,6 +5000,8 @@ impl Default for MapSettings {
             world_landmarks: true,
             world_grid_coords: false,
             world_double_click_tp: true,
+            world_keep_place_on_teleport: false,
+            world_globe: false,
             ban_lines: 1,
         }
     }
@@ -4887,6 +5099,23 @@ pub struct WaterEffectsSettings {
     pub caustics: bool,
     pub splashes: bool,
     pub bubbles: bool,
+    /// Avatars wet where they were in the water (scene/avatar_wet.rs).
+    pub wet_avatars: bool,
+    /// The wet look, on the Sea page's "Wet avatars" card
+    /// (aurora_render::WaterEffects `wet_darken` and after): how much
+    /// darker (1 as drawn, up to 1.5) and shinier (up to 2) wet things get, the
+    /// beads, the water line, the drips, whether others get wet, how fast
+    /// it dries (0 quick, 1 normal, 2 slow).
+    pub wet_darken: f32,
+    pub wet_shine: f32,
+    pub wet_beads: bool,
+    pub wet_line: bool,
+    pub wet_drips: bool,
+    pub wet_others: bool,
+    pub wet_drying: u8,
+    /// Debug Settings only, for testing the wet look without water: the own
+    /// avatar in water up to this share of its height (0 none).
+    pub wet_test_level: f32,
 }
 impl Default for WaterEffectsSettings {
     fn default() -> Self {
@@ -4904,6 +5133,15 @@ impl Default for WaterEffectsSettings {
             caustics: true,
             splashes: true,
             bubbles: true,
+            wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
         }
     }
 }
@@ -4924,6 +5162,30 @@ impl WaterEffectsSettings {
             caustics: self.caustics,
             splashes: self.splashes,
             bubbles: self.bubbles,
+            wet_avatars: self.wet_avatars,
+            wet_darken: if self.wet_darken.is_finite() {
+                self.wet_darken.clamp(0.0, 1.5)
+            } else {
+                1.0
+            },
+            wet_shine: if self.wet_shine.is_finite() {
+                self.wet_shine.clamp(0.0, 2.0)
+            } else {
+                1.0
+            },
+            wet_beads: self.wet_beads,
+            wet_line: self.wet_line,
+            wet_drips: self.wet_drips,
+            wet_others: self.wet_others,
+            wet_drying: self.wet_drying.min(2),
+            wet_test_level: if self.wet_test_level.is_finite() {
+                self.wet_test_level.clamp(0.0, 1.0)
+            } else {
+                0.0
+            },
+            // (the renderer takes the texture's slot from the frame:
+            // RainLook::water_foam)
+            foam_texture: 0,
         }
     }
 }
@@ -4973,6 +5235,16 @@ mod tests {
         let restored: Settings = serde_json::from_slice(&saved).expect("restore preferences");
         assert_eq!(restored.audio.output_device, "Speakers");
         assert_eq!(restored.audio.voice_output_device, "Headset");
+    }
+
+    #[test]
+    fn the_world_map_recentres_after_a_teleport_by_default_and_for_older_preferences() {
+        use super::MapSettings;
+        assert!(!MapSettings::default().world_keep_place_on_teleport);
+        let old: MapSettings = serde_json::from_str(r#"{"world_grid_coords":true}"#).expect("older map preferences");
+        assert!(!old.world_keep_place_on_teleport);
+        let kept: MapSettings = serde_json::from_str(r#"{"world_keep_place_on_teleport":true}"#).expect("map preferences");
+        assert!(kept.world_keep_place_on_teleport);
     }
 
     #[test]
@@ -5257,6 +5529,19 @@ mod tests {
     }
 
     #[test]
+    fn far_terrain_is_off_by_default_and_kept_on_its_slider() {
+        let s = super::Settings::default();
+        assert!(!s.far_terrain && !s.far_objects);
+        for (asked, kept) in [(0.1, 0.25), (0.5, 0.5), (8.0, 8.0), (1.0e6, 16.0), (f32::NAN, 8.0)] {
+            let s = super::Settings {
+                far_terrain_km: asked,
+                ..Default::default()
+            };
+            assert_eq!(s.sanitized().far_terrain_km, kept, "{asked} km");
+        }
+    }
+
+    #[test]
     fn planet_curvature_is_off_by_default_on_the_earth_and_kept_on_its_slider() {
         let s = super::Settings::default();
         assert!(!s.planet_curvature);
@@ -5411,7 +5696,11 @@ mod tests {
             };
             let t = s.render_settings().rt_tuning;
             let q = Settings::rt_lamp_quality(level);
-            assert_eq!((t.lamp_reuse, t.lamp_denoise), (q.reuse, q.denoise), "{level}");
+            assert_eq!(
+                (t.lamp_reuse, t.lamp_denoise, t.sun_more),
+                (q.reuse, q.denoise, q.sun_more),
+                "{level}"
+            );
             // the lamps' count stays the slider's; the other effects stay on
             assert_eq!(t.lamps, 5, "{level}");
             assert_eq!((t.probes, t.projectors), (s.rt_gi_probes, s.projector_shadows), "{level}");
@@ -5949,6 +6238,22 @@ mod tests {
             }
             .sanitized();
             assert_eq!(settings.ground_feet_max_height, expected);
+        }
+    }
+
+    #[test]
+    fn ground_sit_settings_default_off_and_sanitize_their_limit() {
+        let previous: Settings = serde_json::from_str(r#"{"ground_avatar_feet":true}"#).unwrap();
+        assert!(!previous.ground_sit_height, "existing preferences stay off");
+        assert!(!previous.ground_sit_experimental_limbs, "the experimental fits stay off");
+        assert_eq!(previous.ground_sit_max_height, 0.25);
+        for (value, expected) in [(-1.0, 0.0), (0.25, 0.25), (0.5, 0.5), (2.0, 0.5), (f32::NAN, 0.25)] {
+            let settings = Settings {
+                ground_sit_max_height: value,
+                ..Settings::default()
+            }
+            .sanitized();
+            assert_eq!(settings.ground_sit_max_height, expected);
         }
     }
 
@@ -6495,6 +6800,52 @@ mod tests {
         assert!(kept.weather.enabled && kept.weather.former_region_weather.is_none());
     }
 
+    /// The objects' fade is on by default since version 50: an earlier file
+    /// takes it once, one saved since keeps its choice.
+    #[test]
+    fn the_object_fade_comes_on_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().object_fade);
+        for version in [0, 48, 49] {
+            let former = read(serde_json::json!({ "settings_version": version, "object_fade": false }));
+            assert!(former.object_fade, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "object_fade": false }));
+        assert!(!chosen.object_fade);
+    }
+
+    /// The contactless terminal is off by default since version 51: an
+    /// earlier file turns it off once, one saved since keeps its choice.
+    #[test]
+    fn the_contactless_terminal_goes_off_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(!Settings::default().sanitized().pay_contactless);
+        for version in [0, 49, 50] {
+            let former = read(serde_json::json!({ "settings_version": version, "pay_contactless": true }));
+            assert!(!former.pay_contactless, "version {version}");
+        }
+        let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "pay_contactless": true }));
+        assert!(chosen.pay_contactless);
+    }
+
+    /// Friends are gold on the maps since version 52: an earlier file that
+    /// kept the former indigo takes the new default once; a colour chosen in
+    /// the preferences stays, as does the indigo picked again since.
+    #[test]
+    fn the_friends_map_colour_turns_gold_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let (indigo, gold, chosen) = (hex(0x818CF8), hex(0xFBBF24), hex(0x00C7C7));
+        assert_eq!(Settings::default().sanitized().colors.map_friend, gold);
+        for version in [0, 50, 51] {
+            let former = read(serde_json::json!({ "settings_version": version, "colors": { "map_friend": indigo } }));
+            assert_eq!(former.colors.map_friend, gold, "version {version}");
+            let own = read(serde_json::json!({ "settings_version": version, "colors": { "map_friend": chosen } }));
+            assert_eq!(own.colors.map_friend, chosen, "version {version}");
+        }
+        let again = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "colors": { "map_friend": indigo } }));
+        assert_eq!(again.colors.map_friend, indigo);
+    }
+
     /// The one interface scale became two (version 49): the bars start at
     /// the scale the file had, so nothing moves; a bar scale saved since is
     /// kept, and neither leaves the Preferences' range.
@@ -6519,6 +6870,29 @@ mod tests {
         };
         lost = lost.sanitized();
         assert_eq!((lost.ui_scale, lost.bar_scale), (1.0, 1.0));
+    }
+
+    /// The window drag keeps what Aurora did before its switches: a file
+    /// keeps its edge stops, and a drag past the edge still sends a window
+    /// outside, in a file written before the switch too.
+    #[test]
+    fn window_drag_options_keep_the_former_behaviour() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let stops = |s: &Settings| (s.windows_stop_left, s.windows_stop_right, s.windows_stop_bottom);
+        assert!(Settings::default().windows_tear_off);
+        let all = serde_json::json!({
+            "settings_version": 49,
+            "windows_stop_left": true,
+            "windows_stop_right": true,
+            "windows_stop_bottom": true,
+        });
+        let kept = read(all);
+        assert_eq!(stops(&kept), (true, true, true));
+        assert!(kept.windows_tear_off);
+        let one = serde_json::json!({ "settings_version": 49, "windows_stop_right": true });
+        assert_eq!(stops(&read(one)), (false, true, false));
+        let off = serde_json::json!({ "settings_version": 49, "windows_tear_off": false });
+        assert!(!read(off).windows_tear_off);
     }
 
     /// "Hide the chat bar when not in use" became the "Chat bar" choice

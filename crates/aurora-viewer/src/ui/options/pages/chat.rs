@@ -59,6 +59,19 @@ pub fn page(cx: &mut Cx, tab: usize) {
                 // FSShowTimestampsNearbyChat (on): the lines and the cards
                 // over the world
                 cx.toggle(tr!("ui-options-show-time"), "", &field!(chat_timestamps_nearby));
+                // the username beside the display name on the message lines
+                // of the nearby chat and every conversation (off, the
+                // human's decision). An Aurora option: Firestorm's chat header
+                // follows the name tags' NameTagShowUsernames alone, so it
+                // shows them (FSChatHistoryHeader). Greyed
+                // while Avatars › Names shows no username anywhere.
+                cx.greyed(!cx.s.use_display_names || !cx.s.show_usernames);
+                cx.toggle(
+                    tr!("ui-options-chat-usernames"),
+                    tr!("ui-options-chat-usernames-hint"),
+                    &field!(chat_show_usernames),
+                );
+                cx.greyed(false);
                 // FSShowChatChannel: the "/0" chip of the field (off, as in
                 // the Legacy Viewer)
                 cx.toggle(
@@ -98,6 +111,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         (RecentEmojisToggle::Arrow, tr!("ui-options-recent-emojis-toggle-arrow")),
                         (RecentEmojisToggle::Off, tr!("ui-options-recent-emojis-toggle-off")),
                     ],
+                );
+                // #4942: the people's messages follow the Conversations
+                // style (Preferences › Aurora › Windows, Compact for one row
+                // per message), which the two compact rows below leave alone:
+                // the row that sets it, reached from here
+                cx.link_setting(
+                    tr!("ui-options-chat-people-look"),
+                    tr!("ui-options-chat-people-look-hint"),
+                    super::super::Page::Aurora.name(),
+                    "chat_style",
                 );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
@@ -257,6 +280,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(typing_bubbles),
                     );
                 });
+                // an Aurora option, apart from the residents' bubbles: no
+                // reference viewer draws one over an object
+                cx.toggle(
+                    tr!("ui-options-object-chat-bubbles"),
+                    tr!("ui-options-object-chat-bubbles-hint"),
+                    &field!(object_chat_bubbles),
+                );
             });
             script_errors(cx);
             cx.group(tr!("ui-options-conversations"), |cx| {
@@ -1534,8 +1564,7 @@ fn away_and_replies(cx: &mut Cx) {
     fn text(cx: &mut Cx, label: &str, f: &super::super::cx::F<String>) {
         let get = f.get_mut;
         cx.below().row(label, "", f, |ui, s| {
-            ui.add(egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY))
-                .changed()
+            crate::ui::widgets::text_edit(ui, egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY)).changed()
         });
     }
     cx.group(tr!("ui-options-auto-replies"), |cx| {

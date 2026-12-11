@@ -230,6 +230,40 @@ fn next_holder(holder: Option<egui::Id>, window: egui::Id, events: FocusEvents) 
     }
 }
 
+/// The layer a press at `pos` makes active. egui's hit test, except where a
+/// window's resize grip holds the point and that window is in front of what
+/// egui found there: the grips reach outside their window (`CORNER_OUT`,
+/// `SIDE_OUT`), where egui finds nothing, the world's background layer, or a
+/// window behind, and the press resizes the grip's window, which stays
+/// active (#5211). A press on a window's body over the grip of one behind it
+/// goes to the front window, as before.
+pub(crate) fn press_target(ctx: &egui::Context, pos: egui::Pos2) -> Option<egui::LayerId> {
+    let hit = ctx.layer_id_at(pos);
+    let Some(grip) = super::widgets::floater_edge_owner_at(ctx, pos) else {
+        return hit;
+    };
+    match hit {
+        Some(layer) if layer.order > egui::Order::Background && !in_front(ctx, grip, layer) => Some(layer),
+        _ => Some(grip),
+    }
+}
+
+/// `a` is drawn above `b`: a higher order, or later in the same order
+/// (egui keeps the layers back to front).
+fn in_front(ctx: &egui::Context, a: egui::LayerId, b: egui::LayerId) -> bool {
+    if a == b {
+        return false;
+    }
+    if a.order != b.order {
+        return a.order > b.order;
+    }
+    ctx.memory(|memory| {
+        let order: Vec<egui::LayerId> = memory.layer_ids().collect();
+        let at = |layer| order.iter().position(|l| *l == layer);
+        matches!((at(a), at(b)), (Some(x), Some(y)) if x > y)
+    })
+}
+
 /// The opacity of the window `id` this frame. Call once per shown window:
 /// it follows the focus (`next_holder`).
 pub fn window(ctx: &egui::Context, id: &str, chat: bool) -> f32 {
@@ -248,7 +282,7 @@ pub fn window(ctx: &egui::Context, id: &str, chat: bool) -> f32 {
     });
     let pressed = ctx
         .input(|i| if i.pointer.any_pressed() { i.pointer.interact_pos() } else { None })
-        .map(|pos| ctx.layer_id_at(pos))
+        .map(|pos| press_target(ctx, pos))
         // a menu or a dialog over a window leaves it active
         .filter(|layer| layer.is_none_or(|l| l.order <= egui::Order::Middle))
         .map(|layer| layer.map(|l| l.id));

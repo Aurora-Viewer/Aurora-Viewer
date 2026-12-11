@@ -129,7 +129,11 @@ pub fn start_guarded<T>(start: impl FnOnce() -> T) -> Result<T, String> {
             .cloned()
             .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()));
         match message {
-            Some(message) if is_start_loss_panic(&message) => message,
+            Some(message) if is_start_loss_panic(&message) => {
+                // the run goes on: a VR step this start left is over
+                crate::start_progress::vr_step_over();
+                message
+            }
             _ => std::panic::resume_unwind(payload),
         }
     })
