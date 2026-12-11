@@ -818,42 +818,76 @@ mod tests {
     use super::*;
 
     /// Each copy of a cascade's displacement is the mean of the one before,
-    /// side by side in its rows: a wave two texels long averages away in the
-    /// first, a long one stays.
+    /// side by side in its rows, for every cascade, along both axes: a wave
+    /// two texels long averages away in the first copy, a long one keeps
+    /// its mean. Read as common.wgsl `water_fx_ocean_level` reads them (the
+    /// same rows, columns and centring), a copy's texel is the mean of the
+    /// map's texels it covers, at their middle.
     #[test]
     fn the_mesh_s_copies_of_the_displacement_average_the_short_waves_away() {
         let n = OCEAN_N;
+        let field = |c: usize, x: usize, y: usize| {
+            let long = (std::f32::consts::TAU * x as f32 / n as f32).sin() + 0.5 * (std::f32::consts::TAU * y as f32 / n as f32).cos();
+            let short = if (x + y).is_multiple_of(2) { 1.0 } else { -1.0 };
+            [long * (c + 1) as f32, short, c as f32 + 2.0, 0.5 * y as f32]
+        };
         let mut texels = vec![[0.0f32; 4]; OCEAN_TILES.len() * OCEAN_BLOCKS * n * n];
-        for y in 0..n {
-            for x in 0..n {
-                let long = (std::f32::consts::TAU * x as f32 / n as f32).sin();
-                let short = if x % 2 == 0 { 1.0 } else { -1.0 };
-                // the second cascade's displacement: a long wave and the
-                // shortest the map holds
-                texels[(OCEAN_BLOCKS * n + y) * n + x] = [long, short, 2.0, 0.5];
+        for c in 0..OCEAN_TILES.len() {
+            for y in 0..n {
+                for x in 0..n {
+                    texels[(c * OCEAN_BLOCKS * n + y) * n + x] = field(c, x, y);
+                }
             }
         }
         let mips = displacement_mips(&texels);
         assert_eq!(mips.len(), OCEAN_TILES.len() * OCEAN_MIP_ROWS * n);
-        let at = |c: usize, m: usize, x: usize, y: usize| mips[(c * OCEAN_MIP_ROWS + y) * n + (n - 2 * (n >> m)) + x];
-        for m in 1..=OCEAN_MIPS {
+        // the shader's reading (water_fx_ocean_level), at a point `u` of
+        // the map in its texels, from the copy halved `m` times
+        let read = |c: usize, m: usize, u: [f32; 2]| {
             let side = n >> m;
-            for x in 0..side {
-                let t = at(1, m, x, side / 2);
-                assert!(
-                    t[1].abs() < 1e-6 && (t[2] - 2.0).abs() < 1e-6 && (t[3] - 0.5).abs() < 1e-6,
-                    "{m} {x}: {t:?}"
-                );
-                // the long wave: its mean over the copy's texel, centred
+            let (x0, row) = (n - 2 * side, c * OCEAN_MIP_ROWS);
+            let at = |v: f32| v / (1 << m) as f32 - 0.5 + 0.5 / (1 << m) as f32;
+            let (px, py) = (at(u[0]), at(u[1]));
+            let (bx, by) = (px.floor(), py.floor());
+            let (fx, fy) = (px - bx, py - by);
+            let wrap = |b: f32| (b as i64).rem_euclid(side as i64) as usize;
+            let (i, j) = ((wrap(bx), wrap(by)), (wrap(bx + 1.0), wrap(by + 1.0)));
+            let texel = |x: usize, y: usize| mips[(row + y) * n + x0 + x];
+            std::array::from_fn::<f32, 4, _>(|k| {
+                let a = texel(i.0, i.1)[k] * (1.0 - fx) + texel(j.0, i.1)[k] * fx;
+                let b = texel(i.0, j.1)[k] * (1.0 - fx) + texel(j.0, j.1)[k] * fx;
+                a * (1.0 - fy) + b * fy
+            })
+        };
+        for c in 0..OCEAN_TILES.len() {
+            for m in 1..=OCEAN_MIPS {
                 let k = 1usize << m;
-                let mean = (0..k)
-                    .map(|i| (std::f32::consts::TAU * (x * k + i) as f32 / n as f32).sin())
-                    .sum::<f32>()
-                    / k as f32;
-                assert!((t[0] - mean).abs() < 1e-5, "{m} {x}: {} vs {mean}", t[0]);
+                for (x, y) in [(0, 0), (1, 2), ((n >> m) - 1, (n >> m) / 2)] {
+                    // the mean of the map's texels this copy's texel covers
+                    let mean: [f32; 4] = std::array::from_fn(|q| {
+                        (0..k * k).map(|i| field(c, x * k + i % k, y * k + i / k)[q]).sum::<f32>() / (k * k) as f32
+                    });
+                    // read at their middle
+                    let middle = |t: usize| (t * k) as f32 + (k as f32 - 1.0) * 0.5;
+                    let got = read(c, m, [middle(x), middle(y)]);
+                    for q in 0..4 {
+                        assert!(
+                            (got[q] - mean[q]).abs() < 1e-4,
+                            "cascade {c} copy {m} texel {x},{y} [{q}]: {} vs {}",
+                            got[q],
+                            mean[q]
+                        );
+                    }
+                    // the shortest wave the map holds, gone
+                    assert!(got[1].abs() < 1e-5, "{c} {m}: {got:?}");
+                }
             }
         }
-        assert!(at(0, 1, 3, 3) == [0.0; 4] && at(2, 5, 1, 1) == [0.0; 4]);
+        // the shader reads the same rows and columns
+        let shader = crate::common_shader();
+        assert!(shader.contains("let row=select(1600+c*64,320+c*384,level==0);"), "rows");
+        assert!(shader.contains("let x0=select(128-2*n,0,level==0);"), "columns");
+        assert!(shader.contains("-0.5+0.5/f32(1<<u32(level))"), "centring");
         assert!(displacement_mips(&[]).iter().all(|t| *t == [0.0; 4]));
     }
 

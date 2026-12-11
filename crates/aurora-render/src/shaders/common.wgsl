@@ -4407,11 +4407,16 @@ fn water_fx_ocean_shape(p: vec2<f32>, cell: f32, at: WaterSeaAt) -> vec3<f32> {
         let tile=select(select(water_fx.sea.shore.y,water_fx.sea.shore.z,c==1),water_fx.sea.lake.x,c==2);
         // (texels half again the cells: a copy's box and its bilinear
         // reading still let some of the waves near two cells through)
-        let lod=clamp(log2(max(1.5*cell*128.0/max(tile,1.0),1.0)),0.0,5.0);
+        let wanted=log2(max(1.5*cell*128.0/max(tile,1.0),1.0));
+        // (past the smallest copy, four texels a side, the cascade fades
+        // to its mean, nothing: kept, its waves aliased on that copy)
+        let kept=w*(1.0-smoothstep(5.0,6.0,wanted));
+        if(kept<=0.0){continue;}
+        let lod=min(wanted,5.0);
         let l0=floor(lod);let t=lod-l0;
         var d=water_fx_ocean_level(p,tile,c,i32(l0));
         if(t>0.0){d=mix(d,water_fx_ocean_level(p,tile,c,min(i32(l0)+1,5)),t);}
-        offset+=d*w;
+        offset+=d*kept;
     }
     return offset;
 }
@@ -4531,10 +4536,12 @@ fn water_drawn_distance(uv: vec2<f32>, d: vec3<f32>) -> f32 {
 // trough left the shore and the rocks above it tinted as if still under
 // the water (the human, 2026-11-29). The waves' reach above and below the
 // still water decides it away from them; within it, the surface as the
-// water's mesh draws it (vs_water's water_fx_wave at the place the waves
-// moved here from, three steps back as the CPU's Sea::surface), and a
-// little under it before it is under the water, more the farther off: the
-// mesh is straight between its vertices, its cells metres across far off.
+// water's mesh draws it (water_fx_wave at the place the waves moved here
+// from, three steps back as the CPU's Sea::surface; the mesh itself,
+// water_fx_wave_mesh, leaves out the short waves its cells cannot show,
+// within the margin here), and a little under it before it is under the
+// water, more the farther off: the mesh is straight between its vertices,
+// its cells metres across far off.
 // (By water_surface_z, damped in the shallows where the mesh is not, one
 // step back, or with no margin, a band or a seam of shore between the two
 // kept the water's fog and none of the weather's.)
@@ -4555,8 +4562,8 @@ fn water_fx_under_waves(world_pos: vec3<f32>) -> bool {
     return world_pos.z < still + wave.z - margin;
 }
 // Enhanced water's surface height at `p` over the region water at `level`
-// (as vs_water draws it: the waves at the place they moved here from, one
-// step back by their sway; flat away from the region's water, as
+// (as vs_water draws it, every wave: the waves at the place they moved here
+// from, one step back by their sway; flat away from the region's water, as
 // particle_water_level). For what is cut at the surface itself.
 fn water_surface_z(p:vec2<f32>,level:f32)->f32 {
     if(!water_fx_on(1u)){return level;}
@@ -4819,6 +4826,8 @@ fn water_fx_foam(p:vec2<f32>)->f32 {
         textureSampleLevel(water_field,lin_clamp,water_atlas_uv(b),0.0).z,g1.x),g1.y);
 }
 // Long wavelengths are resolved by the shared mesh; micro-waves stay in normals.
+// (water_fx_wave_mesh is the same for the mesh, its short waves as its cells
+// can show them: what changes here changes there.)
 fn water_fx_wave(p: vec2<f32>, level: f32) -> vec3<f32> {
     var offset=vec3<f32>(0.0);
     var held=1.0;
@@ -4856,7 +4865,16 @@ fn water_fx_wave_mesh(p: vec2<f32>, level: f32, cell: f32) -> vec3<f32> {
     if(water_fx_on(1u) && reach>0.0) {
         let at=water_fx_sea_at(p);
         var ocean=water_fx_ocean(p,0.0,false,at);
-        if(cell>0.0){ocean.offset=water_fx_ocean_shape(p,cell,at);}
+        if(cell>0.0){
+            ocean.offset=water_fx_ocean_shape(p,cell,at);
+            // (the sway's limit, against the surface folding over itself
+            // (water_chop_sway), goes by the waves the cells keep: by every
+            // short wave's fold, it cut the far smooth sway by another
+            // factor each frame as they ran, and the far sea jittered
+            // sideways. The mesh reads the Jacobian for the sway alone.)
+            let short=log2(max(1.5*cell*128.0/max(water_fx.sea.shore.z,1.0),1.0));
+            ocean.jacobian*=1.0-smoothstep(0.5,1.5,short);
+        }
         offset+=water_sea(p,frame.camera_pos.w,water_fx.counts.w,water_fx.sea,at,ocean,0.0).offset*reach;
         held=at.cap;
     }

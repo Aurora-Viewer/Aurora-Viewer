@@ -1251,7 +1251,8 @@ fn water_lod_params(q: u32) -> vec2<f32> {
 // patches of different levels meet on the same vertices (no crack) and a
 // patch changing level changes nothing on the screen (no pop). By where the
 // vertex is in the world and not by its patch, so nothing swims as the
-// camera moves. scene/water.rs `lod_morph` is the same, for its tests.
+// camera moves. scene/water.rs `lod_morph` is the same, for its tests (the
+// place alone: the cells it returns too are the mesh's own, z).
 // (Also the cells it stands in, slid part way to the coarser ones: z, for
 // the waves' shape it can show, water_fx_wave_mesh.)
 fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec3<f32> {
@@ -1569,15 +1570,17 @@ fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f
     let g=water_fx_uv(hit.xy);
     if(any(g<vec2<f32>(0.0)) || any(g>vec2<f32>(1.0))){return color;}
     let clearance=surface.z-hit.z;
+    if(clearance<-0.01 || clearance>2.0){return color;}
     // (some two and a half pixels up the face, where it stands, as it drew
     // near the camera: by the water's own footprint, a pixel along the
     // water, metres long seen low across it, the line stood many pixels
     // tall and white on every far wall, post and buoy; at a pixel and a
-    // fifth up the face, it was gone near the camera, 2026-12-11)
-    let eye=frame.camera_pos.xyz-hit;
-    let far=max(length(eye),1e-3);
-    let width=max(0.006,2.5*far*1.15*frame.screen.w/max(length(eye.xy)/far,0.2));
-    if(clearance<-0.01 || clearance>width){return color;}
+    // fifth up the face, it was gone near the camera, 2026-12-11. Measured
+    // on the screen, 10 cm up the face: any field of view, any zoom.)
+    let a=world_clip(hit);let b=world_clip(hit+vec3<f32>(0.0,0.0,0.1));
+    let pixels=abs(b.y/max(b.w,1e-4)-a.y/max(a.w,1e-4))*0.5*frame.screen.y/0.1;
+    let width=max(0.006,2.5/max(pixels,1e-3));
+    if(clearance>width){return color;}
     let obstacle=smoothstep(0.15,0.4,hit.z-water_fx_bed(hit.xy).x);
     if(obstacle<=0.0){return color;}
     let wall=1.0-smoothstep(0.55,0.8,abs(rain_depth_normal(uv,hit).z));

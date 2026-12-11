@@ -26,8 +26,10 @@ const _: () = assert!(SEA_DIFF_ROW == 1472);
 /// sea grid's differences, and the rows they take (water_fft.rs
 /// `displacement_mips`, read by `water_fx_ocean_shape`).
 const OCEAN_MIP_ROW: u32 = SEA_DIFF_ROW + SEA_GRID as u32;
-const OCEAN_MIP_ROWS: u32 = (crate::water_fft::OCEAN_TILES.len() * crate::water_fft::OCEAN_MIP_ROWS) as u32;
-const _: () = assert!(OCEAN_MIP_ROW == 1600 && crate::water_fft::OCEAN_N == SEA_GRID);
+const ALL_MIP_ROWS: u32 = (crate::water_fft::OCEAN_TILES.len() * crate::water_fft::OCEAN_MIP_ROWS) as u32;
+// (common.wgsl `water_fx_ocean_level` reads them at 1600 + 64 c, the copy
+// halved m times from column 128 - 2 (128 >> m), m up to 5)
+const _: () = assert!(OCEAN_MIP_ROW == 1600 && crate::water_fft::OCEAN_MIP_ROWS == 64 && crate::water_fft::OCEAN_MIPS == 5);
 pub const SEA_EXTENT: f32 = 512.0;
 const MAX_WATER_IMPULSES: usize = 192;
 // Three connected quads per sheet instance; ordinary droplets use the first
@@ -1181,7 +1183,7 @@ impl WaterGpu {
             size: if sea_rows {
                 wgpu::Extent3d {
                     width: SEA_GRID as u32,
-                    height: OCEAN_MIP_ROW + OCEAN_MIP_ROWS,
+                    height: OCEAN_MIP_ROW + ALL_MIP_ROWS,
                     depth_or_array_layers: 1,
                 }
             } else {
@@ -1615,7 +1617,7 @@ impl WaterGpu {
                     depth_or_array_layers: 1,
                 },
             );
-            if ground.ocean.mips.len() == OCEAN_MIP_ROWS as usize * crate::water_fft::OCEAN_N {
+            if ground.ocean.mips.len() == ALL_MIP_ROWS as usize * crate::water_fft::OCEAN_N {
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
                         texture: &self.ground,
@@ -1635,7 +1637,7 @@ impl WaterGpu {
                     },
                     wgpu::Extent3d {
                         width: crate::water_fft::OCEAN_N as u32,
-                        height: OCEAN_MIP_ROWS,
+                        height: ALL_MIP_ROWS,
                         depth_or_array_layers: 1,
                     },
                 );
