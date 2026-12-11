@@ -348,8 +348,10 @@ fn http() -> Result<&'static reqwest::Client, String> {
         .get_or_init(|| {
             // The capabilities' trust (sim_tls.rs): a certificate of Linden
             // Lab's CA whatever its name, as the Legacy Viewer's llcorehttp,
-            // or a public one valid for this host or another Linden name.
-            // A public certificate of any other domain is refused.
+            // a public one valid for this host or another Linden name, or one
+            // of the user's extra authorities (proxy.extra_ca_pem) valid for
+            // this host's own name. A public certificate of any other domain
+            // is refused.
             let tls = crate::simulator_tls().map_err(|_| ())?;
             aurora_proxy::http_client(|b| {
                 b.user_agent(aurora_version::user_agent())

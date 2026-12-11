@@ -8002,4 +8002,65 @@ mod tests {
         assert!(!loaded.render_scale_auto);
         assert_eq!(loaded.render_scale_percent, 67);
     }
+
+    #[test]
+    fn extra_ca_pem_loads_empty_from_an_older_proxy_block_and_keeps_its_value() {
+        let path = scratch_settings_file();
+        // a proxy block written before the field existed
+        std::fs::write(
+            &path,
+            r#"{"proxy":{"socks_enabled":true,"socks_host":"127.0.0.1","socks_port":9080,"socks_auth":"None","http_type":"None"}}"#,
+        )
+        .expect("synthetic older settings");
+        let older = Settings::load_from(&path).proxy;
+        assert_eq!(older.extra_ca_pem, "");
+        assert!(older.socks_enabled);
+        assert_eq!((older.socks_host.as_str(), older.socks_port), ("127.0.0.1", 9080));
+        assert_eq!(older.http_type, aurora_proxy::HttpProxyType::None);
+        // with the field: read, and written back on save
+        let pem = "# synthetic comment\n-----BEGIN CERTIFICATE-----\nMIIBsynthetic\n-----END CERTIFICATE-----\n";
+        std::fs::write(
+            &path,
+            serde_json::json!({"proxy":{"socks_enabled":true,"http_type":"Socks","extra_ca_pem":pem}}).to_string(),
+        )
+        .expect("synthetic settings");
+        let loaded = Settings::load_from(&path);
+        assert_eq!(loaded.proxy.extra_ca_pem, pem);
+        assert_eq!(loaded.proxy.http_type, aurora_proxy::HttpProxyType::Socks);
+        loaded.save_to(&path);
+        assert_eq!(read_back(&path)["proxy"]["extra_ca_pem"], pem);
+    }
+
+    #[test]
+    fn extra_ca_pem_key_is_written_inside_the_proxy_block() {
+        // A local companion proxy detects that this build knows the field by
+        // the key's presence in the saved `proxy` block (every known field is
+        // written on save, unknown ones dropped): it must stay written even
+        // when empty.
+        let saved = serde_json::to_value(Settings::default()).expect("default settings");
+        assert_eq!(saved["proxy"].get("extra_ca_pem"), Some(&serde_json::json!("")));
+        let path = scratch_settings_file();
+        Settings::default().save_to(&path);
+        assert_eq!(read_back(&path)["proxy"].get("extra_ca_pem"), Some(&serde_json::json!("")));
+    }
+
+    #[test]
+    fn extra_ca_pem_of_another_type_falls_back_to_empty_alone() {
+        // written by hand or by another program: the tolerant read drops
+        // that one value, the rest of the proxy block stays
+        let path = scratch_settings_file();
+        for wrong in [serde_json::json!(42), serde_json::Value::Null, serde_json::json!(["x"])] {
+            std::fs::write(
+                &path,
+                serde_json::json!({"proxy":{"socks_enabled":true,"socks_host":"127.0.0.1","socks_port":9080,"http_type":"Socks","extra_ca_pem":wrong}})
+                    .to_string(),
+            )
+            .expect("synthetic settings");
+            let proxy = Settings::load_from(&path).proxy;
+            assert_eq!(proxy.extra_ca_pem, "", "{wrong}");
+            assert!(proxy.socks_enabled, "{wrong}");
+            assert_eq!((proxy.socks_host.as_str(), proxy.socks_port), ("127.0.0.1", 9080), "{wrong}");
+            assert_eq!(proxy.http_type, aurora_proxy::HttpProxyType::Socks, "{wrong}");
+        }
+    }
 }

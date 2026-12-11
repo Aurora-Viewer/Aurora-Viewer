@@ -100,6 +100,28 @@ pub struct ProxySettings {
     /// Aurora keeps them off unless the user turns this on after a warning.
     /// Off.
     pub direct_media: bool,
+    /// PEM text of extra trust anchors (certificate authorities, as in a
+    /// ca-bundle), for a local companion proxy that terminates the
+    /// simulator's TLS with its own authority, as the users of the Second Life
+    /// viewer and Firestorm add one to their ca-bundle.crt. Trusted by the clients of the
+    /// simulator's capability traffic only (the capabilities, the voice
+    /// provisioning and signalling ones included, the event queue, the asset
+    /// downloads, the LSL bridge, the release notes capability), never by the
+    /// login, the map tiles, the OpenID cookie, the media probes, the web
+    /// browser, the audio streams or the voice media, and under the host
+    /// name rule: a chain to one must be valid for the exact host asked for.
+    /// A certificate is refused when it has a basicConstraints extension
+    /// without CA:TRUE or a keyUsage extension without keyCertSign (the checks
+    /// of the Second Life viewer and Firestorm, with keyUsage on every anchor), when it has expired
+    /// or is not valid yet at start, and a chain longer than the anchor's
+    /// pathLenConstraint allows is refused (N intermediates at most, so 0
+    /// means the anchor signs the server's certificate itself). Text outside
+    /// the CERTIFICATE blocks (comment lines) is ignored. Read once at startup (aurora-net's
+    /// `install_extra_anchors`), never failing it. A companion program writes
+    /// it while the viewer is closed: the viewer rewrites the whole
+    /// settings.json when it saves (`Settings::save`), so a change made while
+    /// it runs is lost, and applies only at the next start anyway. Empty.
+    pub extra_ca_pem: String,
 }
 
 impl Default for ProxySettings {
@@ -115,6 +137,7 @@ impl Default for ProxySettings {
             web_port: 3128,
             direct_voice: false,
             direct_media: false,
+            extra_ca_pem: String::new(),
         }
     }
 }
@@ -503,6 +526,22 @@ mod tests {
         assert_eq!(s.socks_auth, SocksAuth::None);
         assert!(!s.socks_enabled && !s.web_enabled && !s.direct_voice);
         assert_eq!(Rule::from_settings(&s, None), Rule::direct());
+    }
+
+    #[test]
+    fn extra_ca_pem_is_empty_by_default_and_never_printed() {
+        assert!(ProxySettings::default().extra_ca_pem.is_empty());
+        let s = ProxySettings {
+            extra_ca_pem: "-----BEGIN CERTIFICATE-----\nMIIBsynthetic\n-----END CERTIFICATE-----\n".into(),
+            ..settings()
+        };
+        let debug = format!("{s:?}");
+        assert!(
+            !debug.contains("CERTIFICATE") && !debug.contains("MIIB") && !debug.contains("extra_ca_pem"),
+            "{debug}"
+        );
+        // a change is a change of the settings (a restart applies it)
+        assert_ne!(s, settings());
     }
 
     #[test]

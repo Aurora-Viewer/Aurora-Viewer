@@ -866,6 +866,8 @@ ui-options-build-beam-color = Beam colour
 
 ui-options-build-beam-color-hint = The colour of your beams, as the others see them too.
 
+ui-options-proxy-extra-ca-help = Certificate authorities that a companion program on this computer, such as a local proxy that reads the simulator’s secure traffic, added for the simulator connections only: capabilities (voice setup and signalling included), the event queue, asset downloads, the Aurora bridge and the release notes. Each one is trusted only for the exact host names its certificates are valid for. Login, map tiles, web pages, media, voice audio and audio streams never use them. Removing them applies at the next start. Whoever holds such an authority can read and change these connections: remove it if you do not know the program that added it.
+
 photo-looks-not-in-360 = Not drawn in a 360° photo: only the colour filters are.
 
 app-mac-minimize = Minimise

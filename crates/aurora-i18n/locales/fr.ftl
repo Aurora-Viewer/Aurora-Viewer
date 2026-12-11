@@ -17202,6 +17202,16 @@ ui-options-proxy-direct-media-warning = Le média se connecte en direct, sans le
 ui-options-proxy-direct-media-confirm-title = Lire le média sans le proxy ?
 ui-options-proxy-direct-media-confirm-text = La vidéo, et les pages web que le proxy HTTP ne couvre pas, ne passent pas par le proxy. Elles se connectent directement depuis cet ordinateur : la personne qui a choisi le média d'une parcelle ou d'un objet peut voir votre vraie adresse IP. Tout le reste continue de passer par le proxy. Le changement s'applique au prochain démarrage du viewer.
 ui-options-proxy-direct-media-confirm = Lire le média en direct
+ui-options-proxy-extra-ca = Autorités supplémentaires du simulateur
+ui-options-proxy-extra-ca-help = Autorités de certification qu'un programme compagnon de cet ordinateur, par exemple un proxy local qui lit le trafic sécurisé du simulateur, a ajoutées pour les seules connexions au simulateur : capacités (préparation et signalisation de la voix comprises), file d'événements, téléchargements d'assets, bridge Aurora et notes de version. Chacune n'est approuvée que pour les noms d'hôte exacts pour lesquels ses certificats sont valides. La connexion, les tuiles de la carte, les pages web, les médias, l'audio de la voix et les flux audio ne s'en servent jamais. Leur suppression s'applique au prochain démarrage. Quiconque détient une telle autorité peut lire et modifier ces connexions : enlevez-la si vous ne connaissez pas le programme qui l'a ajoutée.
+ui-options-proxy-extra-ca-fingerprint = SHA-256 : { $fingerprint }
+ui-options-proxy-extra-ca-no-name = (sans nom)
+ui-options-proxy-extra-ca-unreadable = (nom illisible)
+ui-options-proxy-extra-ca-refused = { $count ->
+    [one] { $count } entrée est inutilisable et ignorée
+   *[other] { $count } entrées sont inutilisables et ignorées
+    }
+ui-options-proxy-extra-ca-remove = Tout enlever
 
 game-control-title = Contrôles de jeu
 game-control-about = Associez les entrées d'une manette aux actions de chaque mode, et envoyez-les aux scripts de la région.
