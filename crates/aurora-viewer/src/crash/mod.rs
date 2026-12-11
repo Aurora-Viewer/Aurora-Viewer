@@ -40,6 +40,7 @@ pub use watchdog::{State, note as note_state, pumped, watch_window};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(windows)]
 use std::time::{Duration, Instant};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -385,6 +386,7 @@ pub fn failure(message: &str) {
 /// `setup`: the render thread's setup inside the hold, named in the file
 /// ([`watchdog::stall_header`]); `software`: a software renderer was drawing.
 pub fn gpu_stalled(seconds: u64, setup: Option<&str>, software: bool) {
+    CARD_TROUBLED.store(true, Ordering::Relaxed);
     if let Some(session) = SESSION.get() {
         watchdog::save_gpu_stall(&session.dir, &watchdog::stall_header(seconds, setup, software));
     }
@@ -442,6 +444,7 @@ fn write_state_at_loss(dir: &Path, state: &State) {
 /// open-file limit reached looks like video memory out (#2970), so the
 /// log says what held the descriptors, for the crash report.
 pub fn open_files_at_loss() {
+    CARD_TROUBLED.store(true, Ordering::Relaxed);
     open_files::log_at_loss();
 }
 
@@ -480,6 +483,7 @@ fn write_first_overlay_loss_snapshot(dir: &Path, files: &[&str]) {
 /// it ends badly later. The session goes on: nothing marks it failed.
 pub fn gpu_recovered(ms: u128, safe: bool) {
     use std::io::Write;
+    CARD_TROUBLED.store(true, Ordering::Relaxed);
     let Some(session) = SESSION.get() else {
         return;
     };
@@ -510,7 +514,22 @@ pub fn gpu_lost_at_start() {
 /// memory as well, for [`finished`] to write again ([`end_session`]).
 static GPU_LOST: OnceLock<Vec<u8>> = OnceLock::new();
 
+/// The graphics card was lost in this process, recovered or not, or held a
+/// frame long enough to be recorded ([`gpu_stalled`], answered since or
+/// not), or the viewer closes while it is stalled or lost
+/// ([`closing_on_card_trouble`]): [`end_process`] then ends the process at
+/// once on Windows too.
+static CARD_TROUBLED: AtomicBool = AtomicBool::new(false);
+
+/// The viewer closes because the graphics card is stalled or lost
+/// (app/gpu_stall.rs), whether or not a loss was recorded first: the end of
+/// `main` skips the libraries' exit ([`end_process`]).
+pub fn closing_on_card_trouble() {
+    CARD_TROUBLED.store(true, Ordering::Relaxed);
+}
+
 fn mark_gpu_lost(when: &[u8]) {
+    CARD_TROUBLED.store(true, Ordering::Relaxed);
     let _ = GPU_LOST.set(when.to_vec());
     if let Some(session) = SESSION.get() {
         write_gpu_lost(&session.dir, when);
@@ -961,33 +980,81 @@ fn demo_end(code: u32) -> ! {
 /// its state down while its shader compiler's threads may still run, and
 /// one of them crashed there in demo quits (SIGSEGV in libnvidia-gpucomp,
 /// the main thread in that handler), after the session was marked closed.
-/// What `exit` would still do for us is done first: Rust's and C's output
-/// flushed, an error printed as `main` returning it prints it, exit code 1.
 /// Firestorm ends its fast quit the same way (`_exit` in
-/// LLAppViewer::fastQuit). Elsewhere the result goes back to `main`.
+/// LLAppViewer::fastQuit).
+///
+/// On Windows the same once the graphics card was lost or stalled in this
+/// process ([`CARD_TROUBLED`]): in a session closed after a GPU loss, the C
+/// runtime's exit faulted in NVIDIA's shader compiler (nvgpucomp64, below
+/// ExitProcess, while the libraries detach; #6266), and the report named a
+/// native exception in place of the loss. A lost renderer is let go of
+/// without waiting for its pipeline workers (`Renderer`'s drop), so the
+/// compiler may still hold work of a device that is gone. Elsewhere, and on
+/// Windows after a session the card never troubled, the result goes back to
+/// `main`.
 pub fn end_process(result: anyhow::Result<()>) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
-    {
-        let code = match &result {
-            Ok(()) => 0,
-            Err(error) => {
-                // as `main` returning it does: a stderr that cannot be
-                // written (a closed pipe, a full disk) does not stop the exit
-                let _ = writeln!(std::io::stderr(), "Error: {error:?}");
-                1
-            }
-        };
-        let _ = std::io::stdout().flush();
-        // SAFETY: fflush(NULL) flushes every C output stream; _exit then ends
-        // the process at once, and nothing of it runs afterwards.
-        unsafe {
-            libc::fflush(std::ptr::null_mut());
-            libc::_exit(code);
-        }
+    end_at_once(exit_code(&result));
+    #[cfg(windows)]
+    if CARD_TROUBLED.load(Ordering::Relaxed) {
+        end_at_once(exit_code(&result));
     }
     #[allow(unreachable_code)]
     {
         result
+    }
+}
+
+/// The exit code `main` returning `result` would give, its error printed as
+/// it prints it: a stderr that cannot be written (a closed pipe, a full
+/// disk) does not stop the exit.
+#[cfg(any(target_os = "linux", windows))]
+fn exit_code(result: &anyhow::Result<()>) -> i32 {
+    match result {
+        Ok(()) => 0,
+        Err(error) => {
+            let _ = writeln!(std::io::stderr(), "Error: {error:?}");
+            1
+        }
+    }
+}
+
+/// Ends this process at once with `code`, without the exit handlers and
+/// the libraries' detach: `_exit` on Linux, `TerminateProcess` on Windows,
+/// the usual exit elsewhere. Rust's and C's output are flushed first. For
+/// [`end_process`],
+/// and for the exit guard of a close while the card is stalled or lost
+/// (app/gpu_stall.rs), which would otherwise run the same exit from its own
+/// thread.
+pub fn end_at_once(code: i32) -> ! {
+    let _ = std::io::stdout().flush();
+    #[cfg(target_os = "linux")]
+    // SAFETY: fflush(NULL) flushes every C output stream; _exit then ends
+    // the process at once, and nothing of it runs afterwards.
+    unsafe {
+        libc::fflush(std::ptr::null_mut());
+        libc::_exit(code);
+    }
+    #[cfg(windows)]
+    {
+        unsafe extern "C" {
+            fn fflush(stream: *mut std::ffi::c_void) -> i32;
+        }
+        // SAFETY: fflush(NULL) flushes every stream of the C runtime;
+        // TerminateProcess then ends this process at once, every thread with
+        // it, without the libraries' detach, and nothing of it runs
+        // afterwards when it succeeds.
+        unsafe {
+            fflush(std::ptr::null_mut());
+            use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+            TerminateProcess(GetCurrentProcess(), code as u32);
+        }
+    }
+    // refused on Windows (a security program that hooks it), or another
+    // system: the usual exit, the error already printed
+    #[allow(unreachable_code)]
+    {
+        std::process::exit(code)
     }
 }
 
@@ -1053,6 +1120,79 @@ mod tests {
             assert!(out.contains("C output"), "{mode}: {out}");
             assert_eq!(out.contains("the exit handler ran"), handler_ran, "{mode}: {out}");
             assert_eq!(err.contains("Error: the event loop failed"), mode == "error", "{mode}: {err}");
+        }
+    }
+
+    /// The end of `main` on Windows, in a test process of its own that gets
+    /// the way to end in this variable: `calm` (no trouble with the card),
+    /// `stalled`, `recovered` and `lost` (each marker the app sets), or
+    /// `lost-error` (a loss and an error).
+    #[cfg(windows)]
+    const END_WINDOWS: &str = "AURORA_TEST_END_WINDOWS";
+
+    /// After a loss or a stall of the card, the end of `main` on Windows
+    /// ends the process without the C runtime's exit (an `atexit` handler
+    /// never runs), with `main`'s exit code and error line and Rust's
+    /// unended output; with the card never troubled, the result goes back
+    /// to `main` and the exit is the usual one, handler included.
+    #[cfg(windows)]
+    #[test]
+    fn after_gpu_trouble_the_end_of_main_skips_the_c_runtime_exit_on_windows() {
+        unsafe extern "C" {
+            fn atexit(handler: extern "C" fn()) -> i32;
+            fn exit(code: i32) -> !;
+        }
+        extern "C" fn handler() {
+            let mut out = std::io::stdout();
+            let _ = out.write_all(b"the exit handler ran\n");
+            let _ = out.flush();
+        }
+        if let Ok(mode) = std::env::var(END_WINDOWS) {
+            // SAFETY: a handler with the ABI atexit expects, for this process.
+            unsafe { atexit(handler) };
+            print!("Rust output, no line end");
+            match mode.as_str() {
+                "stalled" => gpu_stalled(7, None, false),
+                "recovered" => gpu_recovered(1200, false),
+                "lost" | "lost-error" => gpu_lost(),
+                _ => {}
+            }
+            let result = if mode == "lost-error" {
+                Err(anyhow::anyhow!("the event loop failed"))
+            } else {
+                Ok(())
+            };
+            let _ = end_process(result);
+            // given back to `main`: the C runtime's exit, which returning
+            // from `main` runs (`std::process::exit` is ExitProcess, which
+            // skips the program's own atexit handlers)
+            let _ = std::io::stdout().flush();
+            // SAFETY: the C runtime's exit, as the end of `main` calls it.
+            unsafe { exit(5) };
+        }
+        let path = format!(
+            "{}::after_gpu_trouble_the_end_of_main_skips_the_c_runtime_exit_on_windows",
+            module_path!()
+        );
+        let test = path.split_once("::").map_or(&*path, |(_, rest)| rest);
+        for (mode, code, handler_ran) in [
+            ("calm", 5, true),
+            ("stalled", 0, false),
+            ("recovered", 0, false),
+            ("lost", 0, false),
+            ("lost-error", 1, false),
+        ] {
+            let run = std::process::Command::new(std::env::current_exe().expect("the test binary"))
+                .args([test, "--exact", "--test-threads=1", "--nocapture"])
+                .env(END_WINDOWS, mode)
+                .output()
+                .expect("the test binary starts");
+            let out = String::from_utf8_lossy(&run.stdout);
+            let err = String::from_utf8_lossy(&run.stderr);
+            assert_eq!(run.status.code(), Some(code), "{mode}: {out}\n{err}");
+            assert!(out.contains("Rust output, no line end"), "{mode}: {out}");
+            assert_eq!(out.contains("the exit handler ran"), handler_ran, "{mode}: {out}");
+            assert_eq!(err.contains("Error: the event loop failed"), mode == "lost-error", "{mode}: {err}");
         }
     }
 

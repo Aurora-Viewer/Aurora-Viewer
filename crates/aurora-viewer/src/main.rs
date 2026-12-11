@@ -303,8 +303,9 @@ fn main() -> anyhow::Result<()> {
     // the log writer thread ends with the process: its queue first
     logging::drain(logging::DRAIN_WAIT);
     crash::finished(result.is_ok());
-    // on Linux, ended here without the libraries' exit handlers, where the
-    // NVIDIA driver crashed after the session was marked closed
+    // on Linux, and on Windows after a GPU loss or stall, ended here without
+    // the libraries' exit, where the NVIDIA driver crashed after the session
+    // was marked closed
     crash::end_process(result)
 }
 
