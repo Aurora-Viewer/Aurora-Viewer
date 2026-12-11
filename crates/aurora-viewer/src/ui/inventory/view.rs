@@ -1083,10 +1083,72 @@ impl ViewCache {
             Some(SortColumn::Creator | SortColumn::Worn) => self.context.fingerprint,
             _ => 0,
         };
-        let version = (inv.root, inv.lib_root, inv.generation, sort, aurora_i18n::language(), context);
+        let language = aurora_i18n::language();
+        let version = (inv.root, inv.lib_root, inv.generation, sort, language, context);
         if self.version == Some(version) {
             return;
         }
+        if self.version.is_none_or(|(root, library, generation, _, old_language, _)| {
+            (root, library, generation, old_language) != (inv.root, inv.lib_root, inv.generation, language)
+        }) {
+            self.rebuild_entries(inv);
+        }
+        if let Some(column) = sort.column {
+            let context = &self.context;
+            self.entries.par_iter_mut().for_each(|e| {
+                e.key.clear();
+                e.rank = 0;
+                if e.folder {
+                    // a folder counts what it holds, once loaded
+                    if column == SortColumn::Count
+                        && let Some(f) = inv.folders.get(&e.id)
+                        && f.state == crate::world::inventory::FetchState::Fetched
+                    {
+                        e.rank = 1 + (f.items.len() + f.children.len()) as u32;
+                    }
+                    return;
+                }
+                match column {
+                    SortColumn::Kind => e.key = super::aurora::rows::kind_name(inv, e.id).to_lowercase(),
+                    SortColumn::Description => e.key.clone_from(&e.desc),
+                    SortColumn::Rights => e.rank = rights_rank(inv, e.id),
+                    SortColumn::Creator => {
+                        let name = inv
+                            .items
+                            .get(&e.id)
+                            .filter(|it| it.asset_type != 25)
+                            .and_then(|it| context.creators.get(&super::aurora::rows::creator_key(inv, it)).cloned().flatten());
+                        e.rank = u32::from(name.is_none());
+                        e.key = name.unwrap_or_default().to_lowercase();
+                    }
+                    SortColumn::Worn => {
+                        let original = rules::original(inv, e.id).unwrap_or(e.id);
+                        e.rank = u32::from(context.worn.contains(&original));
+                    }
+                    SortColumn::Count => {}
+                }
+            });
+        }
+        self.entries.par_sort_unstable_by(|a, b| compare(a, b, sort));
+        // Keep the lists' memory: a folder gone keeps an empty list.
+        self.children.values_mut().for_each(Vec::clear);
+        for entry in &self.entries {
+            self.children.entry(entry.parent).or_default().push(entry.id);
+        }
+        // The library stays last, without modifying its server parent or
+        // re-sorting the system folders alphabetically with ordinary folders.
+        if !inv.lib_root.is_nil() && inv.lib_root != inv.root && inv.folders.contains_key(&inv.lib_root) {
+            let root = self.children.entry(inv.root).or_default();
+            root.retain(|id| *id != inv.lib_root);
+            root.push(inv.lib_root);
+        }
+        self.version = Some(version);
+        self.built = self.built.wrapping_add(1);
+        self.query = None;
+    }
+
+    /// Sort changes can reuse the inventory text and descendant dates.
+    fn rebuild_entries(&mut self, inv: &Inventory) {
         // Trash and outfits by folder, once each; an item is where its folder is.
         let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
         let trash = within(inv, &roots(&[14]));
@@ -1181,57 +1243,7 @@ impl ViewCache {
             entry.date = dates.get(&entry.id).copied().unwrap_or(0);
         }
         self.folder_dates = dates;
-        if let Some(column) = sort.column {
-            let context = &self.context;
-            self.entries.par_iter_mut().for_each(|e| {
-                if e.folder {
-                    // a folder counts what it holds, once loaded
-                    if column == SortColumn::Count
-                        && let Some(f) = inv.folders.get(&e.id)
-                        && f.state == crate::world::inventory::FetchState::Fetched
-                    {
-                        e.rank = 1 + (f.items.len() + f.children.len()) as u32;
-                    }
-                    return;
-                }
-                match column {
-                    SortColumn::Kind => e.key = super::aurora::rows::kind_name(inv, e.id).to_lowercase(),
-                    SortColumn::Description => e.key.clone_from(&e.desc),
-                    SortColumn::Rights => e.rank = rights_rank(inv, e.id),
-                    SortColumn::Creator => {
-                        let name = inv
-                            .items
-                            .get(&e.id)
-                            .filter(|it| it.asset_type != 25)
-                            .and_then(|it| context.creators.get(&super::aurora::rows::creator_key(inv, it)).cloned().flatten());
-                        e.rank = u32::from(name.is_none());
-                        e.key = name.unwrap_or_default().to_lowercase();
-                    }
-                    SortColumn::Worn => {
-                        let original = rules::original(inv, e.id).unwrap_or(e.id);
-                        e.rank = u32::from(context.worn.contains(&original));
-                    }
-                    SortColumn::Count => {}
-                }
-            });
-        }
-        self.entries.par_sort_unstable_by(|a, b| compare(a, b, sort));
         self.folders = inv.folders.keys().copied().collect();
-        // Keep the lists' memory: a folder gone keeps an empty list.
-        self.children.values_mut().for_each(Vec::clear);
-        for entry in &self.entries {
-            self.children.entry(entry.parent).or_default().push(entry.id);
-        }
-        // The library stays last, without modifying its server parent or
-        // re-sorting the system folders alphabetically with ordinary folders.
-        if !inv.lib_root.is_nil() && inv.lib_root != inv.root && inv.folders.contains_key(&inv.lib_root) {
-            let root = self.children.entry(inv.root).or_default();
-            root.retain(|id| *id != inv.lib_root);
-            root.push(inv.lib_root);
-        }
-        self.version = Some(version);
-        self.built = self.built.wrapping_add(1);
-        self.query = None;
     }
 
     /// Changes whenever the sorted children change (see `prepare`).
@@ -2709,6 +2721,25 @@ mod tests {
         inv.remove(&[id(10)]);
         cache.prepare(&inv, prefs.sort);
         assert!(!cache.children(id(2), &prefs, inv.lib_root).contains(&id(10)));
+    }
+
+    #[test]
+    fn resorting_a_warm_inventory_matches_a_new_index() {
+        let (inv, _) = fixture();
+        let mut warm = ViewCache::default();
+        for column in [
+            Some(SortColumn::Count),
+            Some(SortColumn::Creator),
+            Some(SortColumn::Description),
+            None,
+        ] {
+            let sort = Sort { column, ..Sort::default() };
+            warm.prepare(&inv, sort);
+            let mut cold = ViewCache::default();
+            cold.prepare(&inv, sort);
+            assert_eq!(warm.children, cold.children);
+            assert_eq!(warm.folder_dates, cold.folder_dates);
+        }
     }
 
     #[test]

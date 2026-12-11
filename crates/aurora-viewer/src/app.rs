@@ -19048,6 +19048,7 @@ impl App {
         }
         let ids = self.world.favorites.list(&self.world.inventory).to_vec();
         let mut list = Vec::with_capacity(ids.len());
+        let mut regions = crate::world::worldmap::RegionLookup::default();
         let now = std::time::Instant::now();
         for id in ids {
             let Some(item) = crate::world::landmarks::inventory_item(&self.world.inventory, id) else {
@@ -19062,7 +19063,11 @@ impl App {
                 }
                 _ => (None, uuid::Uuid::nil()),
             };
-            let sim = global.and_then(|g| self.world.map.sim_at_global(g.x, g.y).map(|(_, s)| (s.name.clone(), s.access)));
+            let sim = global.and_then(|g| {
+                regions
+                    .at_global(&self.world.map, g.x, g.y)
+                    .map(|(origin, sim)| (origin, sim.name.clone(), sim.access))
+            });
             if shown
                 && sim.is_none()
                 && let Some(g) = global
@@ -19087,16 +19092,17 @@ impl App {
                 }
                 loaded
             });
-            let slurl = global.zip(sim.as_ref()).map(|(g, (region, _))| {
-                let (x, y) = self.world.map.local_xy(g.x, g.y);
+            let slurl = global.zip(sim.as_ref()).map(|(g, ((sx, sy), region, _))| {
+                let x = g.x - f64::from(*sx) * 256.0;
+                let y = g.y - f64::from(*sy) * 256.0;
                 crate::slurl::make(region, glam::Vec3::new(x as f32, y as f32, g.z as f32))
             });
             list.push(ui::bars::favorites::Favorite {
                 item: id,
                 asset,
                 name,
-                region: sim.as_ref().map(|s| s.0.clone()).unwrap_or_default(),
-                rating: sim.as_ref().map_or("", |s| ui::bars::maturity_name(s.1)),
+                rating: sim.as_ref().map_or("", |s| ui::bars::maturity_name(s.2)),
+                region: sim.map(|(_, name, _)| name).unwrap_or_default(),
                 global,
                 slurl,
                 thumbnail,

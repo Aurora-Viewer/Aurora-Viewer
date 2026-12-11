@@ -296,6 +296,36 @@ impl Collision {
 pub const BAN_LINES_ON_COLLISION_SECS: f32 = 10.0;
 pub const BAN_LINES_ON_PROXIMITY_SECS: f32 = 1.0;
 
+/// Map lookup for a batch of places. Keep it local to one read of the map:
+/// after the first miss, only regions spanning more than one slot can match.
+#[derive(Default)]
+pub(crate) struct RegionLookup(Option<Vec<(u32, u32)>>);
+
+impl RegionLookup {
+    pub(crate) fn at_global<'a>(&mut self, map: &'a WorldMap, x: f64, y: f64) -> Option<((u32, u32), &'a SimInfo)> {
+        if x < 0.0 || y < 0.0 {
+            return None;
+        }
+        let cell = ((x / 256.0) as u32, (y / 256.0) as u32);
+        if let Some(sim) = map.sims.get(&cell) {
+            return Some((cell, sim));
+        }
+        let large = self.0.get_or_insert_with(|| {
+            map.sims
+                .iter()
+                .filter(|(_, sim)| sim.size_x >= 512 || sim.size_y >= 512)
+                .map(|(&origin, _)| origin)
+                .collect()
+        });
+        large.iter().find_map(|&(sx, sy)| {
+            let sim = map.sims.get(&(sx, sy))?;
+            let dx = cell.0.checked_sub(sx)?;
+            let dy = cell.1.checked_sub(sy)?;
+            (dx < sim.size_x / 256 && dy < sim.size_y / 256).then_some(((sx, sy), sim))
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct WorldMap {
     /// By grid position of the region's south-west corner (region units).
@@ -2011,6 +2041,13 @@ mod overlay_tests {
         assert_eq!(map.local_xy(256_600.0, 256_300.5), (600.0, 300.5));
         // a region not on the map yet: its 256 m slot, as before
         assert_eq!(map.local_xy(512_600.0, 512_300.5), (88.0, 44.5));
+        let mut lookup = RegionLookup::default();
+        for (x, y) in [(256_010.0, 256_020.0), (256_600.0, 256_300.5), (512_600.0, 512_300.5), (-1.0, 0.0)] {
+            assert_eq!(
+                lookup.at_global(&map, x, y).map(|(origin, _)| origin),
+                map.sim_at_global(x, y).map(|(origin, _)| origin),
+            );
+        }
     }
 
     #[test]
