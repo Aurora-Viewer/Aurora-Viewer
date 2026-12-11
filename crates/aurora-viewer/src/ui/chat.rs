@@ -3656,10 +3656,7 @@ fn select_lines(
 /// last line drawn but two to the middle of the last one.
 fn demo_selection(sel: &mut select::Selection, mode: &str, drawn: &[select::Row], ends: Option<(u64, u64)>) {
     if mode == "part" {
-        let middle = |r: &select::Row| select::Point {
-            seq: r.seq,
-            at: r.text.chars().count() / 2,
-        };
+        let middle = |r: &select::Row| select::Point::text(r.seq, r.text.chars().count() / 2);
         let (Some(a), Some(b)) = (drawn.get(drawn.len().saturating_sub(3)), drawn.last()) else {
             return;
         };
@@ -3871,7 +3868,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
                 } else {
                     let seq = clock.first + row.line as u64;
                     line_menu::highlight(ui, menu, seq, line, p, |ui| {
-                        select::row(ui, seq, selection.of_row(seq), painted, draw);
+                        select::row_with_head(ui, seq, selection.of_row(seq), selection.covers_head(seq), painted, draw);
                     });
                 }
                 ui.set_opacity(opacity);
@@ -4033,7 +4030,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
         ui.horizontal_top(|ui| {
             let time = hhmm(line.time);
             if !time.is_empty() {
-                ui.label(header_time(ui, p, time));
+                let behind = select::head_begin(ui);
+                let r = ui.label(header_time(ui, p, time));
+                select::head_end(ui, behind, r.rect);
             }
             ui.vertical(|ui| {
                 chat_text_bracketed(
@@ -4110,7 +4109,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                     let time = header_time(ui, p, hhmm(line.time));
                     let reserve = time.size().x + ui.spacing().item_spacing.x;
                     let emphasis = moderator_look(env, line).map(|(n, _)| n).unwrap_or_default();
+                    let behind = select::head_begin(ui);
                     let r = header_names(ui, p, shown_name(line, &name), username.as_deref(), col, reserve, emphasis);
+                    select::head_end(ui, behind, r.rect);
                     // the inspector in the Legacy Viewer; Aurora opens the
                     // profile (a history line's when its sender is known)
                     let avatar = match (logged, own) {
@@ -4132,7 +4133,9 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                         super::profile::request_open_in(ui.ctx(), env.names, avatar);
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(time);
+                        let behind = select::head_begin(ui);
+                        let r = ui.label(time);
+                        select::head_end(ui, behind, r.rect);
                     });
                 });
             });
