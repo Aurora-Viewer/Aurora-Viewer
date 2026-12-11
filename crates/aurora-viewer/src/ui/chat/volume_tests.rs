@@ -41,6 +41,7 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
         "pills",
         "console",
         "compact cards",
+        "Plain",
     ]
     .into_iter()
     .enumerate()
@@ -63,7 +64,7 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                     world.chat.clear();
                     world.chat.push_back(line.clone());
                     let mut draw = |ui: &mut egui::Ui| {
-                        if renderer >= 5 {
+                        if (5..=8).contains(&renderer) {
                             toasts(
                                 ui.ctx(),
                                 &p,
@@ -98,6 +99,7 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                             compact_notices: false,
                             usernames: true,
                             menu: None,
+                            plain: (renderer == 9).then_some(super::plain::Plain { times: true }),
                             bubbles: (renderer == 2).then_some(true),
                             previews: None,
                             moderators: None,

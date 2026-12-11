@@ -1,15 +1,18 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer and Firestorm sources (indra/):
-//   newview/fschathistory.cpp, newview/fschathistory.h,
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fschathistory.cpp, newview/fschathistory.h,
 //   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
 //   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
 //   newview/llimview.cpp, llui/llurlentry.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//   [Firestorm] newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, Zi Ree @ Second Life
 //     originally LGPL 2.1 only
+//   [Firestorm] newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -33,12 +36,16 @@
 //! - FSIMSystemMessageBrackets: the system's lines in brackets
 //!   (FSChatHistory::appendMessage);
 //! - FSIMChatHistoryFade, adapted: the Legacy Viewer fades the instant
-//!   messages it copies into the nearby chat (FIRE-2899) and the times of
-//!   history lines in its plain-text look, neither of which Aurora has; here
-//!   it fades the history lines themselves, which both viewers already grey;
+//!   messages it copies into the nearby chat (FIRE-2899), which Aurora does
+//!   not have, and the times of history lines in its plain-text look; here
+//!   it fades the history lines themselves, which both viewers already grey,
+//!   their times and names included in the plain text look (`plain.rs`);
 //! - FSOpenIMContainerOnOfflineMessage: the Conversations window opens when
 //!   messages kept while we were offline arrive (LLIMMgr::addMessage,
-//!   llimview.cpp; the flag is `Social::offline_ims`).
+//!   llimview.cpp; the flag is `Social::offline_ims`);
+//! - PlainTextChatHistory ("Use V1 style chat headers"): the Lines (Legacy)
+//!   style writes each message as one line of text, "[12:34] Name: text",
+//!   instead of under a header strip (#6086, `ui/chat/plain.rs`).
 //!
 //! The settings are published once per frame (`publish`), as the chat's
 //! clock is (`bars::clock::set_chat_format`): the many places that draw a
@@ -85,6 +92,14 @@ pub struct Settings {
     pub history_fade: f32,
     /// FSOpenIMContainerOnOfflineMessage (off).
     pub open_on_offline: bool,
+    /// PlainTextChatHistory: the Lines (Legacy) style's messages as plain
+    /// text lines (`ui/chat/plain.rs`). On, Firestorm's default; the
+    /// Second Life viewer defaults to the header strips (PlainTextChatHistory
+    /// 0) and so does Alchemy (AlchemyChatHistoryStyle 0, settings_alchemy.xml). The Lines style is Firestorm's look, so it
+    /// takes Firestorm's default (#6086) on a new install; a settings file
+    /// from before the option keeps the header strips (`Settings::sanitized`,
+    /// version 52). The other styles never read it.
+    pub plain_text: bool,
 }
 
 impl Settings {
@@ -100,6 +115,7 @@ impl Settings {
         system_brackets: false,
         history_fade: 1.0,
         open_on_offline: false,
+        plain_text: true,
     };
 
     /// A fade out of its range (an edited file) comes back into it.
@@ -312,6 +328,23 @@ pub(super) fn system_brackets(s: &Settings, radar: bool) -> bool {
     s.system_brackets && !radar
 }
 
+/// `AURORA_CHAT_PLAIN_TEXT=0|1`: Preferences › Chat's "Plain text
+/// messages" for this launch only, for captures; the settings file is never
+/// changed.
+pub(crate) fn plain_text_override() -> Option<bool> {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| parse_switch(&std::env::var("AURORA_CHAT_PLAIN_TEXT").ok()?))
+}
+
+/// A launch switch's value: `0` or `1`, anything else ignored.
+fn parse_switch(v: &str) -> Option<bool> {
+    match v.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    }
+}
+
 /// The colour of a history line, faded.
 pub(super) fn faded(s: &Settings, color: egui::Color32) -> egui::Color32 {
     if s.history_fade >= 1.0 {
@@ -504,5 +537,25 @@ mod tests {
         // an older file without the block reads as the defaults
         let read: Settings = serde_json::from_str("{}").expect("an empty block");
         assert_eq!(read, s);
+    }
+
+    /// PlainTextChatHistory is on, as in Firestorm, whose look the Lines
+    /// style is; a saved choice is read back as it is (an earlier settings
+    /// file is turned off once by `Settings::sanitized`).
+    #[test]
+    fn plain_text_is_firestorms_default() {
+        assert!(Settings::default().plain_text);
+        let off: Settings = serde_json::from_str(r#"{"plain_text":false}"#).expect("the option off");
+        assert!(!off.plain_text);
+        let on: Settings = serde_json::from_str(r#"{"plain_text":true}"#).expect("the option on");
+        assert!(on.plain_text);
+    }
+
+    #[test]
+    fn the_launch_switch_reads_0_or_1_only() {
+        assert_eq!(parse_switch("0"), Some(false));
+        assert_eq!(parse_switch(" 1\n"), Some(true));
+        assert_eq!(parse_switch("yes"), None);
+        assert_eq!(parse_switch(""), None);
     }
 }
