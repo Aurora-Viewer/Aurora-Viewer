@@ -80,7 +80,7 @@ impl Card {
     /// by itself (the bar sliding).
     pub fn draw(&mut self, raw: egui::RawInput, size: [usize; 2]) -> Duration {
         let context = self.context.clone();
-        let output = context.run_ui(raw, |ui| self.content(ui));
+        let mut output = context.run_ui(raw, |ui| self.content(ui));
         let ppp = output.pixels_per_point;
         let primitives = context.tessellate(output.shapes, ppp);
         self.painter.update_textures(&output.textures_delta);
@@ -97,6 +97,9 @@ impl Card {
         self.size = size;
         self.painter.draw(&mut self.pixels, size, &primitives, ppp);
         self.painter.free_textures(&output.textures_delta);
+        // the painter has applied them: egui asserts, in a build with debug
+        // assertions, that none is dropped unhandled
+        output.textures_delta.clear();
         output
             .viewport_output
             .get(&egui::ViewportId::ROOT)
