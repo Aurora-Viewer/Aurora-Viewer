@@ -480,6 +480,12 @@ impl Renderer {
             desc.flags = gpu_instance_flags(std::env::var_os("AURORA_GPU_VALIDATION").is_some());
             desc
         };
+        // the card opened through the VR runtime, watched by the viewer
+        // (`start_progress::VrStep`): over once the device is open and the
+        // runtime's eye size read, or as soon as the start goes on without
+        // the runtime
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let mut vr_step = xr.then(crate::start_progress::VrStep::begin);
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
         #[allow(unused_mut)] // reassigned only by the Windows AMD-layer fallback below
         let mut xr_graphics = {
@@ -495,6 +501,7 @@ impl Renderer {
                         if demo_xr {
                             return Err(RenderError::Device(e.to_string()));
                         }
+                        vr_step = None;
                         None
                     }
                 }
@@ -565,6 +572,7 @@ impl Renderer {
                 // and cannot later open an adapter from a different one.
                 drop(instance);
                 xr_graphics = None;
+                vr_step = None;
                 instance = wgpu::Instance::new(desc());
                 // a device from the plain instance has no DLSS extensions
                 crate::dlss::forget_instance();
@@ -708,6 +716,15 @@ impl Renderer {
             max_textures,
             ray_tracing,
         } = o;
+        // the runtime's own eye size, its last call of the VR step; the
+        // renderer's setup after it is not the runtime's
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        let xr_resolution = xr_graphics.as_ref().and_then(|g| {
+            let (runtime, system) = g.binding();
+            crate::xr_frame::default_resolution(&runtime, system, device.limits().max_texture_dimension_2d)
+        });
+        #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+        drop(vr_step);
         let adapters: Vec<String> = candidates.into_iter().filter(|c| c.surface).map(|c| c.name).collect();
         // The same error every frame (a write into a buffer that could not
         // be made) wrote millions of lines a minute: once, then a count.
@@ -836,12 +853,8 @@ impl Renderer {
         #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
         let vr = Arc::new(crate::vr_control::Control::new(false));
         #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
-        if let Some((runtime, system)) = xr_graphics.as_ref().map(|g| g.binding()) {
-            vr.set_default_resolution(crate::xr_frame::default_resolution(
-                &runtime,
-                system,
-                device.limits().max_texture_dimension_2d,
-            ));
+        if xr_graphics.is_some() {
+            vr.set_default_resolution(xr_resolution);
         }
         // the compiled pipelines of the earlier starts (pipeline_cache.rs),
         // before the first one is made

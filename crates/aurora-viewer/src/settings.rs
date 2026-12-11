@@ -2489,7 +2489,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 51;
+const SETTINGS_VERSION: u32 = 52;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -2595,7 +2595,9 @@ impl Default for ColorSettings {
             tag_mismatch: hex(0xE8EDFB),
             map_me: hex(0x8B5CF6),
             map_other: hex(0x4ADE80),
-            map_friend: hex(0x818CF8),
+            // gold since version 52: the indigo of the friends' tags and chat
+            // lines sank into the map tiles, next to our own violet
+            map_friend: hex(0xFBBF24),
             map_linden: hex(0xF472B6),
             map_muted: hex(0x6F7BA0),
             map_ranges: true,
@@ -4218,6 +4220,12 @@ impl Settings {
             // off by default: every earlier file wrote the former "on", so
             // it goes off once, and a choice made since stays
             self.pay_contactless = false;
+        }
+        if self.settings_version < 52 && self.colors.map_friend == hex(0x818CF8) {
+            // new default: friends in gold on the maps; a colour chosen in
+            // the preferences stays, and so does the former indigo once it
+            // is picked again
+            self.colors.map_friend = ColorSettings::default().map_friend;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
@@ -6818,6 +6826,24 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "pay_contactless": true }));
         assert!(chosen.pay_contactless);
+    }
+
+    /// Friends are gold on the maps since version 52: an earlier file that
+    /// kept the former indigo takes the new default once; a colour chosen in
+    /// the preferences stays, as does the indigo picked again since.
+    #[test]
+    fn the_friends_map_colour_turns_gold_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        let (indigo, gold, chosen) = (hex(0x818CF8), hex(0xFBBF24), hex(0x00C7C7));
+        assert_eq!(Settings::default().sanitized().colors.map_friend, gold);
+        for version in [0, 50, 51] {
+            let former = read(serde_json::json!({ "settings_version": version, "colors": { "map_friend": indigo } }));
+            assert_eq!(former.colors.map_friend, gold, "version {version}");
+            let own = read(serde_json::json!({ "settings_version": version, "colors": { "map_friend": chosen } }));
+            assert_eq!(own.colors.map_friend, chosen, "version {version}");
+        }
+        let again = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "colors": { "map_friend": indigo } }));
+        assert_eq!(again.colors.map_friend, indigo);
     }
 
     /// The one interface scale became two (version 49): the bars start at

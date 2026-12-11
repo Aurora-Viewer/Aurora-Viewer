@@ -1421,7 +1421,7 @@ fn movement_exit_releases_the_climb_after_650ms_and_restores_ground_controls() {
 
 #[test]
 fn movement_bvh_swimming_removes_root_translation_and_closes_loop() {
-    let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let bvh = b"HIERARCHY ROOT hip { OFFSET 0 0 0 CHANNELS 6 Xposition Yposition Zposition Xrotation Zrotation Yrotation End Site { OFFSET 0 1 0 } } MOTION Frames: 4 Frame Time: 0.1 0 0 0 0 0 0 0 43 0 74 0 0 0 45 0 75 0 0 0 46 0 76 0 0";
     let animation = strokes::from_bvh(bvh, &skeleton).expect("QAvimator stroke");
     assert!(animation.looping && animation.base_priority == 4);

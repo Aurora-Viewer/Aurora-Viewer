@@ -2702,6 +2702,10 @@ pub struct FrameParams {
     /// there once the drawing comes back (its steps' time is capped at a
     /// second, `RainWet::advance`).
     pub scene_paused: bool,
+    /// The sun's shadows are on in the settings, and off in this frame only
+    /// because the world is not on screen yet (the login and loading
+    /// screens): the world's first frame turns them on.
+    pub shadows_to_come: bool,
     /// Aurora Weather: the footprints kept in the region, oldest first, each
     /// x, y (m), heading (rad), half length (m), the sole's height (m), the
     /// snow fallen when it was pressed (`snow_fallen`'s count), how hard it
@@ -3005,8 +3009,12 @@ pub struct RenderStats {
     /// GPU draw lists: objects in view (a frame or two late).
     pub visible_objects: Option<u32>,
     /// GPU time by kind of element (ms), in [`GpuElement::ALL`] order;
-    /// None without in-pass timestamps.
+    /// None without timestamps between passes.
     pub gpu_elements: Option<[f32; GpuElement::ALL.len()]>,
+    /// `gpu_elements` are timed pass by pass (Apple GPUs: no timestamps
+    /// inside a pass): the terrain and sky are in the objects' time, the
+    /// water surface, glow and wet ground in the blended faces'.
+    pub gpu_by_pass: bool,
     /// Triangles of the blended faces of the scene pass.
     pub blend_triangles: u64,
     /// Local lights of the frame's list and its reflection probes: what a
@@ -3593,7 +3601,7 @@ mod tests {
         assert_eq!(std::mem::offset_of!(DrawRecord, rez), 64 + 12 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, portal_clip), 64 + 13 * 16);
         assert_eq!(std::mem::offset_of!(DrawRecord, identity), 64 + 14 * 16);
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         let start = wgsl.find("struct DrawRecord {").expect("DrawRecord in common.wgsl");
         let body = &wgsl[start..start + wgsl[start..].find("};").expect("end of DrawRecord")];
         let fields: Vec<&str> = body
@@ -3648,7 +3656,7 @@ mod tests {
         let record = DrawRecord::default();
         assert_eq!(record.portal_clip, [0.0; 4]);
         assert_eq!(record.flags[0] & flags::PORTAL_CLIP, 0);
-        assert!(include_str!("shaders/common.wgsl").contains(&format!("const FLAG_PORTAL_CLIP: u32 = {}u;", flags::PORTAL_CLIP)));
+        assert!(crate::common_wgsl().contains(&format!("const FLAG_PORTAL_CLIP: u32 = {}u;", flags::PORTAL_CLIP)));
         let source = DrawLists {
             portal_clipping: true,
             ..Default::default()
@@ -3681,7 +3689,7 @@ mod tests {
 
     #[test]
     fn portal_aperture_keeps_geometry_outside_the_oval_for_both_sides_and_rotated_centers() {
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         assert!(wgsl.contains(&format!("const PORTAL_HALF_WIDTH: f32 = {PORTAL_HALF_WIDTH:.1};")));
         assert!(wgsl.contains(&format!("const PORTAL_HALF_HEIGHT: f32 = {PORTAL_HALF_HEIGHT:.1};")));
         assert!(wgsl.contains(&format!("const PORTAL_SURFACE_SCALE: f32 = {PORTAL_SURFACE_SCALE:.2};")));
@@ -3715,7 +3723,7 @@ mod tests {
 
     #[test]
     fn anchored_flag_matches_wgsl_and_spares_skinned_records() {
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         assert!(wgsl.contains(&format!("const FLAG_ANCHORED: u32 = {}u;", flags::ANCHORED)));
         assert!(wgsl.contains(&format!("const FLAG_SKINNED: u32 = {}u;", flags::SKINNED)));
         assert!(wgsl.contains(&format!("const FLAG_LIP_SYNC: u32 = {}u;", flags::LIP_SYNC)));
@@ -3811,7 +3819,7 @@ mod tests {
     /// The shaders read the rank with the same bits, in the same flags word.
     #[test]
     fn layer_rank_bits_match_wgsl() {
-        let wgsl = include_str!("shaders/common.wgsl");
+        let wgsl = crate::common_wgsl();
         assert!(wgsl.contains(&format!("const LAYER_RANK_SHIFT: u32 = {}u;", flags::LAYER_RANK_SHIFT)));
         assert!(wgsl.contains(&format!("const LAYER_RANK_MAX: u32 = {}u;", flags::LAYER_RANK_MAX)));
         let mask = flags::LAYER_RANK_MAX << flags::LAYER_RANK_SHIFT;
@@ -3821,12 +3829,12 @@ mod tests {
             0,
             "clear of the pick bits"
         );
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         assert!(object.contains("(rec.flags.w >> LAYER_RANK_SHIFT) & LAYER_RANK_MAX"));
         // every eye view of a face goes through eye_clip, or the prepass and
         // the scene pass would disagree on a ranked face's depth (the terrain
         // too: the prepass draws it with vs_depth)
-        for src in [object, include_str!("shaders/env.wgsl")] {
+        for src in [object, crate::env_wgsl()] {
             assert!(!src.contains("out.clip = frame.eye_view_proj * ep;"));
         }
     }
@@ -3844,7 +3852,7 @@ mod tests {
             | 0x00ff_ffff;
         assert_eq!(flags::PICK_IGNORES_ALPHA & others, 0);
         assert_eq!(flags::IGNORE_OBJECT_PICK & (others | flags::PICK_IGNORES_ALPHA), 0);
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert!(common.contains(&format!("const FLAG_IGNORE_OBJECT_PICK: u32 = {}u;", flags::IGNORE_OBJECT_PICK)));
     }
 
@@ -3852,9 +3860,9 @@ mod tests {
     /// same flags word, instead of the emissive mask flag.
     #[test]
     fn pick_ignores_alpha_bit_matches_wgsl() {
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert!(common.contains(&format!("const FLAG_PICK_IGNORES_ALPHA: u32 = {}u;", flags::PICK_IGNORES_ALPHA)));
-        let object = include_str!("shaders/object.wgsl");
+        let object = crate::object_wgsl();
         let start = object.find("fn fs_pick_visible(").expect("fs_pick_visible");
         let body = &object[start..start + object[start..].find("\n}").expect("end")];
         assert!(body.contains("(rec.flags.w & FLAG_PICK_IGNORES_ALPHA) == 0u"));
@@ -3883,10 +3891,10 @@ mod tests {
     /// reads the temporal anti-aliasing bit the renderer writes.
     #[test]
     fn the_shader_fades_like_the_records() {
-        let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+        let common = crate::common_wgsl().replace("\r\n", "\n");
         let temporal = crate::renderer::FEATURE_TEMPORAL_AA;
         assert!(common.contains(&format!("const FEATURE_TEMPORAL_AA: u32 = {temporal}u;")));
-        let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+        let object = crate::object_wgsl().replace("\r\n", "\n");
         assert!(object.contains(&format!("const LOD_FADE_MS: f32 = {LOD_FADE_MS}.0;")));
         assert!(object.contains(&format!("return select((d < t), (d >= t), mode == {}u);", DrawRecord::LOD_FADE_IN)));
         assert_eq!(DrawRecord::LOD_FADE_OUT, 2);
@@ -3979,7 +3987,7 @@ mod tests {
         assert_eq!(sharing_a_bit(&flags), []);
         // the traced lights' count, a number in the word's top bits, takes
         // none of theirs either (common.wgsl `light_traced`)
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let number = |name: &str| -> u32 {
             let declared = format!("const {name}: u32 = ");
             let rest = &common[common.find(&declared).expect(name) + declared.len()..];

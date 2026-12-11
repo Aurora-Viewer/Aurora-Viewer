@@ -3484,6 +3484,7 @@ fn puddles_frozen() -> bool {
 // How hard it rains, for what water does (the wet ground, puddles, rings,
 // splashes): none in snow.
 fn rain_liquid() -> f32 {
+    if (FOLD_WATER_DRY) { return 0.0; }
     return select(frame.rain.x, 0.0, snowing());
 }
 

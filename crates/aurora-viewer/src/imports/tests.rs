@@ -1439,7 +1439,7 @@ fn batch_mesh_quotes_are_required_and_added_to_the_total() {
 }
 
 pub(super) fn mesh_fixture() -> mesh::Draft {
-    let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../assets/character/avatar_skeleton.xml")).expect("skeleton");
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).expect("skeleton");
     let scene = aurora_assets::import_mesh::collada::parse(demo::DAE.as_bytes(), &skeleton).expect("synthetic mesh");
     mesh::Draft::new(scene, HashMap::new())
 }
