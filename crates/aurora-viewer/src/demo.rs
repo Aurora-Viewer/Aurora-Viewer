@@ -259,6 +259,10 @@ pub mod link;
 /// forth between them (AURORA_DEMO_LOD_FADE).
 #[path = "demo_lod_fade.rs"]
 pub mod lod_fade;
+/// Meshes with poorly made levels of detail, as uploaded and repaired
+/// (AURORA_DEMO_LOD_REPAIR).
+#[path = "demo_lod_repair.rs"]
+pub mod lod_repair;
 /// A market for Area Search and Inspect (`market` of AURORA_DEMO_AREA_SEARCH
 /// and AURORA_DEMO_INSPECT).
 #[path = "demo_market.rs"]
@@ -1116,6 +1120,34 @@ pub fn first_person_eye_animation() -> aurora_assets::Animation {
             .collect(),
         pos_keys: Vec::new(),
     });
+    animation
+}
+
+/// AURORA_DEMO_CAMERA=sit-ml-periscope: a vehicle's sit animation that
+/// raises only the left system eye (mEyeLeft) to its periscope, 1.5 m above
+/// the head, the right eye and the Bento eyes left in it (#4606).
+/// (an id no other demo asset uses)
+pub const PERISCOPE_ANIM: Uuid = Uuid::from_u128(0xD0D0_A111_0000_0000_0000_0000_0000_4606);
+
+/// The animation of PERISCOPE_ANIM: a position key on mEyeLeft, from its
+/// rest place in `rig`.
+pub fn periscope_animation(rig: &crate::scene::anim::Rig) -> aurora_assets::Animation {
+    use aurora_assets::anim::{JointMotion, PosKey};
+    let mut animation = idle_animation();
+    animation.base_priority = 6;
+    animation.ease_in = 0.0;
+    animation.joints.clear();
+    if let Some(rest) = rig.names.get("mEyeLeft").and_then(|&i| rig.local_pos.get(i)) {
+        animation.joints.push(JointMotion {
+            joint_name: "mEyeLeft".into(),
+            priority: 5,
+            rot_keys: Vec::new(),
+            pos_keys: vec![PosKey {
+                time: 0.0,
+                position: *rest + Vec3::Z * 1.5,
+            }],
+        });
+    }
     animation
 }
 
@@ -3128,6 +3160,57 @@ pub fn minimap_name_events(center: Vec3) -> [NetEvent; 3] {
     ]
 }
 
+/// AURORA_DEMO_MAP=mini,marks: a resident for each mark of the maps around
+/// `center`, known by their coarse locations alone: three friends of the
+/// demo's list (level with us, above and below), then three other residents
+/// at the same heights.
+pub fn minimap_mark_event(center: Vec3) -> NetEvent {
+    let at = |east: f32, north: f32, up: f32| {
+        let pos = center + Vec3::new(east, north, up);
+        // a coarse location at height zero has no height
+        pos.with_z(pos.z.max(1.0))
+    };
+    NetEvent::CoarseLocations {
+        handle: HANDLE,
+        positions: vec![
+            (DEMO_FRIEND, at(9.0, 7.0, 0.0)),
+            (u(101), at(-11.0, 12.0, MINIMAP_MARK_HEIGHT)),
+            (u(102), at(14.0, -8.0, -MINIMAP_MARK_HEIGHT)),
+            (u(0x327711), at(-13.0, -3.0, 0.0)),
+            (u(0x327712), at(3.0, 16.0, MINIMAP_MARK_HEIGHT)),
+            (u(0x327713), at(-5.0, -15.0, -MINIMAP_MARK_HEIGHT)),
+        ],
+    }
+}
+
+/// How far above and below us the residents of `mini,marks` stand: past the
+/// maps' 7 m and the camera's own height over the avatar.
+const MINIMAP_MARK_HEIGHT: f32 = 14.0;
+
+#[cfg(test)]
+mod minimap_mark_tests {
+    use super::*;
+
+    /// Three friends of the demo's list and three others, each trio level
+    /// with us, above and below, every height known.
+    #[test]
+    fn the_marks_scenario_places_a_friend_and_another_resident_at_each_height() {
+        let center = Vec3::new(132.0, 126.0, 22.0);
+        let NetEvent::CoarseLocations { handle, positions } = minimap_mark_event(center) else {
+            panic!("coarse locations expected");
+        };
+        assert_eq!(handle, HANDLE);
+        let side = |z: f32| ((z - center.z) / 7.0).clamp(-1.0, 1.0) as i32;
+        let sides: Vec<(bool, i32)> = positions
+            .iter()
+            .map(|(id, pos)| ((100..104).any(|n| u(n) == *id), side(pos.z)))
+            .collect();
+        assert_eq!(sides, [(true, 0), (true, 1), (true, -1), (false, 0), (false, 1), (false, -1)]);
+        assert!(positions.iter().all(|(_, pos)| pos.z > 0.0 && pos.z < 1020.0));
+        assert!(positions.iter().all(|(_, pos)| pos.truncate().distance(center.truncate()) < 20.0));
+    }
+}
+
 #[cfg(test)]
 mod minimap_name_tests {
     use super::*;
@@ -3674,6 +3757,8 @@ fn demo_folder(f: Uuid, owner: Uuid) -> aurora_net::inventory::FolderContents {
 }
 
 pub fn demo_reply(cmd: &aurora_net::NetCommand) -> Vec<NetEvent> {
+    // AURORA_DEMO_CHATLOG=service:recvim: the service keeps what we send Nova
+    chatlog::keep_sent(cmd);
     if let aurora_net::NetCommand::FetchInventoryOrphans { request } = cmd {
         let contents = if std::env::var("AURORA_DEMO_INVENTORY").is_ok_and(|mode| mode == "lost") {
             crate::world::inventory::demo::lost_reply(DEMO_AGENT)
@@ -5103,8 +5188,16 @@ pub fn face_mapping_events() -> Vec<NetEvent> {
     events
 }
 
-/// AURORA_DEMO_BAN: the south-east lot (x >= 192 m, y < 64 m) is banned.
-pub fn ban_collision() -> NetEvent {
+/// AURORA_DEMO_BAN: the south-east lot (x >= 192 m, y < 64 m) refuses the
+/// agent: banned from it, or `group` (not in its group), `list` (not on its
+/// access list), `pass` (not on its list, and it sells passes).
+pub fn ban_collision(mode: &str) -> NetEvent {
+    let (kind, use_pass) = match mode.split(':').next().unwrap_or_default() {
+        "group" => (2, false),
+        "list" => (3, false),
+        "pass" => (3, true),
+        _ => (1, false),
+    };
     let mut bitmap = vec![0u8; 64 * 64 / 8];
     for j in 0..16usize {
         for i in 48..64usize {
@@ -5114,10 +5207,17 @@ pub fn ban_collision() -> NetEvent {
     }
     NetEvent::ParcelCollision {
         handle: HANDLE,
-        kind: 1,
-        use_pass: false,
+        kind,
+        use_pass,
         bitmap,
     }
+}
+
+/// AURORA_DEMO_BAN=<reason>:<metres>: how far above where it stands our
+/// avatar is put in flight, along the wall.
+pub fn ban_lift(mode: &str) -> Option<f32> {
+    let metres = mode.split_once(':')?.1.trim().parse::<f32>().ok()?;
+    (metres.is_finite() && metres > 0.0).then(|| metres.min(4000.0))
 }
 
 /// Offline world map: (grid x, grid y, name, access).
@@ -9403,6 +9503,7 @@ pub fn lights_events(n: u32) -> Vec<NetEvent> {
 /// mesh whose single face holds `n` strand cards hanging around the back of
 /// the head, overlapping in a shuffled order, their strands fading softly
 /// (#935: the triangles of one face, not drawn back to front).
+/// AURORA_DEMO_HAIR_CARDS=<n>,long: they hang to the waist.
 /// AURORA_DEMO_HAIR_CARDS=<n>,layered: the cards of a hair as it is made:
 /// listed from the head outwards, the inner ones dark, the outer ones light,
 /// strands mostly opaque with a short soft edge and nothing between them,
@@ -9429,6 +9530,8 @@ pub struct HairDemo {
     pub cards: u32,
     pub layered: bool,
     pub outer_first: bool,
+    /// Whether they hang to the waist.
+    pub long: bool,
     pub sheer: bool,
     pub soft_mask: bool,
 }
@@ -9440,6 +9543,7 @@ pub fn hair_demo() -> Option<HairDemo> {
     let cards_args: Vec<&str> = cards_args.collect();
     let layered = cards > 0 && cards_args.contains(&"layered");
     let outer_first = layered && cards_args.contains(&"outer");
+    let long = cards > 0 && cards_args.contains(&"long");
     let sheer = std::env::var("AURORA_DEMO_SHEER").is_ok_and(|v| v.trim() == "1") || sheer_skin().is_some();
     let soft_mask = std::env::var("AURORA_DEMO_SOFT_MASK").is_ok_and(|v| v.trim() == "1");
     let demo = match std::env::var("AURORA_DEMO_HAIR").ok() {
@@ -9455,6 +9559,7 @@ pub fn hair_demo() -> Option<HairDemo> {
         cards,
         layered,
         outer_first,
+        long,
         sheer,
         soft_mask,
         ..demo
@@ -9475,6 +9580,7 @@ fn hair_demo_from(v: &str) -> HairDemo {
         cards: 0,
         layered: false,
         outer_first: false,
+        long: false,
         sheer: false,
         soft_mask: false,
     }

@@ -10,6 +10,7 @@
 //     originally LGPL 2.1 only, with parts under the MIT licence
 //   newview/app_settings/shaders/class1/windlight/atmosphericsFuncs.glsl,
 //   newview/app_settings/shaders/class1/deferred/cloudsF.glsl,
+//   newview/app_settings/shaders/class1/deferred/cloudsV.glsl,
 //   newview/app_settings/shaders/class3/deferred/hazeF.glsl,
 //   newview/lldrawpoolterrain.cpp, newview/lldrawpoolterrain.h,
 //   newview/lldrawpoolwater.cpp, newview/lldrawpoolwater.h,
@@ -561,7 +562,12 @@ fn fs_cloud_weather(@builtin(position) pos: vec4<f32>) -> @location(0) vec4<f32>
     if (frame.tex_slots.x == 0u) {
         return vec4<f32>(0.0);
     }
-    let uv = pos.xy / CLOUD_WEATHER_SIZE;
+    // The map's v runs north over the layer (clouds.wgsl `weather_at`); the
+    // flat layer's v runs south (`sky_clouds`, from the dome's texture
+    // coordinates of LLVOWLSky::buildStripsBuffer and cloudsV.glsl), so the
+    // texture is read at -v: the volumetric clouds lie the way the flat
+    // layer does.
+    let uv = pos.xy / CLOUD_WEATHER_SIZE * vec2<f32>(1.0, -1.0);
     let pd2 = frame.sky_cloud_pd2.xyz;
     let density = 2.0 * (frame.sky_sunlight.w - 0.25);
     let n1 = cloud_noise(uv) - 0.5;
@@ -1012,6 +1018,8 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         // tinted whole banks blue)
         wet_light=(sky_color(reflect(-v,n))*fresnel*0.25*(1.0-sheet)+sky_color(reflect(-v,mirror))*sheet_fresnel*0.4*sheet+frame.sun_color.rgb*sun_glass*min(glint,2.0)*(1.0+sheet)*select(sh, shadow_lift(sh), is_classic_sky()))*wet;
     }
+    // (asked once for both skies: water_fogs_source)
+    let in_water = water_fogs_source(in.world_pos);
     if (is_classic_sky()) {
         let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
         // (ll_classic_diffuse, its local lights kept aside for water_scene_lit;
@@ -1020,12 +1028,12 @@ fn terrain_color(in: TerrainOut) -> vec3<f32> {
         let local = ll_local_diffuse(albedo, n, in.world_pos, in.clip.xy);
         let hazed = ll_haze(ll_classic_sun_ambient(albedo, n, sh, in.clip.xy, a) * ll_final_scale() + local + wet_light + albedo*water_caustic_light(in.world_pos,n)*shadow_lift(sh), a);
         var color=water_scene_lit(hazed,local*a.atten,in.world_pos);
-        if(water_fogs_source(in.world_pos)){color=apply_fog(color,in.world_pos);}
+        if(in_water){color=apply_fog_known(color,in.world_pos,true);}
         else{color=weather_fog(color,in.world_pos);}
         return light_tiles_checked(debug_view(color, in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
     }
     let col = shade_pbr(albedo, 0.0, mix(0.92,0.4,wet), mix(0.92,0.4,wet), 1.0, n, v, in.world_pos, sh, in.clip.xy, true) + wet_light + albedo*water_caustic_light(in.world_pos,n)*sh;
-    return light_tiles_checked(debug_view(apply_fog(water_scene_lit(col, shade_pbr_local, in.world_pos), in.world_pos), in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
+    return light_tiles_checked(debug_view(apply_fog_known(water_scene_lit(col, shade_pbr_local, in.world_pos), in.world_pos, in_water), in.world_pos, n, dist, in.clip.xy), in.world_pos, in.clip.xy);
 }
 
 fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
@@ -1054,6 +1062,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
         // pbrterrainF.glsl writes its emissive only with HAS_EMISSIVE
         let emissive = select(material.emissive, vec3<f32>(0.0), deferred_emissive_off());
         var color: vec3<f32>;
+        let in_water = water_fogs_source(in.world_pos);
         if (is_classic_sky()) {
             let a = ll_atmos(in.world_pos - frame.camera_pos.xyz);
             let local = ll_classic_pbr_local(material.color.rgb, metal, rough, n, v, in.world_pos, in.clip.xy);
@@ -1061,8 +1070,8 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
                 + emissive) * ll_final_scale() + local;
             // (the caustics lift the classic sky's shadow themselves, as above)
             color = ll_haze(color + material.color.rgb * water_caustic_light(in.world_pos, n) * shadow_lift(sh), a);
-            if (water_fogs_source(in.world_pos)) {
-                color = apply_fog(water_scene_lit(color, (local + emissive * ll_final_scale()) * a.atten, in.world_pos), in.world_pos);
+            if (in_water) {
+                color = apply_fog_known(water_scene_lit(color, (local + emissive * ll_final_scale()) * a.atten, in.world_pos), in.world_pos, true);
             } else {
                 color = weather_fog(color, in.world_pos);
             }
@@ -1070,7 +1079,7 @@ fn terrain_pbr_shaded(in: TerrainPbrOut) -> Shaded {
             color = shade_pbr(material.color.rgb, metal, rough, rough, ao, n, v, in.world_pos, sh, in.clip.xy, false) + emissive;
             let own = shade_pbr_local + emissive;
             color += material.color.rgb * water_caustic_light(in.world_pos, n) * sh;
-            color = apply_fog(water_scene_lit(color, own, in.world_pos), in.world_pos);
+            color = apply_fog_known(water_scene_lit(color, own, in.world_pos), in.world_pos, in_water);
         }
         color = debug_view(color, in.world_pos, n, dist, in.clip.xy);
         g_albedo = material.color.rgb;
@@ -2645,7 +2654,7 @@ fn vs_water_particle(@builtin(vertex_index) vertex: u32,@builtin(instance_index)
     pos+=frame.cam_right.xyz*offset.x+frame.cam_up.xyz*offset.y;
     var out: WaterParticleOut; out.clip=world_clip(pos);out.world=pos;out.uv=corner;
     out.life=life;out.kind=select(select(select(0u,3u,entry),1u,bubble),6u,drip);out.level=event.params.z;out.normal=vec3<f32>(0.0,0.0,1.0);
-    // a drip is shaded as the rain's drops are (water_drip_color): its
+    // a drip is shaded as the rain's drops are (water_drip_lit): its
     // side across the streak, in the world
     if(drip){out.normal=normalize(frame.cam_right.xyz*across.x+frame.cam_up.xyz*across.y);}
     return out;
@@ -2653,7 +2662,7 @@ fn vs_water_particle(@builtin(vertex_index) vertex: u32,@builtin(instance_index)
 // A wave crashing on a wall or a rock (scene/water_crash.rs). Kind 9, the
 // burst, per event: three sheets of water fanned out from where the crest
 // hit (index 0 to 2: curved strips from the water to their rim, rising,
-// spreading and tearing apart, water_crash_sheet_color) and fine droplets
+// spreading and tearing apart, water_crash_sheet_lit) and fine droplets
 // torn off their rims (3 and up: sharp specks streaked by their speed).
 // Kind 10, the white water it leaves: a lace of foam spreading on the sea
 // at the foot of the face (index 0, laid on the waves) and the water
@@ -2719,7 +2728,7 @@ fn water_crash_particle(event: WaterFxEvent, index: u32, quad: vec2<f32>, segmen
         // the crest hit (one straight up, two leaning along the face), each
         // a curved strip from the water to its rim that rises, spreads and
         // bends out to sea as it goes, then tears apart and falls (drawn as
-        // water going white, water_crash_sheet_color).
+        // water going white, water_crash_sheet_lit).
         let k=f32(index);
         let fan=select(select(0.75,-0.75,index==1u),0.0,index==0u)+(h.x-0.5)*0.5;
         let t=age-k*0.04-h.y*0.06;let tt=max(t,0.0);
@@ -2790,7 +2799,7 @@ fn water_crash_particle(event: WaterFxEvent, index: u32, quad: vec2<f32>, segmen
 // The crests' own spray (`params.x` 2: a breaking crest's lip; 1: crests
 // meeting, thrown up higher) follows GodotOceanWaves' sea spray (MIT, Ethan
 // Truong): a splash kept on the water, breaking up into drops as it fades
-// (water_crash_color, kind 13): a burst of white water blooming out at its
+// (water_crash_lit, kind 13): a burst of white water blooming out at its
 // foot, and clusters of drops fanned out of it, each hopping off on a
 // flight of its own (`motion.z`) and falling back, streaked along the way
 // it flies. (One hop shared by all, popping up and flattening, read as a
@@ -2878,7 +2887,7 @@ fn water_spindrift_particle(event: WaterFxEvent, index: u32, quad: vec2<f32>, ag
 // (spray off its leading edge), the torso jumped in (a ring of bursts low
 // on the water, a core, a top, a crown of drops out and a jet up).
 // `motion.xyz` the part's velocity through the water, `motion.w` the
-// splash's size. Drawn as the crests' drops, water_crash_color kind 13.
+// splash's size. Drawn as the crests' drops, water_crash_lit kind 13.
 fn water_avatar_splash(event: WaterFxEvent, index: u32, quad: vec2<f32>, age: f32) -> WaterParticleOut {
     var o:WaterParticleOut;
     o.clip=vec4<f32>(0.0,0.0,-1.0,1.0);o.world=vec3<f32>(0.0);o.uv=quad;o.life=0.0;o.kind=13u;
@@ -2991,7 +3000,7 @@ fn water_avatar_splash(event: WaterFxEvent, index: u32, quad: vec2<f32>, age: f3
 // GodotOceanWaves' sea spray (MIT, Ethan Truong) does the same over a
 // fixed grid. (One band along each swell crest ignored the chop the crests
 // are drawn with, and read as a wall of fog.) Drawn as the spindrift's
-// mist, water_crash_color kind 12.
+// mist, water_crash_lit kind 12.
 @vertex
 fn vs_water_crest_mist(@builtin(vertex_index) vertex: u32, @builtin(instance_index) instance: u32) -> WaterParticleOut {
     var o:WaterParticleOut;
@@ -3080,13 +3089,13 @@ fn water_spray_billows(p: vec2<f32>, seed: f32) -> f32 {
     return a*0.52+b*0.31+c*0.17;
 }
 // The colour of a crash's particles (water_crash_particle): its sheets
-// (water_crash_sheet_color), droplets, and the white water it leaves, lit
+// (water_crash_sheet_lit), droplets, and the white water it leaves, lit
 // by the sun and greyed by the sky's light under. `foot`: how much of the
 // quad's uv a pixel spans (taken at the fragment's entry, where the
 // derivatives are allowed).
-fn water_crash_color(in: WaterParticleOut, foot: f32) -> vec4<f32> {
+fn water_crash_lit(in: WaterParticleOut, foot: f32) -> WaterParticleLit {
     if(in.life<=0.001){discard;}
-    if(in.kind==11u){return water_crash_sheet_color(in);}
+    if(in.kind==11u){return water_crash_sheet_lit(in);}
     let sun=normalize(frame.sun_dir.xyz);
     let day=clamp(frame.sun_dir.z*2.5,0.15,1.0);
     var alpha=0.0;var lit=0.6;var up=0.5;
@@ -3232,14 +3241,14 @@ fn water_crash_color(in: WaterParticleOut, foot: f32) -> vec4<f32> {
     let color=water_spray_held((frame.sky_horizon.rgb*(0.25+0.15*up)+frame.sun_color.rgb*(0.04+lit/PI)*forward*shade*day)*0.8);
     // (the beads behind the white of the core where it covers them)
     let out_a=alpha+bead_a*(1.0-alpha);
-    return vec4<f32>(apply_fog(color,in.world)*alpha+apply_fog(water_spray_held(bead),in.world)*bead_l*(1.0-alpha),out_a);
+    return WaterParticleLit(color,alpha,water_spray_held(bead),bead_l*(1.0-alpha),out_a,true);
 }
 // A sheet of a crash (water_crash_particle): water first, see-through and
 // mirroring the sky, going white as it is torn and aerated toward its rim
 // and as it falls apart; ragged holes open from the rim down as it goes.
 // `seed`: its own (whole part, 0..999) and how far it has torn (twice the
 // fraction, 0..1.9).
-fn water_crash_sheet_color(in: WaterParticleOut) -> vec4<f32> {
+fn water_crash_sheet_lit(in: WaterParticleOut) -> WaterParticleLit {
     let top=in.uv.y*0.5+0.5;
     let torn=fract(in.seed)*2.0;
     let own=floor(in.seed)/1000.0;
@@ -3287,7 +3296,7 @@ fn water_crash_sheet_color(in: WaterParticleOut) -> vec4<f32> {
         let solid=world_from_depth(screen_uv(in.clip.xy),depth);
         a*=clamp((distance(solid,frame.camera_pos.xyz)-distance(in.world,frame.camera_pos.xyz))/0.35,0.0,1.0);
     }
-    return vec4<f32>(apply_fog(color,in.world)*a,a);
+    return WaterParticleLit(color,a,vec3<f32>(0.0),0.0,a,false);
 }
 // A drop dripping off a wet avatar (kind 6, scene/avatar_drip.rs), as the
 // rain's drops are drawn (rain_streak): a thin cylinder of water across
@@ -3299,7 +3308,7 @@ fn water_crash_sheet_color(in: WaterParticleOut) -> vec4<f32> {
 // under it through the drops, as if they fell behind it), and a drop of a
 // few millimetres shows what is behind it hardly bent.
 const DRIP_BODY: f32 = 0.55;
-fn water_drip_color(in: WaterParticleOut) -> vec4<f32> {
+fn water_drip_lit(in: WaterParticleOut) -> WaterParticleLit {
     if(in.life<=0.001){discard;}
     let across=in.uv.x;
     let r=1.0-across*across;
@@ -3327,14 +3336,36 @@ fn water_drip_color(in: WaterParticleOut) -> vec4<f32> {
     }
     if(alpha<0.003){discard;}
     // (covering what is behind up to some half at its core: DRIP_BODY)
-    return vec4<f32>(apply_fog(color,in.world)*alpha,alpha*DRIP_BODY);
+    return WaterParticleLit(color,alpha,vec3<f32>(0.0),0.0,alpha*DRIP_BODY,false);
 }
+// A water particle, lit, before the fog: its colour and what it covers
+// (`c1` by `w1`; a crash's beads add `c2` by `w2` where `two`), `a` its
+// alpha. Every kind is fogged at its own point (`in.world`), so the fog's
+// test is asked once, in `water_particle_color`: one call of it per kind was
+// the sea's waves (water_fx_wave) five times in the compiled shader, the
+// slowest pipelines of a first start.
+struct WaterParticleLit {
+    c1: vec3<f32>,
+    w1: f32,
+    c2: vec3<f32>,
+    w2: f32,
+    a: f32,
+    two: bool,
+}
+// After every discard of the kinds, as each asked it before.
 fn water_particle_color(in: WaterParticleOut, foot: f32) -> vec4<f32> {
+    let lit=water_particle_lit(in,foot);
+    let in_water=water_fogs_source(in.world);
+    var rgb=apply_fog_known(lit.c1,in.world,in_water)*lit.w1;
+    if(lit.two){rgb+=apply_fog_known(lit.c2,in.world,in_water)*lit.w2;}
+    return vec4<f32>(rgb,lit.a);
+}
+fn water_particle_lit(in: WaterParticleOut, foot: f32) -> WaterParticleLit {
     if(in.kind>=7u) {
-        return water_crash_color(in,foot);
+        return water_crash_lit(in,foot);
     }
     if(in.kind==6u) {
-        return water_drip_color(in);
+        return water_drip_lit(in);
     }
     if(in.kind==2u || in.kind==4u) {
         let top=in.uv.y*0.5+0.5;
@@ -3357,7 +3388,7 @@ fn water_particle_color(in: WaterParticleOut, foot: f32) -> vec4<f32> {
             let behind=world_from_depth(screen_uv(in.clip.xy),depth);
             alpha*=clamp((distance(behind,frame.camera_pos.xyz)-distance(in.world,frame.camera_pos.xyz))/0.12,0.0,1.0);
         }
-        return vec4<f32>(apply_fog(color,in.world)*alpha,alpha);
+        return WaterParticleLit(color,alpha,vec3<f32>(0.0),0.0,alpha,false);
     }
     let radius=length(in.uv); if(radius>1.0 || in.life<=0.001){discard;}
     var alpha=(1.0-smoothstep(0.2,1.0,radius))*0.4;
@@ -3371,7 +3402,7 @@ fn water_particle_color(in: WaterParticleOut, foot: f32) -> vec4<f32> {
     var lighting=reflected*0.35+frame.sun_color.rgb*sun*0.5+frame.sky_horizon.rgb*0.15;
     if(in.kind==3u){lighting+=frame.sky_horizon.rgb*0.32+frame.sun_color.rgb*0.12;alpha*=1.3;}
     alpha*=in.life;
-    return vec4<f32>(apply_fog(lighting,in.world)*alpha,alpha);
+    return WaterParticleLit(lighting,alpha,vec3<f32>(0.0),0.0,alpha,false);
 }
 @fragment
 fn fs_water_particle(in: WaterParticleOut) -> @location(0) vec4<f32> {
@@ -3453,6 +3484,7 @@ fn puddles_frozen() -> bool {
 // How hard it rains, for what water does (the wet ground, puddles, rings,
 // splashes): none in snow.
 fn rain_liquid() -> f32 {
+    if (FOLD_WATER_DRY) { return 0.0; }
     return select(frame.rain.x, 0.0, snowing());
 }
 
@@ -4911,17 +4943,28 @@ fn snow_pillow(xy: vec2<f32>) -> f32 {
 // first as a patchy dusting (the noise: grass tips, the high spots), then
 // a white blanket; lit by the sky, the sun (with its shadows) and the
 // lamps, a few glints toward the sun. `n`: the smooth facing.
+// The snow and the sand are fogged at the same point: the fog's test
+// (`water_fogs_source`, the sea's waves) is asked once, and only when one of
+// them shows, as each asked it before.
 fn snow_cover(clip: vec2<f32>, world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
-    let s = snow_cover_lit(clip, world, world, n, n);
+    let s = snow_cover_unfogged(clip, world, world, n, n);
     // sand blowing over it (the debris' sand): wisps over what lies
     let k = sand_snakes(world, n);
-    return vec4<f32>(k.rgb + s.rgb * (1.0 - k.a), k.a + s.a * (1.0 - k.a));
+    var in_water = false;
+    if (s.fog || k.a > 0.0) { in_water = water_fogs_source(world); }
+    var s_rgb = s.rgb;
+    if (s.fog) { s_rgb = apply_fog_known(s_rgb, world, in_water); }
+    let sa = vec4<f32>(s_rgb * s.shown, s.shown);
+    var k_rgb = vec3<f32>(0.0);
+    if (k.a > 0.0) { k_rgb = apply_fog_known(k.rgb, world, in_water) * k.a; }
+    return vec4<f32>(k_rgb + sa.rgb * (1.0 - k.a), k.a + sa.a * (1.0 - k.a));
 }
 
 // Sand snakes: in a sandstorm (the debris' sand, `frame.weather_tint[2].w`)
 // thin wisps of sand race along the open ground downwind, wavering across
 // it; stronger in the gusts. A noise stretched along the wind and scrolled
 // with it, on level ground out in the open, within 40 m.
+// Not premultiplied, before the fog: `snow_cover` fogs it.
 fn sand_snakes(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let sand = sand_level();
     if (sand <= 0.0) { return vec4<f32>(0.0); }
@@ -4949,7 +4992,7 @@ fn sand_snakes(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     if (alpha < 0.003) { return vec4<f32>(0.0); }
     let sky_light = frame.sky_zenith.rgb * 0.6 + frame.sky_horizon.rgb * 0.4;
     let lit = sky_light * 0.6 + frame.sun_color.rgb * frame.sun_dir.w * max(frame.sun_dir.z, 0.0) * 0.8;
-    return vec4<f32>(apply_fog(SAND_COLOUR * lit, world) * alpha, alpha);
+    return vec4<f32>(SAND_COLOUR * lit, alpha);
 }
 
 // How snow lies on the surface at `lies_at`, whose facing is `n` (lit by
@@ -5023,6 +5066,20 @@ fn snow_covers(lying: f32, pressed: f32, xy: vec2<f32>, dist: f32) -> f32 {
 // some centimetres over the surface the snow lies on, and a footprint's
 // walls are steep, but the snow there lies on level ground)
 fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3<f32>, lit: vec3<f32>) -> vec4<f32> {
+    let s = snow_cover_unfogged(clip, world, lies_at, n, lit);
+    var color = s.rgb;
+    if (s.fog) { color = apply_fog(color, world); }
+    return vec4<f32>(color * s.shown, s.shown);
+}
+
+// `snow_cover_lit` before `apply_fog`: `rgb` still to fog where `fog` (the
+// classic sky's haze is in it already), `shown` its cover.
+struct SnowLit {
+    rgb: vec3<f32>,
+    shown: f32,
+    fog: bool,
+}
+fn snow_cover_unfogged(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3<f32>, lit: vec3<f32>) -> SnowLit {
     // without the screen-space terms (ambient occlusion, contact shadows):
     // the snow shades its own hollows and prints (`cavity` below). Those
     // terms are the ground's under the flat snow, and deep snow's own
@@ -5033,7 +5090,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     let lies = snow_lies(lies_at, n, lit);
     let slope = lies.slope;
     let lying = lies.lying;
-    if (lying <= 0.002) { return vec4<f32>(0.0); }
+    if (lying <= 0.002) { return SnowLit(vec3<f32>(0.0), 0.0, false); }
     let up_n = lies.up_n;
     let lit_n = lies.lit_n;
     let cam = frame.camera_pos.xyz;
@@ -5153,7 +5210,7 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
     let low_sun = 1.0 - smoothstep(0.1, 0.5, frame.sun_dir.z);
     sn = normalize(mix(sn, up_n, mix(0.55, 0.25, smoothstep(0.05, 0.4, pressed)) * low_sun));
     let cover = snow_covers(lying, pressed, xy, dist);
-    if (cover <= 0.002) { return vec4<f32>(0.0); }
+    if (cover <= 0.002) { return SnowLit(vec3<f32>(0.0), 0.0, false); }
     let view = normalize(cam - world);
     let shade = shadow_factor(world, up_n, dist);
     // with the shadow intensity, for what is lit outside the classic sky's
@@ -5254,16 +5311,18 @@ fn snow_cover_lit(clip: vec2<f32>, world: vec3<f32>, lies_at: vec3<f32>, n: vec3
         through += base * vec3<f32>(0.92, 0.96, 1.0) * edge_on * 0.12 * (0.35 + 0.65 * max(max(sunlit.r, sunlit.g), sunlit.b));
     }
     var color: vec3<f32>;
+    var fog = false;
     if (is_classic_sky()) {
         let a = ll_atmos(world - cam);
         color = ll_haze(ll_classic_diffuse(base, sn, world, shade, clip, a) + (sheen + glint) * tint.rgb + through, a);
         color = weather_fog(color, world);
     } else {
-        color = apply_fog(shade_pbr(base, 0.0, 0.85, 0.85, 1.0, sn, view, world, lifted, clip, false) + (sheen + glint) * tint.rgb + through, world);
+        color = shade_pbr(base, 0.0, 0.85, 0.85, 1.0, sn, view, world, lifted, clip, false) + (sheen + glint) * tint.rgb + through;
+        fog = true;
     }
     // a thinner tint lets the ground show through (opacity 1: as before)
     let shown = cover * min(tint.a, 1.0);
-    return vec4<f32>(color * shown, shown);
+    return SnowLit(color, shown, fog);
 }
 
 // ------------------------------------------------- snow footprints
@@ -5483,14 +5542,6 @@ fn with_snow(wet: vec4<f32>, snow: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(snow.rgb + wet.rgb * (1.0 - snow.a), snow.a + wet.a * (1.0 - snow.a));
 }
 
-// The flat snow over the wet pass's pixel, by the depth's smooth facing,
-// and the sand's wisps (`snow_cover`): none of their work while neither can
-// show (`snow_about`, `sand_level`).
-fn rain_flat_snow(clip: vec2<f32>, uv: vec2<f32>, world: vec3<f32>) -> vec4<f32> {
-    if (!snow_about() && sand_level() <= 0.0) { return vec4<f32>(0.0); }
-    return snow_cover(clip, world, rain_depth_normal_smooth(uv, world));
-}
-
 // Whether the wet pass's pixel is deep snow's (`deep_snow_over`): none
 // while no snow can lie.
 fn rain_deep_snow(world: vec3<f32>) -> f32 {
@@ -5511,14 +5562,24 @@ fn fs_rain_wet(in: RainWetOut) -> @location(0) vec4<f32> {
     if (rain_debug > 0.5 && rain_debug < 1.5) { return rain_debug_color(world); }
     let deep = rain_deep_snow(world);
     if (deep > 0.5) { discard; }
-    if (deep > 0.1) {
-        let thin = snow_cover(in.clip.xy, world, rain_depth_normal_smooth(uv, world));
-        if (thin.a < 0.01) { discard; }
-        return thin;
+    // (the snow is asked for at one place: `snow_cover` holds the fog's test,
+    // the sea's waves, and each call of it was that code again)
+    let thin = deep > 0.1;
+    var wet = vec4<f32>(0.0);
+    if (!thin) {
+        let n = rain_depth_normal(uv, world);
+        // (the wet ground through the weather's fog; the snow lying fogs itself)
+        wet = weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0), world);
     }
-    let n = rain_depth_normal(uv, world);
-    // (the wet ground through the weather's fog; the snow lying fogs itself)
-    let out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, 0.6, true, 1.0), world), rain_flat_snow(in.clip.xy, uv, world));
+    var snow = vec4<f32>(0.0);
+    if (thin || snow_about() || sand_level() > 0.0) {
+        snow = snow_cover(in.clip.xy, world, rain_depth_normal_smooth(uv, world));
+    }
+    if (thin) {
+        if (snow.a < 0.01) { discard; }
+        return snow;
+    }
+    let out = with_snow(wet, snow);
     if (out.a < 0.01) { discard; }
     return out;
 }
@@ -5601,16 +5662,17 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
     if (rain_debug > 0.5 && rain_debug < 1.5) { return rain_debug_color(world); }
     let deep = rain_deep_snow(world);
     if (deep > 0.5) { discard; }
-    if (deep > 0.1) {
-        let thin = snow_cover(in.clip.xy, world, rain_depth_normal_smooth(uv, world));
-        if (thin.a < 0.01) { discard; }
-        return thin;
-    }
-    var out: vec4<f32>;
-    if (cleared) {
+    // (the snow is asked for at one place, as in fs_rain_wet: by the
+    // depth's smooth facing, or the G-buffer's `snow_n`)
+    let thin = deep > 0.1;
+    let snow_wanted = thin || snow_about() || sand_level() > 0.0;
+    var wet = vec4<f32>(0.0);
+    var by_depth = true;
+    var snow_n = vec3<f32>(0.0, 0.0, 1.0);
+    if (!thin && cleared) {
         let flat_n = rain_depth_normal(uv, world);
-        out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, flat_n, 0.6, true, 1.0), world), rain_flat_snow(in.clip.xy, uv, world));
-    } else {
+        wet = weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, flat_n, 0.6, true, 1.0), world);
+    } else if (!thin) {
         var n = rain_oct_decode(g.xy);
         if (dot(n, frame.camera_pos.xyz - world) < 0.0) { n = -n; }
         // rough reads as porous; metal never soaks anything up
@@ -5627,10 +5689,20 @@ fn fs_rain_wet_g(in: RainWetOut) -> @location(0) vec4<f32> {
         if (frame.rain_wet.w > 0.0 && n.z + 0.1 >= 0.5) {
             level = min(rain_build_level(uv, world, n), n.z + 0.1);
         }
-        var snow = vec4<f32>(0.0);
-        if (snow_about() || sand_level() > 0.0) { snow = snow_cover(in.clip.xy, world, n); }
-        out = with_snow(weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, porosity, false, level), world), snow);
+        wet = weather_fog_layer(rain_wet_surface(in.clip.xy, uv, world, n, porosity, false, level), world);
+        by_depth = false;
+        snow_n = n;
     }
+    var snow = vec4<f32>(0.0);
+    if (snow_wanted) {
+        if (by_depth) { snow_n = rain_depth_normal_smooth(uv, world); }
+        snow = snow_cover(in.clip.xy, world, snow_n);
+    }
+    if (thin) {
+        if (snow.a < 0.01) { discard; }
+        return snow;
+    }
+    let out = with_snow(wet, snow);
     if (out.a < 0.01) { discard; }
     return out;
 }

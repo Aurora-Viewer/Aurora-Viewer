@@ -2203,6 +2203,9 @@ world-land-region-environment = (region environment)
 demo-history-from-a-blocked-resident = (history from a blocked resident)
 demo-message-from-a-blocked-resident = (message from a blocked resident)
 ui-profile-updated-after-saving = (updated after saving)
+ui-profile-pick-saving = Saving the pick…
+ui-profile-pick-location-pending = Waiting for the pick's location
+ui-profile-pick-unconfirmed = The pick's location was not confirmed: it may not have been saved. Retry asks again; your changes can be saved once the location is known.
 ui-land-general-group-owned = (group-owned)
 world-status-auto-response = { "(auto-response) " }{ $value0 }
 common-unnamed = (unnamed)
@@ -4530,6 +4533,7 @@ ui-context-drop = Drop
 ui-context-drop-question = Drop your attachment?
 ui-inventory-context-detach-from-yourself = Detach from yourself
 ui-perf-per-item-details-unavailable-with-this-graphics-card = Per-item details are unavailable with this graphics card
+monitor-gpu-by-pass = Timed pass by pass on this graphics card: terrain and sky are counted in Objects and avatars, and the water surface, glow and wet ground in Transparent objects and particles
 ui-place-details-location-details = Location details
 ui-place-details-location-details-2 = { "Location details: " }{ $value0 }
 common-expand = Expand
@@ -6387,6 +6391,9 @@ ui-options-ray-traced-reflections-help = Reflections of what the screen does not
 ui-options-ray-tracing-unsupported = This graphics card or its driver has no ray tracing
 ui-options-ray-tracing-vr = Unavailable in a session started for VR
 ui-options-tab-ray-tracing = Ray tracing
+ui-options-mesh-optimization = Mesh optimization
+ui-options-lod-test-bar = Show the optimizations test bar
+ui-options-lod-test-bar-hint = A bar at the bottom of the screen to turn each optimization on or off with one click, flash the objects it changes, and read what each combination costs (frame rate, graphics card time, triangles).
 ui-options-deluxe-rt-warning-title = Enable Deluxe (RT)?
 ui-options-deluxe-rt-warning-text = Deluxe (RT) is High with the shadows and the indirect light traced by the graphics card. It needs a card with hardware ray tracing (NVIDIA RTX, AMD Radeon RX 6000 or later, Intel Arc) and an up-to-date driver, and it costs far more than High: on a mid-range card the frame rate can drop a lot in busy places. Ray tracing is still being tested: if the image looks wrong or the viewer slows down, go back to High. The Ray tracing tab holds its settings.
 ui-options-deluxe-rt-warning-turn-on = Enable
@@ -6931,6 +6938,7 @@ ui-options-camera-exit-with-mouse-wheel = Exit with mouse wheel
 ui-contacts-leave-group = Leave group
 ui-contacts-leave-group-2 = Leave group “{ $n }”?
 ui-inventory-controls-exit-linked-mode = Exit linked mode
+ui-inventory-controls-clear-filters = Clear the filters
 ui-options-shortcuts = Shortcuts
 ui-options-search-shortcuts = Search actions, categories or keys…
 ui-options-clear-shortcut-search = Clear shortcut search
@@ -7300,6 +7308,9 @@ ui-land-covenant-region = Region
 ui-place-details-region = { "Region: " }{ $LOADING }
 ui-place-details-region-2 = { "Region: " }{ $NOT_AVAILABLE }
 ui-minimap-region = { "Region: " }{ $n }
+ui-minimap-scale-m = { $d }{ " m" }
+ui-minimap-height-above = { $d }{ " m above" }
+ui-minimap-height-below = { $d }{ " m below" }
 ui-place-details-region-3 = { "Region: " }{ $value0 }
 ui-widgets-adult-region = Adult region
 ui-widgets-general-region-all-ages = General region (all ages)
@@ -8132,6 +8143,7 @@ ui-options-section-extras = Extras
 ui-options-fun-plates = Name plates
 ui-options-fun-classic-tags = These options play with name plates: the classic name tags chosen on the Aurora page stay as they are.
 ui-options-fun-reduced-motion = “Reduce animations” is on: the plates do not wobble, and the counter shows without its effects.
+ui-options-fun-classic-pay = The terminal belongs to the Aurora Pay window: the classic window chosen on the Aurora page pays at the click.
 ui-options-fun-jiggle = Jiggly name plates
 ui-options-fun-jiggle-help = A plate wobbles like a jelly every time the cursor reaches it, with no wait: the more you fidget, the more it shakes. A plate that grows springs past its size and settles.
 ui-options-fun-click-combo = Click combo counter
@@ -8323,6 +8335,10 @@ login-photo-quality-off-title = Photo quality is off
 login-photo-quality-off = Aurora closed unexpectedly last time while Photo quality had every graphics setting at its maximum. It is off now, so the photo window opens normally; your own graphics settings have not changed. You can enable it again in the photo window or in Preferences › Graphics.
 login-photo-quality-off-ok = OK
 login-photo-quality-off-back-on = Enable photo quality
+login-vr-start-off-title = Started without VR
+login-vr-start-off = Aurora closed unexpectedly last time while your VR software (SteamVR, for example) was opening the graphics card, so it started without VR this time. “Set up VR at startup” is off now (Preferences › Camera › VR), and the VR button offers a restart into VR. Turn it back on whenever you want to try VR at startup again.
+login-vr-start-off-ok = OK
+login-vr-start-off-back-on = Set up VR at startup
 login-camera-limits-title = Camera limits are back on
 login-camera-limits = As in the Legacy Viewer, the camera stays within the draw distance again and stops in front of walls and objects. To disable these limits again, enable “Unrestricted camera” and “Disable camera collisions” in Preferences › Camera › Behavior.
 login-camera-limits-ok = OK
@@ -16312,6 +16328,8 @@ vr-unavailable = VR is unavailable. Check that an OpenXR runtime and headset are
 vr-restart-title = Headset connected
 vr-restart-body = Your headset was connected after Aurora started. Aurora sets up VR when it starts: restart it to use VR. It will enter VR on its own once you are back in the world.
 vr-restart-body-set-up = Aurora sets up VR at startup and only after you have used VR. Restart the viewer to use VR. It will enter VR automatically once you are back in the world. Aurora will now load your VR software, such as SteamVR, at every startup. To stop this, disable “Set up VR at startup” in Preferences › Camera › VR.
+vr-restart-crashed-title = Restart in VR?
+vr-restart-crashed-body = Aurora started without VR this time, because it closed unexpectedly last time while your VR software was opening the graphics card. Restart to try VR again: “Set up VR at startup” is turned back on, and Aurora enters VR on its own once you are back in the world. If it closes again, the next start opens without VR once more.
 vr-restart-confirm = Restart in VR
 ui-options-camera-vr = VR
 ui-options-camera-vr-at-start = Set up VR at startup
@@ -16967,6 +16985,37 @@ ui-options-attached-particles-hint = Draw the particles of what avatars wear: sp
 # Preferences › Graphics: progressive draw distance (FSRenderFarClipStepping)
 ui-options-draw-distance-stepping = Progressive draw distance
 ui-options-draw-distance-stepping-hint = After logging in and after a teleport to another region, the draw distance starts at 32 m and doubles back up to yours, so that what is near loads first.
+ui-options-lod-repair = Repair poor levels of detail
+ui-options-lod-repair-hint = A mesh whose distant versions are nearly empty (it collapses or vanishes a few meters away), have another shape than the close one, or are as heavy as it gets versions generated by Aurora instead, within about a pixel of the original. These versions are computed by the processor in the background, the first time a mesh is seen, then kept in the cache: the processor works harder when you arrive somewhere new.
+lod-repair-bar-show = { $count ->
+    [0] No repaired object in view
+    [one] Show the repaired object
+   *[other] Show the { $count } repaired objects
+    }
+lod-repair-bar-show-hint = Makes the objects drawn with a repaired level of detail flash for a moment.
+lod-repair-bar-repaired = Repaired, LOD factor { $factor }: { $fps } fps · { $triangles } triangles
+lod-repair-bar-uploaded = As uploaded, LOD factor { $factor }: { $fps } fps · { $triangles } triangles
+ui-options-lod-lighten = Lighten dense meshes seen from a distance
+ui-options-lod-lighten-hint = A mesh with many triangles that does not fill the screen, and what an avatar wears from a few meters away, is drawn from a lighter version generated by Aurora, within about a pixel of the original. From up close it is drawn as uploaded. These versions are computed by the processor in the background, the first time a mesh is seen, then kept in the cache: the processor works harder when you arrive somewhere new.
+lod-repair-bar-show-light = { $count ->
+    [0] No lightened object in view
+    [one] Show the lightened object
+   *[other] Show the { $count } lightened objects
+    }
+lod-repair-bar-show-light-hint = Makes the objects drawn from a lighter version of their high level of detail flash for a moment.
+lod-repair-bar-both = Repaired and lightened, LOD factor { $factor }: { $fps } fps · { $triangles } triangles
+lod-repair-bar-lightened = Lightened, LOD factor { $factor }: { $fps } fps · { $triangles } triangles
+lod-repair-bar-gpu = GPU { $ms } ms
+lod-repair-bar-jobs = Last { $seconds } s: mesh jobs { $ms } ms of processor ({ $levels ->
+    [one] { $levels } level
+   *[other] { $levels } levels
+    }) · frames over { $slow } ms: { $count }, slowest { $worst } ms
+ui-options-lod-worn-original = Keep what avatars wear as uploaded up close
+ui-options-lod-worn-original-hint = With "Lighten dense meshes seen from a distance", an avatar closer than the distance below is drawn with its meshes as uploaded. Off, their lighter version is drawn at any distance.
+ui-options-lod-worn-distance = Close-up distance for avatars
+ui-options-lod-worn-distance-hint = The distance under which what an avatar wears is drawn as uploaded (2.5 m by default). A zoom counts as coming closer.
+lod-repair-bar-worn-original = Avatars as uploaded closer than
+lod-repair-bar-worn-original-hint = Off, what avatars wear is drawn from its lighter version at any distance.
 
 # Panorama viewer (ui/panorama.rs)
 panorama-reset = Reset the view
@@ -17545,3 +17594,7 @@ vehicle-no-region = No region ahead
 vehicle-next-region = Next region
 vehicle-radar-restricted = RLVa restriction
 vehicle-radar-risk = COLLISION COURSE
+world-ban-wall-banned = Access denied
+world-ban-wall-group = Group members only
+world-ban-wall-list = Access list only
+world-ban-wall-pass = Pass available
