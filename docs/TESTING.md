@@ -7947,6 +7947,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_OVERLAY_HOOK=<file>` | An overlay hook DLL counts as loaded in the viewer (Discord, Steam…) |
 | `AURORA_DEMO_SAFE_GRAPHICS=offer\|active` | The safe graphics card on the login screen |
 | `AURORA_DEMO_PHOTO_QUALITY_CRASH=1` | The "Photo quality is off" card on the login screen |
+| `AURORA_DEMO_VR_START_CRASH=1` | With `--vr`: a start that dies where the VR runtime opens the graphics card, then the next start without VR |
 | `AURORA_DEMO_CAMERA_LIMITS=1` | The "Camera limits are back on" card on the login screen |
 | `AURORA_DEMO_SOFTWARE_GPU=<case>` | As if a software renderer drew: its login card, Preferences › Graphics note and stall box (`failed`, `cannot-present`, `gone`, `none`, `chosen`) |
 | `AURORA_DEMO_UPDATE_MAINTENANCE=<mode>` | Announces a cache invalidation and/or a reset |
@@ -11142,6 +11143,23 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   left by a failed session whose folder held `photo-quality` (written while
   the boost is on) and consumed at start, when Preferences › Graphics ›
   "Disable photo quality after a crash" is on (default).
+- **`AURORA_DEMO_VR_START_CRASH=1`**, with `AURORA_DEMO=1`, `--vr`,
+  `AURORA_DEMO_LOGIN=cards` (to see the card) and
+  `AURORA_DEMO_CRASH_DIR=<empty folder>`: the start ends (abort) just after the
+  session folder took its `vr-start` mark, where the renderer starts
+  opening the graphics card through the VR runtime (#6217: SteamVR's
+  `amdlvr64` crashed there at every start). Launch the same command again: the crash
+  root's `vr-start-crash` mark makes this start open without VR (the log
+  says "this start opens without VR"), and the login screen shows the
+  "Started without VR" card; the crash window of the first start may open
+  beside it. A demo run never turns "Set up VR at startup"
+  off and its "Set up VR at startup" button changes nothing; a real one turns
+  the setting off when it is on, and the button puts it back. Logged in to
+  the demo world, the VR button opens "Restart in VR?" at once (no headset
+  is looked for, no "OpenXR" line in the log). Windows and
+  Linux only: on macOS no start reads a crashed session's marks (no crash
+  watcher, and a start cannot tell a dead viewer from a running one), so the
+  second start ends too. `--vr` keeps the test away from the shared settings.
 - **Isolated real installation**: `scripts/test-update.ps1` prepares packages
   0.2.100 and 0.2.101 in `.scratch`, serves the second on loopback and
   launches the first.
