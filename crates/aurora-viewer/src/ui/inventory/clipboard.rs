@@ -600,7 +600,7 @@ pub(super) fn shortcuts(
     facts: &Facts,
     actions: &mut Vec<InvAction>,
 ) {
-    if !list_has_focus(ui, st) {
+    if !list_has_focus(ui, st) || st.multi_rename.is_some() {
         return;
     }
     if !actions
@@ -707,6 +707,7 @@ fn demo_mode() -> Option<&'static str> {
                 || mode.starts_with("aurora-explorer-enter")
                 || mode.contains("rename-focus")
                 || mode.contains("rename-window")
+                || mode.contains("multi-rename")
         })
     })
     .as_deref()
@@ -787,6 +788,50 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, st: &mut InventoryUi) -> Vec
     let Some(mode) = demo_mode().filter(|mode| *mode != "clipboard") else {
         return Vec::new();
     };
+    // multi-rename: three rows selected, F2, Home, a prefix typed once;
+    // left editing for the capture (frame 700)
+    if mode == "multi-rename" {
+        if frame == 640 {
+            super::super::widgets::place_floater(ctx, "inventory", egui::pos2(20.0, 56.0), egui::vec2(560.0, 750.0));
+        }
+        let click = |item: u128, pressed: bool, ctrl: bool| {
+            let pos = ctx.data(|d| d.get_temp::<egui::Pos2>(egui::Id::unique(("clipboard_demo_row", st.ui_id, Uuid::from_u128(item)))))?;
+            let modifiers = egui::Modifiers {
+                ctrl,
+                command: ctrl,
+                ..Default::default()
+            };
+            Some(vec![
+                egui::Event::ModifiersChanged(modifiers),
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+            ])
+        };
+        let events = match frame {
+            650 | 651 => click(8100, frame == 650, false),
+            655 | 656 => click(8102, frame == 655, true),
+            660 | 661 => click(8103, frame == 660, true),
+            662 => Some(vec![egui::Event::ModifiersChanged(egui::Modifiers::NONE)]),
+            670 | 680 => Some(vec![egui::Event::Key {
+                key: if frame == 670 { egui::Key::F2 } else { egui::Key::Home },
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers: egui::Modifiers::NONE,
+            }]),
+            690 => Some(vec![egui::Event::Text("v2 ".into())]),
+            _ => None,
+        };
+        if frame == 695 {
+            log::info!("demo inventory multi-rename: editing={}", st.multi_rename.is_some());
+        }
+        return events.unwrap_or_default();
+    }
     if matches!(mode, "rename-focus" | "rename-window") {
         if frame == 640 {
             super::super::widgets::place_floater(ctx, "inventory", egui::pos2(20.0, 56.0), egui::vec2(560.0, 750.0));
@@ -1643,6 +1688,66 @@ mod tests {
                     clicks(&mut h, at, Primary, 2),
                     vec![UiSound::Click],
                     "double-click: {classic}, {row}"
+                );
+            }
+        }
+    }
+
+    /// F2 over two selected rows edits both names at once in every layout:
+    /// a prefix typed once, Delete editing text (not trashing the items),
+    /// one change on Enter, none on Escape.
+    #[test]
+    fn f2_on_several_rows_renames_them_all_at_once_in_every_layout() {
+        for (classic, width) in [(true, 680.0), (false, 440.0), (false, 800.0), (false, 1180.0)] {
+            for finish in [egui::Key::Enter, egui::Key::Escape] {
+                let mut h = Harness::new();
+                h.classic = classic;
+                super::super::super::widgets::place_floater(&h.ctx, "inventory", egui::pos2(10.0, 40.0), egui::vec2(width, 950.0));
+                h.st.show_original(&h.world.inventory, id(8100));
+                for _ in 0..4 {
+                    h.frame(Vec::new());
+                }
+                let names = [id(8100), id(8102)].map(|item| rules::name(&h.world.inventory, item));
+                h.select(id(8100), false);
+                h.select(id(8102), true);
+                h.frame(vec![rename_key(egui::Key::F2)]);
+                assert!(h.st.multi_rename.is_some(), "{classic}, {width}");
+
+                let mut actions = h.frame(vec![rename_key(egui::Key::Home)]);
+                actions.extend(h.frame(vec![Event::Text("v2 x".into())]));
+                actions.extend(h.frame(vec![rename_key(egui::Key::Backspace)]));
+                actions.extend(h.frame(vec![rename_key(egui::Key::Delete)]));
+                actions.extend(h.frame(vec![rename_key(finish)]));
+                assert!(h.st.multi_rename.is_none(), "{classic}, {width}, {finish:?}");
+                assert!(!actions.iter().any(|a| matches!(a, InvAction::Delete(_))), "Delete edits the names");
+
+                let edits: Vec<_> = actions
+                    .iter()
+                    .filter_map(|a| match a {
+                        InvAction::Edit(change) => Some(change),
+                        _ => None,
+                    })
+                    .collect();
+                if finish == egui::Key::Escape {
+                    assert!(edits.is_empty(), "{classic}, {width}");
+                    continue;
+                }
+                let [change] = edits.as_slice() else {
+                    panic!("one change for both names: {classic}, {width}");
+                };
+                let renamed: Vec<(Uuid, String)> = change
+                    .operations
+                    .iter()
+                    .filter_map(|op| match op {
+                        aurora_net::inventory::operations::Operation::Patch { id, body, .. } => Some((*id, body["name"].to_string_value())),
+                        _ => None,
+                    })
+                    .collect();
+                let wanted = |i: usize| names[i].chars().skip(1).collect::<String>();
+                assert_eq!(
+                    renamed,
+                    [(id(8100), format!("v2 {}", wanted(0))), (id(8102), format!("v2 {}", wanted(1)))],
+                    "{classic}, {width}"
                 );
             }
         }

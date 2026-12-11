@@ -1547,6 +1547,10 @@ inventory-history-delete = { $count ->
    *[other] delete of { $count } items
     }
 inventory-history-rename = rename
+inventory-history-renames = { $count ->
+    [one] rename of 1 item
+   *[other] rename of { $count } items
+    }
 inventory-history-new-folder = new folder
 inventory-history-copy = { $count ->
     [one] copy of 1 item
