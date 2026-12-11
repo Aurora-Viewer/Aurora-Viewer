@@ -14,7 +14,8 @@
 //   newview/llgesturemgr.cpp, newview/llgesturemgr.h,
 //   newview/llskinningutil.cpp, newview/llskinningutil.h,
 //   newview/llviewerjointattachment.cpp, newview/llviewerjointattachment.h,
-//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h
+//   newview/llviewermenu.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llagentcamera.cpp
 //     Copyright (C) 2010-2017, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   newview/character/avatar_lad.xml, newview/character/avatar_skeleton.xml
@@ -30,6 +31,8 @@
 //! bones), animation asset streaming and per-avatar pose evaluation into
 //! joint palettes (joint world matrices; meshes apply their inverse binds).
 
+mod ground_sit;
+pub(crate) use ground_sit::lowest_contact;
 pub(super) mod grounding;
 mod legacy_grounding;
 mod pointing;
@@ -51,15 +54,21 @@ pub const FETCH_KIND_ANIM: u64 = 4 << 60;
 
 /// Palette entries reserved per skeleton instance: its joints, the anchors
 /// of the objects it wears (anchors.rs), the weights of its live morphs
-/// (live_morphs.rs), then the snow on it (avatar_snow.rs).
-pub const PALETTE_JOINTS: usize = AVATAR_SNOW + 1;
+/// (live_morphs.rs), the snow on it (avatar_snow.rs), then enhanced water
+/// on it (avatar_wet.rs).
+pub const PALETTE_JOINTS: usize = AVATAR_WATER + 1;
 
-/// The palette entry holding how much snow is on the avatar (x of its
-/// first column): after the live morphs' weights.
+/// The first palette entry of the snow on the avatar (a block of
+/// `avatar_snow::ENTRIES` matrices): after the live morphs' weights.
 pub const AVATAR_SNOW: usize = super::live_morphs::WEIGHTS + super::live_morphs::WEIGHT_MATRICES;
 
 // the shaders find them as these (common.wgsl)
+/// The palette entry of enhanced water on the avatar (its water line and
+/// its block of wet memory, avatar_wet.rs `palette_entry`): after the snow.
+pub const AVATAR_WATER: usize = AVATAR_SNOW + super::avatar_snow::ENTRIES;
+
 const _: () = assert!(AVATAR_SNOW == aurora_render::AVATAR_SNOW as usize);
+const _: () = assert!(AVATAR_WATER == aurora_render::AVATAR_WATER as usize);
 const _: () = assert!(PALETTE_JOINTS == aurora_render::PALETTE_STRIDE as usize);
 
 /// First anchor matrix of a palette; the joints are below it.
@@ -644,6 +653,22 @@ pub struct Controller {
     /// Ownership is the saved option, never the availability of a support hit.
     pub(super) aurora_feet: bool,
     placement: grounding::Placement,
+    /// Ground-sit height limit when its correction is on (ground_sit.rs):
+    /// Dynamic ground sit, or our automatic ground hover.
+    pub(super) sit_height: Option<f32>,
+    /// Dynamic ground sit: the limbs fit the ground, and without
+    /// `sit_server` the body height is drawn here too.
+    pub(super) sit_limbs: bool,
+    /// Our automatic ground hover: the height goes to the simulator.
+    pub(super) sit_server: bool,
+    /// Dynamic ground sit's experimental fits: hands, a raised knee, a
+    /// lying back.
+    pub(super) sit_experimental: bool,
+    /// A ground sit's support frame when Aurora feet are off (`ground` is
+    /// then None): for our automatic ground hover, and for Dynamic ground
+    /// sit, which does not need foot placement.
+    pub(super) sit_frame: Option<grounding::Frame>,
+    sit: ground_sit::SitHeight,
     legacy_rot: Vec<Quat>,
     legacy_held: bool,
     ground_handoff: legacy_grounding::Handoff,
@@ -975,6 +1000,19 @@ fn eye_pair(eyes: Option<(Vec3, Vec3)>, alt: Option<(Vec3, Vec3)>) -> Option<(Ve
     }
 }
 
+/// The mouselook camera's eye point: the left system eye (mEyeLeft),
+/// whatever the right one and the Bento ones do; without it, mHead with the
+/// default offset. Port of LLVOAvatar::updateHeadOffset
+/// (indra/newview/llvoavatar.cpp), which reads mEyeLeftp alone ("just grab
+/// one of the eyes"), and LLAgentCamera::calcCameraPositionTargetGlobal
+/// (llagentcamera.cpp), which puts the mouselook camera at that
+/// mHeadOffset. A vehicle's sit animation that moves only the system eye
+/// (to a periscope, a conning tower) takes the camera with it, while the
+/// head and its Bento eyes stay in the hull (#4606).
+fn camera_eye(left: Option<Vec3>, head: Option<(Quat, Vec3)>) -> Option<Vec3> {
+    left.or_else(|| head.map(|(r, p)| p + r * EYES_FROM_HEAD))
+}
+
 /// Rotation facing `dir` with Z up (LLQuaternion(at, left, up)).
 fn facing(dir: Vec3) -> Option<Quat> {
     let left = Vec3::Z.cross(dir).normalize_or_zero();
@@ -986,6 +1024,19 @@ fn facing(dir: Vec3) -> Option<Quat> {
 }
 
 impl Controller {
+    /// The frame the scene's ground query casts in for this avatar: foot
+    /// placement's, or its ground sit's when foot placement has none (the
+    /// automatic ground hover, Dynamic ground sit without Aurora feet).
+    pub(super) fn support_frame(&self) -> Option<grounding::Frame> {
+        self.ground.or(self.sit_frame)
+    }
+
+    /// The last completed ground-sit solve: its count and the height change
+    /// it asks, for the automatic ground hover.
+    pub(crate) fn ground_sit_solution(&self) -> Option<(u64, f32)> {
+        self.sit.solution()
+    }
+
     /// Dev Toolbox J9: the motions playing, newest first, with their local
     /// time (s) and blend weight.
     pub(crate) fn playing(&self, now: Instant) -> Vec<(Uuid, Arc<BoundAnim>, f64, f32)> {
@@ -1122,6 +1173,7 @@ impl Controller {
         self.constraint_pelvis = Vec3::ZERO;
         self.last_eval = None;
         self.placement = grounding::Placement::default();
+        self.sit = ground_sit::SitHeight::default();
         self.legacy_rot.clear();
         self.legacy_held = false;
         self.ground_handoff = legacy_grounding::Handoff::default();
@@ -1174,6 +1226,7 @@ impl Controller {
         pr.noise_start = pr.noise_start.map(|t| t + d);
         self.last_eval = self.last_eval.map(|t| t + d);
         self.placement.resume(d);
+        self.sit.resume(d);
         self.ground_handoff.resume(d);
         self.pointing.resume(d);
     }
@@ -1222,6 +1275,12 @@ impl Controller {
         let p = &self.posed;
         let pair = |l: Option<(Quat, Vec3)>, r: Option<(Quat, Vec3)>| Some((l?.1, r?.1));
         eyes_between(pair(p.eye_l, p.eye_r), pair(p.alt_l, p.alt_r), p.head)
+    }
+
+    /// Skeleton-space eye point of the mouselook camera as posed last
+    /// frame: the left system eye (`camera_eye`).
+    pub fn camera_eye_pos(&self) -> Option<Vec3> {
+        camera_eye(self.posed.eye_l.map(|e| e.1), self.posed.head)
     }
 
     /// The live morph weights of the last frame: the expressions and hand
@@ -1960,18 +2019,6 @@ impl Controller {
         if editing || !self.aurora_feet {
             self.placement = grounding::Placement::default();
         }
-        let frame = self.ground.filter(|frame| {
-            self.aurora_feet
-                && !self.control
-                && !self.ik.edit.active
-                && self.poser.is_none()
-                && self.preview_start.is_none()
-                && (frame.standing_anchor || frame.velocity_z.abs() < 0.5)
-                && !self
-                    .motions
-                    .iter()
-                    .any(|motion| motion.stop.is_none() && grounding::unplanted(motion.id, frame.standing_anchor))
-        });
         let fallback;
         let skeleton = match base {
             Some(base) => base,
@@ -1983,6 +2030,99 @@ impl Controller {
                 &fallback
             }
         };
+        // A ground sit, not the stand drawn over an owned anchor sit.
+        let ground_sit = self.ground.or(self.sit_frame).zip(self.sit_height).filter(|(frame, _)| {
+            !frame.standing_anchor
+                && self
+                    .motions
+                    .iter()
+                    .any(|motion| motion.stop.is_none() && motion.id == crate::ao::State::GroundSit.motion())
+        });
+        let sit = if editing {
+            self.sit = ground_sit::SitHeight::default();
+            None
+        } else {
+            let source = ground_sit.map(|_| rig.world_with(source_rotations, pelvis_offset, &local_pos, &skeleton.scale));
+            let input = ground_sit.zip(source.as_deref()).map(|((frame, max_height), world)| {
+                // Only motions that can move a contact: mesh heads and hands
+                // play short face/hand one-shots all the time, and each would
+                // otherwise restart the solve before it completes.
+                let arms: &[&str] = if self.sit_limbs && self.sit_experimental {
+                    &ground_sit::ARM_JOINTS
+                } else {
+                    &[]
+                };
+                let contact: Vec<usize> = ground_sit::CONTACT_JOINTS
+                    .iter()
+                    .chain(arms)
+                    .filter_map(|name| rig.names.get(*name).copied())
+                    .collect();
+                let mut signature = std::hash::DefaultHasher::new();
+                let mut settled = true;
+                for motion in &self.motions {
+                    if !motion.anim.signature.iter().any(|(joint, _)| contact.contains(joint)) {
+                        continue;
+                    }
+                    if motion.stop.is_none() {
+                        std::hash::Hash::hash(&motion.id, &mut signature);
+                        settled &= motion.weight >= 0.999;
+                    } else {
+                        settled &= motion.weight <= 0.001;
+                    }
+                }
+                ground_sit::Input {
+                    world,
+                    frame,
+                    signature: std::hash::Hasher::finish(&signature),
+                    settled,
+                    feet_available: self.aurora_feet && allowed.iter().all(|allowed| *allowed),
+                    legs_available: allowed,
+                    limbs: self.sit_limbs,
+                    server: self.sit_server,
+                    experimental: self.sit_limbs && self.sit_experimental,
+                    reference_offset: self.pelvis_offset.map_or(Vec3::ZERO, |_| -pelvis_rest),
+                    max_height,
+                }
+            });
+            self.sit.update(rig, skeleton, input, now, &ground)
+        };
+        // A sit standing on its soles (a squat) is foot placement's, like a
+        // stand: its sole offset joins the source pose before placement.
+        let planted_sit = ground_sit.is_some() && sit.is_some_and(|sit| sit.planted);
+        // A rigid sit's floating legs and resting hands, brought to their own
+        // ground (a slope's downhill knee or foot, a hand on the slope), on
+        // top of the animated pose.
+        let fitted_legs;
+        let source_rotations = match sit {
+            Some(sit) if sit.fitted().next().is_some() => {
+                let mut rotations = source_rotations.to_vec();
+                for (joint, swing) in sit.fitted() {
+                    if let Some(rotation) = rotations.get_mut(joint) {
+                        *rotation = (swing * *rotation).normalize();
+                    }
+                }
+                fitted_legs = rotations;
+                fitted_legs.as_slice()
+            }
+            _ => source_rotations,
+        };
+        let (pelvis_offset, sit_pelvis) = match sit {
+            Some(sit) if planted_sit => (pelvis_offset + sit.pelvis, Vec3::ZERO),
+            sit => (pelvis_offset, sit.map_or(Vec3::ZERO, |sit| sit.pelvis)),
+        };
+        let frame = self.ground.filter(|frame| {
+            let standing = frame.standing_anchor || planted_sit;
+            self.aurora_feet
+                && !self.control
+                && !self.ik.edit.active
+                && self.poser.is_none()
+                && self.preview_start.is_none()
+                && (standing || frame.velocity_z.abs() < 0.5)
+                && !self
+                    .motions
+                    .iter()
+                    .any(|motion| motion.stop.is_none() && grounding::unplanted(motion.id, standing))
+        });
         let corrected = self
             .aurora_feet
             .then(|| {
@@ -2032,6 +2172,7 @@ impl Controller {
         let (rotations, pelvis) = transitioned.as_ref().map_or((selected, selected_pelvis), |pose| {
             (pose.rotations.as_slice(), pelvis_offset + pose.pelvis)
         });
+        let pelvis = pelvis + sit_pelvis;
         // Explicit contacts and authored poses take precedence over automatic
         // foot placement; keep all corrections out of the animation blend state.
         if self.ik.edit.active {
@@ -2342,7 +2483,10 @@ impl AnimStreamer {
                 if let Some(e) = self.entries.get_mut(&id) {
                     e.state = 4;
                     e.failures += 1;
-                    e.retry_at = Some(Instant::now() + Duration::from_secs(if r.status == 404 { 600 } else { 10 }));
+                    // missing (404, or the asset CDN's 403, #1859): asked
+                    // again in ten minutes, not every ten seconds
+                    let missing = aurora_net::fetch::asset_missing(r.status);
+                    e.retry_at = Some(Instant::now() + Duration::from_secs(if missing { 600 } else { 10 }));
                 }
             }
         }
@@ -2770,6 +2914,30 @@ mod tests {
         let head = (Quat::from_rotation_z(std::f32::consts::FRAC_PI_2), Vec3::new(0.0, 0.0, 1.6));
         assert!(close(eyes_between(None, None, Some(head)), Vec3::new(0.0, 0.098, 1.679)));
         assert_eq!(eyes_between(None, None, None), None);
+    }
+
+    #[test]
+    fn the_mouselook_camera_follows_the_left_system_eye_not_the_bento_ones() {
+        let close = |a: Option<Vec3>, b: Vec3| a.is_some_and(|a| a.distance(b) < 1e-5);
+        let left = Vec3::new(0.1, 0.036, 1.7);
+        let bento = (left, Vec3::new(0.1, -0.036, 1.7));
+        // a vehicle's sit animation raised the left system eye 1.5 m to its
+        // periscope; the right one and the Bento eyes stayed in the head
+        // (#4606): the camera goes up the whole 1.5 m, the look-at line
+        // keeps the Bento eyes
+        let raised = left + Vec3::Z * 1.5;
+        let system = (raised, Vec3::new(0.1, -0.036, 1.7));
+        assert!(close(camera_eye(Some(system.0), None), Vec3::new(0.1, 0.036, 3.2)));
+        assert!(close(eyes_between(Some(system), Some(bento), None), Vec3::new(0.1, 0.0, 1.7)));
+        // a mesh head that moved only its Bento eyes leaves the camera at the
+        // left system eye, as the Legacy Viewer's mEyeLeftp does
+        let moved = (Vec3::new(0.12, 0.03, 1.72), Vec3::new(0.12, -0.03, 1.72));
+        assert!(close(camera_eye(Some(left), None), left));
+        assert!(close(eyes_between(Some(bento), Some(moved), None), Vec3::new(0.12, 0.0, 1.72)));
+        // no eye: in front of the head joint
+        let head = (Quat::IDENTITY, Vec3::new(0.0, 0.0, 1.6));
+        assert!(close(camera_eye(None, Some(head)), Vec3::new(0.098, 0.0, 1.679)));
+        assert_eq!(camera_eye(None, None), None);
     }
 
     fn signal(id: Uuid, sequence: i32, start: Instant) -> PlayingAnimation {

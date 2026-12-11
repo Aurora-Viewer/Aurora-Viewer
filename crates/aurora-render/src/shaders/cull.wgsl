@@ -117,6 +117,8 @@ const F_SHADOW_STATS: u32 = 64u;
 const F_SHADOW_ALPHA_ALL: u32 = 128u;
 // the shadow map of the probe being captured is drawn this frame
 const F_PROBE_SHADOW: u32 = 256u;
+// one-sided faces cast from their lit side only (shadow_cull::path::SIDES)
+const F_SHADOW_SIDES: u32 = 512u;
 // projector shadow map k is drawn
 const F_SPOT: u32 = 65536u;
 const F_WATER_AIR: u32 = 1024u;
@@ -154,7 +156,8 @@ struct CullObject {
     boxes: u32,
     box_count: u32,
     binds: u32,
-    _p: u32,
+    // just arrived: how much of it is still to come (EDGE_GONE: none shown)
+    arrive: u32,
 }
 
 // bind-space box of the vertices a mesh joint influences
@@ -200,6 +203,10 @@ struct CullFrame {
     // x classify workgroups, y first-person avatar + 1, z index buffer length,
     // w the projector map of the rain's shelter (F_SPOT_SHELTER)
     groups: vec4<u32>,
+    // the fade at the draw distance (edge_fade): x how far inside it an object
+    // starts to go (m; 0: none fades), y how much of one this frame adds or
+    // takes (of EDGE_GONE)
+    edge: vec4<f32>,
 }
 
 struct OcclParams {
@@ -214,7 +221,10 @@ struct OcclParams {
 @group(0) @binding(2) var<storage, read> objects: array<CullObject>;
 // visible last frame, by record (occlusion.rs)
 @group(0) @binding(3) var<storage, read_write> visibility: array<u32>;
-@group(0) @binding(4) var<storage, read_write> masks: array<u32>;
+// x: the bins of each face, y: its fade at the draw distance, kept from frame
+// to frame (edge_fade) and read by the fragment shaders (object.wgsl
+// edge_fades)
+@group(0) @binding(4) var<storage, read_write> masks: array<vec2<u32>>;
 // per workgroup and bin: face count, then (after cs_scan) offset
 @group(0) @binding(5) var<storage, read_write> group_data: array<u32>;
 @group(0) @binding(6) var<storage, read_write> counts: array<atomic<u32>, 53>;
@@ -367,8 +377,49 @@ fn index_range_fits(f: CullFace) -> bool {
     return f.first_index <= index_limit && f.index_count <= index_limit - f.first_index;
 }
 
+// The fade of an object at the draw distance, a face at a time: how much of
+// it is gone (0 to EDGE_GONE), whether it is on its way in (EDGE_IN) and
+// whether the face is blended (EDGE_BLEND: it thins out, the others are
+// dithered). From `was`, the last frame's (kept line for line with
+// `gpu_cull::edge_fade`). `reach`: how far its sphere's nearest point is. It
+// comes in a little nearer than it goes, so that one at the edge does neither
+// again and again; once it has come or gone nothing of the fade is left.
+const EDGE_GONE: u32 = 0xffffu;
+const EDGE_BLEND: u32 = 0x10000u;
+const EDGE_IN: u32 = 0x20000u;
+// The high bits: the face's object, low bits of its index (`edge_kept`).
+const EDGE_TAG_SHIFT: u32 = 18u;
+const EDGE_TAG_MASK: u32 = 0x3fffu;
+
+// Last frame's fade of face `i`, if it was this object's: a record freed and
+// handed to another face before a cull ran in between (`RecordStore::alloc`
+// takes the last freed first) would else come in or go as the old one did.
+fn edge_kept(kept: u32, object: u32) -> u32 {
+    return select(0u, kept, (kept >> EDGE_TAG_SHIFT) == (object & EDGE_TAG_MASK));
+}
+
+fn edge_fade(was: u32, reach: f32) -> u32 {
+    let out_at = frame.eye.w - frame.edge.x;
+    // nothing known of it (just made, or the fade just turned on): as it
+    // would be by now, without a fade
+    if ((was & (EDGE_GONE | EDGE_IN)) == 0u) {
+        return select(EDGE_GONE, EDGE_IN, reach <= out_at);
+    }
+    let inside = reach <= select(out_at - frame.edge.x, out_at, (was & EDGE_IN) != 0u);
+    let gone = was & EDGE_GONE;
+    let step = u32(frame.edge.y);
+    if (inside) {
+        return (gone - min(gone, step)) | EDGE_IN;
+    }
+    return min(gone + step, EDGE_GONE);
+}
+
+// What `face_mask` found besides the bins.
+var<private> face_edge: u32 = 0u;
+
 // Bins of face `i` this frame (0: not drawn anywhere).
 fn face_mask(i: u32) -> u32 {
+    face_edge = 0u;
     let f = faces[i];
     let n = frame.sizes.y;
     if (f.object >= n) {
@@ -395,22 +446,40 @@ fn face_mask(i: u32) -> u32 {
     let c = sphere.xyz;
     let r = sphere.w;
     let d = length(c - frame.eye.xyz);
-    if (d - r > frame.eye.w && !is_avatar) {
+    // Avatars and what they wear or pose keep their whole shape: they are
+    // not cut by the draw distance, or with their wearer.
+    let world = (o.flags & (OBJ_AVATAR | OBJ_RIGGED)) == 0u && o.avatar >= n;
+    let fp = f.bits & PASS_BITS;
+    if (frame.edge.x > 0.0 && world) {
+        let edge = edge_fade(edge_kept(masks[i].y, f.object), d - r);
+        // (one just arrived comes in as one at the edge does)
+        let arriving = max(edge & EDGE_GONE, min(o.arrive, EDGE_GONE));
+        face_edge = arriving | (edge & EDGE_IN) | select(0u, EDGE_BLEND, fp == PASS_BLEND)
+            | ((f.object & EDGE_TAG_MASK) << EDGE_TAG_SHIFT);
+    }
+    let gone = face_edge & EDGE_GONE;
+    // past the draw distance only what has not faded out yet, and only in
+    // the main view
+    let past = d - r > frame.eye.w && !is_avatar;
+    if (past && (face_edge == 0u || gone == EDGE_GONE)) {
         return 0u;
     }
     let fl = frame.sizes.w;
     // LLAgent::needsRenderHead / LLVOAvatarSelf::updateAttachmentVisibility.
     let viewed = (o.flags & OBJ_UNSEEN) == 0u && sphere_in(frame.planes, c, r) && !(own_first_person && ((o.flags & OBJ_FIRST_PERSON_HIDDEN) != 0u || (f.bits & FACE_FIRST_PERSON_HIDDEN) != 0u));
-    let shadow_reach = (fl & F_SHADOWS) != 0u && d - r < frame.dist.x;
-    let reflect_reach = (fl & F_REFLECTIONS) != 0u && d - r < frame.dist.y;
+    // what has faded out, or not come in yet, is in no other view either:
+    // no shadow nor reflection of an object one does not see
+    let hidden = past || gone == EDGE_GONE;
+    let shadow_reach = (fl & F_SHADOWS) != 0u && !hidden && d - r < frame.dist.x;
+    let reflect_reach = (fl & F_REFLECTIONS) != 0u && !hidden && d - r < frame.dist.y;
     // a capture measures from its probe, not from the camera
-    let captured = (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
+    let captured = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
         && length(c - frame.probe_eye.xyz) - r < frame.probe_eye.w && sphere_in(frame.probe, c, r);
     // the rain's shelter map takes all of its square, however far the
     // shadows reach (a roof beyond them would leave the floor under it
     // open to the rain, cut at the seams between a building's meshes)
     let shelter_map = min(frame.groups.w, 15u);
-    let shelters = (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
+    let shelters = !hidden && (fl & F_SPOT_SHELTER) != 0u && (fl & (F_SPOT << shelter_map)) != 0u && spot_in(shelter_map, c, r);
     if (!viewed && !shadow_reach && !reflect_reach && !captured && !shelters) {
         return 0u;
     }
@@ -419,13 +488,12 @@ fn face_mask(i: u32) -> u32 {
     if (!large && !captured) {
         return 0u;
     }
-    let in_view = viewed && large;
+    let in_view = viewed && large && gone < EDGE_GONE;
     let casts = shadow_reach && large;
     let reflects = reflect_reach && large;
     if (in_view && (f.bits & FACE_FIRST) != 0u) {
         atomicAdd(&wg_stats[0], 1u);
     }
-    let fp = f.bits & PASS_BITS;
     if (fp == PASS_HIDDEN) {
         return 0u;
     }
@@ -441,8 +509,11 @@ fn face_mask(i: u32) -> u32 {
     let caster = casts && (fp != PASS_BLEND || rigged || (fl & F_BLEND_CASTS) != 0u);
     if (caster) {
         // fs_shadow only tests the alpha of masked and blended faces: the
-        // others are drawn without a fragment shader
-        let depth_only = (fp == PASS_OPAQUE || fp == PASS_OPAQUE_2S) && (fl & F_SHADOW_ALPHA_ALL) == 0u;
+        // others are drawn without a fragment shader, which culls their
+        // back faces (F_SHADOW_SIDES); a double-sided opaque face casts
+        // from both its sides, through fs_shadow
+        let depth_only = (fp == PASS_OPAQUE || (fp == PASS_OPAQUE_2S && (fl & F_SHADOW_SIDES) == 0u))
+            && (fl & F_SHADOW_ALPHA_ALL) == 0u;
         let bin = select(BIN_SHADOW_ALPHA, BIN_SHADOW, depth_only);
         for (var k = 0u; k < 3u; k++) {
             if (in_cascade(frame.cascades[k], c, r) && casts_into(k, c, r) && !(depth_only && merged_from_finer(k, c, r))) {
@@ -496,7 +567,11 @@ fn face_mask(i: u32) -> u32 {
         m |= 1u << BIN_PROBE;
     }
     if (in_view && solid) {
-        m |= 1u << (fp - PASS_OPAQUE);
+        // an opaque face that fades is drawn with the masked ones, whose
+        // shaders may leave pixels out (their alpha test passes it whole:
+        // object.wgsl mask_cutoff)
+        let dithered = gone > 0u && fp <= PASS_OPAQUE_2S;
+        m |= 1u << (fp - PASS_OPAQUE + select(0u, 2u, dithered));
         atomicAdd(&wg_stats[1], tris);
     }
     return m;
@@ -522,7 +597,7 @@ fn cs_classify(
     var m = 0u;
     if (i < frame.sizes.x) {
         m = face_mask(i);
-        masks[i] = m;
+        masks[i] = vec2<u32>(m, face_edge);
         if (m != 0u && !index_range_fits(faces[i])) {
             atomicAdd(&counts[COUNT_CLAMPED], 1u);
         }
@@ -630,7 +705,7 @@ fn cs_scatter(
     let i = gid.x;
     var m = 0u;
     if (i < frame.sizes.x) {
-        m = masks[i];
+        m = masks[i].x;
     }
     let own = pack_bins(m);
     ranks[lid] = own;

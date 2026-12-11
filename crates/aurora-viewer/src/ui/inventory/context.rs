@@ -565,9 +565,14 @@ mod tests {
     #[test]
     fn asset_uuid_copy_follows_legacy_types_permissions_and_available_assets() {
         let full_perm = rules::COPY | rules::MODIFY | rules::TRANSFER;
+        let mine = Inventory {
+            owner: Uuid::from_u128(3),
+            ..Default::default()
+        };
         let mut item = aurora_net::inventory::InvItem {
             id: Uuid::from_u128(1),
             asset_id: Uuid::from_u128(2),
+            owner: mine.owner,
             owner_mask: full_perm,
             ..Default::default()
         };
@@ -575,7 +580,7 @@ mod tests {
             item.asset_type = kind;
             let allowed = [0, 1, 3, 5, 7, 13, 20, 21, 56, 57, 58, 59].contains(&kind);
             assert_eq!(
-                copyable_asset_uuid(&Inventory::default(), &item, false),
+                copyable_asset_uuid(&mine, &item, false),
                 allowed.then_some(item.asset_id),
                 "asset type {kind}"
             );
@@ -583,20 +588,12 @@ mod tests {
         item.asset_type = 0;
         for missing in [rules::COPY, rules::MODIFY, rules::TRANSFER] {
             item.owner_mask = full_perm & !missing;
-            assert_eq!(
-                copyable_asset_uuid(&Inventory::default(), &item, false),
-                None,
-                "missing permission {missing:x}"
-            );
-            assert_eq!(
-                copyable_asset_uuid(&Inventory::default(), &item, true),
-                Some(item.asset_id),
-                "a god copies it"
-            );
+            assert_eq!(copyable_asset_uuid(&mine, &item, false), None, "missing permission {missing:x}");
+            assert_eq!(copyable_asset_uuid(&mine, &item, true), Some(item.asset_id), "a god copies it");
         }
         item.owner_mask = full_perm;
         item.asset_id = Uuid::nil();
-        assert_eq!(copyable_asset_uuid(&Inventory::default(), &item, false), None);
+        assert_eq!(copyable_asset_uuid(&mine, &item, false), None);
     }
 
     #[test]

@@ -21,7 +21,9 @@ impl Scene {
     }
 
     pub fn update_foot_scope(&mut self, world: &World, view: CullView, now: Instant) {
-        if !self.ground_avatar_feet || crate::settings::foot_height_limit(self.ground_feet_max_height) == 0.0 {
+        // (the budget serves Dynamic ground sit too, foot placement off)
+        let feet = self.ground_avatar_feet && crate::settings::foot_height_limit(self.ground_feet_max_height) != 0.0;
+        if !feet && !self.ground_sit_height {
             self.foot_scope.clear_selection();
             return;
         }
@@ -45,11 +47,17 @@ impl Scene {
         let object = world.objects.get(idx)?;
         let own = object.full_id == world.agent_id;
         let standing_anchor = own && self.ground_feet_native_stand && world.agent.ground_sit && !world.agent.seated;
+        // Our ground sit keeps its frame for the ground-sit height correction;
+        // the Controller still keeps terrain foot placement out of it.
+        let ground_sit = own && self.ground_sit_height && world.agent.ground_sit && !world.agent.seated;
         if !self.ground_avatar_feet
             || crate::settings::foot_height_limit(self.ground_feet_max_height) == 0.0
             || !object.is_avatar()
             || object.parent_id != 0
-            || (own && (world.agent.flying || (world.agent.is_sitting() && !standing_anchor) || world.animation_preview_clock.is_some()))
+            || (own
+                && (world.agent.flying
+                    || (world.agent.is_sitting() && !standing_anchor && !ground_sit)
+                    || world.animation_preview_clock.is_some()))
             || (!own && self.grounding_sole_height(world, object.full_id).is_none())
             || (!own && !self.foot_scope.allows(object.full_id))
         {
@@ -81,6 +89,40 @@ impl Scene {
             }
         }
         self.support_frame(world, idx, now, standing_anchor)
+    }
+
+    /// A ground sit's support frame when Aurora foot placement (and so
+    /// `grounding_frame`) is off: ours for the automatic ground hover or
+    /// Dynamic ground sit, another avatar's for Dynamic ground sit within
+    /// the other-avatar budget while it plays the ground sit.
+    pub(super) fn ground_sit_frame(&self, world: &World, idx: usize, now: Instant) -> Option<Frame> {
+        let object = world.objects.get(idx)?;
+        if !object.is_avatar() || object.parent_id != 0 {
+            return None;
+        }
+        let own = object.full_id == world.agent_id;
+        if own && (!world.agent.ground_sit || world.agent.seated || world.agent.flying || world.animation_preview_clock.is_some()) {
+            return None;
+        }
+        // another avatar only while it plays the ground sit: no support
+        // geometry kept under the ones standing about
+        if !own
+            && (!self.ground_sit_height
+                || !self.foot_scope.allows(object.full_id)
+                || !world
+                    .animations_of(&object.full_id)
+                    .iter()
+                    .any(|playing| playing.id == crate::ao::State::GroundSit.motion()))
+        {
+            return None;
+        }
+        self.support_frame(world, idx, now, false)
+    }
+
+    /// Our ground sit's last completed solve (count, height change), for
+    /// the automatic ground hover.
+    pub fn own_ground_sit_solution(&self, world: &World) -> Option<(u64, f32)> {
+        self.motions.get(&world.agent_id)?.ground_sit_solution()
     }
 
     pub(super) fn legacy_grounding_frame(&self, world: &World, idx: usize, now: Instant) -> Option<Frame> {
@@ -354,6 +396,163 @@ mod tests {
         assert!(
             !scene.grounding_frame(&world, idx, now).expect("standing normally").standing_anchor,
             "stale anchor flag must not escape ground sit"
+        );
+    }
+
+    #[test]
+    fn grounding_ground_sit_height_keeps_a_manual_ground_sit_frame_only() {
+        let (mut world, mut scene, _, _) = super::super::picking::tests::scene_with_two_objects();
+        let idx = world.objects.index_of_uuid(&world.agent_id).expect("own avatar");
+        let now = Instant::now();
+        scene.ground_avatar_feet = true;
+        world.agent.flying = false;
+        world.agent.ground_sit = true;
+        assert!(scene.grounding_frame(&world, idx, now).is_none(), "off by default");
+        scene.ground_sit_height = true;
+        let frame = scene.grounding_frame(&world, idx, now).expect("ground sit frame");
+        assert!(!frame.standing_anchor, "a ground sit is not the standing anchor");
+        world.agent.seated = true;
+        assert!(
+            scene.grounding_frame(&world, idx, now).is_none(),
+            "an object seat is never corrected"
+        );
+        world.agent.seated = false;
+        scene.ground_avatar_feet = false;
+        assert!(
+            scene.grounding_frame(&world, idx, now).is_none(),
+            "with foot placement off, its frame comes from ground_sit_frame"
+        );
+    }
+
+    #[test]
+    fn grounding_automatic_ground_hover_finds_the_ground_without_foot_placement() {
+        // Aurora feet and Dynamic ground sit off, automatic ground hover on:
+        // our ground sit's frame reaches the controller and is the one the
+        // scene's ground query casts in (it used to cast only in foot
+        // placement's, so the solve found no ground and gave nothing).
+        let _inline = super::super::jobs::execute_inline_on_this_thread();
+        let (mut world, mut scene, floor, _) = super::super::picking::tests::indexed_scene_with_two_objects();
+        let now = Instant::now();
+        world.agent.flying = false;
+        world.agent.seated = false;
+        world.agent.ground_sit = true;
+        let main = world.main_region.expect("main region");
+        world.regions.get_mut(&main).expect("region").avatar_hover_height = true;
+        world.hover_height.set_ground_automatic(true);
+        world.hover_height.set_posture(crate::world::hover_height::Posture::OnGround);
+        scene.ground_avatar_feet = false;
+        scene.ground_sit_height = false;
+        let me = world.agent_id;
+        scene.palette_base(me);
+        let idx = world.objects.index_of_uuid(&me).expect("own avatar");
+        assert!(scene.grounding_frame(&world, idx, now).is_none(), "no foot placement frame");
+        scene.update_poses(&mut world, Vec3::ZERO, now);
+        let motions = scene.motions.get(&me).expect("our controller");
+        assert_eq!(motions.sit_height, Some(crate::settings::DEFAULT_GROUND_SIT_HEIGHT));
+        assert!(motions.sit_server && !motions.sit_limbs);
+        let frame = motions.support_frame().expect("the ground query has the sit frame");
+        // a floor prim right under the avatar's root answers that query
+        let root = frame.to_world.w_axis.truncate();
+        // (the fixture's one-quad prim, turned flat: its top 0.5 m over its centre)
+        let object = world.objects.get_mut(floor).expect("floor prim");
+        object.update_flags = 0;
+        object.position = root - Vec3::Z;
+        object.rotation = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        scene.gpu[floor].center = root - Vec3::Z;
+        scene.gpu[floor].radius = 1.0;
+        scene.pick.set(floor, hover::PickEntry::of(&scene.gpu[floor]));
+        let hit = scene.ground_surface(&world, frame, root, now).expect("the floor under the sit");
+        assert!((hit.position.z - (root.z - 0.5)).abs() < 0.01, "{:?}", hit.position);
+    }
+
+    #[test]
+    fn grounding_dynamic_ground_sit_works_without_foot_placement() {
+        // Its own group now: with Aurora foot placement off, our ground sit
+        // and the other avatars of the budget still get a ground frame.
+        let (mut world, mut scene, _, _) = super::super::picking::tests::scene_with_two_objects();
+        scene.foot_scope = super::super::foot_scope::Scope::from_mode("all");
+        let now = Instant::now();
+        world.agent.flying = false;
+        world.agent.seated = false;
+        scene.ground_avatar_feet = false;
+        scene.ground_sit_height = true;
+        let own = world.objects.index_of_uuid(&world.agent_id).expect("own avatar");
+        let remote = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.is_avatar() && o.full_id != world.agent_id)
+            .map(|(i, _)| i)
+            .expect("other avatar");
+        assert!(scene.grounding_frame(&world, remote, now).is_none(), "no foot placement frame");
+        assert!(scene.ground_sit_frame(&world, remote, now).is_none(), "standing about: none");
+        let remote_id = world.objects.get(remote).expect("remote").full_id;
+        world.animations.insert(
+            remote_id,
+            vec![crate::world::PlayingAnimation::from_signal(
+                crate::ao::State::GroundSit.motion(),
+                1,
+                now,
+                None,
+            )],
+        );
+        assert!(
+            scene.ground_sit_frame(&world, remote, now).is_some(),
+            "the other avatar's sit frame"
+        );
+        assert!(scene.ground_sit_frame(&world, own, now).is_none(), "standing: none for us");
+        world.agent.ground_sit = true;
+        assert!(scene.ground_sit_frame(&world, own, now).is_some(), "our ground sit");
+        scene.foot_scope = super::super::foot_scope::Scope::default();
+        scene.set_foot_scope_limit(0);
+        assert!(scene.ground_sit_frame(&world, remote, now).is_none(), "outside the budget");
+        scene.ground_sit_height = false;
+        assert!(
+            scene.ground_sit_frame(&world, own, now).is_some(),
+            "the automatic hover still needs ours"
+        );
+    }
+
+    #[test]
+    fn grounding_ground_sit_height_reaches_other_avatars_within_the_foot_budget() {
+        // Others' ground sits are recognised by the sit motion they play
+        // (the Controller); their frame follows the shared foot budget.
+        let _inline = super::super::jobs::execute_inline_on_this_thread();
+        let (mut world, mut scene, _, _) = super::super::picking::tests::scene_with_two_objects();
+        scene.foot_scope = super::super::foot_scope::Scope::from_mode("all");
+        let now = Instant::now();
+        world.agent.flying = false;
+        scene.ground_avatar_feet = true;
+        scene.ground_sit_height = true;
+        let remote = world
+            .objects
+            .iter()
+            .find(|(_, o)| o.is_avatar() && o.full_id != world.agent_id)
+            .map(|(i, _)| i)
+            .expect("other avatar");
+        let remote_id = world.objects.get(remote).expect("remote").full_id;
+        for id in [world.agent_id, remote_id] {
+            scene.palette_base(id);
+        }
+        scene.update_poses(&mut world, Vec3::ZERO, now);
+        for delay in [0, 250, 500] {
+            scene.update_auto_hover(&mut world, false, 0.0, true, now + std::time::Duration::from_millis(delay));
+        }
+        world.animations.insert(
+            remote_id,
+            vec![crate::world::PlayingAnimation::from_signal(
+                crate::ao::State::GroundSit.motion(),
+                1,
+                now,
+                None,
+            )],
+        );
+        let frame = scene.grounding_frame(&world, remote, now).expect("an allowed avatar's ground sit");
+        assert!(!frame.standing_anchor);
+        scene.foot_scope = super::super::foot_scope::Scope::default();
+        scene.set_foot_scope_limit(0);
+        assert!(
+            scene.grounding_frame(&world, remote, now).is_none(),
+            "outside the other-avatar budget"
         );
     }
 

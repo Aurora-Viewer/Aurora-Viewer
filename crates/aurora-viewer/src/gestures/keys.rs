@@ -2,7 +2,7 @@
 // Second Life viewer and Firestorm sources (indra/):
 //   llcommon/indra_constants.h, llwindow/llkeyboard.cpp,
 //   llwindow/llkeyboard.h, llwindow/llkeyboardwin32.cpp,
-//   llwindow/llkeyboardwin32.h
+//   llwindow/llkeyboardwin32.h, newview/llpreviewgesture.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -178,9 +178,15 @@ pub fn modifier_name(mask: u32) -> String {
     }
 }
 
+/// The keys of the gesture editor's menu. LLPreviewGesture::addKeys
+/// (indra/newview/llpreviewgesture.cpp) lists every printable character, the
+/// lower-case letters included, but LLKeyboard::keyFromString saves "e" as
+/// 'E', the only code a key press gives (`from_event`). Aurora lists each
+/// letter once, in upper case: the menu is shorter and every choice is what
+/// gets saved.
 pub fn choices() -> impl Iterator<Item = u8> {
     std::iter::once(255)
-        .chain(32..=126)
+        .chain((32..=126).filter(|key: &u8| !key.is_ascii_lowercase()))
         .chain(0x81..=0x8f)
         .chain([0x92, 0x93, 0x94, 0x95, 0x96, 0x97, 0x98, 0x99])
         .chain(0xa1..=0xac)

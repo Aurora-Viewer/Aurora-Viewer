@@ -2671,6 +2671,72 @@ fn the_menu_boundary_ignores_our_replies_and_survives_focus_changes() {
     );
 }
 
+/// The first sight of a conversation with unread lines paints the "New"
+/// line above the first of them.
+#[test]
+fn the_first_sight_of_unread_lines_paints_the_new_line() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.st.selected = Some(JANE);
+    h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "and one unread"));
+    let session = h
+        .world
+        .social
+        .ims
+        .iter_mut()
+        .find(|s| s.other == JANE)
+        .expect("Jane's conversation");
+    session.unread = 1;
+    let texts = h.settle();
+    assert!(
+        texts
+            .iter()
+            .any(|t| t.source == aurora_i18n::tr!("ui-chat-new-messages").to_uppercase()),
+        "the New line is painted"
+    );
+}
+
+/// The "New" line is drawn over the space already there: it appears when
+/// the window takes the focus back and goes on the next absence with
+/// nothing new, without either moving the messages around it (the report
+/// of 2026-11-29, #5335).
+#[test]
+fn the_new_line_moves_no_message_when_it_appears_or_goes() {
+    let mut h = Harness::new(ChatStyle::Aurora);
+    h.st.selected = Some(JANE);
+    for k in 0..40 {
+        h.world
+            .conversation_line(JANE, line("Jane", JANE, ChatKind::Im, &format!("old {k}")));
+    }
+    let settle = |h: &mut Harness| {
+        let mut texts = Vec::new();
+        for _ in 0..20 {
+            texts = h.frame(Vec::new());
+        }
+        texts
+    };
+    let _ = settle(&mut h);
+    // another application holds the focus; Jane answers there
+    h.frames.focused = false;
+    h.world.conversation_line(JANE, line("Jane", JANE, ChatKind::Im, "while away"));
+    let away = settle(&mut h);
+    let new_line = aurora_i18n::tr!("ui-chat-new-messages").to_uppercase();
+    let placed = last(&away, "old 38").top();
+    // looking back shows the line, and moves no message
+    h.frames.focused = true;
+    let back = settle(&mut h);
+    assert!(back.iter().any(|t| t.source == new_line), "the New line appears");
+    assert_eq!(last(&back, "old 38").top(), placed, "coming back moves no message");
+    assert_eq!(last(&back, "while away").top(), last(&away, "while away").top());
+    // away again with nothing new: the line goes, and no message moves
+    h.frames.focused = false;
+    let away2 = settle(&mut h);
+    assert!(away2.iter().any(|t| t.source == new_line), "the line is still there away");
+    h.frames.focused = true;
+    let back2 = settle(&mut h);
+    assert!(!back2.iter().any(|t| t.source == new_line), "the line goes");
+    assert_eq!(last(&back2, "old 38").top(), placed, "going moves no message");
+}
+
 /// The window's right edge dragged quickly in past the rail's threshold and
 /// back out: the column takes its width at once on every frame (never
 /// between the two, which kept the content wider than the window), and the

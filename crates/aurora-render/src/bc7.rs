@@ -61,6 +61,22 @@ pub fn encode_chain(mips: &[(u32, u32, Vec<u8>)], alpha: bool) -> Option<Chain> 
     try_chain(&single_line, mips, alpha).or_else(|| alpha.then(|| try_chain(&bc7::alpha_ultra_fast_settings(), mips, alpha)).flatten())
 }
 
+/// The chain without alpha, whatever the encoder loses: for the pictures
+/// that live in one compressed array (the far terrain's).
+pub fn encode_opaque(mips: &[(u32, u32, Vec<u8>)]) -> Chain {
+    let settings = bc7::EncodeSettings {
+        channels: 3,
+        ..bc7::opaque_ultra_fast_settings()
+    };
+    mips.iter()
+        .map(|(w, h, rgba)| {
+            let mut blocks = encode_level(&settings, *w, *h, rgba);
+            seal_opaque(&mut blocks);
+            (*w, *h, blocks)
+        })
+        .collect()
+}
+
 /// The chain encoded with `settings`, unless a level comes out harmed. Every
 /// level is checked, not only the first: what is on screen is most often a
 /// reduced level, and the reduced levels are the harder ones (more detail

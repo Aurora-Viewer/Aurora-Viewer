@@ -482,7 +482,10 @@ pub fn confirm_copy(ctx: &egui::Context, p: &Palette, pending: &mut Option<CopyC
                 .strong()
                 .color(p.ink),
         );
-        ui.label(aurora_i18n::tr!("contents-copy-move-warning", count = request.transfer.moved.len()));
+        crate::ui::widgets::dialog_text(
+            ui,
+            aurora_i18n::tr!("contents-copy-move-warning", count = request.transfer.moved.len()),
+        );
         for id in request.transfer.moved.iter().take(MOVED_SHOWN) {
             if let Some(item) = request.items.iter().find(|item| item.item_id == *id) {
                 ui.label(RichText::new(format!("• {}", item.name)).color(p.ink));
@@ -498,7 +501,7 @@ pub fn confirm_copy(ctx: &egui::Context, p: &Palette, pending: &mut Option<CopyC
             );
         }
         if request.transfer.scripted {
-            ui.label(RichText::new(aurora_i18n::tr!("task-transfer-scripted-warning")).color(p.warn));
+            crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("task-transfer-scripted-warning")).color(p.warn));
         }
         ui.add_space(8.0);
         let ignore = aurora_i18n::tr!("task-transfer-ignore");

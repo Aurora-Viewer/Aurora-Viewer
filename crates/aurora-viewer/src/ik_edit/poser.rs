@@ -225,7 +225,7 @@ pub(super) struct State {
     /// what a close that stops the pose would lose.
     edited_total: usize,
     /// The window's close waits for the confirmation (Minimize or Close
-    /// anyway), and its "Don't ask again" ticked.
+    /// anyway), and its "Don’t ask again" ticked.
     close_asked: bool,
     close_dont_ask: bool,
     /// How the compact window's Load list loads a pose.

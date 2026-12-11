@@ -32,10 +32,16 @@ use wgpu::PresentMode;
 /// - vsync on: `FifoRelaxed` (a late frame is shown at once instead of
 ///   waiting one more refresh), else `Fifo`, which every surface has;
 /// - vsync off: `Mailbox` (never waits for the screen, no tearing), else
-///   `Immediate` (never waits, tears), else `Fifo`.
+///   `Immediate` (never waits, tears), else `Fifo`; `Immediate` first while
+///   NVIDIA's Streamline hooks the swapchains ([`unpaced_order`]).
 ///
 /// `forced` (AURORA_PRESENT_MODE) wins when the surface supports it.
 pub(crate) fn choose(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>) -> PresentMode {
+    choose_with(supported, vsync, forced, crate::dlss::hooks_swapchains())
+}
+
+/// [`choose`], with Streamline's hooks on the swapchains or not (`hooked`).
+fn choose_with(supported: &[PresentMode], vsync: bool, forced: Option<PresentMode>, hooked: bool) -> PresentMode {
     let has = |m: PresentMode| supported.contains(&m);
     if let Some(mode) = forced.filter(|m| has(*m)) {
         return mode;
@@ -43,9 +49,30 @@ pub(crate) fn choose(supported: &[PresentMode], vsync: bool, forced: Option<Pres
     let wanted: &[PresentMode] = if vsync {
         &[PresentMode::FifoRelaxed]
     } else {
-        &[PresentMode::Mailbox, PresentMode::Immediate]
+        unpaced_order(hooked)
     };
     wanted.iter().copied().find(|m| has(*m)).unwrap_or(PresentMode::Fifo)
+}
+
+/// The modes that never wait for the screen, in the order vsync off takes
+/// them: `Mailbox` first, unless Streamline hooks the swapchains (`hooked`,
+/// Windows builds with the `dlss` feature and NVIDIA's files).
+///
+/// Streamline's frame generation plugin (`sl.dlss_g`, 2.14.16) makes every
+/// swapchain itself once it is loaded at its start, and paces a `Mailbox`
+/// one as vsync on ("VSync interval 1" in its log), frame generation on or
+/// off: the present waited for the screen, 60 FPS at most on a 60 Hz screen
+/// under SMAA with the frame rate limit off, against about 770 under
+/// `Immediate` (RTX 4080 SUPER, demo). Without that plugin, its interposer
+/// still held each `Mailbox` acquire (120 FPS, against 600 under
+/// `Immediate`). `Immediate` is the mode it takes as vsync off, as
+/// Firestorm's vsync off (`wglSwapIntervalEXT(0)`) is: it may tear.
+fn unpaced_order(hooked: bool) -> &'static [PresentMode] {
+    if hooked {
+        &[PresentMode::Immediate, PresentMode::Mailbox]
+    } else {
+        &[PresentMode::Mailbox, PresentMode::Immediate]
+    }
 }
 
 /// AURORA_PRESENT_MODE value (diagnostics): `immediate`, `mailbox`, `fifo`
@@ -294,6 +321,19 @@ mod tests {
         // nothing but synchronized modes: the one every surface has
         assert_eq!(choose(&[Fifo, FifoRelaxed], false, None), Fifo);
         assert_eq!(choose(&[], false, None), Fifo);
+    }
+
+    #[test]
+    fn streamline_hooks_take_immediate_for_vsync_off() {
+        assert_eq!(choose_with(&ALL, false, None, true), Immediate);
+        // a surface without it: the other mode that never waits
+        assert_eq!(choose_with(&[Fifo, Mailbox], false, None, true), Mailbox);
+        assert_eq!(choose_with(&[Fifo], false, None, true), Fifo);
+        // vsync on and AURORA_PRESENT_MODE are left as they are
+        assert_eq!(choose_with(&ALL, true, None, true), FifoRelaxed);
+        assert_eq!(choose_with(&ALL, false, Some(Mailbox), true), Mailbox);
+        // without the hooks, Mailbox as before
+        assert_eq!(choose_with(&ALL, false, None, false), Mailbox);
     }
 
     #[test]

@@ -47,8 +47,10 @@ pub mod animesh;
 pub mod animesh_report;
 mod auto_hover;
 pub mod avatar;
+pub mod avatar_drip;
 pub mod avatar_snow;
 pub mod avatar_studio;
+pub mod avatar_wet;
 pub mod banlines;
 pub mod blend_order;
 mod blender_live;
@@ -56,10 +58,12 @@ pub mod body_physics;
 pub mod build_hologram;
 pub mod complexity;
 pub mod creation_preview;
+pub mod debris_textures;
 pub(crate) mod default_motions;
 pub mod describe;
 pub mod draw_limits;
 pub mod drawn;
+pub mod edge_fade;
 pub mod face_pattern;
 pub mod fetch_priority;
 pub(crate) mod flexible;
@@ -78,10 +82,13 @@ pub mod jobs;
 pub(crate) mod joint_overrides;
 pub mod legacy_bump;
 pub mod legacy_mat;
+mod level_cache;
 pub mod lights;
 mod list_index;
 pub(crate) mod live_morphs;
 pub mod loading;
+pub mod lod_fade;
+mod lod_hold;
 mod lod_watch;
 pub mod mat_changes;
 pub mod mesh_bytes;
@@ -119,6 +126,7 @@ mod sync_plan;
 mod sync_slow;
 pub mod thunder;
 mod tree_detail;
+pub mod tumbleweeds;
 mod world_overlays;
 pub use sync_plan::LodInfo;
 pub mod sync_sets;
@@ -132,10 +140,17 @@ mod texture_ui;
 use terrain_surface::SurfaceGpu;
 pub mod textures;
 pub mod water;
+mod water_bed;
 mod water_contacts;
+pub mod water_crash;
 mod water_effects;
+pub mod water_foam;
+pub mod water_ride;
+pub mod water_shelter;
+pub mod water_spindrift;
 pub mod wind_sound;
 
+use crate::far_terrain::objects as far_objects;
 use crate::fast_hash::{FastMap, FastSet};
 use crate::frame_par::{self, Grain};
 use crate::world::World;
@@ -181,6 +196,14 @@ pub enum GeomKey {
     Mesh {
         id: Uuid,
         lod: u8,
+        /// Which geometry of the level (`MeshStreamer::variant_wanted`): 0
+        /// the one built first; 1 the other variant of a level that the
+        /// repair of poor levels of detail draws differently (as uploaded
+        /// when the level was first built generated, generated when it was
+        /// first built as uploaded), for the high level its lighter version
+        /// drawn the largest; 2 up to `HIGH_BANDS` the coarser lighter
+        /// versions of the high level, drawn smaller (`high_band`).
+        alt: u8,
     },
     /// A Linden tree of a species (`aurora_prim::tree`), shared by every
     /// tree of it at this detail level (0 the coarsest, like the others).
@@ -201,6 +224,22 @@ pub enum GeomKey {
         part: u8,
         weights: u64,
     },
+}
+
+impl GeomKey {
+    /// Its level of detail (0 the coarsest), None for what has none (grass,
+    /// avatar body parts).
+    pub fn level(self) -> Option<u8> {
+        match self {
+            GeomKey::Prim { lod, .. }
+            | GeomKey::Flexible { lod, .. }
+            | GeomKey::Sculpt { lod, .. }
+            | GeomKey::SculptPlaceholder { lod, .. }
+            | GeomKey::Mesh { lod, .. }
+            | GeomKey::Tree { lod, .. } => Some(lod),
+            GeomKey::Grass { .. } | GeomKey::AvatarPart(_) | GeomKey::AvatarMorph { .. } => None,
+        }
+    }
 }
 
 /// How a system body part is drawn, whatever the alpha class of its baked
@@ -469,6 +508,10 @@ pub struct ObjGpu {
     pub material_ids: Vec<Uuid>,
     pub geom: Option<GeomKey>,
     pub wanted_geom: Option<GeomKey>,
+    /// The level as uploaded it shows while the generated geometry it
+    /// wants is not made yet (`Scene::stand_in`, lod_hold.rs); `geom` once
+    /// bound.
+    pub stand_in: Option<GeomKey>,
     pub lod: u8,
     pub center: Vec3,
     pub radius: f32,
@@ -539,6 +582,8 @@ pub struct ObjGpu {
     pub posed_sphere: Option<(Vec3, f32)>,
     /// Avatars: `gpu_cull::avatar_state` of the last lists.
     pub cull_state: u32,
+    /// Fading in after its arrival (`CullObject::arrive`).
+    pub arrive: u32,
     /// Placed by the GPU (anchors.rs): the records are placed from this
     /// anchor (a worn object's attachment point, a rigged mesh's skeleton),
     /// and the sync no longer visits the object while only its wearer moves.
@@ -555,13 +600,38 @@ pub struct ObjGpu {
 }
 
 impl ObjGpu {
+    /// The level of detail of the geometry it asked for last, else of the
+    /// one bound: what the margin of lod_fade.rs keeps.
+    pub fn level(&self) -> Option<u8> {
+        self.wanted_geom.or(self.geom).and_then(GeomKey::level)
+    }
+
+    /// The variant of its high level it asked for last, else of the one
+    /// bound (`GeomKey::Mesh::alt`: 0 as uploaded, then its lighter
+    /// versions): what the margin of lod_fade.rs keeps of them. None at
+    /// another level.
+    pub fn high_variant(&self) -> Option<u8> {
+        match self.wanted_geom.or(self.geom) {
+            Some(GeomKey::Mesh { lod: 3, alt, .. }) => Some(alt),
+            _ => None,
+        }
+    }
+
     /// Its wanted geometry is bound, or the sphere placeholder stands in
-    /// for a sculpt whose map is missing (nothing more is coming).
+    /// for a sculpt whose map is missing (nothing more is coming), or the
+    /// level as uploaded for a generated one made later (`stand_in`: the
+    /// object is shown, as with the setting off).
     pub fn geometry_built(&self) -> bool {
         match (self.wanted_geom, self.geom) {
             (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l })) => hash == h && lod == l,
-            (wanted, geom) => wanted.is_none_or(|k| geom == Some(k)) && self.sculpt_wait.is_none(),
+            (wanted, geom) => (wanted.is_none_or(|k| geom == Some(k)) || self.stands_in()) && self.sculpt_wait.is_none(),
         }
+    }
+
+    /// It draws the level as uploaded while the generated geometry it
+    /// wants is not made yet (`stand_in`): shown, as with the setting off.
+    pub fn stands_in(&self) -> bool {
+        self.stand_in.is_some() && self.geom == self.stand_in
     }
 
     /// Culling sphere: the bounds, or for an avatar its posed body (2.5 m
@@ -670,9 +740,16 @@ impl ObjGpu {
             boxes: posed.map_or(0, |p| p.boxes),
             box_count: posed.map_or(0, |p| p.count),
             binds: posed.map_or(0, |p| p.binds),
-            _pad: 0,
+            arrive: self.arrive,
         }
     }
+}
+
+/// Aurora Weather: a face whose base texture is in `slot` counts as foliage
+/// (the canopy map): its slot's verdict, never an opaque texture (a slot
+/// reused for one before its new verdict).
+fn leafy_slot(foliage: &[bool], alpha: &[AlphaKind], slot: u32) -> bool {
+    foliage.get(slot as usize).copied().unwrap_or(false) && alpha.get(slot as usize).is_some_and(|a| *a != AlphaKind::Opaque)
 }
 
 /// Pass of a face and whether its glow goes to LL's alpha pool, from the
@@ -956,8 +1033,13 @@ pub struct AvatarSample {
 pub struct Scene {
     /// Aurora Weather: the lying snow's detail texture.
     pub snow_detail: snow_detail::SnowDetail,
+    /// Enhanced water's foam texture (water_foam.rs).
+    pub water_foam: water_foam::WaterFoam,
     /// Aurora Weather: the snow gathered on the avatars near the camera.
     pub avatar_snow: avatar_snow::AvatarSnow,
+    /// Enhanced water: the avatars near the camera wet where they were in
+    /// the water.
+    pub avatar_wet: avatar_wet::AvatarWet,
     /// Aurora Weather: the feet watched for footprints in the snow.
     pub snow_trails: snow_trail::SnowTrails,
     auto_hover: auto_hover::AutoHover,
@@ -976,6 +1058,9 @@ pub struct Scene {
     /// The plane (point, normal) of the mirror the last frame drew, for the
     /// flexible prims only it shows (flexible.rs).
     pub mirror_plane: Option<(Vec3, Vec3)>,
+    /// The enhanced water's settings and clock this frame, for the flexible
+    /// prims the water moves (flexible.rs `FlexiWater`).
+    pub flexi_water: Option<(aurora_render::WaterEffects, f32)>,
     /// Grass tufts drawn, and the terrain they were placed on (plants.rs).
     grass: HashMap<usize, plants::GrassBuilt>,
     pub textures: TextureStreamer,
@@ -1018,6 +1103,11 @@ pub struct Scene {
     pub ground_avatar_feet: bool,
     pub ground_feet_while_moving: bool,
     pub ground_feet_max_height: f32,
+    /// Dynamic ground sit (anim/ground_sit.rs), with or without Aurora feet.
+    pub ground_sit_height: bool,
+    pub ground_sit_max_height: f32,
+    /// Dynamic ground sit's experimental hand, knee and back fits.
+    pub ground_sit_experimental_limbs: bool,
     /// Verified native Movelock standing pose, not a manually requested seat.
     pub(crate) ground_feet_native_stand: bool,
     /// Current movement input/AO semantics, before simulator velocity arrives.
@@ -1029,8 +1119,18 @@ pub struct Scene {
     parcel_visibility_version: u64,
     photo_isolation_version: u64,
     studio_visible: bool,
+    /// The frame's water clock (FrameParams::time), for the camera's
+    /// waterline the blended faces are split at (`build_lists`).
+    pub water_clock: f32,
     studio_roots: Vec<Uuid>,
     pub studio_stage: avatar_studio::Stage,
+    /// Aurora Weather's tumbleweeds (their own meshes and records).
+    pub tumbleweeds: tumbleweeds::Tumbleweeds,
+    /// Aurora Weather's wind at the camera (m/s, as sheltered as we are),
+    /// None without it: the flexis feel it instead of the region's.
+    pub weather_wind: Option<Vec3>,
+    /// Aurora Weather's debris pictures (the user's image files).
+    pub debris_textures: debris_textures::DebrisTextures,
     pub studio_pose: crate::avatar_studio::Pose,
     pub studio_floor_offset: f32,
     pub studio_hover_height: f32,
@@ -1041,6 +1141,9 @@ pub struct Scene {
     /// water reaches the horizon and is drawn finely enough to bend.
     pub planet_radius: Option<f32>,
     hidden_types_applied: render_types::Hidden,
+    /// `hidden_types.unloaded` the objects were last synced for: a change
+    /// syncs every object again, to drop or load what it covers.
+    objects_unloaded: bool,
     /// The instant a photo drawn in several frames shows
     /// (`snapshot::Hold`): the sync places and moves what it visits at it,
     /// not at the clock's.
@@ -1183,6 +1286,10 @@ pub struct Scene {
     /// Skeletons another view shows moving (Inspect's 3D): posed every frame,
     /// however far they are.
     pub watched: HashSet<Uuid>,
+    /// The 3D drawing is paused this frame (gaming mode, busy_pause.rs,
+    /// `App::scene_paused`): nobody's skeleton is shown, so only ours and
+    /// the watched ones are posed, as the avatars past the draw distance.
+    pub drawing_paused: bool,
     /// The skeletons posed in this frame, by object index.
     posed_now: FastSet<usize>,
     /// AURORA_SYNC_CHECK: impostor pictures taken, and those taken with a
@@ -1192,6 +1299,10 @@ pub struct Scene {
     loading: loading::Loading,
     /// The rez effect of objects and avatars appearing (rez.rs).
     pub rez: rez::Rez,
+    /// The objects whose level of detail is fading (lod_fade.rs).
+    pub lod_fade: lod_fade::LodFades,
+    /// Holds the generated levels of detail back while the scene loads.
+    lod_hold: lod_hold::LodHold,
     /// The bakes drawn: the last good one while a new one loads.
     shown_bakes: shown_bakes::ShownBakes,
     /// Hide loading avatars (shown as clouds) until they are complete.
@@ -1282,9 +1393,30 @@ pub struct Scene {
     last_sync: Option<Instant>,
     frame: u32,
     pub lod_factor: f32,
+    /// The poor levels of detail of meshes are replaced by generated ones
+    /// (the "Repair poor levels of detail" setting, `meshes.rs`), within
+    /// an error sized for a screen of `screen_height` pixels. Changed with
+    /// `set_lod_options`, which has what is drawn follow.
+    pub lod_repair: bool,
+    /// A dense high level is drawn from lighter generated versions while
+    /// the object is small enough on screen (`high_band`; the "Lighten dense
+    /// meshes seen from a distance" setting). Changed with
+    /// `set_lod_options`.
+    pub lod_lighten: bool,
+    /// What an avatar wears is drawn as uploaded while the avatar stands
+    /// closer than this, in metres at a field of view of 60° (`worn_far`;
+    /// the "Keep what avatars wear as uploaded up close" setting and its
+    /// distance). None: from its lighter version at any distance. Changed
+    /// with `set_lod_options`.
+    pub worn_near: Option<f32>,
+    pub screen_height: f32,
     /// RenderTreeLODFactor (`tree_detail.rs`).
     pub tree_lod_factor: f32,
     pub draw_distance: f32,
+    /// Objects fade there (edge_fade.rs).
+    pub edge_fade: edge_fade::EdgeFade,
+    /// And fade in when they arrive.
+    arrivals: edge_fade::Arrivals,
     last_origin: Option<(u32, u32)>,
     blend_tmp: Vec<blend_order::BlendEntry>,
     pub anims: anim::AnimStreamer,
@@ -1447,19 +1579,9 @@ impl CullView {
 /// Detail level like LLVOVolume::calcLOD + computeLODDetail: distance
 /// factor, near ramp, FOV scaling and LLVolumeLODGroup::getDetailFromTan.
 pub fn lod_for(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
-    let mut d = distance * (1.0 - lod_factor * 0.1).max(0.01);
-    let ramp = lod_factor * 2.0;
-    if d < ramp && ramp > 0.0 {
-        d = (d / ramp) * (d / ramp) * ramp;
-    }
-    d *= std::f32::consts::PI / 3.0;
-    let lod_factor = lod_factor * (60f32.to_radians() / fov_y.max(0.1));
-    let round = |v: f32| (v * 100.0).round() / 100.0;
-    let (d, radius) = (round(d), round(radius));
-    if d <= 0.0 || radius <= 0.0 {
+    let Some(tan) = lod_tan(radius, distance, lod_factor, fov_y) else {
         return 3;
-    }
-    let tan = round((lod_factor * radius) / d);
+    };
     if tan > 0.24 {
         3
     } else if tan > 0.06 {
@@ -1471,10 +1593,243 @@ pub fn lod_for(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
     }
 }
 
+/// How far over the bound of the high level (`lod_for`'s 0.24) an object
+/// is still drawn from the lighter version of a dense high level
+/// (`repair::plan`): up to this many times larger on screen than where the
+/// medium level leaves, one version for each doubling (`object_band`). At a
+/// level of detail factor of 2 on a screen 1080 high, that is an object
+/// under about 1,500 pixels. Larger, a version within the error would keep
+/// nearly all the triangles of any mesh (`lod_bench --model`: 70 % of
+/// dense harpoons at half the error of 750 pixels, 88 % of rigged boots).
+pub const HIGH_LIGHT_BAND: f32 = (1u32 << HIGH_BANDS) as f32;
+
+/// How many of the lighter versions an object draws, the coarsest from the
+/// medium level's bound up (`AURORA_LOD_OBJECT_BANDS`, 1 to `HIGH_BANDS`):
+/// 2 is the layout of before the largest objects had one, to compare.
+/// Read once.
+fn object_bands() -> u8 {
+    static BANDS: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *BANDS.get_or_init(|| {
+        std::env::var("AURORA_LOD_OBJECT_BANDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .map_or(HIGH_BANDS, |n| n.clamp(1, HIGH_BANDS))
+    })
+}
+
+/// The largest tangent of `lod_for` an object draws a lighter version of
+/// its high level at, for `bands` versions.
+fn largest_light_tan(bands: u8) -> f32 {
+    0.24 * HIGH_LIGHT_BAND / f32::from(1u8 << (HIGH_BANDS - bands.clamp(1, HIGH_BANDS)))
+}
+
+/// The object is drawn at its high level, and small enough on screen for
+/// the lighter version of a dense high level: within `HIGH_LIGHT_BAND` of
+/// the distance the medium level starts at. Closer, the level is drawn as
+/// uploaded. Aurora's own: the Legacy Viewer has one high level.
+#[cfg(test)]
+pub fn high_far(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> bool {
+    object_band(radius, distance, lod_factor, fov_y) > 0
+}
+
+/// The lighter versions a dense high level may have, each drawn over a
+/// range of sizes on screen and made within the error of the largest
+/// size of its range (`lod_error_budgets`, `worn_error_budgets`): the
+/// smaller an object is drawn, the lighter its version. A single version
+/// sized for the largest of them all kept, 20 m away, the triangles of a
+/// worn mesh seen at 2.5 m (`lod_bench --model`: 88 % of a dense animal at
+/// 5 m, 59 % at 10 m, where one version kept 99 %). Aurora's own.
+pub const HIGH_BANDS: u8 = 3;
+
+/// How many of the lighter versions of a dense high level are drawn: all
+/// of them, or the first ones only (`AURORA_LOD_HIGH_BANDS`, 0 to
+/// `HIGH_BANDS`; 0 draws the high levels as uploaded, 1 the single
+/// version of before, for an A/B measurement). Read once.
+pub fn high_bands_drawn() -> u8 {
+    static DRAWN: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    *DRAWN.get_or_init(|| {
+        std::env::var("AURORA_LOD_HIGH_BANDS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u8>().ok())
+            .map_or(HIGH_BANDS, |n| n.min(HIGH_BANDS))
+    })
+}
+
+/// The lighter version of the high level an object of `radius` at
+/// `distance` draws: 0 none (as uploaded), 1 from the largest size
+/// `HIGH_LIGHT_BAND` allows down to half of it, 2 down to half again, and so
+/// on until the medium level takes over (`object_bands` of them).
+fn object_band(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> u8 {
+    band_of_tan(lod_tan(radius, distance, lod_factor, fov_y), object_bands())
+}
+
+/// `object_band` from the tangent of `lod_for`, for `bands` versions.
+fn band_of_tan(tan: Option<f32>, bands: u8) -> u8 {
+    let largest = largest_light_tan(bands);
+    match tan {
+        Some(tan) if tan > 0.24 && tan <= largest => {
+            // (the halvings from the largest size; the last band reaches
+            // down to the medium level's bound)
+            let mut band = 1;
+            while band < bands && tan <= largest / f32::from(1u8 << band) {
+                band += 1;
+            }
+            band
+        }
+        _ => 0,
+    }
+}
+
+/// The distance an avatar is seen at, at a field of view of 60°.
+fn worn_seen(distance: f32, fov_y: f32) -> f32 {
+    distance * (fov_y * 0.5).tan() / 30f32.to_radians().tan()
+}
+
+/// The lighter version of the high level a rigged mesh worn by an avatar
+/// draws at `distance` (`worn_far`): 1 from `near`, 2 from twice
+/// `WORN_NEAR`, 3 from four times; 0 closer than `near`.
+fn worn_band(distance: f32, fov_y: f32, near: Option<f32>) -> u8 {
+    if !worn_far(distance, fov_y, near) {
+        return 0;
+    }
+    let seen = worn_seen(distance, fov_y);
+    (2..=HIGH_BANDS)
+        .rev()
+        .find(|&band| seen >= WORN_NEAR * f32::from(1u8 << (band - 1)))
+        .unwrap_or(1)
+}
+
+/// The tangent `lod_for` compares to its bounds; None without a size or a
+/// distance (the high level).
+fn lod_tan(radius: f32, distance: f32, lod_factor: f32, fov_y: f32) -> Option<f32> {
+    let mut d = distance * (1.0 - lod_factor * 0.1).max(0.01);
+    let ramp = lod_factor * 2.0;
+    if d < ramp && ramp > 0.0 {
+        d = (d / ramp) * (d / ramp) * ramp;
+    }
+    d *= std::f32::consts::PI / 3.0;
+    let lod_factor = lod_factor * (60f32.to_radians() / fov_y.max(0.1));
+    let round = |v: f32| (v * 100.0).round() / 100.0;
+    let (d, radius) = (round(d), round(radius));
+    if d <= 0.0 || radius <= 0.0 {
+        return None;
+    }
+    Some(round((lod_factor * radius) / d))
+}
+
+/// Pixels a generated level of detail may be off by, where it is drawn the
+/// largest. The simplifier's error is a mean over what each vertex stands
+/// for: the worst point of a level is two to three times it (measured,
+/// `lod_bench`), about a pixel here.
+const LOD_REPAIR_PIXELS: f32 = 0.4;
+
+/// The generated geometries of a mesh with an error of their own: lowest,
+/// low, medium, then the `HIGH_BANDS` lighter versions of the high level
+/// (`MeshStreamer::budgets`).
+pub const BUDGETS: usize = 3 + HIGH_BANDS as usize;
+
+/// Pixels across of an object where `lod_for` starts to draw each of its
+/// levels (lowest, low, medium, then the largest size each lighter version
+/// of the high level is drawn at: `object_band`), and the pixels a metre
+/// takes at a metre. At a field of view of 60°: a zoom moves the distance
+/// of a level and the size on screen together.
+fn lod_start_pixels(lod_factor: f32, screen_height: f32) -> ([f32; BUDGETS], f32) {
+    // `lod_for` backwards: the radius over the distance at each of its bounds
+    let near = (1.0 - lod_factor * 0.1).max(0.01) * std::f32::consts::PI / 3.0;
+    let focal = screen_height.max(1.0) / (2.0 * 30f32.to_radians().tan());
+    let largest = largest_light_tan(object_bands());
+    let tans: [f32; BUDGETS] = std::array::from_fn(|i| match i {
+        0 => 0.03,
+        1 => 0.06,
+        2 => 0.24,
+        // (a band objects do not draw keeps the error of the one before)
+        _ => (largest / f32::from(1u8 << (i - 3))).max(0.24 * 2.0),
+    });
+    let pixels = tans.map(|tan| (2.0 * tan / lod_factor.max(0.01) * near * focal).max(1.0));
+    (pixels, focal)
+}
+
+/// The smallest error a generated level is given, as a fraction of the
+/// mesh's size: 0.4 pixel of an object some 4,000 pixels across, for the
+/// largest lighter version on a screen 2,160 high. Above that, a taller
+/// screen gave its versions more than `LOD_REPAIR_PIXELS` (0.8 pixel at
+/// 2,160 under the former floor of 0.0005).
+const MIN_LOD_ERROR: f32 = 0.0001;
+
+/// The error the generated levels of a mesh may carry (lowest, low,
+/// medium, and the lighter versions of a dense high level:
+/// `MeshStreamer::budgets`), as a fraction of the mesh's size: what
+/// `LOD_REPAIR_PIXELS` is of the mesh on screen at the distance `lod_for`
+/// starts to draw the level from (`object_band` for the lighter versions).
+pub fn lod_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; BUDGETS] {
+    lod_start_pixels(lod_factor, screen_height)
+        .0
+        .map(|diameter| (LOD_REPAIR_PIXELS / diameter).clamp(MIN_LOD_ERROR, 0.05))
+}
+
+/// A rigged mesh worn by an avatar is drawn from the lighter version of
+/// its high level from this far from the avatar, in metres at a field of
+/// view of 60° (`worn_far`), unless the settings give another distance
+/// (`Scene::worn_near`). Closer, it is drawn as uploaded: nothing changes
+/// in a close-up. Aurora's own, as `high_band`: the level of what an avatar
+/// wears comes from the size of the avatar, so that a worn mesh stays at
+/// its high level up to some 20 m, with all its triangles.
+pub const WORN_NEAR: f32 = 2.5;
+/// The bounds of that distance in the settings
+/// (`Settings::lod_worn_distance`).
+pub const WORN_NEAR_BOUNDS: std::ops::RangeInclusive<f32> = 0.5..=20.0;
+/// How far from the centre of its avatar a worn mesh may stand: its
+/// lighter version is sized for an eye this much closer than `WORN_NEAR`.
+const WORN_REACH: f32 = 1.0;
+
+/// The avatar stands far enough for the lighter version of the high level
+/// of what it wears: `near` or more, as a zoom shows it. Without a `near`
+/// (the close-up is not kept as uploaded) any distance is.
+pub fn worn_far(distance: f32, fov_y: f32, near: Option<f32>) -> bool {
+    near.is_none_or(|near| worn_seen(distance, fov_y) >= near)
+}
+
+/// The lighter version of its high level an object draws (0: as
+/// uploaded): `object_band`, or `worn_band` for a rigged mesh worn by an
+/// avatar (`worn`), from the distance `worn_near`.
+pub fn high_band(radius: f32, distance: f32, lod_factor: f32, fov_y: f32, worn: bool, worn_near: Option<f32>) -> u8 {
+    if worn {
+        worn_band(distance, fov_y, worn_near)
+    } else {
+        object_band(radius, distance, lod_factor, fov_y)
+    }
+}
+
+/// The error the generated levels of a mesh worn by an avatar may carry
+/// (as `lod_error_budgets`: `MeshStreamer::worn_budgets`), in metres. The
+/// level of a worn mesh comes from the size of its avatar
+/// (`sync_plan::AVATAR_LOD_RADIUS`), whatever its own: `LOD_REPAIR_PIXELS`
+/// is this much of the avatar where each level starts, and for the lighter
+/// versions of the high level at the distance each starts at
+/// (`worn_band`: `WORN_NEAR`, twice, four times) less `WORN_REACH`,
+/// whatever the distance the settings draw the first one from
+/// (`Scene::worn_near`): a version is made once. A fraction of the mesh's
+/// own size leaves a small dense piece (a jewel, a shoe, a lock of hair)
+/// nearly whole.
+pub fn worn_error_budgets(lod_factor: f32, screen_height: f32) -> [f32; BUDGETS] {
+    let (pixels, focal) = lod_start_pixels(lod_factor, screen_height);
+    let avatar = 2.0 * sync_plan::AVATAR_LOD_RADIUS;
+    std::array::from_fn::<f32, BUDGETS, _>(|i| match i {
+        0..3 => LOD_REPAIR_PIXELS / pixels[i] * avatar,
+        _ => LOD_REPAIR_PIXELS * (WORN_NEAR * f32::from(1u8 << (i - 3)) - WORN_REACH) / focal,
+    })
+    .map(|metres| metres.clamp(0.0001, 0.1))
+}
+
 /// The detail level of object `o`: a plant's (`plants::plant_lod`), else
-/// a volume's (`lod_for`).
-pub(super) fn object_lod(o: &Object, radius: f32, distance: f32, lod_factor: f32, tree_factor: f32, fov_y: f32) -> u8 {
-    plants::plant_lod(o, distance, tree_factor, lod_factor).unwrap_or_else(|| lod_for(radius, distance, lod_factor, fov_y))
+/// a volume's (`lod_for`), which keeps the finer level `shown` within the
+/// margin of lod_fade.rs (`keep_finer`; None: no margin).
+pub(super) fn object_lod(o: &Object, radius: f32, distance: f32, lod_factor: f32, tree_factor: f32, fov_y: f32, shown: Option<u8>) -> u8 {
+    plants::plant_lod(o, distance, tree_factor, lod_factor).unwrap_or_else(|| {
+        lod_fade::keep_finer(lod_for(radius, distance, lod_factor, fov_y), shown, || {
+            lod_for(radius, distance / (1.0 + lod_fade::MARGIN), lod_factor, fov_y)
+        })
+    })
 }
 
 /// Prim material code of light sources (material_codes.h LL_MCODE_LIGHT).
@@ -1916,7 +2271,9 @@ impl Scene {
         let physics_rig = body_physics::PhysicsRig::new(&avatar_lib.shape_params, &avatar_lib.rig).map(Arc::new);
         Scene {
             snow_detail: Default::default(),
+            water_foam: Default::default(),
             avatar_snow: Default::default(),
+            avatar_wet: Default::default(),
             snow_trails: Default::default(),
             jobs,
             job_rx,
@@ -1924,6 +2281,7 @@ impl Scene {
             geoms: Default::default(),
             flexibles: Default::default(),
             mirror_plane: None,
+            flexi_water: None,
             grass: HashMap::new(),
             textures: TextureStreamer::new(cache_dir.clone()),
             meshes: MeshStreamer::new(cache_dir.clone()),
@@ -1953,6 +2311,9 @@ impl Scene {
             ground_avatar_feet: false,
             ground_feet_while_moving: false,
             ground_feet_max_height: crate::settings::DEFAULT_GROUND_FEET_HEIGHT,
+            ground_sit_height: false,
+            ground_sit_max_height: crate::settings::DEFAULT_GROUND_SIT_HEIGHT,
+            ground_sit_experimental_limbs: false,
             ground_feet_native_stand: false,
             ground_feet_own_moving: false,
             avatar_complexity: HashMap::new(),
@@ -1960,14 +2321,19 @@ impl Scene {
             parcel_visibility_version: 0,
             photo_isolation_version: 0,
             studio_visible: false,
+            water_clock: 0.0,
             studio_roots: Vec::new(),
             studio_stage: Default::default(),
+            tumbleweeds: Default::default(),
+            weather_wind: None,
+            debris_textures: Default::default(),
             studio_pose: Default::default(),
             studio_floor_offset: 0.0,
             studio_hover_height: 0.0,
             hidden_types: Default::default(),
             planet_radius: None,
             hidden_types_applied: Default::default(),
+            objects_unloaded: false,
             held_at: None,
             photo_marks: Default::default(),
             poser_part: None,
@@ -2034,10 +2400,13 @@ impl Scene {
             far_avatars: Default::default(),
             posed_at: Default::default(),
             watched: HashSet::new(),
+            drawing_paused: false,
             posed_now: Default::default(),
             picture_check: (0, 0, None),
             loading: Default::default(),
             rez: Default::default(),
+            lod_fade: Default::default(),
+            lod_hold: lod_hold::LodHold::new(),
             shown_bakes: Default::default(),
             hide_loading: true,
             loading_bars: true,
@@ -2080,8 +2449,14 @@ impl Scene {
             last_sync: None,
             frame: 0,
             lod_factor: 2.0,
+            lod_repair: true,
+            lod_lighten: true,
+            worn_near: Some(WORN_NEAR),
+            screen_height: 1080.0,
             tree_lod_factor: 0.5,
             draw_distance: 96.0,
+            edge_fade: Default::default(),
+            arrivals: Default::default(),
             last_origin: None,
             blend_tmp: Vec::new(),
             sounds: sounds::SoundManager::new(cache_dir_anim.clone()),
@@ -2207,7 +2582,13 @@ impl Scene {
             // the skin bindings go with the last detail level of the mesh:
             // an object drawn with them holds one of its geometries
             if let GeomKey::Mesh { id, .. } = key
-                && !(0..4).any(|lod| self.geoms.contains_key(&GeomKey::Mesh { id, lod }))
+                && !(0..4 * (HIGH_BANDS + 1)).any(|i| {
+                    self.geoms.contains_key(&GeomKey::Mesh {
+                        id,
+                        lod: i & 3,
+                        alt: i >> 2,
+                    })
+                })
             {
                 self.skin_binds.release(&id);
                 // no object wants it any more: a download still waiting goes
@@ -2304,8 +2685,8 @@ impl Scene {
                     failed,
                 );
             }
-            GeomKey::Mesh { id, lod } => {
-                self.meshes.want(id, lod);
+            GeomKey::Mesh { id, lod, alt } => {
+                self.meshes.want_variant(id, lod, alt);
                 self.meshes.need(id, need.px, need.own);
             }
             GeomKey::Tree { species, lod } => {
@@ -2515,8 +2896,8 @@ impl Scene {
                     self.finish_geometry(renderer, key, geom, area)
                 }
                 JobResult::GeometryFailed { key } => {
-                    if let GeomKey::Mesh { id, lod } = key {
-                        self.meshes.on_geometry_done(&id, lod);
+                    if let GeomKey::Mesh { id, lod, alt } = key {
+                        self.meshes.on_geometry_done(&id, lod, alt);
                     }
                     if let Some(e) = self.geoms.get_mut(&key)
                         && matches!(std::mem::replace(&mut e.state, GeomState::Failed), GeomState::Pending)
@@ -2524,6 +2905,8 @@ impl Scene {
                         self.geom_pending = self.geom_pending.saturating_sub(1);
                     }
                 }
+                JobResult::GeometrySame { key } => self.geometry_same(key),
+                JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
                 JobResult::Material { id, material } => self.materials.on_material(id, material),
@@ -2554,8 +2937,8 @@ impl Scene {
 
     /// Put a geometry whose staged data is copyable in the arena.
     fn place_geometry(&mut self, renderer: &mut Renderer, key: GeomKey, geom: jobs::PreparedGeom, area: f32) {
-        if let GeomKey::Mesh { id, lod } = key {
-            self.meshes.on_geometry_done(&id, lod);
+        if let GeomKey::Mesh { id, lod, alt } = key {
+            self.meshes.on_geometry_done(&id, lod, alt);
         }
         if matches!(key, GeomKey::Sculpt { .. }) {
             self.sculpt_area.insert(key, area);
@@ -2615,6 +2998,10 @@ impl Scene {
     fn release_obj(&mut self, renderer: &mut Renderer, idx: usize, g: &mut ObjGpu) {
         self.flexibles.remove(&idx);
         self.rez.forget(idx);
+        if let Some(fade) = self.lod_fade.take(idx) {
+            self.end_lod_fade(renderer, idx, fade, false);
+        }
+        self.arrivals.forget(idx);
         self.drop_faces(renderer, idx, g);
         for t in g.tex_ids.drain(..) {
             self.textures.release(&t);
@@ -2627,7 +3014,81 @@ impl Scene {
         }
         g.morph_pending = false;
         g.wanted_geom = None;
+        g.stand_in = None;
         g.material_ids.clear();
+    }
+
+    /// Object `idx` is about to take geometry `new` in place of `old`: when
+    /// that is a change of level that fades (lod_fade.rs), its faces become
+    /// the old level, kept drawn with `old` and their textures until the fade
+    /// is over, and the faces built next fade in (`finish_faces`). Whether
+    /// it does: `old` stays referenced, by the fade.
+    fn start_lod_fade(&mut self, renderer: &mut Renderer, idx: usize, (old, new): (GeomKey, GeomKey), hud: bool, now: Instant) -> bool {
+        let Some(g) = self.gpu.get_mut(idx) else {
+            return false;
+        };
+        // (rigged and avatars: their records follow a skeleton's palette; the
+        // CPU lists draw only the current faces)
+        if !self.lod_fade.enabled
+            || hud
+            || g.rigged
+            || g.is_avatar
+            || g.faces.is_empty()
+            || !lod_fade::level_change(old, new)
+            || !renderer.gpu_culling()
+        {
+            return false;
+        }
+        let start_ms = renderer.anim_clock().ms(now);
+        let old_faces = std::mem::take(&mut g.faces);
+        let old_tex = std::mem::take(&mut g.tex_ids);
+        let out = aurora_render::lod_fade_value(DrawRecord::LOD_FADE_OUT, start_ms);
+        for f in &old_faces {
+            // (the faces built next note themselves as the slot's users)
+            self.slot_users.remove(&(f.base_slot, idx as u32));
+            renderer.records.set_lod_fade(f.record, out);
+            renderer.records.set_face(f.record, lod_fade::routed(cull_face(f, idx, false)));
+        }
+        let fade = lod_fade::Fade {
+            old_geom: old,
+            old_faces,
+            old_tex,
+            start_ms,
+            end: now + lod_fade::duration(),
+        };
+        // a change while one fades: the level before goes at once, the one
+        // that was fading in fades out from here
+        if let Some(before) = self.lod_fade.start(idx, fade) {
+            self.end_lod_fade(renderer, idx, before, false);
+        }
+        true
+    }
+
+    /// The fade of object `idx` is over, or cut short: its old level goes
+    /// (records, geometry, textures) and, when `restore`, its faces are drawn
+    /// in their own passes again.
+    fn end_lod_fade(&mut self, renderer: &mut Renderer, idx: usize, fade: lod_fade::Fade, restore: bool) {
+        for f in &fade.old_faces {
+            renderer.records.free(f.record);
+        }
+        self.geom_unref(fade.old_geom);
+        for t in &fade.old_tex {
+            self.textures.release(t);
+        }
+        if restore && let Some(g) = self.gpu.get(idx) {
+            for (fi, f) in g.faces.iter().enumerate() {
+                renderer.records.set_lod_fade(f.record, 0);
+                renderer.records.set_face(f.record, cull_face(f, idx, fi == 0));
+            }
+        }
+    }
+
+    /// Ends the fades of level of detail that are over (lod_fade.rs); every
+    /// one when the setting was turned off.
+    pub fn update_lod_fades(&mut self, renderer: &mut Renderer, now: Instant) {
+        for (idx, fade) in self.lod_fade.take_over(now, !self.lod_fade.enabled) {
+            self.end_lod_fade(renderer, idx, fade, true);
+        }
     }
 
     /// Free GPU state for removed objects.
@@ -2704,6 +3165,7 @@ impl Scene {
         // (each of these holds two slots, lost together or not)
         self.banlines.texture_lost(&mut left, renderer);
         self.snow_detail.texture_lost(&mut left, renderer, refused);
+        self.water_foam.texture_lost(&mut left, renderer, refused);
         self.spinning_cat.texture_lost(&mut left, renderer);
         left.retain(|&slot| !self.land_overlays.texture_lost(slot));
         left
@@ -2738,6 +3200,10 @@ impl Scene {
         }
         self.water.clear(renderer);
         self.studio_stage.clear(renderer);
+        // (their meshes and records are this renderer's: a recovery or a
+        // relog makes them again)
+        self.tumbleweeds.clear(renderer);
+        self.debris_textures.clear(renderer);
         self.banlines.clear(renderer);
         self.spinning_cat.clear(renderer);
         self.portals.clear(renderer);
@@ -2780,9 +3246,11 @@ impl Scene {
         for (_, (id, _)) in std::mem::take(&mut self.light_textures) {
             self.textures.release(&id);
         }
-        // the snow's own textures, made again on the new renderer (`clear`
-        // keeps them: a logout or a teleport keeps the renderer)
+        // the snow's and the water's own textures, made again on the new
+        // renderer (`clear` keeps them: a logout or a teleport keeps the
+        // renderer)
         self.snow_detail.forget_gpu();
+        self.water_foam.forget_gpu();
         self.clear(old);
         // every GpuGeom holds allocations of the lost device's arena. The
         // tables go to the trash thread whole (`Jobs::discard`), as the
@@ -3024,7 +3492,11 @@ impl Scene {
             return None;
         }
         if o.visual_volume().is_mesh() {
-            return o.visual_volume().sculpt.map(|s| GeomKey::Mesh { id: s.texture, lod });
+            return o.visual_volume().sculpt.map(|s| GeomKey::Mesh {
+                id: s.texture,
+                lod,
+                alt: 0,
+            });
         }
         if o.is_flexible() {
             return Some(GeomKey::Flexible {
@@ -3092,9 +3564,22 @@ impl Scene {
         // rotation; hover is in avatar-local space (vehicles can tilt).
         let offset = if o.is_avatar() && o.parent_id != 0 {
             r * (Vec3::Z * dz)
+        } else if o.is_avatar() {
+            // (and sideways with the deck it stands on, as it rocks)
+            world.water_visual_shift(&o.full_id).with_z(dz)
         } else {
             Vec3::Z * dz
         };
+        // a floating root rides the wind's sea, its linkset and who sits on
+        // it with it (water_ride.rs)
+        if o.parent_id == 0
+            && !o.is_avatar()
+            && let Some((heave, tilt, pivot)) = world.water_ride.pose(&o.full_id)
+        {
+            // (turned about its hull's centre, where the sea was read)
+            let (p, r) = crate::movement::water_ride::place(p, r, heave, tilt, pivot);
+            return Some((p, r, hud));
+        }
         Some((p + offset, r, hud))
     }
 
@@ -3369,6 +3854,15 @@ impl Scene {
                 }
             }
         }
+        if self.objects_unloaded != self.hidden_types.unloaded {
+            self.objects_unloaded = self.hidden_types.unloaded;
+            for (idx, object) in world.objects.slots.iter_mut().enumerate() {
+                if let Some(object) = object.as_mut().filter(|o| !o.is_avatar()) {
+                    object.render.needs_records = true;
+                    self.sets.dirty.insert(idx);
+                }
+            }
+        }
         let rlva_state = (
             world.rlva.camera_texture(),
             world.rlva.has("showself"),
@@ -3430,7 +3924,8 @@ impl Scene {
 
         step(&mut slow, "origin");
         self.sync_terrain(renderer, world, view.eye);
-        self.water.sync(renderer, world, view.eye, self.planet_radius);
+        self.water
+            .sync(renderer, world, view.eye, self.planet_radius, self.water_effects.geometry.is_some());
         step(&mut slow, "terrain");
 
         if self.gpu.len() < world.objects.slots.len() {
@@ -3692,6 +4187,15 @@ impl Scene {
                 self.list_index.set(idx, g);
             }
         }
+        // the objects fading in after their arrival
+        let on = self.edge_fade.on;
+        let gpu = &self.gpu;
+        for (idx, arrive) in self.arrivals.step(on, now, |idx| gpu.get(idx).is_some_and(|g| !g.faces.is_empty())) {
+            if let Some(g) = self.gpu.get_mut(idx) {
+                g.arrive = arrive;
+                renderer.cull.objects.set(idx, g.cull_object(idx));
+            }
+        }
         for idx in crate::world::object_motion_trace::slots() {
             let Some(o) = world.objects.get(idx) else { continue };
             let Some(gpu) = self.gpu.get(idx) else { continue };
@@ -3820,6 +4324,8 @@ impl Scene {
     fn reclassify_slots(&mut self, renderer: &mut Renderer, slots: &[u32]) {
         let alpha = &self.textures.alpha_by_slot;
         let channel = &self.textures.alpha_channel_by_slot;
+        // Aurora Weather's foliage (the canopy map): marked on the records
+        let foliage = &self.textures.foliage_by_slot;
         for &slot in slots {
             for &(_, idx) in self.slot_users.range((slot, 0)..=(slot, u32::MAX)) {
                 let idx = idx as usize;
@@ -3827,32 +4333,39 @@ impl Scene {
                     continue;
                 };
                 let neither_rigged_nor_hud = !g.rigged && !g.hud;
+                let fading = self.lod_fade.is_fading(idx);
                 let mut any = false;
                 for (fi, f) in g.faces.iter_mut().enumerate() {
                     if f.base_slot != slot {
                         continue;
                     }
                     let (pass, pool) = face_mode(f, alpha, channel, neither_rigged_nor_hud);
-                    if pass == f.pass && pool == f.glow_pool {
+                    // Aurora Weather's foliage, set or cleared with the slot's
+                    // verdict (a reused slot's new texture may not be leaves)
+                    let leafy = leafy_slot(foliage, alpha, slot);
+                    let foliage_changed = renderer.records.get(f.record).is_some_and(|r| r.foliage() != leafy);
+                    if pass == f.pass && pool == f.glow_pool && !foliage_changed {
                         continue;
                     }
-                    any = true;
+                    any |= pass != f.pass || pool != f.glow_pool;
                     let before = f.record_flags();
                     f.pass = pass;
                     f.glow_pool = pool;
                     let mode = f.record_flags();
                     let mode_changed = before != mode;
-                    let (record, face) = (f.record, cull_face(f, idx, fi == 0));
+                    let face = cull_face(f, idx, fi == 0);
+                    let (record, face) = (f.record, if fading { lod_fade::routed(face) } else { face });
                     // (a rank follows the pass: a rigged face's, and a
                     // blended face's of an object neither rigged nor a HUD)
                     let rank = face_layer_rank(f, neither_rigged_nor_hud);
-                    if (mode_changed || rank.is_some())
+                    if (mode_changed || rank.is_some() || foliage_changed)
                         && let Some(mut r) = renderer.records.get(record).copied()
                     {
                         r.flags[0] = (r.flags[0] & !(flags::ALPHA_BLEND | flags::ALPHA_MASK)) | mode;
                         if let Some(rank) = rank {
                             r.set_layer_rank(rank);
                         }
+                        r.set_foliage(leafy);
                         renderer.records.set(record, r);
                     }
                     renderer.records.set_face(record, face);
@@ -3878,6 +4391,7 @@ impl Scene {
         self.fresh_usage.insert(idx);
         let alpha = &self.textures.alpha_by_slot;
         let channel = &self.textures.alpha_channel_by_slot;
+        let foliage = &self.textures.foliage_by_slot;
         let mut last_slot = None;
         // (an object appearing keeps its rez effect through a rebuild)
         // (and its geometry may have been what it waited for)
@@ -3885,6 +4399,9 @@ impl Scene {
             rez::rez_faces(renderer, &mut g.faces, v, glow);
             self.rez.note_ready(idx);
         }
+        // a change of its level fading: these faces are the new level, drawn
+        // through the masked passes until it is over (lod_fade.rs)
+        let fade_in = self.lod_fade.fade_in(idx);
         for (fi, f) in g.faces.iter_mut().enumerate() {
             // (faces of an object mostly share their texture: one entry)
             if last_slot != Some(f.base_slot) {
@@ -3897,16 +4414,26 @@ impl Scene {
             let mode = f.record_flags();
             // (a new record has rank 0: only another one is written)
             let rank = face_layer_rank(f, neither_rigged_nor_hud).filter(|&rank| rank != 0);
-            if (mode != 0 || rank.is_some())
+            let leafy = leafy_slot(foliage, alpha, f.base_slot);
+            if (mode != 0 || rank.is_some() || leafy)
                 && let Some(mut r) = renderer.records.get(f.record).copied()
             {
                 r.flags[0] = (r.flags[0] & !(flags::ALPHA_BLEND | flags::ALPHA_MASK)) | mode;
                 if let Some(rank) = rank {
                     r.set_layer_rank(rank);
                 }
+                if leafy {
+                    r.set_foliage(true);
+                }
                 renderer.records.set(f.record, r);
             }
-            renderer.records.set_face(f.record, cull_face(f, idx, fi == 0));
+            let face = cull_face(f, idx, fi == 0);
+            if let Some(value) = fade_in {
+                renderer.records.set_lod_fade(f.record, value);
+                renderer.records.set_face(f.record, lod_fade::routed(face));
+            } else {
+                renderer.records.set_face(f.record, face);
+            }
         }
         g.special = is_special(&g.faces);
     }
@@ -3971,6 +4498,10 @@ impl Scene {
                     renderer.records.set_placement(f.record, m.model, m.anchor.map(|a| a.matrix));
                 }
             }
+            // the old level of a fade moves with it (never a HUD's)
+            for f in self.lod_fade.old_faces(idx) {
+                renderer.records.set_placement(f.record, m.model, m.anchor.map(|a| a.matrix));
+            }
         }
         self.anchors.placed(world, idx, m.anchor);
         if let Some((radius, distance)) = m.lod {
@@ -3997,7 +4528,7 @@ impl Scene {
                 .objects
                 .get(idx)
                 .and_then(|o| plants::plant_slack(o, distance, self.tree_lod_factor, self.lod_factor));
-            let slack = plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y));
+            let slack = plant.unwrap_or_else(|| lod_watch::lod_slack(radius, distance, self.lod_factor, self.fov_y, self.lod_fade.enabled));
             self.sets.lod.watch(idx, slack);
         }
     }
@@ -4130,6 +4661,9 @@ impl Scene {
         // objects listed, the backlog)
         if world.objects.is_arrival(idx) {
             self.rez.arrived(idx);
+            if self.edge_fade.on {
+                self.arrivals.arrived(idx, Instant::now());
+            }
         }
         world.objects.settle(idx);
         let Some(g) = self.gpu.get(idx) else {
@@ -4198,24 +4732,47 @@ impl Scene {
             return;
         }
 
+        // objects not loaded (Advanced › Rendering types): nothing drawn
+        // and nothing asked for, as for a stopped plant, synced again when
+        // the switch changes
+        if !hud && self.hidden_types.unloads_object(world, idx) {
+            self.stop_drawing(renderer, world, idx);
+            self.sets.lod.forget(idx);
+            return;
+        }
+
         // ---- geometry / LOD
-        let (lod_radius, lod_dist) = if hud {
-            (0.0, 0.0)
+        let (lod_radius, lod_dist, worn) = if hud {
+            (0.0, 0.0, false)
         } else {
-            self.sync_ctx(world, &renderer.records, view.eye, now).lod_metrics(idx, o, pos)
+            self.sync_ctx(world, &renderer.records, view.eye, now).lod_frame(idx, o, pos)
         };
         let lod = mesh_inspection::display_lod(
             &self.mesh_lod_overrides,
             o,
             hud,
-            object_lod(o, lod_radius, lod_dist, self.lod_factor, self.tree_lod_factor, self.fov_y),
+            self.sync_ctx(world, &renderer.records, view.eye, now)
+                .level_for(idx, o, lod_radius, lod_dist),
         );
         // (whatever comes of this sync; what the GPU places leaves below)
         self.watch_lod(world, idx, false, lod_radius, lod_dist);
         let Some(o) = world.objects.get(idx) else {
             return;
         };
-        let wanted = Self::object_geom_key(o, lod);
+        let lightened = mesh_inspection::high_lightened(
+            &self.mesh_lod_overrides,
+            o,
+            self.lod_lighten,
+            lod,
+            self.sync_ctx(world, &renderer.records, view.eye, now)
+                .band_for(idx, lod_radius, lod_dist, worn),
+        );
+        let key = Self::object_geom_key(o, lod);
+        if worn && let Some(GeomKey::Mesh { id, .. }) = key {
+            // (before its levels are built: their error is the avatar's)
+            self.meshes.mark_worn(&id);
+        }
+        let wanted = Self::mesh_variant(&self.meshes, self.lod_repair, lightened, key);
         // a plant the trees' detail stops (tree_detail.rs), or a large
         // surface the protection hides (surface_area.rs): its drawing goes,
         // as for a parcel that hides it, but it stays watched and synced so
@@ -4268,6 +4825,7 @@ impl Scene {
         }
         let previous_geom = self.gpu[idx].geom;
         let mut bind_new = None;
+        let mut stand_in = None;
         if let Some(k @ GeomKey::Grass { .. }) = wanted {
             self.request_grass(renderer, world, idx, k, pos);
         }
@@ -4282,10 +4840,18 @@ impl Scene {
                 if self.gpu[idx].geom != Some(k) {
                     bind_new = Some(k);
                 }
+            } else if let Some(shown) = self.stand_in(k, self.gpu[idx].geom) {
+                // a generated level not made yet: the level as uploaded
+                // meanwhile (lod_hold.rs)
+                stand_in = Some(shown);
+                if self.gpu[idx].geom != Some(shown) && world.objects.get(idx).is_some_and(|obj| self.request_geom(shown, obj, need)) {
+                    bind_new = Some(shown);
+                }
             } else if self.geom_failed(&k) {
                 // fall back to any other LOD already loaded
             }
         }
+        self.gpu[idx].stand_in = stand_in;
         if let Some(st) = sculpt_wait {
             // sculpt textures are fetched at full resolution and kept on the CPU
             if !self.gpu[idx].tex_ids.contains(&st) {
@@ -4313,9 +4879,14 @@ impl Scene {
         // wait left set kept the object synced every frame)
         self.gpu[idx].sculpt_wait = sculpt_wait.filter(|_| self.gpu[idx].geom != wanted);
         if let Some(k) = bind_new {
-            if let Some(old) = self.gpu[idx].geom.replace(k) {
+            // (another level of the same shape may fade: lod_fade.rs keeps
+            // the old geometry referenced until the fade is over)
+            if let Some(old) = self.gpu[idx].geom
+                && !self.start_lod_fade(renderer, idx, (old, k), hud, now)
+            {
                 self.geom_unref(old);
             }
+            self.gpu[idx].geom = Some(k);
             self.geom_ref(k);
             self.gpu[idx].lod = lod;
             if self.gpu[idx].sculpt_wait.is_some() && matches!(k, GeomKey::Sculpt { .. }) {
@@ -4389,6 +4960,12 @@ impl Scene {
                 });
             }
             self.rebuild_faces(renderer, world, idx, &geom, model, anchor);
+            if !hud {
+                let model = model.to_cols_array_2d();
+                for f in self.lod_fade.old_faces(idx) {
+                    renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
+                }
+            }
         } else {
             // transform-only update; an unchanged record is not uploaded again
             let model = model.to_cols_array_2d();
@@ -4398,6 +4975,10 @@ impl Scene {
                 } else {
                     renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
                 }
+            }
+            // the old level of a fade moves with it (never a HUD's)
+            for f in self.lod_fade.old_faces(idx) {
+                renderer.records.set_placement(f.record, model, anchor.map(|a| a.matrix));
             }
         }
         self.anchors.placed(world, idx, anchor);
@@ -4560,6 +5141,10 @@ impl Scene {
             // the OIT tie-break: the object's id and this face
             rec.identity[0] = aurora_render::oit_tie(*o.full_id.as_bytes(), fi as u32);
             rec.identity[1] = idx as u32 + 1;
+            // a Linden tree is always foliage (Aurora Weather's leaves)
+            if o.is_tree() {
+                rec.set_foliage(true);
+            }
             // LLVOVolume: prims of the "light" material are fullbright
             if o.prim_material == LL_MCODE_LIGHT {
                 rec.flags[0] |= flags::FULLBRIGHT;
@@ -4770,6 +5355,12 @@ impl Scene {
                 g.tex_ids.push(base_tex);
             }
             rec.tex[0] = self.textures.acquire(renderer, base_tex, source);
+            // a Linden tree's or grass's texture is foliage, whatever the
+            // classifier says (what blows about falls through grass to the
+            // ground, as through a crown)
+            if (o.is_tree() || o.pcode == aurora_prim::params::LL_PCODE_LEGACY_GRASS) && !base_tex.is_nil() {
+                self.textures.force_foliage(base_tex, rec.tex[0]);
+            }
             let rigged = rigged_owner.is_some();
             if let Some((owner, _, binds)) = rigged_owner {
                 rec.flags[0] |= flags::SKINNED;
@@ -5319,6 +5910,249 @@ impl Scene {
 
     // ------------------------------------------------------------ terrain & water
 
+    /// What to draw of a square of land to survey it from above: its terrain
+    /// and the solid faces of what stands on it. Not what moves, the avatars
+    /// nor what they wear.
+    pub fn survey(
+        &self,
+        world: &World,
+        ((cell_x, cell_y), (square_x, square_y)): crate::far_terrain::survey::Place,
+        tag: u64,
+        reply: std::sync::mpsc::Sender<aurora_render::far_survey::Picture>,
+    ) -> Option<aurora_render::far_survey::Survey> {
+        use crate::far_terrain::survey::SQUARE;
+        let (ox, oy) = world.main_origin()?;
+        let corner = glam::Vec2::new(
+            (f64::from(cell_x) * 256.0 - f64::from(ox)) as f32 + square_x as f32 * SQUARE,
+            (f64::from(cell_y) * 256.0 - f64::from(oy)) as f32 + square_y as f32 * SQUARE,
+        );
+        let over = |center: Vec3, radius: f32| {
+            let p = center.truncate() - corner;
+            p.cmpge(glam::Vec2::splat(-radius)).all() && p.cmple(glam::Vec2::splat(SQUARE + radius)).all()
+        };
+        let mut survey = aurora_render::far_survey::Survey {
+            corner: corner.to_array(),
+            size: SQUARE,
+            range: [f32::MAX, f32::MIN],
+            // (the surveyed region's own: a lake's over a dam)
+            water: world
+                .regions
+                .get(&aurora_net::origin_to_handle(cell_x * 256, cell_y * 256))
+                .and_then(|r| r.info.as_ref())
+                .map_or(world.main_water_height(), |i| i.water_height),
+            terrain: Vec::new(),
+            terrain_pbr: Vec::new(),
+            objects: Vec::new(),
+            tag,
+            reply,
+        };
+        for region in self.regions.values() {
+            for chunk in region.chunks.values() {
+                let center = chunk.world_center(region.offset);
+                if !over(center, chunk.radius) {
+                    continue;
+                }
+                survey.range[0] = survey.range[0].min(center.z - chunk.radius);
+                survey.range[1] = survey.range[1].max(center.z + chunk.radius);
+                let cmd = DrawCmd {
+                    index_count: chunk.alloc.index_count,
+                    first_index: chunk.alloc.index_offset,
+                    base_vertex: chunk.alloc.vertex_offset as i32,
+                    record: chunk.record,
+                    bounds: [0.0; 4],
+                };
+                if region.surface.pbr {
+                    survey.terrain_pbr.push(cmd);
+                } else {
+                    survey.terrain.push(cmd);
+                }
+            }
+        }
+        if survey.range[0] > survey.range[1] {
+            return None;
+        }
+        // the highest cut goes that far over the ground, and no farther
+        let highest = survey.range[1].max(survey.water) + aurora_render::far_survey::CUTS[aurora_render::far_survey::CUTS.len() - 1];
+        survey.range[0] = survey.range[0].min(survey.water);
+        survey.range[1] = highest;
+        for g in &self.gpu {
+            let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
+            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
+            if part || unseen || g.center.z - g.radius > highest || !over(g.center, g.radius) {
+                continue;
+            }
+            let solid = |p: Pass| matches!(p, Pass::Opaque | Pass::OpaqueTwoSided | Pass::Mask | Pass::MaskTwoSided);
+            survey.objects.extend(g.faces.iter().filter(|f| solid(f.pass)).map(|f| f.cmd));
+        }
+        Some(survey)
+    }
+
+    /// Starts to look at the objects of a 256 m square of the grid, to be
+    /// shown from afar later (far_terrain/objects.rs).
+    pub fn far_look(&self, world: &World, cell: crate::far_terrain::Cell, eye: Vec3) -> Option<far_objects::Look> {
+        let origin = world.main_origin()?;
+        Some(far_objects::Look {
+            cell,
+            origin,
+            next: 0,
+            found: far_objects::Found {
+                folder: self.textures.cache_dir().to_path_buf(),
+                eye: eye - far_objects::corner(cell, origin),
+                reach: self.draw_distance,
+                ..Default::default()
+            },
+        })
+    }
+
+    /// The void water's height while the far terrain is drawn (`None`:
+    /// the agent region's), see `water::WaterGpu::void_height`.
+    pub fn set_void_water(&mut self, height: Option<f32>) {
+        self.water.void_height = height;
+    }
+
+    /// Where the void water lies at its own height, and that height
+    /// (`water::WaterGpu::void_water`).
+    pub fn void_water(&self) -> Option<([f32; 4], f32)> {
+        self.water.void_water()
+    }
+
+    /// Goes on with a look for about `time`. Only references are taken here:
+    /// the meshes are made in the background.
+    pub fn far_objects(
+        &self,
+        world: &World,
+        renderer: &Renderer,
+        look: &mut far_objects::Look,
+        time: std::time::Duration,
+    ) -> far_objects::Step {
+        /// Slots between two looks at the clock.
+        const SLOTS: usize = 64;
+        if world.main_origin() != Some(look.origin) {
+            return far_objects::Step::Lost;
+        }
+        let started = Instant::now();
+        let (ox, oy) = look.origin;
+        let corner = far_objects::corner(look.cell, look.origin);
+        let found = &mut look.found;
+        found.reach = found.reach.min(self.draw_distance);
+        let to_corner = Mat4::from_translation(-corner);
+        while let Some(slot) = world.objects.slots.get(look.next) {
+            let idx = look.next;
+            if idx.is_multiple_of(SLOTS) && started.elapsed() >= time {
+                return far_objects::Step::More;
+            }
+            look.next += 1;
+            let Some(o) = slot else { continue };
+            let Some(g) = self.gpu.get(idx) else { continue };
+            let part = g.is_avatar || g.hud || g.rigged || g.owner_avatar.is_some() || g.skeleton_owner.is_some();
+            let unseen = g.hidden || g.unseen || g.parcel_hidden || g.rlva_hidden || g.physical;
+            let passing = o.update_flags & far_objects::TEMPORARY != 0 || o.is_client_preview();
+            if part || unseen || passing || g.radius < far_objects::SMALLEST && g.radius > 0.0 {
+                continue;
+            }
+            let center = g.center - corner;
+            if g.radius <= 0.0 {
+                // (not placed yet)
+                let id = far_objects::number(o.full_id);
+                found.note(&id);
+                found.others.insert(id);
+                continue;
+            }
+            if center.x < 0.0 || center.x >= 256.0 || center.y < 0.0 || center.y >= 256.0 {
+                continue;
+            }
+            let (rx, ry) = aurora_net::handle_to_origin(o.key.region);
+            let region = world.regions.get(&o.key.region);
+            // (its own region's land, `along` from its centre)
+            let land = |along: (f32, f32)| {
+                region.map(|r| {
+                    let x = g.center.x + along.0 + (f64::from(ox) - f64::from(rx)) as f32;
+                    let y = g.center.y + along.1 + (f64::from(oy) - f64::from(ry)) as f32;
+                    r.heightmap.sample(x, y)
+                })
+            };
+            // (over its own region's land and water, a lake's included)
+            let ground = region.map_or(0.0, |r| {
+                let water = r.info.as_ref().map_or(world.main_water_height(), |i| i.water_height);
+                land((0.0, 0.0)).unwrap_or(0.0).max(water)
+            });
+            if center.z - g.radius > ground + far_objects::CEILING {
+                continue;
+            }
+            // (all of it under the land: nothing of it shows)
+            let r = g.radius;
+            let around = [(0.0, 0.0), (r, 0.0), (-r, 0.0), (0.0, r), (0.0, -r)];
+            if far_objects::buried(g.center.z, r, around.into_iter().filter_map(land)) {
+                continue;
+            }
+            let id = far_objects::number(o.full_id);
+            let ready = g.geom.and_then(|key| match &self.geoms.get(&key)?.state {
+                GeomState::Ready(geom) => Some(geom.clone()),
+                _ => None,
+            });
+            let Some(geometry) = ready.filter(|_| !g.faces.is_empty()) else {
+                found.note(&id);
+                found.others.insert(id);
+                continue;
+            };
+            let faces: Vec<_> = g
+                .faces
+                .iter()
+                .filter(|f| f.pass != Pass::Hidden && !f.fully_transparent() && !f.water_exclusion())
+                .filter_map(|f| {
+                    let record = renderer.records.get(f.record)?;
+                    let planar = record.flags[0] & (flags::PLANAR | flags::TEX_ANIM) != 0;
+                    Some(far_objects::Face {
+                        face: usize::from(f.te_index),
+                        model: to_corner * Mat4::from_cols_array_2d(&record.model),
+                        color: record.base_color,
+                        uv: (!planar).then_some((record.uv_st, record.params[0])),
+                        pbr: f.pbr_alpha.is_some(),
+                        see_through: matches!(f.pass, Pass::Blend | Pass::Mask | Pass::MaskTwoSided),
+                        texture: f.tex_id,
+                    })
+                })
+                .collect();
+            for f in &faces {
+                found
+                    .textures
+                    .entry(f.texture)
+                    .or_insert_with(|| self.textures.preview_source_unnamed(&f.texture));
+            }
+            found.add(far_objects::Part {
+                id,
+                center,
+                radius: g.radius,
+                geometry,
+                faces,
+            });
+        }
+        far_objects::Step::Done
+    }
+
+    /// Changes when a chunk of terrain comes or goes: what `land_chunks` is
+    /// asked again for. (An order of its own in each map: summed.)
+    pub fn land_mark(&self) -> u64 {
+        self.regions.iter().fold(self.regions.len() as u64, |mark, (handle, region)| {
+            let one = (handle ^ (region.chunks.len() as u64).rotate_left(21)).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            mark.wrapping_add((one ^ (one >> 31)).wrapping_mul(0xff51_afd7_ed55_8ccd))
+        })
+    }
+
+    /// The chunks of terrain there are, per 256 m square of the grid (the
+    /// far terrain leaves their place to them).
+    pub fn land_chunks(&self, world: &World) -> HashMap<crate::far_terrain::Cell, [u32; 2]> {
+        let mut out = HashMap::new();
+        for (handle, region) in &self.regions {
+            let across = world.regions.get(handle).map_or(0, |r| r.heightmap.size_x / CHUNK_CELLS);
+            if across > 0 {
+                let (x, y) = aurora_net::handle_to_origin(*handle);
+                crate::far_terrain::chunk_masks((x / 256, y / 256), across, region.chunks.keys().copied(), &mut out);
+            }
+        }
+        out
+    }
+
     // ------------------------------------------------------------ culling
 
     /// Build this frame's draw lists.
@@ -5365,6 +6199,7 @@ impl Scene {
                     center,
                     radius: c.radius,
                     alpha: r.surface.masked,
+                    two_sided: false,
                 });
                 if self.reflections {
                     // with its bounds: each reflection pass keeps the chunks
@@ -5617,9 +6452,19 @@ impl Scene {
         fresh.clear();
         self.fresh_usage = fresh;
         let full = !gpu_mode;
+        // While the objects fade at the draw distance (edge_fade.rs), the
+        // blended and glowing faces these lists hold go a little past it, as
+        // the GPU's bins do: one leaving faster than its fade keeps its glass
+        // and glow until the rest of it is gone (each face's fade, from the
+        // GPU's culling, thins them out: what is gone costs a draw, no pixel)
+        let listed_distance = if gpu_mode && self.edge_fade.on {
+            dd + 2.0 * aurora_render::gpu_cull::edge_margin(dd)
+        } else {
+            dd
+        };
         let ctx = CullCtx {
             view,
-            draw_distance: dd,
+            draw_distance: listed_distance,
             shadow_distance: shadow_dist,
             reflection_distance: refl_dist,
             shadows,
@@ -5642,7 +6487,30 @@ impl Scene {
         let give_marks = &self.give_marks.1;
         // the water's plane while the camera is above it: the blended
         // faces under it are drawn before the water (blend_order::water_sides)
-        let under_water_plane = self.water.height.filter(|h| !self.studio_visible && view.eye.z >= *h);
+        // (above the waves at the camera, as the frame takes it, the
+        // renderer's `camera_water_level` and object.wgsl water_clip: by the
+        // still water, a camera in a trough under it drew them as from under
+        // the water, and see-through plants on the sea floor showed over
+        // the waves, the human, 2026-12-01)
+        let water_settings = renderer.water_effects();
+        let under_water_plane = self.water.height.filter(|h| {
+            !self.studio_visible
+                && view.eye.z
+                    >= self.lists.water_ground.camera_level(
+                        view.eye.truncate(),
+                        self.water_clock,
+                        water_settings,
+                        &self.lists.water_sea,
+                        *h,
+                    )
+        });
+        // how far enhanced water's waves move its surface off the plane
+        // (the highest crest the sea stacks), when they are drawn
+        let wave_band = if self.water_effects.geometry.is_some() {
+            self.lists.water_sea.wind[3].max(0.0) + 0.3
+        } else {
+            0.0
+        };
         let face_sort = blend_order::face_sort_enabled();
         // Tests and secondary cameras may not supply the texture-importance
         // direction. The near plane faces into the same view frustum.
@@ -5853,6 +6721,20 @@ impl Scene {
             }
             let visible_contour = photo_marks.contains(&idx) || give_marks.contains(&idx);
             let wire = selection_wire.get(&idx);
+            // the old level of a change of level of detail glows too, as
+            // its faces below: each level over the pixels its fade keeps
+            // (object.wgsl `glow_amount`). Without it a lamp's glow dims
+            // where the old level still covers the new one (lod_fade.rs)
+            for f in self.lod_fade.old_faces(idx) {
+                if f.glow && face_in_view(f) && f.pass != Pass::Blend && f.pass != Pass::Hidden {
+                    let cmd = f.cmd.with_bounds(sc, sr);
+                    if f.glow_pool {
+                        l.glow_alpha.push(cmd);
+                    } else {
+                        l.glow.push(cmd);
+                    }
+                }
+            }
             for f in &g.faces {
                 // object sphere for the GPU occlusion test
                 let in_view = face_in_view(f);
@@ -5941,6 +6823,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: pass.record_flags() != 0,
+                            two_sided: f.two_sided,
                         });
                     }
                     // the rain's shelter map: blended faces too (glass keeps
@@ -5951,6 +6834,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: pass.record_flags() != 0,
+                            two_sided: f.two_sided,
                         });
                     }
                     if matches!(pass, Pass::Opaque | Pass::OpaqueTwoSided | Pass::Mask | Pass::MaskTwoSided) {
@@ -5959,6 +6843,7 @@ impl Scene {
                             center: sc,
                             radius: sr,
                             alpha: false,
+                            two_sided: f.two_sided,
                         };
                         if reflects {
                             l.refl.push(c);
@@ -6017,7 +6902,15 @@ impl Scene {
                                 .as_ref()
                                 .map(|face| height.of(face.bounds))
                         });
-                        let (after, before) = blend_order::water_sides_of(sc.z, sr, height, under_water_plane);
+                        // (within the waves' band, on both sides: each half is
+                        // cut at the waves' surface itself, object.wgsl
+                        // water_clip)
+                        let (after, before) = blend_order::water_sides_of(
+                            sc.z,
+                            sr + wave_band,
+                            height.map(|(z, half)| (z, half + wave_band)),
+                            under_water_plane,
+                        );
                         if before {
                             l.blend_under.push(entry);
                         }
@@ -6169,6 +7062,7 @@ impl Scene {
                 planes: view.planes,
                 eye: view.eye,
                 draw_distance: dd,
+                edge: self.edge_fade.next(dd, Instant::now()),
                 shadow_distance: shadow_dist,
                 reflection_distance: refl_dist,
                 pixel_scale: view.screen_height / view.tan_half_fov.max(1e-6),
@@ -6206,6 +7100,18 @@ impl Scene {
         self.stats.cull_ms = t0.elapsed().as_secs_f32() * 1000.0;
     }
 
+    /// While the 3D drawing is paused, in place of `build_lists`' texture
+    /// pass: the wants computed again on the same thirtieth of the frames,
+    /// from the sizes on screen as the last drawn frames noted them. Gaming
+    /// mode and the window paused behind give the textures' memory back
+    /// there (`Background::drops_all`), the budget's steps go on, and a
+    /// plain pause keeps what it showed (`recompute_wants_frozen`).
+    pub fn paused_texture_wants(&mut self) {
+        if self.frame.is_multiple_of(30) {
+            self.textures.recompute_wants_frozen();
+        }
+    }
+
     /// Per-frame streaming work.
     pub fn stream(&mut self, renderer: &mut Renderer, net: &NetClient, world: &World, texture_budget: u64, frame: std::time::Duration) {
         use crate::frame_profile::Part;
@@ -6216,7 +7122,12 @@ impl Scene {
         self.textures.update(&self.jobs, &net.fetcher, va);
         let t = self.parts.lap(Part::TexUpdate, t);
         let rig = self.avatar_lib.rig.clone();
+        self.meshes.repair = self.lod_repair;
+        self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
+        self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
+        // (after the visit: what was asked for at this frame counts)
+        self.hold_generated_levels(Instant::now());
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
         self.materials.update(&self.jobs, &net.fetcher, va);
@@ -6405,7 +7316,13 @@ impl Scene {
                 .unwrap_or(true);
             // Our animation stops drive simulator state even when the camera
             // is looking elsewhere (in particular the pre-jump -> jump).
-            if !near && owner != world.agent_id && !self.watched.contains(&owner) {
+            // While the drawing is paused, the others wait as the far ones
+            // do: their animations start and stop with the network's
+            // messages, and they are posed from where these are once the
+            // world is drawn again (Firestorm leaves an avatar it does not
+            // draw, never ours, to a hidden update of its motions,
+            // LLVOAvatar::updateCharacter).
+            if (!near || self.drawing_paused) && owner != world.agent_id && !self.watched.contains(&owner) {
                 continue;
             }
             // where it looks (LLHUDEffectLookAt::update / calcTargetPosition)
@@ -6489,6 +7406,20 @@ impl Scene {
             } else {
                 anim::PreviewBend::default()
             };
+            // Dynamic ground sit shapes everyone's ground sits (with or
+            // without Aurora feet); our automatic ground hover sends our own
+            // sit's height.
+            let dynamic = self.ground_sit_height;
+            let server = owner == world.agent_id && world.hover_height_available() && world.hover_height.ground_automatic();
+            motions.sit_height = (dynamic || server).then(|| crate::settings::ground_sit_limit(self.ground_sit_max_height));
+            motions.sit_limbs = dynamic;
+            motions.sit_server = server;
+            motions.sit_experimental = dynamic && self.ground_sit_experimental_limbs;
+            motions.sit_frame = if (server || dynamic) && motions.ground.is_none() {
+                self.ground_sit_frame(world, idx, now)
+            } else {
+                None
+            };
             match look {
                 Some((true, _)) => motions.look_cleared = true,
                 Some((false, None)) => {
@@ -6571,7 +7502,8 @@ impl Scene {
         self.stats.posed = work.len();
         let grounded: Vec<usize> = work
             .iter()
-            .filter(|w| w.1.ground.is_some())
+            // a ground sit without foot placement casts from its own sit frame
+            .filter(|w| w.1.support_frame().is_some())
             .filter_map(|w| world.objects.index_of_uuid(&w.3))
             .collect();
         self.update_foot_support(world, &grounded, now);
@@ -6606,7 +7538,9 @@ impl Scene {
             for m in chunk.iter_mut().take(anim::ANCHOR_BASE).skip(rig.len()) {
                 *m = Mat4::IDENTITY.to_cols_array_2d();
             }
-            let frame = motions.ground;
+            // (the ground-sit frame serves a ground sit when foot placement
+            // has no frame; foot placement still needs `ground`)
+            let frame = motions.support_frame();
             let native_frame = motions.legacy_ground;
             motions.evaluate_with_support(
                 &rig,
@@ -6764,9 +7698,20 @@ impl Scene {
         }
     }
 
-    /// Animated eyes relative to the avatar root, before its world transform.
-    /// Camera placement can then apply the hover-camera preference directly.
+    /// The animated left system eye relative to the avatar root, before its
+    /// world transform: the mouselook camera's eye point
+    /// (`anim::Controller::camera_eye_pos`, LLVOAvatar::mHeadOffset), never
+    /// the Bento eyes of a mesh head, which the look-at line follows
+    /// (`eyes_world`). Camera placement can then apply the hover-camera
+    /// preference directly.
     pub fn eyes_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
+        Some(self.motions.get(id)?.camera_eye_pos()? - world.avatar_lib.pelvis)
+    }
+
+    /// The animated point between the eyes relative to the avatar root,
+    /// before its world transform: the standing mouselook eye of "Attach the
+    /// camera between the eyes" (`FrameInput::eye_midpoint`).
+    pub fn eyes_midpoint_offset(&self, world: &World, id: &Uuid) -> Option<Vec3> {
         Some(self.motions.get(id)?.eyes_pos()? - world.avatar_lib.pelvis)
     }
 
@@ -7383,6 +8328,134 @@ mod tests {
     use super::*;
     use aurora_net::NetEvent;
 
+    /// The generated levels of a mesh are given the error that is
+    /// `LOD_REPAIR_PIXELS` on screen where `lod_for` starts to draw them.
+    #[test]
+    fn generated_levels_are_sized_for_the_distance_they_appear_at() {
+        let budgets = lod_error_budgets(2.0, 1080.0);
+        // a coarser level is drawn smaller: more room
+        assert!(budgets[0] > budgets[1] && budgets[1] > budgets[2] && budgets[2] > budgets[3]);
+        // the lighter high level: from the high level's bound up to
+        // `HIGH_LIGHT_BAND` times larger on screen, never without a size
+        let fov = 60f32.to_radians();
+        let far: Vec<bool> = [40.0, 9.0, 4.0, 1.0, 0.0].map(|d| high_far(1.0, d, 2.0, fov)).to_vec();
+        assert_eq!(far, [false, true, true, false, false]);
+        assert_eq!(lod_for(1.0, 9.0, 2.0, fov), 3);
+        assert!(!high_far(0.0, 5.0, 2.0, fov) && !high_far(f32::NAN, 5.0, 2.0, fov));
+        assert!((budgets[3] * HIGH_LIGHT_BAND - budgets[2]).abs() < budgets[2] * 0.01);
+        // the lighter versions: from the largest size down to half of it,
+        // down to half again, then down to the medium level, each with
+        // twice the error of the one before
+        let band = |d: f32| high_band(1.0, d, 2.0, fov, false, None);
+        let bands: Vec<u8> = [40.0, 12.0, 9.0, 6.0, 4.0, 3.0, 1.0, 0.0].map(band).to_vec();
+        assert_eq!(bands, [0, 0, 3, 3, 2, 1, 0, 0]);
+        for slot in 4..BUDGETS {
+            assert!((budgets[slot] - budgets[slot - 1] * 2.0).abs() < budgets[slot - 1] * 0.01, "{slot}");
+        }
+        assert!(budgets[BUDGETS - 1] < budgets[2]);
+        // where a version starts to be drawn (the nearest), its error is at
+        // most the pixel budget on screen (less for the first ones: `lod_for`
+        // pulls the near distances in)
+        let focal = 1080.0 / (2.0 * 30f32.to_radians().tan());
+        for b in 1..=HIGH_BANDS {
+            let start = (1..4000).map(|i| i as f32 * 0.01).find(|d| band(*d) == b).expect("a distance");
+            let pixels = budgets[2 + usize::from(b)] * 2.0 / start * focal;
+            let least = if b == 1 { 0.4 } else { 0.6 };
+            assert!(
+                pixels <= LOD_REPAIR_PIXELS * 1.02 && pixels > LOD_REPAIR_PIXELS * least,
+                "{b}: {pixels} px at {start} m"
+            );
+        }
+        // the layout of before, to compare: two versions under 750 pixels
+        assert_eq!([9.0f32, 4.0, 3.0].map(|d| band_of_tan(lod_tan(1.0, d, 2.0, fov), 2)), [2, 1, 0]);
+        assert_eq!(band_of_tan(Some(0.3), 1), 1);
+        // a screen 2,160 high keeps the pixel budget of the largest version
+        let tall = lod_error_budgets(2.0, 2160.0);
+        assert!((tall[3] * 2.0 - budgets[3]).abs() < budgets[3] * 0.01);
+        // the medium level of an object 2 m across comes in where `lod_for` leaves the high one
+        let first = (1..4000)
+            .map(|i| i as f32 * 0.01)
+            .find(|d| lod_for(1.0, *d, 2.0, 60f32.to_radians()) < 3)
+            .expect("a distance");
+        let pixels = 2.0 / first * 1080.0 / (2.0 * 30f32.to_radians().tan());
+        assert!(
+            (LOD_REPAIR_PIXELS / pixels - budgets[2]).abs() < budgets[2] * 0.05,
+            "{pixels} px, {}",
+            budgets[2]
+        );
+        // a taller screen and a lower factor show the levels larger
+        assert!(lod_error_budgets(2.0, 2160.0)[2] < budgets[2]);
+        assert!(lod_error_budgets(1.0, 1080.0)[2] < budgets[2]);
+        assert!(lod_error_budgets(4.0, 1080.0)[2] > budgets[2]);
+        // within its bounds whatever the view
+        for (factor, height) in [(0.0, 0.0), (f32::NAN, 1080.0), (100.0, 1e9), (4.0, 1.0), (2.0, f32::NAN)] {
+            for budget in lod_error_budgets(factor, height) {
+                assert!((MIN_LOD_ERROR..=0.05).contains(&budget), "{factor} {height}: {budget}");
+            }
+            for metres in worn_error_budgets(factor, height) {
+                assert!((0.0001..=0.1).contains(&metres), "{factor} {height}: {metres}");
+            }
+        }
+    }
+
+    /// What an avatar wears takes its level from the size of the avatar:
+    /// its generated levels are given `LOD_REPAIR_PIXELS` of the avatar, in
+    /// metres, and the lighter version of its high level is drawn from
+    /// `WORN_NEAR`, sized for an eye `WORN_REACH` closer.
+    #[test]
+    fn worn_meshes_are_sized_for_their_avatar() {
+        let fov = 60f32.to_radians();
+        let radius = sync_plan::AVATAR_LOD_RADIUS;
+        let metres = worn_error_budgets(2.0, 1080.0);
+        assert!(metres[0] > metres[1] && metres[1] > metres[2] && metres[2] > metres[3]);
+        // a metre is this many pixels at a metre
+        let focal = 1080.0 / (2.0 * 30f32.to_radians().tan());
+        // the medium level comes in where `lod_for` leaves the high one
+        let first = (1..8000)
+            .map(|i| i as f32 * 0.01)
+            .find(|d| lod_for(radius, *d, 2.0, fov) < 3)
+            .expect("a distance");
+        assert!((20.0..24.0).contains(&first), "{first}");
+        let pixels = metres[2] / first * focal;
+        assert!((pixels - LOD_REPAIR_PIXELS).abs() < 0.03, "{pixels} px at {first} m");
+        // the lighter high level: under half a millimetre a pixel up close
+        let pixels = metres[3] / (WORN_NEAR - WORN_REACH) * focal;
+        assert!((pixels - LOD_REPAIR_PIXELS).abs() < 1e-3, "{pixels} px");
+        assert!((0.0005..0.0008).contains(&metres[3]), "{}", metres[3]);
+        // drawn from `WORN_NEAR` on, where `high_far` waits for the avatar
+        // to be smaller; as uploaded in a close-up
+        let near = Some(WORN_NEAR);
+        let far = |near| [1.0, 2.4, 2.6, 5.0, 9.0, 10.0, 20.0].map(|d| high_band(radius, d, 2.0, fov, true, near));
+        assert_eq!(far(near), [0, 0, 1, 2, 2, 3, 3]);
+        assert!(!high_far(radius, 3.5, 2.0, fov) && high_far(radius, 4.0, 2.0, fov));
+        assert_eq!(high_band(1.0, 9.0, 2.0, fov, false, near), 3);
+        // the coarser versions: sized for the distances they start at
+        for band in 2..=HIGH_BANDS {
+            let start = WORN_NEAR * f32::from(1u8 << (band - 1));
+            let pixels = metres[2 + usize::from(band)] / (start - WORN_REACH) * focal;
+            assert!((pixels - LOD_REPAIR_PIXELS).abs() < 1e-3, "{band}: {pixels} px");
+            assert!(metres[2 + usize::from(band)] > metres[1 + usize::from(band)]);
+        }
+        // the last one comes before the medium level
+        assert!(WORN_NEAR * f32::from(1u8 << (HIGH_BANDS - 1)) < first);
+        // the settings move that distance, or give the close-up up; the
+        // coarser versions keep theirs
+        assert_eq!(far(Some(4.0)), [0, 0, 0, 2, 2, 3, 3]);
+        assert_eq!(far(Some(*WORN_NEAR_BOUNDS.start())), [1, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(far(None), [1, 1, 1, 2, 2, 3, 3]);
+        assert_eq!(far(Some(15.0)), [0, 0, 0, 0, 0, 0, 3]);
+        assert!(WORN_NEAR_BOUNDS.contains(&WORN_NEAR));
+        assert_eq!(high_band(1.0, 9.0, 2.0, fov, false, None), 3);
+        assert_eq!(high_band(1.0, f32::NAN, 2.0, fov, false, None), 0);
+        // a zoom brings the avatar closer
+        assert!(!worn_far(5.0, 20f32.to_radians(), near) && worn_far(5.0, 40f32.to_radians(), near));
+        assert!(!worn_far(f32::NAN, fov, near) && !worn_far(5.0, f32::NAN, near) && !worn_far(0.0, fov, near));
+        assert!(!worn_far(5.0, fov, Some(f32::NAN)) && worn_far(0.0, fov, None));
+        // a taller screen shows more
+        assert!(worn_error_budgets(2.0, 2160.0)[3] < metres[3]);
+        assert!(worn_error_budgets(4.0, 1080.0)[2] > metres[2]);
+    }
+
     /// At exit the geometries are let go, not freed on the main thread (the
     /// count would fall back to the test's own copy).
     #[test]
@@ -7399,6 +8472,7 @@ mod tests {
             GeomKey::Mesh {
                 id: Uuid::from_u128(0x2894),
                 lod: 0,
+                alt: 0,
             },
             GeomState::Ready(geom.clone()),
         );
@@ -7872,7 +8946,7 @@ mod tests {
         });
         assert_eq!(
             Scene::object_geom_key(&Object::from_update(1, update), 3),
-            Some(GeomKey::Mesh { id: map, lod: 3 })
+            Some(GeomKey::Mesh { id: map, lod: 3, alt: 0 })
         );
     }
 
@@ -8180,7 +9254,7 @@ mod tests {
             });
             let now = now + std::time::Duration::from_secs(i as u64);
             scene.update_poses(&mut world, Vec3::ZERO, now);
-            let eyes = scene.eyes_world(&world, &owner, now).expect("posed eyes");
+            let eyes = scene.joint_world(&world, &owner, "mEyeLeft", now).expect("posed left eye");
             let input = FrameInput {
                 dt: 1.0,
                 now,
@@ -8188,6 +9262,7 @@ mod tests {
                 build_mode: false,
                 edit_tracking: None,
                 eye_offset: scene.eyes_offset(&world, &owner),
+                eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
                 follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
                 head_offset: scene.head_offset(&world, &owner),
                 draw_distance: 128.0,
@@ -8201,7 +9276,7 @@ mod tests {
             let aim = camera.forward();
             settings.mouselook_follow_eyes = true;
             camera.update(&mut world, &settings, &input);
-            assert!(camera.position.abs_diff_eq(eyes, 2e-5), "follow the actual posed midpoint");
+            assert!(camera.position.abs_diff_eq(eyes, 2e-5), "follow the actual posed left eye");
             assert!(camera.forward().abs_diff_eq(aim, 2e-5), "head motion must not rotate the camera");
             settings.mouselook_follow_eyes = false;
             if let Some(previous) = previous {
@@ -8209,6 +9284,118 @@ mod tests {
             }
             previous = Some(eyes);
         }
+    }
+
+    #[test]
+    fn seated_mouselook_follows_the_left_system_eye_raised_by_the_seat() {
+        use crate::camera::{Camera, CameraSettings, FrameInput};
+
+        // A vehicle's sit animation raises only the left system eye to its
+        // periscope; the right one and the Bento eyes stay in the head
+        // (#4606). The midpoint of the two system eyes would rise half way.
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for frame in [650, 700] {
+            for event in crate::camera::demo::sit_events("sit-ml-periscope", frame) {
+                if let NetEvent::ObjectUpdates { handle, .. } = &event {
+                    world.main_region = Some(*handle);
+                }
+                world.apply(event);
+            }
+        }
+        let owner = world.agent_id;
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        scene.palette_base(owner);
+        let mut seat = crate::demo::seat_animation();
+        seat.ease_in = 0.0;
+        scene
+            .anims
+            .insert(crate::demo::SEAT_ANIM, Arc::new(anim::BoundAnim::bind(seat, &lib.rig)));
+        scene.anims.insert(
+            crate::demo::PERISCOPE_ANIM,
+            Arc::new(anim::BoundAnim::bind(crate::demo::periscope_animation(&lib.rig), &lib.rig)),
+        );
+        let now = Instant::now() + std::time::Duration::from_secs(1);
+        scene.update_poses(&mut world, Vec3::ZERO, now);
+        let head = scene.head_offset(&world, &owner).expect("posed head");
+        let eyes = scene.eyes_offset(&world, &owner).expect("posed left eye");
+        assert!(eyes.z - head.z > 1.4, "the camera follows the raised left eye: {eyes} / {head}");
+        // the look-at line keeps the eyes of the head (the Bento ones)
+        let look = scene.eyes_world(&world, &owner, now).expect("look-at eyes");
+        let head_world = scene.head_world(&world, &owner, now).expect("head");
+        assert!(look.distance(head_world) < 0.3, "{look} / {head_world}");
+
+        let settings = CameraSettings::default();
+        let mut camera = Camera::default();
+        camera.change_to_mouselook(&mut world.agent, &settings, false);
+        let input = FrameInput {
+            dt: 1.0,
+            now,
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: Some(eyes),
+            eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
+            follow_joint_offset: None,
+            head_offset: Some(head),
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 1.0,
+        };
+        camera.update(&mut world, &settings, &input);
+        assert!(camera.position.z - head_world.z > 1.4, "{} / {head_world}", camera.position);
+    }
+
+    #[test]
+    fn standing_eye_following_keeps_the_point_between_the_eyes() {
+        use crate::camera::{Camera, CameraSettings, FrameInput};
+
+        // "Attach the camera between the eyes" is Aurora's own option: the
+        // Legacy Viewer's standing camera takes no eye X/Y, so the left
+        // system eye of the seated path (#4606) does not apply to it
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(lib.clone());
+        world.agent_id = crate::demo::DEMO_AGENT;
+        for event in crate::demo::events() {
+            if let NetEvent::ObjectUpdates { handle, .. } = &event {
+                world.main_region = Some(*handle);
+            }
+            world.apply(event);
+        }
+        assert!(!world.agent.is_sitting());
+        let owner = world.agent_id;
+        let mut scene = Scene::new(Default::default(), lib.clone());
+        scene.palette_base(owner);
+        let now = Instant::now();
+        scene.update_poses(&mut world, Vec3::ZERO, now);
+        let left = scene.joint_world(&world, &owner, "mEyeLeft", now).expect("left eye");
+        let right = scene.joint_world(&world, &owner, "mEyeRight", now).expect("right eye");
+        let between = (left + right) * 0.5;
+        assert!(left.distance(between) > 0.02, "{left} / {between}");
+        let settings = CameraSettings {
+            mouselook_follow_eyes: true,
+            hover_affects_camera: true,
+            ..Default::default()
+        };
+        let mut camera = Camera::default();
+        camera.change_to_mouselook(&mut world.agent, &settings, false);
+        let input = FrameInput {
+            dt: 1.0,
+            now,
+            steering: false,
+            build_mode: false,
+            edit_tracking: None,
+            eye_offset: scene.eyes_offset(&world, &owner),
+            eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
+            follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
+            head_offset: scene.head_offset(&world, &owner),
+            draw_distance: 128.0,
+            region_width: 256.0,
+            aspect: 1.0,
+        };
+        camera.update(&mut world, &settings, &input);
+        assert!(camera.position.abs_diff_eq(between, 2e-4), "{} / {between}", camera.position);
     }
 
     #[test]
@@ -8240,7 +9427,7 @@ mod tests {
         assert!(world.agent.ground_sit && !world.agent.seated);
         let now = Instant::now();
         scene.update_poses(&mut world, Vec3::ZERO, now);
-        let eyes = scene.eyes_world(&world, &owner, now).unwrap();
+        let eyes = scene.joint_world(&world, &owner, "mEyeLeft", now).unwrap();
         let mut settings = CameraSettings {
             hover_affects_camera: true,
             ..Default::default()
@@ -8254,6 +9441,7 @@ mod tests {
             build_mode: false,
             edit_tracking: None,
             eye_offset: scene.eyes_offset(&world, &owner),
+            eye_midpoint: scene.eyes_midpoint_offset(&world, &owner),
             follow_joint_offset: scene.joint_offset(&world, &owner, "mHead"),
             head_offset: scene.head_offset(&world, &owner),
             draw_distance: 128.0,
@@ -9219,6 +10407,7 @@ mod tests {
             planes: view.planes,
             eye,
             draw_distance: ctx.draw_distance,
+            edge: [0.0; 2],
             shadow_distance: ctx.shadow_distance,
             reflection_distance: ctx.reflection_distance,
             pixel_scale: view.screen_height / view.tan_half_fov,

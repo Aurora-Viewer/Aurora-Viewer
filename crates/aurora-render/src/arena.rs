@@ -799,6 +799,17 @@ impl RecordStore {
         }
     }
 
+    /// A record's part in a change of its object's level of detail
+    /// (`DrawRecord::lod_fade`), uploaded only when it changes.
+    pub fn set_lod_fade(&mut self, id: u32, value: u32) {
+        if let Some(slot) = self.mirror.get_mut(id as usize)
+            && slot.identity[3] != value
+        {
+            slot.identity[3] = value;
+            self.mark(id as usize);
+        }
+    }
+
     /// Bodies and world attachments share one finite portal opening.
     pub fn set_portal_clip(&mut self, id: u32, clip: Option<crate::PortalClip>) {
         if let Some(slot) = self.mirror.get_mut(id as usize) {

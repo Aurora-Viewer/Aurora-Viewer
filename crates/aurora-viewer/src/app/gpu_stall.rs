@@ -18,6 +18,13 @@
 //! thread's stack goes to the crash session, so a session closed now is
 //! reported as "GPU not responding" and the next start offers the safe
 //! graphics. When frames come again the box goes away by itself.
+//! The notice counts only the time outside the render thread's setup
+//! (`Renderer::stalled_outside_setup`): NVIDIA's DLSS start after a driver
+//! update rebuilds its cache for seconds in one frame, on a card that
+//! answers, and showed this notice on a tester's PC. The records count the
+//! whole hold, naming the setup in it ([`setup_note`]), from 6 s of it: a
+//! viewer closed or ended from outside during a setup that hangs offers the
+//! safe graphics at the next start.
 //! The Legacy Viewer has no such notice: its LLWatchdog
 //! (indra/llcommon/llwatchdog.cpp) ends a viewer whose main loop stops,
 //! which only happens here if the main thread itself is stuck.
@@ -58,6 +65,8 @@ struct Notice {
 pub(super) struct GpuStall {
     /// The stall has been noted (log, crash session).
     noted: bool,
+    /// The notice of this stall has been due (log, crash session again).
+    notice_noted: bool,
     notice: Option<Notice>,
     /// When the user last chose to keep waiting.
     waited_at: Option<Instant>,
@@ -75,7 +84,41 @@ fn notice_due(stalled: Duration, shown: bool, waited_at: Option<Instant>, now: I
     !shown && stalled >= NOTICE_AFTER && waited_at.is_none_or(|at| now.duration_since(at) >= NOTICE_AGAIN)
 }
 
+/// What a frame of a hold does, from the whole hold `held` and its part
+/// `stalled` outside setup.
+#[derive(Debug, PartialEq, Eq)]
+struct Due {
+    /// Record the stall: after [`NOTICE_AFTER`] of `held`, once per stall.
+    record: bool,
+    /// Note the notice as due: after as long of `stalled`, once per stall.
+    notice: bool,
+    /// Show the box ([`notice_due`], on `stalled` too).
+    show: bool,
+}
+
+fn due(held: Duration, stalled: Duration, stall: &GpuStall, now: Instant) -> Due {
+    Due {
+        record: !stall.noted && held >= NOTICE_AFTER,
+        notice: !stall.notice_noted && stalled >= NOTICE_AFTER,
+        show: notice_due(stalled, stall.notice.is_some(), stall.waited_at, now),
+    }
+}
+
 impl App {
+    /// The state at a loss that begins a run of losses, for the report: a
+    /// recovery notes its new renderer after it, the safe graphics level
+    /// included (#2968). With no state noted yet, an earlier run's goes, so
+    /// the report never names it for this loss.
+    pub(super) fn note_state_at_loss(&self, now: Instant) {
+        if !super::gpu_recovery::begins_run(&self.gpu_losses, now) {
+            return;
+        }
+        match self.crash_kept.state() {
+            Some(state) => crate::crash::note_state_at_loss(state),
+            None => crate::crash::forget_state_at_loss(),
+        }
+    }
+
     /// Each frame, after the renderer was asked for one.
     pub(super) fn gpu_stall_frame(&mut self, renderer: &aurora_render::Renderer) {
         let now = Instant::now();
@@ -84,6 +127,7 @@ impl App {
         // once per loss, whether it is recovered or closes the viewer
         if renderer.device_lost() && !self.gpu_stall.lost {
             crate::crash::open_files_at_loss();
+            self.note_state_at_loss(now);
         }
         if renderer.device_lost() && recovers && !self.gpu_stall.lost {
             crate::crash::gpu_loss_snapshot();
@@ -124,22 +168,41 @@ impl App {
             }
             return;
         }
+        // the whole hold, setup included, is how long the window has gone
+        // without a frame
         match renderer.stalled_for() {
-            Some(stalled) => {
-                if !stall.noted && stalled >= NOTICE_AFTER {
+            Some(held) => {
+                // what the notice counts: the hold outside setup, none
+                // before 2 s of it
+                let stalled = renderer.stalled_outside_setup().unwrap_or(Duration::ZERO);
+                // recorded after 6 s of the whole hold, setup included: a
+                // viewer ended from outside during a setup that hangs (the
+                // task manager, a power cut) still offers the safe graphics
+                // at the next start; recorded again when the notice is
+                // due, with the setup the hold has by then
+                let Due {
+                    record,
+                    notice,
+                    show: box_due,
+                } = due(held, stalled, stall, now);
+                if record || notice {
                     stall.noted = true;
+                    stall.notice_noted |= notice;
                     log::warn!(
-                        "the graphics card has not finished a frame for {} s: notice shown",
-                        stalled.as_secs()
+                        "the graphics card has not finished a frame for {} s ({} s outside setup): {}",
+                        held.as_secs(),
+                        stalled.as_secs(),
+                        if notice { "notice shown" } else { "recorded, no notice in setup" }
                     );
-                    crate::crash::gpu_stalled(stalled.as_secs());
+                    crate::crash::gpu_stalled(held.as_secs(), setup_note(renderer).as_deref(), renderer.info.software.is_some());
                 }
-                if notice_due(stalled, stall.notice.is_some(), stall.waited_at, now) {
-                    let (title, body) = text(stalled.as_secs());
+                if box_due {
+                    let (title, body) = text(held.as_secs(), self.options_ui.gpu_software.as_ref());
                     stall.notice = show(title, body, true);
                 }
             }
             None => {
+                stall.notice_noted = false;
                 if std::mem::take(&mut stall.noted) {
                     log::warn!("the graphics card answered again");
                     crate::crash::gpu_answered();
@@ -180,12 +243,26 @@ impl App {
     }
 }
 
-/// The box's title and text.
-pub(super) fn text(seconds: u64) -> (String, String) {
-    (
-        aurora_i18n::tr!("app-gpu-stall-title").to_string(),
-        aurora_i18n::tr!("app-gpu-stall", seconds = seconds.to_string()).to_string(),
-    )
+/// The box's title and text. On a software renderer (#3740) no graphics
+/// card hangs: the processor draws every image, and a busy scene takes it
+/// seconds, so the box says that rather than asking for a new driver. One
+/// asked for shows no login card: the box says how to undo the choice.
+pub(super) fn text(seconds: u64, software: Option<&aurora_render::adapter_choice::Software>) -> (String, String) {
+    let seconds = seconds.to_string();
+    match software {
+        Some(aurora_render::adapter_choice::Software::Chosen) => (
+            aurora_i18n::tr!("app-gpu-stall-software-title").to_string(),
+            aurora_i18n::tr!("app-gpu-stall-software-chosen", seconds = seconds).to_string(),
+        ),
+        Some(_) => (
+            aurora_i18n::tr!("app-gpu-stall-software-title").to_string(),
+            aurora_i18n::tr!("app-gpu-stall-software", seconds = seconds).to_string(),
+        ),
+        None => (
+            aurora_i18n::tr!("app-gpu-stall-title").to_string(),
+            aurora_i18n::tr!("app-gpu-stall", seconds = seconds).to_string(),
+        ),
+    }
 }
 
 /// The device loss box's title and text.
@@ -234,6 +311,15 @@ fn show(title: String, body: String, ask: bool) -> Option<Notice> {
             None
         }
     }
+}
+
+/// The render thread's setup inside the frame held now, for the stall's
+/// records (`gpu-stall.txt`'s second line), or `None` without any.
+pub(super) fn setup_note(renderer: &aurora_render::Renderer) -> Option<String> {
+    renderer.stall_setup().map(|(setup, running)| match running {
+        Some(what) => format!("{} s of it, {what} still running", setup.as_secs()),
+        None => format!("{} s of it, all over", setup.as_secs()),
+    })
 }
 
 /// The GPU answered again: the box closes as if "keep waiting" was chosen.
@@ -473,6 +559,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_hold_in_setup_is_recorded_at_6_s_and_its_notice_waits_for_6_s_outside() {
+        let s = Duration::from_secs;
+        let now = Instant::now();
+        let step = |held, stalled, noted, notice_noted| {
+            let stall = GpuStall {
+                noted,
+                notice_noted,
+                ..GpuStall::default()
+            };
+            let Due { record, notice, show } = due(held, stalled, &stall, now);
+            (record, notice, show)
+        };
+        // a stall with no setup: all at 6 s, as before
+        assert_eq!(step(s(5), s(5), false, false), (false, false, false));
+        assert_eq!(step(s(6), s(6), false, false), (true, true, true));
+        // 7 s held, 6 of them in setup: recorded, no box
+        assert_eq!(step(s(7), s(1), false, false), (true, false, false));
+        // 30 s held, all in setup: no box (the whole hold would show it)
+        assert_eq!(step(s(30), Duration::ZERO, true, false), (false, false, false));
+        assert_eq!(step(s(20), s(5), true, false), (false, false, false));
+        // 6 s outside setup: the box, its line once
+        assert_eq!(step(s(66), s(6), true, false), (false, true, true));
+        assert_eq!(step(s(70), s(10), true, true), (false, false, true));
+    }
+
+    #[test]
     fn the_notice_waits_for_a_real_stall_and_for_the_user_s_patience() {
         let now = Instant::now();
         assert!(!notice_due(Duration::from_secs(3), false, None, now));
@@ -485,10 +597,21 @@ mod tests {
 
     #[test]
     fn the_text_says_how_long_and_what_to_try() {
-        let (title, body) = text(12);
+        use aurora_render::adapter_choice::Software;
+        let (title, body) = text(12, None);
         assert!(!title.is_empty());
         assert!(body.contains("12"));
         assert!(body.lines().count() >= 5, "{body}");
+        // a software renderer: its own words, not the driver advice
+        let (soft_title, soft) = text(12, Some(&Software::NoGpu { asked: None }));
+        assert_ne!(soft_title, title);
+        assert!(soft.contains("12") && soft != body);
+        assert!(soft.lines().count() >= 5, "{soft}");
+        // one asked for: no login card to point at, how to undo the choice
+        let (chosen_title, chosen) = text(12, Some(&Software::Chosen));
+        assert_eq!(chosen_title, soft_title);
+        assert!(chosen.contains("12") && chosen != soft && chosen.contains("AURORA_GPU"));
+        assert!(chosen.lines().count() >= 5, "{chosen}");
     }
 
     #[test]

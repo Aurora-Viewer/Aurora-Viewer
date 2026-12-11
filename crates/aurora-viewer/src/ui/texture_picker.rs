@@ -1346,7 +1346,11 @@ impl TexturePicker {
             } else {
                 aurora_i18n::tr!("ui-texture-picker-live-preview-texture")
             };
-            ui.add(egui::Label::new(RichText::new(text).size(13.0).color(p.ink)).wrap());
+            ui.add(
+                egui::Label::new(RichText::new(text).size(13.0).color(p.ink))
+                    .wrap()
+                    .selectable(true),
+            );
             ui.add_space(8.0);
             widgets::checkbox(
                 ui,
@@ -1890,11 +1894,14 @@ pub(crate) mod tests {
     #[test]
     fn a_copy_and_transfer_drop_target_takes_only_such_textures() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(0xa9e7);
+        world.inventory.owner = world.agent_id;
         let (copy_only, open) = (Uuid::from_u128(0xd011), Uuid::from_u128(0xd012));
         for (item, mask) in [(copy_only, actions::COPY), (open, actions::COPY | actions::TRANSFER)] {
             world.inventory.items.insert(
                 item,
                 aurora_net::inventory::InvItem {
+                    owner: Uuid::from_u128(0xa9e7),
                     id: item,
                     asset_id: Uuid::from_u128(item.as_u128() + 0x100),
                     asset_type: 0,
@@ -2037,6 +2044,8 @@ pub(crate) mod tests {
         for mode in 0..3 {
             let mut ui = PickerUi::new();
             let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+            world.agent_id = Uuid::from_u128(0xa9e7);
+            world.inventory.owner = world.agent_id;
             let mut picker = TexturePicker::default();
             let original = Uuid::from_u128(70);
             let asset = Uuid::from_u128(71);
@@ -2044,6 +2053,7 @@ pub(crate) mod tests {
             world.inventory.items.insert(
                 item,
                 aurora_net::inventory::InvItem {
+                    owner: Uuid::from_u128(0xa9e7),
                     id: item,
                     asset_id: asset,
                     inv_type: if mode == 2 { INV_MATERIAL } else { INV_TEXTURE },
@@ -2094,6 +2104,7 @@ pub(crate) mod tests {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
         let agent = Uuid::from_u128(0xd0);
         world.agent_id = agent;
+        world.inventory.owner = world.agent_id;
         let (original, asset) = (Uuid::from_u128(93), Uuid::from_u128(94));
         let (restricted, taken) = (Uuid::from_u128(95), Uuid::from_u128(96));
         let texture = |id: Uuid, owner_mask: u32| aurora_net::inventory::InvItem {
@@ -2523,6 +2534,7 @@ pub(crate) mod tests {
         // "okignore"; only for a build picker (the caller's setting).
         let mut ui = PickerUi::new();
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(0xa9e7);
         let root = Uuid::from_u128(1);
         world.inventory.root = root;
         let items = [
@@ -2924,6 +2936,7 @@ pub(crate) mod tests {
     fn texture_uuid_uses_the_shared_asset_rule_and_resolves_links() {
         let mut inv = Inventory::default();
         let agent = Uuid::from_u128(91);
+        inv.owner = agent;
         let item = Uuid::from_u128(92);
         let link = Uuid::from_u128(93);
         let asset = Uuid::from_u128(96);
@@ -2941,6 +2954,7 @@ pub(crate) mod tests {
         inv.items.insert(
             link,
             aurora_net::inventory::InvItem {
+                owner: agent,
                 id: link,
                 asset_type: 24,
                 asset_id: item,
@@ -2957,7 +2971,7 @@ pub(crate) mod tests {
         let original = inv.items.get_mut(&item).unwrap();
         original.owner_mask = full;
         original.owner = Uuid::from_u128(94);
-        assert!(actions::asset_uuid_shown(&inv, asset));
+        assert!(!actions::asset_uuid_shown(&inv, asset), "someone else's item");
         inv.items.get_mut(&item).unwrap().everyone_mask = full;
         assert!(actions::asset_uuid_shown(&inv, asset));
         inv.items.remove(&item);
@@ -2988,8 +3002,11 @@ pub(crate) mod tests {
     #[test]
     fn texture_uuid_refreshes_permissions_without_applying_or_replacing_the_selection() {
         let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        world.agent_id = Uuid::from_u128(0xa9e7);
+        world.inventory.owner = world.agent_id;
         let asset = Uuid::from_u128(0x1943);
         let mut item = aurora_net::inventory::InvItem {
+            owner: Uuid::from_u128(0xa9e7),
             id: Uuid::from_u128(0x1944),
             asset_id: asset,
             owner_mask: actions::FULL,
@@ -3109,19 +3126,24 @@ pub(crate) mod tests {
 
     #[test]
     fn inventory_links_resolve_assets_and_a_null_material_is_blank() {
-        let mut inv = Inventory::default();
+        let mut inv = Inventory {
+            owner: Uuid::from_u128(0xa9e7),
+            ..Default::default()
+        };
         let texture = Uuid::from_u128(1);
         let asset = Uuid::from_u128(2);
         let link = Uuid::from_u128(3);
         let material = Uuid::from_u128(4);
         for item in [
             aurora_net::inventory::InvItem {
+                owner: Uuid::from_u128(0xa9e7),
                 id: texture,
                 asset_id: asset,
                 inv_type: INV_TEXTURE,
                 ..Default::default()
             },
             aurora_net::inventory::InvItem {
+                owner: Uuid::from_u128(0xa9e7),
                 id: link,
                 asset_id: texture,
                 asset_type: 24,
@@ -3129,6 +3151,7 @@ pub(crate) mod tests {
                 ..Default::default()
             },
             aurora_net::inventory::InvItem {
+                owner: Uuid::from_u128(0xa9e7),
                 id: material,
                 inv_type: INV_MATERIAL,
                 ..Default::default()
@@ -3236,6 +3259,8 @@ pub(crate) mod tests {
                 for key in [Some(egui::Key::Delete), Some(egui::Key::Backspace), None] {
                     let mut ui = PickerUi::new();
                     let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+                    world.agent_id = Uuid::from_u128(0xa9e7);
+                    world.inventory.owner = world.agent_id;
                     world.inventory.root = Uuid::from_u128(1);
                     let parent = if source == 2 { 3 } else { 1 };
                     world.inventory.created_folders(
@@ -3263,6 +3288,7 @@ pub(crate) mod tests {
                     world.inventory.add_items(
                         (0..100)
                             .map(|i| aurora_net::inventory::InvItem {
+                                owner: Uuid::from_u128(0xa9e7),
                                 id: Uuid::from_u128(100 + i),
                                 asset_id: Uuid::from_u128(1000 + i),
                                 parent: Uuid::from_u128(6),

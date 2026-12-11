@@ -1425,6 +1425,7 @@ mod tests {
     #[test]
     fn a_sculpt_map_the_agent_cannot_copy_is_copied_as_the_default_one() {
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = uuid::Uuid::from_u128(0x5c00);
         let map = uuid::Uuid::from_u128(0x5c01);
         let sculpt = Some(SculptParams {
             texture: map,

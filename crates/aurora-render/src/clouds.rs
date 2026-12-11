@@ -185,9 +185,13 @@ impl Params {
             haze: f.fog_color,
             haze_km: HAZE_KM,
             camera_km: [(origin_m[0] + cam.x as f64) / 1000.0, (origin_m[1] + cam.y as f64) / 1000.0],
+            // The map's y runs north and the density's y runs south, as v
+            // does on the flat layer (`fs_cloud_weather`): its scroll
+            // moves the clouds north for a positive Y, as in the Second Life
+            // viewer (#6068).
             pattern_km: [
                 s.cloud_pos_density1.x as f64 * tile as f64,
-                s.cloud_pos_density1.y as f64 * tile as f64,
+                -(s.cloud_pos_density1.y as f64) * tile as f64,
             ],
             layer: layer_km(kind),
             kind,

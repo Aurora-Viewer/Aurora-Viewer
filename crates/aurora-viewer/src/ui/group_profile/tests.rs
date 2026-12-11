@@ -1431,6 +1431,7 @@ fn a_copy_carries_the_attachment_only_with_copy_and_transfer() {
     use crate::world::inventory::actions::{COPY, MODIFY, TRANSFER};
     use aurora_net::inventory::InvItem;
     let mut world = world(true, MEMBER | powers::NOTICES_SEND);
+    world.inventory.owner = DEMO_AGENT;
     let cases = [
         (COPY | MODIFY | TRANSFER, true),
         (COPY | TRANSFER, true),

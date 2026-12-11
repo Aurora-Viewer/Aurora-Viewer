@@ -587,6 +587,10 @@ pub fn path(inv: &Inventory, id: Uuid) -> String {
 /// with two outfits, a "Beach" group with one and a "Night" subgroup with
 /// one, and an empty "Spring" group, beside the four demo outfits.
 pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let Some(my) = my_outfits(inv) else {
         return;
     };
@@ -642,6 +646,10 @@ pub fn seed_demo(inv: &mut Inventory, agent: Uuid) {
 /// and an empty group beside them (#5488); and a group holding a loose
 /// notecard, which cannot move.
 pub fn seed_demo_deep(inv: &mut Inventory, agent: Uuid) {
+    // the agent's inventory, as the login gives it
+    if inv.owner.is_nil() {
+        inv.owner = agent;
+    }
     let Some(my) = my_outfits(inv) else {
         return;
     };
