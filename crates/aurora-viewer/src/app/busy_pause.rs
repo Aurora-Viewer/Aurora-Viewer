@@ -73,6 +73,18 @@ impl BusyPause {
     }
 }
 
+/// What the log says when the pause starts. The card is only called busy
+/// with another program while the viewer's own memory is within its budget:
+/// over it, the slow frames may be the viewer's own spill into system
+/// memory (`Textures::memory_over_budget`).
+fn pause_warning(gpu_ms: f32, over_budget: bool) -> String {
+    if over_budget {
+        format!("render paused behind: the GPU frames take {gpu_ms:.0} ms while the video memory is over its budget")
+    } else {
+        format!("render paused behind: the GPU frames take {gpu_ms:.0} ms, the card is busy with another program")
+    }
+}
+
 /// `AURORA_DEMO_BUSY_PAUSE=<frame>`: from that frame on, the window counts
 /// as behind with slow GPU frames, until it gets the focus (a click), to
 /// see the pause, its notice and its title without a second program.
@@ -101,8 +113,8 @@ impl App {
         if self.busy_pause.update(behind, allowed, gpu_ms) {
             if self.busy_pause.paused() {
                 log::warn!(
-                    "render paused behind: the GPU frames take {:.0} ms, the card is busy with another program",
-                    gpu_ms.unwrap_or_default()
+                    "{}",
+                    pause_warning(gpu_ms.unwrap_or_default(), self.scene.textures.memory_over_budget())
                 );
             } else {
                 log::info!("render resumed");
@@ -221,5 +233,17 @@ mod tests {
         b.update(true, true, Some(902.0));
         assert!(b.paused());
         assert!(b.update(true, false, None), "a photo started behind: drawn again");
+    }
+
+    #[test]
+    fn the_warning_blames_another_program_only_while_the_memory_is_within_budget() {
+        let within = pause_warning(400.0, false);
+        assert_eq!(
+            within,
+            "render paused behind: the GPU frames take 400 ms, the card is busy with another program"
+        );
+        let over = pause_warning(400.0, true);
+        assert!(over.contains("400 ms") && over.contains("over its budget"));
+        assert!(!over.contains("another program"));
     }
 }
