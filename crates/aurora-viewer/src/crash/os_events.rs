@@ -109,7 +109,12 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
         return;
     };
     let since = unix.saturating_sub(120);
-    let until = unix.saturating_add(300);
+    // A system started after the last sign of life: the session ran in the
+    // boot before, and its lines end there. Read past the new boot, the
+    // query's newest 1,000 lines would be that boot's start-up alone.
+    let boot = sysinfo::System::boot_time();
+    let restarted = (boot > unix).then_some(boot);
+    let until = query_until(unix, restarted);
     let since_arg = format!("@{since}");
     let until_arg = format!("@{until}");
     let deadline = Instant::now() + COLLECTION_BUDGET;
@@ -128,22 +133,13 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
         ]),
         deadline,
     );
-    // A system started after the last sign of life: the session ran in the
-    // boot before, and a kill line of this boot is another process's.
-    let boot = sysinfo::System::boot_time();
-    let kills_before = if boot > unix { boot } else { u64::MAX };
     // dmesg too when journalctl cannot start: a system without systemd.
     let journal = result.ok().filter(|output| output.status.success());
     let capped;
     let (lines, records_capped) = if let Some(output) = journal {
         capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
         let text = String::from_utf8_lossy(&output.stdout);
-        note_oom_kill(
-            dir,
-            text.lines()
-                .filter(|line| journal_unix(line).is_some_and(|time| time < kills_before)),
-            pid,
-        );
+        note_oom_kill(dir, before_boot(&text, restarted), pid);
         parse_journal(&text)
     } else {
         let fallback = output_before(std::process::Command::new("dmesg").args(["--time-format=raw"]), deadline);
@@ -158,7 +154,7 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
         capped = fallback.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
         let text = String::from_utf8_lossy(&fallback.stdout);
         // dmesg holds this boot only.
-        if kills_before == u64::MAX {
+        if restarted.is_none() {
             note_oom_kill(dir, dmesg_in_window(&text, boot, since, until), pid);
         }
         parse_dmesg(&text, boot, since, until)
@@ -456,6 +452,22 @@ fn journal_unix(line: &str) -> Option<u64> {
     line.split(['.', ' ']).next()?.parse().ok()
 }
 
+/// The end of the kernel query: 300 s after the last sign of life, or the
+/// start of the next boot when the system started again before that.
+#[cfg(target_os = "linux")]
+fn query_until(unix: u64, restarted: Option<u64>) -> u64 {
+    let until = unix.saturating_add(300);
+    restarted.map_or(until, |boot| until.min(boot))
+}
+
+/// The journal lines of the session's boot: a kill line dated in the next
+/// boot (the query ends on its whole second) is another process's.
+#[cfg(target_os = "linux")]
+fn before_boot(text: &str, restarted: Option<u64>) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter(move |line| journal_unix(line).is_some_and(|time| restarted.is_none_or(|boot| time < boot)))
+}
+
 /// The `dmesg --time-format=raw` lines dated inside the window.
 #[cfg(target_os = "linux")]
 fn dmesg_in_window(text: &str, boot: u64, since: u64, until: u64) -> impl Iterator<Item = &str> {
@@ -542,6 +554,21 @@ mod tests {
         // The journal's time, which keeps a later boot's kill out.
         assert_eq!(journal_unix(&global), Some(1_765_480_000));
         assert_eq!(journal_unix("noise"), None);
+    }
+
+    #[test]
+    fn a_restart_ends_the_query_and_keeps_the_next_boot_out() {
+        assert_eq!(query_until(1_000, None), 1_300);
+        assert_eq!(query_until(1_000, Some(1_060)), 1_060);
+        assert_eq!(query_until(1_000, Some(5_000)), 1_300);
+        let text = "1059.9 host kernel: Out of memory: Killed process 9 (x)\n\
+                    1060.2 host kernel: Out of memory: Killed process 9 (y)\n\
+                    not dated";
+        assert_eq!(
+            before_boot(text, Some(1_060)).collect::<Vec<_>>(),
+            ["1059.9 host kernel: Out of memory: Killed process 9 (x)"]
+        );
+        assert_eq!(before_boot(text, None).count(), 2);
     }
 
     #[test]

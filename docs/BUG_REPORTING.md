@@ -104,8 +104,8 @@ What each part tells the one who fixes it:
   `0xC00000FD` a stack overflow.
 - **End of session**, when the watcher did not see it (it stopped with the
   viewer): the duration then comes from the last sign of life (`alive.txt`,
-  every 5 s), and a system start right after it (Windows, or Linux from the
-  kernel's boot time) says the system went down (system crash, power loss). A shutdown or restart of Windows itself is
+  every 5 s), and a Windows start right after it says the system went down
+  (system crash, power loss). A shutdown or restart of Windows itself is
   heard by the watcher and never reported. On Linux, a viewer stopped by
   SIGTERM, SIGHUP or SIGINT (log out, shutdown, a closed terminal, Ctrl+C)
   is not reported either. Nor is a new version that an update's helper
@@ -118,9 +118,10 @@ What each part tells the one who fixes it:
   makes it read "seen in the kernel log: the out-of-memory killer ended the
   viewer", "at its memory limit (control group)" when the kernel names one;
   a line of a later boot is not the session's, and the kernel line stays
-  local. No such line says nothing: the journal may be unreadable, the line
-  past the query's limit or window, the viewer in a container with its own
-  process numbers, and systemd-oomd's kills are not kernel lines.
+  local. No such line says nothing: the journal may be unreadable to the
+  user, the line pushed out by 1,000 later kernel lines or outside the
+  window, the viewer in a container with its own process numbers, and
+  systemd-oomd's kills are not kernel lines.
 - **Window**: answering until the end, or not answering for the last N s.
   A window that came out of a freeze in the last 60 s reads "answering
   again M s before the end, after not answering for about N s": Windows

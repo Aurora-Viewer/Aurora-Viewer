@@ -1059,16 +1059,17 @@ pub(crate) fn state_value(value: &str) -> Option<String> {
     ok.then(|| value.to_owned())
 }
 
-/// What a missing watcher's word means. Off Windows no watcher outlives the
-/// viewer (crash/native.rs): the words the crash triage keys on stay ("started
-/// again right after", "stopped together"), the system is not named.
+/// What a missing watcher's word means. Only Windows gives a boot time
+/// (crash/native.rs). Off Windows no watcher outlives the viewer: the words
+/// the crash triage keys on stay ("stopped together"), the system is not
+/// named.
 fn unseen_end(tick: Option<u64>, boot_unix: Option<u64>, windows: bool) -> &'static str {
-    let restarted = matches!((tick, boot_unix), (Some(tick), Some(boot)) if boot > tick && boot - tick <= RESTART_WINDOW);
-    match (restarted, windows) {
-        (true, true) => "not seen: Windows started again right after (system crash, power loss or forced restart)",
-        (true, false) => "not seen: the system started again right after (system crash, power loss or forced restart)",
-        (false, true) => "not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped)",
-        (false, false) => "not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped)",
+    match (tick, boot_unix) {
+        (Some(tick), Some(boot)) if boot > tick && boot - tick <= RESTART_WINDOW => {
+            "not seen: Windows started again right after (system crash, power loss or forced restart)"
+        }
+        _ if windows => "not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped)",
+        _ => "not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped)",
     }
 }
 
@@ -2291,12 +2292,7 @@ mod tests {
                 .to_owned()
         };
         // Kept words the crash triage groups by, and no Windows.
-        let body = build_at(&record, &dir, Some(1600)).body;
-        assert_eq!(
-            end(&body),
-            "| End of session | not seen: the system started again right after (system crash, power loss or forced restart) |"
-        );
-        let body = build_at(&record, &dir, Some(90_000)).body;
+        let body = build_at(&record, &dir, None).body;
         assert_eq!(
             end(&body),
             "| End of session | not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped) |"
@@ -2304,7 +2300,7 @@ mod tests {
         // The kernel's kill line: a fixed text, never the line's name, user or sizes.
         let line = "1765480000.123456 host kernel: Out of memory: Killed process 4242 (aurora-viewer) total-vm:40000000kB, anon-rss:30000000kB, file-rss:0kB, shmem-rss:0kB, UID:1000 pgtables:90000kB oom_score_adj:0";
         std::fs::write(dir.join(super::super::os_events::OOM_KILL), line).unwrap();
-        let body = build_at(&record, &dir, Some(1600)).body;
+        let body = build_at(&record, &dir, None).body;
         assert_eq!(
             end(&body),
             "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |"
@@ -2319,12 +2315,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            end(&build_at(&record, &dir, Some(90_000)).body),
+            end(&build_at(&record, &dir, None).body),
             "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group) |"
         );
         // A session that told its end keeps its own word.
         std::fs::write(dir.join("stopped-unix.txt"), "1510").unwrap();
-        assert!(!build_at(&record, &dir, Some(90_000)).body.contains("End of session"));
+        assert!(!build_at(&record, &dir, None).body.contains("End of session"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
