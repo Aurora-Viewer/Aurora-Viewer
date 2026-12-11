@@ -2771,6 +2771,12 @@ pub(crate) struct EmoteName<'a> {
     /// The name's own colour (a plain text line gives it the senders'
     /// colour, `plain.rs`); None: the action's.
     pub color: Option<Color32>,
+    /// The name's own style, added to the action's (a plain text line gives
+    /// it a moderator's name style, FSModNameStyle); None: the action's.
+    pub emphasis: Option<super::fonts::TextEmphasis>,
+    /// Underlined under the pointer when it is a link, as a plain text
+    /// line's names are (FSChatHistory's "UNDERLINE" hover style).
+    pub underline: bool,
 }
 
 /// An emote's action with its sender's name before it, a link like the
@@ -2846,11 +2852,22 @@ fn emote_name(
         pieces.push((m, mark.map(|mark| mark.wash)));
     }
     pieces.push((at..emote.name.len(), None));
+    let emphasis = emote.emphasis.map_or(emphasis, |own| super::fonts::TextEmphasis {
+        italics: emphasis.italics || own.italics,
+        strong: emphasis.strong || own.strong,
+    });
+    let color = emote.color.unwrap_or(color);
+    let underline = |ui: &egui::Ui, r: &egui::Response| {
+        if emote.underline && r.hovered() {
+            ui.painter()
+                .hline(r.rect.x_range(), r.rect.bottom() - 1.0, egui::Stroke::new(1.0, color));
+        }
+    };
     for (range, wash) in pieces {
         if range.is_empty() {
             continue;
         }
-        let mut text = emphasis.rich_text(ui.ctx(), &emote.name[range], size, emote.color.unwrap_or(color));
+        let mut text = emphasis.rich_text(ui.ctx(), &emote.name[range], size, color);
         if let Some(wash) = wash {
             text = text.background_color(wash);
         }
@@ -2860,10 +2877,12 @@ fn emote_name(
             }
             Some(SenderLink::Object(_)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
+                underline(ui, &r);
                 line_object_sender(r, p, world, emote.line, emote.menu);
             }
             Some(SenderLink::Resident(id)) => {
                 let r = select::label_with_sense(ui, text.into(), egui::Sense::click());
+                underline(ui, &r);
                 line_name_menu(&r, p, world, id, emote.names, emote.line, emote.menu);
                 if r.on_hover_cursor(egui::CursorIcon::PointingHand)
                     .on_hover_text(aurora_i18n::tr!("common-view-profile"))
@@ -4050,8 +4069,10 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
             text_left: 26.0,
             time_column: None,
         };
-        // (the header strips always show the time)
-        object_row::draw(ui, env, line, mark, place, true);
+        // the header strips always show the time; the plain text lines
+        // show it as the conversation's "Show time" says, theirs included
+        let times = env.plain.is_none_or(|look| look.times);
+        object_row::draw(ui, env, line, mark, place, times);
         return;
     }
     if let Some(look) = env.plain {
@@ -4201,6 +4222,8 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                             names: env.names,
                             menu: env.menu,
                             color: None,
+                            emphasis: None,
+                            underline: false,
                         },
                         &action,
                         size,
@@ -8592,21 +8615,22 @@ mod tests {
         // one time for every line and the expected stamp: a minute that
         // turns between them would change the text
         let t = std::time::SystemTime::now();
-        let lines = |plain: bool| {
+        let lines = |plain: bool, times: bool| {
             let mut frames = Frames::new();
             let p = crate::theme::Theme::default().palette();
             let icons = crate::ui::icons::Icons::load(&frames.ctx, None);
             let mut emoji = crate::ui::emoji::Emoji::load();
             let pics = HashMap::new();
             let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
-            for (text, kind) in [
-                ("hello there", ChatKind::Local(ChatType::Normal)),
-                ("/me waves", ChatKind::Local(ChatType::Normal)),
-                ("Jane Doe is online.", ChatKind::System),
+            for (from, text, kind) in [
+                ("Jane", "hello there", ChatKind::Local(ChatType::Normal)),
+                ("Jane", "/me waves", ChatKind::Local(ChatType::Normal)),
+                ("Jane", "Jane Doe is online.", ChatKind::System),
+                ("", "nameless words", ChatKind::Local(ChatType::Normal)),
             ] {
                 world.chat.push_back(crate::world::ChatLine {
                     time: t,
-                    from: "Jane".into(),
+                    from: from.into(),
                     text: text.into(),
                     kind,
                     source: uuid::Uuid::from_u128(0xA),
@@ -8622,7 +8646,7 @@ mod tests {
             let mut st = ChatUi {
                 style: crate::settings::ChatStyle::Legacy,
                 plain_text: plain,
-                timestamps_nearby: true,
+                timestamps_nearby: times,
                 ..ChatUi::default()
             };
             let mut contacts = crate::ui::contacts::ContactsUi::default();
@@ -8652,7 +8676,7 @@ mod tests {
             texts
         };
         let sources = |texts: &[crate::ui::widgets::elide_tests::Text]| texts.iter().map(|t| t.source.clone()).collect::<Vec<_>>();
-        let texts = lines(true);
+        let texts = lines(true, true);
         let stamp = format!("[{}] ", hhmm(t));
         let row = |source: &str| painted(&texts, source).rect.center().y;
         let text = row("hello there");
@@ -8674,8 +8698,20 @@ mod tests {
         assert!(row(" waves") > text && row("Jane Doe is online.") > row(" waves"));
         // no header strip: the next line follows right under the first one
         assert!(row(" waves") - text < 24.0, "{:?}", sources(&texts));
+        // a line with no name has no colon before its text
+        let nameless = row("nameless words");
+        assert!(
+            !texts.iter().any(|t| t.source == ":" && (t.rect.center().y - nameless).abs() < 2.0),
+            "{:?}",
+            sources(&texts)
+        );
+        // "Show time" off: the lines start with their names
+        let texts = lines(true, false);
+        assert!(!texts.iter().any(|t| t.source == stamp), "{:?}", sources(&texts));
+        let name = painted(&texts, "Jane");
+        assert!((name.rect.center().y - painted(&texts, "hello there").rect.center().y).abs() < 2.0);
         // the header strips: the name above its text
-        let texts = lines(false);
+        let texts = lines(false, true);
         let name = painted(&texts, "Jane");
         assert!(
             name.rect.center().y < painted(&texts, "hello there").rect.top(),

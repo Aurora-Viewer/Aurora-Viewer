@@ -348,6 +348,8 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::world::Ch
                                 names: env.names,
                                 menu: env.menu,
                                 color: None,
+                                emphasis: None,
+                                underline: false,
                             },
                             &action,
                             size,

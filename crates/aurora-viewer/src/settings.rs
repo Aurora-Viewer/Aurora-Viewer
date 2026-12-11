@@ -4219,10 +4219,12 @@ impl Settings {
             // it goes off once, and a choice made since stays
             self.pay_contactless = false;
         }
-        if self.settings_version < 52 {
+        if self.settings_version < 52 && self.chat_style == ChatStyle::Legacy {
             // the Lines style's plain text messages (#6086) are on for a
-            // new install, as in Firestorm; an earlier file keeps the header
-            // strips it had, and the Preferences switch turns them on
+            // new install, as in Firestorm; an earlier file that has the
+            // Lines style keeps the header strips it shows, and the
+            // Preferences switch turns them on. A file with another style
+            // never had them, so it takes the new default
             self.conversation_options.plain_text = false;
         }
         if !self.audio.enabled[VOICE_CHANNEL] {
@@ -6824,6 +6826,40 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "pay_contactless": true }));
         assert!(chosen.pay_contactless);
+    }
+
+    /// The Lines style's plain text messages are on for a new install since
+    /// version 52 (#6086): an earlier file with the Lines style keeps its
+    /// header strips, one with another style takes the new default, and a
+    /// choice saved since stays.
+    #[test]
+    fn plain_text_messages_are_on_for_new_installs_only() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert!(Settings::default().sanitized().conversation_options.plain_text);
+        for version in [0, 50, 51] {
+            let lines = read(serde_json::json!({ "settings_version": version, "chat_style": "Legacy" }));
+            assert!(!lines.conversation_options.plain_text, "Lines, version {version}");
+            let saved = read(serde_json::json!({
+                "settings_version": version,
+                "chat_style": "Legacy",
+                "conversation_options": { "plain_text": true },
+            }));
+            assert!(!saved.conversation_options.plain_text, "Lines with the key, version {version}");
+            let other = read(serde_json::json!({ "settings_version": version, "chat_style": "Aurora" }));
+            assert!(other.conversation_options.plain_text, "Aurora, version {version}");
+        }
+        for chosen in [false, true] {
+            let current = read(serde_json::json!({
+                "settings_version": SETTINGS_VERSION,
+                "chat_style": "Legacy",
+                "conversation_options": { "plain_text": chosen },
+            }));
+            assert_eq!(current.conversation_options.plain_text, chosen);
+        }
+        assert_eq!(
+            read(serde_json::json!({ "settings_version": 51 })).settings_version,
+            SETTINGS_VERSION
+        );
     }
 
     /// The one interface scale became two (version 49): the bars start at
