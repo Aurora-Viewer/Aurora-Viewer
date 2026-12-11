@@ -341,6 +341,7 @@ impl Session {
         near: f32,
         rig_mode: crate::stereo_view::RigMode,
         revision: u64,
+        [world_scale, eye_height]: [f32; 2],
     ) -> Result<Option<Eyes>> {
         let mut event_buffer = xr::EventDataBuffer::new();
         loop {
@@ -487,6 +488,7 @@ impl Session {
         }
         let tracked = head_tracked(head.location_flags);
         let anchor = self.anchor.as_mut().ok_or("Invalid desktop anchor")?;
+        anchor.set_view_scale(world_scale, eye_height);
         anchor
             .follow_head(desktop_view, pose(head.pose), rig_mode)
             .ok_or("Invalid moving VR view")?;

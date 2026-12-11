@@ -1032,6 +1032,22 @@ fn slider<T: egui::emath::Numeric>(ui: &mut egui::Ui, v: &mut T, range: std::ops
     .changed()
 }
 
+/// Slider over a wide range of ratios, logarithmic so that each step
+/// multiplies the value by the same amount (0.1× to 10×: 1× in the middle).
+fn slider_log(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
+    ui.spacing_mut().slider_width = SLIDER_W;
+    ui.add(widgets::restricted_number(
+        egui::Slider::new(v, range)
+            .logarithmic(true)
+            .suffix(suffix)
+            .custom_parser(aurora_i18n::parse_number)
+            .fixed_decimals(2)
+            .trailing_fill(true),
+        widgets::TextPolicy::Decimal,
+    ))
+    .changed()
+}
+
 /// Slider of whole values (the Legacy Viewer's decimal_digits="0").
 fn slider_whole(ui: &mut egui::Ui, v: &mut f32, range: std::ops::RangeInclusive<f32>, suffix: &str) -> bool {
     ui.spacing_mut().slider_width = SLIDER_W;

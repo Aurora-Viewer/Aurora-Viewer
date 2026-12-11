@@ -13162,6 +13162,7 @@ impl Backend {
             packet.params.near,
             packet.params.vr_rig,
             packet.params.vr_revision,
+            [packet.settings.vr_world_scale, packet.settings.vr_eye_height],
         );
         let focused = world.session.focused
             && frame
