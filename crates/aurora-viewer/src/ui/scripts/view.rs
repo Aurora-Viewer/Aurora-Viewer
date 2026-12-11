@@ -48,6 +48,9 @@ pub(super) struct Tools {
     pub has_processed: bool,
     pub position: (usize, usize),
     pub scroll_to_cursor: bool,
+    #[cfg(test)]
+    pub(super) overview_rect: Option<egui::Rect>,
+    minimap_cache: Option<(String, bool, u64, Vec<(Option<(usize, usize)>, ColorRole)>)>,
     pub revert: bool,
     pub file_job: Option<files::Job>,
     pub file_snapshot: String,
@@ -256,7 +259,7 @@ pub(super) fn body(
     p: &Palette,
     e: &mut Editor,
     id: Id,
-    settings: &ScriptSettings,
+    settings: &mut ScriptSettings,
     prefs: &mut Panels,
     actions: &mut Vec<Action>,
 ) {
@@ -327,7 +330,7 @@ fn header(
     p: &Palette,
     e: &mut Editor,
     id: Id,
-    settings: &ScriptSettings,
+    settings: &mut ScriptSettings,
     prefs: &mut Panels,
     actions: &mut Vec<Action>,
 ) {
@@ -386,6 +389,10 @@ fn header(
             if icon_button(ui, p, icon, label, enabled(command, e, &ctx, id)) {
                 chosen = Some(command);
             }
+        }
+        if crate::ui::widgets::icon_toggle(ui, p, "map", aurora_i18n::tr!("script-preferences-minimap"), settings.minimap) {
+            settings.minimap = !settings.minimap;
+            actions.push(Action::SettingsChanged);
         }
         if e.saving.is_some() {
             ui.spinner();
@@ -607,169 +614,306 @@ fn source(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id, settings: &Scr
                 let whole_words = search.whole_words;
                 let color_editable = e.loaded && e.can_edit && e.saving.is_none() && e.loading.is_none() && !e.tools.processed;
                 let editable = color_editable && !e.colors.active();
-                let mut scroll = egui::ScrollArea::new([!settings.word_wrap, true]);
-                if settings.word_wrap {
-                    scroll = scroll.horizontal_scroll_offset(0.0);
-                }
-                scroll
-                    .id_salt((id, "source"))
-                    .auto_shrink([false, false])
-                    .max_height(height)
-                    .show_viewport(ui, |ui, viewport| {
-                        ui.horizontal_top(|ui| {
-                            let (gutter, _) = ui.allocate_exact_size(Vec2::new(56.0, 1.0), egui::Sense::hover());
-                            let interactive = e.loaded && (e.can_read || !e.source.is_empty());
-                            let lua = e.lua();
-                            let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
-                                let mut job =
-                                    e.highlighter
-                                        .custom(text.as_str(), p, font.clone(), settings, &query, insensitive, whole_words, lua);
-                                // panel_script_ed.xml enables wrapping; only the visual rows change.
-                                job.wrap.max_width = if settings.word_wrap { wrap } else { f32::INFINITY };
-                                e.folding.sync(text.as_str());
-                                e.folding.layout(&mut job);
-                                ui.fonts_mut(|f| f.layout_job(job))
-                            };
-                            let mut show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
-                                egui::TextEdit::multiline(buffer)
-                                    .id(id)
-                                    .code_editor()
-                                    .layouter(&mut layouter)
-                                    .desired_width(f32::INFINITY)
-                                    .desired_rows(1)
-                                    .min_size(Vec2::new(0.0, viewport.height()))
-                                    .frame(egui::Frame::NONE)
-                                    .interactive(interactive)
-                                    .show(ui)
-                            };
-                            let output = if editable {
-                                indent::edit(ui, id, &mut e.source, show)
-                            } else {
-                                let mut text = if e.tools.processed {
-                                    e.tools.processed_source.as_str()
-                                } else {
-                                    e.source.as_str()
-                                };
-                                show(ui, &mut text)
-                            };
-                            let mut chosen = None;
-                            menu::context_menu(&output.response, p, |ui| edit_menu(ui, p, e, base_id, &mut chosen));
-                            if let Some(command) = chosen {
-                                // Context commands use the same dispatcher as the menus.
-                                ui.ctx().data_mut(|d| d.insert_temp(Id::unique((base_id, "command")), command));
-                            }
-                            let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
-                            if ui
-                                .ctx()
-                                .data_mut(|d| d.remove_temp::<bool>(id.with("selection_error")))
-                                .unwrap_or(false)
-                            {
-                                e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
-                            }
-                            e.colors.draw(ui, p, text, &output, &e.highlighter.colors, color_editable);
-                            // The script highlighter already paints every result a subtle amber.
-                            // Make only the active Find result prominent, even while the Find
-                            // floater owns the keyboard focus. Match notecard search styling.
-                            if search.owns(base_id)
-                                && !ui.memory(|m| m.has_focus(id))
-                                && let Some(matches) = e.highlighter.matches_for(text, &query, insensitive, whole_words)
-                                && let Some(range) = search.active_range_from_matches(ui.ctx(), id, matches)
-                            {
-                                let mut shapes = Vec::new();
-                                for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, range) {
-                                    if !rect.intersects(output.text_clip_rect) {
-                                        continue;
-                                    }
-                                    let rect = rect.intersect(output.text_clip_rect);
-                                    shapes.push(egui::Shape::rect_stroke(
-                                        rect,
-                                        ui.visuals().widgets.inactive.corner_radius,
-                                        egui::Stroke::new(1.5, p.amber),
-                                        egui::StrokeKind::Outside,
-                                    ));
-                                }
-                                ui.painter().with_clip_rect(output.text_clip_rect).add(egui::Shape::Vec(shapes));
-                            }
-                            if editable
-                                && (output.response.changed()
-                                    || e.tools.history_cursor != output.cursor_range
-                                    || ui
-                                        .ctx()
-                                        .data_mut(|d| d.remove_temp::<bool>(Id::unique((id, "history_dirty"))))
-                                        .unwrap_or(false))
-                            {
-                                let range = output.cursor_range.unwrap_or_default();
-                                let current = (range, e.source.clone());
-                                let undo = output.state.undoer();
-                                e.tools.can_undo = undo.has_undo(&current);
-                                e.tools.can_redo = undo.has_redo(&current);
-                                e.tools.history_cursor = output.cursor_range;
-                            }
-                            if let Some(range) = output.cursor_range {
-                                e.tools.position = editing::position(text, range.primary.index.0);
-                            }
-                            if std::mem::take(&mut e.tools.scroll_to_cursor) {
-                                let rect = output
-                                    .galley
-                                    .pos_from_cursor(editing::cursor(ui.ctx(), id).primary)
-                                    .translate(output.galley_pos.to_vec2());
-                                ui.scroll_to_rect(rect, Some(egui::Align::Center));
-                            }
-                            let left = gutter.left() + viewport.min.x;
-                            let visible = ui.clip_rect().intersect(egui::Rect::everything_right_of(left + 56.0));
-                            let content = egui::Rect::from_min_size(output.galley_pos, output.galley.size());
-                            crate::ui::widgets::drag_autoscroll(ui, &output.response, visible, content, !settings.word_wrap);
-                            let clip = egui::Rect::from_min_max(
-                                egui::pos2(left, ui.clip_rect().top()),
-                                egui::pos2(left + 56.0, ui.clip_rect().bottom()),
-                            );
-                            let painter = ui.painter().with_clip_rect(clip);
-                            painter.rect_filled(clip, 0.0, settings.color(ColorRole::Background, p));
-                            let mut line = e.first_line();
-                            let mut line_start = true;
-                            for row in &output.galley.rows {
-                                let y = output.galley_pos.y + row.pos.y;
-                                if y > clip.bottom() {
-                                    break;
-                                }
-                                if line_start && row.height() >= 1.0 && y + row.height() >= clip.top() {
-                                    painter.text(
-                                        egui::pos2(left + 50.0, y),
-                                        egui::Align2::RIGHT_TOP,
-                                        line.to_string(),
-                                        font.clone(),
-                                        if line == e.tools.position.0 + e.first_line() {
-                                            settings.color(ColorRole::Cursor, p)
+                ui.horizontal_top(|ui| {
+                    let map_width = if settings.minimap && ui.available_width() > 180.0 {
+                        f32::from(settings.minimap_width.clamp(40, 100))
+                    } else {
+                        0.0
+                    };
+                    let spacing = if map_width > 0.0 { ui.spacing().item_spacing.x } else { 0.0 };
+                    let editor_width = (ui.available_width() - map_width - spacing).max(1.0);
+                    #[cfg(test)]
+                    {
+                        e.tools.overview_rect = None;
+                    }
+                    let mut galley = None;
+                    let mut scroll = egui::ScrollArea::new([!settings.word_wrap, true]);
+                    if settings.word_wrap {
+                        scroll = scroll.horizontal_scroll_offset(0.0);
+                    }
+                    let scroll_output = ui
+                        .allocate_ui_with_layout(Vec2::new(editor_width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                            scroll
+                                .id_salt((id, "source"))
+                                .auto_shrink([false, false])
+                                .max_height(height)
+                                .show_viewport(ui, |ui, viewport| {
+                                    ui.horizontal_top(|ui| {
+                                        let (gutter, _) = ui.allocate_exact_size(Vec2::new(56.0, 1.0), egui::Sense::hover());
+                                        let interactive = e.loaded && (e.can_read || !e.source.is_empty());
+                                        let lua = e.lua();
+                                        let mut layouter = |ui: &egui::Ui, text: &dyn egui::TextBuffer, wrap: f32| {
+                                            let mut job = e.highlighter.custom(
+                                                text.as_str(),
+                                                p,
+                                                font.clone(),
+                                                settings,
+                                                &query,
+                                                insensitive,
+                                                whole_words,
+                                                lua,
+                                            );
+                                            // panel_script_ed.xml enables wrapping; only the visual rows change.
+                                            job.wrap.max_width = if settings.word_wrap { wrap } else { f32::INFINITY };
+                                            e.folding.sync(text.as_str());
+                                            e.folding.layout(&mut job);
+                                            ui.fonts_mut(|f| f.layout_job(job))
+                                        };
+                                        let mut show = |ui: &mut egui::Ui, buffer: &mut dyn egui::TextBuffer| {
+                                            egui::TextEdit::multiline(buffer)
+                                                .id(id)
+                                                .code_editor()
+                                                .layouter(&mut layouter)
+                                                .desired_width(f32::INFINITY)
+                                                .desired_rows(1)
+                                                .min_size(Vec2::new(0.0, viewport.height()))
+                                                .frame(egui::Frame::NONE)
+                                                .interactive(interactive)
+                                                .show(ui)
+                                        };
+                                        let output = if editable {
+                                            indent::edit(ui, id, &mut e.source, show)
                                         } else {
-                                            p.muted
-                                        },
-                                    );
-                                }
-                                if row.ends_with_newline {
-                                    line += 1;
-                                }
-                                line_start = row.ends_with_newline;
-                            }
-                            painter.line_segment(
-                                [egui::pos2(left + 55.0, clip.top()), egui::pos2(left + 55.0, clip.bottom())],
-                                egui::Stroke::new(1.0, p.muted_dim),
-                            );
-                            if e.folding.reveal(output.cursor_range.unwrap_or_default().primary) {
-                                ui.ctx().request_repaint();
-                            }
-                            e.folding.draw(ui, p, id, &output, left);
-                            if let Some(pos) = output.response.hover_pos() {
-                                let at = output.galley.cursor_from_pos(pos - output.galley_pos).index.0;
-                                if let Some(entry) = reference::get(editing::word(text, at, lua), lua) {
-                                    (*output.response)
-                                        .clone()
-                                        .on_hover_text(format!("{}\n{}", entry.signature, entry.tooltip));
-                                }
-                            }
-                        });
-                    });
+                                            let mut text = if e.tools.processed {
+                                                e.tools.processed_source.as_str()
+                                            } else {
+                                                e.source.as_str()
+                                            };
+                                            show(ui, &mut text)
+                                        };
+                                        galley = Some(output.galley.clone());
+                                        let mut chosen = None;
+                                        menu::context_menu(&output.response, p, |ui| edit_menu(ui, p, e, base_id, &mut chosen));
+                                        if let Some(command) = chosen {
+                                            // Context commands use the same dispatcher as the menus.
+                                            ui.ctx().data_mut(|d| d.insert_temp(Id::unique((base_id, "command")), command));
+                                        }
+                                        let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+                                        if ui
+                                            .ctx()
+                                            .data_mut(|d| d.remove_temp::<bool>(id.with("selection_error")))
+                                            .unwrap_or(false)
+                                        {
+                                            e.status = aurora_i18n::tr!("script-selection-edit-failed").into();
+                                        }
+                                        e.colors.draw(ui, p, text, &output, &e.highlighter.colors, color_editable);
+                                        // The script highlighter already paints every result a subtle amber.
+                                        // Make only the active Find result prominent, even while the Find
+                                        // floater owns the keyboard focus. Match notecard search styling.
+                                        if search.owns(base_id)
+                                            && !ui.memory(|m| m.has_focus(id))
+                                            && let Some(matches) = e.highlighter.matches_for(text, &query, insensitive, whole_words)
+                                            && let Some(range) = search.active_range_from_matches(ui.ctx(), id, matches)
+                                        {
+                                            let mut shapes = Vec::new();
+                                            for rect in crate::ui::chat::range_rects(&output.galley, output.galley_pos, range) {
+                                                if !rect.intersects(output.text_clip_rect) {
+                                                    continue;
+                                                }
+                                                let rect = rect.intersect(output.text_clip_rect);
+                                                shapes.push(egui::Shape::rect_stroke(
+                                                    rect,
+                                                    ui.visuals().widgets.inactive.corner_radius,
+                                                    egui::Stroke::new(1.5, p.amber),
+                                                    egui::StrokeKind::Outside,
+                                                ));
+                                            }
+                                            ui.painter().with_clip_rect(output.text_clip_rect).add(egui::Shape::Vec(shapes));
+                                        }
+                                        if editable
+                                            && (output.response.changed()
+                                                || e.tools.history_cursor != output.cursor_range
+                                                || ui
+                                                    .ctx()
+                                                    .data_mut(|d| d.remove_temp::<bool>(Id::unique((id, "history_dirty"))))
+                                                    .unwrap_or(false))
+                                        {
+                                            let range = output.cursor_range.unwrap_or_default();
+                                            let current = (range, e.source.clone());
+                                            let undo = output.state.undoer();
+                                            e.tools.can_undo = undo.has_undo(&current);
+                                            e.tools.can_redo = undo.has_redo(&current);
+                                            e.tools.history_cursor = output.cursor_range;
+                                        }
+                                        if let Some(range) = output.cursor_range {
+                                            e.tools.position = editing::position(text, range.primary.index.0);
+                                        }
+                                        if std::mem::take(&mut e.tools.scroll_to_cursor) {
+                                            let rect = output
+                                                .galley
+                                                .pos_from_cursor(editing::cursor(ui.ctx(), id).primary)
+                                                .translate(output.galley_pos.to_vec2());
+                                            ui.scroll_to_rect(rect, Some(egui::Align::Center));
+                                        }
+                                        let left = gutter.left() + viewport.min.x;
+                                        let visible = ui.clip_rect().intersect(egui::Rect::everything_right_of(left + 56.0));
+                                        let content = egui::Rect::from_min_size(output.galley_pos, output.galley.size());
+                                        crate::ui::widgets::drag_autoscroll(ui, &output.response, visible, content, !settings.word_wrap);
+                                        let clip = egui::Rect::from_min_max(
+                                            egui::pos2(left, ui.clip_rect().top()),
+                                            egui::pos2(left + 56.0, ui.clip_rect().bottom()),
+                                        );
+                                        let painter = ui.painter().with_clip_rect(clip);
+                                        painter.rect_filled(clip, 0.0, settings.color(ColorRole::Background, p));
+                                        let mut line = e.first_line();
+                                        let mut line_start = true;
+                                        for row in &output.galley.rows {
+                                            let y = output.galley_pos.y + row.pos.y;
+                                            if y > clip.bottom() {
+                                                break;
+                                            }
+                                            if line_start && row.height() >= 1.0 && y + row.height() >= clip.top() {
+                                                painter.text(
+                                                    egui::pos2(left + 50.0, y),
+                                                    egui::Align2::RIGHT_TOP,
+                                                    line.to_string(),
+                                                    font.clone(),
+                                                    if line == e.tools.position.0 + e.first_line() {
+                                                        settings.color(ColorRole::Cursor, p)
+                                                    } else {
+                                                        p.muted
+                                                    },
+                                                );
+                                            }
+                                            if row.ends_with_newline {
+                                                line += 1;
+                                            }
+                                            line_start = row.ends_with_newline;
+                                        }
+                                        painter.line_segment(
+                                            [egui::pos2(left + 55.0, clip.top()), egui::pos2(left + 55.0, clip.bottom())],
+                                            egui::Stroke::new(1.0, p.muted_dim),
+                                        );
+                                        if e.folding.reveal(output.cursor_range.unwrap_or_default().primary) {
+                                            ui.ctx().request_repaint();
+                                        }
+                                        e.folding.draw(ui, p, id, &output, left);
+                                        if let Some(pos) = output.response.hover_pos() {
+                                            let at = output.galley.cursor_from_pos(pos - output.galley_pos).index.0;
+                                            if let Some(entry) = reference::get(editing::word(text, at, lua), lua) {
+                                                (*output.response)
+                                                    .clone()
+                                                    .on_hover_text(format!("{}\n{}", entry.signature, entry.tooltip));
+                                            }
+                                        }
+                                    });
+                                })
+                        })
+                        .inner;
+                    if map_width > 0.0
+                        && let Some(galley) = galley
+                    {
+                        minimap(ui, p, e, id, settings, &galley, &scroll_output, map_width);
+                    }
+                });
             });
         });
+}
+
+fn minimap<R>(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    e: &mut Editor,
+    id: Id,
+    settings: &ScriptSettings,
+    galley: &egui::Galley,
+    scroll: &egui::scroll_area::ScrollAreaOutput<R>,
+    width: f32,
+) {
+    let text = if e.tools.processed { &e.tools.processed_source } else { &e.source };
+    let lua = e.lua();
+    let generation = crate::lsl_keywords::generation();
+    if e.tools
+        .minimap_cache
+        .as_ref()
+        .is_none_or(|(source, language, known, _)| source != text || *language != lua || *known != generation)
+    {
+        e.tools.minimap_cache = Some((text.clone(), lua, generation, super::syntax::overview_lines(text, lua)));
+    }
+    let Some((_, _, _, lines)) = &e.tools.minimap_cache else { return };
+    let (rect, response) = ui.allocate_exact_size(Vec2::new(width, scroll.inner_rect.height()), egui::Sense::click_and_drag());
+    #[cfg(test)]
+    {
+        e.tools.overview_rect = Some(rect);
+    }
+    let painter = ui.painter().with_clip_rect(rect);
+    let step = (rect.height() / lines.len().max(1) as f32).clamp(1.0, 3.0);
+    let opacity = f32::from(settings.minimap_opacity.clamp(10, 100)) / 100.0;
+    let mut line = 0usize;
+    let mut first = None;
+    let mut last = 0;
+    let top = scroll.state.clamped_offset().y;
+    let bottom = top + scroll.inner_rect.height();
+    for row in &galley.rows {
+        if row.pos.y + row.height() >= top && row.pos.y <= bottom {
+            first.get_or_insert(line);
+            last = line;
+        }
+        if row.ends_with_newline {
+            line += 1;
+        }
+    }
+    if let Some(first) = first
+        && last.saturating_sub(first) + 1 < lines.len()
+    {
+        let highlight = egui::Rect::from_min_max(
+            egui::pos2(rect.left(), rect.top() + first as f32 * step),
+            egui::pos2(rect.right(), rect.top() + (last + 1) as f32 * step),
+        );
+        painter.rect_filled(
+            highlight,
+            ui.visuals().window_corner_radius,
+            p.raised.gamma_multiply(0.35 * opacity),
+        );
+    }
+    let errors: std::collections::HashSet<_> = e
+        .errors
+        .iter()
+        .enumerate()
+        .filter(|(index, _)| {
+            let in_source = e.tools.error_in_source.get(*index).copied().unwrap_or(false);
+            let processed = !in_source && e.tools.diagnostics_processed && !e.tools.processed_source.is_empty();
+            processed == e.tools.processed
+        })
+        .filter_map(|(_, error)| editing::error_location(error))
+        .map(|(line, _)| line.saturating_sub(e.first_line()))
+        .collect();
+    let bar_width = (rect.width() - 4.0).max(0.0);
+    for (index, (bar, role)) in lines.iter().enumerate() {
+        let y = rect.top() + index as f32 * step;
+        if y >= rect.bottom() {
+            break;
+        }
+        if settings.minimap
+            && let Some((start, end)) = bar
+        {
+            let x = rect.left() + *start as f32 * bar_width / 80.0;
+            let right = (rect.left() + *end as f32 * bar_width / 80.0).min(rect.left() + bar_width);
+            if x < right {
+                painter.rect_filled(
+                    egui::Rect::from_min_max(egui::pos2(x, y), egui::pos2(right, y + step)),
+                    0.0,
+                    settings.color(*role, p).gamma_multiply(0.92 * opacity),
+                );
+            }
+        }
+        if errors.contains(&index) {
+            painter.rect_filled(
+                egui::Rect::from_min_max(egui::pos2(rect.right() - 3.0, y), egui::pos2(rect.right(), y + step.max(2.0))),
+                0.0,
+                p.danger,
+            );
+        }
+    }
+    if (response.clicked() || response.dragged())
+        && let Some(pos) = response.interact_pointer_pos()
+    {
+        let line = (((pos.y - rect.top()) / step).max(0.0) as usize).min(lines.len().saturating_sub(1));
+        let at = editing::line_cursor(text, line, 0);
+        editing::select(ui.ctx(), id, at..at, true);
+        e.tools.scroll_to_cursor = true;
+        ui.ctx().request_repaint();
+    }
 }
 
 fn insertion(ui: &mut egui::Ui, p: &Palette, e: &mut Editor, id: Id) {
@@ -1289,7 +1433,7 @@ mod tests {
             let request = editors.open(target, "Resize".into(), true, true, 0).unwrap();
             editors.loaded(request, target, Ok("default {\n    event() {\n        code;\n    }\n}".into()));
             let e = &mut editors.documents[0];
-            let settings = ScriptSettings::default();
+            let mut settings = ScriptSettings::default();
             let mut prefs = Panels::default();
             let short_source = "default {\n    event() {\n        code;\n    }\n}";
             let long_source = format!("// {}\n{short_source}", "long line ".repeat(100));
@@ -1312,7 +1456,7 @@ mod tests {
                             },
                             |ui| {
                                 bounds = ui.available_rect_before_wrap();
-                                body(ui, &p, e, Id::unique("resize_source"), &settings, &mut prefs, &mut vec![]);
+                                body(ui, &p, e, Id::unique("resize_source"), &mut settings, &mut prefs, &mut vec![]);
                                 bottom = ui.min_rect().bottom();
                             },
                         )
