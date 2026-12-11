@@ -19,6 +19,9 @@
 //   newview/rlvui.cpp
 //     Copyright (c) 2009-2011, Kitty Barnett
 //     originally LGPL 2.1
+//   [Firestorm] llappearance/llavatarappearance.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -1231,7 +1234,11 @@ impl App {
             }
             if c.behaviour == "adjustheight" {
                 if self.world.hover_height_available()
-                    && let Some(height) = crate::world::rlva::camera::height_offset(&c.option, self.pelvis_to_foot())
+                    && let Some(pelvis_to_foot) = self
+                        .scene
+                        .pelvis_to_foot(&self.world.agent_id)
+                        .or_else(|| shape_pelvis_to_foot(&self.world))
+                    && let Some(height) = crate::world::rlva::camera::height_offset(&c.option, pelvis_to_foot)
                 {
                     self.settings.auto_hover_height = false;
                     self.world.hover_height.preview(height);
@@ -1313,6 +1320,27 @@ impl App {
             }
         }
     }
+}
+
+/// Our avatar's shape pelvis-to-foot, the fallback for `@adjustheight`'s
+/// extended form before a skeleton is built (the caller prefers
+/// `Scene::pelvis_to_foot`, which also takes mesh leg-joint overrides):
+/// `LLAvatarAppearance::getPelvisToFoot` (Firestorm,
+/// indra/llappearance/llavatarappearance.cpp, computeBodySize), as
+/// `scene::shape::body_size` ports it, read on the worn shape's visual
+/// parameters (the shape Firestorm measures its joints from). Not half the
+/// simulator box (`App::pelvis_to_foot`): that is the centre-above-ground
+/// offset the walk/teleport targets want, and the larger number made
+/// `@adjustheight:1.16;1.2;0=force` set 0.116 m where Firestorm sets
+/// 0.359 m (#5637). None before a finite measurement exists, so the
+/// command is refused rather than answered with the box.
+pub(super) fn shape_pelvis_to_foot(world: &crate::world::World) -> Option<f32> {
+    let lib = &world.avatar_lib;
+    let shape = lib
+        .shape_params
+        .shape(world.visual_params(&world.agent_id).unwrap_or(&[]), &lib.rig);
+    let (pelvis_to_foot, _) = crate::scene::shape::body_size(&lib.rig, &shape.local_pos, &shape.scale);
+    (pelvis_to_foot.is_finite() && pelvis_to_foot > 0.0).then_some(pelvis_to_foot)
 }
 
 /// Where `@setcam_focus` puts the focus for an object: its position as
@@ -1430,6 +1458,37 @@ mod tests {
             message: commands.into(),
         }));
         rlva
+    }
+
+    /// `@adjustheight`'s extended form subtracts the shape pelvis-to-foot
+    /// (RlvForceHandler<RLV_BHVR_ADJUSTHEIGHT>, Firestorm
+    /// indra/newview/rlvhandler.cpp), not half the simulator box: with the
+    /// box of #5637 (scale.z 2.1267) the old wiring answered 0.116 m for
+    /// `@adjustheight:1.16;1.2;0=force` where the shape answers
+    /// `(1.16 - pelvis_to_foot) * 1.2`.
+    #[test]
+    fn adjustheight_uses_the_shape_pelvis_to_foot_not_half_the_simulator_box() {
+        let lib = std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load());
+        let mut world = crate::world::World::new(lib.clone());
+        let id = Uuid::from_u128(0xAD15_2026_5637);
+        world.agent_id = id;
+        let mut avatar = crate::demo::action_avatar(false);
+        avatar.full_id = id;
+        avatar.scale = Vec3::new(0.6, 0.6, 2.1267);
+        world.apply(aurora_net::NetEvent::MainRegionChanged { handle: 1 });
+        world.apply(aurora_net::NetEvent::ObjectUpdates {
+            handle: 1,
+            objects: vec![avatar],
+        });
+        let shape = lib.shape_params.shape(&[], &lib.rig);
+        let expected = crate::scene::shape::body_size(&lib.rig, &shape.local_pos, &shape.scale).0;
+        let got = shape_pelvis_to_foot(&world).expect("the worn shape measures a pelvis to foot");
+        assert!((got - expected).abs() < 1e-6, "shape pelvis to foot {got} vs {expected}");
+        assert!((got - 2.1267 * 0.5).abs() > 0.05, "half the box is not the shape value: {got}");
+        let offset = crate::world::rlva::camera::height_offset("1.16;1.2;0", got).expect("a valid option");
+        assert!((offset - (1.16 - expected) * 1.2).abs() < 1e-5, "{offset}");
+        // The one-value centimetre form never read the measurement.
+        assert_eq!(crate::world::rlva::camera::height_offset("36", got), Some(0.36));
     }
 
     /// RlvUIEnabler::onToggleShowMinimap: `fPrevVisibile`.

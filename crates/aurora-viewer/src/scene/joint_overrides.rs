@@ -242,6 +242,40 @@ mod tests {
         assert_eq!(dz, 0.0, "a seated root has no standing/fixup height correction");
     }
 
+    /// The pelvis-to-foot `@adjustheight` subtracts keeps a worn mesh's
+    /// leg-joint overrides, like the joints `LLAvatarAppearance::computeBodySize`
+    /// reads (Firestorm): a foot joint moved 1 cm down the leg lengthens it by
+    /// that much (times the ankle scale), where the shape-only value does not
+    /// move. Before a skeleton is built there is no measurement (the caller
+    /// falls back to the shape value).
+    #[test]
+    fn pelvis_to_foot_takes_a_worn_mesh_leg_joint_override() {
+        let (mut scene, mut world, wearer) = fixture();
+        let owner = crate::demo::DEMO_AGENT;
+        let rig = world.avatar_lib.rig.clone();
+        let foot = rig.names["mFootLeft"];
+        let ankle = rig.names["mAnkleLeft"];
+        assert!(scene.pelvis_to_foot(&owner).is_none(), "no skeleton, no measurement");
+        let values = world.visual_params(&owner).unwrap_or(&[]).to_vec();
+        let shape = world.avatar_lib.shape_params.shape(&values, &rig);
+        let (shape_only, _) = shape::body_size(&rig, &shape.local_pos, &shape.scale);
+        mesh(&mut world, 9400, 10);
+        let moved = rig.local_pos[foot] + Vec3::new(0.0, 0.0, -0.01);
+        scene
+            .meshes
+            .insert_demo_skin(Uuid::from_u128(10), skin(&[("mFootLeft", moved)], false, 0.0));
+        let now = Instant::now();
+        let (base, _) = scene.skeleton_of(&world, owner, wearer, now);
+        assert_eq!(base.local_pos[foot], moved);
+        let (measured, _) = shape::body_size(&rig, &base.local_pos, &base.scale);
+        let got = scene.pelvis_to_foot(&owner).expect("the built skeleton measures");
+        assert!((got - measured).abs() < 1e-6, "{got} vs {measured}");
+        assert!(
+            (got - shape_only - 0.01 * shape.scale[ankle].z).abs() < 1e-6,
+            "{got} vs shape-only {shape_only}"
+        );
+    }
+
     #[test]
     fn attachment_parity_bone_scale_changes_the_point_offset_without_resizing_geometry() {
         let library = AvatarLibrary::load();
