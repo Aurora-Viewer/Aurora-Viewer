@@ -11123,7 +11123,9 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   "Started without VR" card; the crash window of the first start may open
   beside it. A demo run never turns "Set up VR at startup"
   off and its "Set up VR at startup" button changes nothing; a real one turns
-  the setting off when it is on, and the button puts it back. Windows and
+  the setting off when it is on, and the button puts it back. Logged in to
+  the demo world, the VR button opens "Restart in VR?" at once (no headset
+  is looked for, no "OpenXR" line in the log). Windows and
   Linux only: on macOS no start reads a crashed session's marks (no crash
   watcher, and a start cannot tell a dead viewer from a running one), so the
   second start ends too. `--vr` keeps the test away from the shared settings.
