@@ -614,10 +614,10 @@ impl FrameGen {
     /// Frame generation as Preferences › Graphics turns it on: presented,
     /// with no files and no GPU timing; `None` but on Vulkan (not macOS).
     pub(crate) fn for_setting(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<FrameGen> {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         // SAFETY: only whether the device is Vulkan is read.
         let vulkan = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some();
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let vulkan = false;
         if !vulkan {
             log::info!("frame generation: Vulkan only, not used");

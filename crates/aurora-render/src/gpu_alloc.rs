@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 /// A buffer, or why it could not be made (the device is out of memory, or
 /// the buffer came back invalid).
 pub fn try_buffer(device: &wgpu::Device, desc: &wgpu::BufferDescriptor) -> Result<wgpu::Buffer, String> {
-    if let Some(e) = injected_failure(desc.size) {
+    if let Some(e) = refused_before(desc.size) {
         return Err(e);
     }
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -56,7 +56,7 @@ pub fn try_texture(
     bytes: u64,
     integrated: bool,
 ) -> Result<(wgpu::Texture, wgpu::TextureView), String> {
-    if let Some(e) = injected_failure(bytes) {
+    if let Some(e) = refused_before(bytes) {
         return Err(e);
     }
     let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -422,6 +422,44 @@ fn reason(text: &str) -> String {
 /// for the whole run or, with a duration, that long after the first
 /// allocation checked: the memory then comes back, as when another program
 /// that held it closes.
+/// An allocation refused before the device is asked: a test's
+/// (`AURORA_GPU_OOM`), or one past what iPadOS lets the app take.
+fn refused_before(bytes: u64) -> Option<String> {
+    injected_failure(bytes).or_else(|| past_app_limit(bytes))
+}
+
+/// What a growth must leave of the app's memory on iPadOS: room for the
+/// processor's side to go on (decodes, the network) while the textures come
+/// down to the budget that falls with it (vram.rs `app_budget`).
+#[cfg(any(test, target_os = "ios"))]
+const APP_MARGIN: u64 = 384 << 20;
+
+#[cfg(any(test, target_os = "ios"))]
+fn within_app_limit(bytes: u64, left: u64) -> bool {
+    bytes.saturating_add(APP_MARGIN) <= left
+}
+
+/// iPadOS never refuses an allocation: it ends the app past its memory
+/// limit, the GPU's memory included, with no report. A growth of the
+/// geometry doubles its buffers and holds the old ones until they are
+/// copied, over a GB at once in a crowd (2026-12-07, M5 iPad Pro, ~190
+/// avatars: the vertex arena's step from 384 to 768 MB ended the app). The
+/// growth is refused here instead, like a full card's on a computer: the
+/// caller tries smaller, or keeps what it has and tries again later.
+pub fn past_app_limit(bytes: u64) -> Option<String> {
+    #[cfg(target_os = "ios")]
+    {
+        let left = crate::vram::app_memory_left();
+        if !within_app_limit(bytes, left) {
+            note_full();
+            return Some(format!("the app's memory limit on iPadOS: {} MB left", left >> 20));
+        }
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = bytes;
+    None
+}
+
 fn injected_failure(bytes: u64) -> Option<String> {
     static LIMIT: OnceLock<Option<InjectedOom>> = OnceLock::new();
     let limit = *LIMIT.get_or_init(|| std::env::var("AURORA_GPU_OOM").ok().and_then(|v| parse_oom(&v, Instant::now())));
@@ -960,6 +998,22 @@ pub fn ahead_allowance(budget: u64, usage: u64) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_growth_on_an_ipad_leaves_the_margin_or_is_refused() {
+        const MB: u64 = 1 << 20;
+        let left = 1024 * MB;
+        // the crowd's step: 768 MB of vertices and 384 MB of skin
+        assert!(!within_app_limit(1152 * MB, left));
+        assert!(!within_app_limit(768 * MB, left));
+        // a smaller step that leaves the margin goes ahead
+        assert!(within_app_limit(left - APP_MARGIN, left));
+        assert!(!within_app_limit(left - APP_MARGIN + 1, left));
+        assert!(!within_app_limit(u64::MAX, left));
+        // off iPadOS nothing is refused here
+        #[cfg(not(target_os = "ios"))]
+        assert_eq!(past_app_limit(u64::MAX), None);
+    }
 
     #[test]
     fn a_renderer_refused_at_start_is_made_again_unless_the_device_was_lost() {

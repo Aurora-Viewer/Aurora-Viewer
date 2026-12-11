@@ -10296,8 +10296,7 @@ impl Backend {
 
     /// The bytes of the live textures and buffers (wgpu's counters).
     fn live_bytes(&self) -> u64 {
-        let live = self.device.get_internal_counters().hal;
-        (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64
+        crate::vram::live_bytes(&self.device)
     }
 
     /// The TAA history at the current size, measured (`taa_bytes`). A
@@ -11451,13 +11450,75 @@ impl Backend {
         }
     }
 
+    /// FSR from the targets to the display size, and the post pass's bind
+    /// group reading its image; `lean` for the frames MetalFX draws
+    /// (fsr.rs `Fsr::new`). `motion` is the motion the TAA reads: GTAO's
+    /// normals, or the TAA's own target.
+    fn make_fsr(&self, motion: &wgpu::TextureView, lean: bool) -> (crate::fsr::Fsr, wgpu::BindGroup) {
+        let fsr = crate::fsr::Fsr::new(
+            &self.device,
+            self.scene_size(),
+            self.taa_display(),
+            DEPTH_FORMAT,
+            &crate::fsr::Inputs {
+                color: &self.targets.color,
+                // the prepass and the blended faces at least half
+                // covered, whose motion the same pass wrote
+                depth: self.targets.ao_depth.as_ref().map_or(&self.targets.depth_ss, |(_, view)| view),
+                motion,
+                opaque: &self.targets.scene_copy,
+            },
+            lean,
+        );
+        let bg = self.post_taa_group(fsr.output());
+        (fsr, bg)
+    }
+
+    /// The motion the TAA and the upscalers read: GTAO's normals when its
+    /// targets exist, else the TAA's own target.
+    fn taa_motion(&self) -> Option<&wgpu::TextureView> {
+        match &self.targets.gtao {
+            Some(g) => Some(&g.normals),
+            None => self.taa.as_ref().and_then(|t| t.motion.as_ref()),
+        }
+    }
+
+    /// MetalFX, made or let go for this frame (`follow_metalfx_scaler`),
+    /// then FSR whole again wherever MetalFX does not draw: the lean FSR
+    /// made beside it cannot (`Fsr::lean`), and this runs before the
+    /// frame's passes are recorded.
+    fn follow_metalfx(&mut self) {
+        self.follow_metalfx_scaler();
+        let lean = self
+            .taa
+            .as_ref()
+            .is_some_and(|t| t.metalfx.is_none() && t.fsr.as_ref().is_some_and(|(fsr, _)| fsr.lean()));
+        if !lean {
+            return;
+        }
+        let Some(motion) = self.taa_motion() else {
+            return;
+        };
+        let whole = self.make_fsr(motion, false);
+        if let Some(taa) = &mut self.taa {
+            taa.fsr = Some(whole);
+            taa.reset = true;
+        }
+    }
+
     /// Apple MetalFX takes FSR's place once its scaler for the targets'
     /// sizes is made (on its worker thread, `metalfx::Maker`): wanted with
     /// FSR on a Mac, not for a snapshot's targets (FSR at its native size,
     /// `second_view::picture_settings`), nor where DLSS draws. Built from
     /// the scaler kept, at once, when the targets are made anew at the
     /// same sizes.
-    fn follow_metalfx(&mut self) {
+    ///
+    /// FSR is made again lean beside it, from the same inputs: MetalFX
+    /// reads its reactive mask and the post pass its depth at the display
+    /// size, nothing of its history, whose 260 MB an iPad Pro has no room
+    /// for (2026-12-08: the app ended in a crowd and at a teleport). Where
+    /// MetalFX stops drawing, `follow_metalfx` makes FSR whole again first.
+    fn follow_metalfx_scaler(&mut self) {
         let Some(taa) = &self.taa else {
             return;
         };
@@ -11494,29 +11555,25 @@ impl Backend {
             self.metalfx_maker.refuse(render, display, reactive);
             return;
         };
-        let motion = match &self.targets.gtao {
-            Some(g) => &g.normals,
-            None => match self.taa.as_ref().and_then(|t| t.motion.as_ref()) {
-                Some(m) => m,
-                None => {
-                    self.metalfx_maker.refuse(render, display, reactive);
-                    return;
-                }
-            },
-        };
-        let Some((fsr, _)) = self.taa.as_ref().and_then(|t| t.fsr.as_ref()) else {
+        let Some(motion) = self.taa_motion() else {
+            self.metalfx_maker.refuse(render, display, reactive);
             return;
         };
-        let inputs = crate::metalfx::Inputs {
-            color: &self.targets.color,
-            depth: (texture, view),
-            motion,
-            reactive: fsr.reactive(),
-        };
+        if self.taa.as_ref().is_none_or(|t| t.fsr.is_none()) {
+            return;
+        }
         // (an out-of-memory scope of its own, as DLSS's: a refusal leaves
-        // FSR drawing)
-        let (made, refused) = crate::gpu_alloc::scoped(&self.device, || {
-            crate::metalfx::MetalFx::new(&self.device, &self.queue, &self.lost, scaler, render, display, &inputs)
+        // the whole FSR drawing)
+        let ((made, lean), refused) = crate::gpu_alloc::scoped(&self.device, || {
+            let lean = self.make_fsr(motion, true);
+            let inputs = crate::metalfx::Inputs {
+                color: &self.targets.color,
+                depth: (texture, view),
+                motion,
+                reactive: lean.0.reactive(),
+            };
+            let made = crate::metalfx::MetalFx::new(&self.device, &self.queue, &self.lost, scaler, render, display, &inputs);
+            (made, lean)
         });
         let made = made.filter(|_| !refused);
         if refused {
@@ -11527,6 +11584,7 @@ impl Backend {
                 let bg = self.post_taa_group(metalfx.output());
                 if let Some(taa) = &mut self.taa {
                     taa.metalfx = Some((metalfx, bg));
+                    taa.fsr = Some(lean);
                 }
             }
             None => self.metalfx_maker.refuse(render, display, reactive),
@@ -11830,24 +11888,7 @@ impl Backend {
         // FSR first: it is what draws when DLSS cannot, so with video
         // memory for one of the two it is FSR's, and a DLSS refused its
         // textures (Dlss::new's own error scope) leaves FSR drawing
-        let fsr = with_fsr.then(|| {
-            let fsr = crate::fsr::Fsr::new(
-                device,
-                self.scene_size(),
-                display,
-                DEPTH_FORMAT,
-                &crate::fsr::Inputs {
-                    color: &self.targets.color,
-                    // the prepass and the blended faces at least half
-                    // covered, whose motion the same pass wrote
-                    depth: self.targets.ao_depth.as_ref().map_or(&self.targets.depth_ss, |(_, view)| view),
-                    motion: motion_read,
-                    opaque: &self.targets.scene_copy,
-                },
-            );
-            let bg = post_bg(fsr.output());
-            (fsr, bg)
-        });
+        let fsr = with_fsr.then(|| self.make_fsr(motion_read, false));
         let mut kept = 0;
         let mut set_aside = None;
         // (not asked again on a device where Streamline refused to start: the
@@ -13013,13 +13054,11 @@ impl Backend {
             return;
         };
         // the video memory at the photo's peak (its targets still alive)
-        let live = self.device.get_internal_counters().hal;
         log::info!(
-            "snapshot {} x {}: {} MB of textures, {} MB of buffers at its peak, {} sample(s) per pixel",
+            "snapshot {} x {}: {} MB of video memory at its peak, {} sample(s) per pixel",
             self.config.width,
             self.config.height,
-            live.texture_memory.read().max(0) >> 20,
-            live.buffer_memory.read().max(0) >> 20,
+            self.live_bytes() >> 20,
             self.msaa_samples
         );
         self.config.width = w;
@@ -14051,13 +14090,17 @@ impl Backend {
                 crate::present::configure_main(&self.surface, &self.device, &self.config);
             }
             if crate::frame_gen::mode().is_none() {
+                #[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
+                let vr = self.vr.state().engaged();
+                #[cfg(not(any(target_os = "linux", target_os = "windows", target_os = "macos")))]
+                let vr = false;
                 // (with TAA or FSR: DLSS has its own frame generation)
                 let wanted = self.settings.fsr_fg
                     && self.fg_allowed
                     && self.taa.as_ref().is_some_and(|t| t.dlss.is_none())
                     && !external_output
                     && !self.external
-                    && !self.vr.state().engaged()
+                    && !vr
                     && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now());
                 // and not while video memory is full: it gives its own back
                 let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
@@ -19477,19 +19520,24 @@ impl Backend {
                         self.queue.write_buffer(&self.post_buffer, 0, bytemuck::bytes_of(&post));
                     }
                     // FSR 3.1 instead of the TAA pass, from the same inputs
-                    // (from nothing on the frame DLSS gave up)
-                    fsr.encode(
-                        &self.queue,
-                        &mut encoder,
-                        &crate::fsr::FrameInputs {
-                            motion_reproj: main.motion_reproj,
-                            proj: f.proj,
-                            jitter: self.taa_jitter,
-                            reset: reset || was_on,
-                            motion_on: taa_motion_now(),
-                            sharpness: self.settings.fsr_sharpness,
-                        },
-                    );
+                    // (from nothing on the frame DLSS gave up). A lean one,
+                    // on the frame MetalFX failed to encode, draws nothing:
+                    // the scene is shown as it is, and the next frame's
+                    // `follow_metalfx` makes FSR whole
+                    if !fsr.lean() {
+                        fsr.encode(
+                            &self.queue,
+                            &mut encoder,
+                            &crate::fsr::FrameInputs {
+                                motion_reproj: main.motion_reproj,
+                                proj: f.proj,
+                                jitter: self.taa_jitter,
+                                reset: reset || was_on,
+                                motion_on: taa_motion_now(),
+                                sharpness: self.settings.fsr_sharpness,
+                            },
+                        );
+                    }
                 }
                 taa.reset = false;
             } else {
@@ -19543,12 +19591,16 @@ impl Backend {
                         post_bg = metalfx_post;
                         post_src = metalfx.output();
                     }
-                    _ => {
+                    _ if !fsr.lean() => {
                         post_bg = fsr_post;
                         post_src = fsr.output();
                     }
+                    // (a lean FSR that drew nothing: the scene at its own
+                    // size, with its own depth)
+                    _ => {}
                 }
-                if let Some(depth) = fsr.display_depth() {
+                let upscaled = dlss_cmds.is_some() || metalfx_cmds.is_some() || !fsr.lean();
+                if let Some(depth) = fsr.display_depth().filter(|_| upscaled) {
                     post_depth = depth;
                 }
             } else if let Some(w) = taa_written {

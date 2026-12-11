@@ -1,5 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer sources (indra/):
+//   [Second Life viewer] llcommon/llmemory.cpp
+//     Copyright (C) 2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Translated to Rust and modified by the Aurora Viewer contributors from
+// October 2026 on (dates in the Git history). LGPL 2.1 code is distributed here
+// under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the system knows of the process (AURORA_PROFILE and the resource
-//! monitor, Windows and Linux):
+//! monitor; its memory on Windows, Linux, macOS and iPadOS, its threads on
+//! Windows and Linux):
 //! its memory, and the CPU time of each of its threads, gathered by group
 //! of threads (the decode pool, the frame workers, the network runtime…).
 //! Linux reads it from `/proc` ([`proc_text`] parses it, on every system for
@@ -25,6 +36,10 @@ pub struct ProcessMemory {
     pub private: u64,
     /// Page faults since the start (soft ones included).
     pub page_faults: u32,
+    /// Apple's physical footprint (`phys_footprint`), what iPadOS ends the
+    /// app past, the GPU's memory included, and its peak; 0 elsewhere.
+    pub footprint: u64,
+    pub peak_footprint: u64,
 }
 
 /// The calling thread's system id (the main thread's is noted at start).
@@ -61,6 +76,7 @@ pub fn process_memory() -> Option<ProcessMemory> {
             peak_working_set: c.PeakWorkingSetSize as u64,
             private: c.PrivateUsage as u64,
             page_faults: c.PageFaultCount,
+            ..ProcessMemory::default()
         })
     }
     #[cfg(target_os = "linux")]
@@ -82,10 +98,116 @@ pub fn process_memory() -> Option<ProcessMemory> {
             private: status.anon + status.swap,
             // (the counter wraps as Windows' does: readers take differences)
             page_faults: faults as u32,
+            ..ProcessMemory::default()
         })
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_vendor = "apple")]
+    {
+        apple::process_memory()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_vendor = "apple")))]
     None
+}
+
+/// The process's memory from the Mach task (`task_info`): the resident and
+/// the physical footprint, which the Second Life viewer reads too
+/// (`LLMemory::getCurrentRSS`, indra/llcommon/llmemory.cpp, its resident
+/// size). libc has neither structure: they are declared here as
+/// <mach/task_info.h> does, packed to 4 bytes.
+#[cfg(target_vendor = "apple")]
+mod apple {
+    use super::ProcessMemory;
+
+    const TASK_VM_INFO: u32 = 22;
+    const TASK_EVENTS_INFO: u32 = 2;
+
+    /// `task_vm_info` up to its third revision (`ledger_phys_footprint_peak`).
+    #[repr(C, packed(4))]
+    #[derive(Default)]
+    struct TaskVmInfo {
+        virtual_size: u64,
+        region_count: i32,
+        page_size: i32,
+        resident_size: u64,
+        resident_size_peak: u64,
+        device: u64,
+        device_peak: u64,
+        internal: u64,
+        internal_peak: u64,
+        external: u64,
+        external_peak: u64,
+        reusable: u64,
+        reusable_peak: u64,
+        purgeable_volatile_pmap: u64,
+        purgeable_volatile_resident: u64,
+        purgeable_volatile_virtual: u64,
+        compressed: u64,
+        compressed_peak: u64,
+        compressed_lifetime: u64,
+        phys_footprint: u64,
+        min_address: u64,
+        max_address: u64,
+        ledger_phys_footprint_peak: i64,
+    }
+
+    #[repr(C, packed(4))]
+    #[derive(Default)]
+    struct TaskEventsInfo {
+        faults: i32,
+        pageins: i32,
+        cow_faults: i32,
+        messages_sent: i32,
+        messages_received: i32,
+        syscalls_mach: i32,
+        syscalls_unix: i32,
+        csw: i32,
+    }
+
+    /// `task_info` of the calling task into `T`; the count of 4-byte words
+    /// the kernel filled, None when it refused.
+    fn task_info<T: Default>(flavor: u32) -> Option<(T, u32)> {
+        let mut out = T::default();
+        let mut count = (std::mem::size_of::<T>() / 4) as libc::mach_msg_type_number_t;
+        // SAFETY: `out` is a plain structure of `count` 4-byte words, the
+        // layout <mach/task_info.h> gives this flavor; the kernel writes at
+        // most `count` words into it and the filled count back.
+        #[allow(deprecated)]
+        let kr = unsafe { libc::task_info(libc::mach_task_self(), flavor, (&raw mut out).cast(), &mut count) };
+        (kr == libc::KERN_SUCCESS).then_some((out, count))
+    }
+
+    pub fn process_memory() -> Option<ProcessMemory> {
+        let (vm, words) = task_info::<TaskVmInfo>(TASK_VM_INFO)?;
+        let words = words as usize * 4;
+        let has = |end: usize| words >= end;
+        let footprint = if has(std::mem::offset_of!(TaskVmInfo, min_address)) {
+            vm.phys_footprint
+        } else {
+            0
+        };
+        let peak = if has(std::mem::size_of::<TaskVmInfo>()) {
+            vm.ledger_phys_footprint_peak.max(0) as u64
+        } else {
+            footprint
+        };
+        let faults = task_info::<TaskEventsInfo>(TASK_EVENTS_INFO).map_or(0, |(e, _)| e.faults as u32);
+        Some(ProcessMemory {
+            working_set: vm.resident_size,
+            peak_working_set: vm.resident_size_peak,
+            private: footprint,
+            page_faults: faults,
+            footprint,
+            peak_footprint: peak.max(footprint),
+        })
+    }
+}
+
+/// How often the iPad's memory line is written (ios.rs `log_memory`):
+/// every 10 s, every second once the app has under 1.5 GB left before its
+/// limit, so the last lines before the system ends it show what filled it.
+#[cfg(any(test, target_os = "ios"))]
+pub fn memory_line_every(left: u64) -> Duration {
+    if left < 1536 << 20 { Duration::from_secs(1) } else { PERIOD }
 }
 
 /// The machine's memory as the system counts it (bytes). On Windows the
@@ -1059,6 +1181,22 @@ pub mod proc_text {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ipad_memory_line_comes_every_second_near_the_limit() {
+        assert_eq!(memory_line_every(4 << 30), PERIOD);
+        assert_eq!(memory_line_every(1536 << 20), PERIOD);
+        assert_eq!(memory_line_every((1536 << 20) - 1), Duration::from_secs(1));
+        assert_eq!(memory_line_every(0), Duration::from_secs(1));
+    }
+
+    #[cfg(target_vendor = "apple")]
+    #[test]
+    fn the_mach_task_gives_the_footprint() {
+        let m = process_memory().expect("task_info");
+        assert!(m.working_set > 0 && m.footprint > 0);
+        assert!(m.peak_footprint >= m.footprint && m.peak_working_set >= m.working_set);
+    }
 
     #[test]
     fn proc_stat_files_are_read_from_their_last_bracket() {

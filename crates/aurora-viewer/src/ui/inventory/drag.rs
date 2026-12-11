@@ -353,7 +353,7 @@ fn current_mode(ctx: &egui::Context) -> DropMode {
     if right_drag(ctx) {
         DropMode::Move
     } else {
-        mode_for(ctx.input(|i| i.modifiers), cfg!(target_os = "macos"))
+        mode_for(ctx.input(|i| i.modifiers), crate::keybinds::MAC_KEYS)
     }
 }
 
@@ -1061,7 +1061,7 @@ mod right_button_tests {
                 right = right_drag(ui.ctx());
                 // the keys held decide again, not the old right button
                 let held = ui.input(|i| i.modifiers);
-                assert_eq!(current_mode(ui.ctx()), mode_for(held, cfg!(target_os = "macos")));
+                assert_eq!(current_mode(ui.ctx()), mode_for(held, crate::keybinds::MAC_KEYS));
             },
         );
         output.textures_delta.clear();

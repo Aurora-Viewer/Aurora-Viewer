@@ -28,7 +28,8 @@
 //! Two measures of what the process holds: `usage` is what the driver
 //! counts, the memory blocks wgpu's allocator took from it and the texture
 //! pages' memory of their own (dedicated.rs); `allocated` is the textures
-//! and buffers alive in all that. The difference is the free room of the
+//! and buffers alive in all that (`live_bytes`; on Metal the device counts
+//! both as one, and they are equal). The difference is the free room of the
 //! blocks, which goes back to the driver only once every resource in a
 //! block is gone. Texture pages used to be carved out of those blocks too:
 //! on the grid, 3.9 GB of pages freed brought `usage` down by 1 GB only,
@@ -60,7 +61,7 @@
 //! enabled, and the viewer only reads the figures. A wrapped figure is no
 //! reading ([`plausible`]).
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 use ash::vk;
 use std::sync::Arc;
 use std::time::Duration;
@@ -85,13 +86,13 @@ pub struct VideoMemory {
 /// both device-local and host-visible is classified as shared once, not
 /// counted as both dedicated and shared.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 struct HeapRoles {
     dedicated: Option<usize>,
     shared: Option<usize>,
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 fn heap_roles(memory: &vk::PhysicalDeviceMemoryProperties, integrated: bool) -> HeapRoles {
     let heaps = memory.memory_heaps_as_slice();
     let types = memory.memory_types_as_slice();
@@ -149,7 +150,7 @@ fn heap_roles(memory: &vk::PhysicalDeviceMemoryProperties, integrated: bool) -> 
 /// Physical heap capacities in MiB for startup diagnostics and settings.
 /// The result is `(dedicated, shared)`; an integrated unified heap appears
 /// only in the shared value.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 pub fn heap_sizes_mb(adapter: &wgpu::Adapter) -> Option<(Option<u64>, Option<u64>)> {
     let info = adapter.get_info();
     // SAFETY: the hal adapter is borrowed only for this physical-device query.
@@ -167,7 +168,7 @@ pub fn heap_sizes_mb(adapter: &wgpu::Adapter) -> Option<(Option<u64>, Option<u64
     Some((mb(roles.dedicated), mb(roles.shared)))
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub fn heap_sizes_mb(_adapter: &wgpu::Adapter) -> Option<(Option<u64>, Option<u64>)> {
     None
 }
@@ -180,7 +181,7 @@ pub fn heap_sizes_mb(_adapter: &wgpu::Adapter) -> Option<(Option<u64>, Option<u6
 /// 256 MB, the PCI window the whole desktop shares (#2171); with Resizable
 /// BAR, or on an integrated GPU, it is the whole video memory. None when
 /// the driver has no such type: mapped buffers then live in system memory.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 fn mappable_heap_bytes(memory: &vk::PhysicalDeviceMemoryProperties) -> Option<u64> {
     let mappable = vk::MemoryPropertyFlags::DEVICE_LOCAL | vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
     let ty = memory
@@ -202,7 +203,7 @@ fn mappable_override(value: Option<&str>) -> Option<u64> {
     value?.trim().parse().ok()
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 fn mappable_mb_of(adapter: &wgpu::Adapter) -> Option<u64> {
     // SAFETY: the hal adapter is borrowed only for this physical-device query.
     let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Vulkan>() }?;
@@ -216,7 +217,7 @@ fn mappable_mb_of(adapter: &wgpu::Adapter) -> Option<u64> {
     mappable_heap_bytes(&memory).map(|bytes| bytes >> 20)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 fn mappable_mb_of(_adapter: &wgpu::Adapter) -> Option<u64> {
     None
 }
@@ -295,7 +296,7 @@ struct Sample {
 pub struct VideoMemoryProbe {
     sampler: BudgetSampler,
     /// For the card's identity, read once on demand (`card`).
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     adapter: wgpu::Adapter,
 }
 
@@ -481,13 +482,13 @@ impl Drop for BudgetSampler {
 const BUDGET_LOG_STEP: u64 = 256 << 20;
 
 /// Where the figures come from, for the log.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 const SOURCE: &str = "VK_EXT_memory_budget";
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 const SOURCE: &str = "MTLDevice working set";
 
 /// Whether the driver lists VK_EXT_memory_budget.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 fn lists_memory_budget(extensions: &[vk::ExtensionProperties]) -> bool {
     extensions
         .iter()
@@ -505,11 +506,11 @@ fn plausible(budget: u64, usage: u64) -> bool {
 
 impl VideoMemoryProbe {
     pub fn new(adapter: wgpu::Adapter) -> Self {
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let card = adapter.clone();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let roles = std::sync::OnceLock::new();
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         let sampler = BudgetSampler::new(
             move || {
                 let roles = *roles.get_or_init(|| {
@@ -520,11 +521,11 @@ impl VideoMemoryProbe {
             },
             PROBE_INTERVAL,
         );
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let sampler = BudgetSampler::new(move || Self::query(&adapter), PROBE_INTERVAL);
         VideoMemoryProbe {
             sampler,
-            #[cfg(not(target_os = "macos"))]
+            #[cfg(not(target_vendor = "apple"))]
             adapter: card,
         }
     }
@@ -535,11 +536,7 @@ impl VideoMemoryProbe {
     pub fn read(&self, device: &wgpu::Device) -> Option<VideoMemory> {
         let (budget, usage, shared_budget) = self.sampler.read()?;
         let budget = forced_budget().unwrap_or(budget);
-        // (wgpu's counters: a few atomics, no lock; every buffer counts,
-        // those in system memory too, a few hundred MB at most)
-        let live = device.get_internal_counters().hal;
-        // (the texture pages in memory of their own are not in them)
-        let allocated = (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes();
+        let allocated = live_bytes(device);
         Some(VideoMemory {
             budget,
             usage,
@@ -563,7 +560,7 @@ impl VideoMemoryProbe {
     /// memory (a discrete GPU: on an integrated one it is system RAM, often
     /// full by design, and no size to measure the card's load against); None
     /// without the Vulkan 1.1 query.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     pub fn card(&self) -> Option<(u64, u64, bool)> {
         // SAFETY: the hal adapter is only borrowed for this call; the queries
         // read properties and change no state.
@@ -602,7 +599,7 @@ impl VideoMemoryProbe {
     }
 
     /// Metal has no adapter-wide counters to name.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     pub fn card(&self) -> Option<(u64, u64, bool)> {
         None
     }
@@ -610,7 +607,7 @@ impl VideoMemoryProbe {
     /// The largest device-local heap and, on an integrated GPU, the largest
     /// separate host-visible system heap, when the extension and the query
     /// it extends are there.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     fn budget_heaps(adapter: &wgpu::Adapter, integrated: bool) -> Option<HeapRoles> {
         // SAFETY: the hal adapter is only borrowed for this call; the
         // queries below read properties and change no state.
@@ -641,7 +638,7 @@ impl VideoMemoryProbe {
     }
 
     /// (budget, usage) of a heap.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     fn query(adapter: &wgpu::Adapter, roles: HeapRoles) -> Option<(u64, u64, u64, u64)> {
         // SAFETY: the hal adapter is only borrowed for this call; a physical
         // device query, valid from any thread, with the budget structure the
@@ -672,7 +669,7 @@ impl VideoMemoryProbe {
     /// device has allocated. The Legacy Viewer reads a fixed figure once
     /// (`kCGLRPVideoMemoryMegabytes`, indra/llwindow/llopenglview-objc.mm);
     /// both are read again here, as on Vulkan.
-    #[cfg(target_os = "macos")]
+    #[cfg(target_vendor = "apple")]
     fn query(adapter: &wgpu::Adapter) -> Option<(u64, u64, u64, u64)> {
         use objc2_metal::MTLDevice;
         // SAFETY: the hal adapter is only borrowed for this call; MTLDevice
@@ -680,8 +677,64 @@ impl VideoMemoryProbe {
         let hal = unsafe { adapter.as_hal::<wgpu::hal::api::Metal>() }?;
         let device = hal.raw_device();
         let budget = device.recommendedMaxWorkingSetSize();
-        (budget > 0).then_some((budget, device.currentAllocatedSize() as u64, 0, 0))
+        let allocated = device.currentAllocatedSize() as u64;
+        #[cfg(target_os = "ios")]
+        let budget = app_budget(budget, allocated, app_memory_left());
+        (budget > 0).then_some((budget, allocated, 0, 0))
     }
+}
+
+/// The bytes of this device's live textures and buffers. On Vulkan and
+/// Direct3D, wgpu's counters (a few atomics, no lock; every buffer counts,
+/// those in system memory too) and the texture pages in memory of their
+/// own, which they do not see. wgpu's Metal backend counts no bytes: there
+/// the device's own figure (`currentAllocatedSize`), which counts every
+/// resource of this process's device, heaps included. Without it the
+/// render targets, the TAA history and the memory monitor's "other" all
+/// read zero on a Mac and an iPad.
+pub fn live_bytes(device: &wgpu::Device) -> u64 {
+    #[cfg(target_vendor = "apple")]
+    {
+        use objc2_metal::MTLDevice;
+        // SAFETY: the hal device is only borrowed for this call; MTLDevice
+        // is thread-safe and this property changes no state.
+        if let Some(hal) = unsafe { device.as_hal::<wgpu::hal::api::Metal>() } {
+            return hal.raw_device().currentAllocatedSize() as u64;
+        }
+    }
+    let live = device.get_internal_counters().hal;
+    (live.texture_memory.read() + live.buffer_memory.read()).max(0) as u64 + crate::dedicated::bytes()
+}
+
+/// What the app may still take before iPadOS ends it (`os_proc_available_memory`):
+/// its limit less its footprint, the GPU's memory included (one memory for
+/// both). Without the increased memory limit entitlement, which a free
+/// developer profile does not give, the limit is far under Metal's
+/// recommended working set, and a world that streamed in past it ended the
+/// app while flying, with no warning (2026-12-07, M5 iPad Pro).
+#[cfg(target_os = "ios")]
+pub fn app_memory_left() -> u64 {
+    unsafe extern "C" {
+        fn os_proc_available_memory() -> usize;
+    }
+    // SAFETY: a libSystem call (iOS 13 and later) that takes nothing and
+    // only reads the process's memory accounting.
+    unsafe { os_proc_available_memory() as u64 }
+}
+
+/// Room kept for the rest of the app, outside the GPU's budget: what the
+/// processor's side (meshes decoded, avatars, sounds, caches) may take
+/// between two readings of the budget, and while the textures come down.
+#[cfg(any(test, target_os = "ios"))]
+const APP_RESERVE: u64 = 1 << 30;
+
+/// The GPU's budget on iPadOS: what it holds now plus what the app may
+/// still take, less the reserve, and never above Metal's own figure. It
+/// falls as the app fills up, whichever side fills it, so the textures come
+/// down before the limit (`texture_budget::texture_target`).
+#[cfg(any(test, target_os = "ios"))]
+fn app_budget(recommended: u64, allocated: u64, left: u64) -> u64 {
+    recommended.min(allocated.saturating_add(left.saturating_sub(APP_RESERVE)))
 }
 
 #[cfg(test)]
@@ -690,6 +743,17 @@ mod tests {
     use std::time::{Duration, Instant};
 
     const MB: u64 = 1 << 20;
+
+    #[test]
+    fn an_ipads_budget_follows_what_the_app_may_still_take() {
+        let working_set = 10_922 * MB;
+        // a fresh start: plenty left, Metal's figure stands
+        assert_eq!(app_budget(working_set, 200 * MB, 12_000 * MB), working_set);
+        // a world streamed in: what is held plus what is left, less the reserve
+        assert_eq!(app_budget(working_set, 3_800 * MB, 1_500 * MB), 3_800 * MB + 476 * MB);
+        // under the reserve: no more than what is held, so the pages come down
+        assert_eq!(app_budget(working_set, 3_800 * MB, 600 * MB), 3_800 * MB);
+    }
 
     #[test]
     fn a_blocked_driver_query_cannot_block_cached_reads_or_shutdown() {
@@ -786,7 +850,7 @@ mod tests {
 
     /// wgpu drops the extension from its own list on RADV: only the
     /// driver's list says the budget can be read there.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     #[test]
     fn the_budget_extension_is_found_in_the_list_of_the_driver() {
         let named = |name: &std::ffi::CStr| {
@@ -879,7 +943,7 @@ mod tests {
     /// Memory types of a discrete NVIDIA GPU: video memory alone, system
     /// memory (plain and cached), and video memory the CPU can map, on the
     /// heap `mappable_heap`.
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     fn discrete_memory(heaps: &[(u64, bool)], mappable_heap: Option<u32>) -> vk::PhysicalDeviceMemoryProperties {
         let host = vk::MemoryPropertyFlags::HOST_VISIBLE | vk::MemoryPropertyFlags::HOST_COHERENT;
         let mut memory = vk::PhysicalDeviceMemoryProperties {
@@ -917,7 +981,7 @@ mod tests {
         }
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     #[test]
     fn mappable_video_memory_is_the_small_heap_without_resizable_bar() {
         // Resizable BAR: the mappable type sits on the video memory itself
@@ -957,7 +1021,7 @@ mod tests {
         assert_eq!(mappable_heap_bytes(&unified), Some(16_000 * MB));
     }
 
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(not(target_vendor = "apple"))]
     #[test]
     fn integrated_heap_roles_include_shared_ram_once_and_discrete_roles_stay_local() {
         let mut split = vk::PhysicalDeviceMemoryProperties {

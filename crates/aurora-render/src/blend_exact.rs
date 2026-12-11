@@ -170,6 +170,25 @@ pub(crate) const HAZE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16F
 /// second target of the pass then holds the places of the haze whole.
 pub(crate) const WIDE_RANGE: wgpu::Features = wgpu::Features::FLOAT32_BLENDABLE;
 
+/// `WIDE_RANGE` where the adapter has it and blends `Rgba32Float` too:
+/// wgpu's Metal backend reports the feature on every Apple GPU, yet allows
+/// blending into that format on macOS only, and an iPad's pipeline of the
+/// pass is then refused.
+pub(crate) fn wide_range(adapter: &wgpu::Adapter) -> wgpu::Features {
+    wide_range_of(
+        adapter.features(),
+        adapter.get_texture_format_features(wgpu::TextureFormat::Rgba32Float).flags,
+    )
+}
+
+fn wide_range_of(features: wgpu::Features, rgba32: wgpu::TextureFormatFeatureFlags) -> wgpu::Features {
+    if rgba32.contains(wgpu::TextureFormatFeatureFlags::BLENDABLE) {
+        features & WIDE_RANGE
+    } else {
+        wgpu::Features::empty()
+    }
+}
+
 /// The second target of the pass (`BlendOnce::range`): the nearest and the
 /// farthest place of the haze of a pixel, and what it stops.
 pub(crate) fn range_format(features: wgpu::Features) -> wgpu::TextureFormat {
@@ -718,5 +737,17 @@ mod tests {
         assert_eq!(range_shift(range_format(WIDE_RANGE)), 0);
         assert_eq!(range_format(wgpu::Features::empty()), HAZE_FORMAT);
         assert!(0x00ff_ffff_u32 >> range_shift(HAZE_FORMAT) < 2048);
+    }
+
+    #[test]
+    fn the_wide_range_needs_a_blendable_rgba32_float() {
+        use wgpu::TextureFormatFeatureFlags as F;
+        let blends = F::FILTERABLE | F::BLENDABLE;
+        assert_eq!(wide_range_of(WIDE_RANGE, blends), WIDE_RANGE);
+        // the feature reported, the format not blendable (an iPad on Metal)
+        assert_eq!(wide_range_of(WIDE_RANGE, F::FILTERABLE), wgpu::Features::empty());
+        assert_eq!(wide_range_of(wgpu::Features::empty(), blends), wgpu::Features::empty());
+        // nothing else of the adapter's features is asked for
+        assert_eq!(wide_range_of(WIDE_RANGE | wgpu::Features::PRIMITIVE_INDEX, blends), WIDE_RANGE);
     }
 }

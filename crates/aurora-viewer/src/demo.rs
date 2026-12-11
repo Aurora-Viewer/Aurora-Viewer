@@ -5501,7 +5501,7 @@ pub fn events() -> Vec<NetEvent> {
         te(violet, 3, false, 0.0),
         ExtraParams::default(),
         // the graphics API this build draws with
-        if cfg!(target_os = "macos") {
+        if cfg!(target_vendor = "apple") {
             aurora_i18n::tr!("demo-aurora-viewer-rust-metal")
         } else {
             aurora_i18n::tr!("demo-aurora-viewer-rust-vulkan")

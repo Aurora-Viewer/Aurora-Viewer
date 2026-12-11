@@ -239,7 +239,7 @@ pub fn show(
         && ctx.input(|i| i.modifiers == egui::Modifiers::NONE && i.key_pressed(egui::Key::Enter));
     let available_height = (screen.height() - if first_account { 84.0 } else { 148.0 }).max(100.0);
     let content_height = if form.content_height > 0.0 { form.content_height } else { 650.0 };
-    let top = ((screen.height() - 112.0 - content_height.min(available_height)) / 2.0).max(12.0);
+    let top = screen.top() + ((screen.height() - 112.0 - content_height.min(available_height)) / 2.0).max(12.0);
     // The profile picture, the name and the place stand on the last place's
     // picture (the card's cover), with as much room above them, from the
     // card's top edge, as below them, before the menus (the human's choice,
@@ -2055,6 +2055,54 @@ mod tests {
             assert!(add.top() > connect.bottom() && add.top() - connect.bottom() < 100.0);
         }
         assert!(spacing[1] > spacing[0] * 1.15 && spacing[1] <= spacing[0] * 1.25);
+    }
+
+    /// A phone's screen, with room kept at its top (a notch): the cards stay
+    /// above the buttons under them.
+    #[test]
+    fn the_cards_stay_above_their_buttons_under_a_notch() {
+        let ctx = Context::default();
+        let theme = crate::theme::Theme::default();
+        theme.apply(&ctx, 1.0);
+        let mut settings = Settings {
+            username: "synthetic-alpha".into(),
+            ..Default::default()
+        };
+        let mut form = LoginForm {
+            accounts_loaded: true,
+            accounts: vec![Account::from_settings(&settings, false, None)],
+            ..Default::default()
+        };
+        for frame in 0..8 {
+            let _ = super::super::test_output(ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1210.0, 557.0))),
+                    safe_area_insets: Some(egui::SafeAreaInsets(egui::epaint::MarginF32 {
+                        left: 0.0,
+                        right: 0.0,
+                        top: 62.0,
+                        bottom: 34.0,
+                    })),
+                    time: Some(frame as f64 / 10.0),
+                    ..Default::default()
+                },
+                |ui| {
+                    show(
+                        ui,
+                        &theme.palette(),
+                        &Icons::default(),
+                        None,
+                        &mut settings,
+                        &mut form,
+                        &LoginInfo::preview_release("0.3.0"),
+                        None,
+                    );
+                },
+            ));
+        }
+        let area = |id| ctx.memory(|m| m.area_rect(egui::Id::unique(id))).expect("login area");
+        let (cards, buttons) = (area("accounts_content"), area("accounts_footer"));
+        assert!(cards.bottom() <= buttons.top(), "{cards:?} over {buttons:?}");
     }
 
     #[test]

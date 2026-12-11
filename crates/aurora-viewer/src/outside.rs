@@ -805,7 +805,7 @@ fn pass_input(
     (time, predicted_dt, max_texture_side): (f64, f32, usize),
 ) -> egui::RawInput {
     // (the keys read as in the viewer's own window: `App::render`)
-    crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
+    crate::keybinds::adopt_mac_control_keys(&mut raw.events, crate::keybinds::MAC_KEYS);
     crate::keybinds::keep_select_all_exact(&mut raw.events);
     let points = egui::vec2(size.0 as f32, size.1 as f32) / (scale * zoom).max(0.01);
     let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, points);
@@ -1354,6 +1354,11 @@ impl Outside {
     ) -> Result<(), String> {
         if self.is_open(id) {
             return Ok(());
+        }
+        // iPadOS gives an app one window (winit has no scenes there): a
+        // second one would lie over the viewer's. The window stays inside.
+        if cfg!(target_os = "ios") {
+            return Err("iPadOS shows one window".into());
         }
         let window = Arc::new(event_loop.create_window(attributes).map_err(|e| e.to_string())?);
         // (from the first window outside on: the keyboard's focus is known

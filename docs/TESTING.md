@@ -1137,6 +1137,10 @@ when unfocused") is ignored during a screenshot.
 |---|---|
 | `AURORA_DEMO_CAM="yaw,pitch,dist"` | Places the camera around the avatar |
 | `AURORA_DEMO_CAMERA=<scenario>` | Camera scenario (see Details), including `head-follow`, `pelvis-follow` and `hand-follow` |
+| `AURORA_TOUCH=1\|0` | The touch controls on or off for this launch, whatever the Preferences say (see Details) |
+| `AURORA_DEMO_TOUCH=<scenario>` | Scripted fingers on the touch layer: `orbit`, `pinch`, `spread-out`, `pan`, `tap`, `double-tap`, `hold`, `reset`, `stick`, `stick-hold`, `stick-run`, `fly`, `mouselook`, `tour` (see Details) |
+| `AURORA_DEVICE=tablet\|phone\|desktop` | The device the viewer takes itself to run on: the interface's scale and the touch controls from the start (see Details) |
+| `AURORA_SAFE_AREA="top,right,bottom,left"` | Insets of the window the interface stays clear of, in points, as a tablet's status bar and home bar |
 | `AURORA_DEMO_DIRECTOR_SHUTTER=<degrees>` | With `AURORA_DEMO_DIRECTOR`, the Director's motion blur on at that shutter angle (1 to 720), its render with a true shutter (see Details) |
 | `AURORA_DEMO_DIRECTOR=1\|play\|lock\|green\|record\|record-alpha\|orbit\|capture\|anim\|montage\|titles\|render` | The Director open on a track of four keyframes around the avatar, that track playing, the view locked on the avatar's neck, the avatar alone on a green screen, a second of the track recorded, the track replaced by an orbit shot round the avatar, a path flown by hand made keyframes, keyframes with an animation, a lens and a time of day, a montage of two shots, fades and titles played, or a second rendered as PNG images (see Details) |
 | `AURORA_DEMO_DIRECTOR_FILM=<file>` | The Director's recording writes its raw frames to that file, with no encoder (see Details) |
@@ -1184,6 +1188,45 @@ when unfocused") is ignored during a screenshot.
 
 ### Details
 
+- **`AURORA_TOUCH`, `AURORA_DEMO_TOUCH`, `AURORA_DEVICE`, `AURORA_SAFE_AREA`**:
+  the touch layer (`src/touch.rs`, `app/touch.rs`, `ui/touch.rs`) without a
+  touch screen. `AURORA_DEMO_TOUCH` plays fingers from frame 600, in demo
+  mode: they go through `App::touch_event` as the window's do, and a finger
+  that lands on the interface is played to it as the pointer egui-winit
+  makes of a finger. Positions are shares of the window: `tap,0.5,0.4`,
+  `double-tap,x,y`, `hold,x,y`. Each scenario logs
+  `touch demo frame <n>: camera … agent … mouselook … flying … menu … stick …`
+  at its key frames:
+  - `orbit` drags one finger (the camera turns around the avatar), `pinch`
+    and `spread-out` zoom, `pan` moves two fingers together, `reset` taps
+    with two fingers (the view comes back behind the avatar);
+  - `hold,x,y` on the world opens the menu of what is there (`menu true`
+    at frame 720, or a capture at frame 715); on a text field it opens Cut,
+    Copy and Paste, on an inventory row its menu;
+  - `stick` pushes the movement stick forward, to its rim (a run), then
+    sideways; `stick-hold` leaves the thumb on it, for a capture;
+    `stick-run` holds it straight ahead past the rim (a run: the rim and
+    the arrow ahead lit, `stick` in the log at frame 640);
+  - `fly` presses the Fly button, holds Up, and presses Fly again
+    (`flying true`, then `false`); `mouselook` presses the eye button and
+    drags a finger (the yaw follows);
+  - `tour` chains orbit, pinch, reset and stick.
+
+  The scenarios that use the stick or a button (`stick`, `stick-hold`,
+  `fly`, `mouselook`, `tour`) need the controls shown from the start:
+  `AURORA_DEVICE=tablet` or `AURORA_TOUCH=1`. Without them the log says
+  `the Fly button is not shown`. The gestures run on the clock and the
+  scripts count frames: the 120 frames of `hold` are a long press (0.5 s)
+  up to 240 frames per second; set `AURORA_FPS_LIMIT=60` on a faster
+  screen. The touch buttons answer the mouse too:
+  `AURORA_DEMO_POINTER="x,y,l"` on one clicks it.
+
+  For an iPad's screen: `AURORA_DEVICE=tablet AURORA_WINDOW_SIZE=1366,1024
+  AURORA_SAFE_AREA=24,0,20,0`; for an iPhone held sideways:
+  `AURORA_DEVICE=phone AURORA_WINDOW_SIZE=874,402 AURORA_SAFE_AREA=0,59,21,59`
+  (a phone's window is allowed under the usual smallest size). The bars,
+  the windows' work area and the touch controls must stay inside the
+  insets. `AURORA_UI_SCALE` still overrides the scale.
 - **`AURORA_DEMO_AVATAR_ALIGN=nearest|full|mini`**: every turn logs
   `avatar align: bearing <before>° -> <after>°` (bearings from north,
   clockwise); the steps come after the loading fade. `nearest`: the avatar
@@ -15268,9 +15311,9 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS_FG=1` or `0`, `AURORA_DLSS_FG_DUMP=<folder>`, `AURORA_DLSS_FG_DUMP_AT=<n>`, `AURORA_DLSS_FG_FRAMES=<n>`, `AURORA_DLSS_FG_UI=0` | DLSS frame generation (`dlss` feature; Linux's through sl-ngx's presenter, or the prototype's two presents where it cannot run, Windows' through Streamline; docs/DLSS.md): 1 or 0 turns it on or off for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Frame generation; on Windows also whether Streamline loads it); on Windows, `n` generated frames per frame drawn (1 by default, the card's most at most), and `AURORA_DLSS_FG_UI=0` (or `off`) gives Streamline the image before the interface alone, not the interface apart with its recomposition, for a comparison; on Linux, while it runs the window presents under Fifo, except that an `AURORA_PRESENT_MODE` other than `fifo` (one the window offers) keeps sl-ngx's presenter from starting: the viewer presents both frames itself, in that mode, and Preferences says why; the shown, interface-free, NGX's generated (`between`) and the generated frame as presented, under the real frame's interface (`generated`), images of three frames in a row written as PPM into the folder, from the `n`-th generation (300 by default) |
 | `AURORA_DLSS_REFLEX=0`, `1` or `2` (or `off`, `on`, `boost`) | NVIDIA Reflex with DLSS (`dlss` feature; docs/DLSS.md, *Reflex*): Off, On or On + Boost for the launch whatever the setting (Preferences › Graphics › Image › NVIDIA DLSS › Reflex); frame generation still raises Off to On, as NVIDIA requires; on Windows also whether Streamline loads Reflex and PCL at its start; on Linux sl-ngx's presenter, the only swapchain Reflex reaches there, runs for it without frame generation too, real frames only, under Fifo whatever the vsync setting (an `AURORA_PRESENT_MODE` other than `fifo` keeps it from starting, and Reflex is then off); the log's `DLSS: Reflex off`, `on` or `on + boost` says what Streamline was given |
 | `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_AUTOEXP=0`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; no automatic exposure; those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
-| `AURORA_METALFX=<1/0>` | macOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
+| `AURORA_METALFX=<1/0>` | macOS and iPadOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
 | `AURORA_METALFX_JITTER=x`, `y` or `xy` | MetalFX debugging: the jitter's sign flipped on the axes named |
-| `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
+| `AURORA_METALFX_REACTIVE=<1/0>` | macOS and iPadOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
 | `AURORA_FSR_BLEND_MOTION=0` | FSR without the depth and motion of the blended faces |

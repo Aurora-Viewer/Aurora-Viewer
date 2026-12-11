@@ -45,6 +45,15 @@ pub const MAX_PROBES: usize = 256;
 /// Words of a probe set ([`ProbeSets`]): one bit per probe of the list.
 pub const WORDS: usize = MAX_PROBES / 32;
 pub const PROBE_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+
+/// The probe and irradiance cube arrays: sampled by the scene, written by
+/// the filtering. COPY_DST lets wgpu clear them before their first use with
+/// copies, in one blit pass: without it a renderable 2D texture is cleared
+/// with a render pass per layer and mip, over 3000 in one command buffer at
+/// 64 probes, more than an iPad's GPU driver holds (it aborts the app).
+const CUBES_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::TEXTURE_BINDING
+    .union(wgpu::TextureUsages::STORAGE_BINDING)
+    .union(wgpu::TextureUsages::COPY_DST);
 /// Faces are captured at twice the probe resolution and downsampled (LL
 /// super-samples x4 and blurs before its mip chain).
 pub const CAPTURE_RES: u32 = PROBE_RES * 2;
@@ -390,8 +399,7 @@ impl Probes {
                 view_formats: &[],
             })
         };
-        // sampled by the scene, written by the filtering
-        let mut filtered = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::STORAGE_BINDING;
+        let mut filtered = CUBES_USAGE;
         if cfg!(test) {
             filtered |= wgpu::TextureUsages::COPY_SRC;
         }
@@ -1114,6 +1122,14 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn the_cube_arrays_are_cleared_by_copies() {
+        // wgpu clears a texture it can copy to with copies, one blit pass
+        // for every layer; one it cannot, with a render pass for each
+        assert!(CUBES_USAGE.contains(wgpu::TextureUsages::COPY_DST));
+        assert!(!CUBES_USAGE.contains(wgpu::TextureUsages::RENDER_ATTACHMENT));
     }
 
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {

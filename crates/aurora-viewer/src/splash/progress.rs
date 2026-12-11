@@ -185,6 +185,13 @@ impl Message {
     }
 }
 
+/// The line under a bar: its share, then the step (`widgets::progress`
+/// writes the same; the iPad's start cover, `ios/cover.rs`, has no egui).
+pub fn line_with_share(fraction: f32, status: &str) -> String {
+    let percent = aurora_i18n::number_text(&format!("{:.0} %", fraction.clamp(0.0, 1.0) * 100.0));
+    format!("{percent} · {status}")
+}
+
 /// The bar only moves forward: a step met again (another pipeline total)
 /// never takes it back.
 #[derive(Clone, Copy, Debug, Default)]
@@ -241,6 +248,14 @@ impl ViewerPhase {
 mod tests {
     use super::*;
     use aurora_render::start_progress::{Phase, Snapshot};
+
+    #[test]
+    fn a_bars_line_gives_its_share_then_its_step() {
+        let line = line_with_share(0.5, "Compiling shaders (3/6)…");
+        assert!(line.starts_with(&aurora_i18n::number_text("50 %")), "{line}");
+        assert!(line.ends_with(" · Compiling shaders (3/6)…"), "{line}");
+        assert!(line_with_share(1.7, "").starts_with(&aurora_i18n::number_text("100 %")));
+    }
 
     #[test]
     fn the_bar_follows_the_start_and_never_goes_back() {

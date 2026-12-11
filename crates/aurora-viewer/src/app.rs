@@ -257,6 +257,7 @@ mod folders;
 mod hover_pick;
 mod legacy_lists;
 mod texture_picker;
+mod touch;
 mod typing_pointer;
 mod window_drag_cursor;
 use folders::bind_chat_log_folder;
@@ -449,7 +450,7 @@ impl WindowedGeometry {
     }
 
     fn from_window(window: &Window) -> Self {
-        let size = window.inner_size();
+        let size = window.view_size();
         let scale = window.scale_factor();
         Self {
             width: (size.width as f64 / scale).round() as u32,
@@ -691,6 +692,8 @@ pub struct App {
     vr_world_since: Option<Instant>,
     input: MoveInput,
     joystick: joystick::State,
+    /// Fingers on the touch screen (app/touch.rs).
+    touch: touch::State,
     /// Game Controls: GameControlData and the controller's local control.
     game_control: game_control::State,
     /// Keys and bindable mouse buttons held down.
@@ -1811,9 +1814,10 @@ fn scale_var(var: &str) -> Option<f32> {
         .map(|s| s.clamp(0.75, 2.0))
 }
 
-/// The windows' scale, egui's zoom, or AURORA_UI_SCALE for this launch.
+/// The windows' scale, egui's zoom, or AURORA_UI_SCALE for this launch; the
+/// setting is scaled up on a tablet's or a phone's screen (touch.rs).
 fn ui_scale(settings: &Settings) -> f32 {
-    scale_var("AURORA_UI_SCALE").unwrap_or(settings.ui_scale)
+    scale_var("AURORA_UI_SCALE").unwrap_or(settings.ui_scale * touch::device().interface_scale())
 }
 
 /// The bars' scale, or AURORA_BAR_SCALE for this launch; AURORA_UI_SCALE
@@ -1821,7 +1825,7 @@ fn ui_scale(settings: &Settings) -> f32 {
 fn bar_scale(settings: &Settings) -> f32 {
     scale_var("AURORA_BAR_SCALE")
         .or_else(|| scale_var("AURORA_UI_SCALE"))
-        .unwrap_or(settings.bar_scale)
+        .unwrap_or(settings.bar_scale * touch::device().interface_scale())
 }
 
 /// egui's zoom at the windows' scale, and the bars' ratio to it.
@@ -2166,6 +2170,23 @@ fn world_press_stops_for_poser_subject(posing_self: bool, alt: bool, build_open:
     posing_self && !alt && !build_open && on_own_body
 }
 
+/// The size of the window's view, where the world and the interface are
+/// drawn. On iPadOS winit's `inner_size` is the safe area, the view without
+/// its status and home bars, while the surface takes the whole view.
+pub(crate) trait ViewSize {
+    fn view_size(&self) -> winit::dpi::PhysicalSize<u32>;
+}
+
+impl ViewSize for Window {
+    fn view_size(&self) -> winit::dpi::PhysicalSize<u32> {
+        if cfg!(target_os = "ios") {
+            self.outer_size()
+        } else {
+            self.inner_size()
+        }
+    }
+}
+
 impl App {
     // Growing editor state must not accumulate large return-value temporaries
     // on the Windows main stack while the avatar library is being loaded.
@@ -2177,6 +2198,9 @@ impl App {
         // the grid's clock, refined from the event queues' replies (#4233)
         aurora_net::caps::on_grid_date(ui::bars::clock::grid_reply_date);
         let mut settings = Settings::load();
+        if settings.new_profile && touch::device().touch_first() {
+            settings.start_for_touch();
+        }
         if std::env::var("AURORA_DEMO").as_deref() == Ok("1")
             && std::env::var("AURORA_DEMO_INVENTORY")
                 .is_ok_and(|mode| matches!(mode.as_str(), "delete-confirm" | "delete-tab") || mode.starts_with("aurora-delete-confirm"))
@@ -2392,6 +2416,7 @@ impl App {
             vr_world_since: None,
             input: MoveInput::default(),
             joystick: Default::default(),
+            touch: Default::default(),
             game_control: Default::default(),
             down: HashSet::new(),
             shift: false,
@@ -8350,6 +8375,17 @@ impl App {
         crate::autoreplace::save_before_exit();
         crate::tolerant::save_before_exit();
         event_loop.exit();
+        #[cfg(target_os = "ios")]
+        self.exit_ios(event_loop);
+    }
+
+    /// winit's exit does nothing on iOS, where the system ends the apps and
+    /// the event loop never returns: what follows it on the other systems
+    /// (`exiting`, then the end of `run_viewer` and of `main`) is done here.
+    #[cfg(target_os = "ios")]
+    fn exit_ios(&mut self, event_loop: &ActiveEventLoop) -> ! {
+        ApplicationHandler::exiting(self, event_loop);
+        crate::finish_ios()
     }
 
     /// Hide as soon as Quit is confirmed. A hidden native window may lose its
@@ -8364,7 +8400,7 @@ impl App {
                 self.settings.window_maximized = window.is_maximized();
                 // The last restored size and position already belong to a maximized window.
                 if !self.settings.window_maximized && !window.is_minimized().unwrap_or(false) {
-                    let size = window.inner_size();
+                    let size = window.view_size();
                     let scale = window.scale_factor();
                     if size.width > 0 && size.height > 0 {
                         self.settings.window_width = (size.width as f64 / scale) as u32;
@@ -8528,7 +8564,7 @@ impl App {
         if g.window.fullscreen().is_some() || g.window.is_maximized() || g.window.is_minimized().unwrap_or(false) {
             return;
         }
-        let s = g.window.inner_size();
+        let s = g.window.view_size();
         if s.width == 0 || s.height == 0 {
             return;
         }
@@ -8582,7 +8618,8 @@ impl App {
     /// full screen the system entered or left by itself (the macOS green
     /// button, a window manager's rule) is left alone.
     fn apply_fullscreen_setting(&mut self) {
-        if self.capture.is_some() || forced_window_size().is_some() {
+        // (iPadOS: the window is the system's to place, gpu_recovery.rs)
+        if cfg!(target_os = "ios") || self.capture.is_some() || forced_window_size().is_some() {
             return;
         }
         let Some(window) = self.gfx.as_ref().map(|g| g.window.clone()) else {
@@ -9916,6 +9953,48 @@ impl App {
         true
     }
 
+    /// The wheel on the world, `steps` away from the user (a mouse's, or
+    /// the pinch of two fingers, app/touch.rs): the avatar studio, the build
+    /// tools, a HUD, the viewfinder and a media face take it first, then
+    /// the camera.
+    fn world_wheel(&mut self, steps: f32) {
+        if self.studio_scroll(steps) {
+            return;
+        }
+        if self.on_build_scroll(steps) || self.on_hud_scroll(steps) || self.viewfinder_wheel(steps) {
+            return;
+        }
+        let mods = aurora_media::Modifiers {
+            control: self.ctrl,
+            alt: self.alt,
+            shift: self.shift,
+            command: self.command,
+        };
+        let ray = if self.media.focus.is_some() {
+            self.gfx
+                .as_ref()
+                .and_then(|g| g.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1))
+        } else {
+            None
+        };
+        let on_media = match ray {
+            Some(ray) => {
+                let (ray, depth, hud) = self
+                    .scene
+                    .hud_click_pick(&self.world, self.cursor_pos)
+                    .map_or((ray, None, false), |(_, p, r)| (r, Some((p - r.0).dot(r.1)), true));
+                self.media.on_scroll(&self.world, &self.scene, ray, depth, steps, mods, hud)
+            }
+            None => false,
+        };
+        // (the free camera has no zoom: the wheel would change the
+        // avatar's view behind it, or enter mouselook)
+        if !on_media && self.camera.free().is_none() {
+            // SL wheel clicks: positive zooms out
+            self.camera_wheel(-steps);
+        }
+    }
+
     /// Wheel clicks on the world (SL sign: positive zooms out): the held
     /// mouselook zoom's angle, or the camera's own use of the wheel.
     fn camera_wheel(&mut self, clicks: f32) {
@@ -10525,13 +10604,12 @@ impl App {
     /// The headset has no viewer UI yet. Restrict keyboard actions so an
     /// accidental shortcut cannot open an invisible window or enter text.
     fn vr_keyboard_input(&mut self, key: &winit::event::KeyEvent) {
-        use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
         let PhysicalKey::Code(code) = key.physical_key else {
             return;
         };
         let code = crate::keybinds::binding_code(code, &key.logical_key);
         let input = Input::key(code);
-        let gesture = crate::gestures::keys::from_key(code, &key.key_without_modifiers());
+        let gesture = crate::gestures::keys::from_key(code, &crate::keybinds::key_without_modifiers(key));
         if key.state == ElementState::Released {
             self.down.remove(&input);
             self.check_temp_run();
@@ -10647,7 +10725,8 @@ impl App {
         }
         // Route only the keyboard. Controls, the joystick and mouse steering
         // still send their own movement, even when they share a held direction.
-        let temp_run = (self.temp_run.is_some() || self.joystick.running || self.game_control.running) && !self.world.rlva.has("temprun");
+        let temp_run = (self.temp_run.is_some() || self.joystick.running || self.game_control.running || self.touch_runs())
+            && !self.world.rlva.has("temprun");
         let seated_camera = SeatedView {
             sitting: self.world.agent.is_sitting(),
             in_world: self.in_world(),
@@ -10717,6 +10796,7 @@ impl App {
             || i.up
             || i.down
             || self.joystick.motion.player_movement_input()
+            || self.touch_moves()
             || (self.mouse_mode == MouseMode::Steer && self.right_drag);
         i.down |= self.joystick.motion.crouch;
         i.down = self.crouch_toggle.apply(
@@ -10728,6 +10808,7 @@ impl App {
             i.up || joystick_up,
         );
         self.joystick_avatar(&mut i);
+        self.touch_avatar(&mut i);
         self.game_control_keyboard(&i);
         self.game_control_avatar(&mut i);
         if self.avatar_studio.active && self.camera.free().is_none() {
@@ -11819,6 +11900,12 @@ impl App {
     }
 
     fn frame(&mut self, event_loop: &ActiveEventLoop) {
+        // behind another app the system allows no drawing (a Metal call
+        // from the background ends the app): the frames wait for the return
+        #[cfg(target_os = "ios")]
+        if crate::ios::in_background() {
+            return;
+        }
         let locked = self.session_locked();
         // the window's state on Wayland has two readers, the mute when
         // minimised and gaming mode's rate out of sight: while both are off
@@ -12098,6 +12185,9 @@ impl App {
         }
         self.poll_inventory_images();
         self.poll_outfit_hd();
+        // the long press and a tap's release, while the renderer is still
+        // here for the picks they make (app/touch.rs)
+        self.touch_frame();
         // a click whose depth is back already (the render thread finished
         // the last frame while this thread waited for its next one)
         self.resolve_clicks();
@@ -12151,6 +12241,9 @@ impl App {
             && now >= t
         {
             event_loop.exit();
+            #[cfg(target_os = "ios")]
+            self.exit_ios(event_loop);
+            #[cfg(not(target_os = "ios"))]
             return;
         }
 
@@ -13321,7 +13414,7 @@ impl App {
                 },
             );
             self.frame_profile.lap(Lap::Complexity);
-            let hud_size = gfx.window.inner_size();
+            let hud_size = gfx.window.view_size();
             self.world.hud_area = self.hud_area([hud_size.width, hud_size.height]);
             self.world.hud_aspect = match (self.snapshots.capturing, self.world.hud_area) {
                 // the HUD laid out for the photo's proportions
@@ -14718,6 +14811,7 @@ impl App {
         raw.events.extend(self.alt_text.drain(..).map(egui::Event::Text));
         self.carry_own_input(&mut raw);
         self.demo_script_input(&mut raw);
+        self.touch_raw_input(&mut raw);
         // Synthetic preedit uses the ordinary focused Conversations editor.
         if self.demo && self.frame_count == 710 && std::env::var("AURORA_DEMO_CHAT_INPUT").is_ok_and(|mode| mode == "ime") {
             raw.events.push(egui::Event::Ime(egui::ImeEvent::Preedit {
@@ -15046,7 +15140,7 @@ impl App {
         self.report_abuse_capture(&mut gfx.renderer);
         // Control is Command for key events on macOS. Leave pointer
         // modifiers and ModifiersChanged alone (Command-click stays distinct).
-        crate::keybinds::adopt_mac_control_keys(&mut raw.events, cfg!(target_os = "macos"));
+        crate::keybinds::adopt_mac_control_keys(&mut raw.events, crate::keybinds::MAC_KEYS);
         crate::keybinds::keep_select_all_exact(&mut raw.events);
         // a list takes its keys in turn, like Firestorm: what follows the
         // first key waits for the next pass
@@ -15070,7 +15164,24 @@ impl App {
         {
             self.inventory_ui.clipboard_changed(egui_state.clipboard_text().as_deref());
         }
-        self.text_menu.prepare_clipboard(|| egui_state.clipboard_text());
+        #[cfg(target_os = "ios")]
+        let pasting = self.text_menu.paste_pending();
+        self.text_menu.prepare_clipboard(|| {
+            // iPadOS asks the user before it hands over what another app
+            // copied: that is read once Paste is chosen, and the menu only
+            // learns whether there is something to paste (ios.rs)
+            #[cfg(target_os = "ios")]
+            {
+                if pasting {
+                    if let Some(text) = crate::ios::pasteboard_news() {
+                        egui_state.set_clipboard_text(text);
+                    }
+                } else if crate::ios::pasteboard_has_text() {
+                    return Some(String::from("\u{2026}"));
+                }
+            }
+            egui_state.clipboard_text()
+        });
         self.text_menu.before(&ctx, &mut raw.events, self.demo.then_some(self.frame_count));
         let mut inventory_drop = Vec::new();
         let mut library_drop = None;
@@ -15091,7 +15202,18 @@ impl App {
             // A discarded pass (`request_discard`) is followed by one that
             // gets no input events: what the first pass clicked must survive
             // the second, or a click that changed a row's size is lost.
-            actions.merge(self.draw_ui(ui, &projector, &gfx.renderer));
+            // egui hands its root the whole viewport, and clips it to the
+            // part the screen leaves free (a tablet's status bar and home
+            // bar, the on-screen keyboard): the bars are laid out in that part
+            let content = ui.ctx().content_rect();
+            if ui.max_rect() == content {
+                actions.merge(self.draw_ui(ui, &projector, &gfx.renderer));
+            } else {
+                // (in a child of the root, which then does not know what
+                // the bars took: `widgets::pointer_over_ui` counts them)
+                let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(content));
+                actions.merge(self.draw_ui(&mut inner, &projector, &gfx.renderer));
+            }
             // the layers the bars no longer draw at their scale lose it
             ui::bar_scale::end_frame(ui.ctx());
             self.ao_preview_unseen();
@@ -15388,6 +15510,30 @@ impl App {
             .take()
             .and_then(|image| self.cursor_shown.cursor(event_loop, &image));
         let icon = full.platform_output.cursor_icon;
+        // (egui-winit's clipboard stays inside the app on iPadOS: ios.rs)
+        #[cfg(target_os = "ios")]
+        for command in &full.platform_output.commands {
+            if let egui::OutputCommand::CopyText(text) = command {
+                crate::ios::set_pasteboard_text(text);
+            }
+        }
+        // the focused field goes to the viewer's own text view, not to
+        // winit's, which would take the keyboard (ios/keyboard.rs)
+        #[cfg(target_os = "ios")]
+        {
+            let points = f64::from(ctx.pixels_per_point()) / gfx.window.scale_factor();
+            let field = full.platform_output.ime.take().map(|ime| {
+                let r = ime.cursor_rect;
+                crate::ios::keyboard::Field {
+                    password: ime.purpose == egui::IMEPurpose::Password,
+                    caret: [r.min.x, r.min.y, r.width(), r.height()].map(|v| f64::from(v) * points),
+                    interrupt: ime.should_interrupt_composition,
+                }
+            });
+            crate::ios::keyboard::follow(field);
+            let r = &self.last_render;
+            crate::ios::log_memory(&gfx.renderer.device, r.texture_page_bytes, r.geometry_bytes);
+        }
         gfx.egui_state
             .handle_platform_output_with_event_loop(&gfx.window, event_loop, full.platform_output);
         match (self.cursor_shown.step(picture.as_ref().map(|(number, _)| *number), icon), picture) {
@@ -17812,8 +17958,8 @@ impl App {
                 let code = keys[k / 2];
                 let pressed = k.is_multiple_of(2);
                 let mods = aurora_media::Modifiers {
-                    control: !cfg!(target_os = "macos"),
-                    command: cfg!(target_os = "macos"),
+                    control: !crate::keybinds::MAC_KEYS,
+                    command: crate::keybinds::MAC_KEYS,
                     ..Default::default()
                 };
                 self.media.on_key(&self.world, None, code, 0, pressed, false, None, mods);
@@ -17824,6 +17970,12 @@ impl App {
             && let Ok(v) = std::env::var("AURORA_DEMO_CAMERA")
         {
             self.demo_camera_steps(&v);
+        }
+        // AURORA_DEMO_TOUCH="orbit" (pinch, stick, hold…): touch/demo.rs
+        if self.demo
+            && let Ok(v) = std::env::var("AURORA_DEMO_TOUCH")
+        {
+            self.demo_touch_steps(&v);
         }
         // AURORA_DEMO_MMO="x,y[,flags]": left press once the world shows
         // (frame 225 at the earliest), right button held 10 to 105 frames
@@ -21996,6 +22148,14 @@ impl App {
                         }
                         None => ui::chat::LinesPlace::above(bottom_top),
                     };
+                    // (beside the touch stick on a phone's short screen)
+                    let lines_place = match self
+                        .touch_controls()
+                        .and_then(|_| ui::touch::chat_lines_left(ui::layout::work_area(&ctx)))
+                    {
+                        Some(stick) => lines_place.right_of(stick),
+                        None => lines_place,
+                    };
                     ui::chat::toasts(
                         &ctx,
                         &p,
@@ -22053,6 +22213,10 @@ impl App {
                     bottom_top
                 };
                 a.stand_fly = ui::stand_fly::show(&ctx, &p, self.stand_fly_buttons(), strip_top);
+                if let Some(state) = self.touch_controls() {
+                    let shown = ui::touch::show(&ctx, &p, &state, ui::layout::work_area(&ctx));
+                    self.touch.shown(shown);
+                }
                 if self.fly_override_caution && ui::fly_override::caution(&ctx, &p) {
                     self.fly_override_caution = false;
                 }
@@ -24192,7 +24356,13 @@ fn forced_window_size() -> Option<(u32, u32)> {
     *SIZE.get_or_init(|| {
         let v = std::env::var("AURORA_WINDOW_SIZE").ok()?;
         let (w, h) = v.split_once(',')?;
-        Some((w.trim().parse::<u32>().ok()?.max(800), h.trim().parse::<u32>().ok()?.max(560)))
+        // (a test's phone is smaller than the smallest window: `AURORA_DEVICE`)
+        let (min_w, min_h) = if touch::device() == crate::touch::Device::Phone {
+            (320, 320)
+        } else {
+            (800, 560)
+        };
+        Some((w.trim().parse::<u32>().ok()?.max(min_w), h.trim().parse::<u32>().ok()?.max(min_h)))
     })
 }
 
@@ -24288,7 +24458,52 @@ impl UiActions {
     }
 }
 
+impl App {
+    /// What iPadOS's keyboards sent, as winit's events (ios/keyboard.rs),
+    /// and a paste of the system's pasteboard.
+    #[cfg(target_os = "ios")]
+    fn ios_keys(&mut self, event_loop: &ActiveEventLoop) {
+        let inputs = crate::ios::keyboard::drain();
+        let Some(id) = self.gfx.as_ref().map(|g| g.window.id()) else {
+            return;
+        };
+        for input in inputs {
+            match input {
+                crate::ios::keyboard::Input::Window(event) => self.window_event(event_loop, id, event),
+                crate::ios::keyboard::Input::Dismissed => {
+                    self.egui_ctx.memory_mut(|m| {
+                        if let Some(id) = m.focused() {
+                            m.surrender_focus(id);
+                        }
+                    });
+                    if let Some(gfx) = &self.gfx {
+                        gfx.window.request_redraw();
+                    }
+                }
+                crate::ios::keyboard::Input::Paste(text) => {
+                    if let Some(gfx) = &mut self.gfx {
+                        gfx.egui_state.set_clipboard_text(text.clone());
+                        gfx.egui_state
+                            .egui_input_mut()
+                            .events
+                            .push(egui::Event::Paste(text.replace("\r\n", "\n")));
+                        gfx.window.request_redraw();
+                    }
+                }
+            }
+        }
+    }
+}
+
 impl ApplicationHandler for App {
+    /// iPadOS: the app is no longer the active one (the Control Center, a
+    /// system question, the app switcher): its fingers are taken away. The
+    /// frames go on until it is behind another app (ios.rs).
+    #[cfg(target_os = "ios")]
+    fn suspended(&mut self, _event_loop: &ActiveEventLoop) {
+        self.touch_drop();
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.gfx.is_some() {
             return;
@@ -24382,7 +24597,7 @@ impl ApplicationHandler for App {
             Ok(r) => r,
             Err(e) => {
                 log::error!("renderer initialisation failed: {e}");
-                let message = if cfg!(target_os = "macos") {
+                let message = if cfg!(target_vendor = "apple") {
                     aurora_i18n::tr!("app-aurora-viewer-unable-to-initialize-metal", e = format!("{}", e))
                 } else {
                     aurora_i18n::tr!("app-aurora-viewer-unable-to-initialize-vulkan", e = format!("{}", e))
@@ -24398,6 +24613,11 @@ impl ApplicationHandler for App {
                 // vanished (#894)
                 let memory_full = matches!(e, aurora_render::RenderError::VideoMemoryFull);
                 graphics_start::report(&e.to_string(), memory_full, capture);
+                // iPadOS shows the message in this window, at the next turn
+                // of the run loop, and an app there cannot close itself: the
+                // window stays, with the message
+                #[cfg(target_os = "ios")]
+                std::mem::forget(window);
                 event_loop.exit();
                 return;
             }
@@ -28097,6 +28317,19 @@ impl ApplicationHandler for App {
             self.apply_fullscreen_setting();
             return;
         }
+        // the fingers the touch layer keeps (the world's, the stick's, its
+        // buttons') are not the interface's (app/touch.rs)
+        let event = match &event {
+            WindowEvent::Touch(t) if !from_outside => match self.touch_event(t.id, t.phase, t.location.x as f32, t.location.y as f32) {
+                touch::Handoff::Kept => return,
+                touch::Handoff::Interface => event,
+                touch::Handoff::InterfaceCancelled => WindowEvent::Touch(winit::event::Touch {
+                    phase: winit::event::TouchPhase::Cancelled,
+                    ..*t
+                }),
+            },
+            _ => event,
+        };
         let Some(g) = self.gfx.as_mut() else {
             return;
         };
@@ -28194,6 +28427,7 @@ impl ApplicationHandler for App {
                 }
                 self.super_held = false;
                 self.ime_preedit = false;
+                self.touch_drop();
                 self.options_ui.cancel_joystick_capture();
                 self.alt_codes.reset();
                 self.chat_ui.cancel_gesture_key();
@@ -28430,8 +28664,7 @@ impl ApplicationHandler for App {
                     }
                     // Releases always go through so keys never get stuck.
                     let typing = self.egui_ctx.egui_wants_keyboard_input() || egui::Popup::is_any_open(&self.egui_ctx);
-                    use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
-                    let gesture_key = crate::gestures::keys::from_key(code, &ke.key_without_modifiers());
+                    let gesture_key = crate::gestures::keys::from_key(code, &crate::keybinds::key_without_modifiers(ke));
                     if !pressed && let Some(key) = gesture_key {
                         self.gesture_state.manager.release(Some(key));
                     }
@@ -28476,8 +28709,7 @@ impl ApplicationHandler for App {
                     let web = self.focused_web();
                     let web_focused = web.is_some();
                     if !typing && let Some(p) = web {
-                        use winit::platform::scancode::PhysicalKeyExtScancode;
-                        let scancode = ke.physical_key.to_scancode().unwrap_or(0);
+                        let scancode = crate::keybinds::scancode(ke.physical_key);
                         if crate::media::keys::edit(p, letter, code, pressed, ke.repeat, web_mods)
                             || crate::media::keys::forward(p, code, scancode, pressed, ke.repeat, ke.text.as_deref(), web_mods)
                             || pressed
@@ -28487,8 +28719,7 @@ impl ApplicationHandler for App {
                     }
                     // a focused media page gets the keyboard (LLViewerMediaFocus)
                     if self.media.focus.is_some() && !typing && (!resp.consumed || !pressed) {
-                        use winit::platform::scancode::PhysicalKeyExtScancode;
-                        let scancode = ke.physical_key.to_scancode().unwrap_or(0);
+                        let scancode = crate::keybinds::scancode(ke.physical_key);
                         let mods = aurora_media::Modifiers {
                             control: self.ctrl,
                             alt: self.alt,
@@ -28588,6 +28819,7 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.cursor_pos = (position.x as f32, position.y as f32);
+                self.touch.mouse_at = Some(self.cursor_pos);
                 self.recenter_mouselook_cursor();
             }
             WindowEvent::MouseInput { state, button, .. } => {
@@ -28623,41 +28855,7 @@ impl ApplicationHandler for App {
                     MouseScrollDelta::LineDelta(_, y) => *y,
                     MouseScrollDelta::PixelDelta(p) => p.y as f32 / 60.0,
                 };
-                if self.studio_scroll(steps) {
-                    return;
-                }
-                if self.on_build_scroll(steps) || self.on_hud_scroll(steps) || self.viewfinder_wheel(steps) {
-                    return;
-                }
-                let mods = aurora_media::Modifiers {
-                    control: self.ctrl,
-                    alt: self.alt,
-                    shift: self.shift,
-                    command: self.command,
-                };
-                let ray = if self.media.focus.is_some() {
-                    self.gfx
-                        .as_ref()
-                        .and_then(|g| g.renderer.cursor_ray(self.cursor_pos.0, self.cursor_pos.1))
-                } else {
-                    None
-                };
-                let on_media = match ray {
-                    Some(ray) => {
-                        let (ray, depth, hud) = self
-                            .scene
-                            .hud_click_pick(&self.world, self.cursor_pos)
-                            .map_or((ray, None, false), |(_, p, r)| (r, Some((p - r.0).dot(r.1)), true));
-                        self.media.on_scroll(&self.world, &self.scene, ray, depth, steps, mods, hud)
-                    }
-                    None => false,
-                };
-                // (the free camera has no zoom: the wheel would change the
-                // avatar's view behind it, or enter mouselook)
-                if !on_media && self.camera.free().is_none() {
-                    // SL wheel clicks: positive zooms out
-                    self.camera_wheel(-steps);
-                }
+                self.world_wheel(steps);
             }
             _ => {}
         }
@@ -28690,6 +28888,8 @@ impl ApplicationHandler for App {
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         crate::crash::pumped();
+        #[cfg(target_os = "ios")]
+        self.ios_keys(event_loop);
         if self.exit_windows_hidden {
             // A hidden window need not receive redraws. Finish the last scene
             // capture if requested, then only pump LogoutReply and the quit timer.

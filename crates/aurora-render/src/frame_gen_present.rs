@@ -79,7 +79,7 @@ pub(crate) fn set_wanted(on: bool) {
 /// `AURORA_FG_PRESENT_QUEUE=0`, nor on macOS. Turned on later, frame
 /// generation presents on wgpu's queue until the next start.
 pub(crate) fn present_queue() -> bool {
-    cfg!(not(target_os = "macos"))
+    cfg!(not(target_vendor = "apple"))
         && (WANTED.load(std::sync::atomic::Ordering::Relaxed) || crate::frame_gen::presents())
         && std::env::var("AURORA_FG_PRESENT_QUEUE").map_or(true, |v| v.trim() != "0")
 }
@@ -93,7 +93,7 @@ pub(crate) fn opened() -> bool {
 /// family, the second for the presents; `None` where it is not asked or
 /// not possible (not Vulkan, a family with one queue), the caller then
 /// opening it as usual.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 pub(crate) fn open_with_present_queue(
     adapter: &wgpu::Adapter,
     descriptor: &wgpu::DeviceDescriptor,
@@ -141,7 +141,7 @@ pub(crate) fn open_with_present_queue(
     Some(device)
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 pub(crate) fn open_with_present_queue(
     _adapter: &wgpu::Adapter,
     _descriptor: &wgpu::DeviceDescriptor,
@@ -318,7 +318,7 @@ impl Presenter {
         };
         let reals_copy = std::array::from_fn(|i| copy(&reals[i].1));
         let composed_copy = std::array::from_fn(|i| copy(&composed[i].1));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         // (the copies need swapchain images that can be copied to: the
         // renderer asks for them where the surface offers it)
         let raw = (OPENED.load(std::sync::atomic::Ordering::Relaxed) && config.usage.contains(wgpu::TextureUsages::COPY_DST))
@@ -333,7 +333,7 @@ impl Presenter {
                 )
             })
             .flatten();
-        #[cfg(target_os = "macos")]
+        #[cfg(target_vendor = "apple")]
         let raw: Option<raw::RawPresent> = None;
         log::info!(
             "frame gen: presents on {}",
@@ -923,7 +923,7 @@ impl Pacer {
         let late_max = s.late.iter().copied().fold(0.0f32, f32::max);
         let frames = s.real.max(1) as f32;
         let waited = std::mem::take(&mut *self.waited_ms.lock().unwrap_or_else(|e| e.into_inner()));
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(target_vendor = "apple"))]
         if let Some(raw) = self.raw.as_mut() {
             log::info!(
                 "frame gen present (second queue): a frame, swapchain image {:.2} ms, copy wait {:.2} ms",
@@ -951,7 +951,7 @@ impl Pacer {
 /// The copies and presents on the second queue, raw Vulkan through
 /// wgpu-hal's handles: wgpu's swapchain images, the frames' images wgpu
 /// left in TRANSFER_SRC_OPTIMAL.
-#[cfg(not(target_os = "macos"))]
+#[cfg(not(target_vendor = "apple"))]
 mod raw {
     use ash::vk;
     use std::sync::Arc;
@@ -1339,7 +1339,7 @@ mod raw {
     }
 }
 
-#[cfg(target_os = "macos")]
+#[cfg(target_vendor = "apple")]
 mod raw {
     /// No second queue on Metal: the type only, never made.
     pub(super) struct RawPresent;
