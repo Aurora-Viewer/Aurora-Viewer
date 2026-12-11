@@ -1081,7 +1081,7 @@ fn oom_kill_end(line: &str) -> Option<&'static str> {
     } else if line.contains("Memory cgroup out of memory") {
         Some("seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group)")
     } else {
-        Some("seen in the kernel log: the out-of-memory killer ended the viewer (PC memory full)")
+        Some("seen in the kernel log: the out-of-memory killer ended the viewer")
     }
 }
 
@@ -2282,7 +2282,7 @@ mod tests {
     #[test]
     fn a_linux_session_end_names_no_windows_and_an_out_of_memory_kill() {
         let (dir, mut record) = session();
-        record.os = "Pop!_OS 24.04 LTS (7.2.15, x86_64)".into();
+        record.os = "Linux (Pop!_OS 24.04) (7.2.15, x86_64)".into();
         std::fs::write(dir.join("alive.txt"), "tick=1500\nresponsive=1499\n").unwrap();
         let end = |body: &str| {
             body.lines()
@@ -2307,7 +2307,7 @@ mod tests {
         let body = build_at(&record, &dir, Some(1600)).body;
         assert_eq!(
             end(&body),
-            "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer (PC memory full) |"
+            "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |"
         );
         assert!(body.contains("| Session duration | 500 s (last sign of life) |"), "{body}");
         for private in ["4242", "total-vm", "UID:1000", "host kernel"] {

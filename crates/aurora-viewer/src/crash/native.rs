@@ -842,8 +842,10 @@ mod platform {
         super::ending::install(dir)?;
         super::super::linux::install(dir)
     }
+    /// When the system last started (Unix seconds), from the kernel's
+    /// `btime`.
     pub fn boot_unix() -> Option<u64> {
-        None
+        Some(sysinfo::System::boot_time()).filter(|&boot| boot > 0)
     }
     pub fn watch(_dir: &Path, _record: &super::super::Record) -> anyhow::Result<()> {
         anyhow::bail!("automatic crash monitoring currently requires Windows")

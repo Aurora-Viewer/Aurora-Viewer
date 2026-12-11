@@ -128,15 +128,22 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
         ]),
         deadline,
     );
-    let Ok(output) = result else {
-        let _ = std::fs::write(dir.join("os-gpu-events.status"), public_status(None));
-        return;
-    };
-    let mut capped =
-        output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
-    let (lines, records_capped) = if output.status.success() {
+    // A system started after the last sign of life: the session ran in the
+    // boot before, and a kill line of this boot is another process's.
+    let boot = sysinfo::System::boot_time();
+    let kills_before = if boot > unix { boot } else { u64::MAX };
+    // dmesg too when journalctl cannot start: a system without systemd.
+    let journal = result.ok().filter(|output| output.status.success());
+    let capped;
+    let (lines, records_capped) = if let Some(output) = journal {
+        capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
         let text = String::from_utf8_lossy(&output.stdout);
-        note_oom_kill(dir, text.lines(), pid);
+        note_oom_kill(
+            dir,
+            text.lines()
+                .filter(|line| journal_unix(line).is_some_and(|time| time < kills_before)),
+            pid,
+        );
         parse_journal(&text)
     } else {
         let fallback = output_before(std::process::Command::new("dmesg").args(["--time-format=raw"]), deadline);
@@ -148,10 +155,12 @@ pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
             let _ = std::fs::write(dir.join("os-gpu-events.status"), public_status(None));
             return;
         }
-        capped |= fallback.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
+        capped = fallback.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
         let text = String::from_utf8_lossy(&fallback.stdout);
-        let boot = sysinfo::System::boot_time();
-        note_oom_kill(dir, dmesg_in_window(&text, boot, since, until), pid);
+        // dmesg holds this boot only.
+        if kills_before == u64::MAX {
+            note_oom_kill(dir, dmesg_in_window(&text, boot, since, until), pid);
+        }
         parse_dmesg(&text, boot, since, until)
     };
     let status = kernel_status(&lines, capped || records_capped);
@@ -441,6 +450,12 @@ fn parse_dmesg(text: &str, boot: u64, since: u64, until: u64) -> (Vec<String>, b
     )
 }
 
+/// The time of a `journalctl --output=short-unix` line, in whole seconds.
+#[cfg(target_os = "linux")]
+fn journal_unix(line: &str) -> Option<u64> {
+    line.split(['.', ' ']).next()?.parse().ok()
+}
+
 /// The `dmesg --time-format=raw` lines dated inside the window.
 #[cfg(target_os = "linux")]
 fn dmesg_in_window(text: &str, boot: u64, since: u64, until: u64) -> impl Iterator<Item = &str> {
@@ -524,6 +539,9 @@ mod tests {
             None
         );
         assert_eq!(oom_kill_of(["kernel: watchdog: Killed process 4242 (aurora-viewer)"], 4242), None);
+        // The journal's time, which keeps a later boot's kill out.
+        assert_eq!(journal_unix(&global), Some(1_765_480_000));
+        assert_eq!(journal_unix("noise"), None);
     }
 
     #[test]
