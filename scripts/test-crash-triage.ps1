@@ -230,7 +230,7 @@ try {
     Assert-Triage ($sameSig.Id -eq $lostSig.Id) 'Another version, driver, card of the family or stack must stay in the group.'
     $fault = Read-CrashReport (New-Report 'GPU device lost' @('00 aurora_viewer+0x1015') '| GPU work at the loss | last submission frame 12, 0.008 s before, not finished, frame 11 finished 0.009 s before, a fault in the work of that frame (not a hang) |')
     Assert-Triage ((Get-ReportSignature $fault @()).Frames[2] -eq 'fault') 'A fault is told from a hang.'
-    $stall = Read-CrashReport (New-Report 'GPU device lost' @('00 aurora_viewer+0x1015') '| GPU work at the loss | last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, a hang (the card had finished nothing for 0.5 s or more); noticed after about 1 s (detection latency; actual hang duration unknown) |')
+    $stall = Read-CrashReport (New-Report 'GPU device lost' @('00 aurora_viewer+0x1015') '| GPU work at the loss | last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, a hang (the card had finished nothing for 0.5 s or more) |')
     Assert-Triage ((Get-ReportSignature $stall @()).Frames[2] -eq 'hang') 'A GPU that finished nothing is a hang, however fresh the last submission.'
     $start = Read-CrashReport (New-Report 'GPU device lost' @() '| GPU work at the loss | nothing submitted yet (lost while starting) |')
     $startKind = Read-CrashReport (New-Report 'GPU device lost at startup' @())

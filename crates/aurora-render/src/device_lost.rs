@@ -282,7 +282,11 @@ struct Work {
     /// read the GPU's progress after it began, so a submission still
     /// outstanding after it was really unfinished at that time, not only
     /// waiting for its news; the time it returned would count a call that
-    /// blocked, or a thread paused in it, as the GPU's.
+    /// blocked, or a thread paused in it, as the GPU's. A call that found
+    /// the loss itself hands over nothing: wgpu-core 30 runs the
+    /// device-lost callback inside it (`Device::lose`), so the line of the
+    /// loss is written before the call returns, and a stall that only
+    /// that call's wait carried past [`HANG_AFTER`] reads undecided.
     checked: Option<Instant>,
 }
 
@@ -1138,8 +1142,11 @@ mod tests {
     /// the news a submit hands over), the first one `interval` after that
     /// finish, the newest `newest_age` before the loss. The reports do not
     /// say when the first unfinished one was sent: one frame's interval at
-    /// their frame rate.
-    fn replay(finished_age: Duration, interval: Duration, frames: u64, newest_age: Duration) -> String {
+    /// their frame rate. `newest_news`: the newest submit returned before
+    /// the loss and handed its news over; a loss that submit found itself
+    /// gave none, wgpu-core running the device-lost callback inside it
+    /// (`Device::lose`), before `tracked` records the submit.
+    fn replay(finished_age: Duration, interval: Duration, frames: u64, newest_age: Duration, newest_news: bool) -> String {
         let t0 = Instant::now();
         let loss = t0 + finished_age;
         let mut w = Work::default();
@@ -1152,7 +1159,9 @@ mod tests {
             let share = if frames == 1 { 1.0 } else { (i - 1) as f64 / (frames - 1) as f64 };
             let at = first + newest.saturating_duration_since(first).mul_f64(share);
             w.submitting(100 + i, at);
-            w.checked = Some(at);
+            if i < frames || newest_news {
+                w.checked = Some(at);
+            }
         }
         w.at_loss(loss)
     }
@@ -1165,21 +1174,26 @@ mod tests {
         let ms = Duration::from_millis;
         // an Intel UHD report of #3240 (30 fps): 5 frames since frame 100
         // finished 2.267 s before, the newest 5 ms before
-        let intel = replay(ms(2267), ms(33), 5, ms(5));
+        let intel = replay(ms(2267), ms(33), 5, ms(5), true);
         assert_eq!(
             intel,
             "last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, \
              a hang (the card had finished nothing for 0.5 s or more)"
         );
-        // an RX 9070 XT at 240 fps: 3 frames queued, nothing finished for 0.739 s
-        assert!(replay(ms(739), ms(4), 3, ms(0)).ends_with(GPU_WORK_VERDICTS[4]));
+        // an RX 9070 XT at 240 fps: 3 frames queued, nothing finished for
+        // 0.739 s, the newest 0.000 s before. A hang if a submit or a poll
+        // brought news 0.5 s after the first unfinished one; the report does
+        // not say. Found inside the newest submit, with no news since the
+        // one before (0.371 s), it is undecided
+        assert!(replay(ms(739), ms(4), 3, ms(0), true).ends_with(GPU_WORK_VERDICTS[4]));
+        assert!(replay(ms(739), ms(4), 3, ms(0), false).ends_with(GPU_WORK_VERDICTS[3]));
         // a fault within a frame stays a fault: 1 frame, lost at once
-        assert!(replay(ms(0), ms(0), 1, ms(0)).ends_with(GPU_WORK_VERDICTS[2]));
+        assert!(replay(ms(0), ms(0), 1, ms(0), false).ends_with(GPU_WORK_VERDICTS[2]));
         // under HANG_AFTER the stall leaves it undecided (an RX 7600 at
         // 157 fps: 2 frames, nothing finished for 0.472 s), as the same
         // stall without the fresh submission is
-        assert!(replay(ms(472), ms(6), 2, ms(0)).ends_with(GPU_WORK_VERDICTS[3]));
-        assert!(replay(ms(472), ms(6), 1, ms(466)).ends_with(GPU_WORK_VERDICTS[3]));
+        assert!(replay(ms(472), ms(6), 2, ms(0), true).ends_with(GPU_WORK_VERDICTS[3]));
+        assert!(replay(ms(472), ms(6), 1, ms(466), true).ends_with(GPU_WORK_VERDICTS[3]));
     }
 
     /// A GPU working through a queue of slow frames finishes one now and
