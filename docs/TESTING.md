@@ -3102,6 +3102,24 @@ confirmation and leaves the Inventory window's selection alone, a refusal
 shows in the picker's status line. The Local tab and the greyed-out rows
 have no menu.
 
+`,keys` after a `faces-picker` scenario (`faces-picker,object:99620,keys`)
+clicks the picker's selected row once its list has been shown for 40
+frames, then presses Up, Up and Left: the list has the keyboard, each Up
+chooses the row above as a click does ("Light wood 10" ends up chosen),
+and Left puts the keyboard on the row's folder, outlined, while the chosen
+texture keeps its highlight; capture at 760. The scenario leaves out the notice of a
+texture that cannot be previewed live, which the demo's textures would open
+at the first row. By hand, in every picker and on its three
+tabs: click a row, then the arrows move in the list and no longer move the
+avatar. Up and Down step over the greyed-out rows; Right opens a folder,
+Left closes it or goes to its parent; Up from the top row goes to the
+filter field, Down or Enter in the field comes back to the list; Home, End,
+Page Up and Page Down scroll without changing the choice. A click in the
+world gives the arrows back to the avatar. Choosing a texture that is not
+loaded yet leaves the tabs and the list where they are: the line of the
+image's size under the preview stays, with "…" until the size is known
+(the material picker has no such line, its preview ready or not).
+
 `AURORA_DEMO_FLEXIBLE` replaces the objects of the plaza with six prims with
 four levels of softness, square / circular profiles, hollow, twist and
 non-uniform sizes. The last one follows a rotating root. `missing-params`

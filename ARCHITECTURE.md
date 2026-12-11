@@ -4341,7 +4341,11 @@ Aurora Library tabs preserve folder browsing; the latter scopes the real
 thumbnail assets. Default/Blank/Transparent/None appear below the list, with
 inapplicable choices disabled; a validated UUID sits directly below them.
 The collapsible "Local files" folder belongs to Local and filters textures /
-materials separately. Inventory roots are opened once and can stay collapsed. `app/imports.rs` prepares the local images
+materials separately. Inventory roots are opened once and can stay collapsed.
+`ui/texture_picker/keys.rs` is the list's keyboard: a click in the list gives
+it egui's focus, which keeps the movement keys from the avatar, and the arrows
+choose rows through the same path as a click (`TexturePicker::pick_row`); a
+folder row only takes the keyboard's place, drawn as an outline. `app/imports.rs` prepares the local images
 and materials as soon as they are loaded on the workers, so that they can be
 selected before their first application.
 Its intentional choices are distinct from the confirmation:
