@@ -232,6 +232,7 @@ mod chat_commands;
 mod chat_import;
 mod click_pick;
 mod color_picker;
+mod command_click;
 mod contents_copy;
 mod context_menu;
 mod controls;
@@ -788,6 +789,8 @@ pub struct App {
     alt: bool,
     /// AltGr held: Ctrl + Alt for shortcuts and the mouse (app/alt_graph.rs).
     alt_graph: bool,
+    /// A Command-click of macOS, a right click (app/command_click.rs).
+    command_click: command_click::CommandClick,
     left_down: bool,
     /// An unhandled world press may start steering when the right button joins.
     world_mouse_walk_pending: bool,
@@ -2426,6 +2429,7 @@ impl App {
             text_menu: Default::default(),
             alt: false,
             alt_graph: false,
+            command_click: Default::default(),
             left_down: false,
             world_mouse_walk_pending: false,
             steer_by_right: false,
@@ -24352,31 +24356,6 @@ impl ApplicationHandler for App {
             }
         };
         let mut renderer = renderer;
-        if std::mem::take(&mut self.settings.new_profile) {
-            // a first launch: the graphics level from the card, like
-            // Firestorm's recommended settings; the test overrides still win
-            let system_mb = {
-                use sysinfo::{MemoryRefreshKind, RefreshKind, System};
-                let system = System::new_with_specifics(RefreshKind::nothing().with_memory(MemoryRefreshKind::nothing().with_ram()));
-                Some(system.total_memory() / 1024 / 1024).filter(|&mb| mb > 0)
-            };
-            let level = crate::graphics_presets::Preset::for_machine(renderer.info.integrated, renderer.info.vram_mb, system_mb);
-            log::info!(
-                "new profile: graphics level {level:?} (integrated {}, video memory {}, system memory {:?} MB)",
-                renderer.info.integrated,
-                renderer.info.memory_label(),
-                system_mb
-            );
-            level.apply(&mut self.settings);
-            if cfg!(target_os = "macos") && level == crate::graphics_presets::Preset::Medium {
-                // a Mac starts where the Legacy Viewer's Mac table puts
-                // Apple GPUs (GPU class 3, MidHigh)
-                crate::graphics_presets::mac_mid_high::apply(&mut self.settings);
-                log::info!("new profile: the Mac MidHigh values (featuretable_mac.txt)");
-            }
-            apply_test_overrides(&mut self.settings);
-            self.settings.save();
-        }
         renderer.apply_settings(self.photo_render_settings());
         self.note_gpus(&renderer);
         self.login_form.driver_notice = self.driver_notice(&renderer.info);
@@ -27883,6 +27862,8 @@ impl ApplicationHandler for App {
             outside::Went::Outside => return,
             outside::Went::On => true,
         };
+        // before the windows and the world: both see the same button
+        let event = self.read_command_click(event);
         self.typing_pointer.window_event(&event);
         // The system's view of the keys when the focus comes back is no key
         // press: a key it wrongly reports as down (#2287) would stay held

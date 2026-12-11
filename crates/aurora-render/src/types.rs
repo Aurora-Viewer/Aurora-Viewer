@@ -1997,8 +1997,8 @@ impl Default for RenderSettings {
             vr_vibrancy: 1.0,
             render_scale_percent: 100,
             water_effects: crate::WaterEffects::default(),
-            // the state `Renderer::new` builds its pipelines and targets
-            // for, not the viewer's default (SMAA, in its own settings)
+            // the state `Renderer::new` makes its targets for (its
+            // pipelines are the first settings'), not the viewer's default (SMAA, in its own settings)
             aa: AntiAliasing::Msaa(4),
             fsr_sharpness: Some(0.8),
             dlss: false,

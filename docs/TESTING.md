@@ -829,6 +829,9 @@ photo at a quarter of each side (the log counts it in no part), whose depth
 GTAO's samples read past each tile: in a close-up (the camera a metre from
 the avatar, looking down at its feet), the occlusion's wide gradients must
 run across the borders without a step, the same as the photo in one pass.
+With `AURORA_DEMO_NEON_ROOM=1`, `AURORA_AO=gtao:2`, `AURORA_SSIL=1` and
+`AURORA_SSIL_INTENSITY=4`, the neons' glow on the walls and the ceiling is in
+the photo as in the window, in one part or in tiles.
 The screen-space reflections fade only at the photo's edges, not along the
 tiles' borders. With `AURORA_DEBUG_SHADOWS=1`, the sun's shadows are those of the
 photo in one pass, in every tile (the shadow of the box on the right of the
@@ -15703,7 +15706,9 @@ What the inventory must show with these scenarios:
   driver on Windows, checked 2026-11-01: the folder fills, and the next
   launch with the same folder is warm). The log says `pipeline cache: … read
   for <n> pipelines`, `… not used (<reason>)` or `none yet`, then
-  `pipelines at start: <n> made in <ms>` with the three slowest. Its file
+  `pipelines: <n> made on <n> threads in <ms>` for the scene's set (the
+  wait before the first window) and `pipelines at start: <n> made` with the
+  compile time of all the threads added up and the three slowest. Its file
   is `<cache>/pipelines/<wgpu key>.bin` (`cache\demo\pipelines` in demo).
   It is kept from one build to the next, and the first line then ends with
   `written by <the other build>`: only the pipelines whose shaders changed
@@ -16490,7 +16495,9 @@ What the inventory must show with these scenarios:
   tracer's paths follow the settings; the pipelines are compiled without
   the others once no frame has used them for 15 seconds (the screen-space
   effects, reflection probes, a mirror, the water effects, Aurora
-  Weather's fog, the debug views). A path needed again, or turned on by a
+  Weather's fog, the debug views). A start compiles only the paths its
+  settings draw with (every path on macOS, whose compiler refused sets
+  without some of them on an M5). A path needed again, or turned on by a
   setting, is compiled back at once on the pipeline worker, and its
   feature shows once it is there (a second or a few). On Apple GPUs the
   paths a frame never takes still made the compiler spill the registers
