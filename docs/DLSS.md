@@ -442,8 +442,9 @@ its own queue, with Reflex keeping input latency down. Not yet run on
 Windows.
 
 - **A restart to turn it on.** Streamline loads frame generation when it
-  starts, with the viewer's GPU, or not at all; loaded, every swapchain goes
-  through its proxy, which costs a copy even with frame generation off. So
+  starts, with the viewer's GPU, or not at all; loaded, the main window's
+  swapchain goes through its proxy, which costs a copy even with frame
+  generation off. So
   the setting is read as the viewer starts, and Preferences says when a
   change waits for a restart. Off at that start, nothing of it is loaded,
   and the switch can be turned on whether or not the card has it: the
@@ -478,6 +479,14 @@ Windows.
   behind, or DLSS goes. The frame rate limit stays in effect and counts
   the frames shown: the viewer draws half of it, a third or a quarter with
   `AURORA_DLSS_FG_FRAMES` at 2 or 3.
+- **Vsync off presents under `Immediate`** whenever Streamline is loaded
+  (the window, the windows outside, the VR mirror), not under `Mailbox` as
+  without it: its frame generation plugin makes every swapchain itself once
+  it is loaded and paced a `Mailbox` one at the screen's rate, frame
+  generation on or off (60 FPS at most on a 60 Hz screen under SMAA, the
+  frame rate limit off), and its interposer alone held each `Mailbox`
+  acquire (about 120 FPS). `Immediate` may tear, as vsync off does in
+  Firestorm. `AURORA_PRESENT_MODE=mailbox` still forces the old mode.
 - **Needs** an RTX 40 or 50 card, Windows 10 20H1 or later, and
   hardware-accelerated GPU scheduling on (Windows' Graphics settings).
   RTX 40 makes one frame per frame drawn (2x); `AURORA_DLSS_FG_FRAMES=<n>`
@@ -492,9 +501,24 @@ Windows.
   said why: GPU scheduling off, Windows too old, an old driver, or frame
   generation's files missing from the DLSS folder (`eErrorFeatureMissing`:
   run `dlss-setup.ps1` again); any other answer by name.
-- Other windows of the viewer that present (a window sent outside it) go
-  through Streamline's proxy too; only the main window is given frame
-  generation.
+- **Windows outside the viewer's** (a window sent outside it) make their
+  swapchains past Streamline: their surface is made on the render thread
+  and loads its swapchain functions for the same `VkInstance` through the
+  system's loader, `vulkan-1.dll` (`dlss::swapchains_past_streamline`,
+  wgpu-hal's `Surface::set_swapchain_instance`), so Streamline never sees
+  them and the main window keeps frame generation and Reflex. Their
+  `presentation` log line says `its swapchain made past Streamline`; if the
+  system's loader cannot be loaded, the window goes back inside. With one
+  open, the main window draws half its screen's refresh rate under
+  `Mailbox` (#5493); `Immediate` is not capped.
+- **The exit with a window outside.** Destroying the device after
+  Streamline's shutdown faults in the driver once frame generation was
+  loaded and a window outside had a swapchain on it. In that case, or when
+  a render thread was left behind in the GPU, the device is left to the
+  process at the exit instead of destroyed (`outside::device_kept_at_exit`;
+  the log says `the device is left to the process at exit:` and why), as on
+  Linux with sl-ngx's presenter. A GPU recovery or a switch to or from VR
+  still destroys it.
 
 ## Reflex (experimental)
 
