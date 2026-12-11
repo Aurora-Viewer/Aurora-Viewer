@@ -71,9 +71,13 @@ pub const FULL: u32 = COPY | MODIFY | TRANSFER;
 /// LLPermissions::allowOperationBy with no group
 /// (indra/llinventory/llpermissions.cpp). The owner mask for the item's
 /// owner, the everyone mask for anyone else: a Library item, owned by the
-/// Library's account, allows what it allows everyone. An item built here
-/// before the server's reply (no owner yet), or asked before the login (no
-/// agent), counts as the agent's.
+/// Library's account, allows what it allows everyone. An item with no owner
+/// gets the everyone mask too, as allowOperationBy gives it (its owner never
+/// equals the agent): the viewer gives the agent as owner to the items it
+/// builds itself, as Firestorm does with gAgent. With no agent (before the
+/// login, where Firestorm's null requester is the system) nothing is owned
+/// either: no window reads the rights then, and the stricter answer is the
+/// safe one.
 pub fn agent_mask(item: &InvItem, agent: Uuid) -> u32 {
     if owned_by(item, agent) {
         item.owner_mask
@@ -85,7 +89,13 @@ pub fn agent_mask(item: &InvItem, agent: Uuid) -> u32 {
 /// Whether `agent` owns `item` itself, as [`agent_mask`] reads it: not a
 /// group's item, nor someone else's (the Library's account included).
 fn owned_by(item: &InvItem, agent: Uuid) -> bool {
-    !item.group_owned && (item.owner == agent || item.owner.is_nil() || agent.is_nil())
+    owns(item.group_owned, item.owner, agent)
+}
+
+/// LLPermissions::allowOperationBy's owner branch: not group-owned, and the
+/// owner is the agent. A nil owner or a nil agent never matches.
+fn owns(group_owned: bool, owner: Uuid, agent: Uuid) -> bool {
+    !group_owned && !agent.is_nil() && owner == agent
 }
 
 /// The rights an inventory row's label names after the item's name, its
@@ -106,10 +116,14 @@ pub fn label_missing_rights(item: &InvItem, agent: Uuid) -> u32 {
 
 /// [`agent_mask`] for an item of an object's contents, the same reading
 /// (LLViewerInventoryItem::getIsFullPerm): an object we may only modify
-/// keeps its owner's mask for its owner.
+/// keeps its owner's mask for its owner, and an item with no owner gets the
+/// everyone mask.
 pub fn task_agent_mask(item: &aurora_net::build::TaskItem, agent: Uuid) -> u32 {
-    let owned = !item.group_owned && (item.owner_id == agent || item.owner_id.is_nil() || agent.is_nil());
-    if owned { item.owner_mask } else { item.everyone_mask }
+    if owns(item.group_owned, item.owner_id, agent) {
+        item.owner_mask
+    } else {
+        item.everyone_mask
+    }
 }
 
 /// LLSidepanelItemInfo::updatePermissions (indra/newview/llsidepaneliteminfo.cpp):
@@ -148,14 +162,33 @@ pub fn task_rez_allowed(item: &aurora_net::build::TaskItem, agent: Uuid, active_
     copy & COPY != 0 && item.owner_mask & TRANSFER != 0
 }
 
-/// Rights on a task script with the agent's group membership, following
-/// LLLiveLSLEditor::loadAsset (indra/newview/llpreviewscript.cpp).
-/// Unlike agent inventory, task scripts also use the object's group rights.
-pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool) -> u32 {
-    if item.owner_id == agent || item.group_owned && member {
-        item.owner_mask
+/// Rights on a script of an object's contents, as the Second Life viewer's
+/// and Firestorm's LLLiveLSLEditor::loadAsset (indra/newview/llpreviewscript.cpp)
+/// and LLTaskInvFVBridge::isItemRenameable
+/// (indra/newview/llpanelobjectinventory.cpp) read them:
+/// LLAgent::allowOperation(op, item, GP_OBJECT_MANIPULATE)
+/// (indra/newview/llagent.cpp), through LLPermissions::allowOperationBy
+/// (indra/llinventory/llpermissions.cpp). The owner's mask goes to the agent
+/// who owns the item, and for a group-owned item only to a member with the
+/// object-manipulation power (`manipulate`); another member of the item's
+/// group (`member`) gets the group's and everyone's masks, anyone else
+/// everyone's. An item nobody owns allows nothing. A god's rights are the
+/// caller's (`with_god`). A friend's grant to modify their objects
+/// (LLAgent::isGrantedProxy) is not counted yet: stricter, see TASKS.md.
+pub fn task_script_mask(item: &aurora_net::build::TaskItem, agent: Uuid, member: bool, manipulate: bool) -> u32 {
+    let acts_as_owner = if item.group_owned {
+        member && manipulate
+    } else if item.owner_id.is_nil() {
+        return 0;
     } else {
-        item.everyone_mask | if member { item.group_mask } else { 0 }
+        owns(false, item.owner_id, agent)
+    };
+    if acts_as_owner {
+        item.owner_mask
+    } else if member && !item.group_id.is_nil() {
+        item.group_mask | item.everyone_mask
+    } else {
+        item.everyone_mask
     }
 }
 
@@ -312,6 +345,19 @@ pub fn appearance_xml_export_allowed(item: &InvItem, agent: Uuid) -> bool {
 /// isGodlikeWithoutAdminMenuFakery).
 pub fn asset_uuid_shown_to(inv: &Inventory, asset: Uuid, god: bool) -> bool {
     god || asset_uuid_shown(inv, asset)
+}
+
+/// The words that name an asset picked from the inventory, such as a
+/// material's map: the name of an item that holds it, else its UUID when
+/// [`asset_uuid_shown_to`] allows it, else `None` (the caller says the map is
+/// protected). LLMaterialEditor shows a map by its texture's name and never by
+/// a UUID the agent may not see (indra/newview/llmaterialeditor.cpp).
+pub fn asset_label(inv: &Inventory, asset: Uuid, god: bool) -> Option<String> {
+    inv.items
+        .values()
+        .find(|item| item.asset_id == asset)
+        .map(|item| item.name.clone())
+        .or_else(|| asset_uuid_shown_to(inv, asset, god).then(|| asset.to_string()))
 }
 
 pub fn parent(inv: &Inventory, id: Uuid) -> Option<Uuid> {
@@ -489,6 +535,17 @@ pub fn original(inv: &Inventory, mut id: Uuid) -> Option<Uuid> {
         id = it.asset_id;
     }
     None
+}
+/// The texture an inventory entry dragged into a texture swatch carries: a
+/// texture or a snapshot, through its link (LLTextureCtrl::handleDragAndDrop
+/// takes DAD_TEXTURE cargo, indra/newview/lltexturectrl.cpp). Folders and
+/// other assets give nothing.
+pub fn texture_asset(inv: &Inventory, item: Uuid) -> Option<Uuid> {
+    let id = original(inv, item)?;
+    inv.items
+        .get(&id)
+        .filter(|item| matches!(item.asset_type, 0 | 15))
+        .map(|item| item.asset_id)
 }
 pub fn default_folder(inv: &Inventory, id: Uuid) -> Option<Uuid> {
     let item = original(inv, id).and_then(|id| inv.items.get(&id));
@@ -1395,6 +1452,104 @@ mod label_rights_tests {
             };
             assert_eq!(label_missing_rights(&item, agent), missing, "{case}");
         }
+    }
+}
+
+#[cfg(test)]
+mod texture_asset_tests {
+    use super::*;
+    use crate::world::inventory::Folder;
+
+    fn item(id: Uuid, asset_type: i32, asset_id: Uuid) -> InvItem {
+        InvItem {
+            id,
+            asset_type,
+            asset_id,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn a_dragged_texture_or_snapshot_gives_its_asset() {
+        let mut inv = Inventory::default();
+        let texture = Uuid::from_u128(1);
+        let snapshot = Uuid::from_u128(2);
+        let texture_id = Uuid::from_u128(11);
+        let snapshot_id = Uuid::from_u128(12);
+        inv.items.insert(texture, item(texture, 0, texture_id));
+        inv.items.insert(snapshot, item(snapshot, 15, snapshot_id));
+        assert_eq!(texture_asset(&inv, texture), Some(texture_id));
+        assert_eq!(texture_asset(&inv, snapshot), Some(snapshot_id));
+    }
+
+    #[test]
+    fn links_follow_to_their_texture() {
+        let mut inv = Inventory::default();
+        let original = Uuid::from_u128(3);
+        let link = Uuid::from_u128(4);
+        let asset = Uuid::from_u128(13);
+        inv.items.insert(original, item(original, 0, asset));
+        inv.items.insert(link, item(link, 24, original));
+        assert_eq!(texture_asset(&inv, link), Some(asset));
+    }
+
+    #[test]
+    fn any_texture_or_snapshot_fits_whatever_its_owner_or_rights() {
+        // Firestorm's LLTextureCtrl DND filter is PERM_NONE: the profile
+        // stores sl_image_id as a reference, not a copy of the pixels, so
+        // the strictest reference rule is that every item fits.
+        let agent = Uuid::from_u128(0xA);
+        let library = Uuid::from_u128(0xB);
+        let cases = [
+            ("owned, full", agent, false, FULL, 0),
+            ("owned, no copy", agent, false, MODIFY | TRANSFER, 0),
+            ("owned, no modify", agent, false, COPY | TRANSFER, 0),
+            ("owned, no transfer", agent, false, COPY | MODIFY, 0),
+            ("group-owned", agent, true, 0, 0),
+            ("someone else's", Uuid::from_u128(0xC), false, 0, 0),
+            ("Library", library, false, 0, FULL),
+            ("none", agent, false, 0, 0),
+        ];
+        for (case, owner, group_owned, owner_mask, everyone_mask) in cases {
+            let mut inv = Inventory::default();
+            let item = Uuid::from_u128(20);
+            let asset = Uuid::from_u128(21);
+            inv.items.insert(
+                item,
+                InvItem {
+                    id: item,
+                    asset_id: asset,
+                    asset_type: 0,
+                    owner,
+                    group_owned,
+                    owner_mask,
+                    everyone_mask,
+                    ..Default::default()
+                },
+            );
+            assert_eq!(texture_asset(&inv, item), Some(asset), "{case}");
+        }
+    }
+
+    #[test]
+    fn folders_and_other_assets_give_nothing() {
+        let mut inv = Inventory::default();
+        let folder = Uuid::from_u128(5);
+        let notecard = Uuid::from_u128(6);
+        inv.folders.insert(
+            folder,
+            Folder {
+                info: Default::default(),
+                children: Vec::new(),
+                items: Vec::new(),
+                state: super::FetchState::Unknown,
+                library: false,
+            },
+        );
+        inv.items.insert(notecard, item(notecard, 7, Uuid::from_u128(17)));
+        assert_eq!(texture_asset(&inv, folder), None);
+        assert_eq!(texture_asset(&inv, notecard), None);
+        assert_eq!(texture_asset(&inv, Uuid::from_u128(99)), None);
     }
 }
 

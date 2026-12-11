@@ -82,6 +82,9 @@ struct Peak {
     /// Its ambient occlusion and contact shadows (ms), both inside the
     /// `effects` pass: what the pass's name alone cannot tell apart (#2238).
     ao_contact: Option<(f32, f32)>,
+    /// Its ray-traced passes (ms), inside the `effects` pass too; None
+    /// while nothing is traced.
+    traced: Option<f32>,
 }
 
 /// What [`Recent`] gives a note.
@@ -90,6 +93,7 @@ pub(super) struct Sample {
     gpu_ms: Option<f32>,
     peak: Option<(f32, Option<&'static str>)>,
     peak_ao_contact: Option<(f32, f32)>,
+    peak_traced: Option<f32>,
     /// A photo was being drawn in the last [`PEAK_SPAN`].
     photo: bool,
     last_pass: Option<&'static str>,
@@ -142,6 +146,7 @@ impl Recent {
                 ms,
                 pass,
                 ao_contact: stats.gpu_ssao.zip(stats.gpu_contact),
+                traced: stats.gpu_traced,
             });
             self.expire(now);
         }
@@ -183,6 +188,7 @@ impl Recent {
             gpu_ms: self.last_ms,
             peak: peak.map(|p| (p.ms, p.pass)),
             peak_ao_contact: peak.and_then(|p| p.ao_contact),
+            peak_traced: peak.and_then(|p| p.traced),
             photo: self.photo_at.is_some_and(|at| now.saturating_duration_since(at) <= PEAK_SPAN),
             last_pass: self.last_pass,
             uploads: (self.uploads, self.upload_bytes as f32 / MB),
@@ -266,7 +272,8 @@ pub(super) fn effects(settings: &crate::settings::Settings, drawn: (u8, u8), vr:
 
 /// [`effects`], with what drew in FSR 3.1's place: `aa-dlss` (with FSR's
 /// quality, which sets DLSS's render size) or `aa-dlaa` when DLSS drew the
-/// last frame, `aa-fsr` when FSR did (the setting is the same for both,
+/// last frame, `aa-metalfx` when Apple MetalFX did on a Mac (with FSR's
+/// quality too), `aa-fsr` when FSR did (the setting is the same for all,
 /// and FSR stands in for a DLSS that failed or is still being made).
 pub(super) fn effects_drawn(
     settings: &crate::settings::Settings,
@@ -313,6 +320,7 @@ pub(super) fn effects_drawn(
             Some(aurora_render::DlssDrawing::Dlss) => word(true, format_args!("aa-dlss{}", settings.fsr_quality)),
             Some(aurora_render::DlssDrawing::Dlaa) => word(true, format_args!("aa-dlaa")),
             Some(aurora_render::DlssDrawing::Rr) => word(true, format_args!("aa-dlss-rr{}", settings.fsr_quality)),
+            Some(aurora_render::DlssDrawing::MetalFx) => word(true, format_args!("aa-metalfx{}", settings.fsr_quality)),
             None => word(true, format_args!("aa-fsr{}", settings.fsr_quality)),
         },
         _ => {}
@@ -322,6 +330,7 @@ pub(super) fn effects_drawn(
     word(settings.blend_order > 0, format_args!("blend-exact{}", settings.blend_order));
     word(settings.bloom, format_args!("bloom"));
     word(settings.planet_curvature, format_args!("curvature"));
+    word(crate::far_terrain::wanted(settings).is_some(), format_args!("far-terrain"));
     word(settings.glow, format_args!("glow"));
     word(
         ao && settings.ao_method == 1 && settings.screen_indirect_light,
@@ -337,6 +346,271 @@ pub(super) fn effects_drawn(
     word(true, format_args!("draw{}", settings.draw_distance.round() as u32));
     word(settings.hdr_emissive, format_args!("hdr"));
     word(vr, format_args!("vr"));
+    out
+}
+
+/// Every option of Preferences › Graphics as the report's fixed words
+/// (`OPTION_WORDS` in crash/watchdog.rs), grouped by the page's sections: a
+/// switch's word when it is on, a level or an amount with its number (a
+/// fraction in hundredths), an option only while the page lets it be chosen
+/// (what sits under a switch while it is on, what another setting greys
+/// while it does not). Values as set: the graphics card's own limits are
+/// left to [`effects`]. [`effects`]
+/// says what the renderer draws; this says what was chosen, every option a
+/// report may need to tell a crash apart (#2968: Enhanced water effects,
+/// which no report showed). Free text, names and places stay out
+/// (the graphics card's name, the saved profiles, the night sky's place,
+/// the parcels listed by name),
+/// and so do the page's two confirmation flags (the no-transfer settings
+/// question, the Deluxe warning already accepted): not graphics.
+/// `gpu_cull`: the renderer can build its draw lists on the GPU
+/// (`Renderer::gpu_culling`: the device can, `AURORA_CPU_CULL` is unset
+/// and the scene fits its tables); `cull-cpu` otherwise. Built with the rest of
+/// the note, every two seconds: about 130 words written, nothing measured.
+pub(super) fn options(settings: &crate::settings::Settings, gpu_cull: bool) -> String {
+    use crate::world::night_sky::{NightSky, StarHour};
+    use std::fmt::Write;
+    // no `..`: a new option in these groups fails the build until it has
+    // its word here and in OPTION_WORDS
+    let crate::settings::RayTracingSettings {
+        enabled: rt,
+        lights: rt_lights,
+        indirect: rt_indirect,
+        reflections: rt_reflections,
+    } = settings.ray_tracing;
+    let crate::settings::WaterEffectsSettings {
+        enabled: water,
+        quality: water_quality,
+        waves,
+        absorption,
+        fresnel,
+        wet_ground,
+        shore_foam,
+        contact_foam,
+        crest_foam,
+        interactions,
+        caustics,
+        splashes,
+        bubbles,
+        wet_avatars,
+        wet_beads,
+        wet_line,
+        wet_drips,
+        wet_others,
+        // (how dark, how glossy and how quick to dry the wet look is: the
+        // same shading at other strengths; the test level is Debug Settings')
+        wet_darken: _,
+        wet_shine: _,
+        wet_drying: _,
+        wet_test_level: _,
+    } = settings.water_effects;
+    let crate::motion_blur::Settings {
+        enabled: motion_blur,
+        strength: motion_blur_strength,
+    } = settings.motion_blur;
+    let crate::dof::Settings {
+        enabled: dof,
+        in_edit,
+        show_focus_point,
+        focus,
+        f_number,
+        focal_length,
+        reference_fov,
+        max_coc,
+        transition,
+        quality: dof_quality,
+    } = &settings.dof;
+    let mut out = String::new();
+    let mut put = |text: std::fmt::Arguments| {
+        if !out.is_empty() {
+            out.push(',');
+        }
+        let _ = out.write_fmt(text);
+    };
+    let hundredths = |v: f32| (v.max(0.0) * 100.0).round() as u32;
+    let whole = |v: f32| v.max(0.0).round() as u32;
+    let mut word = |on: bool, word: &str, number: Option<u32>| {
+        if on {
+            match number {
+                Some(n) => put(format_args!("{word}{n}")),
+                None => put(format_args!("{word}")),
+            }
+        }
+    };
+    let s = settings;
+    // Environment
+    word(true, "sky-time", Some(u32::from(s.time_of_day)));
+    word(true, "sky-fade", Some(hundredths(s.env_manual_transition)));
+    // the real sky's rows are greyed under the Legacy one
+    let real_sky = s.night_sky == NightSky::Real;
+    word(!real_sky, "night-legacy", None);
+    word(real_sky && s.night_sky_hour == StarHour::RealTime, "night-clock", None);
+    word(real_sky, "night-gain", Some(hundredths(s.night_sky_gain)));
+    word(real_sky, "milky-way", Some(hundredths(s.night_sky_milky_way)));
+    word(s.colored_sky_ambient, "sky-ambient", None);
+    word(s.sun_rays, "sun-rays", None);
+    word(s.sun_rays, "sun-rays-strength", Some(hundredths(s.sun_rays_strength)));
+    word(s.planet_curvature, "curvature", None);
+    word(s.planet_curvature, "planet-km", Some(whole(s.planet_radius_km)));
+    word(s.env_persist, "env-persist", None);
+    // Ray tracing: the page blocks it without shadows, and its reflections
+    // without SSR
+    let rt = rt && s.shadow_quality > 0;
+    word(rt, "rt", None);
+    word(rt, "rt-quality", Some(u32::from(s.rt_quality)));
+    word(rt, "rt-sun-soft", Some(hundredths(s.rt_sun_softness)));
+    word(rt && rt_lights, "rt-lights", None);
+    word(rt && rt_lights, "rt-lamp-soft", Some(hundredths(s.rt_lamp_softness)));
+    word(rt && rt_lights, "rt-lamps", Some(u32::from(s.rt_shadow_lamps)));
+    word(rt && rt_indirect, "rt-indirect", None);
+    word(rt && rt_indirect && s.rt_gi_probes, "rt-gi-probes", None);
+    word(rt && rt_reflections && s.ssr, "rt-reflections", None);
+    // Anti-aliasing, graphics card, frames per second, parcels
+    // FSR and DLSS (`aa7`) set the world's size in the render scale's place;
+    // DLSS's own settings count only under it, as the page greys them under
+    // another anti-aliasing
+    let upscaler = s.antialiasing == 7;
+    let dlss = upscaler && s.dlss;
+    let metalfx = upscaler && s.metalfx;
+    let fsr = upscaler && !s.dlss && !s.metalfx;
+    word(true, "aa", Some(u32::from(s.antialiasing)));
+    word(dlss, "dlss", None);
+    word(metalfx, "metalfx", None);
+    word(metalfx && s.metalfx_reactive, "metalfx-reactive", None);
+    word(s.allow_overlays, "overlays", None);
+    word(!upscaler && s.render_scale_auto, "scale-auto", None);
+    word(!upscaler && !s.render_scale_auto, "scale", Some(s.render_scale_percent));
+    word(s.vsync, "vsync", None);
+    word(s.window_fullscreen, "fullscreen", None);
+    word(s.fps_cap, "fps-cap", Some(s.fps_limit));
+    word(s.background_fps_cap, "bg-fps-cap", Some(s.background_fps_limit));
+    word(s.background_gpu_pause, "bg-gpu-pause", None);
+    word(s.gpu_recovery, "gpu-recovery", None);
+    word(s.gaming_mode_leave_on_focus, "gaming-leave-focus", None);
+    word(true, "parcels", Some(s.parcel_visibility.mode as u32));
+    word(s.parcel_visibility.same_owner, "parcels-same-owner", None);
+    word(s.parcel_visibility.same_group, "parcels-same-group", None);
+    // Quality
+    // not on the page, which sets it with each preset level
+    word(s.weather.enabled, "weather", Some(s.weather.quality as u32));
+    word(true, "draw", Some(whole(s.draw_distance)));
+    word(s.draw_distance_stepping, "draw-stepping", None);
+    word(true, "lod", Some(hundredths(s.lod_factor)));
+    word(true, "tree-lod", Some(hundredths(s.tree_lod_factor)));
+    word(true, "particles", Some(s.max_particles));
+    word(s.attached_particles, "attached-particles", None);
+    word(s.occlusion_culling, "occlusion", None);
+    word(s.smooth_lod, "smooth-lod", None);
+    word(s.object_fade, "object-fade", None);
+    word(s.texture_budget_auto, "tex-auto", None);
+    word(!s.texture_budget_auto, "tex-mb", Some(s.texture_budget_mb));
+    word(true, "aniso", Some(u32::from(s.anisotropy)));
+    word(true, "max-tex", Some(s.max_texture_resolution));
+    word(true, "avatars", Some(s.max_avatars));
+    word(true, "complexity", Some(s.max_complexity));
+    word(true, "attach-area", Some(whole(s.max_attachment_area)));
+    word(true, "complexity-notice", Some(s.complexity_notice_seconds));
+    word(true, "loading-avatars", Some(u32::from(s.loading_avatars)));
+    word(s.avatar_cache, "avatar-cache", None);
+    word(true, "complexity-mode", Some(u32::from(s.complexity_mode)));
+    word(s.avatar_physics, "avatar-physics", None);
+    word(s.avatar_physics, "physics-detail", Some(hundredths(s.avatar_physics_detail)));
+    word(s.snapshot.quality, "photo-quality", None);
+    word(s.snapshot.quality_off_after_crash, "photo-quality-crash-off", None);
+    // Light
+    let shadows = s.shadow_quality > 0;
+    let ao = s.ssao > 0;
+    word(true, "lights", Some(s.local_light_count));
+    word(s.others_attached_lights, "others-lights", None);
+    word(true, "shadows", Some(u32::from(s.shadow_quality)));
+    word(shadows && s.projector_shadows, "projector-shadows", None);
+    word(
+        shadows && s.projector_shadows,
+        "projector-limit",
+        Some(u32::from(s.projector_shadow_limit)),
+    );
+    word(shadows && s.contact_shadows, "contact-shadows", None);
+    word(shadows && s.soft_shadows, "soft-shadows", None);
+    word(shadows && s.soft_shadows, "shadow-soft", Some(hundredths(s.shadow_softness)));
+    word(shadows, "shadow-intensity", Some(hundredths(s.shadow_intensity)));
+    word(true, "ssao", Some(u32::from(s.ssao)));
+    word(ao, "ao-method", Some(u32::from(s.ao_method)));
+    word(ao && s.ao_method == 1, "gtao", Some(u32::from(s.gtao_quality)));
+    let indirect = ao && s.ao_method == 1 && s.screen_indirect_light;
+    word(indirect, "indirect-light", None);
+    word(indirect, "indirect-intensity", Some(hundredths(s.screen_indirect_intensity)));
+    // greyed without HDR, as tone mapping and sharpening below
+    let hdr = s.hdr_emissive;
+    word(hdr, "exposure", Some(hundredths(s.exposure)));
+    word(s.glow, "glow", None);
+    word(s.bloom, "bloom", None);
+    word(s.bloom, "bloom-strength", Some(hundredths(s.bloom_strength)));
+    // Reflections and water
+    word(true, "water-reflections", Some(u32::from(s.water_reflections)));
+    word(true, "mirrors", Some(u32::from(s.mirrors)));
+    word(s.ssr, "ssr", None);
+    word(s.ssr, "normals", Some(u32::from(s.normal_precision)));
+    word(true, "probes", Some(u32::from(s.reflection_probes)));
+    word(true, "probe-count", Some(s.probe_count));
+    word(true, "probe-range", Some(whole(s.probe_range)));
+    word(water, "water-fx", None);
+    word(water, "water-fx-quality", Some(u32::from(water_quality)));
+    for (on, name) in [
+        (waves, "water-waves"),
+        (absorption, "water-absorption"),
+        (fresnel, "water-fresnel"),
+        (shore_foam, "water-shore-foam"),
+        (wet_ground, "water-wet-ground"),
+        (contact_foam, "water-contact-foam"),
+        (crest_foam, "water-crest-foam"),
+        (interactions, "water-ripples"),
+        (caustics, "water-caustics"),
+        (splashes, "water-splashes"),
+        (bubbles, "water-bubbles"),
+    ] {
+        word(water && on, name, None);
+    }
+    word(water && wet_avatars, "wet-avatars", None);
+    for (on, name) in [(wet_beads, "wet-beads"), (wet_drips, "wet-drips"), (wet_others, "wet-others")] {
+        word(water && wet_avatars && on, name, None);
+    }
+    // (the water line is its own switch: round what stands in the water
+    // too, wet avatars or not)
+    word(water && wet_line, "wet-line", None);
+    // Image
+    word(s.specular_aa, "specular-aa", None);
+    word(true, "blend", Some(u32::from(s.blend_order)));
+    word(upscaler, "fsr-quality", Some(u32::from(s.fsr_quality)));
+    word(dlss, "dlss-model", Some(u32::from(s.dlss_model)));
+    word(dlss && s.dlss_rr, "dlss-rr", None);
+    word(dlss && s.dlss_rr, "dlss-rr-model", Some(u32::from(s.dlss_rr_model)));
+    word(dlss && s.dlss_fg, "dlss-fg", None);
+    word(dlss, "reflex", Some(u32::from(s.dlss_reflex)));
+    // FSR's sharpening replaces the one below; its frame generation needs
+    // TAA or FSR (`aa5`, `aa7`), is hidden under DLSS and on macOS
+    word(fsr, "fsr-sharpness", Some(s.fsr_sharpness));
+    let fsr_fg = !dlss && matches!(s.antialiasing, 5 | 7) && !cfg!(target_os = "macos");
+    word(fsr_fg && s.fsr_fg, "fsr-fg", None);
+    word(hdr, "hdr", None);
+    word(hdr, "tonemapper", Some(u32::from(s.tonemapper)));
+    word(hdr, "tonemap-mix", Some(hundredths(s.tonemap_mix)));
+    word(hdr && !fsr, "sharpen", Some(hundredths(s.sharpen)));
+    // Motion blur, world look, depth of field
+    word(motion_blur, "motion-blur", None);
+    word(motion_blur, "motion-blur-strength", Some(hundredths(motion_blur_strength)));
+    word(s.world_look.on, "world-look", None);
+    word(*dof, "dof", None);
+    word(*dof && *in_edit, "dof-edit", None);
+    word(*dof, "dof-focus", Some(*focus as u32));
+    word(*dof && *show_focus_point, "dof-focus-point", None);
+    word(*dof, "dof-f", Some(hundredths(*f_number)));
+    word(*dof, "dof-focal", Some(whole(*focal_length)));
+    word(*dof, "dof-fov", Some(whole(*reference_fov)));
+    word(*dof, "dof-coc", Some(whole(*max_coc)));
+    word(*dof, "dof-transition", Some(hundredths(*transition)));
+    word(*dof, "dof-quality", Some(hundredths(*dof_quality)));
+    // not an option: how the draw lists are built
+    word(!gpu_cull, "cull-cpu", None);
     out
 }
 
@@ -400,6 +674,7 @@ impl Live {
             gpu_ms,
             peak,
             peak_ao_contact,
+            peak_traced,
             photo,
             last_pass,
             uploads,
@@ -416,6 +691,7 @@ impl Live {
         state.gpu_peak_ms = peak.map(|p| p.0);
         state.gpu_peak_pass = peak.and_then(|p| p.1);
         state.gpu_peak_ao_contact = peak_ao_contact;
+        state.gpu_peak_traced = peak_traced;
         if photo {
             add_photo(&mut state.effects);
         }
@@ -437,6 +713,7 @@ impl KeptState {
             self.lost = true;
             let mut kept = self.last.take().unwrap_or_else(fresh);
             live.apply(&mut kept);
+            self.last = Some(kept.clone());
             return Some(kept);
         }
         let state = fresh();
@@ -447,6 +724,12 @@ impl KeptState {
     /// The loss is noted and the state no longer changes.
     fn done(&self) -> bool {
         self.lost
+    }
+
+    /// The state as noted at the loss, or the last one before it when no
+    /// frame noted the loss yet.
+    pub(super) fn state(&self) -> Option<&crate::crash::State> {
+        self.last.as_ref()
     }
 }
 
@@ -519,6 +802,7 @@ impl App {
         };
         let drawn = (self.photo_shadow_quality(), self.photo_ambient_occlusion());
         state.effects = effects_drawn(&self.settings, drawn, renderer.vr_engaged(), renderer.dlss_drawing());
+        state.options = options(&self.settings, renderer.gpu_culling());
         live.apply(&mut state);
         state.window_state = if window.is_minimized().unwrap_or(false) {
             "minimized"
@@ -619,9 +903,294 @@ mod tests {
             Some(state(85.0, 5))
         );
         assert!(kept.done());
+        // the state at the loss stays readable for the crash report
+        assert_eq!(kept.state(), Some(&state(85.0, 5)));
         // the seconds the viewer takes to close change nothing
         assert_eq!(kept.next(true, live(5), || state(15.0, 5)), None);
         assert_eq!(kept.next(false, live(9), || state(15.0, 9)), None);
+        assert_eq!(kept.state(), Some(&state(85.0, 5)));
+    }
+
+    /// Every switch on and every level at its top, DLSS chosen: one of the
+    /// longest lists the options can make.
+    fn every_option_on() -> crate::settings::Settings {
+        let mut s = crate::settings::Settings {
+            time_of_day: 5,
+            env_manual_transition: 60.0,
+            night_sky: crate::world::night_sky::NightSky::Real,
+            night_sky_hour: crate::world::night_sky::StarHour::RealTime,
+            night_sky_gain: 4.0,
+            night_sky_milky_way: 2.0,
+            colored_sky_ambient: true,
+            sun_rays: true,
+            planet_curvature: true,
+            planet_radius_km: 100_000.0,
+            env_persist: true,
+            ray_tracing: crate::settings::RayTracingSettings {
+                enabled: true,
+                lights: true,
+                indirect: true,
+                reflections: true,
+            },
+            rt_quality: 2,
+            rt_sun_softness: 4.0,
+            rt_lamp_softness: 4.0,
+            rt_shadow_lamps: 64,
+            rt_gi_probes: true,
+            antialiasing: 7,
+            dlss: true,
+            metalfx_reactive: true,
+            allow_overlays: true,
+            render_scale_auto: true,
+            vsync: true,
+            window_fullscreen: true,
+            fps_cap: true,
+            fps_limit: 360,
+            background_fps_cap: true,
+            background_fps_limit: 120,
+            background_gpu_pause: true,
+            gpu_recovery: true,
+            gaming_mode_leave_on_focus: true,
+            draw_distance: 1024.0,
+            draw_distance_stepping: true,
+            lod_factor: 4.0,
+            max_particles: 8192,
+            attached_particles: true,
+            occlusion_culling: true,
+            object_fade: true,
+            texture_budget_auto: false,
+            texture_budget_mb: 32_768,
+            anisotropy: 16,
+            max_avatars: 100,
+            max_complexity: 350_000,
+            max_attachment_area: 10_000.0,
+            complexity_notice_seconds: 60,
+            avatar_cache: true,
+            avatar_physics: true,
+            local_light_count: 64,
+            others_attached_lights: true,
+            shadow_quality: 4,
+            projector_shadows: true,
+            projector_shadow_limit: 16,
+            contact_shadows: true,
+            soft_shadows: true,
+            ssao: 2,
+            ao_method: 1,
+            gtao_quality: 3,
+            screen_indirect_light: true,
+            screen_indirect_intensity: 4.0,
+            exposure: 4.0,
+            glow: true,
+            bloom: true,
+            water_reflections: 4,
+            mirrors: 4,
+            ssr: true,
+            normal_precision: 2,
+            reflection_probes: 3,
+            probe_count: 256,
+            probe_range: 1024.0,
+            specular_aa: true,
+            blend_order: 5,
+            fsr_quality: 4,
+            dlss_model: 3,
+            dlss_rr: true,
+            dlss_rr_model: 3,
+            dlss_fg: true,
+            dlss_reflex: 2,
+            fsr_fg: true,
+            hdr_emissive: true,
+            tonemapper: 1,
+            ..Default::default()
+        };
+        s.parcel_visibility.mode = crate::world::parcel_visibility::Mode::ExceptListed;
+        s.parcel_visibility.same_owner = true;
+        s.parcel_visibility.same_group = true;
+        s.snapshot.quality = true;
+        s.snapshot.quality_off_after_crash = true;
+        s.weather.enabled = true;
+        s.water_effects = crate::settings::WaterEffectsSettings {
+            enabled: true,
+            quality: 3,
+            waves: true,
+            absorption: true,
+            fresnel: true,
+            wet_ground: true,
+            shore_foam: true,
+            contact_foam: true,
+            crest_foam: true,
+            interactions: true,
+            caustics: true,
+            splashes: true,
+            bubbles: true,
+            wet_avatars: true,
+            wet_darken: 1.0,
+            wet_shine: 1.0,
+            wet_beads: true,
+            wet_line: true,
+            wet_drips: true,
+            wet_others: true,
+            wet_drying: 1,
+            wet_test_level: 0.0,
+        };
+        s.motion_blur.enabled = true;
+        s.world_look.on = true;
+        s.dof.enabled = true;
+        s.dof.show_focus_point = true;
+        s.dof.in_edit = true;
+        s.dof.f_number = 64.0;
+        s.dof.focal_length = 1000.0;
+        s
+    }
+
+    #[test]
+    fn the_graphics_options_are_published_whole_in_fixed_words() {
+        use crate::crash::OPTION_WORDS;
+        use crate::settings::Settings;
+        let has = |list: &str, word: &str| list.split(',').any(|w| w == word);
+        let named = |list: &str, word: &str| list.split(',').any(|w| w.trim_end_matches(|c: char| c.is_ascii_digit()) == word);
+        let all = every_option_on();
+        let longest = options(&all, false);
+        // the choices the page keeps apart: DLSS or FSR, an upscaler or the
+        // render scale, the real night sky or the Legacy one
+        let variants = [
+            longest.clone(),
+            // FSR draws: its sharpening and frame generation
+            options(
+                &Settings {
+                    dlss: false,
+                    ..every_option_on()
+                },
+                false,
+            ),
+            // TAA with the render scale chosen by hand
+            options(
+                &Settings {
+                    antialiasing: 5,
+                    dlss: false,
+                    render_scale_auto: false,
+                    ..every_option_on()
+                },
+                true,
+            ),
+            // SMAA, the scale and the texture budget automatic, Legacy sky
+            options(
+                &Settings {
+                    antialiasing: 6,
+                    texture_budget_auto: true,
+                    night_sky: crate::world::night_sky::NightSky::Legacy,
+                    ..every_option_on()
+                },
+                true,
+            ),
+            options(&Settings::default(), true),
+            // MetalFX on a Mac, in DLSS's place
+            options(
+                &Settings {
+                    dlss: false,
+                    metalfx: true,
+                    ..every_option_on()
+                },
+                false,
+            ),
+        ];
+        // the report publishes each: a word it does not know, or a list
+        // over its length, would drop the whole row
+        for list in &variants {
+            assert!(crate::crash::summary_state_value(list).is_some(), "{} chars: {list}", list.len());
+        }
+        // every word of the list is written by some choice: none is stale
+        // (FSR frame generation is never chosen on macOS)
+        for word in OPTION_WORDS {
+            if cfg!(target_os = "macos") && *word == "fsr-fg" {
+                continue;
+            }
+            assert!(variants.iter().any(|list| named(list, word)), "{word} never written");
+        }
+        // what the testers of #2968 changed, said as such
+        assert!(has(&longest, "water-ripples"), "{longest}");
+        assert!(has(&longest, "cull-cpu"), "{longest}");
+        assert!(!has(&variants[2], "cull-cpu"), "{}", variants[2]);
+        // a switch off hides what sits under it
+        let water_off = options(
+            &Settings {
+                water_effects: crate::settings::WaterEffectsSettings {
+                    enabled: false,
+                    ..all.water_effects
+                },
+                ..every_option_on()
+            },
+            true,
+        );
+        assert!(
+            !named(&water_off, "water-fx") && !named(&water_off, "water-caustics"),
+            "{water_off}"
+        );
+        // what another setting greys is left out with it: DLSS under
+        // another anti-aliasing, ray tracing without shadows, its
+        // reflections and the normals without SSR, the tone mapping without
+        // HDR, the real sky's rows under the Legacy one
+        let smaa = &variants[3];
+        assert!(!named(smaa, "dlss") && !named(smaa, "dlss-model"), "{smaa}");
+        assert!(!named(smaa, "night-gain") && has(smaa, "night-legacy"), "{smaa}");
+        let no_shadows = options(
+            &Settings {
+                shadow_quality: 0,
+                ..every_option_on()
+            },
+            true,
+        );
+        assert!(!no_shadows.split(',').any(|w| w.starts_with("rt")), "{no_shadows}");
+        for word in ["projector-shadows", "contact-shadows", "soft-shadows", "shadow-intensity"] {
+            assert!(named(&longest, word) && !named(&no_shadows, word), "{word}: {no_shadows}");
+        }
+        let no_ssr = options(
+            &Settings {
+                ssr: false,
+                ..every_option_on()
+            },
+            true,
+        );
+        assert!(
+            has(&no_ssr, "rt") && !has(&no_ssr, "rt-reflections") && !named(&no_ssr, "normals"),
+            "{no_ssr}"
+        );
+        let no_hdr = options(
+            &Settings {
+                hdr_emissive: false,
+                ..every_option_on()
+            },
+            true,
+        );
+        for word in ["exposure", "tonemapper", "tonemap-mix", "sharpen"] {
+            assert!(named(&longest, word) && !named(&no_hdr, word), "{word}: {no_hdr}");
+        }
+        // FSR's sharpening in the place of the other, not under DLSS
+        let metalfx = &variants[5];
+        assert!(has(metalfx, "metalfx") && !has(metalfx, "dlss"), "{metalfx}");
+        assert!(
+            has(metalfx, "metalfx-reactive") && !has(&variants[1], "metalfx-reactive"),
+            "{metalfx}"
+        );
+        assert!(named(metalfx, "sharpen") && !named(metalfx, "fsr-sharpness"), "{metalfx}");
+        let fsr = &variants[1];
+        assert!(named(fsr, "fsr-sharpness") && !named(fsr, "sharpen"), "{fsr}");
+        assert!(!named(&longest, "fsr-sharpness"), "{longest}");
+        // an upscaler sets the size in the render scale's place
+        for list in [&longest, fsr] {
+            assert!(!named(list, "scale") && !named(list, "scale-auto"), "{list}");
+        }
+        assert!(has(&variants[3], "scale-auto"), "{}", variants[3]);
+        // fractions in hundredths, levels as they are
+        assert!(has(&longest, "lod400"), "{longest}");
+        assert!(has(&longest, "shadows4"), "{longest}");
+        let half = options(
+            &Settings {
+                env_manual_transition: 1.5,
+                ..Settings::default()
+            },
+            true,
+        );
+        assert!(has(&half, "sky-fade150"), "{half}");
     }
 
     #[test]
@@ -637,6 +1206,7 @@ mod tests {
             bloom: true,
             screen_indirect_light: true,
             planet_curvature: true,
+            far_terrain: true,
             ..Default::default()
         };
         let list = effects(&settings, (settings.shadow_quality, settings.ssao), true);
@@ -648,6 +1218,7 @@ mod tests {
             "aa-smaa",
             "bloom",
             "curvature",
+            "far-terrain",
             "indirect-light",
             "vr",
             "scale",
@@ -689,6 +1260,20 @@ mod tests {
         assert!(crate::crash::summary_state_value(&dlss).is_some(), "{dlss}");
         assert!(crate::crash::summary_state_value(&dlaa).is_some(), "{dlaa}");
         assert!(crate::crash::summary_state_value(&words(None)).is_some(), "{}", words(None));
+    }
+
+    #[test]
+    fn a_metalfx_frame_is_named_for_it() {
+        let settings = crate::settings::Settings {
+            antialiasing: 7,
+            fsr_quality: 1,
+            metalfx: true,
+            ..Default::default()
+        };
+        let drawn = (settings.shadow_quality, settings.ssao);
+        let words = effects_drawn(&settings, drawn, false, Some(aurora_render::DlssDrawing::MetalFx));
+        assert!(words.split(',').any(|w| w == "aa-metalfx1") && !words.contains("aa-fsr"), "{words}");
+        assert!(crate::crash::summary_state_value(&words).is_some(), "{words}");
     }
 
     #[test]
@@ -899,6 +1484,27 @@ mod tests {
         let mut recent = Recent::default();
         recent.frame(t, &stats(900.0, [0.0, 900.0, 0.0, 0.0, 0.0, 0.0, 0.0]), 0, 0);
         assert_eq!(recent.note(t, false).peak_ao_contact, None);
+    }
+
+    #[test]
+    fn the_longest_frame_keeps_its_traced_passes_apart_from_its_contact_shadows() {
+        let mut recent = Recent::default();
+        let t = Instant::now();
+        let frame = |ms: f32, traced: Option<f32>| aurora_render::RenderStats {
+            gpu_ssao: Some(3.0),
+            gpu_contact: Some(0.4),
+            gpu_traced: traced,
+            ..stats(ms, [0.0, ms, 0.0, 0.0, 0.0, 0.0, 0.0])
+        };
+        recent.frame(t, &frame(2600.0, Some(2577.0)), 0, 0);
+        recent.frame(t + s(1), &frame(10.0, Some(5.0)), 0, 0);
+        let sample = recent.note(t + s(2), false);
+        assert_eq!(sample.peak_ao_contact, Some((3.0, 0.4)));
+        assert_eq!(sample.peak_traced, Some(2577.0));
+        // ray tracing off: no traced figure
+        let mut recent = Recent::default();
+        recent.frame(t, &frame(900.0, None), 0, 0);
+        assert_eq!(recent.note(t, false).peak_traced, None);
     }
 
     #[test]

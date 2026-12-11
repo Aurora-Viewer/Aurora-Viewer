@@ -21,7 +21,7 @@
 //! Each conversation keeps its draft, and its field takes the keyboard as
 //! in the other styles (#422, #425).
 
-use super::{ChatUi, ConvAction, OutgoingChat, SendKey, ooc, send_enter, sidebar, suggest, typing};
+use super::{ChatUi, ConvAction, SendKey, ooc, send_enter, sidebar, suggest, typing};
 use crate::theme::Palette;
 use crate::ui::menu;
 use crate::world::World;
@@ -187,14 +187,25 @@ pub(super) fn show(
                     ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
                         ui.spacing_mut().item_spacing.x = 4.0;
                         // the recent emojis' arrow, before the emoji button
-                        // (`emoji::recent`): up shows the row, down hides it
-                        let (arrow, tip) = st.recent_emojis.arrow();
-                        if box_button(ui, p, arrow, tip, false).clicked() {
+                        // (`emoji::recent`): up shows the row, down hides
+                        // it; none when Preferences › Chat chooses the
+                        // right click or neither
+                        if st.recent_emojis.arrow_shown() {
+                            let (arrow, tip) = st.recent_emojis.arrow();
+                            if box_button(ui, p, arrow, tip, false).clicked() {
+                                st.recent_emojis.ask_toggle();
+                                st.conv_focus_request = true;
+                            }
+                        }
+                        let tip = st.recent_emojis.emoji_tip();
+                        let b = box_button(ui, p, "mood-smile-filled", &tip, st.emoji_open);
+                        emoji_btn = Some(b.rect);
+                        // its right click turns the recent emojis' row when
+                        // Preferences › Chat chooses it over the arrow
+                        if b.secondary_clicked() && st.recent_emojis.right_click_toggles() {
                             st.recent_emojis.ask_toggle();
                             st.conv_focus_request = true;
                         }
-                        let b = box_button(ui, p, "mood-smile-filled", aurora_i18n::tr!("ui-chat-emoji"), st.emoji_open);
-                        emoji_btn = Some(b.rect);
                         if b.clicked() {
                             st.emoji_open = !st.emoji_open;
                             st.gif_open = false;
@@ -362,13 +373,8 @@ pub(super) fn show(
                     st.input_history.entry(st.selected).or_default().record(conv_input, &draft);
                     match st.selected {
                         None => {
-                            let (channel, message) = super::channel::resolve(&text, st.selector_channel());
-                            let volume = st.volume.chat_type();
-                            actions.push(ConvAction::Local(OutgoingChat {
-                                message,
-                                channel,
-                                chat_type: send.chat_type(volume),
-                            }));
+                            let chat_type = send.chat_type(st.volume.chat_type());
+                            actions.push(ConvAction::Local(super::channel::resolve(&text, st.selector_channel(), chat_type)));
                         }
                         Some(to) => actions.push(ConvAction::Im { to, text }),
                     }

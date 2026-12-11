@@ -191,7 +191,11 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
     let mut moves = Vec::new();
     let mut typed = String::new();
     ui.input_mut(|input| {
-        let held = input.modifiers;
+        // a text's modifiers are those of the key that typed it (egui-winit
+        // sends the key, then its text), not `i.modifiers`, the last of the
+        // pass: "a" then Alt+D in one frame types the "a". An input
+        // method's text, after no key, takes the pass's.
+        let mut held = input.modifiers;
         input.events.retain(|event| match event {
             egui::Event::Key {
                 key,
@@ -199,6 +203,7 @@ pub(super) fn handle(ui: &egui::Ui, inv: &Inventory, st: &mut InventoryUi, explo
                 modifiers,
                 ..
             } => {
+                held = *modifiers;
                 let plain = !modifiers.alt && !modifiers.command && !modifiers.ctrl;
                 // the Control key itself: on a Mac, Cmd+↑ is Finder's Up
                 // (`keybinds::inventory_accepts`)

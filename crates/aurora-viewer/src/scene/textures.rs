@@ -299,6 +299,10 @@ pub struct PickMask {
     width: u32,
     height: u32,
     bits: Vec<u8>,
+    /// The share of its texels at or below the cutoff (0..1): how much of
+    /// the texture is a hole (sound occlusion: leaves, not a stray alpha
+    /// channel).
+    open: f32,
 }
 
 impl PickMask {
@@ -310,7 +314,27 @@ impl PickMask {
     /// A mask read back from the transcoded cache, if its bits fit its size.
     fn from_parts((width, height, bits): texture_cache::MaskParts) -> Option<Self> {
         let fits = width > 0 && height > 0 && Some(bits.len()) == texture_cache::pick_mask_bytes(width, height);
-        fits.then_some(Self { width, height, bits })
+        fits.then(|| {
+            let open = Self::open_share(width, height, &bits);
+            Self { width, height, bits, open }
+        })
+    }
+
+    /// The share of the full-resolution plane's texels that are holes.
+    fn open_share(width: u32, height: u32, bits: &[u8]) -> f32 {
+        let pixels = width as usize * height as usize;
+        let coarse = (width.div_ceil(2) as usize * height.div_ceil(2) as usize).div_ceil(8);
+        let solid: u32 = bits.get(coarse..).unwrap_or_default().iter().map(|b| b.count_ones()).sum();
+        if pixels == 0 {
+            1.0
+        } else {
+            (1.0 - solid as f32 / pixels as f32).clamp(0.0, 1.0)
+        }
+    }
+
+    /// The share of the texture that is a hole (0..1).
+    pub fn open(&self) -> f32 {
+        self.open
     }
 
     pub fn from_rgba(width: u32, height: u32, rgba: &[u8]) -> Option<Self> {
@@ -338,7 +362,8 @@ impl PickMask {
                 }
             }
         }
-        Some(Self { width, height, bits })
+        let open = Self::open_share(width, height, &bits);
+        Some(Self { width, height, bits, open })
     }
 
     pub fn hits(&self, uv: glam::Vec2) -> bool {
@@ -975,6 +1000,9 @@ pub struct TextureStats {
     pub target_bytes: u64,
     pub pressure: u8,
     pub reduced: u64,
+    /// The highest step held because the window stepped back (gaming mode,
+    /// minimised, behind), not because the memory is short.
+    pub stepped_back: Option<texture_budget::SteppedBack>,
 }
 
 /// Demo textures without a file to decode (AURORA_DEMO_STREAM under a
@@ -1146,6 +1174,16 @@ pub struct TextureStreamer {
     pub bc7_cache: bool,
     /// Alpha class by bindless slot (fast lookup during list building).
     pub alpha_by_slot: Vec<AlphaKind>,
+    /// Aurora Weather's foliage by slot (`jobs::classify_foliage`): leaves
+    /// fall from where the top of the canopy map is such a texture.
+    pub foliage_by_slot: Vec<bool>,
+    /// The classifier's verdicts, once per texture id.
+    foliage_by_id: HashMap<Uuid, bool>,
+    /// Textures never taken as foliage (the Weather settings' exclusion
+    /// list, for false positives).
+    foliage_excluded: std::collections::HashSet<Uuid>,
+    /// Textures always taken as foliage: the Linden trees'.
+    foliage_forced: std::collections::HashSet<Uuid>,
     pub(super) pick_masks: HashMap<Uuid, PickMask>,
     /// Per slot: the decoded image has an alpha channel (LL sends such
     /// faces to the alpha pool when rigged or glowing, even if opaque).
@@ -1165,6 +1203,11 @@ pub struct TextureStreamer {
     /// the texture memory, a "Your avatar complexity is N" notice each
     /// time (#3381). 12 bytes a texture.
     evicted_sizes: HashMap<Uuid, (u32, u32)>,
+    /// Textures the asset server does not have (403, 404), evicted before
+    /// their ten minutes were up: when to ask again. A fresh entry made
+    /// for one comes back missing until then, instead of fetching at once
+    /// each time the texture leaves the view and comes back (#1859).
+    evicted_gone: HashMap<Uuid, Instant>,
     /// Bumped whenever a slot's alpha class or alpha channel, or a sculpt
     /// map, changes.
     pub generation: u64,
@@ -1323,6 +1366,15 @@ fn legacy_bump_diagnostics() -> bool {
 mod legacy_bump_stream;
 
 impl PreviewSource {
+    /// With its files in `cache_dir`.
+    pub fn with_files(self, cache_dir: &std::path::Path, id: &Uuid) -> PreviewSource {
+        PreviewSource {
+            jpeg: TextureStreamer::cache_path(cache_dir, id, true),
+            blocks: TextureStreamer::transcoded_path(cache_dir, id),
+            ..self
+        }
+    }
+
     /// Appearance editing can use resident pixels immediately and improve
     /// them as finer levels arrive; export still requires the original data.
     pub fn bake_ready(&self, id: Uuid) -> bool {
@@ -1606,11 +1658,16 @@ impl TextureStreamer {
                     width: 1,
                     height: 1,
                     bits: vec![0; 2],
+                    open: 1.0,
                 };
                 (id, mask)
             })
             .collect(),
             alpha_by_slot: builtin_alpha(),
+            foliage_by_slot: Vec::new(),
+            foliage_by_id: HashMap::new(),
+            foliage_excluded: std::collections::HashSet::new(),
+            foliage_forced: std::collections::HashSet::new(),
             alpha_channel_by_slot: Vec::new(),
             cache_dir,
             local_slots: HashMap::new(),
@@ -1662,6 +1719,7 @@ impl TextureStreamer {
             forgotten: Vec::new(),
             evicted: Vec::new(),
             evicted_sizes: HashMap::new(),
+            evicted_gone: HashMap::new(),
             slotless: 0,
             slotless_unreported: 0,
             slotless_ids: Vec::new(),
@@ -1727,12 +1785,18 @@ impl TextureStreamer {
     /// Share source bytes and cache locations, never GPU readback or disk IO
     /// on the frame thread. A cache-only load must also invalidate hints.
     pub fn preview_source(&self, id: &Uuid) -> PreviewSource {
+        self.preview_source_unnamed(id).with_files(&self.cache_dir, id)
+    }
+
+    /// [`Self::preview_source`] without its files, for a background job to
+    /// name (`PreviewSource::with_files`): thousands of names take a while.
+    pub fn preview_source_unnamed(&self, id: &Uuid) -> PreviewSource {
         let entry = self.entries.get(id);
         PreviewSource {
             local: self.local_images.get(id).cloned(),
             bytes: entry.map(|e| e.data.clone()).unwrap_or_default(),
-            jpeg: Self::cache_path(&self.cache_dir, id, true),
-            blocks: Self::transcoded_path(&self.cache_dir, id),
+            jpeg: PathBuf::new(),
+            blocks: PathBuf::new(),
             decoded: entry.and_then(|e| e.decoded),
             size: entry.and_then(|e| e.info).map(|i| (i.width, i.height)),
             procedural: self.local_slots.contains_key(id),
@@ -1934,10 +1998,14 @@ impl TextureStreamer {
             slot,
             AlphaKind::Opaque,
         );
+        let gone_until = self.evicted_gone.remove(&id);
         let e = self
             .entries
             .entry(id)
             .or_insert_with(|| Entry::new(slot, source, self.max_resolution));
+        if let Some(at) = gone_until {
+            restore_gone(&mut self.unavailable, id, e, at, Instant::now());
+        }
         e.urgent = own_bake(&self.own_bakes, &e.source);
         Self::settle(&mut self.todo, &mut self.counts, id, e);
         if slot == NO_SLOT {
@@ -2285,6 +2353,11 @@ impl TextureStreamer {
             if let Some(size) = full_size(&e) {
                 self.evicted_sizes.insert(id, size);
             }
+            if e.gone
+                && let Some(at) = e.retry_at
+            {
+                remember_gone(&mut self.evicted_gone, id, at, Instant::now());
+            }
             self.forget_legacy_bump(id);
             self.counts.change(e.counted, 0);
             if let Some(mask) = self.pick_masks.remove(&id) {
@@ -2357,6 +2430,42 @@ impl TextureStreamer {
             // Reuse the scene's texture-user rebuild path for placeholders
             // acquired before local-file restoration, even without a GPU slot.
             self.reslotted.push(id);
+        }
+    }
+
+    /// Aurora Weather: the textures never taken as foliage (the Weather
+    /// settings' exclusion list). One newly listed loses its mark at once,
+    /// its faces with it, not only when it is next uploaded.
+    pub fn set_foliage_excluded(&mut self, list: &[Uuid]) {
+        if self.foliage_excluded.len() == list.len() && list.iter().all(|id| self.foliage_excluded.contains(id)) {
+            return;
+        }
+        let new: Vec<Uuid> = list.iter().filter(|id| !self.foliage_excluded.contains(id)).copied().collect();
+        self.foliage_excluded = list.iter().copied().collect();
+        for id in new {
+            let Some(slot) = self.slot_of(&id) else { continue };
+            if self.foliage_by_slot.get(slot as usize).copied().unwrap_or(false) && !self.foliage_forced.contains(&id) {
+                self.foliage_by_slot[slot as usize] = false;
+                self.generation += 1;
+                self.alpha_changes.push(slot);
+            }
+        }
+    }
+
+    /// Aurora Weather: `id` (in `slot`) is foliage whatever the classifier
+    /// says (a Linden tree's texture); its faces are marked at once.
+    pub fn force_foliage(&mut self, id: Uuid, slot: u32) {
+        if !self.foliage_forced.insert(id) {
+            return;
+        }
+        let i = slot as usize;
+        if i >= self.foliage_by_slot.len() {
+            self.foliage_by_slot.resize(i + 1024, false);
+        }
+        if !self.foliage_by_slot[i] {
+            self.foliage_by_slot[i] = true;
+            self.generation += 1;
+            self.alpha_changes.push(slot);
         }
     }
 
@@ -2468,13 +2577,24 @@ impl TextureStreamer {
     /// on a copy that outlived its interest takes the texture back: a
     /// preview only streams finer what something references.
     pub fn keep_ui_image(&mut self, renderer: &mut Renderer, id: Uuid) {
-        if id.is_nil() || self.hold_ui_image(&id) {
+        if id.is_nil() || self.renew_ui_image(&id) {
             return;
         }
         self.ui_permanent.insert(id);
         self.ui_asked.insert(id, Instant::now());
         self.take_ui_interest(renderer, id);
-        self.note_usage_fixed(&id, 256.0);
+        self.note_usage_fixed(&id, self.ui_side(&id) as f32);
+    }
+
+    /// Renews the interest in `id` and its UI size, if it has one: each
+    /// `recompute_wants` halves the fixed demand, and a picture shown for
+    /// minutes whose interest only was renewed stopped loading finer (#5453).
+    pub fn renew_ui_image(&mut self, id: &Uuid) -> bool {
+        if !self.hold_ui_image(id) {
+            return false;
+        }
+        self.note_usage_fixed(id, self.ui_side(id) as f32);
+        true
     }
 
     /// Renews the interest in `id`, if it has one.
@@ -2720,6 +2840,18 @@ impl TextureStreamer {
     /// lowered then loaded again as the camera sways). Those loaded finer
     /// than the maximum resolution are listed too, pressure or not.
     pub fn recompute_wants(&mut self) {
+        self.recompute_wants_with(true);
+    }
+
+    /// `recompute_wants` while the 3D drawing is paused: nothing notes the
+    /// sizes on screen then, so they are not halved either; the wants
+    /// follow the budget and the pause (`drops_all`) from the sizes as the
+    /// last drawn frames left them.
+    pub fn recompute_wants_frozen(&mut self) {
+        self.recompute_wants_with(false);
+    }
+
+    fn recompute_wants_with(&mut self, decay: bool) {
         let step = self.pressure.step();
         // (the 3D drawing paused behind, or gaming mode: nothing is drawn,
         // every texture down to its last level at once rather than as its
@@ -2846,9 +2978,11 @@ impl TextureStreamer {
                 }
             }
             // decay so textures that shrank on screen can be lowered later
-            e.need_px *= 0.5;
-            e.away_px *= 0.5;
-            e.fixed_px *= 0.5;
+            if decay {
+                e.need_px *= 0.5;
+                e.away_px *= 0.5;
+                e.fixed_px *= 0.5;
+            }
             // (a preview closed: what it noted is capped from now on)
             e.boosted = false;
             // (a finer level wanted: `update` hears of it)
@@ -3352,10 +3486,10 @@ impl TextureStreamer {
                 e.failures += 1;
                 let backoff = 2u64.pow(e.failures.min(6));
                 e.retry_at = Some(Instant::now() + Duration::from_secs(backoff));
-                // the asset CDN answers 403 for a missing asset (S3), as for
-                // meshes; LLTextureFetchWorker gives up on it as on any
-                // failed GET (WAIT_HTTP_REQ, "Fail harder")
-                e.gone = matches!(r.status, 403 | 404);
+                // the asset CDN answers 403 for a missing asset (S3);
+                // LLTextureFetchWorker gives up on it as on any failed GET
+                // (WAIT_HTTP_REQ, "Fail harder")
+                e.gone = aurora_net::fetch::asset_missing(r.status);
                 if e.gone {
                     e.retry_at = Some(Instant::now() + Duration::from_secs(600));
                 }
@@ -3626,6 +3760,49 @@ impl TextureStreamer {
         self.entries.insert(id, e);
     }
 
+    /// For the tests of its users: an interface image streamed with the
+    /// UI's interest (as `want_ui_image` leaves it), its header known or not.
+    #[cfg(test)]
+    pub(crate) fn test_ui_image(&mut self, id: Uuid, size: Option<(u32, u32)>) {
+        let mut e = tests::entry(None, 0.0);
+        e.info = size.map(|(width, height)| J2kInfo {
+            width,
+            height,
+            components: 3,
+            levels: 5,
+        });
+        self.entries.insert(id, e);
+        self.ui_wanted.insert(id);
+        self.ui_permanent.insert(id);
+        self.ui_asked.insert(id, Instant::now());
+    }
+
+    /// For the tests of its users: the header of an interface image read.
+    #[cfg(test)]
+    pub(crate) fn test_ui_header(&mut self, id: Uuid, width: u32, height: u32) {
+        if let Some(e) = self.entries.get_mut(&id) {
+            e.info = Some(J2kInfo {
+                width,
+                height,
+                components: 3,
+                levels: 5,
+            });
+        }
+    }
+
+    /// For the tests of its users: a decoded UI copy waiting to be taken.
+    #[cfg(test)]
+    pub(crate) fn test_ui_copy(&mut self, id: Uuid, width: u32, height: u32) {
+        self.ui_ready.insert(id, (width, height, vec![200; (width * height * 4) as usize]));
+    }
+
+    /// For the tests of its users: the fixed demand on a texture, and
+    /// whether the UI still holds it.
+    #[cfg(test)]
+    pub(crate) fn test_ui_demand(&self, id: &Uuid) -> (f32, bool) {
+        (self.entries.get(id).map_or(0.0, |e| e.fixed_px), self.ui_asked.contains_key(id))
+    }
+
     /// For the tests of its users: the texture's sculpt map decoded.
     #[cfg(test)]
     pub(super) fn test_sculpt_map(&mut self, id: Uuid) {
@@ -3831,7 +4008,31 @@ impl TextureStreamer {
                 e.slot,
                 u.alpha,
             );
+            // foliage: a Linden tree's texture, or one with holes in its
+            // alpha the classifier takes, judged once per id (from a level
+            // of 32 px or more; a smaller one is judged again later)
+            let foliage = self.foliage_forced.contains(&u.id)
+                || u.alpha != AlphaKind::Opaque
+                    && !self.foliage_excluded.contains(&u.id)
+                    && match self.foliage_by_id.get(&u.id) {
+                        Some(&known) => known,
+                        None => super::jobs::foliage_level(&u.mips).is_some_and(|(px, w, h)| {
+                            let leafy = super::jobs::classify_foliage(&px, w, h);
+                            if w.max(h) >= 32 {
+                                self.foliage_by_id.insert(u.id, leafy);
+                            }
+                            leafy
+                        }),
+                    };
             let slot = e.slot as usize;
+            if slot >= self.foliage_by_slot.len() {
+                self.foliage_by_slot.resize(slot + 1024, false);
+            }
+            if self.foliage_by_slot[slot] != foliage {
+                self.foliage_by_slot[slot] = foliage;
+                self.generation += 1;
+                self.alpha_changes.push(e.slot);
+            }
             if slot >= self.alpha_channel_by_slot.len() {
                 self.alpha_channel_by_slot.resize(slot + 1024, false);
             }
@@ -4133,6 +4334,10 @@ impl TextureStreamer {
         }
         self.stats.target_bytes = target;
         self.stats.pressure = step;
+        // (the memory short now, not `Background::paused`: that stays set
+        // until the window is in front, and a game starting under gaming
+        // mode can push the viewer past the budget for a moment)
+        self.stats.stepped_back = texture_budget::stepped_back(self.pressure.held(), crowded, self.stepped_back, self.minimized);
     }
 }
 
@@ -4144,6 +4349,42 @@ enum Evictable {
     Busy,
     /// Used again since it was queued, or already gone.
     No,
+}
+
+/// Most missing textures remembered across their eviction: past it, the
+/// ones whose wait is over are dropped first.
+const EVICTED_GONE_MAX: usize = 4096;
+
+/// A missing texture (403, 404) evicted before `retry_at`: kept until then,
+/// so that the entry made when it is used again does not fetch it at once.
+fn remember_gone(evicted_gone: &mut HashMap<Uuid, Instant>, id: Uuid, retry_at: Instant, now: Instant) {
+    if retry_at <= now {
+        return;
+    }
+    if evicted_gone.len() >= EVICTED_GONE_MAX {
+        evicted_gone.retain(|_, at| *at > now);
+    }
+    if evicted_gone.len() < EVICTED_GONE_MAX {
+        evicted_gone.insert(id, retry_at);
+    }
+}
+
+/// The fresh entry of a texture evicted while missing: missing again until
+/// its wait is over (LLTextureFetchWorker gives up on a missing asset), and
+/// shown with the missing grey meanwhile.
+fn restore_gone(unavailable: &mut Vec<Uuid>, id: Uuid, e: &mut Entry, retry_at: Instant, now: Instant) {
+    if retry_at <= now || e.gone {
+        return;
+    }
+    e.gone = true;
+    e.retry_at = Some(retry_at);
+    log::debug!(
+        "texture {id} used again after its eviction, still missing: asked again in {} s",
+        retry_at.saturating_duration_since(now).as_secs()
+    );
+    if e.unavailable() {
+        unavailable.push(id);
+    }
 }
 
 /// What became of the texture `id`, queued as unused when it was released
@@ -4803,6 +5044,11 @@ mod tests {
         rgba[(3 * 4 + 2) * 4 + 3] = 33;
         rgba[4 * 4 + 3] = 255;
         let mask = PickMask::from_rgba(4, 4, &rgba).unwrap();
+        // (its share of holes, as read back from the cache too)
+        let holes = rgba.chunks(4).filter(|p| p[3] <= PICK_ALPHA_CUTOFF).count() as f32 / 16.0;
+        assert!((mask.open() - holes).abs() < 1e-6, "{} {holes}", mask.open());
+        let back = PickMask::from_parts((mask.width, mask.height, mask.bits.clone())).unwrap();
+        assert_eq!(back.open(), mask.open());
         assert!(!mask.hits(glam::Vec2::new(0.2, 0.3)));
         assert!(mask.hits(glam::Vec2::new(0.7, 0.3)));
         assert!(mask.hits(glam::Vec2::new(-0.3, 2.3)));
@@ -4970,6 +5216,28 @@ mod tests {
         streamer.release_ui_image(&kept);
         assert!(!streamer.ui_wanted.contains(&kept), "the next want_ui_image delivers a copy again");
         assert_eq!(streamer.entries[&kept].refs, 0);
+    }
+
+    /// A picture still shown keeps its UI size: `recompute_wants` halves the
+    /// fixed demand at each pass, and each renewal of its interest (the
+    /// `keep_ui_image` of a window that still shows it) notes it again (#5453).
+    #[test]
+    fn a_kept_ui_image_keeps_its_fixed_demand_across_recomputes() {
+        let image = Uuid::from_u128(0x5453);
+        let mut streamer = pressed(0, vec![(image.as_u128(), entry(None, 0.0))]);
+        assert!(!streamer.renew_ui_image(&image), "no interest yet: keep_ui_image takes it");
+        streamer.ui_wanted.insert(image);
+        streamer.ui_permanent.insert(image);
+        streamer.ui_asked.insert(image, Instant::now());
+        for _ in 0..6 {
+            assert!(streamer.renew_ui_image(&image));
+            assert_eq!(streamer.entries[&image].fixed_px, 256.0);
+            streamer.recompute_wants();
+        }
+        assert!(streamer.entries[&image].fixed_px < 256.0, "unrenewed, it decays");
+        streamer.show_outfit_portrait(Some(image));
+        assert!(streamer.renew_ui_image(&image));
+        assert_eq!(streamer.entries[&image].fixed_px, 1024.0, "the large outfit portrait's own size");
     }
 
     #[test]
@@ -5713,6 +5981,29 @@ mod tests {
         assert_eq!(s.entries[&Uuid::from_u128(1)].need_px, 100.0);
     }
 
+    /// While the 3D drawing is paused nothing notes the sizes on screen:
+    /// the paused pass keeps them as they were, and gaming mode still drops
+    /// every texture, bakes included, from there (#4155).
+    #[test]
+    fn the_paused_pass_keeps_the_sizes_and_still_gives_gaming_modes_memory_back() {
+        let bake = Entry {
+            source: TexSource::Bake { url: String::new() },
+            ..entry(Some(0), 200.0)
+        };
+        let mut s = pressed(texture_budget::MAX_PRESSURE, vec![(1, entry(Some(0), 200.0)), (2, bake)]);
+        let t0 = Instant::now();
+        s.background.update(t0, true, true, false);
+        s.background.update(t0 + texture_budget::MINIMIZED_AFTER, true, true, false);
+        s.stepped_back = true;
+        s.recompute_wants_frozen();
+        s.recompute_wants_frozen();
+        assert_eq!(s.entries[&Uuid::from_u128(1)].need_px, 200.0, "not halved while paused");
+        assert!(s.wants_dropped());
+        let lowered = |id: u128| s.reductions.iter().find(|r| r.0 == Uuid::from_u128(id)).map(|r| r.1);
+        assert!(lowered(1).is_some(), "the object's texture is lowered");
+        assert_eq!(lowered(2), lowered(1), "the bake to the same last level");
+    }
+
     /// Gaming mode lowers the avatars' bakes with the rest, which a window
     /// only minimised keeps (#4155), and a photo started then sees the
     /// textures dropped until a pass that does not drop them; the bakes
@@ -6180,6 +6471,57 @@ mod tests {
         assert_eq!(s.known_size(&id(5)), Some((1024, 1024)));
         // a size never known stays unknown
         assert_eq!(s.known_size(&id(6)), None);
+    }
+
+    #[test]
+    fn a_missing_texture_evicted_is_not_asked_again_before_its_wait() {
+        // #1859: a 404 waits ten minutes; leaving the view (eviction) and
+        // coming back made a fresh entry that fetched it at once
+        let mut s = pressed(0, Vec::new());
+        let mut table = Slots::default();
+        fail(&mut s, 1, 404);
+        let at = s.entries[&id(1)].retry_at.expect("waits");
+        s.evict(&mut table, vec![id(1)]);
+        assert!(!s.entries.contains_key(&id(1)));
+        assert_eq!(s.evicted_gone.get(&id(1)), Some(&at));
+        // used again: the entry acquire makes comes back missing, its wait kept
+        let mut e = entry(None, 100.0);
+        let now = Instant::now();
+        let gone_until = s.evicted_gone.remove(&id(1)).expect("remembered");
+        s.unavailable.clear();
+        restore_gone(&mut s.unavailable, id(1), &mut e, gone_until, now);
+        assert!(e.gone && e.retry_at == Some(at) && e.unavailable());
+        assert_eq!(s.unavailable, [id(1)]);
+        // once the wait is over, a fresh entry is asked for as usual
+        let mut later = entry(None, 100.0);
+        restore_gone(&mut s.unavailable, id(1), &mut later, at, at + Duration::from_secs(1));
+        assert!(!later.gone && later.retry_at.is_none());
+        // a server error (not missing) is not remembered
+        fail(&mut s, 2, 503);
+        s.evict(&mut table, vec![id(2)]);
+        assert!(!s.evicted_gone.contains_key(&id(2)));
+    }
+
+    #[test]
+    fn remembered_missing_textures_stay_bounded() {
+        let now = Instant::now();
+        let mut kept = HashMap::new();
+        for n in 0..EVICTED_GONE_MAX as u128 {
+            // half of them already past their wait when the map is full
+            let at = if n % 2 == 0 {
+                now + Duration::from_secs(600)
+            } else {
+                now + Duration::from_millis(1)
+            };
+            kept.insert(id(n), at);
+        }
+        let later = now + Duration::from_secs(1);
+        remember_gone(&mut kept, id(99_999), later + Duration::from_secs(600), later);
+        assert!(kept.contains_key(&id(99_999)));
+        assert!(kept.len() <= EVICTED_GONE_MAX);
+        // one already due is not kept at all
+        remember_gone(&mut kept, id(100_000), now, later);
+        assert!(!kept.contains_key(&id(100_000)));
     }
 
     #[test]

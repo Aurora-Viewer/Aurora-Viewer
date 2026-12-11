@@ -258,6 +258,7 @@ impl App {
             target: tex.target_bytes,
             pressure: tex.pressure,
             max_pressure: crate::scene::texture_budget::MAX_PRESSURE,
+            stepped_back: tex.stepped_back,
             reduced: tex.reduced,
             budget_auto: self.settings.texture_budget_auto,
             jobs: self.scene.stats.jobs,
@@ -348,6 +349,8 @@ impl App {
             parts: FrameParts {
                 cpu: cpu_parts,
                 gpu: gpu_parts,
+                gpu_total: self.perf.gpu_total(),
+                gpu_by_pass: self.perf.gpu_by_pass,
                 render_thread: r.render_thread.then_some(self.perf.render_thread_shown),
             },
             memory,
