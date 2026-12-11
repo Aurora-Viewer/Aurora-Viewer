@@ -8554,6 +8554,11 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
   **`type-windows`** loads a mixed queue and places texture and sound windows
   side by side (1600×1000). Check independent selections, titles, tab switches,
   close/reopen, type-filtered Add files, and confirmation while another window is open.
+  The synthetic files sit in `.scratch/import-demo/<id>/` of the launch folder;
+  `mesh-demo-collision.dae` there is a collision file for the mesh draft (a
+  ramp in centimetres, smaller than the cube and off its origin): chosen as the
+  physics file, the collision preview stretches it over the whole cube, as the
+  Second Life viewer does (#5212).
 - **`AURORA_DEMO_IMPORTS=unified`** loads a mixed queue with a mesh first,
   followed by a texture, sound, BVH animation and material. The first row is
   selected automatically. Click each queue row: the right inspector follows
