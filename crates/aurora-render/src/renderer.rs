@@ -4198,7 +4198,7 @@ fn begin_scene_b_into<'a>(
             occlusion_query_set: None,
             multiview_mask: None,
         }),
-        _ => begin_scene_b(encoder, t, label, last, false),
+        _ => begin_scene_b_on(encoder, t, label, last, None, t.depth_msaa.as_ref().unwrap_or(&t.depth_ss), ts),
     }
 }
 
@@ -18110,7 +18110,7 @@ impl Backend {
                     }),
                     stencil_ops: None,
                 }),
-                timestamp_writes: ts_span(&self.timer, Some(MARK_TERRAIN_END), Some(MARK_OBJECTS_END)),
+                timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
             });
@@ -20682,7 +20682,7 @@ impl Backend {
             }
         }
         if split {
-            let mut pass = begin_scene_b_on(&mut encoder, &self.targets, "scene b blend", true, false, self.targets.depth_msaa.as_ref().unwrap_or(&self.targets.depth_ss), ts_span(&self.timer, None, Some(MARK_BLEND_END)));
+            let mut pass = begin_scene_b_on(&mut encoder, &self.targets, "scene b blend", true, None, self.targets.depth_msaa.as_ref().unwrap_or(&self.targets.depth_ss), ts_span(&self.timer, None, Some(MARK_BLEND_END)));
             bind_mesh(&mut pass, &self.groups.b);
             if let Some(order) = exact {
                 // the fronts sorted and laid over what is drawn
