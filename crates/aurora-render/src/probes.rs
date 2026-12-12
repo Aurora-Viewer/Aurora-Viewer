@@ -32,7 +32,7 @@ use glam::{Mat4, Vec3};
 
 use crate::light_tiles::{self, SLICES, TILES};
 use crate::renderer::make_view;
-use crate::types::{ProbeCounts, ProbeFaceTimes, ProbeGpu};
+use crate::types::{ProbeFaceTimes, ProbeGpu};
 
 /// RenderReflectionProbeResolution.
 pub const PROBE_RES: u32 = 128;
@@ -755,74 +755,91 @@ pub fn face_view(origin: glam::Vec3, face: u32) -> glam::Mat4 {
     )
 }
 
-/// `AURORA_PROFILE`: the local probes' faces, by variant of
-/// `AURORA_PROBE_SMALL` (both while it alternates): their GPU times and
-/// what their captures drew, logged as medians every
-/// [`FaceProfile::BATCH`] faces measured.
+/// `AURORA_PROFILE`: the probe captures' GPU times, by variant of
+/// `AURORA_PROBE_SPLIT` (both while it alternates), logged every
+/// [`FaceProfile::BATCH`] frames measured.
 #[derive(Default)]
 pub struct FaceProfile {
-    /// Per variant (1: small objects left out), in ms: the shadow maps
-    /// (first faces), the radiance faces, the irradiance faces, the
-    /// filterings (sixth faces).
-    times: [[Vec<f32>; 4]; 2],
-    /// Per variant: the captures' draws, shadow map draws and triangles.
-    counts: [Vec<[u32; 3]>; 2],
-    faces: usize,
+    variants: [Variant; 2],
+    frames: usize,
+}
+
+/// One variant's frames (`FaceProfile`).
+#[derive(Default)]
+struct Variant {
+    /// Frames measured.
+    frames: usize,
+    /// GPU time of every probe capture, the default probe's included (ms).
+    total: f32,
+    /// Each local probe capture's GPU time (ms).
+    captures: Vec<f32>,
+    /// Where each is drawn, in ms: the shadow maps (first captures), the
+    /// radiance faces, the irradiance faces, the filterings (last captures).
+    parts: [Vec<f32>; 4],
 }
 
 impl FaceProfile {
-    /// Faces of local probes between two log lines (10 s at 60 faces a
-    /// second).
-    pub const BATCH: usize = 600;
+    /// Frames measured between two log lines (about 10 s at 120 fps).
+    pub const BATCH: usize = 1200;
 
-    pub fn add_face(&mut self, t: ProbeFaceTimes) {
-        // (the default probe sees the sky and the terrain only)
-        if t.tag.slot == 0 {
-            return;
+    /// A frame measured: whether it drew its probe captures one pass a frame
+    /// (`ProbeFrame::split`), and the capture it drew, if any.
+    pub fn add_frame(&mut self, split: bool, capture: Option<ProbeFaceTimes>) {
+        let v = &mut self.variants[usize::from(split)];
+        v.frames += 1;
+        if let Some(t) = capture {
+            let sum: f32 = t.ms.iter().sum();
+            v.total += sum;
+            // (the default probe sees the sky and the terrain only)
+            if t.tag.slot != 0 {
+                v.captures.push(sum);
+                let drawn = [t.tag.first, t.tag.pass.radiance(), t.tag.pass.irradiance(), t.tag.finish];
+                for ((part, ms), drawn) in v.parts.iter_mut().zip(t.ms).zip(drawn) {
+                    if drawn {
+                        part.push(ms);
+                    }
+                }
+            }
         }
-        let v = &mut self.times[usize::from(t.tag.small)];
-        if t.tag.face == 0 {
-            v[0].push(t.ms[0]);
-        }
-        v[1].push(t.ms[1]);
-        v[2].push(t.ms[2]);
-        if t.tag.face == 5 {
-            v[3].push(t.ms[3]);
-        }
-        self.faces += 1;
-        if self.faces >= Self::BATCH {
+        self.frames += 1;
+        if self.frames >= Self::BATCH {
             for line in self.lines() {
-                log::info!("probe faces: {line}");
+                log::info!("probe captures: {line}");
             }
             *self = FaceProfile::default();
         }
     }
 
-    pub fn add_counts(&mut self, c: ProbeCounts) {
-        self.counts[usize::from(c.small)].push([c.draws, c.shadow_draws, c.triangles]);
-    }
-
-    /// A line per variant measured: its faces, the medians of each part,
-    /// the mean of a face (radiance and irradiance), the medians of what
-    /// a capture drew (its shadow map's, of those that drew one).
+    /// A line per variant measured: its frames, the probe captures' GPU
+    /// time per frame, the local probes' captures (how many, their median,
+    /// 95th percentile and longest), the median of each part where it is
+    /// drawn.
     fn lines(&self) -> Vec<String> {
-        (0..2)
-            .filter(|&k| !self.times[k][1].is_empty())
-            .map(|k| {
-                let t = &self.times[k];
-                let faces = t[1].len();
-                let mean = t[1].iter().zip(&t[2]).map(|(r, i)| r + i).sum::<f32>() / faces as f32;
-                let counts = |i: usize| median(self.counts[k].iter().map(|c| c[i] as f32).filter(|&n| n > 0.0).collect());
+        self.variants
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| v.frames > 0)
+            .map(|(k, v)| {
+                let mut c = v.captures.clone();
+                c.sort_by(f32::total_cmp);
+                let at = |q: f32| {
+                    c.get(((c.len() as f32 * q) as usize).min(c.len().saturating_sub(1)))
+                        .copied()
+                        .unwrap_or(0.0)
+                };
                 format!(
-                    "small={k} faces={faces} shadow={:.3} radiance={:.3} irradiance={:.3} filter={:.3} face_mean={mean:.3} \
-                     draws={:.0} shadow_draws={:.0} tris_k={:.1}",
-                    median(t[0].clone()),
-                    median(t[1].clone()),
-                    median(t[2].clone()),
-                    median(t[3].clone()),
-                    counts(0),
-                    counts(1),
-                    counts(2) / 1000.0,
+                    "split={k} frames={} per_frame={:.3} captures={} median={:.3} p95={:.3} max={:.3} \
+                     shadow={:.3} radiance={:.3} irradiance={:.3} filter={:.3}",
+                    v.frames,
+                    v.total / v.frames as f32,
+                    c.len(),
+                    at(0.5),
+                    at(0.95),
+                    c.last().copied().unwrap_or(0.0),
+                    median(v.parts[0].clone()),
+                    median(v.parts[1].clone()),
+                    median(v.parts[2].clone()),
+                    median(v.parts[3].clone()),
                 )
             })
             .collect()
@@ -1130,46 +1147,54 @@ mod tests {
     /// What the filter shader repeats of the sizes above.
     #[test]
     fn the_face_profile_keeps_each_part_where_it_is_drawn() {
-        use crate::types::{ProbeCounts, ProbeFaceTag, ProbeFaceTimes};
+        use crate::types::{CapturePass, ProbeFaceTag, ProbeFaceTimes};
         let mut p = FaceProfile::default();
-        let face = |slot: u32, face: u32, small: bool, ms: [f32; 4]| ProbeFaceTimes {
-            tag: ProbeFaceTag { slot, face, small },
+        let capture = |slot: u32, face: u32, pass: CapturePass, ms: [f32; 4]| ProbeFaceTimes {
+            tag: ProbeFaceTag {
+                slot,
+                face,
+                pass,
+                first: face == 0 && pass != CapturePass::Radiance,
+                finish: face == 5 && pass != CapturePass::Irradiance,
+            },
             ms,
         };
-        // a whole probe without the size rule, its shadow map with its first
-        // face and its filtering after its sixth; the default probe's
-        // faces are left out
-        for f in 0..6 {
-            p.add_face(face(1, f, false, [0.4, 0.5, 0.3, 0.2]));
-            p.add_face(face(0, f, false, [0.0, 9.0, 9.0, 9.0]));
+        // one pass a frame: a probe's six irradiance faces (its shadow map
+        // with the first), then its six radiance faces (the filtering after
+        // the last), a frame without a capture between each
+        for face in 0..6 {
+            let shadow = if face == 0 { 0.3 } else { 0.0 };
+            p.add_frame(true, Some(capture(1, face, CapturePass::Irradiance, [shadow, 0.0, 0.2, 0.0])));
+            p.add_frame(true, None);
         }
-        p.add_counts(ProbeCounts {
-            draws: 900,
-            shadow_draws: 0,
-            triangles: 40_000,
-            small: false,
-        });
-        p.add_counts(ProbeCounts {
-            draws: 1100,
-            shadow_draws: 2000,
-            triangles: 60_000,
-            small: false,
-        });
-        // and one face with it
-        p.add_face(face(2, 3, true, [0.0, 0.25, 0.15, 0.0]));
+        for face in 0..6 {
+            let filter = if face == 5 { 0.1 } else { 0.0 };
+            p.add_frame(true, Some(capture(1, face, CapturePass::Radiance, [0.0, 0.5, 0.0, filter])));
+            p.add_frame(true, None);
+        }
+        // both together: the default probe's face counts in the time per
+        // frame only
+        p.add_frame(false, Some(capture(2, 0, CapturePass::Both, [0.3, 0.5, 0.2, 0.0])));
+        p.add_frame(false, Some(capture(0, 1, CapturePass::Both, [0.0, 0.1, 0.1, 0.0])));
         let lines = p.lines();
         assert_eq!(lines.len(), 2, "{lines:?}");
         assert_eq!(
             lines[0],
-            "small=0 faces=6 shadow=0.400 radiance=0.500 irradiance=0.300 filter=0.200 face_mean=0.800 \
-             draws=1100 shadow_draws=2000 tris_k=60.0"
+            "split=0 frames=2 per_frame=0.600 captures=1 median=1.000 p95=1.000 max=1.000 \
+             shadow=0.300 radiance=0.500 irradiance=0.200 filter=0.000"
         );
-        assert!(lines[1].starts_with("small=1 faces=1 shadow=0.000 radiance=0.250 irradiance=0.150 filter=0.000 "));
-        // a line every BATCH faces, and a fresh start
+        // 0.3 + 0.2 once, 0.2 five times, 0.5 six times and 0.1 once, over
+        // 24 frames
+        assert_eq!(
+            lines[1],
+            "split=1 frames=24 per_frame=0.192 captures=12 median=0.500 p95=0.600 max=0.600 \
+             shadow=0.300 radiance=0.500 irradiance=0.200 filter=0.100"
+        );
+        // a line every BATCH frames, and a fresh start
         for _ in 0..FaceProfile::BATCH {
-            p.add_face(face(1, 1, false, [0.0, 0.5, 0.3, 0.0]));
+            p.add_frame(true, None);
         }
-        assert!(p.faces < FaceProfile::BATCH);
+        assert!(p.frames < FaceProfile::BATCH);
     }
 
     #[test]

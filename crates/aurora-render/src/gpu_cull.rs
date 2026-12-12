@@ -214,22 +214,6 @@ pub mod frame_flags {
     /// moves (avatars, rigged meshes, physical objects) is left out of it,
     /// so that it leaves no dry patch following it.
     pub const SPOT_SHELTER: u32 = 16384;
-    /// The probe capture leaves out what is too small for its own pixels
-    /// ([`super::probe_large`]).
-    pub const PROBE_SMALL: u32 = 32768;
-}
-
-/// A probe face's pixel scale (`GpuCullView::pixel_scale`): its side in
-/// pixels over tan(45 degrees).
-pub const PROBE_PIXEL_SCALE: f32 = crate::probes::CAPTURE_RES as f32;
-
-/// Whether an object at `distance` from a probe is large enough for the
-/// probe's capture: the main view's small object culling (1.5 pixels
-/// across, `GpuCullView::pixel_scale`) at the resolution of a probe face.
-/// A smaller one covers less than one texel of the probe once its faces
-/// are filtered to [`crate::probes::PROBE_RES`].
-pub fn probe_large(radius: f32, distance: f32) -> bool {
-    radius * PROBE_PIXEL_SCALE / distance.max(0.1) >= 1.5
 }
 
 const CLASSIFY_GROUP: u32 = 128;
@@ -699,16 +683,13 @@ pub fn face_bins_from(
     let hidden = past || gone == EDGE_GONE;
     let shadow_reach = fl & frame_flags::SHADOWS != 0 && !hidden && d - r < frame.dist[0];
     let reflect_reach = fl & frame_flags::REFLECTIONS != 0 && !hidden && d - r < frame.dist[1];
-    // a capture measures from its probe, not from the camera, and leaves
-    // out what is too small for its own pixels
-    let probe_d = (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length();
+    // a capture measures from its probe, not from the camera
     let captured = !hidden
         && fl & frame_flags::REFLECTIONS != 0
         && fl & frame_flags::PROBE != 0
         && o.flags & object_flags::NO_PROBE == 0
-        && probe_d - r < frame.probe_eye[3]
-        && sphere_in(&frame.probe, c, r)
-        && (fl & frame_flags::PROBE_SMALL == 0 || probe_large(r, probe_d));
+        && (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length() - r < frame.probe_eye[3]
+        && sphere_in(&frame.probe, c, r);
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
     let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
@@ -1855,7 +1836,6 @@ mod tests {
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
         assert!(src.contains(&format!("counts: array<atomic<u32>, {COUNTS}>;")));
         assert!(src.contains(&format!("const COUNT_CLAMPED: u32 = {COUNT_CLAMPED}u;")));
-        assert!(src.contains(&format!("const PROBE_PIXEL_SCALE: f32 = {PROBE_PIXEL_SCALE:?};")));
         const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
@@ -1951,7 +1931,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 55] = [
+        let pairs: [(&str, u32); 54] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -2005,7 +1985,6 @@ mod tests {
             ("AV_TOO_COMPLEX", avatar_state::TOO_COMPLEX),
             ("AV_LOADING", avatar_state::LOADING),
             ("F_OCCLUSION", frame_flags::OCCLUSION),
-            ("F_PROBE_SMALL", frame_flags::PROBE_SMALL),
             ("COUNT_PROBE_TRIS", COUNT_PROBE_TRIS as u32),
         ];
         for (name, v) in pairs {
@@ -2447,28 +2426,6 @@ mod tests {
         // and no capture this frame: not drawn at all
         frame.sizes[3] &= !frame_flags::PROBE;
         assert_eq!(bins(&frame, 0.01), (0, false));
-        // too small for the capture's own pixels too: 5 m from the probe,
-        // 1.5 pixels across at 3 cm of radius
-        frame.sizes[3] |= frame_flags::PROBE | frame_flags::PROBE_SMALL;
-        assert_eq!(bins(&frame, 0.01), (0, false));
-        assert_eq!(bins(&frame, 0.03), (bin, false));
-        // farther from the probe, larger ones are left out too
-        frame.probe_eye = [-50.0, 0.0, 0.0, 128.0];
-        assert_eq!(bins(&frame, 0.3).0 & bin, 0);
-        assert_ne!(bins(&frame, 0.6).0 & bin, 0);
-    }
-
-    #[test]
-    fn a_probe_capture_keeps_what_shows_in_its_pixels() {
-        // 1.5 pixels across on a face of 256: a radius of 1.5 / 256 of the
-        // distance
-        assert!(probe_large(0.03, 5.0));
-        assert!(!probe_large(0.028, 5.0));
-        assert!(probe_large(0.38, 64.0));
-        assert!(!probe_large(0.36, 64.0));
-        // what the probe stands in is never left out
-        assert!(probe_large(0.01, 0.0));
-        assert_eq!(PROBE_PIXEL_SCALE, 256.0);
     }
 
     #[test]
@@ -2974,8 +2931,7 @@ mod tests {
             | frame_flags::PROBE
             | frame_flags::OCCLUSION
             | frame_flags::SHADOW_STATS
-            | frame_flags::BLEND_CASTS
-            | frame_flags::PROBE_SMALL;
+            | frame_flags::BLEND_CASTS;
         // Exercise every projector bin, including the upper packed-counter
         // words and the highest frame-flag bit.
         for k in 0..SPOT_SHADOWS {

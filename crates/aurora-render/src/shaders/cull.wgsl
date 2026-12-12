@@ -131,12 +131,6 @@ const F_SHOW_SELF: u32 = 8192u;
 // projector map groups.w is the rain's shelter map: what moves is left out
 // of it
 const F_SPOT_SHELTER: u32 = 16384u;
-// the probe capture leaves out what is too small for its own pixels
-// (probe_large)
-const F_PROBE_SMALL: u32 = 32768u;
-// a probe face's pixel scale: its side in pixels (probes::CAPTURE_RES)
-// over tan(45 degrees)
-const PROBE_PIXEL_SCALE: f32 = 256.0;
 
 struct CullFace {
     index_count: u32,
@@ -378,12 +372,6 @@ var<workgroup> wg_bins: array<atomic<u32>, BINS>;
 var<workgroup> wg_stats: array<atomic<u32>, 3>;
 var<workgroup> wg_shadow: array<atomic<u32>, SHADOW_STATS>;
 
-// Large enough for a probe capture's own pixels: the main view's small
-// object culling (dist.z), at the resolution of a probe face.
-fn probe_large(r: f32, d: f32) -> bool {
-    return r * PROBE_PIXEL_SCALE / max(d, 0.1) >= 1.5;
-}
-
 // The face's index range fits in the index buffer (frame.groups.z). A face
 // past it is drawn with no index (write_args), counted once per frame in
 // COUNT_CLAMPED (cs_classify) and left out of the triangle statistics.
@@ -487,12 +475,9 @@ fn face_mask(i: u32) -> u32 {
     let hidden = past || gone == EDGE_GONE;
     let shadow_reach = (fl & F_SHADOWS) != 0u && !hidden && d - r < frame.dist.x;
     let reflect_reach = (fl & F_REFLECTIONS) != 0u && !hidden && d - r < frame.dist.y;
-    // a capture measures from its probe, not from the camera, and leaves
-    // out what is too small for its own pixels (F_PROBE_SMALL)
-    let probe_d = length(c - frame.probe_eye.xyz);
+    // a capture measures from its probe, not from the camera
     let captured = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
-        && probe_d - r < frame.probe_eye.w && sphere_in(frame.probe, c, r)
-        && ((fl & F_PROBE_SMALL) == 0u || probe_large(r, probe_d));
+        && length(c - frame.probe_eye.xyz) - r < frame.probe_eye.w && sphere_in(frame.probe, c, r);
     // the rain's shelter map takes all of its square, however far the
     // shadows reach (a roof beyond them would leave the floor under it
     // open to the rain, cut at the seams between a building's meshes)

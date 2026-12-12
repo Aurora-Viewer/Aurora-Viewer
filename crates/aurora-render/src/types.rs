@@ -2886,24 +2886,33 @@ pub struct ProbeCapture {
     pub sky_only: bool,
     /// Last face of the cube: filter the radiance mips into `slot` afterwards.
     pub finish: bool,
+    /// What this frame draws of the face: its radiance and irradiance
+    /// captures together, or one of them (`CapturePass`).
+    pub pass: CapturePass,
+    /// The first capture of the probe's cube: its shadow map is drawn
+    /// then, and its irradiance faces start over.
+    pub first: bool,
     /// What the irradiance pass multiplies the local lights by
     /// (LLReflectionMapManager::mLightScale).
     pub light_scale: f32,
 }
 
 /// The probe face a frame captured (`AURORA_PROFILE`): its cube slot (0:
-/// the default probe), its face, and whether the capture left out what is
-/// too small for its pixels (`AURORA_PROBE_SMALL`, `gpu_cull::probe_large`).
+/// the default probe), its face, what it drew of it, and whether it was
+/// the first capture of the cube (its shadow map) or its last (the
+/// filtering).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeFaceTag {
     pub slot: u32,
     pub face: u32,
-    pub small: bool,
+    pub pass: CapturePass,
+    pub first: bool,
+    pub finish: bool,
 }
 
-/// GPU times of a probe face (ms): the probe's shadow map (drawn with its
-/// first face), the radiance face, the irradiance face (a sky with a probe
-/// ambiance), the filtering (after its sixth face).
+/// GPU times of a probe capture (ms): the probe's shadow map (drawn with
+/// its first capture), the radiance face, the irradiance face (a sky with
+/// a probe ambiance), the filtering (after its last capture).
 #[derive(Debug, Clone, Copy)]
 pub struct ProbeFaceTimes {
     pub tag: ProbeFaceTag,
@@ -2911,14 +2920,12 @@ pub struct ProbeFaceTimes {
 }
 
 /// What a probe capture drew (`AURORA_PROFILE`, the GPU culling's counts):
-/// draws of its faces, of its shadow map, triangles of its faces, and
-/// whether it left out what is too small for its pixels.
+/// draws of its faces, of its shadow map, triangles of its faces.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProbeCounts {
     pub draws: u32,
     pub shadow_draws: u32,
     pub triangles: u32,
-    pub small: bool,
 }
 
 /// Reflection probes for one frame (LLReflectionMapManager).
@@ -2928,6 +2935,43 @@ pub struct ProbeFrame {
     /// Index 0 is the default (sky) probe.
     pub probes: Vec<ProbeGpu>,
     pub capture: Option<ProbeCapture>,
+    /// The captures draw one pass a frame (`CapturePass`), as by default,
+    /// or both together (`AURORA_PROBE_SPLIT`): what the profile counts
+    /// this frame's GPU time with.
+    pub split: bool,
+}
+
+/// What a frame draws of a probe's cube face. The Legacy Viewer draws one
+/// pass a frame, the six irradiance faces then the six radiance faces
+/// (LLReflectionMapManager::doProbeUpdate); the default probe, which sees
+/// the sky and the terrain only, draws both together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CapturePass {
+    /// The radiance face, then (a sky with a probe ambiance) the
+    /// irradiance face.
+    #[default]
+    Both,
+    Irradiance,
+    Radiance,
+}
+
+impl CapturePass {
+    pub fn radiance(self) -> bool {
+        self != CapturePass::Irradiance
+    }
+
+    pub fn irradiance(self) -> bool {
+        self != CapturePass::Radiance
+    }
+
+    /// Its name in the profile lines.
+    pub fn name(self) -> &'static str {
+        match self {
+            CapturePass::Both => "both",
+            CapturePass::Irradiance => "irradiance",
+            CapturePass::Radiance => "radiance",
+        }
+    }
 }
 
 /// The shadow pass of a frame, by cascade (near to far).
