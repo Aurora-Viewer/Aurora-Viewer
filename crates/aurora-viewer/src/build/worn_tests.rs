@@ -857,3 +857,36 @@ fn undo_after_link_or_unlink_in_the_demo_does_not_throw_a_prim_away() {
         region_pos(&world)
     );
 }
+
+/// A position pasted from the system clipboard onto what we wear keeps its
+/// signs, relative to the attachment point, where the region clamp of an
+/// object in the world made it 0; a worn child's typed position stays within
+/// MAX_ATTACHMENT_DIST of the point, as its root's (Firestorm's onPastePos and
+/// sendPosition clamp every attachment's vector to that length).
+#[test]
+fn a_worn_prims_pasted_position_keeps_its_signs_and_a_child_stays_within_reach() {
+    let mut world = world();
+    let (root, child) = worn(&world);
+    let mut s = BuildSettings::default();
+    let mut tool = BuildTool::default();
+    tool.click_select(&mut world, &s, Some(root), false);
+    tool.paste_vector(&mut world, &s, 0, "<-0.2, -0.3, 0.1>");
+    assert!(
+        world
+            .objects
+            .get(root)
+            .unwrap()
+            .position
+            .abs_diff_eq(Vec3::new(-0.2, -0.3, 0.1), 1e-5)
+    );
+
+    s.edit_linked = true;
+    tool.click_select(&mut world, &s, Some(child), false);
+    tool.paste_vector(&mut world, &s, 0, "<-0.1, 0.05, -0.2>");
+    let (shown, _) = worn_edit_values(&world, child).unwrap();
+    assert!(shown.abs_diff_eq(Vec3::new(-0.1, 0.05, -0.2), 1e-5));
+    tool.set_transform(&mut world, &s, Some(Vec3::new(3.5, 3.5, 0.0)), None, None, true);
+    let (shown, _) = worn_edit_values(&world, child).unwrap();
+    assert!((shown.length() - MAX_ATTACHMENT_DIST).abs() < 1e-4, "{shown}");
+    assert!(shown.normalize().abs_diff_eq(Vec3::new(1.0, 1.0, 0.0).normalize(), 1e-4));
+}

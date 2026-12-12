@@ -742,12 +742,7 @@ pub fn show_transform_arranged(
         copy_vector(ui, tool, 0, Vec3::from_array(pos), decimals);
     }
     if let Some(v) = paste {
-        let v = if local {
-            v.clamp(Vec3::splat(-reach), Vec3::splat(reach))
-        } else {
-            Vec3::new(v.x.clamp(0.0, region.0), v.y.clamp(0.0, region.1), v.z)
-        };
-        tool.set_transform(world, s, Some(v), None, None, true);
+        tool.set_transform(world, s, Some(pasted_position(world, idx, v)), None, None, true);
     } else if e.changed {
         tool.set_transform(world, s, Some(Vec3::from_array(pos)), None, None, e.commit);
     }
@@ -944,6 +939,31 @@ pub fn show_shape(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
     ui.push_id(key, |ui| {
         shape_column(ui, p, tool, world, idx, &volume, chosen_type, editable && single, flexible, env);
     });
+}
+
+/// A pasted position, "P" from the panel's clipboard and "p" from the
+/// system's alike (LLPanelObject::onPastePos): an object in the world stays
+/// over its region; what we wear keeps its signs, its values being relative
+/// to the attachment point, within reach of it (`set_transform` then clamps a
+/// body attachment's length to MAX_ATTACHMENT_DIST, as sendPosition does).
+fn pasted_position(world: &World, idx: usize, v: Vec3) -> Vec3 {
+    use crate::build::SelectType;
+    match crate::build::select_type(world, idx) {
+        SelectType::Hud => v.clamp(Vec3::splat(-64.0), Vec3::splat(64.0)),
+        SelectType::Attachment => v.clamp(
+            Vec3::splat(-crate::build::MAX_ATTACHMENT_DIST),
+            Vec3::splat(crate::build::MAX_ATTACHMENT_DIST),
+        ),
+        SelectType::World => {
+            let (w, h) = world
+                .objects
+                .get(idx)
+                .and_then(|o| world.regions.get(&o.key.region))
+                .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
+                .unwrap_or((256.0, 256.0));
+            Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)
+        }
+    }
 }
 
 /// Show a dash only on axes whose selected objects have different values.
@@ -1380,20 +1400,11 @@ impl BuildTool {
         };
         match which {
             0 => {
-                let Some(key) = self.selection.first() else { return };
-                let (w, h) = world
-                    .regions
-                    .get(&key.region)
-                    .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
-                    .unwrap_or((256.0, 256.0));
-                self.set_transform(
-                    world,
-                    s,
-                    Some(Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)),
-                    None,
-                    None,
-                    true,
-                );
+                let Some(idx) = self.selection.first().and_then(|key| world.objects.index_of(key)) else {
+                    return;
+                };
+                let v = pasted_position(world, idx, v);
+                self.set_transform(world, s, Some(v), None, None, true);
             }
             1 => self.set_transform(world, s, None, Some(v), None, true),
             _ => {
