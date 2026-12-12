@@ -353,6 +353,22 @@ struct QualityFit {
     /// the one before has settled; over at the first reading that leaves
     /// no room for the next, or at a step down. The shutter waits for it.
     climbing: bool,
+    /// The last reading taken while the 3D drawing was paused
+    /// (`App::drawing_paused`), if any since it came on.
+    paused: Option<Instant>,
+}
+
+/// Whether the photo quality may step up now, `wait` after its last
+/// change and as long after the 3D drawing was last seen paused. Paused,
+/// the 3D targets are a sixteenth of the window or less and the paused
+/// textures may be at their last level, so the driver's figures show room
+/// the full-size frame does not have: on a card near its budget, a step
+/// raised then (a further draw distance, higher shadows) left no room for
+/// the targets made again when the drawing resumed, and the world went
+/// black behind the video-memory notice. The wait after the pause lets the
+/// figures follow the targets made again first. A step down is never held.
+fn quality_may_raise(since_change: Duration, since_paused: Option<Duration>, wait: Duration) -> bool {
+    since_change >= wait && since_paused.is_none_or(|paused| paused >= wait)
 }
 
 /// The video memory read again this often while the photo quality is on…
@@ -3094,6 +3110,7 @@ LUT_3D_SIZE {n}
                     checked: now,
                     changed: now,
                     climbing: plan.reduced(),
+                    paused: self.drawing_paused().then_some(now),
                 });
                 // (said once the climb stops short of the whole boost)
                 self.snapshots.fit_note = false;
@@ -3167,17 +3184,24 @@ LUT_3D_SIZE {n}
     /// photo is drawn: its passes keep the targets they started with.
     fn photo_quality_fit(&mut self, renderer: &Renderer, held: &mut snapshot::quality::Held) {
         let now = Instant::now();
-        let Some(fit) = &self.snapshots.fit else {
+        let paused = self.drawing_paused();
+        let Some(fit) = &mut self.snapshots.fit else {
             return;
         };
+        if paused {
+            fit.paused = Some(now);
+        }
         if self.snapshots.job.is_some() || now.duration_since(fit.checked) < FIT_EVERY || now.duration_since(fit.changed) < FIT_SETTLE {
             return;
         }
         // climbing, the next step once this one settled; then only with
         // time between; never before the renderer has the step's targets,
-        // which the readings must hold
+        // which the readings must hold, nor on the readings of a paused
+        // drawing (`quality_may_raise`)
         let wait = if fit.climbing { FIT_SETTLE } else { FIT_RAISE_AFTER };
-        let (current, may_raise) = (fit.step, now.duration_since(fit.changed) >= wait && renderer.settings_applied());
+        let since_paused = fit.paused.map(|at| now.duration_since(at));
+        let may_raise = quality_may_raise(now.duration_since(fit.changed), since_paused, wait) && renderer.settings_applied();
+        let current = fit.step;
         let plan = self.photo_quality_plan(renderer, held.user(), Some(current), may_raise);
         let Some(fit) = &mut self.snapshots.fit else {
             return;
@@ -3725,5 +3749,22 @@ mod tests {
         assert_eq!(photo_window_id(PhotoWindowStyle::Legacy), crate::ui::snapshot::CLASSIC_WINDOW);
         assert_eq!(photo_window_id(PhotoWindowStyle::Panel), crate::ui::snapshot::WINDOW);
         assert_eq!(photo_window_id(PhotoWindowStyle::Aurora), crate::ui::snapshot::WINDOW);
+    }
+
+    /// The photo quality never climbs on the figures of a paused drawing,
+    /// nor on the first ones after it (the targets made again, the driver
+    /// following): a step up waits as long after the pause as after a step.
+    #[test]
+    fn photo_quality_never_raises_on_a_paused_drawing() {
+        let s = Duration::from_secs;
+        assert!(quality_may_raise(s(3), None, FIT_SETTLE), "never paused");
+        assert!(!quality_may_raise(s(30), Some(Duration::ZERO), FIT_SETTLE), "paused now");
+        assert!(
+            !quality_may_raise(s(30), Some(Duration::from_millis(300)), FIT_SETTLE),
+            "just resumed"
+        );
+        assert!(quality_may_raise(s(30), Some(FIT_SETTLE), FIT_SETTLE), "settled after the pause");
+        assert!(!quality_may_raise(s(30), Some(s(3)), FIT_RAISE_AFTER), "climbed: the longer wait");
+        assert!(!quality_may_raise(s(1), None, FIT_SETTLE), "too soon after a step");
     }
 }
