@@ -275,6 +275,7 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             vsync: main.surface.vsync,
             fg_allowed: main.surface.fg_allowed,
         },
+        screen: None,
         settings: picture_settings(main.settings),
         hover: None,
         picks: Vec::new(),

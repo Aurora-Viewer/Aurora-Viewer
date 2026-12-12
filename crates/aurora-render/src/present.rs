@@ -243,12 +243,53 @@ pub(crate) fn try_configure(
 /// interface windows shown outside it nor the VR mirror): its size and
 /// recreations are what frame generation's pacing thread checks before
 /// presenting on that swapchain (frame_gen_present.rs).
+///
+/// `config` is the frame's: its format is the one every pass of the frame
+/// draws in. While the screen's extended range is shown ([`set_main_edr`]),
+/// the window's images are configured in the range's own format instead
+/// ([`edr_configuration`]), and the frame is laid into them at its end
+/// (edr.rs).
 pub(crate) fn configure_main(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
     let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
     MAIN_RECREATIONS.fetch_add(1, Ordering::Relaxed);
     MAIN_SIZE.store((u64::from(config.width) << 32) | u64::from(config.height), Ordering::Relaxed);
     MAIN_OUTDATED.store(false, Ordering::Relaxed);
-    configure_locked(surface, device, config);
+    if MAIN_EDR.load(Ordering::Relaxed) {
+        configure_locked(surface, device, &edr_configuration(config));
+    } else {
+        configure_locked(surface, device, config);
+    }
+}
+
+/// The main window's images hold the screen's extended range (edr.rs).
+static MAIN_EDR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether the main window's images are configured for the screen's
+/// extended range from its next configuration on.
+pub(crate) fn main_edr() -> bool {
+    MAIN_EDR.load(Ordering::Relaxed)
+}
+
+/// The main window's images take the screen's extended range, or the
+/// frame's own format again, at the next [`configure_main`] (the caller's,
+/// right after). True when that changes them.
+pub(crate) fn set_main_edr(on: bool) -> bool {
+    MAIN_EDR.swap(on, Ordering::Relaxed) != on
+}
+
+/// The configuration of the main window's images while the screen's
+/// extended range is shown, for the frame's `config`: the range's format
+/// and colour space (edr.rs `FORMAT`, `COLOR_SPACE`), drawn into only (the
+/// frame is read from its own image, edr.rs `Edr::frame`); the size, the
+/// presentation mode and the rest as the frame's.
+pub(crate) fn edr_configuration(config: &wgpu::SurfaceConfiguration) -> wgpu::SurfaceConfiguration {
+    wgpu::SurfaceConfiguration {
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        format: crate::edr::FORMAT,
+        color_space: crate::edr::COLOR_SPACE,
+        view_formats: vec![],
+        ..config.clone()
+    }
 }
 
 /// Held while a surface is configured, and by frame generation's pacing
@@ -376,6 +417,45 @@ mod tests {
         assert!(!renews_surface(Mailbox, Fifo, false));
         assert!(!renews_surface(Fifo, Mailbox, false));
         assert!(!renews_surface(Mailbox, Immediate, true));
+    }
+
+    #[test]
+    fn the_extended_range_changes_the_images_format_and_nothing_of_the_presentation() {
+        let frame = wgpu::SurfaceConfiguration {
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            format: wgpu::TextureFormat::Bgra8Unorm,
+            color_space: Default::default(),
+            width: 3456,
+            height: 2234,
+            present_mode: Mailbox,
+            desired_maximum_frame_latency: 2,
+            alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+            view_formats: vec![],
+        };
+        let shown = edr_configuration(&frame);
+        assert_eq!(shown.format, wgpu::TextureFormat::Rgba16Float);
+        assert_eq!(shown.color_space, wgpu::SurfaceColorSpace::ExtendedSrgbLinear);
+        assert!(shown.color_space.is_hdr());
+        // drawn into only: the captures read the frame's own image
+        assert_eq!(shown.usage, wgpu::TextureUsages::RENDER_ATTACHMENT);
+        assert_eq!(
+            (
+                shown.width,
+                shown.height,
+                shown.present_mode,
+                shown.desired_maximum_frame_latency,
+                shown.alpha_mode
+            ),
+            (
+                frame.width,
+                frame.height,
+                frame.present_mode,
+                frame.desired_maximum_frame_latency,
+                frame.alpha_mode
+            )
+        );
+        // the frame's own configuration is the standard one
+        assert!(!frame.color_space.is_hdr());
     }
 
     #[test]

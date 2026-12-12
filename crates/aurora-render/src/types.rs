@@ -1895,6 +1895,11 @@ pub struct RenderSettings {
     /// (LLPipeline::gammaCorrect), no emissive on the PBR faces drawn into
     /// its G-buffer (HAS_EMISSIVE) and reflection probes in 8 bits.
     pub hdr: bool,
+    /// HDR screen output (edr.rs), an Aurora addition, experimental and off
+    /// by default: on a Mac whose screen has extended dynamic range, the
+    /// highlights are shown above the interface's white. Not [`Self::hdr`],
+    /// which it needs: it shows on the screen the range that one renders.
+    pub edr_output: bool,
     /// Shadow map resolution per cascade (0 = shadows off).
     pub shadow_resolution: u32,
     /// With the shadows off, the resolution the weather's shelter map is
@@ -2012,6 +2017,7 @@ impl Default for RenderSettings {
             fsr_fg: false,
             tonemapper: Tonemapper::KhronosNeutral,
             hdr: true,
+            edr_output: false,
             shadow_resolution: 2048,
             shelter_resolution: 0,
             projector_shadow_limit: 2,

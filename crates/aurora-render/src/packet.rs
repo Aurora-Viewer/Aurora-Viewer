@@ -130,6 +130,9 @@ pub(crate) struct FramePacket {
     /// opened, closed, and those to draw after this frame.
     pub outside: crate::outside::Packet,
     pub surface: SurfaceState,
+    /// What the screen under the window offers above white, as the host
+    /// read it for this frame (HDR screen output, edr.rs).
+    pub screen: Option<crate::edr::ScreenHeadroom>,
     pub settings: RenderSettings,
     /// Pixel whose depth to read back (hover; answered a few frames later).
     pub hover: Option<(u32, u32)>,

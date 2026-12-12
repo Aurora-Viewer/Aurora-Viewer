@@ -324,6 +324,10 @@ pub struct Renderer {
     vsync: bool,
     /// `SurfaceState::fg_allowed`.
     fg_allowed: bool,
+    /// `FramePacket::screen`.
+    screen: Option<crate::ScreenHeadroom>,
+    /// The window's surface can take the screen's extended range (edr.rs).
+    edr_supported: bool,
     settings: RenderSettings,
     msaa_supported: Vec<u32>,
     blend_exact_supported: bool,
@@ -950,6 +954,7 @@ impl Renderer {
         let msaa_supported = backend.msaa_supported().to_vec();
         let blend_exact_supported = backend.blend_exact_supported();
         let can_capture = backend.can_capture();
+        let edr_supported = backend.edr_capable();
         let output_format = backend.output_format();
         let host = Host::new(
             backend,
@@ -1007,6 +1012,8 @@ impl Renderer {
             size: (width.max(1), height.max(1)),
             vsync,
             fg_allowed: true,
+            screen: None,
+            edr_supported,
             settings: RenderSettings::default(),
             msaa_supported,
             blend_exact_supported,
@@ -1564,6 +1571,21 @@ impl Renderer {
 
     pub fn vsync(&self) -> bool {
         self.vsync
+    }
+
+    /// What the screen under the window offers above the interface's white,
+    /// read by the host on the main thread for the next frame: HDR screen
+    /// output maps the highlights into it (edr.rs). `None` where it is not
+    /// read (not a Mac, a window on no screen).
+    pub fn set_screen_headroom(&mut self, screen: Option<crate::ScreenHeadroom>) {
+        self.screen = crate::edr::screen(screen);
+    }
+
+    /// The window's surface can take a screen's extended range (a Mac):
+    /// with a screen that has one ([`crate::edr_screen_capable`]),
+    /// Preferences shows the switch of HDR screen output.
+    pub fn edr_supported(&self) -> bool {
+        self.edr_supported
     }
 
     /// Presentation mode the swapchain is configured with, as the backend
@@ -2150,6 +2172,7 @@ impl Renderer {
                 vsync: self.vsync,
                 fg_allowed: self.fg_allowed,
             },
+            screen: self.screen,
             settings: self.settings,
             hover: self.hover_request.take(),
             picks: std::mem::take(&mut self.pick_requests),

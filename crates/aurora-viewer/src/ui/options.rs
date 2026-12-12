@@ -346,6 +346,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
         "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
+        "edr" => row(Page::Graphics, 4, tr!("ui-options-edr-output")),
         // the software renderer's note above the choice (#3740)
         "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
@@ -593,6 +594,10 @@ pub struct OptionsUi {
     /// The sky in use is tone mapped (not classic); set by the app each
     /// frame: the tone mapper choice is greyed otherwise.
     pub sky_tone_mapped: bool,
+    /// The window is on a Mac's screen that can show more than the
+    /// interface's white (aurora-render edr.rs); set by the app each
+    /// frame: the switch of HDR screen output is shown only then.
+    pub edr_screen: bool,
     /// Audio devices (set by the app) and microphone level (0..1).
     pub output_devices: Vec<String>,
     pub input_devices: Vec<String>,
@@ -692,6 +697,7 @@ impl OptionsUi {
         self.rlva_camera_preset_locked = from.rlva_camera_preset_locked;
         self.rlva_camera_fov_locked = from.rlva_camera_fov_locked;
         self.sky_tone_mapped = from.sky_tone_mapped;
+        self.edr_screen = from.edr_screen;
         self.vram = from.vram;
         if self.gpu_in_use != from.gpu_in_use || self.gpus != from.gpus {
             self.gpu_in_use.clone_from(&from.gpu_in_use);
