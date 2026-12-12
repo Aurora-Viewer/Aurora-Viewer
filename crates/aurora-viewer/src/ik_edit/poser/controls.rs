@@ -604,7 +604,7 @@ impl Editor {
                 // the turn keys (`turn_keys`), found where the axes are
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new(aurora_i18n::text("poser-turn-keys-hint"))
+                    egui::RichText::new(aurora_i18n::tr!("poser-turn-keys-hint", keys = turn_keys::get(ui.ctx()).label()))
                         .size(11.0)
                         .color(p.muted),
                 );

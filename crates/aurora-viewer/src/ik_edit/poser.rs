@@ -45,6 +45,7 @@ mod ui;
 mod world_hints;
 pub use compact::COMPACT_SIZE;
 pub(crate) use data::Pose as SubjectPose;
+pub(crate) use turn_keys::publish as publish_turn_keys;
 #[cfg(test)]
 mod tests;
 
@@ -190,6 +191,11 @@ pub(super) struct State {
     /// Q / E, A / D, W / S turn the selected joint: the pointer was over the
     /// window last frame (`turn_keys`), and the app leaves them alone.
     turn_keys: bool,
+    /// The Mirror shortcut was pressed (`poser_mirror_shortcut`): the side
+    /// switches at the next frame, and `side_kept` is the one Mirror took
+    /// the place of.
+    mirror_asked: bool,
+    side_kept: Side,
     name: String,
     priority: i32,
     pub(super) group: usize,

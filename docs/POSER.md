@@ -168,7 +168,11 @@ With the pointer over the Poser's window (either one), Q / E, A / D and
 W / S turn the selected joint about its Y, X and Z axes, as the sliders do:
 1° a press, 10° with Shift, 0.1° with Ctrl, a held key repeating and undone
 in one step. They turn it whatever the transform shown, and the joints
-selected with it and Mirror follow. Elsewhere the keys walk the avatar and
+selected with it and Mirror follow. The six keys are
+set in Preferences › Shortcuts › Photo (a key alone, without Ctrl, Shift
+or Alt), where Mirror on / off (Alt+Shift+M) and the joint markers shown /
+hidden (Alt+Shift+J) have their shortcuts too, active while the Poser is
+open. Elsewhere the keys walk the avatar and
 fly the camera as before; Ctrl+Q stays Quit, and Alt and Ctrl+Shift
 chords keep their shortcuts.
 Aurora's own, after Anamnesis's joint keys.

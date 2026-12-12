@@ -6398,6 +6398,8 @@ impl App {
                 let window = self.ik_editor.window_id();
                 ui::widgets::open_floater(&self.egui_ctx, window, &mut self.ik_editor.open);
             }
+            Action::PoserMirror => self.ik_editor.poser_mirror_shortcut(),
+            Action::PoserMarkers => self.ik_editor.poser_markers_shortcut(),
             Action::Gestures => ui::widgets::toggle_floater(&self.egui_ctx, "gestures", &mut self.panels.gestures),
             Action::Minimap => self.panels.minimap = !self.panels.minimap,
             Action::WorldMap => ui::widgets::toggle_floater(&self.egui_ctx, "worldmap", &mut self.panels.world_map),
@@ -9266,6 +9268,16 @@ impl App {
                     crate::world::notifications::Kind::Info,
                     aurora_i18n::tr!("common-inventory").to_owned(),
                     aurora_i18n::tr!("keybinds-inventory-refused", keys = b.label()),
+                    crate::world::notifications::Data::None,
+                );
+                return;
+            }
+            // the Poser's turn keys: a key alone (`poser_accepts`)
+            if crate::keybinds::is_poser(action) && !crate::keybinds::poser_accepts(&b) {
+                self.world.notifications.push(
+                    crate::world::notifications::Kind::Info,
+                    aurora_i18n::tr!("poser-title").to_owned(),
+                    aurora_i18n::tr!("keybinds-poser-refused", keys = b.label()),
                     crate::world::notifications::Data::None,
                 );
                 return;
@@ -15200,6 +15212,7 @@ impl App {
             // the chat fields' shortcuts, as Preferences › Shortcuts set them
             ui::chat::shortcuts::publish(ui.ctx(), &self.settings.keybinds);
             ui::inventory::publish_shortcuts(ui.ctx(), &self.settings.keybinds);
+            crate::ik_edit::poser::publish_turn_keys(ui.ctx(), &self.settings.keybinds);
             let t = Instant::now();
             let projector = ui::hud::Projector::for_ui(ui.ctx(), vp, [w as f32, h as f32]);
             // A discarded pass (`request_discard`) is followed by one that
@@ -28641,7 +28654,7 @@ impl ApplicationHandler for App {
                     }
                     // the Poser's Q / E, A / D, W / S turn its joint while the
                     // pointer is over its window, and do not walk
-                    if pressed && self.ik_editor.poser_takes_key(code, mods) {
+                    if pressed && self.ik_editor.poser_takes_key(&self.settings.keybinds, code, mods) {
                         self.down.remove(&Input::key(code));
                         return;
                     }

@@ -661,6 +661,19 @@ pub enum Action {
     InvCloseTab,
     InvNextTab,
     InvPreviousTab,
+    /// The Poser's turn keys (`ik_edit/poser/turn_keys.rs`), read there
+    /// while the pointer is over its window and never by the world
+    /// (`is_poser`): they share their keys with walking. Aurora's own.
+    PoserTurnXPlus,
+    PoserTurnXMinus,
+    PoserTurnYPlus,
+    PoserTurnYMinus,
+    PoserTurnZPlus,
+    PoserTurnZMinus,
+    /// The Poser's Mirror side (symmetry) on or off, and its joint markers
+    /// shown or hidden: they act only while the Poser is open. Aurora's own.
+    PoserMirror,
+    PoserMarkers,
 }
 
 /// The inventory lists' shortcuts: matched on the list's key events and
@@ -699,6 +712,38 @@ pub fn is_inventory(a: Action) -> bool {
             | Action::InvNextTab
             | Action::InvPreviousTab
     )
+}
+
+/// The Poser's turn keys: matched on the interface's key events while the
+/// pointer is over its window (`ik_edit::poser::turn_keys`), never by the
+/// world's dispatch; they only conflict with each other.
+pub fn is_poser(a: Action) -> bool {
+    matches!(
+        a,
+        Action::PoserTurnXPlus
+            | Action::PoserTurnXMinus
+            | Action::PoserTurnYPlus
+            | Action::PoserTurnYMinus
+            | Action::PoserTurnZPlus
+            | Action::PoserTurnZMinus
+    )
+}
+
+/// Whether a Poser turn key (`is_poser`) may take this binding: a key the
+/// interface names, alone. Shift and Ctrl choose the step of a press
+/// (×10, ÷10), and Alt chords stay the viewer's.
+pub fn poser_accepts(b: &Binding) -> bool {
+    let Input::Key(name) = &b.input else {
+        return false;
+    };
+
+    egui::Key::from_name(name).is_some() && !b.ctrl && !b.shift && !b.alt
+}
+
+/// A shortcut its own window reads (`is_inventory`, `is_poser`), which the
+/// world's dispatch never runs.
+fn is_scoped(a: Action) -> bool {
+    is_inventory(a) || is_poser(a)
 }
 
 /// Whether an inventory list's shortcut (`is_inventory`) may take this
@@ -1024,6 +1069,15 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::PhotoWindow, aurora_i18n::tr!("keybinds-photo-window")),
                     (Action::PhotoToDisk, aurora_i18n::tr!("keybinds-photo-to-disk")),
                     (Action::Phototools, aurora_i18n::tr!("toolbar-command-phototools")),
+                    // the Poser's turn keys (`is_poser`)
+                    (Action::PoserTurnYPlus, aurora_i18n::tr!("keybinds-poser-turn-y-plus")),
+                    (Action::PoserTurnYMinus, aurora_i18n::tr!("keybinds-poser-turn-y-minus")),
+                    (Action::PoserTurnXPlus, aurora_i18n::tr!("keybinds-poser-turn-x-plus")),
+                    (Action::PoserTurnXMinus, aurora_i18n::tr!("keybinds-poser-turn-x-minus")),
+                    (Action::PoserTurnZPlus, aurora_i18n::tr!("keybinds-poser-turn-z-plus")),
+                    (Action::PoserTurnZMinus, aurora_i18n::tr!("keybinds-poser-turn-z-minus")),
+                    (Action::PoserMirror, aurora_i18n::tr!("keybinds-poser-mirror")),
+                    (Action::PoserMarkers, aurora_i18n::tr!("keybinds-poser-markers")),
                 ],
             ),
             (
@@ -1439,6 +1493,9 @@ impl KeyBindings {
             (Action::Quit, [kmod(K::KeyQ, true, false), None]),
             (Action::TextureLibrary, [kmod(K::Space, true, false), None]),
             (Action::IkEdit, [kmod(K::KeyK, true, false), None]),
+            // Aurora's Poser toggles: Alt+Shift chords nothing else uses
+            (Action::PoserMirror, [kalt(K::KeyM, false, true), None]),
+            (Action::PoserMarkers, [kalt(K::KeyJ, false, true), None]),
             (Action::Gestures, [kmod(K::KeyG, true, false), None]),
             (Action::Minimap, [kmod(K::KeyM, true, true), None]),
             (Action::WorldMap, [kmod(K::KeyM, true, false), None]),
@@ -1624,6 +1681,15 @@ impl KeyBindings {
         ];
         let mut map = defaults;
         map.extend(inventory_defaults(cfg!(target_os = "macos")));
+        // the Poser's turn keys, by their letters (Anamnesis's)
+        map.extend([
+            (Action::PoserTurnXPlus, [k(K::KeyA), None]),
+            (Action::PoserTurnXMinus, [k(K::KeyD), None]),
+            (Action::PoserTurnYPlus, [k(K::KeyQ), None]),
+            (Action::PoserTurnYMinus, [k(K::KeyE), None]),
+            (Action::PoserTurnZPlus, [k(K::KeyS), None]),
+            (Action::PoserTurnZMinus, [k(K::KeyW), None]),
+        ]);
         KeyBindings { map }
     }
 }
@@ -2201,8 +2267,9 @@ impl KeyBindings {
     fn meet(a: Action, x: Action, b: &Binding) -> bool {
         let meet_while_typing = (b.ctrl || b.alt) && !kept_on_every_layout(b);
         x != a
-            && match (is_inventory(x), is_inventory(a)) {
-                (true, true) => true,
+            && match (is_scoped(x), is_scoped(a)) {
+                // each window's keys meet only their own
+                (true, true) => is_poser(x) == is_poser(a),
                 (false, false) => is_chat(x) == is_chat(a) || meet_while_typing,
                 // the focused list keeps its keys: no meeting
                 _ => false,
@@ -2244,7 +2311,7 @@ impl KeyBindings {
         let exact = self.map.iter().find(|(a, bs)| {
             !is_held(*a)
                 && !is_chat(*a)
-                && !is_inventory(*a)
+                && !is_scoped(*a)
                 && bs
                     .iter()
                     .flatten()
@@ -2261,7 +2328,7 @@ impl KeyBindings {
             .find(|(a, bs)| {
                 !is_held(*a)
                     && !is_chat(*a)
-                    && !is_inventory(*a)
+                    && !is_scoped(*a)
                     && bs.iter().flatten().any(|b| &b.input == input && !b.ctrl && !b.alt && !b.shift)
             })
             .map(|(a, _)| *a)
@@ -2298,7 +2365,7 @@ impl KeyBindings {
                 *a != Action::Up
                     && *a != Action::HudDrag
                     && !is_chat(*a)
-                    && !is_inventory(*a)
+                    && !is_scoped(*a)
                     && bs.iter().flatten().any(|b| &b.input == input && b.ctrl && !b.alt && !b.shift)
             })
     }
@@ -3281,6 +3348,28 @@ mod tests {
     }
 
     #[test]
+    fn the_poser_turn_keys_share_the_walk_keys_without_a_conflict() {
+        let kb = KeyBindings::us_places([KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD]);
+        let w = Input::key(KeyCode::KeyW);
+        let turn = kb.get(Action::PoserTurnZMinus)[0].clone().expect("bound");
+        assert_eq!(turn.input, w);
+
+        // the world never runs a turn key, and W still walks
+        assert!(kb.rivals(Action::PoserTurnZMinus, &turn).is_empty());
+        assert!(kb.rivals(Action::Forward, &turn).is_empty());
+        assert_eq!(kb.triggered(&w, Mods::default()), None);
+
+        // two turn keys on one key do meet
+        assert_eq!(kb.rivals(Action::PoserTurnZPlus, &turn), vec![Action::PoserTurnZMinus]);
+
+        // a key alone: Shift and Ctrl are the steps
+        assert!(poser_accepts(&turn));
+        assert!(!poser_accepts(&kalt(KeyCode::KeyW, false, true).expect("binding")));
+        assert!(!poser_accepts(&kmod(KeyCode::KeyW, true, false).expect("binding")));
+        assert!(!poser_accepts(&Binding::plain(Input::Mouse("Middle".into()))));
+    }
+
+    #[test]
     fn defaults_cover_every_action() {
         let kb = KeyBindings::default();
         for a in all_actions() {
@@ -3377,6 +3466,12 @@ mod tests {
             (Action::Conversations, (true, false, false), [K::KeyT; 4]),
             (Action::Inventory, (true, false, false), [K::KeyI; 4]),
             (Action::IkEdit, (true, false, false), [K::KeyK; 4]),
+            (
+                Action::PoserMirror,
+                (false, true, true),
+                [K::KeyM, K::Semicolon, K::Semicolon, K::KeyM],
+            ),
+            (Action::PoserMarkers, (false, true, true), [K::KeyJ; 4]),
             (Action::Gestures, (true, false, false), [K::KeyG; 4]),
             (Action::TeleportHistory, (false, false, true), [K::KeyH; 4]),
             (Action::TeleportHome, (true, true, false), [K::KeyH; 4]),
