@@ -13644,6 +13644,7 @@ gesture-demo-animation-name = Pose de démonstration
 gesture-demo-sound-name = Carillon de démonstration
 gesture-demo-clap-name = Applaudissements de démonstration
 gesture-demo-hug-name = Câlin de démonstration
+gesture-demo-voice-level = Niveau de voix { $level }
 gesture-demo-channel-name = Commande de canal de démonstration
 gesture-demo-channel-replace-name = Remplacement de canal de démonstration
 demo-channel-listener-name = Écouteur de démonstration
