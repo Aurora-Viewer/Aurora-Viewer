@@ -85,7 +85,11 @@ while ((Get-Date) -lt $deadline) {
     $s = Get-PrState
     if (-not $s) { continue }
     if ($s.state -eq 'OPEN' -and $s.headRefOid -and $s.headRefOid -ne $head) {
-        gh pr merge $Pr --disable-auto -R "$owner/$name" 2>$null | Out-Null
+        try { Invoke-Checked 'gh pr merge --disable-auto' { gh pr merge $Pr --disable-auto -R "$owner/$name" } }
+        catch {
+            Write-Host "PR #$Pr got a new push while waiting, and turning its auto-merge off failed: turn it off yourself on the PR page (Disable auto-merge) before anything else." -ForegroundColor Red
+            exit 1
+        }
         Write-Host "PR #$Pr got a new push while waiting: auto-merge turned off. Wait for CodeRabbit's review of the new head, then run this again." -ForegroundColor Yellow
         exit 1
     }

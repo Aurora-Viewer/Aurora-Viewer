@@ -104,7 +104,8 @@ function ConvertTo-CheckContext([object[]]$Nodes) {
 
 # Why merge-pr.ps1 may not queue the PR yet, or $null: CodeRabbit must have
 # finished its review of the head commit $Head (its check run or commit
-# status named CodeRabbit passed) and left no thread open.
+# status named CodeRabbit passed) and left no thread open. Only SUCCESS is a
+# review: CodeRabbit ends a rate-limited or failed review NEUTRAL.
 function Get-MergeGateRefusal([object[]]$Contexts, [int]$OpenThreads, [string]$Head) {
     $short = $Head
     if ($short.Length -gt 9) { $short = $short.Substring(0, 9) }
@@ -115,8 +116,9 @@ function Get-MergeGateRefusal([object[]]$Contexts, [int]$OpenThreads, [string]$H
     if (@($ours | Where-Object { $_.State -in @('PENDING', 'EXPECTED', 'QUEUED', 'IN_PROGRESS', 'WAITING', 'REQUESTED') }).Count) {
         return "CodeRabbit is still reviewing ${short}: wait for its check."
     }
-    if (-not @($ours | Where-Object { $_.State -in @('SUCCESS', 'NEUTRAL') }).Count) {
-        return "CodeRabbit's check on $short ended $($ours[0].State): read it on the PR."
+    $failed = @($ours | Where-Object { $_.State -ne 'SUCCESS' })
+    if ($failed.Count) {
+        return "CodeRabbit's check on $short ended $($failed[0].State), not a finished review (rate-limited, skipped or failed): read it on the PR, comment '@coderabbitai review' to run it again, or ask your human."
     }
     if ($OpenThreads -gt 0) {
         $s = ''

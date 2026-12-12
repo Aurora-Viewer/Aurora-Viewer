@@ -108,7 +108,10 @@ Assert-Thread ($r -and $r -match '2 CodeRabbit threads') 'threads still open: re
 $r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'SUCCESS'))) 1 $head
 Assert-Thread ($r -and $r -match '1 CodeRabbit thread still') 'one thread: singular'
 Assert-Thread ($null -eq (Get-MergeGateRefusal (ConvertTo-CheckContext @($ci, (Run 'CodeRabbit' 'COMPLETED' 'SUCCESS'), (Status 'CodeRabbit' 'SUCCESS'))) 0 $head)) 'its check passed and no thread open: the merge may go'
-Assert-Thread ($null -eq (Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'NEUTRAL'))) 0 $head)) 'a neutral check (nothing to review) lets it go'
+$r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'NEUTRAL'))) 0 $head
+Assert-Thread ($r -and $r -match 'NEUTRAL' -and $r -match 'coderabbitai review') 'a neutral check (rate-limited or failed review) is refused'
+$r = Get-MergeGateRefusal (ConvertTo-CheckContext @((Run 'CodeRabbit' 'COMPLETED' 'SUCCESS'), (Status 'CodeRabbit' 'ERROR'))) 0 $head
+Assert-Thread ($r -and $r -match 'ERROR') 'a check run passed but a status in error: refused, naming the error'
 
 if ($failures) { Write-Host "$failures review thread fixture(s) failed." -ForegroundColor Red; exit 1 }
 Write-Host 'Review thread rules: all fixtures pass.' -ForegroundColor Green
