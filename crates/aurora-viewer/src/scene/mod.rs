@@ -5945,6 +5945,7 @@ impl Scene {
             terrain: Vec::new(),
             terrain_pbr: Vec::new(),
             objects: Vec::new(),
+            see_through: Vec::new(),
             tag,
             reply,
         };
@@ -6002,10 +6003,15 @@ impl Scene {
                 }
             }
             // (blended faces too, their see-through parts left out by the
-            // survey's shader: roads and decals are often blended)
+            // survey's shader: roads and decals are often blended; those
+            // parts drawn again apart, laid over what is under them: a
+            // lake's water)
             survey
                 .objects
                 .extend(g.faces.iter().filter(|f| f.pass != Pass::Hidden).map(|f| f.cmd));
+            survey
+                .see_through
+                .extend(g.faces.iter().filter(|f| f.pass == Pass::Blend).map(|f| f.cmd));
         }
         Some(survey)
     }

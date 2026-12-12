@@ -15467,6 +15467,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FAR_TERRAIN=<km>` or `0` | Far terrain on at that distance (0.25 to 16), or off, for this launch, whatever the setting says (the setting stays as it is) |
 | `AURORA_MAP_SURVEYS=1` or `0` | The minimap's and the world map's own region pictures on or off for this launch; the minimap switch then changes this launch only, not the saved option |
 | `AURORA_MAP_MARKS_SEE_THROUGH=<0..100>` | How see-through the minimap's object marks are for this launch (a percentage), over the server tiles and the pictures alike; the saved values untouched |
+| `AURORA_DEMO_POND=<percent>` | A flat blue pane lying over the demo land north-east of the start, that much opaque (30 by default): a lake made of an object, for the maps' pictures, which lay see-through faces over what is under them |
 | `AURORA_CLOUDS=aurora` or `legacy` | Volumetric clouds or the Legacy Viewer's flat layer for this launch, over the setting (and over `AURORA_DEMO_CLOUDS`) |
 | `AURORA_CLOUD_NOISE=<file>` | Cloud noise file to read instead of the built-in one (a missing or damaged file tests the GPU fallback) |
 | `AURORA_CLOUDS_DEBUG=weather` or `slice` | Measurement view of the volumetric clouds (the weather map, or vertical slices of the density) |

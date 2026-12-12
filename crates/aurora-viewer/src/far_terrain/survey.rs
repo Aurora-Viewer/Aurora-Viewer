@@ -425,6 +425,18 @@ fn under_water(rgb: [u8; 3], depth: f32) -> [u8; 3] {
     std::array::from_fn(|i| (water[i] * a + rgb[i] as f32 * (1.0 - a)).round() as u8)
 }
 
+/// `rgb` under a see-through face of colour `face` (`Layer::veil`'s alpha
+/// `doubled`: twice its opacity, 0 none). Seen from above a lake's water,
+/// mostly see-through in the world, reads as water, not as its bed: the
+/// face shows more than its opacity, a 30 % one two-thirds.
+fn see_through(rgb: [u8; 3], face: [u8; 3], doubled: u8) -> [u8; 3] {
+    if doubled == 0 {
+        return rgb;
+    }
+    let a = (f32::from(doubled) / 254.0).clamp(0.0, 1.0).sqrt() * 0.85;
+    std::array::from_fn(|i| (f32::from(face[i]) * a + f32::from(rgb[i]) * (1.0 - a)).round() as u8)
+}
+
 impl Square {
     /// The `parts` of a square; None when the pictures are not the size
     /// asked, the ground is not all there, or too much of those parts is
@@ -458,10 +470,17 @@ impl Square {
             let layer = shown(layer, base, &tops);
             heights.push(height);
             let c = &picture.layers[layer].rgba[p * 4..p * 4 + 4];
-            loading += u32::from(c[3] == 0 && ours(p));
+            // the see-through face over it, the same cut's (the lowest one's
+            // over the land)
+            let veil = picture.layers[layer.max(1)].veil.get(p * 4..p * 4 + 4);
+            loading += u32::from((c[3] == 0 || veil.is_some_and(|v| v[3] == 255)) && ours(p));
             // what shows lies under the water: the water's colour over it
             let surface = if layer == 0 { ground.heights[p] } else { tops[layer - 1] };
-            rgb.push(under_water([c[0], c[1], c[2]], picture.water - surface));
+            let under = under_water([c[0], c[1], c[2]], picture.water - surface);
+            rgb.push(match veil {
+                Some(v) if v[3] != 255 => see_through(under, [v[0], v[1], v[2]], v[3]),
+                _ => under,
+            });
         }
         let area = (side * side) as f32 * parts.count_ones() as f32 / (PARTS * PARTS) as f32;
         if !spent && loading as f32 > LOADING * area {
@@ -509,9 +528,10 @@ impl Square {
 }
 
 const MAGIC: [u8; 4] = *b"AFSV";
-/// 3: the prints of the squares' objects; 2: the parts of the squares (1
+/// 4: see-through faces in the pictures (a lake's water); 3: the prints of
+/// the squares' objects; 2: the parts of the squares (1
 /// kept whole squares only).
-const VERSION: u16 = 3;
+const VERSION: u16 = 4;
 
 /// Whose a survey file is, without the rest of it: the grid's mark, the
 /// region and when it was last added to (`heights::heights_header`'s for
@@ -564,8 +584,10 @@ impl Kept for RegionSurvey {
                 _ => u16_at(32 + k * 2)?,
             };
         }
+        // (a picture without its see-through faces, of the third version,
+        // keeps no print: pictured again once, on the next visit)
         let mut prints = [0; 16];
-        if version >= 3 {
+        if version >= 4 {
             for (k, p) in prints.iter_mut().enumerate() {
                 *p = u64_at(64 + k * 8)?;
             }
@@ -874,6 +896,7 @@ mod tests {
             let mut l = Layer {
                 rgba: Vec::new(),
                 heights: Vec::new(),
+                veil: Vec::new(),
             };
             for y in 0..SIDE {
                 for x in 0..SIDE {
@@ -941,6 +964,41 @@ mod tests {
         assert_eq!(north.parts, ALL & !0xF);
         assert!(Square::of(&picture(), 0, false).is_none(), "no part");
         assert!(Square::of(&p, ALL, true).is_some(), "taken as it is once the patience is spent");
+    }
+
+    #[test]
+    fn a_see_through_lake_shows_over_its_bed() {
+        let mut p = picture();
+        // a blue lake 30 % opaque over the land of the south-east quarter
+        // (the house stands over it in the west: the shader leaves it out
+        // there), under the lowest cut; its south-east corner still loading
+        let mut veil = vec![0; SIDE * SIDE * 4];
+        for (k, v) in veil.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let (x, y) = (k % SIDE, k / SIDE);
+            if x >= SIDE / 2 && y >= SIDE / 2 {
+                *v = if x >= SIDE - 8 && y >= SIDE - 8 {
+                    [0, 0, 0, 255]
+                } else {
+                    [20, 60, 200, 152]
+                };
+            }
+        }
+        p.layers[1].veil = veil;
+        let s = Square::of(&p, ALL, false).expect("square");
+        let color = |x: usize, y: usize| {
+            let k = (y * 64 + x) * 3;
+            [s.colors[k], s.colors[k + 1], s.colors[k + 2]]
+        };
+        assert_eq!(color(50, 5), [20, 160, 20], "the land, no lake over it");
+        let lake = color(50, 50);
+        assert!(lake[2] > 120 && lake[1] < 110, "water, not its bed: {lake:?}");
+        assert_eq!(color(5, 50), [200, 20, 20], "the house");
+        assert_eq!(see_through([10, 10, 10], [200, 200, 200], 0), [10, 10, 10], "no face");
+        // (its texture still loading: the parts under it are not taken
+        // until the patience is spent)
+        assert!(Square::of(&p, 1 << 3, false).is_none());
+        assert!(Square::of(&p, 1 << 3, true).is_some());
+        assert!(Square::of(&p, 1 << 15, false).is_some(), "elsewhere");
     }
 
     #[test]

@@ -12,6 +12,8 @@ struct SurveyOut {
 @group(3) @binding(0) var<uniform> survey: vec4<f32>;
 // the ground's heights, of the same square
 @group(3) @binding(1) var survey_ground: texture_2d<f32>;
+// the cut's own heights, what stands in it (the see-through pass only)
+@group(3) @binding(2) var survey_below: texture_2d<f32>;
 
 @fragment
 fn fs_survey_terrain(in: TerrainOut) -> SurveyOut {
@@ -59,4 +61,26 @@ fn fs_survey_object(in: VsOut) -> SurveyOut {
         discard;
     }
     return out;
+}
+
+// A cut's see-through faces (a lake's water, glass): the part of a blended
+// face less than half opaque, which `fs_survey_object` leaves out, over what
+// stands in the cut. Alpha twice its opacity, never a whole 1 (254 at most
+// once stored): 1 is a texture still loading. Under 5 % opaque (an invisible
+// prim) stays out.
+@fragment
+fn fs_survey_see_through(in: VsOut) -> @location(0) vec4<f32> {
+    let rec = records[in.record];
+    let m = eval_material(in, true);
+    let pixel = vec2<i32>(in.clip.xy);
+    let ground = textureLoad(survey_ground, pixel, 0).x;
+    let base = max(ground, survey.y);
+    let below = textureLoad(survey_below, pixel, 0).x;
+    let grey = rez_still_grey(rec);
+    let faint = m.color.a < 0.05 || m.color.a >= 0.5;
+    if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u || (faint && !grey)
+        || in.world_pos.z > base + survey.x || in.world_pos.z <= below || in.world_pos.z < ground) {
+        discard;
+    }
+    return vec4<f32>(m.color.rgb, select(m.color.a * 2.0 * (254.0 / 255.0), 1.0, grey));
 }

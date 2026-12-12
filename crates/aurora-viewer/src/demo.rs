@@ -638,6 +638,19 @@ fn glass_patch_spec(value: Option<&str>) -> Option<(f32, f32)> {
     Some((percent, alpha))
 }
 
+/// `AURORA_DEMO_POND=<percent>`: the pond's opacity (30 % by default, from 1
+/// to 100), or `None` without the variable.
+fn pond_spec(value: Option<&str>) -> Option<f32> {
+    let percent = value?
+        .trim()
+        .trim_end_matches('%')
+        .parse::<f32>()
+        .ok()
+        .filter(|v| v.is_finite())
+        .unwrap_or(30.0);
+    Some(percent.clamp(1.0, 100.0) / 100.0)
+}
+
 fn te(color: [f32; 4], shiny: u8, fullbright: bool, glow: f32) -> Arc<TextureEntry> {
     let mut t = TextureEntry::default();
     for f in t.faces.iter_mut() {
@@ -7416,6 +7429,24 @@ pub fn events() -> Vec<NetEvent> {
         ));
         id += 1;
     }
+    // AURORA_DEMO_POND=<percent>: a flat blue pane lying 0.3 m over the land
+    // north-east of the start position, that much opaque (30 by default,
+    // from 1 to 100): a lake's water made of an object, mostly see-through,
+    // for the maps' pictures (far_survey.rs's see-through faces)
+    if let Some(alpha) = pond_spec(std::env::var("AURORA_DEMO_POND").ok().as_deref()) {
+        let (px, py) = (146.0, 140.0);
+        add(prim(
+            id,
+            Vec3::new(px, py, g(px, py) + 0.3),
+            Quat::IDENTITY,
+            Vec3::new(16.0, 12.0, 0.1),
+            boxp,
+            te([0.15, 0.35, 0.8, alpha], 0, false, 0.0),
+            ExtraParams::default(),
+            "",
+        ));
+        id += 1;
+    }
     // AURORA_DEMO_BLEND_AO: a face ahead of the start position, its left
     // and right halves alike but one blended (alpha 0.99, opaque to the
     // eye), with a nose across the middle, under a wide hat brim and
@@ -10348,6 +10379,15 @@ mod sun_tests {
         // fully transparent, at most 2 m apart
         assert_eq!(alpha_planes_spec(Some("on")), Some((8, 0.3, 0.25)));
         assert_eq!(alpha_planes_spec(Some("500,0,9")), Some((64, 0.02, 2.0)));
+    }
+
+    #[test]
+    fn the_pond_reads_its_opacity() {
+        assert_eq!(pond_spec(None), None);
+        assert_eq!(pond_spec(Some("on")), Some(0.3));
+        assert_eq!(pond_spec(Some("45%")), Some(0.45));
+        assert_eq!(pond_spec(Some("0")), Some(0.01));
+        assert_eq!(pond_spec(Some("nan")), Some(0.3));
     }
 
     #[test]
