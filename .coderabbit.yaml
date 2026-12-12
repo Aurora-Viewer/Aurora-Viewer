@@ -7,8 +7,9 @@
 # that the tests of check.ps1 cannot see (what a test already enforces is left
 # to the test), plus the workflow security checks a public repository needs.
 #
-# The main ruleset requires every review thread to be resolved: once its
-# findings are fixed or answered, `@coderabbitai resolve` closes its threads.
+# The main ruleset requires every review thread to be resolved: the author's
+# agent answers each finding in its thread (scripts/review-threads.ps1) and
+# talks with CodeRabbit until it resolves the thread itself.
 
 language: en-US
 tone_instructions: >-
@@ -20,14 +21,16 @@ early_access: false
 
 chat:
   art: false
+  # It answers in its threads without being mentioned: the agents' replies
+  # are a conversation with it.
+  auto_reply: true
   # Outside contributors cannot drive it from comments (commands, learnings).
   allow_non_org_members: false
 
 reviews:
   profile: chill
   # Never approve or request changes on its own: the verdict is the
-  # maintainers' review. Authors keep the `@coderabbitai resolve` command
-  # (allow_author_approval, left on), which closes its threads.
+  # maintainers' review.
   auto_approvals:
     enabled: false
   security_risk_instructions: >-

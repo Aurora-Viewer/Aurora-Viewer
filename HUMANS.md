@@ -170,17 +170,20 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   included: a summary comment and inline findings, set by
   `.coderabbit.yaml` (mostly the rules of AGENTS.md that the tests cannot
   see; a code owner approves its changes). It does not approve on its own,
-  never commits, and keeps its summary out of the description; your agents
-  weigh its findings in their own review. **Its threads block the merge**
-  until they are resolved (the `main` ruleset requires it): your agents
-  close them with `@coderabbitai resolve` once its findings are handled; on
-  an outside contributor's PR, the reviewer does. Other commands, in a PR
-  comment: `@coderabbitai review` reviews it again, `@coderabbitai pause`
-  stops its reviews and `resume` brings them back. A reply in one of its
-  threads ("not here, because…") teaches it for the next PRs: that is
-  yours to do, the agents do not. Only the organisation's members can
-  talk to it. It may find a security flaw in a public PR: it is told not
-  to explain how to exploit it, only where to look.
+  never commits, and keeps its summary out of the description. **Its
+  threads block the merge** until they are resolved (the `main` ruleset
+  requires it): your agents answer each finding in its thread, with the
+  fix or the reason to leave it, and talk with it until CodeRabbit
+  resolves the thread itself (`./scripts/review-threads.ps1 -Pr <n>` lists
+  the open ones, `-Reply` answers one). They never close its threads
+  themselves; if it holds to a finding they think wrong, they ask you. On
+  an outside contributor's PR, the reviewer talks with it: only the
+  organisation's members can. What they write in its threads teaches it
+  for the next PRs, and so does what you write there ("not here,
+  because…"). Other commands, in a PR comment: `@coderabbitai review`
+  reviews it again, `@coderabbitai pause` stops its reviews and `resume`
+  brings them back. It may find a security flaw in a public PR: it is told
+  not to explain how to exploit it, only where to look.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
   once that CI is green and the description is complete.
@@ -512,7 +515,7 @@ there (`scripts/test-tools-console.py`, Python 3).
 | PR tracking | The live panel (see below) |
 | Manage releases | Create or delete a release (see [Publishing a release](#publishing-a-release)) |
 | Shortcuts | "Aurora Tools" and "Aurora PR" (the PR panel directly) on the Desktop and in the Start menu, with the logo |
-| Claude permissions | Lets your Claude Code agents follow their PRs and CI, post their review and their screenshots, merge their PR, triage the issues and reply to them (`gh pr view / list / checks / comment`, `gh run view / list / watch`, `gh issue list / view / edit / comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`, `review-claim.ps1`, `review-queue.ps1`), which auto mode can otherwise refuse them ("auto-approval", "write to an external system", "interference with workloads"). `gh api`, `git push`, `gh pr merge`, the releases and `end-task.ps1` stay without a rule, left to the judgement of auto mode. Adds these rules to your Claude Code settings (`%USERPROFILE%\.claude\settings.json`) without touching the rest, keeping a copy of the former file; the merge queue and the protection of `main` still apply. Run it again after a tools update that adds a rule: only the missing rules are added. Then open a new Claude Code session |
+| Claude permissions | Lets your Claude Code agents follow their PRs and CI, post their review and their screenshots, merge their PR, triage the issues and reply to them (`gh pr view / list / checks / comment`, `gh run view / list / watch`, `gh issue list / view / edit / comment / close / reopen`, `merge-pr.ps1`, `pr-captures.ps1`, `review-claim.ps1`, `review-queue.ps1`, `review-threads.ps1`), which auto mode can otherwise refuse them ("auto-approval", "write to an external system", "interference with workloads"). `gh api`, `git push`, `gh pr merge`, the releases and `end-task.ps1` stay without a rule, left to the judgement of auto mode. Adds these rules to your Claude Code settings (`%USERPROFILE%\.claude\settings.json`) without touching the rest, keeping a copy of the former file; the merge queue and the protection of `main` still apply. Run it again after a tools update that adds a rule: only the missing rules are added. Then open a new Claude Code session |
 | Check again | The full table of the environment |
 | Reset the repository | Start again from a fresh clone of the `main` of GitHub: the tool first lists everything that would be lost (uncommitted changes, commits never pushed, stashes, agents' tasks with their changes, ignored files such as a `.env`), refuses if a build or a viewer is running, and does nothing unless you type `RESET`. It then deletes the tasks of `work\` and `RELEASE\`, puts the repository back on `origin/main` (untracked files and builds erased, local branches and stashes deleted), then repairs the environment. Your git identity, your GitHub login and the reference viewers' sources are kept |
 
