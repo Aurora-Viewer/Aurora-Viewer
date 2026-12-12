@@ -752,9 +752,9 @@ fn a_photo_is_posted_to_the_web_profile() {
     assert!(post.cookies.iter().any(|c| c.contains("_my_session=demo-auth")));
 }
 
-/// The OpenID cookie goes to the profile's host and the sign-in's (the
-/// Second Life viewer's libcurl keeps it across hosts), never to a third
-/// host nor over plain HTTP from an HTTPS profile.
+/// The OpenID cookie and the Referer go to the profile's host and the
+/// sign-in's (the Second Life viewer's libcurl keeps them across hosts),
+/// never to a third host, and never over plain HTTP but on this computer.
 #[test]
 fn the_openid_cookie_stays_on_the_grids_sites() {
     let web = profile::Web {
@@ -763,20 +763,36 @@ fn the_openid_cookie_stays_on_the_grids_sites() {
         openid_host: "id.secondlife.com".into(),
         user_agent: "test".into(),
     };
-    let sends = |url: &str| web.sends_openid_to(&reqwest::Url::parse(url).expect("url"));
-    assert!(sends("https://my.secondlife.com/"));
-    assert!(sends("https://ID.secondlife.com/openid/checklogin"));
-    assert!(!sends("https://example.com/"));
-    assert!(!sends("https://secondlife.com.example.com/"));
-    assert!(!sends("http://id.secondlife.com/openid/checklogin"));
-    assert!(!sends("http://my.secondlife.com/"));
-    // a plain HTTP profile (the demo's) keeps HTTP
+    let trusted = |web: &profile::Web, url: &str| web.trusted_step(&reqwest::Url::parse(url).expect("url"));
+    assert!(trusted(&web, "https://my.secondlife.com/"));
+    assert!(trusted(&web, "https://ID.secondlife.com/openid/checklogin"));
+    assert!(!trusted(&web, "https://example.com/"));
+    assert!(!trusted(&web, "https://secondlife.com.example.com/"));
+    assert!(!trusted(&web, "http://id.secondlife.com/openid/checklogin"));
+    assert!(!trusted(&web, "http://my.secondlife.com/"));
+    // a custom grid over plain HTTP: the cookie stays home
+    let custom = profile::Web {
+        profile: "http://profile.grid.example/".into(),
+        openid_host: "id.grid.example".into(),
+        ..web.clone()
+    };
+    assert!(!trusted(&custom, "http://profile.grid.example/"));
+    assert!(!trusted(&custom, "http://id.grid.example/openid"));
+    assert!(trusted(&custom, "https://id.grid.example/openid"));
+    // the demo's web profile, on this computer, is plain HTTP
     let demo = profile::Web {
         profile: "http://127.0.0.1:1/".into(),
         openid_host: "localhost".into(),
         ..web.clone()
     };
-    assert!(demo.sends_openid_to(&reqwest::Url::parse("http://localhost:1/openid/check").expect("url")));
+    assert!(trusted(&demo, "http://localhost:1/openid/check"));
+    assert!(trusted(&demo, "http://127.0.0.1:1/"));
+    assert!(!trusted(&demo, "http://example.com/"));
+    let ipv6 = profile::Web {
+        profile: "http://[::1]:1/".into(),
+        ..demo.clone()
+    };
+    assert!(trusted(&ipv6, "http://[::1]:1/"));
 }
 
 #[test]

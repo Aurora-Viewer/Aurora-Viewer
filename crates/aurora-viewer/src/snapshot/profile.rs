@@ -1,23 +1,27 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcorehttp/_httpoprequest.cpp
+//   [Second Life viewer] llcorehttp/_httpoprequest.cpp
 //     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   llmessage/llcorehttputil.cpp
+//   [Second Life viewer] llmessage/llcorehttputil.cpp
 //     Copyright (C) 2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   llimage/llimagepng.cpp, llimage/llimagepng.h,
+//   [Second Life viewer] newview/llviewermedia.cpp, newview/llviewermedia.h,
+//   newview/llwebprofile.cpp, newview/llwebprofile.h
+//     Copyright (C) 2010-2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] llimage/llimagepng.cpp, llimage/llimagepng.h,
 //   newview/llpanelsnapshotprofile.cpp, newview/llviewermedia.cpp,
 //   newview/llviewermedia.h, newview/llviewernetwork.cpp,
 //   newview/llwebprofile.cpp, newview/llwebprofile.h
 //     Copyright (C) 2010-2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
-//   newview/fsgridhandler.cpp
+//   [Firestorm] newview/fsgridhandler.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     Copyright (C) 2012, arminweatherwax
 //     Authors: James Cook, Richard Nelson
 //     originally LGPL 2.1 only
-//   newview/skins/default/xui/en/panel_snapshot_profile.xml
+//   [Firestorm] newview/skins/default/xui/en/panel_snapshot_profile.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
 //     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
@@ -133,27 +137,39 @@ pub struct Web {
 
 impl Web {
     /// Whether a step of the web profile's redirects carries the OpenID
-    /// cookie. libcurl 7.54.1, the Second Life viewer's, keeps a Cookie
-    /// header of the request on every host it is redirected to (the
-    /// stripping came with 7.83): the sign-in host, which needs it to
-    /// recognise the login, gets it (#5142). Deliberately stricter: only
-    /// the profile's host and the sign-in's, the two hosts of that chain,
-    /// so that the session cookie never leaves the grid's sites, and never
-    /// over plain HTTP when the profile is HTTPS (a downgrading redirect).
-    pub(super) fn sends_openid_to(&self, url: &Url) -> bool {
+    /// cookie and names the step before it (Referer). libcurl 7.54.1, the
+    /// Second Life viewer's, keeps a Cookie header of the request on every
+    /// host it is redirected to (the stripping came with 7.83), and
+    /// CURLOPT_AUTOREFERER names the previous address there: the sign-in
+    /// host, which needs the cookie to recognise the login, gets it
+    /// (#5142). Deliberately stricter: only the profile's host and the
+    /// sign-in's, the two hosts of that chain, so that neither the session
+    /// cookie nor a sign-in's return address leaves the grid's sites; and
+    /// only over HTTPS, but on this computer (the demo's web profile).
+    pub(super) fn trusted_step(&self, url: &Url) -> bool {
         let Some(host) = url.host_str() else {
             return false;
         };
-        let profile = Url::parse(&self.profile).ok();
-        if url.scheme() != "https" && profile.as_ref().is_none_or(|p| p.scheme() == "https") {
+        if url.scheme() != "https" && !is_loopback(host) {
             return false;
         }
+        let profile = Url::parse(&self.profile).ok();
         host.eq_ignore_ascii_case(&self.openid_host)
             || profile
                 .as_ref()
                 .and_then(Url::host_str)
                 .is_some_and(|p| p.eq_ignore_ascii_case(host))
     }
+}
+
+/// `localhost` or a loopback address: the demo's web profile, never a grid.
+fn is_loopback(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost")
+        || host
+            .trim_start_matches('[')
+            .trim_end_matches(']')
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|a| a.is_loopback())
 }
 
 /// Scheme, host and path of an address, for the log: never its query,
@@ -238,8 +254,9 @@ fn request(
 /// so a cookie a step of the chain sets (the web profile's session, set
 /// on the way back from the OpenID sign-in) goes with the next steps;
 /// the OpenID cookie, a header of our own, goes with the steps on the
-/// sign-in's host too (`Web::sends_openid_to`); and each step names the
-/// one before (CURLOPT_AUTOREFERER). reqwest leaves its cookie store out
+/// sign-in's host too, and each step names the one before
+/// (CURLOPT_AUTOREFERER), both on the grid's hosts only
+/// (`Web::trusted_step`). reqwest leaves its cookie store out
 /// of a request that carries a Cookie header, and drops a Cookie header
 /// and the cookies a redirect sets on another host: hence the loop
 /// (#5142). The hosts and statuses of the chain are logged, never a
@@ -256,13 +273,16 @@ pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
             .header("Accept", "*/*")
             .header("User-Agent", web.user_agent.as_str())
             .timeout(TIMEOUT);
-        if web.sends_openid_to(&url) {
+        let trusted = web.trusted_step(&url);
+        if trusted {
             r = r.header(COOKIE, web.openid.as_str());
         }
         if let Some(cookies) = jar.cookies(&url) {
             r = r.header(COOKIE, cookies);
         }
-        if let Some(from) = &referer {
+        if let Some(from) = &referer
+            && trusted
+        {
             r = r.header(REFERER, from.as_str());
         }
         let response = r.send().await.map_err(|_| Error::Network)?;

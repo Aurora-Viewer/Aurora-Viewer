@@ -968,10 +968,11 @@ impl App {
         }
         let login = self.world.login.as_ref()?;
         let base = profile::grid_web_profile(&self.settings.grid, &login.raw["web_profile_url"].to_string_value())?;
+        let (cookie, raw) = self.media.openid.current()?;
         Some(profile::Web {
             profile: profile::profile_url(&base)?,
-            openid: self.media.openid.raw()?,
-            openid_host: self.media.openid.cookie()?.domain,
+            openid: raw,
+            openid_host: cookie.domain,
             user_agent,
         })
     }
@@ -980,7 +981,7 @@ impl App {
     pub(super) fn photo_profile_view(&self, window: (u32, u32)) -> ProfileView {
         ProfileView {
             connected: self.demo || self.world.login.is_some(),
-            ready: self.demo || (self.world.login.is_some() && self.media.openid.raw().is_some()),
+            ready: self.demo || (self.world.login.is_some() && self.media.openid.current().is_some()),
             size: self.photo_size(window),
         }
     }
