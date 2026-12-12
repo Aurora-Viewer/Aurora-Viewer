@@ -16,6 +16,10 @@
 //   newview/rlvactions.cpp, newview/rlvactions.h
 //     Copyright (c) 2009-2020, Kitty Barnett
 //     originally LGPL 2.1
+//   newview/skins/default/xui/en/menu_fs_radar_multiselect.xml,
+//   newview/skins/default/xui/en/menu_people_nearby_multiselect.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -107,6 +111,19 @@ pub fn avatars_menu(ui: &mut egui::Ui, p: &Palette, world: &World, ids: &[Uuid])
         act(CtxAction::OfferTeleports(ids.to_vec()));
     }
     menu::separator(ui, p);
+    // Avatar.Derender / Avatar.DerenderPermanent for all of them
+    // (LLAvatarActions::derenderMultiple, fsradarmenu.cpp), always enabled
+    // like the one-resident menu; our own id is skipped by App::derender
+    for (icon, label, permanent) in [
+        ("eye-off", aurora_i18n::tr!("ui-context-derender-temporarily"), false),
+        ("eye-closed", aurora_i18n::tr!("ui-context-derender-blacklist"), true),
+    ] {
+        if menu::item(ui, p, icon, label) {
+            for id in ids {
+                act(CtxAction::Derender { id: *id, permanent });
+            }
+        }
+    }
     // Render Settings (Nearby.People.SetRenderMode) for each
     menu::submenu(
         ui,
