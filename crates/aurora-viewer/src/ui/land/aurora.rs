@@ -607,11 +607,18 @@ fn acting_line(v: &View, world: &mut World, parcel: &ParcelInfo, role: Role, pre
 /// words under it while previewing).
 fn head_height(size: Size, previewing: bool) -> f32 {
     match size {
-        Size::Full | Size::Medium => 112.0,
+        Size::Full | Size::Medium => HEAD_STACK + HEAD_BOTTOM,
         Size::Compact if previewing => 66.0,
         Size::Compact => 46.0,
     }
 }
+
+/// The words of the full header from the region line to the acting line
+/// (18 + 4 + the name's line + 4 + 20): the header is no taller, so no
+/// empty band sits under the title bar.
+const HEAD_STACK: f32 = 18.0 + 4.0 + 36.0 * 1.25 + 4.0 + 20.0;
+/// Room under the acting line, before the page.
+const HEAD_BOTTOM: f32 = 4.0;
 
 /// The parcel's name, a line it fits in (smaller in the narrower layouts).
 fn name_size(size: Size) -> f32 {
@@ -731,7 +738,7 @@ fn header(
 
     // at the right: the pages, "View as" under them
     let tabs_w = switch_width(ui, &page_choices, true, 14.0).max(if size == Size::Full { 380.0 } else { 310.0 });
-    let bottom = head.bottom() - 14.0;
+    let bottom = head.bottom() - HEAD_BOTTOM;
     let as_row = Rect::from_min_max(pos2(head.right() - tabs_w, bottom - 26.0), pos2(head.right(), bottom));
     let tabs = Rect::from_min_size(pos2(head.right() - tabs_w, as_row.top() - 8.0 - 34.0), vec2(tabs_w, 34.0));
     if let Some(i) = switch(ui, p, tabs, ui.scope_id().with("land-pages"), &page_choices, lit_page, false, true) {
@@ -977,7 +984,7 @@ pub(super) fn show(
     if (s.page, s.view_as) != before {
         ui.ctx().request_repaint();
     }
-    ui.add_space(if size == Size::Compact { 8.0 } else { 12.0 });
+    ui.add_space(if size == Size::Compact { 6.0 } else { 8.0 });
     let mut streams_changed = false;
     let manages = me != Role::Visitor && s.view_as.is_none();
     match s.page {
