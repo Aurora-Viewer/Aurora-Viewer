@@ -39,15 +39,16 @@
 //! An automatic probe that changes or leaves keeps showing its capture until
 //! what replaces it is ready (`commit`, `retire`).
 //!
-//! The closest probes get the cube slots; one cube face is captured per frame,
+//! The closest probes get the cube slots; one capture is drawn per frame,
 //! the probe needing it most first (never captured by distance, then the
-//! best `update_score`). Once every probe kept has its capture, the refresh
-//! is paced in time instead ([`REFRESH_FACES_PER_SEC`]).
+//! best `update_score`): a probe's six irradiance faces, then its six
+//! radiance faces (`CapturePass`). Once every probe kept has its capture,
+//! the refresh is paced in time instead ([`REFRESH_CAPTURES_PER_SEC`]).
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use aurora_render::{ProbeCapture, ProbeFrame, ProbeGpu};
+use aurora_render::{CapturePass, ProbeCapture, ProbeFrame, ProbeGpu};
 use glam::{IVec3, Mat4, Vec3};
 use uuid::Uuid;
 
@@ -94,14 +95,14 @@ const EDGE_EASE: f32 = 0.5;
 /// How fast the edge of the field comes in at most (m/s).
 const EDGE_IN_SPEED: f32 = 16.0;
 const DEFAULT_PERIOD: Duration = Duration::from_secs(2);
-/// Cube faces captured per second at most once every probe kept has its
-/// capture (`next_capture`). The Legacy Viewer captures a face every frame
-/// (doProbeUpdate), as Aurora did: the refresh cost a face and its filtering
-/// (about 0.5 ms on the GPU) every frame, more often as the frame rate rose,
-/// for a scene that most of the time gives the same capture again. 60 faces
-/// a second refresh 10 probes a second, twice the Legacy Viewer's at 60 fps
-/// (12 frames a probe, its irradiance and radiance passes).
-const REFRESH_FACES_PER_SEC: f32 = 60.0;
+/// Captures drawn per second at most once every probe kept has its capture
+/// (`next_capture`). The Legacy Viewer draws one every frame
+/// (doProbeUpdate), as Aurora did: the refresh cost a capture every frame,
+/// more often as the frame rate rose, for a scene that most of the time
+/// gives the same capture again. 60 a second refresh 5 probes a second
+/// (12 captures a probe, its irradiance and radiance passes), the Legacy
+/// Viewer's at 60 fps.
+const REFRESH_CAPTURES_PER_SEC: f32 = 60.0;
 const SCAN_PERIOD: Duration = Duration::from_millis(500);
 /// The candidate scan visits every object of the scene and of the world: it
 /// is spread over this many frames (in one frame it made a slow frame every
@@ -172,12 +173,73 @@ struct ScanPass {
     found: HashMap<Key, Probe>,
 }
 
-/// Probe currently being captured (one face per frame).
+/// Probe currently being captured (one capture per frame).
 #[derive(Debug, Clone, Copy)]
 struct Updating {
     /// None: the default probe.
     key: Option<Key>,
     face: u32,
+    pass: CapturePass,
+    /// The variant of `AURORA_PROBE_SPLIT` it started under, which its
+    /// frames are measured in: the clock's, even when it draws both
+    /// passes (a first capture, the default probe).
+    variant: bool,
+}
+
+impl Updating {
+    /// `split`: one pass a frame (`AURORA_PROBE_SPLIT`, chosen when it
+    /// starts).
+    fn start(key: Option<Key>, variant: bool, split: bool) -> Self {
+        Updating {
+            key,
+            face: 0,
+            pass: if split { CapturePass::Irradiance } else { CapturePass::Both },
+            variant,
+        }
+    }
+
+    /// Its last capture: the sixth face of its radiance.
+    fn finish(self) -> bool {
+        self.face == 5 && self.pass.radiance()
+    }
+
+    /// The capture after this one: the next face, or after the sixth
+    /// irradiance face the first radiance face.
+    fn next(self) -> Self {
+        match (self.face, self.pass) {
+            (5, CapturePass::Irradiance) => Updating {
+                face: 0,
+                pass: CapturePass::Radiance,
+                ..self
+            },
+            _ => Updating {
+                face: self.face + 1,
+                ..self
+            },
+        }
+    }
+}
+
+/// `AURORA_PROBE_SPLIT=off|alt`: a probe starting now draws one pass a
+/// frame (as by default), both together as before, or one second in two
+/// each.
+fn split_mode() -> u8 {
+    match std::env::var("AURORA_PROBE_SPLIT").as_deref().map(str::trim) {
+        Ok("off" | "0") => 0,
+        Ok("alt") => 2,
+        _ => 1,
+    }
+}
+
+fn split_now(mode: u8, now: std::time::SystemTime) -> bool {
+    match mode {
+        0 => false,
+        2 => now
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+            .is_multiple_of(2),
+        _ => true,
+    }
 }
 
 pub struct ProbeManager {
@@ -191,9 +253,15 @@ pub struct ProbeManager {
     default_complete: bool,
     default_last: Option<Instant>,
     updating: Option<Updating>,
-    /// Faces the paced refresh may capture now, up to 1
-    /// ([`REFRESH_FACES_PER_SEC`]).
+    /// Captures the paced refresh may draw now, up to 1
+    /// ([`REFRESH_CAPTURES_PER_SEC`]).
     refresh_budget: f32,
+    /// The sky has a probe ambiance: the captures have an irradiance face
+    /// (the renderer's `irr_capture`); without one a probe draws both
+    /// passes together, the irradiance one being empty.
+    pub irradiance: bool,
+    /// `AURORA_PROBE_SPLIT` (`split_mode`).
+    split_mode: u8,
     last_scan: Option<Instant>,
     pass: Option<ScanPass>,
     last_frame: Option<Instant>,
@@ -220,6 +288,8 @@ impl Default for ProbeManager {
             default_last: None,
             updating: None,
             refresh_budget: 0.0,
+            irradiance: true,
+            split_mode: split_mode(),
             last_scan: None,
             pass: None,
             last_frame: None,
@@ -448,7 +518,16 @@ impl ProbeManager {
         let full = (keep > 0 && live.len() > keep).then(|| self.probes[live[keep - 1]].distance);
         let edge = eased_edge(self.edge, full.map_or(self.range, |f| f.min(self.range)), dt);
         self.edge = Some(edge);
+        // (a frame's variant is the one its probe's refresh started under,
+        // a refresh that finishes on it or that the pace leaves without a
+        // capture on it included; without one, the clock's)
+        let before = self.updating.map(|u| u.variant);
         let capture = self.next_capture(&order, eye, now, dt);
+        let split = self
+            .updating
+            .map(|u| u.variant)
+            .or(before)
+            .unwrap_or_else(|| self.split_now(std::time::SystemTime::now()));
         // probe list for the shaders, closest first (refSphere order)
         let mut list = Vec::with_capacity(self.slots as usize);
         list.push(ProbeGpu {
@@ -485,20 +564,21 @@ impl ProbeManager {
             enabled: self.default_complete,
             probes: list,
             capture,
+            split,
         }
     }
 
-    /// Pick the probe face to render (LLReflectionMapManager::update /
+    /// Pick the probe capture to draw (LLReflectionMapManager::update /
     /// doProbeUpdate): finish the probe in progress, else the default probe
     /// when due, else the first by `capture_order`.
     ///
-    /// A face every frame while a probe kept waits for its first capture
+    /// A capture every frame while a probe kept waits for its first
     /// (arrival, teleport, a probe coming into the slots, a settings change:
     /// `refresh`), as in the Legacy Viewer; once they all have one, the
-    /// refresh goes at [`REFRESH_FACES_PER_SEC`] (`dt`: time since the last
+    /// refresh goes at [`REFRESH_CAPTURES_PER_SEC`] (`dt`: time since the last
     /// frame). A difference with the Legacy Viewer: a still scene gives the
     /// same captures, a change shows in the probes later than at a high
-    /// frame rate, sooner than the Legacy Viewer's at 60 fps.
+    /// frame rate, as soon as the Legacy Viewer's at 60 fps.
     fn next_capture(&mut self, order: &[Key], eye: Vec3, now: Instant, dt: f32) -> Option<ProbeCapture> {
         // (a probe fading out past the slots is not drawn again)
         let keep = self.slots.saturating_sub(1) as usize;
@@ -510,7 +590,7 @@ impl ProbeManager {
                 .take(keep)
                 .filter_map(live)
                 .any(|p| !p.complete || p.last_update.is_none());
-        self.refresh_budget = (self.refresh_budget + dt * REFRESH_FACES_PER_SEC).min(1.0);
+        self.refresh_budget = (self.refresh_budget + dt * REFRESH_CAPTURES_PER_SEC).min(1.0);
         if !waiting && self.refresh_budget < 1.0 {
             return None;
         }
@@ -521,7 +601,22 @@ impl ProbeManager {
         capture
     }
 
-    /// The next face of the probe in progress, or of the next probe due.
+    /// Whether this frame's captures go one pass a frame: under a sky with
+    /// a probe ambiance, unless `AURORA_PROBE_SPLIT` says otherwise.
+    fn split_now(&self, now: std::time::SystemTime) -> bool {
+        self.irradiance && split_now(self.split_mode, now)
+    }
+
+    /// Whether a probe starting now draws one pass a frame: the refresh of
+    /// a local probe (`split_now`). A probe's first capture draws both
+    /// together, so that a probe coming in (arrival, teleport, a walk) is
+    /// ready in six frames, as before; the default probe, which sees the
+    /// sky and the terrain only, too.
+    fn split_for(&self, key: Option<Key>, now: std::time::SystemTime) -> bool {
+        key.is_some_and(|k| self.probes.get(&k).is_some_and(|p| p.complete)) && self.split_now(now)
+    }
+
+    /// The next capture of the probe in progress, or of the next probe due.
     fn next_face(&mut self, order: &[Key], keep: usize, eye: Vec3, now: Instant) -> Option<ProbeCapture> {
         if self.updating.is_none() {
             let default_due = !self.default_complete || self.default_last.is_none_or(|t| now.duration_since(t) >= DEFAULT_PERIOD);
@@ -535,14 +630,17 @@ impl ProbeManager {
                 })
                 .copied();
             let first_pass = candidate.is_some_and(|k| self.probes.get(&k).is_some_and(|p| !p.complete));
+            let clock = std::time::SystemTime::now();
+            let variant = self.split_now(clock);
             self.updating = if default_due && !(self.default_complete && first_pass) {
-                Some(Updating { key: None, face: 0 })
+                Some(Updating::start(None, variant, false))
             } else {
-                candidate.map(|k| Updating { key: Some(k), face: 0 })
+                candidate.map(|k| Updating::start(Some(k), variant, self.split_for(Some(k), clock)))
             };
         }
         let u = self.updating?;
-        let finish = u.face == 5;
+        let finish = u.finish();
+        let first = u.face == 0 && u.pass.irradiance();
         let capture = match u.key {
             None => {
                 if finish {
@@ -557,6 +655,8 @@ impl ProbeManager {
                     face: u.face,
                     sky_only: true,
                     finish,
+                    pass: u.pass,
+                    first,
                     light_scale: 1.0,
                 })
             }
@@ -579,6 +679,8 @@ impl ProbeManager {
                         face: u.face,
                         sky_only: false,
                         finish,
+                        pass: u.pass,
+                        first,
                         light_scale: local_light_scale(p.ambiance),
                     })
                 }
@@ -586,11 +688,7 @@ impl ProbeManager {
                 _ => None,
             },
         };
-        self.updating = if capture.is_none() || finish {
-            None
-        } else {
-            Some(Updating { face: u.face + 1, ..u })
-        };
+        self.updating = if capture.is_none() || finish { None } else { Some(u.next()) };
         capture
     }
 
@@ -905,7 +1003,7 @@ mod tests {
         Key::Cell(0, IVec3::new(x, 0, 0))
     }
 
-    /// Faces captured over `frames` frames of `dt` seconds.
+    /// Captures drawn over `frames` frames of `dt` seconds.
     fn faces_over(m: &mut ProbeManager, order: &[Key], start: Instant, frames: u32, dt: f32) -> u32 {
         (1..=frames)
             .filter(|&i| {
@@ -918,14 +1016,105 @@ mod tests {
     #[test]
     fn a_new_probe_is_captured_a_face_every_frame() {
         let start = Instant::now();
-        let mut m = ProbeManager::default();
+        let mut m = ProbeManager {
+            split_mode: 1,
+            ..Default::default()
+        };
         let mut p = cell_probe(Vec3::ZERO, 10.0, false);
         p.slot = Some(1);
         m.probes.insert(cell_key(0), p);
         let order = [cell_key(0)];
-        // the default probe's six faces, then the new probe's six, at 240 fps
+        // the default probe's six faces, then the new probe's six (its
+        // first capture draws both passes together), at 240 fps
         assert_eq!(faces_over(&mut m, &order, start, 12, 1.0 / 240.0), 12);
         assert!(m.default_complete && m.probes[&cell_key(0)].complete);
+    }
+
+    #[test]
+    fn a_probe_draws_its_irradiance_then_its_radiance_one_pass_a_frame() {
+        let start = Instant::now();
+        let captures = |split_mode: u8, irradiance: bool| {
+            let mut m = ProbeManager {
+                default_complete: true,
+                default_last: Some(start),
+                split_mode,
+                irradiance,
+                ..Default::default()
+            };
+            // a refresh: the probe has its capture
+            let mut p = cell_probe(Vec3::ZERO, 10.0, true);
+            p.last_update = Some(start);
+            m.probes.insert(cell_key(0), p);
+            let order = [cell_key(0)];
+            let mut out = Vec::new();
+            // (at 30 fps the pacing leaves a capture every frame)
+            while out.last().is_none_or(|c: &(CapturePass, u32, bool, bool)| !c.3) {
+                let c = m
+                    .next_capture(&order, Vec3::ZERO, start, 1.0 / 30.0)
+                    .expect("a capture every frame");
+                assert_eq!(c.slot, 1);
+                out.push((c.pass, c.face, c.first, c.finish));
+                assert!(out.len() <= 12);
+            }
+            out
+        };
+        // the Legacy Viewer's order (doProbeUpdate): the six irradiance
+        // faces, the shadow map with the first, then the six radiance
+        // faces, the filtering after the last
+        let split = captures(1, true);
+        let expected: Vec<_> = (0..6)
+            .map(|f| (CapturePass::Irradiance, f, f == 0, false))
+            .chain((0..6).map(|f| (CapturePass::Radiance, f, false, f == 5)))
+            .collect();
+        assert_eq!(split, expected);
+        // both together, as before
+        let both = captures(0, true);
+        let expected: Vec<_> = (0..6).map(|f| (CapturePass::Both, f, f == 0, f == 5)).collect();
+        assert_eq!(both, expected);
+        // a sky without a probe ambiance has no irradiance capture: one
+        // capture a face
+        assert_eq!(captures(1, false), expected);
+        // and a probe's first capture draws both together
+        let mut m = ProbeManager {
+            default_complete: true,
+            default_last: Some(start),
+            split_mode: 1,
+            ..Default::default()
+        };
+        let mut p = cell_probe(Vec3::ZERO, 10.0, false);
+        p.slot = Some(1);
+        m.probes.insert(cell_key(0), p);
+        let c = m
+            .next_capture(&[cell_key(0)], Vec3::ZERO, start, 1.0 / 240.0)
+            .expect("the new probe");
+        assert_eq!((c.slot, c.pass, c.first), (1, CapturePass::Both, true));
+    }
+
+    #[test]
+    fn the_default_probe_draws_both_passes_together() {
+        let start = Instant::now();
+        let mut m = ProbeManager {
+            split_mode: 1,
+            ..Default::default()
+        };
+        for f in 0..6 {
+            let c = m.next_capture(&[], Vec3::ZERO, start, 1.0 / 240.0).expect("the default probe");
+            assert_eq!((c.slot, c.face, c.pass, c.sky_only), (0, f, CapturePass::Both, true));
+            assert_eq!((c.first, c.finish), (f == 0, f == 5));
+            // its frames are measured in the variant it started under
+            if f < 5 {
+                assert_eq!(m.updating.map(|u| u.variant), Some(true));
+            }
+        }
+        assert!(m.default_complete);
+    }
+
+    #[test]
+    fn the_probe_split_alternates_by_the_second() {
+        let at = |s: u64| std::time::UNIX_EPOCH + Duration::from_secs(s) + Duration::from_millis(400);
+        assert!(split_now(1, at(7)) && split_now(1, at(8)));
+        assert!(!split_now(0, at(7)) && !split_now(0, at(8)));
+        assert!(split_now(2, at(8)) && !split_now(2, at(9)));
     }
 
     #[test]
@@ -943,10 +1132,10 @@ mod tests {
             m.probes.insert(cell_key(x), p);
         }
         let order: Vec<Key> = (0..4).map(cell_key).collect();
-        // one second at 240 fps: 60 faces, not 240
+        // one second at 240 fps: 60 captures, not 240
         let faces = faces_over(&mut m, &order, start, 240, 1.0 / 240.0);
         assert!((59..=60).contains(&faces), "{faces}");
-        // under 60 fps the pacing changes nothing: a face every frame
+        // under 60 fps the pacing changes nothing: a capture every frame
         let later = start + Duration::from_secs(1);
         assert_eq!(faces_over(&mut m, &order, later, 30, 1.0 / 30.0), 30);
     }
@@ -957,6 +1146,7 @@ mod tests {
         let mut m = ProbeManager {
             default_complete: true,
             default_last: Some(start),
+            split_mode: 1,
             ..Default::default()
         };
         let mut done = cell_probe(Vec3::ZERO, 8.0, true);
@@ -965,7 +1155,7 @@ mod tests {
         let mut order = vec![cell_key(0)];
         let dt = 1.0 / 240.0;
         assert!(faces_over(&mut m, &order, start, 8, dt) <= 2);
-        // a probe comes into the slots: every frame again, the face in
+        // a probe comes into the slots: every frame again, the capture in
         // progress then the new probe's six
         let mut new = cell_probe(Vec3::new(16.0, 0.0, 0.0), 8.0, false);
         new.slot = Some(2);
@@ -976,8 +1166,10 @@ mod tests {
         let mut more = 0;
         while !m.probes[&cell_key(1)].complete {
             more += 1;
-            assert!(m.next_capture(&order, Vec3::ZERO, later, dt).is_some(), "face {more} paced");
-            assert!(more <= 6);
+            assert!(m.next_capture(&order, Vec3::ZERO, later, dt).is_some(), "capture {more} paced");
+            // (the refresh in progress had twelve captures at most to
+            // go, the new probe six)
+            assert!(more <= 12);
         }
         // and `refresh` draws them all again at full speed
         m.refresh();

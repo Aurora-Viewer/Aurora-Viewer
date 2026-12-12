@@ -15415,6 +15415,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LIGHT_TILES=0`, `alt` or `check` | Local lights without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
+| `AURORA_PROBE_SPLIT=off` or `alt` | A reflection probe draws a face's radiance and irradiance in the same frame, as before, or one second in two |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |
 | `AURORA_LEGACY_GLARE=0` | Transparent legacy materials without their glare (wet and shine layers invisible), as before #3259 |
 | `AURORA_BLEND_FACE_RANK=0` | Blended faces of one object lying on one another without their face order in the exact and stochastic orders, as before |
@@ -16842,6 +16843,22 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_POS="100,100"` (the box's faces on the walls, the floor's
   top and the roof's underside): the shiny room must be clean; with
   `AURORA_PROBE_FACE=exact` its walls, floor and roof show the grain.
+- **`AURORA_PROBE_SPLIT=off|alt`**: by default, under a sky with a
+  probe ambiance, a reflection probe draws one pass a frame, as the
+  Legacy Viewer does (`doProbeUpdate`): its six irradiance faces, then
+  its six radiance faces (`CapturePass`, scene/probes.rs). Each pass
+  draws everything within 64 m of the probe; drawn together, a face
+  cost about 0.7 ms of GPU in a busy region (1.3 ms with the probe's
+  shadow map), a frame in three. The refresh stays at 60 captures a
+  second: 5 probes a second, the Legacy Viewer's at 60 fps. A probe's
+  first capture (arrival, teleport, a probe coming in on a walk) draws
+  both passes together, ready in six frames as before, and so does the
+  default probe (sky and terrain only).
+  - `off`: a face's two passes in the same frame, 60 faces a second,
+    as before.
+  - `alt`: `off` one second in two (chosen when a probe starts). With
+    `AURORA_PROFILE=1`, the `probe captures:` lines compare the
+    variants (Profiling).
 - **`AURORA_LIGHT_TILES=0|alt|check`**: by default, a lit fragment only
   walks the local lights that cover at once its screen column, its row and
   its depth slice (32 of each; sets computed each frame on the render
@@ -18110,7 +18127,11 @@ What the inventory must show with these scenarios:
 - **`AURORA_PROFILE_FRAMES=1`**: in addition, one `render profile` line and
   one `gpu profile` line per frame (renderer steps and GPU time per element
   of each frame), and on a card with timestamps between passes one
-  `gpu outside` line per frame measured (see Profiling).
+  `gpu outside` line per frame measured (see Profiling). A frame that
+  captured a reflection probe face ends its `gpu profile` line with
+  `probe=<slot>/<face>` (slot 0: the default probe), `pass=` (`both`,
+  `irradiance` or `radiance`, `AURORA_PROBE_SPLIT`) and the times of
+  its parts (`p_shadow`, `p_radiance`, `p_irradiance`, `p_filter`).
 - **`AURORA_OWN_MOTION_TRACE=1`**: on a grid with Aurora's movement
   (Preferences › Aurora › Movement, "Instant"), the `demo link trace` line
   of `AURORA_DEMO_LINK=…,trace` for each frame where our avatar moves, is
@@ -18411,6 +18432,20 @@ parts, against the scene without weather. `--scenes` picks some,
     reflection probe face with its filtering, the copy of the scene for
     refraction and SSR (the cut-out pass and the submerged water particles
     are counted with it), and SSR;
+  - `g_probe_shadow`, `g_probe_radiance`, `g_probe_irradiance`,
+    `g_probe_filter`: `g_probe` in parts: the probe's shadow map (with
+    the first capture of a probe, under a sky with a probe ambiance),
+    the radiance face, the irradiance face (the same sky), the
+    filtering (after the last capture); `probe_draws`, `probe_tris_k`,
+    `probe_shadow_draws`: what each pass of a capture of a probe other
+    than the default one draws, on average (draws, thousands of
+    triangles; a capture drawing both passes draws them twice), and its
+    shadow map's draws. Every 1,200 frames measured,
+    a `probe captures:` line per variant of `AURORA_PROBE_SPLIT`
+    (`split=1`: one pass a frame) gives its frames, the probe captures'
+    GPU time per frame (`per_frame`, the default probe's included), the
+    other probes' captures (`captures`, their `median`, `p95` and
+    `max`, in ms) and the median of each part where it is drawn;
   - `g_shelter`, `g_weather_memory`, `g_wet_ground`, `g_drops`,
     `g_deep_snow`: what `g_weather` is made of: the shelter map (drawn
     with the shadows while it rains or snows, or the ground is still wet),

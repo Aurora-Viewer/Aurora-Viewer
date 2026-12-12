@@ -495,6 +495,13 @@ struct Period {
     /// g_weather in parts: shelter map, memories, wet ground, drops, fog,
     /// debris, deep snow's surface.
     gpu_weather: [f32; 7],
+    /// g_probe in parts: the probe's shadow map, the radiance face, the
+    /// irradiance face, the filtering.
+    gpu_probe: [f32; 4],
+    /// What the local probes' captures drew: draws, shadow map draws,
+    /// triangles; and the captures counted.
+    probe_counts: [u64; 3],
+    probe_captures: u32,
     gpu_frames: u32,
     /// The frames' whole GPU time, for the GPUs that time a frame but not
     /// its elements (Apple GPUs: renderer.rs `GpuTimer::marks`).
@@ -813,6 +820,15 @@ impl FrameProfile {
         }
         if let Some(w) = render.gpu_weather {
             add(&mut p.gpu_weather, &w);
+        }
+        if let Some(t) = render.gpu_probe {
+            add(&mut p.gpu_probe, &t.ms);
+        }
+        if let Some(c) = render.probe_counts {
+            p.probe_counts[0] += u64::from(c.draws);
+            p.probe_counts[1] += u64::from(c.shadow_draws);
+            p.probe_counts[2] += u64::from(c.triangles);
+            p.probe_captures += 1;
         }
         p.draws += render.draws as u64;
         p.blend_triangles += render.blend_triangles;
@@ -1149,6 +1165,21 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
+    // g_probe in parts; what a capture pass draws, on average
+    for (key, ms) in ["probe_shadow", "probe_radiance", "probe_irradiance", "probe_filter"]
+        .iter()
+        .zip(p.gpu_probe)
+    {
+        let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
+    }
+    let captures = p.probe_captures.max(1) as f32;
+    let _ = write!(
+        out,
+        " probe_draws={:.0} probe_shadow_draws={:.0} probe_tris_k={:.1}",
+        p.probe_counts[0] as f32 / captures,
+        p.probe_counts[1] as f32 / captures,
+        p.probe_counts[2] as f32 / captures / 1000.0
+    );
     // g_weather in parts
     for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog", "debris", "deep_snow"]
         .iter()
