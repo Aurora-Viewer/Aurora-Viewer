@@ -356,6 +356,10 @@ pub struct Faces {
     /// shadow is.
     pub waiting: u32,
     pub behind: f32,
+    /// The skeletons whose level is made anew this frame (a first level, or
+    /// one for other faces: an allocation and a build from scratch on the
+    /// render thread), and their triangles.
+    pub made: (u64, u64),
     /// The frames the one of them that waited longest has waited.
     pub waited: u32,
     /// How far from the eye the nearest of them that has a level stands
@@ -460,6 +464,30 @@ impl Faces {
 /// pose. The least a frame builds: a card with time to spare builds more
 /// ([`pose_budget`]).
 const REBUILD_TRIANGLES: u64 = 1 << 19;
+/// Frames a skeleton's faces must stay the same before a level is made for
+/// them, when it has one of earlier faces that shares a face with them:
+/// that one stands meanwhile, placed where its anchor goes. An avatar that
+/// loads near the eye changed its faces nearly every frame (each piece it
+/// wears arriving, each level of detail as the camera zooms), and each
+/// change made it a level anew, a fresh allocation of 100 MB or more for a
+/// heavy one, built from scratch: the frames of a busy place fell to 5 for
+/// seconds, all of it in the levels' build, and each submit waited 130 ms
+/// off the processor (grid log of 2026-12-02, a 1.4 million triangle
+/// avatar). One with no level yet, or whose faces are all new (its palette
+/// handed to another avatar), has its level at once. Once its faces settle
+/// the level is theirs, as before.
+const SETTLE_FRAMES: u32 = 30;
+/// Frames a skeleton whose faces keep changing keeps a level of other faces
+/// at most: past it, the level is made for its faces of the moment.
+const SETTLE_MOST: u32 = 120;
+
+/// Whether new face sets settle ([`SETTLE_FRAMES`]): `AURORA_RT_SETTLE=0`
+/// makes each one's level at once, as before, to measure the difference
+/// (`AURORA_DEMO_RT_DRESS`). The picture once settled is the same.
+fn settling() -> bool {
+    static ON: OnceLock<bool> = OnceLock::new();
+    *ON.get_or_init(|| std::env::var("AURORA_RT_SETTLE").map_or(true, |v| v.trim() != "0"))
+}
 
 /// The share of a frame's time the card may spend on the avatars' new
 /// poses (their pose pass and their levels' builds). Five detailed avatars
@@ -1518,6 +1546,8 @@ pub(crate) struct PoseTracker {
     far: f32,
     /// `Faces::spent`.
     spent: [u64; 3],
+    /// `Faces::made`, added up since the start.
+    made: (u64, u64),
     /// Where each placed face among the moving ones stood last frame, by
     /// its record ([`Faces::steps`]).
     movers_were: HashMap<u32, [[f32; 4]; 4]>,
@@ -1561,6 +1591,15 @@ struct Skeleton {
     drifted: f32,
     /// Frames it had to be built again and was left waiting.
     waited: u32,
+    /// The render thread holds a level of it (built for these faces or
+    /// earlier ones), the frames since its faces last changed, and the
+    /// frames its level has been one of other faces ([`SETTLE_FRAMES`]).
+    level: bool,
+    quiet: u32,
+    stale: u32,
+    /// The records of the faces its level was last built for, in order
+    /// (`faces` are read in the order of `ids`, sorted).
+    built_ids: Vec<u32>,
     /// Where it stood when its level was built ([`Skeleton::origin`]), and
     /// its anchor then ([`Skeleton::anchor`]).
     built_at: glam::Vec3,
@@ -1610,9 +1649,11 @@ impl Skeleton {
         }
         let hash = hasher.finish();
         if hash != self.hash {
-            // another face set: its level is made again
+            // another face set: its level is made again, once the set has
+            // settled ([`SETTLE_FRAMES`])
             self.hash = hash;
             self.built = false;
+            self.quiet = 0;
         }
         self.moved = if self.built_models.len() == self.models.len() {
             self.built_models.iter().zip(&self.models).fold(0.0, |d, (a, b)| d.max(drift(a, b)))
@@ -2473,13 +2514,14 @@ pub(crate) fn gather(
     if lost.all || !lost.keys.is_empty() {
         for (key, s) in tracker.skeletons.iter_mut() {
             if lost.all || lost.keys.contains(key) {
-                s.built = false;
+                (s.built, s.level) = (false, false);
             }
         }
     }
     let budget = pose_budget(ceiling);
     let ceiling = ceiling_at(frame, pose_every(), ceiling);
     choose_rebuilds(palettes, written, camera, tracker.own, ceiling, budget, &mut tracker.skeletons, out);
+    tracker.made = (tracker.made.0 + out.made.0, tracker.made.1 + out.made.1);
     out.fibers = fiber_places(&tracker.skeletons, palettes, camera);
     written.clear();
     tracker.spent[0] += started.elapsed().as_micros() as u64;
@@ -2487,6 +2529,12 @@ pub(crate) fn gather(
 }
 
 impl PoseTracker {
+    /// The skeletons' levels made anew since the start, and their
+    /// triangles ([`Faces::made`]).
+    pub(crate) fn made(&self) -> (u64, u64) {
+        self.made
+    }
+
     /// How far the avatar of the palette that starts at `base` stands from
     /// where its levels that wait were built (m): 0 when none waits,
     /// infinite when one was never built.
@@ -2512,6 +2560,18 @@ pub(crate) fn merge(ranges: &mut Vec<std::ops::Range<usize>>) {
         }
     }
     ranges.truncate(kept + 1);
+}
+
+/// Whether a sorted run of records has one of `b` (sorted).
+fn shares(a: impl Iterator<Item = u32>, b: &[u32]) -> bool {
+    let mut b = b.iter().copied().peekable();
+    for x in a {
+        while b.next_if(|&y| y < x).is_some() {}
+        if b.peek() == Some(&x) {
+            return true;
+        }
+    }
+    false
 }
 
 /// How pressing an avatar's new levels are: more the longer it waited, and
@@ -2581,6 +2641,19 @@ fn choose_rebuilds(
         let first = key as usize;
         while written.get(next).is_some_and(|w| w.end <= first) {
             next += 1;
+        }
+        // a new face set waits to settle while a level of earlier faces
+        // stands in for it
+        s.quiet = s.quiet.saturating_add(1);
+        s.stale = if s.built { 0 } else { s.stale.saturating_add(1) };
+        if settling()
+            && !s.built
+            && s.level
+            && s.quiet <= SETTLE_FRAMES
+            && s.stale <= SETTLE_MOST
+            && shares(s.faces.iter().map(|f| f.record), &s.built_ids)
+        {
+            continue;
         }
         if s.joints.len() != joints.len() {
             s.drifted = f32::INFINITY;
@@ -2653,7 +2726,7 @@ fn choose_rebuilds(
         .copied()
         .filter(|key| slots.binary_search(&(key / stride as u32)).is_ok())
         .collect();
-    (out.waiting, out.waited, out.behind, out.late) = (0, 0, 0.0, None);
+    (out.waiting, out.waited, out.behind, out.late, out.made) = (0, 0, 0.0, None, (0, 0));
     for &key in &must {
         let Some(s) = skeletons.get_mut(&key) else {
             continue;
@@ -2686,7 +2759,13 @@ fn choose_rebuilds(
         motion.pace = motion.pace.max(s.paced(jump));
         if rebuild {
             out.posed.extend_from_slice(&s.faces);
+            if !s.built {
+                out.made = (out.made.0 + 1, out.made.1 + s.vertices as u64 / 3);
+            }
             s.built = true;
+            (s.level, s.stale) = (true, 0);
+            s.built_ids.clear();
+            s.built_ids.extend(s.faces.iter().map(|f| f.record));
             s.joints.clear();
             s.joints.extend_from_slice(joints_of(key));
             s.built_models.clone_from(&s.models);
@@ -2927,6 +3006,36 @@ struct Poser {
     /// than [`POSED_VERTICES`] (a heavy nearest avatar).
     ceiling: u64,
     heavy: u64,
+    /// The skeletons' levels made (allocated) this frame, and their posed
+    /// vertices, for the profile's log ([`Built`]).
+    made: (usize, u64),
+    /// The skeletons' levels let go of, with the frame each was, held
+    /// [`RETIRE_FRAMES`] before their release as the placed faces' are.
+    /// wgpu keeps a bottom level alive through the top levels built from
+    /// it, not through the frames that trace them: a level dropped at once
+    /// when another took its place was freed at the next build of the top
+    /// level, while the frames still on the graphics card traced it, a
+    /// fault of the card and the device lost (`AURORA_DEMO_RT_DRESS` with
+    /// `AURORA_RT_SETTLE=0`, three runs in three).
+    retired: VecDeque<(u64, wgpu::Blas)>,
+    /// What the skeletons' levels cost in video memory, with
+    /// `AURORA_PROFILE` ([`Memory`]).
+    memory: Option<Memory>,
+}
+
+/// The video memory the skeletons' levels ask for, between two reports of
+/// the profile: the levels made and their bytes, and the scratch of their
+/// builds, all of it and a frame's most. A level larger than wgpu's memory
+/// blocks (main_thread.rs `MEMORY_BLOCK`) is an allocation of the driver
+/// of its own, and so is a frame's build scratch past it.
+#[derive(Default, Debug, Clone, Copy)]
+struct Memory {
+    made: u64,
+    made_bytes: u64,
+    largest: u64,
+    scratch: u64,
+    scratch_most: u64,
+    frames: u64,
 }
 
 /// A skeleton's bottom levels: its solid faces', then its strands'
@@ -2938,6 +3047,14 @@ struct Level {
     used: u64,
 }
 
+impl Level {
+    /// Its bottom levels, retired on `frame`: held [`RETIRE_FRAMES`] before
+    /// their release, as the frame on the GPU may still trace them.
+    fn retire(self, frame: u64) -> impl Iterator<Item = (u64, wgpu::Blas)> {
+        self.parts.into_iter().map(move |p| (frame, p.blas))
+    }
+}
+
 /// One of a skeleton's bottom levels: a geometry per face, so a hit's
 /// geometry index is its face (`records`).
 struct Part {
@@ -2946,6 +3063,12 @@ struct Part {
     mask: u32,
     records: Vec<u32>,
     sizes: Vec<wgpu::BlasTriangleGeometrySizeDescriptor>,
+    /// Its bytes and the scratch of a full build and of an update in place
+    /// (`rt_levels::level_bytes`), measured with `AURORA_PROFILE` only.
+    bytes: (u64, u64, u64),
+    /// Not built yet: its first build is a full one, the next ones updates
+    /// where [`posed_update`] allows them.
+    fresh: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -2986,6 +3109,29 @@ struct Cpu {
     set_us: u64,
     slowest: Slowest,
 }
+
+/// What a frame built, for the profile's log of a frame whose build took
+/// the GPU long (`AURORA_PROFILE`): the placed faces' new levels and their
+/// triangles, the merged cells' and their posed vertices, whether the
+/// scene's top level was built and its instances, and the skeletons' levels
+/// built, of them those made anew, and the vertices posed.
+#[derive(Clone, Copy, Debug, Default)]
+struct Built {
+    levels: usize,
+    triangles: u64,
+    cells: usize,
+    cell_vertices: u64,
+    scene: bool,
+    instances: usize,
+    skeletons: usize,
+    made: usize,
+    made_vertices: u64,
+    posed: u64,
+    arena: bool,
+}
+
+/// A frame's build past this (GPU, ms) is logged with what it built.
+const SLOW_BUILD_MS: f64 = 8.0;
 
 /// The slowest frame of [`Cpu`]: its time by part (µs: the set and the
 /// cells' posing, the bottom levels, the scene's level and the builds, the
@@ -4203,8 +4349,10 @@ pub(crate) struct RtShadows {
     /// The bottom levels nothing uses any more, with the frame each was
     /// retired on, the oldest first ([`RETIRE_FRAMES`]).
     retired: VecDeque<(u64, wgpu::Blas)>,
-    /// The arena buffers the bottom levels were built from: a new one
-    /// (the arena grew) builds them all again.
+    /// The arena buffers the bottom levels are built from. A new one (the
+    /// arena grew) keeps the levels built: it holds the old one's vertices
+    /// and indices where they were (arena.rs `grow_vertices_to`), and a
+    /// built level holds its own triangles.
     arena: Option<(wgpu::Buffer, wgpu::Buffer)>,
     tlas: Option<wgpu::Tlas>,
     /// The still faces the top level is made of (`Faces::still`), and
@@ -4279,6 +4427,10 @@ pub(crate) struct RtShadows {
     lamps_still: Vec<TracedLightU>,
     pub stats: RtStats,
     timer: Option<Timer>,
+    /// What the last frames built, by frame, for the log of a frame whose
+    /// build took long ([`Built`]), and when that log last came.
+    built_log: VecDeque<(u64, Built)>,
+    slow_logged: Option<std::time::Instant>,
     poser: Poser,
     reflect: Option<Reflect>,
     gi: Option<Gi>,
@@ -4308,6 +4460,14 @@ pub(crate) struct Timer {
     sums: Vec<f64>,
     samples: u32,
     frames: u32,
+    /// The tag of the frame each readback holds ([`Timer::tag`] when it
+    /// was written), and, for a caller that asks for them (`keep`), the
+    /// samples read since it last took them (its tag, each step's time), a
+    /// few at most.
+    tags: Vec<u64>,
+    pub(crate) tag: u64,
+    pub(crate) keep: bool,
+    pub(crate) fresh: Vec<(u64, Vec<f64>)>,
 }
 
 /// `Timer::ring` states.
@@ -4367,6 +4527,10 @@ impl Timer {
             sums: vec![0.0; count as usize - 1],
             samples: 0,
             frames: 0,
+            tags: vec![0; RING],
+            tag: 0,
+            keep: false,
+            fresh: Vec::new(),
         })
     }
 
@@ -4376,7 +4540,7 @@ impl Timer {
     pub(crate) fn harvest(&mut self) -> Option<(Vec<f64>, u32)> {
         use std::sync::atomic::Ordering;
         let n = self.count as usize;
-        for (buffer, state) in &self.ring {
+        for (slot, (buffer, state)) in self.ring.iter().enumerate() {
             match state.load(Ordering::Acquire) {
                 WRITTEN => {
                     state.store(MAPPING, Ordering::Release);
@@ -4395,6 +4559,9 @@ impl Timer {
                                 *sum += ms(t[k], t[k + 1]);
                             }
                             self.samples += 1;
+                            if self.keep && self.fresh.len() < 2 * RING {
+                                self.fresh.push((self.tags[slot], t.windows(2).map(|w| ms(w[0], w[1])).collect()));
+                            }
                         }
                     }
                     buffer.unmap();
@@ -4423,6 +4590,7 @@ impl Timer {
         let (buffer, state) = &self.ring[self.next];
         if state.load(Ordering::Acquire) == FREE {
             encoder.copy_buffer_to_buffer(&self.resolve, 0, buffer, 0, self.count as u64 * 8);
+            self.tags[self.next] = self.tag;
             state.store(WRITTEN, Ordering::Release);
             self.next = (self.next + 1) % RING;
         }
@@ -4589,7 +4757,13 @@ impl RtShadows {
             sun: ParamsU::zeroed(),
             lamps_still: Vec::new(),
             stats: RtStats::default(),
-            timer: Timer::pacing(device, queue, 4),
+            // (with AURORA_PROFILE each frame's build is read back: the slow ones are logged)
+            timer: Timer::pacing(device, queue, 4).map(|t| Timer {
+                keep: crate::renderer::profile(),
+                ..t
+            }),
+            built_log: VecDeque::new(),
+            slow_logged: None,
             paced: (std::time::Instant::now(), 0, 0, 0.0),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
@@ -4674,6 +4848,9 @@ impl Poser {
             frame: 0,
             ceiling: posed_ceiling(&device.limits()),
             heavy: 0,
+            made: (0, 0),
+            retired: VecDeque::new(),
+            memory: crate::renderer::profile().then(Memory::default),
         }
     }
 
@@ -4805,6 +4982,10 @@ impl Poser {
         making: &mut crate::rt_levels::Making,
     ) -> (usize, usize) {
         let frame = self.frame;
+        self.made = (0, 0);
+        while self.retired.front().is_some_and(|&(at, _)| frame >= at + RETIRE_FRAMES) {
+            self.retired.pop_front();
+        }
         // a level made for each skeleton built with faces its level was
         // not made for
         for &(g, _) in &self.offsets {
@@ -4816,6 +4997,7 @@ impl Poser {
                 .posed
                 .get(group.first as usize..(group.first + group.count) as usize)
                 .unwrap_or(&[]);
+            let measure = self.memory.is_some();
             let parts: Option<Vec<Part>> = posed_parts(run)
                 .map(|(run, mask)| {
                     let sizes: Vec<_> = run.iter().map(|f| posed_size(f.index_count, f.opaque)).collect();
@@ -4828,11 +5010,20 @@ impl Poser {
                             descriptors: sizes.clone(),
                         },
                     )?;
+                    // its sizes from the driver, with `AURORA_PROFILE` only
+                    let bytes = if measure {
+                        crate::rt_levels::level_bytes(device, crate::rt_levels::blas_update(posed_build_flags(), posed_update()).0, &sizes)
+                            .unwrap_or_default()
+                    } else {
+                        (0, 0, 0)
+                    };
                     Some(Part {
                         blas,
                         mask,
                         records: run.iter().map(|f| f.record).collect(),
                         sizes,
+                        bytes,
+                        fresh: true,
                     })
                 })
                 .collect();
@@ -4840,11 +5031,17 @@ impl Poser {
                 // refused (rt_levels.rs): the skeleton is not traced, nor
                 // its level of other faces built from these, and it is
                 // posed again for a later try
-                self.levels.remove(&group.key);
+                self.retired
+                    .extend(self.levels.remove(&group.key).into_iter().flat_map(|l| l.retire(frame)));
                 crate::rt_levels::lose_skeleton(group.key);
                 continue;
             };
-            self.levels.insert(
+            self.made = (self.made.0 + 1, self.made.1 + group.vertices as u64);
+            if let Some(m) = &mut self.memory {
+                let bytes: u64 = parts.iter().map(|p| p.bytes.0).sum();
+                (m.made, m.made_bytes, m.largest) = (m.made + 1, m.made_bytes + bytes, m.largest.max(bytes));
+            }
+            let before = self.levels.insert(
                 group.key,
                 Level {
                     parts,
@@ -4852,13 +5049,15 @@ impl Poser {
                     used: frame,
                 },
             );
+            self.retired.extend(before.into_iter().flat_map(|l| l.retire(frame)));
         }
         for group in &faces.groups {
             if let Some(level) = self.levels.get_mut(&group.key) {
                 level.used = frame;
             }
         }
-        self.levels.retain(|_, l| l.used == frame);
+        let gone = self.levels.extract_if(|_, l| l.used != frame);
+        self.retired.extend(gone.flat_map(|(_, l)| l.retire(frame)));
         let held = || faces.groups.iter().filter(|g| self.levels.contains_key(&g.key));
         let placed: Vec<(u32, [f32; 12])> = held().map(|g| (g.key, g.place)).collect();
         // the faces' records, each skeleton's where its instance says, then
@@ -4896,7 +5095,8 @@ impl Poser {
                 // not built, are made again with the skeletons posed again
                 for &(g, _) in &self.offsets {
                     let key = faces.groups[g].key;
-                    self.levels.remove(&key);
+                    self.retired
+                        .extend(self.levels.remove(&key).into_iter().flat_map(|l| l.retire(frame)));
                     crate::rt_levels::lose_skeleton(key);
                 }
                 self.tlas = None;
@@ -4975,6 +5175,17 @@ impl Poser {
         encoder.build_acceleration_structures(entries.iter(), std::iter::once(&*tlas));
         let built = entries.len();
         drop(entries);
+        let update = posed_update();
+        let mut scratch = 0;
+        for &(g, _) in &self.offsets {
+            for p in self.levels.get_mut(&faces.groups[g].key).into_iter().flat_map(|l| &mut l.parts) {
+                scratch += if p.fresh || !update { p.bytes.1 } else { p.bytes.2 };
+                p.fresh = false;
+            }
+        }
+        if let Some(m) = &mut self.memory {
+            (m.scratch, m.scratch_most, m.frames) = (m.scratch + scratch, m.scratch_most.max(scratch), m.frames + 1);
+        }
         self.placed = placed;
         self.bald = bald;
         self.movers = movers.len();
@@ -4989,7 +5200,8 @@ impl Poser {
 
     /// Every level let go of, to be made again ([`RtShadows::start_afresh`]).
     fn start_afresh(&mut self) {
-        self.levels.clear();
+        let frame = self.frame;
+        self.retired.extend(self.levels.drain().flat_map(|(_, l)| l.retire(frame)));
         self.tlas = None;
         self.placed.clear();
         self.movers = 0;
@@ -5585,7 +5797,48 @@ impl RtShadows {
                     cpu.set_us as f64 / 1000.0 / cpu.sets.max(1) as f64,
                     cpu.slowest,
                 );
+                // what the skeletons' levels asked of video memory since the last report
+                if let Some(m) = self.poser.memory.as_mut().map(std::mem::take) {
+                    const MB: f64 = (1 << 20) as f64;
+                    log::info!(
+                        "rt shadows memory: {} skeletons' levels made ({:.0} MB, the largest {:.0} MB); their builds' scratch {:.0} MB in {} frames, {:.0} MB at most in one",
+                        m.made,
+                        m.made_bytes as f64 / MB,
+                        m.largest as f64 / MB,
+                        m.scratch as f64 / MB,
+                        m.frames,
+                        m.scratch_most as f64 / MB,
+                    );
+                }
             }
+            // the frames whose build took long, with what each built
+            let now = std::time::Instant::now();
+            for (tag, ms) in std::mem::take(&mut timer.fresh) {
+                let Some(&build) = ms.get(1) else { continue };
+                if build < SLOW_BUILD_MS || self.slow_logged.is_some_and(|at| now - at < std::time::Duration::from_millis(250)) {
+                    continue;
+                }
+                if let Some((_, b)) = self.built_log.iter().find(|(f, _)| *f == tag) {
+                    self.slow_logged = Some(now);
+                    log::info!(
+                        "rt shadows: a slow build, {build:.1} ms (GPU; pose {:.1}, trace {:.1}): {} placed faces' levels ({} triangles), {} cells ({} posed vertices), the scene's top level {} ({} instances), {} skeletons' levels built ({} of them made anew, {} vertices; {} posed in all){}",
+                        ms[0],
+                        ms.get(2).copied().unwrap_or(0.0),
+                        b.levels,
+                        b.triangles,
+                        b.cells,
+                        b.cell_vertices,
+                        if b.scene { "built" } else { "kept" },
+                        b.instances,
+                        b.skeletons,
+                        b.made,
+                        b.made_vertices,
+                        b.posed,
+                        if b.arena { "; a new arena" } else { "" },
+                    );
+                }
+            }
+            timer.tag = self.frame;
             // the pose's start: an empty pass's timestamp, as the pose may
             // not run and wgpu times no build of its own
             drop(encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -5698,7 +5951,9 @@ impl RtShadows {
         part(0);
         let same_arena = self.arena.as_ref().is_some_and(|(v, i)| v == vertices && i == indices);
         if !same_arena {
-            self.retired.extend(self.bottoms.drain().map(|(_, b)| (frame, b.blas)));
+            // (its levels stand: they used to be made again, 1,400 on a
+            // busy region, within the frames' budget and with a build of
+            // the scene's level every few frames meanwhile)
             self.arena = Some((vertices.clone(), indices.clone()));
         }
         let arena_vertices = vertices.size() / VERTEX_BYTES;
@@ -5959,6 +6214,8 @@ impl RtShadows {
         }
         drop(entries);
         let cells_built = baked.len();
+        let cell_vertices: u64 = baked.iter().map(|(n, ..)| cells[*n].vertices as u64).sum();
+        let scene_built = rebuild;
         for (n, _, _, blas) in baked {
             let cell = &cells[n];
             let before = self.merged.insert(
@@ -6011,6 +6268,27 @@ impl RtShadows {
         let moving = movers.len();
         drop(movers);
         part(3);
+        if self.timer.as_ref().is_some_and(|t| t.keep) {
+            if self.built_log.len() >= 2 * RING + 4 {
+                self.built_log.pop_front();
+            }
+            self.built_log.push_back((
+                frame,
+                Built {
+                    levels: built,
+                    triangles,
+                    cells: cells_built,
+                    cell_vertices,
+                    scene: scene_built,
+                    instances: self.scene_instances + cells.len(),
+                    skeletons: skeletons_built,
+                    made: self.poser.made.0,
+                    made_vertices: self.poser.made.1,
+                    posed: posed as u64,
+                    arena: !same_arena,
+                },
+            ));
+        }
         self.posed_live = skeletons > 0 || moving > 0;
         // the trace reads the posed top level only when it holds a face
         queue.write_buffer(
@@ -9959,12 +10237,98 @@ mod tests {
         read(&mut t, 0, &[1], 300, 5.05);
         assert_eq!(choose(&mut t), vec![(0, true)]);
         assert_eq!(choose(&mut t), vec![(0, false)]);
-        // another face set: built again even when still
+        // another face set: built again even when still, once it settled
         read(&mut t, 0, &[1, 2], 300, 5.05);
+        for _ in 0..SETTLE_FRAMES {
+            assert_eq!(choose(&mut t), vec![(0, false)]);
+        }
         assert_eq!(choose(&mut t), vec![(0, true)]);
         // its last face gone: no skeleton
         read(&mut t, 0, &[], 300, 5.05);
         assert_eq!(choose(&mut t), vec![]);
+    }
+
+    /// An avatar that loads near the eye: its first faces have a level at
+    /// once, then each piece that arrives waits for the set to settle, the
+    /// level of the earlier faces standing meanwhile (placed where the
+    /// avatar goes), and the settled set has its level.
+    #[test]
+    fn rt_shadows_a_skeleton_s_new_faces_settle_before_a_new_level() {
+        let mut t = BTreeMap::new();
+        read(&mut t, 0, &[1], 300, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, true)]);
+        // a piece every few frames: no new level while they come
+        for piece in 2..12 {
+            let faces: Vec<u32> = (1..=piece).collect();
+            read(&mut t, 0, &faces, 300, 2.0);
+            for _ in 0..5 {
+                assert_eq!(choose(&mut t), vec![(0, false)]);
+            }
+        }
+        // the last piece, the avatar moving meanwhile (the old level
+        // follows it): the set settles, and has its level
+        read(&mut t, 0, &(1..=12).collect::<Vec<_>>(), 300, 2.5);
+        for _ in 0..SETTLE_FRAMES {
+            assert_eq!(choose(&mut t), vec![(0, false)]);
+        }
+        assert_eq!(choose(&mut t), vec![(0, true)]);
+        assert_eq!(choose(&mut t), vec![(0, false)]);
+    }
+
+    /// Faces that change at every frame (levels of detail flickering, a
+    /// script swapping prims) still have their level after
+    /// [`SETTLE_MOST`] frames, and again after as many.
+    #[test]
+    fn rt_shadows_a_skeleton_whose_faces_keep_changing_is_built_now_and_then() {
+        let mut t = BTreeMap::new();
+        read(&mut t, 0, &[1], 300, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, true)]);
+        let mut built = Vec::new();
+        for frame in 1..=2 * (SETTLE_MOST + 1) {
+            read(&mut t, 0, &[1, 1 + frame], 300, 2.0);
+            if choose(&mut t) == vec![(0, true)] {
+                built.push(frame);
+            }
+        }
+        assert_eq!(built, vec![SETTLE_MOST + 1, 2 * (SETTLE_MOST + 1)]);
+    }
+
+    /// A skeleton whose faces are all new (its palette handed to another
+    /// avatar) has its level at once: the old one would draw the other
+    /// avatar's shadow in its place.
+    #[test]
+    fn rt_shadows_a_skeleton_whose_faces_are_all_new_is_built_at_once() {
+        let mut t = BTreeMap::new();
+        read(&mut t, 0, &[1, 2], 300, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, true)]);
+        read(&mut t, 0, &[7, 8], 300, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, true)]);
+        // (one face in common: the set settles first)
+        read(&mut t, 0, &[7, 9], 300, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, false)]);
+    }
+
+    #[test]
+    fn rt_shadows_records_in_common_are_found() {
+        assert!(shares([1, 4, 9].into_iter(), &[2, 4]));
+        assert!(!shares([1, 3, 5].into_iter(), &[2, 4, 6]));
+        assert!(!shares(std::iter::empty(), &[1]));
+        assert!(!shares([3].into_iter(), &[]));
+    }
+
+    /// A skeleton whose level the render thread lost has its new one at
+    /// once, settled or not: nothing stands in for it.
+    #[test]
+    fn rt_shadows_a_lost_level_is_made_again_at_once() {
+        let mut t = BTreeMap::new();
+        read(&mut t, 0, &[1], 300, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, true)]);
+        read(&mut t, 0, &[1, 2], 300, 2.0);
+        assert_eq!(choose(&mut t), vec![(0, false)]);
+        if let Some(s) = t.get_mut(&0) {
+            (s.built, s.level) = (false, false);
+        }
+        assert_eq!(choose(&mut t), vec![(0, true)]);
     }
 
     /// The motions of the groups of one round of [`choose_rebuilds`], with

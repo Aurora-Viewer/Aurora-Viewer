@@ -2782,6 +2782,9 @@ pub(crate) struct Backend {
     /// The ray-traced sun shadows (AURORA_RT_SHADOWS), and whether this
     /// frame traces them.
     rt: Option<crate::rt_shadows::RtShadows>,
+    /// Video memory taken and kept resident for a test
+    /// (`AURORA_VRAM_FILL_MB`, vram_fill.rs).
+    vram_fill: Option<crate::vram_fill::VramFill>,
     /// The ray tracer, or what an effect turned on needs, being made.
     rt_build: Option<RtBuild>,
     /// The worker making it stopped (a panic) or could not start: nothing is
@@ -7006,6 +7009,7 @@ impl Backend {
         });
         let metal = adapter.get_info().backend == wgpu::Backend::Metal;
         let timer = timestamps.then(|| GpuTimer::new(&device, &queue, metal));
+        let vram_fill = crate::vram_fill::VramFill::from_env(&device);
 
         let mut r = Backend {
             device,
@@ -7092,6 +7096,7 @@ impl Backend {
             far_terrain: None,
             far_survey: None,
             rt,
+            vram_fill,
             rt_build: None,
             rt_failed: false,
             rt_now: false,
@@ -16047,6 +16052,9 @@ impl Backend {
         let mut encoder = self
             .device
             .create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("frame") });
+        if let Some(fill) = &self.vram_fill {
+            fill.touch(&mut encoder);
+        }
         if self.motion_cut && self.motion_now {
             self.motion_history.encode(&self.device, &mut encoder, &scene);
         }

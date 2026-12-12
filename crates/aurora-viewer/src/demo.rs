@@ -8833,6 +8833,57 @@ pub fn rt_walk_events(wearer: u32) -> Vec<NetEvent> {
     vec![NetEvent::ObjectUpdates { handle: HANDLE, objects }]
 }
 
+/// AURORA_DEMO_RT_DRESS=<pieces>[,<frames>]: from frame 700, our avatar (the
+/// nearest skeleton to the camera) puts on `pieces` copies of the rigged
+/// demo mesh (12 by default), one every `frames` frames (8 by default), as
+/// a heavy avatar's pieces arrive one after the other on the grid (a dense
+/// fur bodysuit, then its tail…): each one changes the faces of its
+/// skeleton for the ray tracer (app/double_click.rs `demo_rt_dress_steps`).
+/// With AURORA_DEMO_ANIMESH=1 and AURORA_DEMO_ANIMESH_TRIS.
+pub fn rt_dress() -> Option<(u32, u64)> {
+    let v = std::env::var("AURORA_DEMO_RT_DRESS").ok()?;
+    let mut parts = v.split(',').map(str::trim);
+    let pieces = parts.next().and_then(|p| p.parse().ok()).unwrap_or(12u32).clamp(1, 64);
+    let every = parts.next().and_then(|p| p.parse().ok()).unwrap_or(8u64).max(1);
+    Some((pieces, every))
+}
+
+/// The local id of AURORA_DEMO_RT_DRESS's first piece.
+const RT_DRESS_FIRST: u32 = OWN_RIGGED + 100;
+
+/// Piece `k` of AURORA_DEMO_RT_DRESS, worn by `wearer` (our avatar): the
+/// rigged demo mesh, on the chest or the pelvis in turn (a rigged mesh
+/// follows the skeleton wherever it is attached).
+pub fn rt_dress_piece(wearer: u32, k: u32) -> NetEvent {
+    let mesh = SculptParams {
+        texture: ANIMESH_MESH,
+        sculpt_type: LL_SCULPT_TYPE_MESH,
+    };
+    let mut worn = prim(
+        RT_DRESS_FIRST + k,
+        Vec3::ZERO,
+        Quat::IDENTITY,
+        Vec3::splat(0.1),
+        aurora_prim::VolumeParams {
+            sculpt: Some(mesh),
+            ..Default::default()
+        },
+        te([0.6, 0.45, 0.3, 1.0], 0, false, 0.0),
+        ExtraParams {
+            sculpt: Some(mesh),
+            ..Default::default()
+        },
+        "",
+    );
+    worn.parent_id = wearer;
+    // (chest, pelvis)
+    worn.state = if k.is_multiple_of(2) { 0x10 } else { 0xA0 };
+    NetEvent::ObjectUpdates {
+        handle: HANDLE,
+        objects: vec![worn],
+    }
+}
+
 /// Bakes of AURORA_DEMO_CLASSIC: a skin whose alpha is partly soft and cut
 /// by holes (an alpha layer), and hair in strands that fade out.
 pub const TEX_BAKE_SKIN: Uuid = Uuid::from_u128(0xDE40_7E10_0000_0000_0000_0000_0000_0030);

@@ -207,6 +207,7 @@ mod ui_world;
 pub mod upload;
 mod vr_control;
 pub mod vram;
+mod vram_fill;
 pub mod vulkan_drivers;
 pub mod vulkan_layers;
 pub mod water_effects;
