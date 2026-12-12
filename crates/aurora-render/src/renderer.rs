@@ -12838,6 +12838,7 @@ impl Backend {
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
             crate::ui_kept::flatten(&mut ui.primitives);
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
                 pixels_per_point: ui.pixels_per_point,
@@ -13214,7 +13215,9 @@ impl Backend {
                 .apply(&mut self.egui, &self.device, &self.queue, &ui.textures_delta, Instant::now());
             ui.textures_delta.clear();
             ui.retain_vr_hint();
-            ui.tessellate()
+            let mut ui = ui.tessellate();
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
+            ui
         });
         packet.lists.strip_viewer_overlays();
         let mut other_lists = DrawLists::default();
@@ -13355,6 +13358,7 @@ impl Backend {
             &self.queue,
             &self.lost,
             &mut self.egui,
+            &self.ui_textures,
             &mut self.previews,
             &mut self.ui_kept,
             second_view,
@@ -14242,6 +14246,12 @@ impl Backend {
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
         // before the HUD attachments, the rest after them
+        // a texture egui-wgpu does not hold: its meshes left out before the
+        // labels and the glass take theirs, not warned about at every frame
+        // (ui_textures.rs)
+        if let Some(ui) = ui.as_mut() {
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
+        }
         let labels_end = ui.as_mut().map_or(0, |ui| crate::ui_world::take_end(&mut ui.primitives));
         let blur_boundary = ui.as_mut().and_then(|ui| crate::ui_blur::take_boundary(&mut ui.primitives));
         if let Some(ui) = ui.as_ref().filter(|_| blur_boundary.is_some()) {
@@ -20405,6 +20415,9 @@ impl Backend {
             // the meshes kept from frame to frame: drawn from buffers of
             // their own, uploaded when they change and not every frame
             self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
+            // a kept mesh without buffers comes back a mesh of the frame,
+            // the mini-map's with the font atlas (ui_textures.rs)
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             // right before the upload, after the glass, labels and previews
             // that can find a loss first; and the upload itself guarded, as
             // its staging writes can be the call that finds it (#3844)

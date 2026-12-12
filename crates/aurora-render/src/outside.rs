@@ -394,6 +394,7 @@ impl Surfaces {
         queue: &wgpu::Queue,
         lost: &crate::device_lost::DeviceLost,
         egui: &mut egui_wgpu::Renderer,
+        textures: &crate::ui_textures::UiTextures,
         previews: &mut crate::preview::Cache,
         kept: &mut crate::ui_kept::UiKept,
         second_view: Option<egui::TextureId>,
@@ -415,7 +416,19 @@ impl Surfaces {
                 continue;
             }
             entry.rest_until = None;
-            if entry.draw(*key, device, queue, lost, egui, previews, kept, second_view, look_thumbs, index) {
+            if entry.draw(
+                *key,
+                device,
+                queue,
+                lost,
+                egui,
+                textures,
+                previews,
+                kept,
+                second_view,
+                look_thumbs,
+                index,
+            ) {
                 drawn.windows += 1;
             }
             let took = now.elapsed();
@@ -460,6 +473,7 @@ impl Entry {
         queue: &wgpu::Queue,
         lost: &crate::device_lost::DeviceLost,
         egui: &mut egui_wgpu::Renderer,
+        textures: &crate::ui_textures::UiTextures,
         previews: &mut crate::preview::Cache,
         kept: &mut crate::ui_kept::UiKept,
         second_view: Option<egui::TextureId>,
@@ -487,6 +501,8 @@ impl Entry {
         };
         let clear = clear_value(frame.clear, self.config.format);
         let mut ui = frame.ui.tessellate();
+        // a texture egui-wgpu does not hold: its meshes left out (ui_textures.rs)
+        textures.skip_missing(egui, &mut ui.primitives);
         let sd = egui_wgpu::ScreenDescriptor {
             size_in_pixels: [width, height],
             pixels_per_point: ui.pixels_per_point,
@@ -510,6 +526,8 @@ impl Entry {
         // a mini-map on a second screen: its objects from buffers of their
         // own, as in the viewer's frame
         kept.resolve(device, queue, &mut ui.primitives, [width, height], ui.pixels_per_point);
+        // (a kept mesh without buffers comes back a mesh of the frame)
+        textures.skip_missing(egui, &mut ui.primitives);
         // after the acquire and the previews, right before the upload, which
         // is guarded too: a device lost meanwhile leaves this window's frame
         // to the new renderer (#3844)
