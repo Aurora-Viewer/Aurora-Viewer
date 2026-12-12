@@ -321,13 +321,15 @@ impl App {
 /// Dev Toolbox: the setting's, except FSR 3.1's place taken by DLSS, which
 /// the setting cannot tell from the FSR that stands in for a DLSS that
 /// failed or is still being made (`Renderer::dlss_drawing`); Apple MetalFX
-/// on a Mac likewise.
+/// on a Mac likewise, its denoised upscaler named apart as Ray
+/// Reconstruction is.
 pub(super) fn aa_name(antialiasing: u8, dlss: Option<aurora_render::DlssDrawing>) -> &'static str {
     match (antialiasing, dlss) {
         (7, Some(aurora_render::DlssDrawing::Dlss)) => "NVIDIA DLSS",
         (7, Some(aurora_render::DlssDrawing::Dlaa)) => "NVIDIA DLAA",
         (7, Some(aurora_render::DlssDrawing::Rr)) => "NVIDIA DLSS Ray Reconstruction",
         (7, Some(aurora_render::DlssDrawing::MetalFx)) => "Apple MetalFX",
+        (7, Some(aurora_render::DlssDrawing::MetalFxDenoised)) => "Apple MetalFX denoiser",
         _ => ["none", "FXAA", "MSAA 2x", "MSAA 4x", "MSAA 8x", "TAA", "SMAA", "FSR 3.1"]
             .get(antialiasing as usize)
             .copied()
@@ -360,5 +362,20 @@ fn demo_hardware(sections: &mut [Section]) {
             _ => continue,
         };
         row.value = crate::ui::about::Value::Text(text.into());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::aa_name;
+    use aurora_render::DlssDrawing;
+
+    #[test]
+    fn the_upscaler_that_draws_in_fsrs_place_is_named() {
+        assert_eq!(aa_name(7, None), "FSR 3.1");
+        assert_eq!(aa_name(7, Some(DlssDrawing::MetalFx)), "Apple MetalFX");
+        assert_eq!(aa_name(7, Some(DlssDrawing::MetalFxDenoised)), "Apple MetalFX denoiser");
+        // (the setting's own name where no upscaler can stand in)
+        assert_eq!(aa_name(5, Some(DlssDrawing::MetalFxDenoised)), "TAA");
     }
 }
