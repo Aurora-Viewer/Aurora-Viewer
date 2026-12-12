@@ -786,12 +786,18 @@ impl OptionsUi {
     /// The count pass locates the row, tab and folded parent by a stable path.
     pub fn open_setting(&mut self, path: String) {
         // a game-control mode's rows are drawn only while that mode is the
-        // one edited: show the mode the link names (put back if the link
-        // finds no row). A binding waiting for input keeps waiting until the
-        // count pass accepts the link: while it waits, the controller's
-        // input stays away from the world.
-        self.link_restore = None;
-        if let Some(mode) = pages::game_controls::mode_of_link(&path) {
+        // one edited: show the mode the link names, put back if the link
+        // finds no row. A link still pending is replaced: its mode is undone
+        // first. A binding waiting for input keeps the editor on its mode: a
+        // link (which may come from outside the viewer) never cancels it nor
+        // hides its row, so the controller's input stays away from the
+        // world until the resident ends the capture.
+        if let Some(mode) = self.link_restore.take() {
+            self.game_control_mode = mode;
+        }
+        if let Some(mode) = pages::game_controls::mode_of_link(&path)
+            && self.game_control_capture.is_none()
+        {
             self.link_restore = Some(self.game_control_mode);
             self.game_control_mode = Some(mode);
         }
@@ -1734,15 +1740,11 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     if refused {
         r.setting_unavailable = true;
     }
-    // a refused link leaves the game-control editor as it was; an accepted
-    // one drops a binding of another mode waiting for input, as choosing
-    // the mode does
-    if let Some(mode) = st.link_restore.take() {
-        if refused {
-            st.game_control_mode = mode;
-        } else if st.game_control_capture.is_some_and(|c| Some(c.mode) != st.game_control_mode) {
-            st.game_control_capture = None;
-        }
+    // (a refused link leaves the game-control editor on its mode)
+    if let Some(mode) = st.link_restore.take()
+        && refused
+    {
+        st.game_control_mode = mode;
     }
 }
 

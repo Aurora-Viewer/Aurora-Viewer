@@ -2793,32 +2793,58 @@ fn a_refused_game_control_link_keeps_the_editor() {
     assert_eq!(st.game_control_capture, Some(capture));
 }
 
-/// An accepted link to another mode drops the binding of the mode left
-/// waiting for input, as choosing the mode does.
+/// A binding waiting for input keeps the editor on its mode: a link to
+/// another mode (it may come from outside the viewer) is refused, never
+/// cancels the capture.
 #[test]
-fn an_accepted_game_control_link_drops_another_modes_capture() {
+fn a_game_control_link_never_cancels_a_waiting_capture() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let capture = pages::game_controls::Capture {
+        mode: Gc::Captive,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(Gc::Captive)[0],
+    };
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Captive),
+        game_control_capture: Some(capture),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    assert_eq!(st.game_control_mode, Some(Gc::Captive));
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Captive));
+    assert_eq!(st.game_control_capture, Some(capture));
+}
+
+/// A link that replaces one still pending undoes its mode first: a refusal
+/// then puts back the mode the resident was editing.
+#[test]
+fn a_replaced_game_control_link_puts_back_the_first_mode() {
     use crate::game_control::Mode as Gc;
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let mut settings = Settings::default();
     let defaults = Settings::default();
     let mut st = OptionsUi {
-        game_control_mode: Some(Gc::Captive),
-        game_control_capture: Some(pages::game_controls::Capture {
-            mode: Gc::Captive,
-            axis: false,
-            action: crate::game_control::mappings::button_choices(Gc::Captive)[0],
-        }),
+        game_control_mode: Some(Gc::Avatar),
         ..Default::default()
     };
     let mut result = OptionsResult::default();
     st.open_setting("game_control.flycam.zoom_in".into());
+    st.open_setting("game_control.captive.no_such_binding".into());
     run_ui(&ctx, egui::RawInput::default(), |ui| {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
-    assert!(!result.setting_unavailable);
-    assert_eq!(st.game_control_mode, Some(Gc::Flycam));
-    assert_eq!(st.game_control_capture, None);
+    assert!(result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
 }
 
 #[test]
