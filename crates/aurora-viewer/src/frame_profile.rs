@@ -204,6 +204,21 @@ pub enum Part {
     /// Reflection probes (candidate scan, slots, face to capture), then
     /// the frame parameters put together.
     ParamsProbes,
+    /// `Scene::update_loading`: avatars still loading, their clouds and
+    /// progress bars (`Extras`).
+    ExtrasLoading,
+    /// `Scene::update_rez`: the rez effect (`Extras`).
+    ExtrasRez,
+    /// `Scene::update_lod_fades`: smooth changes of level of detail
+    /// (`Extras`).
+    ExtrasLodFades,
+    /// The loading clouds' particles and the rez effect's clouds dropped
+    /// (`Extras`).
+    ExtrasClouds,
+    /// Textures lost by the GPU sent again (`Extras`).
+    ExtrasLostTextures,
+    /// Ban lines, portals and the other animated markers (`Extras`).
+    ExtrasLines,
     /// Top and bottom bars.
     UiBars,
     /// Avatar name tags and hover text of the prims.
@@ -237,7 +252,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 37] = [
+    pub const ALL: [Part; 43] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -262,6 +277,12 @@ impl Part {
         Part::ParamsPartList,
         Part::ParamsLights,
         Part::ParamsProbes,
+        Part::ExtrasLoading,
+        Part::ExtrasRez,
+        Part::ExtrasLodFades,
+        Part::ExtrasClouds,
+        Part::ExtrasLostTextures,
+        Part::ExtrasLines,
         Part::UiBars,
         Part::UiTags,
         Part::UiOverlays,
@@ -281,7 +302,8 @@ impl Part {
     fn prefix(self) -> &'static str {
         match self as usize {
             i if i < Part::ParamsScreen as usize => "s_",
-            i if i < Part::UiBars as usize => "p_",
+            i if i < Part::ExtrasLoading as usize => "p_",
+            i if i < Part::UiBars as usize => "e_",
             _ => "u_",
         }
     }
@@ -312,6 +334,12 @@ impl Part {
             Part::ParamsPartList => "part_list",
             Part::ParamsLights => "lights",
             Part::ParamsProbes => "probes",
+            Part::ExtrasLoading => "loading",
+            Part::ExtrasRez => "rez",
+            Part::ExtrasLodFades => "lod_fades",
+            Part::ExtrasClouds => "clouds",
+            Part::ExtrasLostTextures => "lost_textures",
+            Part::ExtrasLines => "lines",
             Part::UiBars => "bars",
             Part::UiTags => "tags",
             Part::UiOverlays => "overlays",
@@ -1594,7 +1622,7 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"

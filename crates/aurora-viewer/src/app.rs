@@ -13685,8 +13685,11 @@ impl App {
                 }
             }
             self.frame_profile.lap(Lap::Media);
+            // (the parts of the extras lap, `e_*` in the summary)
+            let t_part = Instant::now();
             // avatars still loading: clouds (Firestorm) and progress bars
             self.scene.update_loading(&self.world, effects_now());
+            let t_part = self.scene.parts.lap(Part::ExtrasLoading, t_part);
             // the rez effect of what appears (Preferences › Aurora;
             // AURORA_REZ_EFFECT=0|1 overrides it): its grid stands for the
             // clouds of the avatars it draws
@@ -13696,6 +13699,7 @@ impl App {
             self.scene.rez.log = self.demo;
             let covered = matches!(self.screen, Screen::Loading { .. }) || self.tp_overlay.as_ref().is_some_and(|o| o.end.is_none());
             self.scene.update_rez(&mut gfx.renderer, &self.world, &cull, covered, effects_now());
+            let t_part = self.scene.parts.lap(Part::ExtrasRez, t_part);
             // smooth changes of level of detail (Preferences › Graphics;
             // AURORA_LOD_FADE=0|1 overrides it): the fades that are over
             // give their old level back, on the shaders' clock
@@ -13703,6 +13707,7 @@ impl App {
             let lod_fade_env = *LOD_FADE_ENV.get_or_init(|| std::env::var("AURORA_LOD_FADE").ok().map(|v| v.trim() != "0"));
             self.scene.lod_fade.enabled = lod_fade_env.unwrap_or(self.settings.smooth_lod);
             self.scene.update_lod_fades(&mut gfx.renderer, effects_now());
+            let t_part = self.scene.parts.lap(Part::ExtrasLodFades, t_part);
             // the demo avatars have no real bakes: no clouds offline unless
             // AURORA_DEMO_CLOUD is set
             static DEMO_CLOUD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -13727,7 +13732,9 @@ impl App {
             };
             self.scene.particles.sync_clouds(&clouds);
             self.scene.drop_rez_clouds(&self.world);
+            let t_part = self.scene.parts.lap(Part::ExtrasClouds, t_part);
             self.send_lost_textures(&mut gfx.renderer);
+            let t_part = self.scene.parts.lap(Part::ExtrasLostTextures, t_part);
             self.scene.banlines.update(
                 &mut gfx.renderer,
                 &self.world,
@@ -13745,6 +13752,7 @@ impl App {
                 !self.settings.reduce_motion,
             );
             self.spinning_cat_frame(&mut gfx.renderer, dt);
+            self.scene.parts.lap(Part::ExtrasLines, t_part);
             self.frame_profile.lap(Lap::Extras);
             // the 3D drawing paused (gaming mode, busy_pause.rs): no culling
             // and no draw lists, nor what the build tools and the weather add
