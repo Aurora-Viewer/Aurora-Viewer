@@ -58,7 +58,7 @@
 //!   frame), and the next frame read its input that much later. So while
 //!   that queue drains, a frame waits, on both threads, at most until its
 //!   input is the frames' pace before the gate turned on, and a quarter,
-//!   old ([`Gate::period_cap`], `FramePacket::pace_until`): the queue
+//!   old ([`Gate::period_cap`], [`GpuFrames::bound`]): the queue
 //!   shrinks by that quarter each frame and the picture moves a quarter
 //!   faster for a few frames instead of jumping. Once a wait ends on the
 //!   news, the queue has drained and the waits are bounded no more: that
@@ -95,6 +95,11 @@ pub(crate) struct GpuFrames<T> {
     /// Every frame up to this one is finished on the GPU.
     finished: Mutex<Option<u64>>,
     news: Condvar,
+    /// While a queue drains ([`Gate::period_cap`]): once frame `.0` is
+    /// handed over, the waits for the frame before it end by `.1`. Set by
+    /// the main thread before it turns the waits on, so that the first
+    /// wait of both threads is bounded too.
+    bound: Mutex<Option<(u64, Instant)>>,
 }
 
 impl<T: Clone> GpuFrames<T> {
@@ -105,16 +110,32 @@ impl<T: Clone> GpuFrames<T> {
             submitted: Mutex::new(VecDeque::with_capacity(KEPT)),
             finished: Mutex::new(None),
             news: Condvar::new(),
+            bound: Mutex::new(None),
         }
     }
 
     /// Pacing on and the GPU the limit: the frames wait for it.
     pub fn active(&self) -> bool {
-        self.enabled && self.active.load(Ordering::Relaxed)
+        // (acquire: the bound set before it is seen with it)
+        self.enabled && self.active.load(Ordering::Acquire)
     }
 
     pub fn set_active(&self, on: bool) {
-        self.active.store(on, Ordering::Relaxed);
+        self.active.store(on, Ordering::Release);
+    }
+
+    /// The bound of the waits once `frame` is handed over (None: no bound,
+    /// no queue drains).
+    pub fn set_bound(&self, frame: u64, until: Option<Instant>) {
+        *self.bound.lock() = until.map(|until| (frame, until));
+    }
+
+    /// The bound of the waits once `frame` is handed over: that of `frame`,
+    /// or of a later frame when the main thread is already past it (a
+    /// later bound, never an earlier one). None when the waits are not
+    /// bounded.
+    pub fn bound(&self, frame: u64) -> Option<Instant> {
+        self.bound.lock().filter(|(f, _)| *f >= frame).map(|(_, until)| until)
     }
 
     /// Every frame up to `frame` is finished on the GPU (the newest one
@@ -646,6 +667,21 @@ mod tests {
         }
         assert_eq!(frames.before(2), None, "older than what is kept");
         assert_eq!(frames.before(9), Some('i'));
+    }
+
+    #[test]
+    fn both_threads_read_the_bound_of_the_frame_handed_over() {
+        let frames = GpuFrames::<()>::new(true);
+        let until = Instant::now() + Duration::from_millis(10);
+        assert_eq!(frames.bound(5), None, "no queue drains");
+        frames.set_bound(5, Some(until));
+        assert_eq!(frames.bound(5), Some(until));
+        // the render thread late on frame 4: the later bound
+        assert_eq!(frames.bound(4), Some(until));
+        // never an older frame's
+        assert_eq!(frames.bound(6), None);
+        frames.set_bound(6, None);
+        assert_eq!(frames.bound(5), None, "drained");
     }
 
     #[test]

@@ -166,10 +166,6 @@ pub(crate) struct FramePacket {
     /// When the frame began reading its input (`Renderer::mark_input`):
     /// the time to its presentation is the latency the frame pacing cuts.
     pub input_at: Option<Instant>,
-    /// The frame pacing's bound (pacing.rs, `Gate::period_cap`): once the
-    /// frame is presented, the render thread waits for the GPU no later
-    /// than this. None: [`crate::main_thread::GPU_WAIT`] after it presents.
-    pub pace_until: Option<Instant>,
 }
 
 pub(crate) struct FrameResult {

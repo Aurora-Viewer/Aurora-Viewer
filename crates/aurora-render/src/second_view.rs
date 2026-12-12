@@ -292,7 +292,6 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
         // (traced by the window's renderer only: `rt_shadows::traced`)
         rt: None,
         input_at: None,
-        pace_until: None,
     }
 }
 

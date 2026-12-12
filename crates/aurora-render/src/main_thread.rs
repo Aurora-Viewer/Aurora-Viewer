@@ -381,9 +381,11 @@ pub struct Renderer {
     /// and the gate: whether the GPU alone sets the pace (pacing.rs).
     frame_began: Option<Instant>,
     pace_gate: crate::pacing::Gate,
+    /// When the frame handed over last read its input.
+    handed_input: Option<Instant>,
     /// The bound of the wait for the GPU after the frame handed over last
-    /// (pacing.rs, `Gate::period_cap`); the render thread has it in the
-    /// packet.
+    /// (pacing.rs, `Gate::period_cap`); the render thread has it from
+    /// `GpuFrames::bound`.
     pace_until: Option<Instant>,
     /// When the frame before read its input: the frames' pace for the gate
     /// while they do not wait for the GPU.
@@ -1035,6 +1037,7 @@ impl Renderer {
             input_at: None,
             frame_began: None,
             pace_gate,
+            handed_input: None,
             pace_until: None,
             last_input: None,
             paced: false,
@@ -2130,12 +2133,7 @@ impl Renderer {
         if output.is_none() && capture.is_none() {
             self.window_frame = Some(index);
         }
-        // the frame pacing's bound for this frame (pacing.rs): its input
-        // and a GPU frame and a quarter, on both threads
-        self.pace_until = self
-            .frame_began
-            .zip(self.pace_gate.period_cap())
-            .map(|(began, cap)| began + cap.min(GPU_WAIT));
+        self.handed_input = self.frame_began;
         let packet = FramePacket {
             output,
             index,
@@ -2165,7 +2163,6 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
-            pace_until: self.pace_until,
             rt: rt_gather.then(|| {
                 let mut faces = crate::rt_shadows::Faces::default();
                 let free = self.video_memory.read(&self.device);
@@ -2310,10 +2307,22 @@ impl Renderer {
         // its input to the hand-over, without the back-pressure; the render
         // thread's and the GPU's of the last frame finished, the swapchain
         // wait left out (the GPU's pace, not work)
+        let mut on = None;
         if fresh && let Some(began) = self.frame_began.take() {
             let main = ms(began.elapsed().saturating_sub(waited));
             let render = stats.thread_ms - stats.cpu_phases[0];
-            let on = self.pace_gate.update(main, render, stats.gpu_ms, Instant::now());
+            on = Some(self.pace_gate.update(main, render, stats.gpu_ms, Instant::now()));
+        }
+        // the bound of the waits after the frame just handed over while a
+        // queue drains (pacing.rs): its input and the frames' pace and a
+        // quarter. Set before the waits are turned on, so that the first
+        // wait once the gate turns on, the longest, is bounded too
+        self.pace_until = self
+            .handed_input
+            .zip(self.pace_gate.period_cap())
+            .map(|(began, cap)| began + cap.min(GPU_WAIT));
+        self.gpu_frames.set_bound(self.frames.saturating_sub(1), self.pace_until);
+        if let Some(on) = on {
             self.gpu_frames.set_active(on);
         }
         stats

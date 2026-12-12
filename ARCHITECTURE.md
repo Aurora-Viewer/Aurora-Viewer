@@ -4977,7 +4977,7 @@ What passes from one thread to the other:
   on a change that lasts half a second. Once it turns on, until a wait
   ends on the news, both waits stop when the frame's input is the frames'
   pace while it was off (`Gate::unpaced_period`, the GPU's or vsync's)
-  and a quarter old (`Gate::period_cap`, `FramePacket::pace_until`): the
+  and a quarter old (`Gate::period_cap`, `GpuFrames::bound`): the
   frames queued meanwhile drain over several frames instead of in one
   long wait.
   `pace`, `input` of the profile; `AURORA_FRAME_PACING=0`.

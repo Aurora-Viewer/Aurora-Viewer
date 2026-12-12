@@ -13264,7 +13264,6 @@ impl Backend {
             // (moved above, every renderer once)
             world_shift: [0.0; 2],
             input_at: None,
-            pace_until: None,
             rt: None,
         };
         let bounded = |value: f32, min: f32, max: f32| if value.is_finite() { value.clamp(min, max) } else { 1.0 };
@@ -13738,8 +13737,6 @@ impl Backend {
             motion_cut,
             world_shift,
             input_at,
-            // (taken by the render thread before the frame)
-            pace_until: _,
             rt: rt_faces,
         } = packet;
         let external_output = output.is_some();
@@ -21326,10 +21323,11 @@ impl Backend {
     }
 
     /// Frame pacing (pacing.rs), once frame `frame` is presented: wait, not
-    /// past `until` (the frame's `pace_until`), until the GPU has finished
-    /// the frames before it, and tell the main thread, which then reads the
-    /// input of the next frame. Done here, on the thread that submits and
-    /// presents: the wait holds the device's locks.
+    /// past `until` nor, while a queue drains, past the frame's bound
+    /// (`GpuFrames::bound`), until the GPU has finished the frames before
+    /// it, and tell the main thread, which then reads the input of the next
+    /// frame. Done here, on the thread that submits and presents: the wait
+    /// holds the device's locks.
     pub fn finish_frames_before(&self, frame: u64, until: Instant) {
         // (the wait runs the callbacks of `on_submitted_work_done` too).
         // Not while the GPU is not the limit (pacing.rs `Gate`): this
@@ -21342,6 +21340,7 @@ impl Backend {
         };
         if let Some(index) = self.gpu_frames.before(frame) {
             // past the bound (a queue that drains): no news
+            let until = self.gpu_frames.bound(frame).map_or(until, |bound| bound.min(until));
             let timeout = until.saturating_duration_since(Instant::now());
             if timeout.is_zero() {
                 return;
