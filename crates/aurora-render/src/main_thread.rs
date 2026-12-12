@@ -3086,6 +3086,8 @@ mod tests {
         delta.set.insert(egui::TextureId::Managed(1), vec![image(4, 2)].into());
         delta.set.insert(egui::TextureId::Managed(2), vec![image(1, 1), image(2, 2)].into());
         assert_eq!(ui_texture_bytes(&delta), (8 + 1 + 4) * 4);
+        // (a delta dropped unapplied fails a debug assertion of epaint)
+        delta.clear();
     }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.
