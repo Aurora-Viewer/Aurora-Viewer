@@ -332,9 +332,13 @@ mod tests {
     /// count upwards, `for (var i = …; i < …; i++)` (or `<=`, or `+=` a
     /// number), whose body leaves `i` alone. (Its bound is never the
     /// largest number of its type: they count texels, lights and steps.)
+    /// The test is read whole: the walk's is the query alone, and the
+    /// count's has no `||`, which would keep it true past the bound (an
+    /// `&&` only ends the loop sooner), and hands out no pointer to `i`.
     fn ends_by_its_form(l: &Loop) -> bool {
-        if l.header.starts_with("while (rayQueryProceed(&") {
-            return true;
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        if let Some(query) = l.header.strip_prefix("while (rayQueryProceed(&") {
+            return query.strip_suffix("))").is_some_and(|q| !q.is_empty() && q.chars().all(word));
         }
         let Some(inner) = l.header.strip_prefix("for (").and_then(|h| h.strip_suffix(')')) else {
             return false;
@@ -349,7 +353,9 @@ mod tests {
         let counts_up = test
             .strip_prefix(name)
             .map(str::trim_start)
-            .is_some_and(|t| t.starts_with('<') && !t.starts_with("<<"));
+            .is_some_and(|t| t.starts_with('<') && !t.starts_with("<<"))
+            && !test.contains("||")
+            && !writes(test, name);
         let steps_up = step.strip_prefix(name).map(str::trim).is_some_and(|s| {
             s == "++"
                 || s.strip_prefix("+=").map(str::trim).is_some_and(|by| {
@@ -360,13 +366,15 @@ mod tests {
         !name.is_empty() && counts_up && steps_up && !writes(&l.body, name)
     }
 
+    /// Whether the one loop of `wgsl` ends by its form.
+    fn ends(wgsl: &str) -> bool {
+        let found = loops(wgsl);
+        assert_eq!(found.len(), 1, "{wgsl}");
+        ends_by_its_form(&found[0])
+    }
+
     #[test]
     fn a_loops_form_says_whether_it_ends() {
-        let ends = |wgsl: &str| {
-            let found = loops(wgsl);
-            assert_eq!(found.len(), 1, "{wgsl}");
-            ends_by_its_form(&found[0])
-        };
         assert!(ends("for (var i = 0u; i < n; i++) { sum += a[i]; }"));
         assert!(ends("for (var y = -3; y <= 3; y += 2) {\n    for_each(y); // i++\n}"));
         assert!(ends("for (var i: u32 = 0u; i < min(n, 8u); i++) { if (i == 3u) { continue; } }"));
@@ -393,6 +401,24 @@ mod tests {
         let line = loops("for (var y = 0; y < 2; y++) { for (var x = 0; x < 2; x++) { x = 0; } }");
         assert_eq!(line.len(), 2);
         assert!(ends_by_its_form(&line[0]) && !ends_by_its_form(&line[1]));
+    }
+
+    /// The count bounds a loop only where the whole test falls with it: an
+    /// `||` keeps the test true past the bound, a pointer to the counter
+    /// lets the test move it, and a ray query's walk ends when the query
+    /// does, not when something beside it says so.
+    #[test]
+    fn a_test_the_count_does_not_end_is_not_an_ending_form() {
+        assert!(!ends("for (var i = 0u; i < 8u || keep; i++) { }"));
+        assert!(!ends("for (var i = 0u; i < 4u || true; i++) { }"));
+        assert!(!ends("for (var i = 0u; i <= n || i < m; i += 2u) { }"));
+        assert!(!ends("for (var i = 0u; i < back(&i); i++) { }"));
+        assert!(!ends("while (rayQueryProceed(&rq) || keep) { }"));
+        assert!(!ends("while (rayQueryProceed(&rq) == more) { }"));
+        // an `&&` only ends the loop sooner
+        assert!(ends("for (var i = 0u; i < 8u && keep; i++) { }"));
+        assert!(ends("for (var i = 0u; i <= n && a[i] != 0u && i != m; i++) { }"));
+        assert!(ends("while (rayQueryProceed(&rq)) { }"));
     }
 
     /// The loops that end for a reason their form does not show: the file,
