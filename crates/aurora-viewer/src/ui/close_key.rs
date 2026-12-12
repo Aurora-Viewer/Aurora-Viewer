@@ -60,7 +60,9 @@ use winit::keyboard::{Key as NativeKey, KeyCode};
 /// and decides what closes (or edits a word when nothing is open).
 /// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) likewise
 /// leaves menu accelerators out of held controls. Drop an earlier hold
-/// too, so releasing the modifier before W cannot resume movement.
+/// too, so releasing the modifier before W cannot resume movement. The
+/// viewer never passes the auto-repeat of a W held before Ctrl
+/// ([`crate::keybinds::held_repeat`]): walking, then Ctrl+R, keeps walking.
 pub fn take_native_key(key: &NativeKey, code: KeyCode, mods: Mods, down: &mut HashSet<Input>) -> bool {
     if mods.ctrl && !mods.alt && crate::keybinds::native_shortcut_key(key, code) == Some(egui::Key::W) {
         down.remove(&Input::key(code));

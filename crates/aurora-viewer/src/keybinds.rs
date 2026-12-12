@@ -1982,6 +1982,16 @@ pub fn native_shortcut_key(key: &winit::keyboard::Key, code: KeyCode) -> Option<
     })
 }
 
+/// The auto-repeat of a key held before a modifier (W walking, then Ctrl
+/// for Ctrl+R) is no shortcut press: it keeps its hold, as
+/// LLViewerInput::scanKey (indra/newview/llviewerinput.cpp) keeps a
+/// binding's level on repeats. Wayland repeats W with Ctrl down; Windows
+/// repeats Ctrl instead. A first press, or the repeat of a key the viewer
+/// does not hold (the R of a held Ctrl+R), still reaches the shortcuts.
+pub fn held_repeat(repeat: bool, input: &Input, down: &HashSet<Input>) -> bool {
+    repeat && down.contains(input)
+}
+
 /// Legacy single-key HUD setting, read only to migrate older settings files.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HoldKey {
@@ -2274,6 +2284,19 @@ impl KeyBindings {
 mod tests {
     use super::*;
     use crate::build::ui::Shortcut;
+
+    /// Walking on W, then Ctrl for Ctrl+R: W's auto-repeat under Ctrl keeps
+    /// its hold instead of reaching Close Window or a command key.
+    #[test]
+    fn a_held_key_repeat_is_no_shortcut_press() {
+        let (w, r) = (Input::key(KeyCode::KeyW), Input::key(KeyCode::KeyR));
+        let mut down = HashSet::from([w.clone()]);
+        assert!(held_repeat(true, &w, &down), "W repeating while walking");
+        assert!(!held_repeat(false, &w, &down), "a press is no repeat");
+        assert!(!held_repeat(true, &r, &down), "the R of a held Ctrl+R is not held");
+        down.clear();
+        assert!(!held_repeat(true, &w, &down), "a key the viewer does not hold");
+    }
 
     #[test]
     fn standalone_alt_keys_use_platform_labels() {
