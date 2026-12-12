@@ -1698,7 +1698,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         // The wind's ripples: a shimmer in a calm, stronger as it blows, in
         // gust patches (cat's paws) drifting with it across a lake.
         let u=water_fx.sea.wind.z;
-        let gusts=smoothstep(0.35,0.75,water_fx_noise((in.world_pos.xy-water_fx.sea.wind.xy*frame.camera_pos.w*(0.5+0.08*u))*0.035));
+        let gusts=smoothstep(0.35,0.75,water_fx_noise((in.world_pos.xy-water_wind_drift(water_fx.sea,0.5,0.08))*0.035));
         let ripple=mix(0.35,1.6,smoothstep(0.5,9.0,u))*mix(1.0,mix(0.6,1.5,gusts),smoothstep(0.5,3.0,u));
         // and the wakes of those in it stand out more the calmer it is
         let stir=mix(1.6,1.0,smoothstep(0.1,0.6,water_fx.sea.frame.w));
@@ -1891,7 +1891,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
         if(water_fx_on(8u) && (swell.breakers>veil_start-0.04 || left>0.12)) {
             let toward=water_fx.sea.wind.xy;
             let along=vec2<f32>(dot(p,toward),dot(p,vec2<f32>(-toward.y,toward.x)));
-            let drift=vec2<f32>(frame.camera_pos.w*(0.3+0.04*water_fx.sea.wind.z),0.0);
+            let drift=vec2<f32>(water_wind_run(water_fx.sea,0.3,0.04),0.0);
             // warped, so the patches never line up in straight dashes along
             // the wind
             let q=along-drift;
@@ -1960,9 +1960,10 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
             let steep=length(fold_grad);
             let leading=smoothstep(-0.2,0.5,-dot(fold_grad,toward)/max(steep,1e-6));
             let lip=smoothstep(start,start+0.06,fine.fold)*leading;
-            // (the short waves' phase speed, some 1.5 to 3 m/s)
-            let run=rest-toward*frame.camera_pos.w*clamp(0.8+0.12*u,1.2,3.0);
-            let crest_way=vec2<f32>(dot(run,toward),dot(run,vec2<f32>(-toward.y,toward.x)));
+            // (running at the short waves' phase speed, some 1.5 to 3 m/s:
+            // as far as they have run, Sea::run, never that speed times the
+            // clock)
+            let crest_way=vec2<f32>(dot(rest,toward)-water_fx.sea.run.z,dot(rest,vec2<f32>(-toward.y,toward.x)));
             let dash=smoothstep(0.32,0.62,water_fx_noise(crest_way*vec2<f32>(0.35,0.7)+vec2<f32>(0.0,frame.camera_pos.w*0.06)));
             // (the shelter is in the fold already: the maps are read at the
             // chop it leaves)
@@ -2023,8 +2024,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
                 let cut=mix(0.86,0.5,thin);
                 let strands=smoothstep(cut,cut+0.12,streak.x);
                 let wdir=water_fx.sea.wind.xy;
-                let drifted=rest-wdir*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
-                let wl=vec2<f32>(dot(drifted,wdir),dot(drifted,vec2<f32>(-wdir.y,wdir.x)));
+                let wl=vec2<f32>(dot(rest,wdir)-water_wind_run(water_fx.sea,0.02,0.004),dot(rest,vec2<f32>(-wdir.y,wdir.x)));
                 let bend=water_fx_noise(wl*vec2<f32>(0.05,0.2))-0.5;
                 let band=water_fx_noise(vec2<f32>(wl.x*0.18,(wl.y+bend*2.5)*2.2));
                 // (the lines give way to a faint average before a pixel
@@ -3053,7 +3053,7 @@ fn vs_water_crest_mist(@builtin(vertex_index) vertex: u32, @builtin(instance_ind
     let cap_start=water_cap_folds(sea).x;
     let toward=sea.wind.xy;
     let along=vec2<f32>(dot(shown.xy,toward),dot(shown.xy,vec2<f32>(-toward.y,toward.x)));
-    let q=along-vec2<f32>(time*(0.3+0.04*sea.wind.z),0.0);
+    let q=along-vec2<f32>(water_wind_run(sea,0.3,0.04),0.0);
     let warp=vec2<f32>(water_fx_noise(q*0.045),water_fx_noise(q*0.045+vec2<f32>(3.1,8.7)))-0.5;
     let w=q+warp*vec2<f32>(10.0,6.0);
     let windpatch=0.65*water_fx_noise(w*vec2<f32>(0.11,0.19))+0.35*water_fx_noise(w*vec2<f32>(0.27,0.4)+vec2<f32>(9.0,2.0));
@@ -4991,15 +4991,16 @@ fn sand_snakes(world: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
     let dist = distance(world, frame.camera_pos.xyz);
     if (dist > 40.0 || rain_sheltered(world + n * 0.05) > 0.5) { return vec4<f32>(0.0); }
     let dir = w / speed;
-    let t = frame.camera_pos.w;
     let along = dot(world.xy, dir);
     let across = dot(world.xy, vec2<f32>(-dir.y, dir.x));
     // broad soft ribbons (half a metre across, a few metres long) drifting
     // downwind at about an eighth of the wind's speed, as the grains go
     // along the ground, their meanders fixed (no back and forth); faster or
-    // thinner ones raced and shimmered
+    // thinner ones raced and shimmered. As far as the wind has blown
+    // (`weather_tint[3].z`), not its speed now times the clock (each gust
+    // swept them away and back)
     let wave = across * 1.1 + 0.6 * sin(along * 0.25);
-    let flow = along * 0.18 - t * speed * 0.0225;
+    let flow = along * 0.18 - frame.weather_tint[3].z * 0.0225;
     let a = snow_noise(vec2<f32>(flow, wave));
     let b = snow_noise(vec2<f32>(flow * 1.7 + 3.0, wave * 1.6 + 7.0));
     let wisp = smoothstep(0.55, 0.95, a * 0.75 + b * 0.25);

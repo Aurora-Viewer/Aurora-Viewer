@@ -233,7 +233,9 @@ struct Frame {
     // Aurora Weather's tint (types.rs WeatherTint::uniform): [0] the rain's
     // linear colour and opacity (0..2), [1] the snow's, [2] x the liquid's
     // thickness, y the gust (0 lulls, 1 gusts), z 1 when set (0: no tint);
-    // [3] x how fast what falls falls, y how far flakes swing (scales)
+    // [3] x how fast what falls falls, y how far flakes swing (scales), z
+    // how far the wind has blown along its way (m, RainLook::run: the sand
+    // snakes)
     weather_tint: array<vec4<f32>, 4>,
     // Aurora Weather's debris pictures (bindless slots, 0 none): [0..2] the
     // leaves', [2..4] the paper's (debris.wgsl)
@@ -5146,7 +5148,7 @@ fn water_foam_lace(p:vec2<f32>,footprint:f32)->vec3<f32> {
     let slot=u32(water_fx.fine.w);
     // (`p` where the water lies before the waves move it: the lace rides
     // with it; drifting only slowly downwind, as the surface's water does)
-    let drift=p-water_fx.sea.wind.xy*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
+    let drift=p-water_wind_drift(water_fx.sea,0.02,0.004);
     let warp=vec2<f32>(water_fx_noise(drift*0.21),water_fx_noise(drift*0.21+vec2<f32>(5.2,1.3)))-0.5;
     let q=drift+warp*1.4;
     let a=sample_tex_level(slot,q/3.1,log2(max(footprint*1024.0/3.1,1.0)));
@@ -5161,7 +5163,7 @@ fn water_foam_lace(p:vec2<f32>,footprint:f32)->vec3<f32> {
 // stepped from pixel to pixel, and crawled as the waves moved.
 fn water_foam_lace_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
     let slot=u32(water_fx.fine.w);
-    let drift=p-water_fx.sea.wind.xy*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
+    let drift=p-water_wind_drift(water_fx.sea,0.02,0.004);
     let warp=vec2<f32>(water_fx_noise(drift*0.21),water_fx_noise(drift*0.21+vec2<f32>(5.2,1.3)))-0.5;
     let q=drift+warp*1.4;
     let a=sample_tex_grad(slot,q/3.1,gx/3.1,gy/3.1);
@@ -5184,13 +5186,16 @@ fn water_foam_lace_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
 fn water_foam_streak_grad(p:vec2<f32>,gx:vec2<f32>,gy:vec2<f32>)->vec3<f32> {
     let slot=u32(water_fx.fine.w);
     let w=water_fx.sea.wind.xy;
-    let drift=p-w*frame.camera_pos.w*(0.02+0.004*water_fx.sea.wind.z);
+    let drift=p-water_wind_drift(water_fx.sea,0.02,0.004);
     let warp=vec2<f32>(water_fx_noise(drift*0.21),water_fx_noise(drift*0.21+vec2<f32>(5.2,1.3)))-0.5;
-    let q=drift+warp*1.4;
-    // (into the wind's frame: along it a third as fast, so three times as long)
+    // (into the wind's frame: along it a third as fast, so three times as
+    // long; the drift taken along it there, water_wind_run, so that a turn
+    // of the wind turns them about the origin as before, not about a run
+    // of kilometres)
     let a=vec2<f32>(w.x/3.0,-w.y);let b=vec2<f32>(w.y/3.0,w.x);
     let turn=mat2x2<f32>(a,b)*(1.0/2.2);
-    let s=sample_tex_grad(slot,turn*q,turn*gx,turn*gy);
+    let uv=turn*(p+warp*1.4)-vec2<f32>(water_wind_run(water_fx.sea,0.02,0.004)/(3.0*2.2),0.0);
+    let s=sample_tex_grad(slot,uv,turn*gx,turn*gy);
     let mean=sqrt(max(length(gx)*length(gy),1e-10));
     let footprint=sqrt(mean*max(length(gx),length(gy)));
     return vec3<f32>(s.r,s.a,1.0-smoothstep(0.02,0.07,footprint));
