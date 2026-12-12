@@ -15434,7 +15434,7 @@ What the inventory must show with these scenarios:
 | `AURORA_METALFX_JITTER=x`, `y` or `xy` | MetalFX debugging: the jitter's sign flipped on the axes named |
 | `AURORA_LOW_POWER_MODE=1` or `0` | Low Power Mode counts as on, or off, for this launch, whatever the system says: the frame rate limit of power saving |
 | `AURORA_THERMAL_STATE=nominal`, `fair`, `serious` or `critical` | The computer's thermal state for this launch, whatever the system says: the frame rate limit of power saving |
-| `AURORA_HEAT_LIMIT=0` or `1` | The "Limit when the computer runs hot" switch (Graphics › Frame rate, off by default) counts as off or on for this launch; the setting is not changed |
+| `AURORA_HEAT_LIMIT=0` or `1` | The "Limit when the computer runs hot" switch (Graphics › Smoothness, off by default) counts as off or on for this launch; the setting is not changed |
 | `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
@@ -15539,7 +15539,7 @@ What the inventory must show with these scenarios:
   Power Mode on, thermal state nominal` then `power saving: the frame rate
   is held to 30 fps (LowPower)`, a notification "Frame rate limited" says
   why and where to change it (once a session for each reason), and
-  Preferences › Graphics › Frame rate shows "Limit in Low Power Mode" and
+  Preferences › Graphics › Smoothness shows "Limit in Low Power Mode" and
   "Limit when the computer runs hot" (experimental), each with its rate,
   and under them the line "Low Power Mode is on: the frame rate is limited
   to 30 FPS." (`AURORA_DEMO_OPTIONS=graphics:power-saving` opens

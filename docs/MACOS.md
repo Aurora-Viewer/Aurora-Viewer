@@ -93,7 +93,7 @@ Aurora Viewer follows two things macOS tells it:
 
 Only the frame rate changes: the picture keeps the quality you chose. A
 notification says so the first time each happens, and **Preferences ›
-Graphics › Frame rate** has a switch and a rate for each ("Limit in Low
+Graphics › Smoothness** has a switch and a rate for each ("Limit in Low
 Power Mode", on by default, and "Limit when the computer runs hot", which
 you turn on yourself). The line under them says when a limit is in force.
 
