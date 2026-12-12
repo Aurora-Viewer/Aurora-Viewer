@@ -533,6 +533,7 @@ impl World {
             kind = kind_label(asset_type).to_lowercase(),
             item = im.message.clone()
         ));
+        self.direct_offer_logged(im.from_agent_id, ChatKind::InventoryOffer(offer), &line);
         self.transcript_only(im.from_agent_id, &line);
     }
 
