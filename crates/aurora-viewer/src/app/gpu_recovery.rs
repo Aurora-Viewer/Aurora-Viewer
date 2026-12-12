@@ -382,6 +382,9 @@ impl App {
                     log::error!("GPU recovery: the new device failed while the renderer started (attempt {attempt}): {panic}");
                 }
             }
+            // a start that panicked may have no loss on record, and a reopen
+            // without the VR runtime that then succeeds records no recovery
+            crate::crash::new_device_lost();
             if attempt < RESTART_ATTEMPTS {
                 std::thread::sleep(RESTART_WAIT);
             }
