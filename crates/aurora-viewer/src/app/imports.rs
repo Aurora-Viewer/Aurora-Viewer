@@ -1132,7 +1132,7 @@ impl App {
             .collect();
         let mut shared_slots = previous_slots.clone();
         for prepared in self.imports.local_uploads.drain(..) {
-            if prepared.textures.iter().any(|t| !t.staged.data.ready()) {
+            if prepared.textures.iter().any(|t| !t.texels.ready()) {
                 pending.push(prepared);
                 continue;
             }
@@ -1153,7 +1153,7 @@ impl App {
                     .copied()
                     .or_else(|| renderer.textures.create_placeholder());
                 if let Some(slot) = slot
-                    && renderer.replace_texture_staged(slot, &texture.staged)
+                    && texture.texels.upload(renderer, slot)
                 {
                     entry.local_slots.insert(texture.id, slot);
                     shared_slots.insert(texture.id, slot);
@@ -1171,6 +1171,8 @@ impl App {
                     }
                     complete = false;
                 }
+                // a kept chain is up to 22 MB: freed off the frame
+                self.scene.jobs.discard(texture.texels);
             }
             if complete {
                 entry.local_slots.retain(|id, _| retained.contains(id));
@@ -1194,7 +1196,7 @@ impl App {
                 self.egui_ctx.request_repaint();
             } else {
                 entry.local_failed_generation = Some(prepared.generation);
-                self.imports.message = aurora_i18n::tr!("import-local-staging-busy").into();
+                self.imports.message = aurora_i18n::tr!("import-local-gpu-refused").into();
             }
             entry.local_pending = false;
         }
