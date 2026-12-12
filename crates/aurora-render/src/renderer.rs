@@ -1674,6 +1674,10 @@ struct GpuTimer {
     slot_fg: [std::cell::Cell<bool>; 3],
     /// Last time of frame generation's work (ms; None in a frame without it)
     last_fg: Option<f32>,
+    /// AURORA_PROFILE: two timestamps around each frame's whole submit,
+    /// for the GPU time outside its passes (gpu_outside.rs); with the
+    /// marks, off Metal (its timestamps are read per slot, later).
+    span: Option<crate::gpu_outside::SpanTimer>,
 }
 
 /// AURORA_MSAA_PREPASS=alt: GPU times of the frames drawn with one variant,
@@ -1734,6 +1738,9 @@ impl PrepassCompare {
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
 const GPU_MARKS: u32 = 47;
+/// Where a frame's span timestamps (gpu_outside.rs) are in its readback
+/// buffer: after the frame's timestamps and frame generation's two.
+const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -2051,7 +2058,7 @@ impl GpuTimer {
                 (
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("timestamp readback"),
-                        size: crate::readback::readback_size(GPU_TIMESTAMPS as u64 * 8 + 16),
+                        size: crate::readback::readback_size(SPAN_AT + crate::gpu_outside::SPAN_BYTES),
                         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
@@ -2100,6 +2107,7 @@ impl GpuTimer {
             fg_resolve,
             slot_fg: Default::default(),
             last_fg: None,
+            span: (marks && !metal && profile()).then(|| crate::gpu_outside::SpanTimer::new(device)),
         }
     }
 
@@ -2111,6 +2119,13 @@ impl GpuTimer {
                     let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
                     if self.marks && !self.pass_marks {
                         fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                    }
+                    if let Some(span) = &mut self.span
+                        && let Some(frame) = span.slot_frame[slot].get()
+                        && ts[1] > ts[0]
+                    {
+                        let at = SPAN_AT as usize;
+                        span.read(frame, &view[at..at + crate::gpu_outside::SPAN_BYTES as usize], ts[0], ts[1]);
                     }
 
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
@@ -2190,6 +2205,9 @@ impl GpuTimer {
                 *pending = false;
                 ready.store(false, Ordering::Release);
             }
+        }
+        if let Some(span) = &mut self.span {
+            span.finish_harvest(self.period_ns, profile_frames());
         }
     }
 
@@ -16069,6 +16087,15 @@ impl Backend {
         }
 
         let timer_slot = self.timer.as_mut().and_then(|t| t.slot());
+        // (AURORA_PROFILE: the GPU time before and after the passes,
+        // gpu_outside.rs; the frame's first command buffer)
+        let span_begin = match (&self.timer, timer_slot) {
+            (Some(t), Some(slot)) => t.span.as_ref().map(|span| {
+                span.slot_frame[slot].set(None);
+                span.begin(&self.device)
+            }),
+            _ => None,
+        };
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
             let rounds = match (self.rt_now && !rt_still, &self.rt, &self.targets.rt) {
@@ -20929,6 +20956,13 @@ impl Backend {
                 }
                 extra_cmds.push(post);
                 extra_cmds.extend(fg_cmds);
+                if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
+                    && let Some(span) = &t.span
+                    && span_begin.is_some()
+                {
+                    extra_cmds.push(span.end(&self.device, &t.readback[slot].0, SPAN_AT));
+                    span.slot_frame[slot].set(Some(index));
+                }
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
@@ -20956,7 +20990,7 @@ impl Backend {
             &self.lost,
             &self.queue,
             index,
-            upload_cmds.into_iter().chain(extra_cmds).chain(output_transition),
+            span_begin.into_iter().chain(upload_cmds).chain(extra_cmds).chain(output_transition),
         );
         self.gpu_frames.submitted(index, submission);
         #[cfg(windows)]
@@ -21181,6 +21215,7 @@ impl Backend {
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
+        stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
         stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
         if profile_frames && let Some(e) = stats.gpu_elements {

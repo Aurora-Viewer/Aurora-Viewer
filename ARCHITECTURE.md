@@ -4975,6 +4975,14 @@ What passes from one thread to the other:
   result): otherwise the stages overlap as without pacing, which the wait
   would cost up to a third of the frame rate (#1711).
   `pace`, `input` of the profile; `AURORA_FRAME_PACING=0`.
+- **GPU time outside the passes** (`gpu_outside.rs`, `AURORA_PROFILE`): the
+  frame's timestamps cover its passes only. While profiling, two more,
+  first and last in each frame's submit, time the streamed copies before
+  the passes, the interface after them and the gap between two frames;
+  the main thread counts what each frame asks of video memory besides its
+  passes (`MemoryWork`: staged copies, pages in and out, buffers grown) and
+  names it when a `pace` wait is far longer than the GPU's frames
+  (`gpu wait:` lines).
 - **Frame result**, returned at the next handoff: statistics of the
   rendering, reply to the hover (kept with the camera of the frame that
   requested it), replies to the clicks, culling counters, screenshot,

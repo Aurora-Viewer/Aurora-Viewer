@@ -18073,7 +18073,8 @@ What the inventory must show with these scenarios:
   measured at full speed.
 - **`AURORA_PROFILE_FRAMES=1`**: in addition, one `render profile` line and
   one `gpu profile` line per frame (renderer steps and GPU time per element
-  of each frame).
+  of each frame), and on a card with timestamps between passes one
+  `gpu outside` line per frame measured (see Profiling).
 - **`AURORA_OWN_MOTION_TRACE=1`**: on a grid with Aurora's movement
   (Preferences › Aurora › Movement, "Instant"), the `demo link trace` line
   of `AURORA_DEMO_LINK=…,trace` for each frame where our avatar moves, is
@@ -18222,6 +18223,17 @@ parts, against the scene without weather. `--scenes` picks some,
   wearable and AO windows) or a network event (`world event …` for the
   world's part, `app event …` for the viewer's) that took 20 ms or more
   in one frame, named, so that a stall in `max:` points to its call.
+- `gpu wait: <ms> ms for frame <n> (gpu <ms> ms a frame); frame <n>: …`
+  (its own line, at most 10 a second): the frame pacing waited 10 ms or
+  more for the GPU to finish frame `n`, and at least twice the GPU's time
+  for a frame's passes. It lists what the last three frames handed over
+  carried besides their passes (the `w_*` work below, `nothing` when none)
+  and the size of their write journal. The frame waited for is the oldest
+  but one of them; the GPU's side of the same frames is in the
+  `gpu outside` lines of `AURORA_PROFILE_FRAMES=1`
+  (`gpu outside: frame=<n> between=<ms> copies=<ms> interface=<ms>`, `-`
+  for a time it could not measure; the three times are those of
+  `g_between`, `g_copies` and `g_interface` below).
 - `thread=on|off`, then where the two threads meet:
   - `packet` (main thread, in `render`): the closing of the frame — the
     modified ranges of the scene tables in the frame's write journal, a
@@ -18367,6 +18379,18 @@ parts, against the scene without weather. `--scenes` picks some,
     copies for sl-ngx's presenter (on Windows only what the viewer submits:
     Streamline generates at the present); 0 while it is off, or on a card
     without timestamps between passes;
+  - `g_between`, `g_copies`, `g_interface`, each with its longest frame
+    (`_max`): the GPU's time outside the passes, **not** counted in `gpu`,
+    from two timestamps written first and last in each frame's submit.
+    `g_copies` runs from the frame's first command to its first pass (the
+    streamed textures and meshes, the compaction of the texture pages);
+    `g_interface` from the end of the post passes to its last command (the
+    interface, its glass, frame generation); `g_between` from the last
+    command of the frame before to this frame's first (the presentation,
+    the write journal's own submits, what the driver runs on the queue,
+    and the GPU's idle time when it is not the limit). A `pace` far longer
+    than `gpu` is in one of them. 0 on a card without timestamps between
+    passes, and on macOS;
   - the draws and draw commands, the objects synced / rebuilt (`synced`,
     `rebuilt`: averages **per frame**; `rebuilt=0.2` at 175 fps is 35
     rebuilds per second, `AURORA_STILL_CHECK=1` tells which ones), the worn
@@ -18383,6 +18407,15 @@ parts, against the scene without weather. `--scenes` picks some,
     pages and their allocated memory), the geometry memory, and the objects
     whose full sync is waiting for a frame that has time (`sync_backlog`:
     new objects waiting for their first sync included);
+  - the video memory work of the second besides the passes, **totals**
+    (`w_*`): the bytes the streamed uploads copied (`w_staged_mb`), the
+    texture bytes moved from page to page by the compaction and the
+    reductions (`w_moved_mb`), the texture pages that entered the table
+    (`w_pages_new`, `w_pages_new_mb`: fresh video memory) and those handed
+    over to be destroyed (`w_pages_freed`, `w_pages_freed_mb`), the frames
+    that made the textures' bind group again (`w_rebuilds`), the buffers
+    made larger (`w_grown_mb`: geometry and draw records, the new buffers
+    whole) and the interface's own textures written (`w_ui_tex_kb`);
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
 

@@ -125,6 +125,7 @@ mod fsr;
 pub mod gi;
 pub mod gpu_alloc;
 pub mod gpu_cull;
+pub mod gpu_outside;
 mod gtao;
 mod helpers;
 mod histogram;

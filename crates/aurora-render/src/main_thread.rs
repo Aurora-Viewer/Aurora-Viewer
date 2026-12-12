@@ -158,6 +158,29 @@ const CAPTURE_WAIT: Duration = Duration::from_secs(10);
 /// The longest the frame pacing waits for the GPU (pacing.rs): a frame of
 /// 10 frames per second, well past any frame drawn in a busy region.
 pub(crate) const GPU_WAIT: Duration = Duration::from_millis(100);
+/// AURORA_PROFILE: a wait for the GPU this long or more, and at least
+/// twice the GPU's time for a frame's passes, is named in the log with what
+/// the frames around it carried (`gpu wait:`); at most [`WAIT_LINES`] a
+/// second.
+const LONG_WAIT_MS: f32 = 10.0;
+const WAIT_LINES: u32 = 10;
+
+/// A GPU wait worth a `gpu wait:` line: long, and long for this GPU (a GPU
+/// that takes 12 ms a frame keeps the main thread waiting about that long
+/// in every frame).
+fn long_gpu_wait(waited_ms: f32, gpu_ms: f32) -> bool {
+    waited_ms >= LONG_WAIT_MS && waited_ms >= 2.0 * gpu_ms
+}
+
+/// Bytes of the interface's textures a frame writes (egui: fonts, images).
+fn ui_texture_bytes(delta: &egui::TexturesDelta) -> u64 {
+    delta
+        .set
+        .values()
+        .flatten()
+        .map(|d| (d.image.width() * d.image.height() * d.image.bytes_per_pixel()) as u64)
+        .sum()
+}
 
 /// Interface texture changes kept while the GPU is stalled. Cleared when
 /// dropped with the renderer: egui's debug builds refuse to drop a delta
@@ -340,6 +363,11 @@ pub struct Renderer {
     /// GPU has finished, as the backend tells it; the last wait.
     gpu_frames: Arc<crate::pacing::GpuFrames<wgpu::SubmissionIndex>>,
     gpu_waited: Duration,
+    /// AURORA_PROFILE: the video memory work of the last frames handed over
+    /// (index, work, journal bytes), for the line of a long GPU wait.
+    recent_work: std::collections::VecDeque<(u64, crate::types::MemoryWork, u64)>,
+    /// Lines of long GPU waits written: since when, how many.
+    wait_lines: (Instant, u32),
     /// DLSS frame generation on sl-ngx's presenter (Linux): the last frame
     /// handed over for the window (no output, no capture), whose taking by
     /// the presenter the next frame's input waits for (`reflex_sleep`),
@@ -990,6 +1018,8 @@ impl Renderer {
             fresh: false,
             gpu_frames,
             gpu_waited: Duration::ZERO,
+            recent_work: std::collections::VecDeque::with_capacity(4),
+            wait_lines: (Instant::now(), 0),
             window_frame: None,
             present_paced: Duration::ZERO,
             input_at: None,
@@ -1977,8 +2007,14 @@ impl Renderer {
         self.cull.objects.flush(&self.device, &mut self.writes);
         self.cull.boxes.flush(&self.device, &mut self.writes);
         self.textures.maintain(&self.device, &mut self.writes, &mut self.uploads, false);
+        // (what the frame asks of video memory besides its passes)
+        let mut memory_work = self.textures.take_work();
+        memory_work.staged_bytes = self.uploads.take_copied();
+        memory_work.grown_bytes = self.geometry.take_grown() + self.records.grown;
+        memory_work.ui_texture_bytes = ui.as_ref().map_or(0, |ui| ui_texture_bytes(&ui.textures_delta));
         let uploads = self.uploads.take_frame();
         let mut stats = RenderStats {
+            memory_work,
             records_uploaded: self.records.uploaded,
             palettes_uploaded: std::mem::take(&mut self.palettes_uploaded),
             cull_uploaded: self.records.faces.uploaded + self.cull.objects.uploaded + self.cull.boxes.uploaded,
@@ -2072,6 +2108,12 @@ impl Renderer {
         self.rt_followed = self.rt_made;
         self.rt_gathered = rt_on;
         let index = self.frames;
+        if crate::renderer::profile() {
+            if self.recent_work.len() == 3 {
+                self.recent_work.pop_front();
+            }
+            self.recent_work.push_back((index, stats.memory_work, stats.journal_bytes));
+        }
         if output.is_none() && capture.is_none() {
             self.window_frame = Some(index);
         }
@@ -2223,6 +2265,7 @@ impl Renderer {
         stats.cull_uploaded = main.cull_uploaded;
         stats.vertices_uploaded = main.vertices_uploaded;
         stats.journal_bytes = main.journal_bytes;
+        stats.memory_work = main.memory_work;
         stats.textures = main.textures;
         stats.texture_bytes = main.texture_bytes;
         stats.texture_pages = main.texture_pages;
@@ -2322,7 +2365,37 @@ impl Renderer {
             Host::Inline(backend, _) => backend.finish_frames_before(before + 1, GPU_WAIT),
         }
         self.gpu_waited = t.elapsed();
+        self.note_long_wait(before);
         self.gpu_waited
+    }
+
+    /// AURORA_PROFILE: a wait for frame `before` far longer than the GPU's
+    /// frames, named with what the last frames handed over carried besides
+    /// their passes. The GPU's own side, the time outside its passes, is in
+    /// the `gpu outside:` lines (gpu_outside.rs, AURORA_PROFILE_FRAMES).
+    fn note_long_wait(&mut self, before: u64) {
+        let waited = self.gpu_waited.as_secs_f32() * 1000.0;
+        let gpu = self.last_stats.gpu_ms.unwrap_or(0.0);
+        if !crate::renderer::profile() || !long_gpu_wait(waited, gpu) {
+            return;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.wait_lines.0) >= Duration::from_secs(1) {
+            self.wait_lines = (now, 0);
+        }
+        if self.wait_lines.1 >= WAIT_LINES {
+            return;
+        }
+        self.wait_lines.1 += 1;
+        let frames: Vec<String> = self
+            .recent_work
+            .iter()
+            .map(|(i, work, journal)| format!("frame {i}: {}, journal {:.0} KB", work.text(), *journal as f64 / 1024.0))
+            .collect();
+        log::info!(
+            "gpu wait: {waited:.1} ms for frame {before} (gpu {gpu:.2} ms a frame); {}",
+            frames.join("; ")
+        );
     }
 
     /// Ask for the world position of the opaque surface under a pixel of
@@ -2941,6 +3014,28 @@ fn gpu_instance_flags(validation: bool) -> wgpu::InstanceFlags {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A wait is named when it is long, and long for this GPU.
+    #[test]
+    fn long_gpu_waits_are_named() {
+        assert!(long_gpu_wait(22.0, 6.0));
+        assert!(long_gpu_wait(10.0, 0.0), "no GPU time read yet");
+        assert!(!long_gpu_wait(9.9, 2.0), "short");
+        // a GPU at 12 ms a frame keeps every frame waiting about that long
+        assert!(!long_gpu_wait(13.0, 12.0));
+        assert!(long_gpu_wait(24.0, 12.0));
+    }
+
+    /// Each image the interface writes, at its size and depth.
+    #[test]
+    fn interface_texture_bytes() {
+        let mut delta = egui::TexturesDelta::default();
+        assert_eq!(ui_texture_bytes(&delta), 0);
+        let image = |w, h| egui::epaint::ImageDelta::full(egui::ColorImage::filled([w, h], egui::Color32::BLACK), Default::default());
+        delta.set.insert(egui::TextureId::Managed(1), vec![image(4, 2)].into());
+        delta.set.insert(egui::TextureId::Managed(2), vec![image(1, 1), image(2, 2)].into());
+        assert_eq!(ui_texture_bytes(&delta), (8 + 1 + 4) * 4);
+    }
 
     /// An error and what caused it, as wgpu chains its `ContextError`.
     #[derive(Debug)]
