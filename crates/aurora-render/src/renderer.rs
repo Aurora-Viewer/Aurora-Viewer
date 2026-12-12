@@ -10900,13 +10900,17 @@ impl Backend {
     /// standard until the extras are tried again. Off, its pass and images
     /// are let go. Without "HDR and Emissive" nothing is tone mapped, so
     /// there is no light to show: off as well, at no cost. A pass the
-    /// device refuses is not tried again: the window stays standard.
+    /// device refuses is not tried again: the window stays standard. Off
+    /// too while frame generation's test mode presents (`AURORA_FG_PROTO=
+    /// present`): its pacing thread draws the window's images itself, with
+    /// a pipeline made for the frame's 8-bit format.
     fn sync_edr(&mut self, screen: Option<crate::edr::ScreenHeadroom>) {
         let mut on = self.edr_capable
             && crate::edr::wanted(self.settings.edr_output)
             && self.settings.hdr
             && crate::edr::screen_capable(screen)
-            && !self.vr.state().engaged();
+            && !self.vr.state().engaged()
+            && !crate::frame_gen::presents();
         if on && self.edr.is_none() {
             match crate::edr::Edr::checked(&self.device, [&self.post_layout, &self.bloom.post_layout]) {
                 Ok(edr) => self.edr = Some(edr),
@@ -13092,6 +13096,7 @@ impl Backend {
             films,
             rt: self.rt.as_ref().map_or(0, |rt| rt.made),
             lost_textures: std::mem::take(&mut self.lost_textures),
+            edr_capable: self.edr_capable,
             spent,
         }
     }

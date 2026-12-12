@@ -213,6 +213,9 @@ pub(crate) struct FrameResult {
     /// (no staging buffer for them, write_staging.rs): their textures are
     /// to be sent again.
     pub lost_textures: Vec<u32>,
+    /// The window can still take a screen's extended range: no longer once
+    /// the device refused HDR screen output's pass (`Backend::sync_edr`).
+    pub edr_capable: bool,
     pub spent: Spent,
 }
 

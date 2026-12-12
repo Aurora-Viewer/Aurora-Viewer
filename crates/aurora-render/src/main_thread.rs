@@ -1581,8 +1581,9 @@ impl Renderer {
         self.screen = crate::edr::screen(screen);
     }
 
-    /// The window's surface can take a screen's extended range (a Mac):
-    /// with a screen that has one ([`crate::edr_screen_capable`]),
+    /// The window's surface can take a screen's extended range (a Mac),
+    /// and the device has not refused HDR screen output's pass: with a
+    /// screen that has that range ([`crate::edr_screen_capable`]),
     /// Preferences shows the switch of HDR screen output.
     pub fn edr_supported(&self) -> bool {
         self.edr_supported
@@ -1811,6 +1812,9 @@ impl Renderer {
         }
         crate::write_staging::merge_slots(&mut self.lost_textures, r.lost_textures.drain(..));
         self.last_stats = r.stats;
+        // (a pass the device refused: Preferences stops offering a switch
+        // that would change nothing)
+        self.edr_supported = r.edr_capable;
         self.rt_made = r.rt;
         self.fresh = true;
         if self.spare.len() < SPARE_PACKETS {

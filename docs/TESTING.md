@@ -16286,7 +16286,9 @@ What the inventory must show with these scenarios:
   screen, under a classic sky or with "HDR and Emissive" off (nothing is
   tone mapped), with a photo filter, behind a modal's blur, on a cut-out
   view, under RLVa's reduced scene or vision spheres, and in the debug
-  views. `AURORA_DEMO_OPTIONS=graphics:edr`, with
+  views. The output itself stays standard while `AURORA_FG_PROTO=present`
+  shows its frames (that test mode draws the window's images itself, in
+  the frame's 8-bit format). `AURORA_DEMO_OPTIONS=graphics:edr`, with
   `AURORA_EDR_HEADROOM=4` on a screen without the range, opens Preferences
   on the switch, with the experimental mark. The GPU test
   `edr::tests::gpu_the_frame_is_laid_as_it_is_and_the_light_only_over_the_worlds_image`
