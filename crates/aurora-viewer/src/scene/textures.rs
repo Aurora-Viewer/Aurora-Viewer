@@ -1223,6 +1223,14 @@ pub struct TextureStreamer {
     /// page refused, or their write's staging buffer: `note_lost_local`):
     /// not drawn yet, so not `is_local` nor settled, and wanted.
     local_waiting: HashSet<u32>,
+    /// The slots of `local_slots` holding a procedural demo texture (not a
+    /// local file or a media texture): the ones `note_lost_local` and
+    /// `send_again` make again.
+    local_procedural: HashSet<u32>,
+    /// Those of `local_waiting` refused for good when made again: they show
+    /// the missing grey, not coming, as an unavailable streamed texture
+    /// (`is_unavailable`), so nothing waits for them.
+    local_missing: HashSet<u32>,
     /// Worker-prepared local pixels, shared with avatar baking and UI previews.
     local_images: HashMap<Uuid, Arc<aurora_render::preview::Image>>,
     /// Derived maps use ordinary streamed entries, slots and memory accounting.
@@ -1705,6 +1713,8 @@ impl TextureStreamer {
             local_slots: HashMap::new(),
             local_refused: Vec::new(),
             local_waiting: HashSet::new(),
+            local_procedural: HashSet::new(),
+            local_missing: HashSet::new(),
             local_images: HashMap::new(),
             legacy_bumps: HashMap::new(),
             legacy_bump_entries: HashMap::new(),
@@ -2034,6 +2044,7 @@ impl TextureStreamer {
                     self.pick_masks.insert(id, mask);
                 }
                 self.local_slots.insert(id, slot);
+                self.local_procedural.insert(slot);
                 return slot;
             }
         }
@@ -2132,6 +2143,8 @@ impl TextureStreamer {
         self.local_slots.clear();
         self.local_refused.clear();
         self.local_waiting.clear();
+        self.local_procedural.clear();
+        self.local_missing.clear();
         self.reset_legacy_bumps();
         self.slotless = 0;
         self.slotless_unreported = 0;
@@ -2226,8 +2239,9 @@ impl TextureStreamer {
     /// The demo's procedural textures part of `send_again`: those holding
     /// one of `left` are made again into their slot and leave it. Video
     /// memory refusing their layer puts them in `refused`; refused for good
-    /// (size, a full page table), they stay as they are, as a streamed
-    /// texture refused for good.
+    /// (size, a full page table), one still showing the placeholder shows
+    /// the missing grey and is not coming (`local_missing`), as a streamed
+    /// texture no download brings: nothing waits for it.
     fn send_again_local(&mut self, left: &mut Vec<u32>, table: &mut impl SlotTable, refused: &mut Vec<u32>) {
         left.retain(|&slot| {
             let Some((&id, _)) = self.local_slots.iter().find(|(_, s)| **s == slot) else {
@@ -2250,13 +2264,16 @@ impl TextureStreamer {
             if table.replace(slot, &mips) {
                 // (drawn from now on: the rez effect fades it in, as a
                 // streamed texture's first texels)
+                self.local_missing.remove(&slot);
                 if self.local_waiting.remove(&slot) {
                     self.first_texels.push(slot);
                 }
             } else if table.refused_for_memory() {
                 refused.push(slot);
-            } else {
-                log::warn!("texture {id}: the demo's own, refused for good when made again, stays grey");
+            } else if self.local_waiting.remove(&slot) {
+                log::warn!("texture {id}: the demo's own, refused for good when made again, shows the missing grey");
+                self.local_missing.insert(slot);
+                table.show_missing(slot);
             }
             false
         });
@@ -2271,14 +2288,23 @@ impl TextureStreamer {
 
     /// The renderer's lost writes (`take_lost_textures`): a procedural demo
     /// texture among them shows the placeholder again until `send_again`
-    /// makes it again, so it waits, as after a refused page.
+    /// makes it again, so it waits, as after a refused page. (The list may
+    /// name a slot given to this texture since the lost write, made at
+    /// once: it then waits for the next turn, 2 to 30 s, for nothing.)
     pub fn note_lost_local(&mut self, slots: &[u32]) {
-        for (id, &slot) in &self.local_slots {
-            // (a local file or a media texture is its owner's to send again)
-            if slots.contains(&slot) && crate::demo::local_texture(id).is_some() {
+        // (a local file or a media texture is its owner's to send again; one
+        // refused for good stays missing)
+        for &slot in slots {
+            if self.local_procedural.contains(&slot) && !self.local_missing.contains(&slot) {
                 self.local_waiting.insert(slot);
             }
         }
+    }
+
+    /// How many of `slots` hold a procedural demo texture refused for good
+    /// when made again (`send_again`), for the log.
+    pub fn count_missing_local(&self, slots: &[u32]) -> usize {
+        slots.iter().filter(|s| self.local_missing.contains(s)).count()
     }
 
     /// A procedural demo texture still showing the placeholder.
@@ -2583,6 +2609,8 @@ impl TextureStreamer {
     pub fn unregister_local(&mut self, id: &Uuid) {
         if let Some(slot) = self.local_slots.remove(id) {
             self.local_waiting.remove(&slot);
+            self.local_procedural.remove(&slot);
+            self.local_missing.remove(&slot);
             self.reslotted.push(*id);
         }
         self.local_images.remove(id);
@@ -2847,6 +2875,7 @@ impl TextureStreamer {
     /// (asked again in ten minutes), or failing again and again.
     pub fn is_unavailable(&self, id: &Uuid) -> bool {
         self.entries.get(id).is_some_and(Entry::unavailable)
+            || self.local_slots.get(id).is_some_and(|slot| self.local_missing.contains(slot))
     }
 
     /// A face with this texture shows what it will show for now: loaded,
@@ -2874,9 +2903,12 @@ impl TextureStreamer {
     }
 
     /// A procedural texture of the offline demo, resident as soon as acquired
-    /// (once made, when video memory refused its first page).
+    /// (once made, when video memory refused its first page; never, when
+    /// refused for good then: `is_unavailable`).
     pub fn is_local(&self, id: &Uuid) -> bool {
-        self.local_slots.get(id).is_some_and(|slot| !self.local_waiting.contains(slot))
+        self.local_slots
+            .get(id)
+            .is_some_and(|slot| !self.local_waiting.contains(slot) && !self.local_missing.contains(slot))
     }
 
     /// Record that a texture covers about `px` pixels on screen (capped to
@@ -6456,14 +6488,27 @@ mod tests {
         s.take_first_texels(&mut first);
         assert!(first.is_empty());
         // refused for good when made again (a stale memory flag gave it its
-        // slot): it waits no more turns
+        // slot): it waits no more turns, shows the missing grey and is not
+        // coming, so nothing waits for it (an avatar's bake, the rez effect)
         let other = crate::demo::TEX_HOLES;
         assert_eq!(s.acquire_in(&mut table, other, TexSource::Asset), 31);
         assert_eq!(s.take_refused_local(), [31]);
         let mut for_good = Slots::default();
         s.send_again_local(&mut vec![31], &mut for_good, &mut refused);
         assert!(refused.is_empty());
+        assert_eq!(for_good.missing, [31]);
         assert!(!s.is_local(&other));
+        assert!(s.is_unavailable(&other));
+        assert!(s.is_settled(&other));
+        assert!(!s.is_wanted(&other));
+        assert_eq!(s.count_missing_local(&[30, 31]), 1);
+        // a lost write naming it does not set it waiting again
+        s.note_lost_local(&[31]);
+        assert!(!s.is_wanted(&other));
+        // made after all (sent again for another lost write): drawn
+        s.send_again_local(&mut vec![31], &mut table, &mut refused);
+        assert!(s.is_local(&other));
+        assert!(!s.is_unavailable(&other));
         // a device loss forgets them with the old renderer's slots
         let third = crate::demo::TEX_BUMPS;
         table.left.push(32);

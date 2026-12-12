@@ -137,9 +137,11 @@ impl App {
         }
         let mut refused = Vec::new();
         self.scene.textures.send_again(&due, renderer, &mut refused);
+        let gone = self.scene.textures.count_missing_local(&due);
         log::info!(
-            "textures: {} of the demo's own sent again after video memory refused their page, {} refused again",
+            "textures: {} of the demo's own sent again after video memory refused their page: {} made, {} refused again, {gone} refused for good",
             due.len(),
+            due.len().saturating_sub(refused.len() + gone),
             refused.len()
         );
         self.lost_textures.demo_pages.note(refused, now);
