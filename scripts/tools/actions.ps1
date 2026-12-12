@@ -27,7 +27,8 @@ function Get-TerminalCommand {
 
 # macOS: runs a command in a new Terminal window, through a .command file
 # (Terminal opens those itself; no permission to drive Terminal is asked).
-# The file deletes itself once read.
+# The file deletes itself once read; one that could not be opened is removed
+# here and reported, so that the caller does not announce a window.
 function Start-MacTerminal([string]$Dir, [hashtable]$Env, [string[]]$Command) {
     $quote = { param($v) "'" + ($v -replace "'", "'\''") + "'" }
     $file = Join-Path ([IO.Path]::GetTempPath()) "aurora-tools-$([guid]::NewGuid().ToString('N')).command"
@@ -40,7 +41,12 @@ function Start-MacTerminal([string]$Dir, [hashtable]$Env, [string[]]$Command) {
     )
     [IO.File]::WriteAllText($file, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
     chmod +x $file
-    open -a Terminal $file
+    if ($LASTEXITCODE -eq 0) { open -a Terminal $file }
+    if ($LASTEXITCODE -ne 0) {
+        $code = $LASTEXITCODE
+        Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
+        throw "Terminal could not be opened (code $code)."
+    }
 }
 
 # Starts a viewer in its own window; the console stays on the tools. -Console:

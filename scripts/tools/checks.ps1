@@ -271,6 +271,20 @@ function Test-XcodeTools {
     $LASTEXITCODE -eq 0 -and $dir -and (Test-Path -LiteralPath "$dir".Trim())
 }
 
+# rustup from rustup.rs, for the user's account (Linux without a package, and
+# macOS). Its installer is downloaded to a file first: piped into sh, a
+# download that fails is an empty script that succeeds, and the repair then
+# asks for a new window instead of naming the download.
+function Install-Rustup([string]$What) {
+    $installer = Join-Path ([IO.Path]::GetTempPath()) "rustup-init-$([guid]::NewGuid().ToString('N')).sh"
+    try {
+        curl --proto '=https' --tlsv1.2 -sSf -o $installer https://sh.rustup.rs
+        if ($LASTEXITCODE -ne 0) { throw "downloading the installer of $What (curl code $LASTEXITCODE)." }
+        sh $installer -y
+        if ($LASTEXITCODE -ne 0) { throw "installing $What (code $LASTEXITCODE)." }
+    } finally { Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue }
+}
+
 # macOS side of Install-Tool: Homebrew's packages, rustup from rustup.rs.
 # Homebrew itself is never installed from here: its installer is the head of
 # its repository, not a fixed version, and asks for the password; the user
@@ -278,8 +292,7 @@ function Test-XcodeTools {
 function Install-MacTool([string]$Id, [string]$What) {
     if ($Id -eq 'Rustlang.Rustup') {
         Write-Color "  Installing $What…" muted
-        sh -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y'
-        if ($LASTEXITCODE -ne 0) { throw "installing $What (code $LASTEXITCODE)." }
+        Install-Rustup $What
         return
     }
     $package = Get-BrewPackage $Id
@@ -312,7 +325,7 @@ function Install-LinuxTool([string]$Id, [string]$What) {
     $packages = @(Get-LinuxPackages $Id)
     if ($Id -eq 'Rustlang.Rustup' -and -not $packages) {
         Write-Color "  Installing $What…" muted
-        sh -c 'curl --proto =https --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y'
+        Install-Rustup $What
     } elseif (-not $packages) {
         $manager = Get-LinuxPackageManager
         if ($manager) { throw "$What has no $manager package the tools know: install it by hand." }

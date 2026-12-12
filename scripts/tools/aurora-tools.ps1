@@ -87,13 +87,21 @@ function Restart-AuroraTools([string]$ToolsPath) {
 
 # --- Installation ---------------------------------------------------------------
 
+# A typed path's leading ~ is the home folder: a shell expands it, .NET does
+# not ([IO.Path]::GetFullPath makes a folder named ~ under the current one).
+function Expand-HomePath([string]$Path) {
+    if ($Path -eq '~') { return $HOME }
+    if ($Path -match '^~[\\/]') { return Join-Path $HOME $Path.Substring(2) }
+    $Path
+}
+
 function Start-Install {
     Show-Logo 'Development environment setup'
     $here = (Get-Location).Path
     # in the repository itself: propose its parent (no clone inside a clone)
     $proposed = if (Test-Path (Join-Path $here 'AGENTS.md')) { Split-Path $here -Parent } else { $here }
     if ($Path) {
-        $root = [IO.Path]::GetFullPath($Path)
+        $root = [IO.Path]::GetFullPath((Expand-HomePath $Path))
         Show-Checks (Get-Checks (Get-Paths $root)) "Project folder: $root"
     } else {
         $root = $proposed
@@ -102,7 +110,7 @@ function Start-Install {
             do {
                 $answer = Read-Text "Path of the Aurora-Viewer folder (created if missing), for example $(if ($IsMacOS) { '~/Developer/Aurora-Viewer' } elseif ($IsLinux) { '~/Dev/Aurora-Viewer' } else { 'D:\Dev\Aurora-Viewer' }); empty: cancel"
                 if (-not $answer) { Write-Color '  Nothing was installed.' muted; exit 0 }
-                $root = [IO.Path]::GetFullPath($answer)
+                $root = [IO.Path]::GetFullPath((Expand-HomePath $answer))
                 if (Test-Path -LiteralPath $root -PathType Leaf) { Write-Color "  $root is a file, not a folder." warn; $root = $null }
             } until ($root)
             Write-Host ''

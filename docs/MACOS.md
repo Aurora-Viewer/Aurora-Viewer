@@ -191,8 +191,9 @@ Its **Repair / update** installs what is missing: Apple's command line tools
 GitHub CLI, Rust, the compiler cache, the agents' search tools and the
 reference viewers' sources, then logs in to GitHub. The tools come from
 Homebrew, which you install yourself with the command of
-[brew.sh](https://brew.sh) (it asks for your password): when a tool needs it
-and it is missing, the repair stops and says so.
+[brew.sh](https://brew.sh) (it asks for your password). Without it, the
+repair stops at the GitHub CLI and says so; when only the compiler cache or
+the search tools are missing, it says so and carries on without them.
 
 ## Signing (for the maintainers)
 
