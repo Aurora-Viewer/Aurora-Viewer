@@ -13,9 +13,11 @@
 //! whole frame 36.0 ms then 34.6 with everything traced.
 //!
 //! - **Compute only.** Left out of the draws' shaders too (a wgpu changed
-//!   for the measure), the forward ones got slower: the Low level's scene
-//!   pass 5.5 ms then 6.3. A module with a vertex or a fragment stage keeps
-//!   `create_shader_module`.
+//!   for the measure), the scene pass got slower where Apple's compiler
+//!   refuses the scene's pipelines and their fallbacks draw (the Low level:
+//!   5.5 ms then 6.3), and a little faster where they all compile (High:
+//!   2.7 ms then 2.5). A module with a vertex or a fragment stage keeps
+//!   `create_shader_module` until none is refused.
 //! - **Metal only**: nothing was measured elsewhere, and the counters stay.
 //! - **Every loop of the crate's shaders ends**, which is what leaving the
 //!   counter out asks: a test reads them all ([`tests`],
