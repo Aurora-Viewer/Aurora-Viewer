@@ -769,26 +769,27 @@ impl Manip {
             EditMode::Stretch | EditMode::Face | EditMode::Align => self.draw_scale(p, s, &f, drag),
         }
         // position / rotation / size readout (LLManip::renderXYZ)
+        // what we wear reads relative to its attachment point, body or HUD,
+        // as the Object tab does (getPositionEdit / getRotationEdit)
+        let primary = sel.first().and_then(|k| world.objects.index_of(k));
+        let worn = primary.and_then(|i| super::worn_edit_values(world, i));
         let values = match mode {
-            EditMode::Move => {
-                let off = sel.first().and_then(|k| world.region_offset(k.region)).unwrap_or(Vec3::ZERO);
-                if cam.hud.is_some() {
-                    sel.first()
-                        .and_then(|k| world.objects.index_of(k))
-                        .and_then(|i| world.objects.get(i))
-                        .map_or(Vec3::ZERO, |o| o.position)
-                        .to_array()
-                } else {
+            EditMode::Move => match worn {
+                // LLManipTranslate::renderText: an attachment shows the
+                // first object's getPositionEdit, not the pivot
+                Some((position, _)) => position.to_array(),
+                None => {
+                    let off = sel.first().and_then(|k| world.region_offset(k.region)).unwrap_or(Vec3::ZERO);
                     (f.pivot - off).to_array()
                 }
-            }
+            },
             EditMode::Rotate => {
-                let r = sel
-                    .first()
-                    .and_then(|k| world.objects.index_of(k))
-                    .and_then(|i| Scene::object_transform(world, i, now, 0))
-                    .map(|(_, r, _)| r);
-                // LLManipRotate::render: LLQuaternion::getEulerAngles (#4890)
+                let r = match worn {
+                    Some((_, rotation)) => Some(rotation),
+                    None => primary.and_then(|i| Scene::object_transform(world, i, now, 0)).map(|(_, r, _)| r),
+                };
+                // LLManipRotate::render: getRotationEdit, then
+                // LLQuaternion::getEulerAngles (#4890)
                 super::geom::euler_degrees_readout(r.unwrap_or(Quat::IDENTITY))
             }
             EditMode::Stretch | EditMode::Face | EditMode::Align => (f.bounds.half * 2.0).to_array(),
@@ -3528,9 +3529,10 @@ mod tests {
         manip.release(&mut world, &settings, true, &mut out);
         let mut build = super::super::BuildTool::default();
         build.click_select(&mut world, &settings, Some(child), false);
+        // typed relative to the HUD point, as its root is (getPositionEdit)
         let typed = Vec3::new(0.0, 0.1, 0.1);
         build.set_transform(&mut world, &settings, Some(typed), None, None, true);
-        assert!(world.objects.get(child).unwrap().position.abs_diff_eq(typed, 1e-5));
+        assert!(super::super::worn_edit_values(&world, child).unwrap().0.abs_diff_eq(typed, 1e-5));
     }
 
     #[test]

@@ -669,7 +669,8 @@ pub fn show_transform_arranged(
     let reach = if hud { 64.0 } else { crate::build::MAX_ATTACHMENT_DIST };
     let Some(off) = world.region_offset(key.region) else { return };
     let Some(o) = world.objects.get(idx) else { return };
-    let (local_pos, local_rot) = (o.position, o.rotation);
+    // a worn child too: relative to the attachment point, not to its root
+    let (local_pos, local_rot) = crate::build::worn_edit_values(world, idx).unwrap_or((o.position, o.rotation));
     let scale = o.scale;
     let decimals = s.decimal_precision.min(7) as usize;
 
@@ -741,12 +742,7 @@ pub fn show_transform_arranged(
         copy_vector(ui, tool, 0, Vec3::from_array(pos), decimals);
     }
     if let Some(v) = paste {
-        let v = if local {
-            v.clamp(Vec3::splat(-reach), Vec3::splat(reach))
-        } else {
-            Vec3::new(v.x.clamp(0.0, region.0), v.y.clamp(0.0, region.1), v.z)
-        };
-        tool.set_transform(world, s, Some(v), None, None, true);
+        tool.set_transform(world, s, Some(pasted_position(world, idx, v)), None, None, true);
     } else if e.changed {
         tool.set_transform(world, s, Some(Vec3::from_array(pos)), None, None, e.commit);
     }
@@ -797,8 +793,9 @@ pub fn show_transform_arranged(
     if copy {
         copy_vector(ui, tool, 2, Vec3::from_array(rot), decimals);
     }
-    // LLPanelObject::sendRotation: LLQuaternion::setQuat (#4890)
-    let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_euler(Vec3::from_array(r).map(f32::to_radians));
+    // LLPanelObject::sendRotation: rounded to 0.05°, then
+    // LLQuaternion::setQuat (#4890)
+    let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_typed_degrees(Vec3::from_array(r));
     if let Some(v) = paste {
         tool.set_transform(world, s, None, None, Some(to_q(v.to_array())), true);
     } else if e.changed {
@@ -944,6 +941,29 @@ pub fn show_shape(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
     });
 }
 
+/// A pasted position, "P" from the panel's clipboard and "p" from the
+/// system's alike (LLPanelObject::onPastePos): an object in the world stays
+/// over its region; what we wear keeps its signs, its values being relative
+/// to the attachment point, a body attachment's within MAX_ATTACHMENT_DIST
+/// of it by length, its direction kept (`clampLength`, as sendPosition does
+/// too). A HUD keeps the panel's ±64 per axis.
+fn pasted_position(world: &World, idx: usize, v: Vec3) -> Vec3 {
+    use crate::build::SelectType;
+    match crate::build::select_type(world, idx) {
+        SelectType::Hud => v.clamp(Vec3::splat(-64.0), Vec3::splat(64.0)),
+        SelectType::Attachment => v.clamp_length_max(crate::build::MAX_ATTACHMENT_DIST),
+        SelectType::World => {
+            let (w, h) = world
+                .objects
+                .get(idx)
+                .and_then(|o| world.regions.get(&o.key.region))
+                .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
+                .unwrap_or((256.0, 256.0));
+            Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)
+        }
+    }
+}
+
 /// Show a dash only on axes whose selected objects have different values.
 /// Whole linksets compare roots; linked editing compares the selected parts.
 fn mixed_vectors(tool: &BuildTool, world: &World, s: &BuildSettings) -> [[bool; 3]; 3] {
@@ -958,8 +978,9 @@ fn mixed_vectors(tool: &BuildTool, world: &World, s: &BuildSettings) -> [[bool; 
         };
         let local = crate::build::select_type(world, idx) != crate::build::SelectType::World;
         let Some(off) = world.region_offset(o.key.region) else { continue };
-        let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { o.rotation } else { rot });
-        let values = [if local { o.position } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
+        let (local_pos, local_rot) = crate::build::worn_edit_values(world, idx).unwrap_or((o.position, o.rotation));
+        let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { local_rot } else { rot });
+        let values = [if local { local_pos } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
         let reference = first.get_or_insert(values);
         for (row, flags) in mixed.iter_mut().enumerate() {
             for (axis, flag) in flags.iter_mut().enumerate() {
@@ -1377,24 +1398,15 @@ impl BuildTool {
         };
         match which {
             0 => {
-                let Some(key) = self.selection.first() else { return };
-                let (w, h) = world
-                    .regions
-                    .get(&key.region)
-                    .map(|r| (r.heightmap.size_x as f32, r.heightmap.size_y as f32))
-                    .unwrap_or((256.0, 256.0));
-                self.set_transform(
-                    world,
-                    s,
-                    Some(Vec3::new(v.x.clamp(0.0, w), v.y.clamp(0.0, h), v.z)),
-                    None,
-                    None,
-                    true,
-                );
+                let Some(idx) = self.selection.first().and_then(|key| world.objects.index_of(key)) else {
+                    return;
+                };
+                let v = pasted_position(world, idx, v);
+                self.set_transform(world, s, Some(v), None, None, true);
             }
             1 => self.set_transform(world, s, None, Some(v), None, true),
             _ => {
-                let q = crate::build::geom::rotation_from_euler(v.map(f32::to_radians));
+                let q = crate::build::geom::rotation_from_typed_degrees(v);
                 self.set_transform(world, s, None, None, Some(q), true);
             }
         }

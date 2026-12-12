@@ -385,6 +385,13 @@ pub fn rotation_from_euler(e: Vec3) -> Quat {
     )
 }
 
+/// The rotation of angles typed or pasted in the build floater (degrees,
+/// X Y Z): LLPanelObject::sendRotation rounds each to 0.05°
+/// (`ll_round(…, OBJECT_ROTATION_PRECISION)`) before `setQuat`.
+pub fn rotation_from_typed_degrees(d: Vec3) -> Quat {
+    rotation_from_euler(d.map(|a| ll_round(a, 0.05).to_radians()))
+}
+
 /// Distance in pixels from point `m` to segment `a`-`b`, and the parameter.
 pub fn seg_distance(m: Pos2, a: Pos2, b: Pos2) -> (f32, f32) {
     let ab = b - a;
@@ -439,6 +446,23 @@ mod tests {
         let got = shown(euler_from_rotation(old));
         for (got, want) in got.iter().zip([64.6, 69.1, 214.05]) {
             assert!((got - want).abs() < 0.1, "{got} vs {want}");
+        }
+    }
+
+    /// LLPanelObject::sendRotation rounds each typed angle to 0.05° before
+    /// setQuat, halves upward (`ll_round`).
+    #[test]
+    fn typed_angles_are_rounded_to_a_twentieth_of_a_degree_first() {
+        let cases = [
+            ([12.34, 0.0, 0.0], [12.35, 0.0, 0.0]),
+            ([12.32, -0.01, 359.99], [12.3, 0.0, 360.0]),
+            ([45.0, 90.0, 180.0], [45.0, 90.0, 180.0]),
+            ([-30.024, 0.026, 7.474], [-30.0, 0.05, 7.45]),
+        ];
+        for (typed, rounded) in cases {
+            let got = rotation_from_typed_degrees(Vec3::from_array(typed));
+            let want = rotation_from_euler(Vec3::from_array(rounded).map(f32::to_radians));
+            assert!(got.dot(want).abs() > 1.0 - 1e-6, "{typed:?}");
         }
     }
 
