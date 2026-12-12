@@ -112,6 +112,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         (RecentEmojisToggle::Off, tr!("ui-options-recent-emojis-toggle-off")),
                     ],
                 );
+                // #4942: the people's messages follow the Conversations
+                // style (Preferences › Aurora › Windows, Compact for one row
+                // per message), which the two compact rows below leave alone:
+                // the row that sets it, reached from here
+                cx.link_setting(
+                    tr!("ui-options-chat-people-look"),
+                    tr!("ui-options-chat-people-look-hint"),
+                    super::super::Page::Aurora.name(),
+                    "chat_style",
+                );
                 // #475: objects' lines like the notices, off (not in the
                 // Legacy Viewer)
                 cx.toggle(
@@ -270,6 +280,13 @@ pub fn page(cx: &mut Cx, tab: usize) {
                         &field!(typing_bubbles),
                     );
                 });
+                // an Aurora option, apart from the residents' bubbles: no
+                // reference viewer draws one over an object
+                cx.toggle(
+                    tr!("ui-options-object-chat-bubbles"),
+                    tr!("ui-options-object-chat-bubbles-hint"),
+                    &field!(object_chat_bubbles),
+                );
             });
             script_errors(cx);
             cx.group(tr!("ui-options-conversations"), |cx| {
@@ -1547,8 +1564,7 @@ fn away_and_replies(cx: &mut Cx) {
     fn text(cx: &mut Cx, label: &str, f: &super::super::cx::F<String>) {
         let get = f.get_mut;
         cx.below().row(label, "", f, |ui, s| {
-            ui.add(egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY))
-                .changed()
+            crate::ui::widgets::text_edit(ui, egui::TextEdit::multiline(get(s)).desired_rows(2).desired_width(f32::INFINITY)).changed()
         });
     }
     cx.group(tr!("ui-options-auto-replies"), |cx| {

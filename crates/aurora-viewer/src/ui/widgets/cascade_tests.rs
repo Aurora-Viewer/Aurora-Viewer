@@ -191,6 +191,28 @@ fn cascade_document_groups_remember_primary_geometry_without_size_drift() {
 }
 
 #[test]
+fn a_document_window_reset_alone_takes_its_default_place_and_size() {
+    // the title bar's reset of a script or notecard editor moved nothing:
+    // its group reopened it at the rect it remembered, its own
+    for group in [CascadeGroup::Notecard, CascadeGroup::Script, CascadeGroup::Conversation] {
+        let mut f = Fixture::default();
+        let n = f.open(group, egui::vec2(320.0, 260.0));
+        place_floater(&f.ctx, &f.windows[n].id, egui::pos2(240.0, 180.0), egui::vec2(380.0, 300.0));
+        f.settle();
+        same(f.rect(n).size(), egui::vec2(380.0, 300.0));
+        reset_window(&f.ctx, &f.windows[n].id);
+        f.settle();
+        same(f.rect(n).min.to_vec2(), egui::vec2(100.0, 80.0));
+        same(f.rect(n).size(), egui::vec2(320.0, 260.0));
+        // and the group opens its next first window there too
+        f.windows[n].open = false;
+        f.settle();
+        let next = f.open(group, egui::vec2(320.0, 260.0));
+        same(f.rect(next).min.to_vec2(), egui::vec2(100.0, 80.0));
+    }
+}
+
+#[test]
 fn cascade_temporarily_hidden_documents_keep_their_positions() {
     let mut f = Fixture::default();
     let first = f.open(CascadeGroup::Script, egui::vec2(320.0, 260.0));

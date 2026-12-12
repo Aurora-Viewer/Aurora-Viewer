@@ -138,7 +138,7 @@ fn show_impl(ctx: &Context, p: &Palette, icons: &Icons, settings: &mut Settings,
                 );
             });
             if form.manager.order_error {
-                ui.label(RichText::new(aurora_i18n::tr!("login-accounts-reorder-failed")).color(p.danger));
+                crate::ui::widgets::dialog_text(ui, RichText::new(aurora_i18n::tr!("login-accounts-reorder-failed")).color(p.danger));
             }
             ui.add_space(4.0);
             let pending = form.manager.pending.is_some();

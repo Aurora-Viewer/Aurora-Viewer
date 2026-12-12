@@ -481,6 +481,216 @@ pub fn avatar_tags(immersive: bool, immersive_name_tags: bool, show_name_tags: b
     }
 }
 
+/// Where an object's floating text stands (LLHUDText): 0.6 x its height
+/// above it, pulled towards the camera by its radius.
+fn text_anchor(pos: Vec3, scale: Vec3, eye: Vec3) -> Vec3 {
+    let top = pos + Vec3::new(0.0, 0.0, scale.z * 0.6);
+    let radius = (scale * 0.5).length();
+    let to = top - eye;
+    if to.length() > radius + 0.3 {
+        top - to.normalize() * radius
+    } else {
+        top
+    }
+}
+
+/// Whether the object `idx` (`id`) has a label in the world at all: shown
+/// by its parcel (`parcel_object_visible`), by the snapshot's isolation, and
+/// not the animation editor's local copy. The name tags, the floating texts
+/// and the bubbles above objects all ask it.
+fn label_visible(world: &World, idx: usize, id: &uuid::Uuid) -> bool {
+    world.parcel_object_visible(idx) && crate::snapshot::isolate::object_visible(world, idx) && !world.is_local_copy(id)
+}
+
+/// How opaque a floating text is `distance` metres from the camera
+/// (LLHUDText: whole up to FSHudTextFadeDistance, then fading over
+/// FSHudTextFadeRange); a highlighted text never fades.
+fn text_fade(settings: &crate::settings::Settings, distance: f32, highlighted: bool) -> f32 {
+    let (fade_distance, fade_range) = (settings.floating_text_fade_distance, settings.floating_text_fade_range);
+    if !highlighted && distance > fade_distance {
+        (1.0 - (distance - fade_distance) / fade_range).max(0.0)
+    } else {
+        1.0
+    }
+}
+
+/// Where a speaking object's bubble goes (`object_bubble_spots`).
+#[derive(Debug)]
+struct BubbleSpot {
+    /// The speaker (`World::object_bubble_chat`).
+    id: uuid::Uuid,
+    /// The prim whose text anchor the bubble stands on: the speaker's, or
+    /// its root's. Several speakers of a linkset can share one.
+    anchor: usize,
+    /// When the speaker's newest line was said.
+    newest: Instant,
+    /// Where that prim's floating text stands (`text_anchor`), the foot.
+    at: Vec3,
+    distance: f32,
+    /// The floating text `draw` paints there, which the bubble rises over.
+    text: Option<String>,
+    /// That text is hover-highlighted: `draw` paints it in front of the
+    /// scene, and the bubble goes with it.
+    highlighted: bool,
+}
+
+/// How far each bubble on one anchor rises over the one under it: the
+/// newest speaker's against the text (or the anchor), the others stacked
+/// above it, newer under older, as the lines of one bubble read. `spots`:
+/// (anchor, newest line, bubble height); the result is in the same order.
+fn stacked_lifts(spots: &[(usize, Instant, f32)]) -> Vec<f32> {
+    let mut order: Vec<usize> = (0..spots.len()).collect();
+    order.sort_by(|&a, &b| spots[a].0.cmp(&spots[b].0).then(spots[b].1.cmp(&spots[a].1)));
+    let mut lifts = vec![0.0; spots.len()];
+    let mut under: Option<(usize, f32)> = None;
+    for k in order {
+        let (anchor, _, height) = spots[k];
+        let lift = match under {
+            Some((a, top)) if a == anchor => top,
+            _ => 0.0,
+        };
+        lifts[k] = lift;
+        under = Some((anchor, lift + height + super::chat_bubbles::GAP));
+    }
+    lifts
+}
+
+/// The objects with a bubble to show, and where (`object_bubbles`). A child
+/// prim without a visible text of its own speaks from under its root's when
+/// the root has one (the vendor's script in a child, the text on the root:
+/// as `text_highlighted` takes them together), at any distance so that the
+/// bubble does not jump when that text fades out; else from its own place.
+/// `show_own`: our own attachments too; `hovered`: the object under the
+/// pointer, whose linkset's text `draw` highlights at any distance.
+fn object_bubble_spots(
+    world: &World,
+    eye: Vec3,
+    settings: &crate::settings::Settings,
+    show_own: bool,
+    hovered: Option<usize>,
+    now: Instant,
+) -> Vec<BubbleSpot> {
+    let objects = &world.objects;
+    let highlight_root = hovered
+        .filter(|_| settings.floating_text_hover_highlight)
+        .map(|idx| objects.linkset_root(idx));
+    // a text `draw` paints (it skips one of alpha 0 and RLVa's hidden ones)
+    let has_text =
+        |o: &crate::world::objects::Object| !o.text.is_empty() && o.text_color[3] != 0 && world.rlva.hover_visible(o.full_id, false);
+    let mut spots = Vec::new();
+    for id in world.object_bubble_chat.speakers(now) {
+        let Some(idx) = objects.index_of_uuid(&id) else {
+            continue;
+        };
+        let Some(o) = objects.get(idx) else {
+            continue;
+        };
+        if !label_visible(world, idx, &id) {
+            continue;
+        }
+        let root = objects.linkset_root(idx);
+        let ours = objects
+            .get(root)
+            .and_then(|r| objects.parent_of(r))
+            .and_then(|a| objects.get(a))
+            .is_some_and(|a| a.is_avatar() && a.full_id == world.agent_id);
+        if ours && !show_own {
+            continue;
+        }
+        let text_idx = match objects.get(root) {
+            Some(r) if root != idx && !has_text(o) && has_text(r) => root,
+            _ => idx,
+        };
+        let Some(t) = objects.get(text_idx) else {
+            continue;
+        };
+        let Some((pos, _, hud)) = Scene::object_transform(world, text_idx, now, 0) else {
+            continue;
+        };
+        if hud {
+            continue;
+        }
+        let at = text_anchor(pos, t.scale, eye);
+        let distance = at.distance(eye);
+        // over the floating text while `draw` paints it: highlighted, or
+        // not yet too faint for `floating_text::paint` (alpha under 3)
+        let highlighted = highlight_root.is_some_and(|r| text_highlighted(world, text_idx, r));
+        let shown = has_text(t) && (highlighted || f32::from(t.text_color[3]) * text_fade(settings, distance, false) >= 3.0);
+        let Some(newest) = world.object_bubble_chat.lines(&id, now).last().map(|(l, _)| l.said) else {
+            continue;
+        };
+        spots.push(BubbleSpot {
+            id,
+            anchor: text_idx,
+            newest,
+            at,
+            distance,
+            text: shown.then(|| hover_text(world, t.full_id, false, &t.text)),
+            highlighted: shown && highlighted,
+        });
+    }
+    spots
+}
+
+/// The chat bubbles above the objects that speak (Preferences › Chat,
+/// `object_chat_bubbles`, off; `chat_bubbles::object_layout`), an Aurora
+/// option: where the object's floating text stands, above that text while
+/// it shows, far first (`object_bubble_spots`). `plate`: in glass, as under
+/// the name plates; else the classic tags' flat card. Painted before
+/// `draw`, so that the name tags and the floating texts stay over them; the
+/// scene hides what it has in front of them, as it does a name tag.
+#[allow(clippy::too_many_arguments)]
+pub fn object_bubbles(
+    ctx: &egui::Context,
+    p: &Palette,
+    world: &World,
+    proj: &Projector,
+    eye: Vec3,
+    settings: &crate::settings::Settings,
+    show_own: bool,
+    hovered: Option<usize>,
+    plate: bool,
+) {
+    let now = Instant::now();
+    let painter = world_painter(ctx);
+    let mut laid = Vec::new();
+    for spot in object_bubble_spots(world, eye, settings, show_own, hovered, now) {
+        let Some(bubble) = super::chat_bubbles::object_layout(&painter, p, world, &world.object_bubble_chat, now, spot.id, spot.distance)
+        else {
+            continue;
+        };
+        let Some((sp, _)) = proj.project(spot.at) else {
+            continue;
+        };
+        let text = spot.text.as_ref().map_or(0.0, |t| {
+            super::floating_text::height(ctx, t.clone(), super::floating_text::WORLD_SIZE)
+        });
+        laid.push((spot, Pos2::new(sp.x, sp.y - text - super::chat_bubbles::GAP), bubble));
+    }
+    if laid.is_empty() {
+        return;
+    }
+    // speakers of one linkset on one anchor: stacked, not on top of each other
+    let lifts = stacked_lifts(&laid.iter().map(|(s, _, b)| (s.anchor, s.newest, b.size.y)).collect::<Vec<_>>());
+    let mut bubbles: Vec<_> = laid
+        .into_iter()
+        .zip(lifts)
+        .map(|((spot, foot, bubble), lift)| {
+            let top = Pos2::new(foot.x, foot.y - lift - bubble.size.y);
+            (spot.highlighted, spot.distance, spot.at, top, bubble)
+        })
+        .collect();
+    // far first; those over a highlighted text last, in front of the scene
+    // as that text is (`draw`: no depth test while highlighted)
+    bubbles.sort_by(|a, b| a.0.cmp(&b.0).then(b.1.total_cmp(&a.1)));
+    let now_s = ctx.input(|i| i.time);
+    for (highlighted, _, at, top, bubble) in &bubbles {
+        aurora_render::world_label_at(ctx, (!highlighted).then_some(*at));
+        super::chat_bubbles::paint(&painter, p, bubble, *top, 1.0, settings.chat_bubble_opacity, plate, now_s);
+    }
+    aurora_render::world_label_at(ctx, None);
+}
+
 /// `voice`: avatars in voice chat (level, speaking); absence means no voice.
 /// `plates`: the avatars get name plates instead of the classic tags.
 /// Each name tag and floating text is painted after the mark of where it
@@ -545,7 +755,7 @@ pub fn draw(
     // objects for a few dozen of these
     for (idx, o) in world.objects.avatars().chain(world.objects.texted()) {
         // the animation editor's mirror of us has no name tag
-        if !world.parcel_object_visible(idx) || !crate::snapshot::isolate::object_visible(world, idx) || world.is_local_copy(&o.full_id) {
+        if !label_visible(world, idx, &o.full_id) {
             continue;
         }
         if !o.is_avatar() && !world.rlva.hover_visible(o.full_id, scene.gpu.get(idx).is_some_and(|g| g.hud)) {
@@ -789,23 +999,12 @@ pub fn draw(
                 continue;
             }
             let highlighted = highlight_root.is_some_and(|root| text_highlighted(world, idx, root));
-            let top = pos + Vec3::new(0.0, 0.0, o.scale.z * 0.6);
-            let radius = (o.scale * 0.5).length();
-            let to = top - eye;
-            let anchor = if to.length() > radius + 0.3 {
-                top - to.normalize() * radius
-            } else {
-                top
-            };
+            let anchor = text_anchor(pos, o.scale, eye);
             let d = anchor.distance(eye);
             if !highlighted && d > fade_distance + fade_range {
                 continue;
             }
-            let fade = if !highlighted && d > fade_distance {
-                (1.0 - (d - fade_distance) / fade_range).max(0.0)
-            } else {
-                1.0
-            };
+            let fade = text_fade(settings, d, highlighted);
             let Some((sp, _)) = proj.project(anchor) else {
                 continue;
             };
@@ -835,7 +1034,15 @@ pub fn draw(
     let (highlighted, texts): (Vec<_>, Vec<_>) = texts.into_iter().partition(|t| t.highlighted);
     for t in texts {
         aurora_render::world_label_at(ctx, Some(t.at));
-        super::floating_text::paint(&painter, t.text, t.screen, 12.0, t.color, 1.0, t.background);
+        super::floating_text::paint(
+            &painter,
+            t.text,
+            t.screen,
+            super::floating_text::WORLD_SIZE,
+            t.color,
+            1.0,
+            t.background,
+        );
     }
     // the classic tag is a small card of the theme
     let tag_radius = ctx.global_style().visuals.window_corner_radius;
@@ -945,7 +1152,15 @@ pub fn draw(
     // the highlighted text, in front of the scene too (LLHUDText::render:
     // no depth test while highlighted)
     for t in highlighted {
-        super::floating_text::paint(&painter, t.text, t.screen, 12.0, t.color, 1.0, t.background);
+        super::floating_text::paint(
+            &painter,
+            t.text,
+            t.screen,
+            super::floating_text::WORLD_SIZE,
+            t.color,
+            1.0,
+            t.background,
+        );
     }
     voice_tags.prune(now_s);
     name_tags
@@ -1604,3 +1819,7 @@ mod tests {
 #[cfg(test)]
 #[path = "hud/privacy_tests.rs"]
 mod privacy_tests;
+
+#[cfg(test)]
+#[path = "hud/object_bubble_tests.rs"]
+mod object_bubble_tests;

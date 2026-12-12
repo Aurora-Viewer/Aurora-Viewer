@@ -668,12 +668,14 @@ fn compose(st: &mut GroupWindow, ui: &mut egui::Ui, c: &mut Ctx, v: &View, actio
                     .char_limit(63)
                     .desired_width(f32::INFINITY)
             });
-            let mut message = egui::TextEdit::multiline(&mut draft.message)
-                .hint_text(aurora_i18n::tr!("ui-group-notices-message"))
-                .char_limit(511)
-                .desired_rows(4)
-                .desired_width(f32::INFINITY)
-                .show(ui);
+            let mut message = crate::ui::widgets::text_edit_output(
+                ui,
+                egui::TextEdit::multiline(&mut draft.message)
+                    .hint_text(aurora_i18n::tr!("ui-group-notices-message"))
+                    .char_limit(511)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
             // spell checked, as panel_group_notices.xml
             crate::ui::spelling::field(ui, p, &mut message, &mut draft.message, false);
             // the attachment: dropped from the inventory
