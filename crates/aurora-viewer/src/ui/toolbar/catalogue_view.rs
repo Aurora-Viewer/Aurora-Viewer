@@ -262,11 +262,9 @@ pub(crate) struct Tile {
     pub menu_key: Option<String>,
 }
 
-/// The key of a menu command: the last segment of its path
-/// (`menu:common-world/world-show-more/world-property-lines`).
+/// The key of a menu command ([`commands::key`]); none for a native one.
 fn menu_key(command: &str) -> Option<String> {
-    let path = command.strip_prefix(commands::PREFIX)?;
-    Some(path.rsplit('/').next().unwrap_or(path).to_owned())
+    command.starts_with(commands::PREFIX).then(|| commands::key(command).to_owned())
 }
 
 /// Keep the first visit focused on everyday controls. Remaining native menu
@@ -358,8 +356,7 @@ impl Tile {
             text.push(' ');
             text.push_str(&k);
         }
-        let mut words = filter.split_whitespace().peekable();
-        words.peek().is_some() && words.all(|w| text.contains(w) || crate::ui::search_words::near(w, &text))
+        crate::ui::search_words::every_word_near(filter, &text, "")
     }
 
     fn keywords(&self) -> Vec<String> {

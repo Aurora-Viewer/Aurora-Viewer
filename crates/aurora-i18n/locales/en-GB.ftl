@@ -936,3 +936,12 @@ import-try-look-full-tip = The file's whole materials: normal, metal and roughne
 import-try-look-upload-tip = What the mesh upload keeps: its faces' colours, and their textures with Include textures.
 
 menu-keywords-ui-bars-reset-camera-esc = camera stuck, recentre camera, camera behind avatar
+menu-keywords-world-land-owners = land owner colours, owned land overlay, who owns this land
+prefs-keywords-ui-options-accent-color = theme, ui colour, colour theme
+prefs-keywords-ui-options-color-vision = colour blind, colourblind, deuteranopia, protanopia, tritanopia
+menu-keywords-common-places = landmarks, favourites, favourites
+menu-keywords-avatar-health-menu = stuck avatar, bent avatar, broken avatar, fix avatar, cloud, ruth, grey avatar, grey avatar
+menu-keywords-ui-context-rebake = rebake, bake textures, blurry avatar, grey avatar, grey avatar, cloud
+prefs-keywords-ui-options-maximum-avatar-complexity = jelly dolls, jellydoll, arc, avatar render cost, complexity limit, grey avatars, grey avatars
+prefs-keywords-ui-options-mute-when-minimized = mute in background, sound when minimised
+prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not loading, grey textures, grey textures

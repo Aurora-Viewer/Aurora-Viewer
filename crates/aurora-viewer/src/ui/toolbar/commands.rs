@@ -225,6 +225,15 @@ pub fn current() -> Arc<Catalogue> {
     CURRENT.with_borrow(Clone::clone)
 }
 
+/// A menu command's own key: the last part of its path
+/// (`menu:common-world/world-show-more/world-property-lines` →
+/// `world-property-lines`), which names its other names
+/// (`menu-keywords-<key>`).
+pub fn key(command: &str) -> &str {
+    let path = command.strip_prefix(PREFIX).unwrap_or(command);
+    path.rsplit('/').next().unwrap_or(path)
+}
+
 pub fn catalogue(ctx: &egui::Context) -> Arc<Catalogue> {
     ctx.data(|data| data.get_temp::<Arc<Catalogue>>(catalogue_id())).unwrap_or_default()
 }
@@ -288,11 +297,8 @@ fn show_children(
         } else {
             entry.checked
         };
-        // the last part of the command's path is its own key
-        // (`world-property-lines`): its menus give theirs around it
-        let key = button.command.strip_prefix(PREFIX).unwrap_or(&button.command);
-        let key = key.rsplit('/').next().unwrap_or(key);
-        let response = menu::keyed(key, || {
+        // its menus give their keys around it
+        let response = menu::keyed(key(&button.command), || {
             if entry.group {
                 menu::command_submenu(ui, p, icon, label, true, |ui| {
                     show_children(ui, p, toolbar, settings, catalogue, &button.command, visited);
