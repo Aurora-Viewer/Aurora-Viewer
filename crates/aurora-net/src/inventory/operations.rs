@@ -1,21 +1,24 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   llcorehttp/_httppolicy.cpp, llcorehttp/_httppolicy.h,
-//   newview/llaisapi.cpp, newview/llaisapi.h, llinventory/llinventory.cpp,
-//   llinventory/llinventorydefines.h, newview/llinventorymodel.cpp,
-//   newview/llinventorymodel.h, llinventory/llinventorysettings.cpp,
-//   llinventory/llinventorysettings.h, newview/lllandmarkactions.cpp,
-//   newview/lllandmarkactions.h, llinventory/llnotecard.cpp,
-//   llinventory/llnotecard.h, newview/llpreviewnotecard.cpp,
-//   newview/llpreviewnotecard.h, newview/llpreviewscript.cpp,
-//   newview/llpreviewscript.h, llinventory/llsaleinfo.cpp,
-//   llinventory/llsaleinfo.h, newview/llsidepaneliteminfo.cpp,
-//   newview/llsidepaneliteminfo.h, llcommon/llstreamtools.cpp,
-//   newview/llviewerassetstorage.cpp, newview/llviewerassetstorage.h,
-//   newview/llviewerassetupload.cpp, newview/llviewerassetupload.h,
-//   newview/llviewerinventory.cpp, newview/llviewerinventory.h,
-//   llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
+//   [Firestorm] llcorehttp/_httppolicy.cpp, llcorehttp/_httppolicy.h,
+//     newview/llaisapi.cpp, newview/llaisapi.h, llinventory/llinventory.cpp,
+//     llinventory/llinventorydefines.h, newview/llinventorymodel.cpp,
+//     newview/llinventorymodel.h, llinventory/llinventorysettings.cpp,
+//     llinventory/llinventorysettings.h, newview/lllandmarkactions.cpp,
+//     newview/lllandmarkactions.h, llinventory/llnotecard.cpp,
+//     llinventory/llnotecard.h, newview/llpreviewnotecard.cpp,
+//     newview/llpreviewnotecard.h, newview/llpreviewscript.cpp,
+//     newview/llpreviewscript.h, llinventory/llsaleinfo.cpp,
+//     llinventory/llsaleinfo.h, newview/llsidepaneliteminfo.cpp,
+//     newview/llsidepaneliteminfo.h, llcommon/llstreamtools.cpp,
+//     newview/llviewerassetstorage.cpp, newview/llviewerassetstorage.h,
+//     newview/llviewerassetupload.cpp, newview/llviewerassetupload.h,
+//     newview/llviewerinventory.cpp, newview/llviewerinventory.h,
+//     llappearance/llwearabletype.cpp, llappearance/llwearabletype.h
 //     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Second Life viewer] newview/llappcorehttp.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -1089,6 +1092,16 @@ impl PreviewFailure {
     }
 }
 
+/// ViewerAsset loads of the capabilities client under way at once: the
+/// Second Life viewer's asset storage requests go through the 8 connections
+/// of its texture class (`AP_TEXTURE` in `LLAppCoreHttp::init_data`,
+/// llappcorehttp.cpp, used by `LLViewerAssetStorage::assetRequestCoro`).
+/// Gestures loaded at login, one request each, opened as many connections
+/// at once as there were active gestures (#3626).
+pub(crate) const PREVIEW_SLOTS: usize = 8;
+
+static PREVIEW_GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(PREVIEW_SLOTS);
+
 async fn preview_attempt(http: &reqwest::Client, cap: &str, kind: &str, asset: Uuid) -> Result<Vec<u8>, PreviewFailure> {
     if kind.is_empty() || asset.is_nil() {
         return Err(PreviewFailure::new(
@@ -1096,6 +1109,9 @@ async fn preview_attempt(http: &reqwest::Client, cap: &str, kind: &str, asset: U
             false,
         ));
     }
+    // held until the body is read, and let go during a retry's wait (the
+    // gate is never closed)
+    let _slot = PREVIEW_GATE.acquire().await.ok();
     let url = format!("{cap}{}{kind}={asset}", if cap.contains('?') { "&" } else { "?" });
     let mut response = http
         .get(url)
@@ -2527,6 +2543,28 @@ mod tests {
         assert!(preview_with_retries(&http, &more, "gesture_id", id(1), FAST).await.is_err());
         assert_eq!(more_task.await.expect("server"), 6, "the first attempt and 5 retries");
         assert_eq!(task.await.expect("server"), 1, "a missing asset is asked once");
+    }
+
+    /// Thirty gestures loaded at once (a login with that many active) are
+    /// asked [`PREVIEW_SLOTS`] at a time, like the Second Life viewer's
+    /// texture class: never thirty requests, each on a connection of its
+    /// own, at once (#3626). Every one still loads.
+    #[tokio::test]
+    async fn asset_loads_go_out_eight_at_a_time() {
+        use std::sync::atomic::Ordering;
+        let (addr, counts) = crate::test_http::keep_alive_server(std::time::Duration::from_millis(100)).await;
+        let http = crate::test_http_client();
+        let cap = format!("http://{addr}/asset");
+        let mut loads = tokio::task::JoinSet::new();
+        for n in 0..30 {
+            let (http, cap) = (http.clone(), cap.clone());
+            loads.spawn(async move { preview_retried(&http, &cap, "gesture_id", id(100 + n)).await });
+        }
+        while let Some(load) = loads.join_next().await {
+            assert_eq!(load.expect("load").as_deref(), Ok(&b"ok"[..]));
+        }
+        let peak = counts.busy_peak.load(Ordering::SeqCst);
+        assert!((1..=PREVIEW_SLOTS).contains(&peak), "{peak} asked at once");
     }
 }
 
