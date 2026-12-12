@@ -15829,6 +15829,7 @@ impl App {
         // gaming mode: the loop crawls, slower still out of sight; not
         // while a photo is drawn (app/gaming_mode.rs)
         let hidden = self.occluded || self.window_hidden.minimized(&gfx.window).unwrap_or(false);
+        crate::window_show::tell_cover(&gfx.window);
         let cap = gaming_mode::cap(cap, self.gaming_mode_pauses() && !timed, hidden, self.outside.focused());
         // the cap counts the frames shown; with frame generation the loop
         // draws fewer (`drawn_cap`)
@@ -28309,6 +28310,10 @@ impl ApplicationHandler for App {
             }
             WindowEvent::Occluded(hidden) => {
                 self.occluded = *hidden;
+                // (at once, the loop's own reading coming a frame later:
+                // window_show.rs `tell_cover`)
+                #[cfg(target_os = "macos")]
+                aurora_render::present::set_main_covered(*hidden);
             }
             WindowEvent::Focused(true) => {
                 crate::slurl_handoff::focused();

@@ -1405,14 +1405,14 @@ mod raw {
 #[cfg(target_os = "macos")]
 mod raw {
     use objc2::rc::{Retained, autoreleasepool};
-    use objc2::runtime::{NSObject, ProtocolObject};
+    use objc2::runtime::ProtocolObject;
     use objc2_foundation::NSString;
     use objc2_metal::{
         MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction,
         MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
         MTLRenderPipelineState, MTLStoreAction, MTLTexture,
     };
-    use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer};
+    use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
     use std::collections::VecDeque;
     use std::sync::{Arc, Mutex};
     use wgpu::hal::api::Metal;
@@ -1524,28 +1524,6 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
             .map_err(|e| e.localizedDescription().to_string())
     }
 
-    /// The layer's window is covered or on no screen: its drawables are
-    /// not given back, and the next one would be waited for. As wgpu-hal's
-    /// acquire checks (gfx-rs/wgpu#8309).
-    fn occluded(layer: &CAMetalLayer) -> bool {
-        const VISIBLE: usize = 1 << 1;
-        let mut current: Option<Retained<CALayer>> = Some(Retained::into_super(objc2::Message::retain(layer)));
-        while let Some(layer) = current {
-            // SAFETY: plain property reads; the layer's delegate is the
-            // view that hosts it, which has a window.
-            let delegate: Option<Retained<NSObject>> = unsafe { objc2::msg_send![&*layer, delegate] };
-            if let Some(delegate) = delegate {
-                let window: Option<Retained<NSObject>> = unsafe { objc2::msg_send![&*delegate, window] };
-                return window.is_some_and(|window| {
-                    let state: usize = unsafe { objc2::msg_send![&*window, occlusionState] };
-                    state & VISIBLE == 0
-                });
-            }
-            current = layer.superlayer();
-        }
-        false
-    }
-
     impl RawPresent {
         pub(super) fn new(
             device: &wgpu::Device,
@@ -1614,7 +1592,10 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
             while self.copies.front().is_some_and(|(_, commands)| through(commands)) {
                 self.copies.pop_front();
             }
-            if occluded(&self.layer) {
+            // (covered or on no screen, the layer gives no drawable back and
+            // the next one would be waited for; the window's thread says so,
+            // AppKit's state being its to read)
+            if crate::present::main_covered() {
                 return None;
             }
             // (wgpu leaves the wait for a drawable without an end: a second
