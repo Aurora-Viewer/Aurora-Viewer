@@ -944,16 +944,14 @@ pub fn show_shape(ui: &mut egui::Ui, p: &Palette, tool: &mut BuildTool, world: &
 /// A pasted position, "P" from the panel's clipboard and "p" from the
 /// system's alike (LLPanelObject::onPastePos): an object in the world stays
 /// over its region; what we wear keeps its signs, its values being relative
-/// to the attachment point, within reach of it (`set_transform` then clamps a
-/// body attachment's length to MAX_ATTACHMENT_DIST, as sendPosition does).
+/// to the attachment point, a body attachment's within MAX_ATTACHMENT_DIST
+/// of it by length, its direction kept (`clampLength`, as sendPosition does
+/// too). A HUD keeps the panel's ±64 per axis.
 fn pasted_position(world: &World, idx: usize, v: Vec3) -> Vec3 {
     use crate::build::SelectType;
     match crate::build::select_type(world, idx) {
         SelectType::Hud => v.clamp(Vec3::splat(-64.0), Vec3::splat(64.0)),
-        SelectType::Attachment => v.clamp(
-            Vec3::splat(-crate::build::MAX_ATTACHMENT_DIST),
-            Vec3::splat(crate::build::MAX_ATTACHMENT_DIST),
-        ),
+        SelectType::Attachment => v.clamp_length_max(crate::build::MAX_ATTACHMENT_DIST),
         SelectType::World => {
             let (w, h) = world
                 .objects

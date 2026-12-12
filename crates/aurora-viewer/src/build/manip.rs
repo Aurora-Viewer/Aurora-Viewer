@@ -772,9 +772,7 @@ impl Manip {
         // what we wear reads relative to its attachment point, body or HUD,
         // as the Object tab does (getPositionEdit / getRotationEdit)
         let primary = sel.first().and_then(|k| world.objects.index_of(k));
-        let worn = primary
-            .filter(|&i| super::select_type(world, i) != super::SelectType::World)
-            .and_then(|i| super::worn_edit_values(world, i));
+        let worn = primary.and_then(|i| super::worn_edit_values(world, i));
         let values = match mode {
             EditMode::Move => match worn {
                 // LLManipTranslate::renderText: an attachment shows the
