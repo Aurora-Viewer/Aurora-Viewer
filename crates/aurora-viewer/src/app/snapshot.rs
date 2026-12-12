@@ -962,6 +962,7 @@ impl App {
             return Some(profile::Web {
                 profile: server.url.clone(),
                 openid: profile::demo::OPENID.into(),
+                openid_host: profile::demo::SIGN_IN_HOST.into(),
                 user_agent,
             });
         }
@@ -970,6 +971,7 @@ impl App {
         Some(profile::Web {
             profile: profile::profile_url(&base)?,
             openid: self.media.openid.raw()?,
+            openid_host: self.media.openid.cookie()?.domain,
             user_agent,
         })
     }

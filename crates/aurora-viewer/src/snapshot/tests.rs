@@ -717,6 +717,7 @@ fn a_photo_is_posted_to_the_web_profile() {
     let web = profile::Web {
         profile: server.url.clone(),
         openid: profile::demo::OPENID.into(),
+        openid_host: profile::demo::SIGN_IN_HOST.into(),
         user_agent: "test".into(),
     };
     let rgba: Vec<u8> = (0..64 * 48).flat_map(|i| [(i % 256) as u8, 40, 90, 255]).collect();
@@ -732,6 +733,13 @@ fn a_photo_is_posted_to_the_web_profile() {
             ..web.clone()
         };
         assert_eq!(profile::auth_cookie(&stranger).await, Err(profile::Error::NoCookie));
+        // the OpenID cookie kept from the sign-in's host: no session either
+        // (what failed on the grid, #5142)
+        let profile_only = profile::Web {
+            openid_host: "sign-in.invalid".into(),
+            ..web.clone()
+        };
+        assert_eq!(profile::auth_cookie(&profile_only).await, Err(profile::Error::NoCookie));
     });
     let posts = server.posts.lock();
     let post = posts.last().expect("a post");
@@ -751,6 +759,7 @@ fn a_refused_configuration_stops_the_post() {
     let web = profile::Web {
         profile: server.url.clone(),
         openid: profile::demo::OPENID.into(),
+        openid_host: profile::demo::SIGN_IN_HOST.into(),
         user_agent: "test".into(),
     };
     let result = rt.block_on(profile::post(&web, "_my_session=demo-auth", vec![1, 2, 3], "", false));

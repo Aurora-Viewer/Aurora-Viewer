@@ -121,12 +121,41 @@ pub fn profile_url(base: &str) -> Option<String> {
 }
 
 /// What a post needs: the profile's address, the OpenID cookie of the
-/// login (raw, as Firestorm sends it) and the user agent.
+/// login (raw, as Firestorm sends it), the host of the sign-in it belongs
+/// to (the login's `openid_url`) and the user agent.
 #[derive(Clone)]
 pub struct Web {
     pub profile: String,
     pub openid: String,
+    pub openid_host: String,
     pub user_agent: String,
+}
+
+impl Web {
+    /// Whether a step of the web profile's redirects carries the OpenID
+    /// cookie. libcurl 7.54.1, the Second Life viewer's, keeps a Cookie
+    /// header of the request on every host it is redirected to (the
+    /// stripping came with 7.83): the sign-in host, which needs it to
+    /// recognise the login, gets it (#5142). Deliberately stricter: only
+    /// the profile's host and the sign-in's, the two hosts of that chain,
+    /// so that the session cookie never leaves the grid's sites.
+    fn sends_openid_to(&self, url: &Url) -> bool {
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        let profile = Url::parse(&self.profile).ok();
+        host.eq_ignore_ascii_case(&self.openid_host)
+            || profile
+                .as_ref()
+                .and_then(Url::host_str)
+                .is_some_and(|p| p.eq_ignore_ascii_case(host))
+    }
+}
+
+/// Scheme, host and path of an address, for the log: never its query,
+/// which can hold a session's return address.
+fn log_url(url: &Url) -> String {
+    format!("{}://{}{}", url.scheme(), url.host_str().unwrap_or(""), url.path())
 }
 
 /// Where a post stopped (logged; the window says it failed, like
@@ -204,23 +233,26 @@ fn request(
 /// (_httpoprequest.cpp): its cookie engine is on (CURLOPT_COOKIEFILE ""),
 /// so a cookie a step of the chain sets (the web profile's session, set
 /// on the way back from the OpenID sign-in) goes with the next steps;
-/// the OpenID cookie, a header of our own, goes to the profile's origin
-/// only, as libcurl keeps a custom Cookie header from other hosts; and
-/// each step names the one before (CURLOPT_AUTOREFERER). reqwest leaves
-/// its cookie store out of a request that carries a Cookie header, and
-/// drops the cookies a redirect sets without one: hence the loop (#5142).
+/// the OpenID cookie, a header of our own, goes with the steps on the
+/// sign-in's host too (`Web::sends_openid_to`); and each step names the
+/// one before (CURLOPT_AUTOREFERER). reqwest leaves its cookie store out
+/// of a request that carries a Cookie header, and drops a Cookie header
+/// and the cookies a redirect sets on another host: hence the loop
+/// (#5142). The hosts and statuses of the chain are logged, never a
+/// cookie.
 pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
     let http = aurora_proxy::http_client(|b| b.redirect(reqwest::redirect::Policy::none())).map_err(|_| Error::Network)?;
     let first = Url::parse(&web.profile).map_err(|_| Error::Network)?;
     let jar = Jar::default();
-    let (mut url, mut referer) = (first.clone(), None::<Url>);
+    let (mut url, mut referer) = (first, None::<Url>);
+    let mut chain = Vec::new();
     for _ in 0..=MAX_REDIRECTS {
         let mut r = http
             .get(url.clone())
             .header("Accept", "*/*")
             .header("User-Agent", web.user_agent.as_str())
             .timeout(TIMEOUT);
-        if url.origin() == first.origin() {
+        if web.sends_openid_to(&url) {
             r = r.header(COOKIE, web.openid.as_str());
         }
         if let Some(cookies) = jar.cookies(&url) {
@@ -231,6 +263,7 @@ pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
         }
         let response = r.send().await.map_err(|_| Error::Network)?;
         let (status, headers) = (response.status(), response.headers());
+        chain.push(format!("{} {}", status.as_u16(), log_url(&url)));
         jar.set_cookies(&mut headers.get_all(SET_COOKIE).iter(), &url);
         let next = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
             .then(|| headers.get(LOCATION)?.to_str().ok().and_then(|l| url.join(l).ok()))
@@ -239,6 +272,7 @@ pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
             referer = Some(std::mem::replace(&mut url, next));
             continue;
         }
+        log::info!("photo: web profile session: {}", chain.join(" -> "));
         if !status.is_success() {
             log::warn!("photo: web profile: HTTP {}", status.as_u16());
             return Err(Error::NoCookie);
@@ -251,7 +285,7 @@ pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
         }
         return cookie.ok_or(Error::NoCookie);
     }
-    log::warn!("photo: web profile: more than {MAX_REDIRECTS} redirects");
+    log::warn!("photo: web profile: more than {MAX_REDIRECTS} redirects: {}", chain.join(" -> "));
     Err(Error::NoCookie)
 }
 
@@ -271,6 +305,20 @@ pub async fn post(web: &Web, auth: &str, png: Vec<u8>, caption: &str, add_locati
         .await
         .map_err(|_| Error::Network)?;
     if !response.status().is_success() {
+        // where a refusal sends us (a sign-in page: the session was not
+        // accepted), without the query
+        let to = response
+            .headers()
+            .get(LOCATION)
+            .and_then(|l| l.to_str().ok())
+            .and_then(|l| Url::parse(&config_url).ok()?.join(l).ok());
+        if let Some(to) = to {
+            log::warn!(
+                "photo: upload configuration: HTTP {} to {}",
+                response.status().as_u16(),
+                log_url(&to)
+            );
+        }
         return Err(Error::Config(response.status().as_u16()));
     }
     let bytes = response.bytes().await.map_err(|_| Error::Network)?;
