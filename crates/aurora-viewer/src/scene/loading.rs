@@ -56,7 +56,7 @@ use uuid::Uuid;
 
 /// An avatar still loading has what it wears walked every frame, hundreds of
 /// prims and their faces: tens of microseconds, one avatar a chunk. At an
-/// arrival in a busy region (37 avatars at KB, 2026-12-12), walked twice on
+/// arrival in a busy region (41 avatars at KB, 2026-12-12), walked twice on
 /// the main thread, that took 1.1 to 1.7 ms of every frame.
 const LOADING_GRAIN: Grain = Grain { chunk: 1, per_helper: 2 };
 
