@@ -6875,6 +6875,7 @@ impl App {
             Action::Inventory if self.photo_full_frame() => self.photo_inventory_toggle(),
             Action::Inventory => ui::widgets::toggle_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory),
             Action::NewInventoryWindow => self.inventory_ui.open_additional_window(&self.egui_ctx),
+            Action::InventoryDual => self.dual_inventory_shortcut(),
             // The shortcut of Me › Appearance (menu_viewer.xml's "Outfits"),
             // which LLEditEnableCustomizeAvatar (indra/newview/llviewermenu.cpp)
             // greys while RlvActions::canStand refuses: a greyed entry's
