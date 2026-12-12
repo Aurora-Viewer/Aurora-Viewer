@@ -11974,6 +11974,7 @@ search-page = Page { $page }
 search-next-page = Suivant
 search-previous-page = Précédent
 search-no-results = Aucun résultat
+search-results-list = Résultats de recherche
 search-searching = Recherche en cours...
 search-not-found = '{ $text }' introuvable
 search-too-short = Vos termes de recherche étant trop courts, aucune recherche n'a été effectuée.

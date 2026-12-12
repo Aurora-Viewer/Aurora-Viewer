@@ -1082,6 +1082,77 @@ impl SearchUi {
     }
 }
 
+/// A key that moves the selection of a results list (#5902), as
+/// LLScrollListCtrl::handleKeyHere (indra/llui/llscrolllistctrl.cpp) moves
+/// the lists of FSFloaterSearch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ListMove {
+    Up,
+    Down,
+    First,
+    Last,
+}
+
+/// The row a key moves the selection to, in the order shown: the next or
+/// previous one, holding at the ends; with no row selected, Down takes the
+/// first and Up the last (LLScrollListCtrl::selectNextItem, selectPrevItem).
+/// None when it does not move.
+fn moved_row<K: Copy + PartialEq>(order: &[K], selected: Option<K>, by: ListMove) -> Option<K> {
+    let last = order.len().checked_sub(1)?;
+    let at = selected.and_then(|s| order.iter().position(|k| *k == s));
+    let to = match (by, at) {
+        (ListMove::First, _) | (ListMove::Down, None) => 0,
+        (ListMove::Last, _) | (ListMove::Up, None) => last,
+        (ListMove::Down, Some(i)) => (i + 1).min(last),
+        (ListMove::Up, Some(i)) => i.saturating_sub(1),
+    };
+    (Some(to) != at).then(|| order[to])
+}
+
+/// The keyboard of a results list, both styles: a click in the list gives it
+/// the keys (`focus_results`; `area` is registered before the rows, which
+/// keep their clicks), and while it holds them Up, Down, Home and End move
+/// its selection, not egui's focus between widgets. The search field keeps
+/// its arrows.
+fn results_keys(ui: &mut egui::Ui, id: egui::Id, area: Rect) -> Option<ListMove> {
+    let list = ui.interact(area, id, Sense::click());
+    list.widget_info(|| egui::WidgetInfo::labeled(egui::Role::List, true, aurora_i18n::tr!("search-results-list")));
+    if list.clicked() {
+        focus_results(ui, id);
+    }
+    if !ui.memory(|m| m.has_focus(id)) || ui.ctx().text_edit_focused() || egui::Popup::is_any_open(ui.ctx()) {
+        return None;
+    }
+    ui.memory_mut(|m| {
+        m.set_focus_lock_filter(
+            id,
+            egui::EventFilter {
+                vertical_arrows: true,
+                ..Default::default()
+            },
+        );
+    });
+    ui.input_mut(|i| {
+        let mut key = |k| i.consume_key(egui::Modifiers::NONE, k);
+        if key(egui::Key::ArrowDown) {
+            Some(ListMove::Down)
+        } else if key(egui::Key::ArrowUp) {
+            Some(ListMove::Up)
+        } else if key(egui::Key::Home) {
+            Some(ListMove::First)
+        } else if key(egui::Key::End) {
+            Some(ListMove::Last)
+        } else {
+            None
+        }
+    })
+}
+
+/// A row of the list was clicked: the list takes the keys.
+fn focus_results(ui: &egui::Ui, id: egui::Id) {
+    ui.memory_mut(|m| m.request_focus(id));
+}
+
 /// The result list: sortable headers, rows, then the count and the page
 /// buttons.
 fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<SearchAction>) {
@@ -1144,6 +1215,17 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
     let footer_h = 30.0;
     let rows_h = (ui.available_height() - footer_h).max(60.0);
     let rows = list.sorted();
+    // the arrows move the selection like a click, and bring the row in view
+    let keys_id = ui.scope_id().with(("search-rows-keys", tab.index()));
+    let area = Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), rows_h));
+    let moved = results_keys(ui, keys_id, area).and_then(|by| {
+        let order: Vec<Key> = rows.iter().map(|r| r.key).collect();
+        moved_row(&order, list.selected, by)
+    });
+    if let Some(key) = moved {
+        actions.push(SearchAction::Select(tab, key));
+    }
+    let shown_selected = moved.or(list.selected);
     let out = egui::ScrollArea::vertical()
         .id_salt(("search-rows", tab.index()))
         .auto_shrink([false, false])
@@ -1160,11 +1242,14 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
             }
             for row in &rows {
                 let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 22.0), Sense::click());
-                widgets::reveal_search_selection(ui, &resp, list.selected == Some(row.key));
+                widgets::reveal_search_selection(ui, &resp, shown_selected == Some(row.key));
+                if moved == Some(row.key) {
+                    resp.scroll_to_me(None);
+                }
                 if !ui.is_rect_visible(rect) {
                     continue;
                 }
-                let selected = list.selected == Some(row.key);
+                let selected = shown_selected == Some(row.key);
                 if selected {
                     ui.painter().rect_filled(rect, radius, p.violet.gamma_multiply(0.30));
                 } else if resp.hovered() {
@@ -1173,8 +1258,11 @@ fn results(ui: &mut egui::Ui, c: &mut Ctx, list: &List, actions: &mut Vec<Search
                 let cut = paint_row(ui, p, row, &cells(rect), &font);
                 let resp = if cut { resp.on_hover_text(&row.name) } else { resp };
                 let resp = place_drag_source(resp, c, tab, row);
-                if resp.clicked() && !selected {
-                    actions.push(SearchAction::Select(tab, row.key));
+                if resp.clicked() {
+                    focus_results(ui, keys_id);
+                    if !selected {
+                        actions.push(SearchAction::Select(tab, row.key));
+                    }
                 }
                 if let (Tab::People, Key::Id(id)) = (tab, row.key) {
                     // LLAvatarActions::showProfile on a double click;
@@ -1280,6 +1368,25 @@ fn paint_row(ui: &egui::Ui, p: &Palette, row: &Row, cells: &[Rect], font: &egui:
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #5902: LLScrollListCtrl's keys over the rows shown.
+    #[test]
+    fn the_arrows_step_through_the_results_and_hold_at_the_ends() {
+        let rows = ['a', 'b', 'c'];
+        let step = |selected, by| moved_row(&rows, selected, by);
+        assert_eq!(step(None, ListMove::Down), Some('a'));
+        assert_eq!(step(None, ListMove::Up), Some('c'));
+        assert_eq!(step(Some('a'), ListMove::Down), Some('b'));
+        assert_eq!(step(Some('b'), ListMove::Up), Some('a'));
+        assert_eq!(step(Some('a'), ListMove::Up), None, "the first row holds");
+        assert_eq!(step(Some('c'), ListMove::Down), None, "the last row holds");
+        assert_eq!(step(Some('b'), ListMove::First), Some('a'));
+        assert_eq!(step(Some('b'), ListMove::Last), Some('c'));
+        assert_eq!(step(Some('c'), ListMove::Last), None);
+        // a selection no longer listed starts again from an end
+        assert_eq!(step(Some('z'), ListMove::Down), Some('a'));
+        assert_eq!(moved_row::<char>(&[], None, ListMove::Down), None);
+    }
 
     #[test]
     fn the_form_builds_the_request_of_its_tab() {

@@ -225,6 +225,7 @@ fn status(classic: bool) -> StatusInfo<'static> {
         graphics_saved: Vec::new(),
         fps_cap: true,
         fps_limit: 120,
+        fps_target: Some(120.0),
         camera_preset: Default::default(),
         interface_hidden: false,
         interface_keys: String::new(),
