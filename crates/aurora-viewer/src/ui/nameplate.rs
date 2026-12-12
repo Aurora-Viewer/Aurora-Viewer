@@ -31,6 +31,7 @@ use uuid::Uuid;
 
 pub(crate) mod aurora;
 pub(crate) mod combo;
+pub(crate) mod declutter;
 mod fidget;
 mod linden;
 pub(crate) mod mark;
@@ -877,6 +878,10 @@ struct Entry {
     seen: f64,
     /// Its geometry, kept while its state does not change.
     cache: paint::Cache,
+    /// Its size at rest, neither grown by the pointer nor between two
+    /// levels: the size it pushes the others with (`declutter`), so a
+    /// plate under the pointer grows over them without moving them.
+    steady: Option<Vec2>,
 }
 
 /// At most `PICTURES_PER_SECOND` new pictures a second.
@@ -956,6 +961,11 @@ fn grows(from: Level, to: Level) -> bool {
 impl Plates {
     /// A click on `id`'s plate at `now`, for the click combo: counted,
     /// and the plate pressed in. None when it has no plate on screen.
+    /// `id`'s plate size at rest, as last drawn (`Entry::steady`).
+    pub fn steady_size(&self, id: Uuid) -> Option<Vec2> {
+        self.entries.get(&id)?.steady
+    }
+
     pub fn click(&mut self, id: Uuid, now: f64) -> Option<combo::Hit> {
         let entry = self.entries.get_mut(&id)?;
         let total = self.tally.add(id, now);
@@ -1016,7 +1026,11 @@ impl Plates {
         }
         let mut waiting = std::mem::take(&mut self.waiting);
         waiting.clear();
-        for ((tag, glass), level) in tags.iter().zip(glass.iter().copied()).zip(levels.iter().copied()) {
+        // the plate under the pointer comes to the front, whatever its
+        // distance: drawn last, over the plates it grows on
+        let front = hover.and_then(|id| tags.iter().position(|t| t.id == id));
+        for i in (0..tags.len()).filter(|&i| Some(i) != front).chain(front) {
+            let (tag, glass, level) = (&tags[i], glass[i], levels[i]);
             let entry = self.entries.entry(tag.id).or_insert_with(|| Entry {
                 level,
                 from: level,
@@ -1031,6 +1045,7 @@ impl Plates {
                 picture_asked: false,
                 seen: now,
                 cache: paint::Cache::default(),
+                steady: None,
             });
             let dt = (now - entry.seen).clamp(0.0, 0.25) as f32;
             entry.seen = now;
@@ -1104,6 +1119,9 @@ impl Plates {
             };
             aurora_render::world_label_at(painter.ctx(), Some(tag.at));
             let (rect, surface, slot) = paint::plate(&env, tag, &state, &mut entry.cache);
+            if progress >= 1.0 && !(hovered && self.expand_on_hover) {
+                entry.steady = Some(rect.size());
+            }
             placed(tag.id, rect, tag.at, slot);
             if self.click_combo && entry.combo.busy(now) {
                 combo::paint(&env, surface, &entry.combo, self.tally.get(tag.id), tag.fade, self.still);
