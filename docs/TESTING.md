@@ -8028,6 +8028,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CONV=aurora[:flag…]` | Conversations in Aurora's workspace (column, head, grouped messages, members, calls), roomy or compact |
 | `AURORA_DEMO_LURE=<case>` | Teleport offers and requests received |
 | `AURORA_DEMO_MATURITY=agree\|disagree\|fail` | Maturity rating changed, the server's answer |
+| `AURORA_DEMO_ACCESS=general\|moderate` | The demo account's content access, so every rating-limited window shows a restricted account |
 | `AURORA_DEMO_TELEPORT_ACCESS=entry\|region\|lure[:accept]` | A teleport refused for its content rating, and its prompt |
 | `AURORA_DEMO_HOME=<outcome>[:set]` | World › Set Home to Here and the region's answer |
 | `AURORA_DEMO_USERINFO=hidden\|liaison\|opensim\|fail\|savefail` | Preferences › Privacy › Visibility, the account settings the grid keeps |
@@ -10624,7 +10625,10 @@ failure. Grid validation and any paid upload are performed by the human.
   GIF button, only the emoji one. `net`: the real services, with the keys
   entered in Preferences › Chat › GIFs (the button shows once one is
   entered); network needed, and a free test key allows about 100 requests
-  an hour. Capture at frame 900 or later.
+  an hour. The content filter never goes above the account's content access
+  (#5835): with `AURORA_DEMO_ACCESS=general` it stays Strict and the
+  Preferences grey out Moderate and Relaxed, a note saying why; `moderate`
+  greys out Relaxed only. Capture at frame 900 or later.
 - **`AURORA_DEMO_CONV_SELECT=all|part`**: the Conversations window open on
   the local chat with a selection made as soon as its lines are drawn: `all`
   as Ctrl+A (every line, out of sight included), `part` from the middle of
@@ -11749,6 +11753,16 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   Adult" and the notification list shows "Maturity rating not changed".
   `fail`: the request fails, the same notice at once. A teleport asked
   meanwhile waits for the answer and is dropped on a failure.
+- **`AURORA_DEMO_ACCESS=general|moderate`**: the demo account's content
+  ceiling and preference (`agent_access_max` / `agent_region_access` of the
+  login reply), which is adult otherwise and what `AURORA_DEMO_LURE` asks
+  for; it takes precedence over a lure scenario. With
+  `general` the GIF filter of Preferences › Chat stays Strict, Moderate and
+  Relaxed greyed with the note under them (#5835); `moderate` greys out
+  Relaxed only. The same account shows `AURORA_DEMO_PLACES`'s badges, the
+  search's rating boxes and the teleport prompts of a restricted account.
+  Combine with `AURORA_DEMO_OPTIONS=gifs` for the greyed filter (Chat ›
+  GIFs), or `AURORA_DEMO_GIFS=1` for the picker itself.
 - **`AURORA_DEMO_TELEPORT_ACCESS=entry|region|lure[:accept]`**: the demo account's
   preference is set to "General" and the demo's neighbouring regions are
   adult. At frame 700 the viewer teleports to the eastern neighbour, which
