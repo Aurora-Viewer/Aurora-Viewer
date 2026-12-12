@@ -4089,9 +4089,10 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
                 ui.horizontal(|ui| {
                     if object {
                         let (rect, cube) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), egui::Sense::click());
-                        line_object_sender(cube, p, world, line, env.menu);
                         let (glyph, tint) = object_row::object_glyph(line, p, super::colors::sender_color(line));
-                        if let Some(t) = env.icons.get(glyph) {
+                        let shown = object_row::paint_wearer(ui.painter(), world, line, env.pics, env.wanted, rect, 1.0);
+                        line_object_picture(cube, p, world, line, env.menu, shown);
+                        if !shown && let Some(t) = env.icons.get(glyph) {
                             ui.painter().image(
                                 t.id(),
                                 rect.shrink(2.0),
@@ -5328,6 +5329,7 @@ pub fn conversations_in_sight(ctx: &egui::Context, st: &ChatUi, main_open: bool)
 fn bubble_sender(
     painter: &egui::Painter,
     p: &Palette,
+    world: &World,
     pics: &HashMap<uuid::Uuid, egui::TextureHandle>,
     wanted_pics: &mut HashSet<uuid::Uuid>,
     r: egui::Rect,
@@ -5339,7 +5341,9 @@ fn bubble_sender(
     match who {
         Sender::Object => {
             let (glyph, tint) = object_row::object_glyph(line, p, super::colors::sender_color(line));
-            if let Some(t) = super::icons::global(glyph) {
+            if !object_row::paint_wearer(painter, world, line, pics, wanted_pics, r, alpha)
+                && let Some(t) = super::icons::global(glyph)
+            {
                 painter.image(t.id(), r.shrink(1.0), uv, tint.gamma_multiply(alpha));
             }
         }
@@ -5813,7 +5817,7 @@ pub fn toasts(
                         // at the left of the name, whatever its direction
                         let c = visual.left_edge(name.clone().unwrap_or(at..at)).translate(rect.min.to_vec2());
                         let r = egui::Rect::from_center_size(egui::pos2(c.min.x - 2.0 - side * 0.5, c.center().y), egui::vec2(side, side));
-                        bubble_sender(painter, p, pics, wanted_pics, r, &who, line, shown);
+                        bubble_sender(painter, p, world, pics, wanted_pics, r, &who, line, shown);
                     }
                     // the islands' pills: the sender's name acts like the
                     // conversations' (the Legacy Viewer's toast links it)
@@ -6016,7 +6020,7 @@ fn bubble_sender_link(ctx: &egui::Context, p: &Palette, world: &World, k: usize,
                         super::profile::request_open_in(ui.ctx(), line_names(world, &line.kind), id);
                     }
                 }
-                SenderLink::Object(_) => object_sender(&resp, p, world, line),
+                SenderLink::Object(_) => object_sender(&resp, p, world, line, None),
             }
         });
 }
@@ -6077,26 +6081,50 @@ pub(super) fn sender_menu(ui: &mut egui::Ui, p: &Palette, world: &World, id: uui
 /// An object's name in a line: a click inspects it, a right click offers
 /// to inspect or to ignore it (the Legacy Viewer's objectim link of the name,
 /// LLViewerChat::getSenderSLURL).
-fn object_sender(resp: &egui::Response, p: &Palette, world: &World, line: &crate::world::ChatLine) {
+fn object_sender(resp: &egui::Response, p: &Palette, world: &World, line: &crate::world::ChatLine, owner: Option<uuid::Uuid>) {
     super::menu::context_menu(resp, p, |ui| object_menu(ui, p, world, line));
     if resp.clicked() {
-        super::context::request(&resp.ctx, object_inspect(world, line));
+        open_object_sender(&resp.ctx, world, line, owner);
+    }
+}
+
+/// A click on an object's sender: its owner's profile from the owner's
+/// picture (`object_row::paint_wearer`), the object's inspector otherwise.
+fn open_object_sender(ctx: &egui::Context, world: &World, line: &crate::world::ChatLine, owner: Option<uuid::Uuid>) {
+    match owner {
+        Some(owner) => super::profile::request_open(ctx, owner),
+        None => super::context::request(ctx, object_inspect(world, line)),
     }
 }
 
 /// The name or the cube of a full-size line from an object: `object_sender`,
 /// in the transcript's own menu where it has one.
 pub(super) fn line_object_sender(r: egui::Response, p: &Palette, world: &World, line: &crate::world::ChatLine, menu: Option<egui::Id>) {
+    line_object_picture(r, p, world, line, menu, false);
+}
+
+/// The cube of a full-size line from an object, or its owner's picture in
+/// its place (`shown`, from `object_row::paint_wearer`): the same menu, but
+/// a click on the picture opens the owner's profile.
+pub(super) fn line_object_picture(
+    r: egui::Response,
+    p: &Palette,
+    world: &World,
+    line: &crate::world::ChatLine,
+    menu: Option<egui::Id>,
+    shown: bool,
+) {
+    let owner = shown.then(|| object_row::wearer(world, line)).flatten();
     let Some(id) = line_object(line) else { return };
     line_menu::demo_mark_object(&r);
     let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if let Some(menu) = menu {
         line_menu::sender(&r, menu, id, line);
         if r.clicked() {
-            super::context::request(&r.ctx, object_inspect(world, line));
+            open_object_sender(&r.ctx, world, line, owner);
         }
     } else {
-        object_sender(&r, p, world, line);
+        object_sender(&r, p, world, line, owner);
     }
 }
 
@@ -9229,5 +9257,115 @@ mod tests {
         }
         world.clear_nearby_chat();
         assert!(world.chat_objects.is_empty());
+    }
+
+    /// The owner's picture standing for a worn object's cube opens the
+    /// owner's profile in every chat style; the object stays one right
+    /// click away (its name still inspects it).
+    #[test]
+    fn a_worn_objects_picture_opens_its_owners_profile_in_every_chat_style() {
+        use crate::ui::widgets::elide_tests::Frames;
+        use aurora_net::{ChatMessage, ChatSourceType, ChatType, NetEvent};
+        let mut world = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let gag = uuid::Uuid::from_u128(2020);
+        let owner = uuid::Uuid::from_u128(2021);
+        world.apply(NetEvent::Chat(ChatMessage {
+            from_name: "Their Gag".into(),
+            source_id: gag,
+            owner_id: owner,
+            source_type: ChatSourceType::Object,
+            chat_type: ChatType::Normal,
+            region: world.main_region,
+            position: glam::Vec3::new(32.0, 64.0, 28.0),
+            message: "mmph".into(),
+        }));
+        world.worn_speakers.insert(gag, owner);
+        let line = world.chat.back().unwrap().clone();
+        let icons = crate::ui::icons::Icons::default();
+        // the compact rows of a thread (1) show no picture, cube or owner
+        for renderer in [0, 2, 3, 4] {
+            let mut frames = Frames::new();
+            crate::theme::Theme::default().apply(&frames.ctx, 1.0);
+            let p = crate::theme::Theme::default().palette();
+            let picture = frames
+                .ctx
+                .load_texture("owner", egui::ColorImage::filled([4, 4], egui::Color32::RED), Default::default());
+            let pics = HashMap::from([(owner, picture.clone())]);
+            let mut emoji = crate::ui::emoji::Emoji::load();
+            let (mut names, mut wanted) = (HashSet::new(), HashSet::new());
+            let mut draw = |ui: &mut egui::Ui| {
+                let mut env = LineEnv {
+                    p: &p,
+                    icons: &icons,
+                    emoji: &mut emoji,
+                    pics: &pics,
+                    world: &world,
+                    names: NameScope::World,
+                    want_names: &mut names,
+                    wanted: &mut wanted,
+                    own_name: "Self",
+                    plain_history: false,
+                    compact_automated: renderer == 4,
+                    compact_notices: false,
+                    usernames: true,
+                    menu: None,
+                    bubbles: (renderer == 2).then_some(true),
+                    previews: None,
+                    moderators: None,
+                };
+                let look = view::Look {
+                    header: true,
+                    first: true,
+                    tail: true,
+                    ..Default::default()
+                };
+                if matches!(renderer, 0 | 1 | 4) {
+                    let mut out = Vec::new();
+                    let mut thread = thread::Thread {
+                        compact: renderer == 1,
+                        times: false,
+                        moderators: None,
+                        me: &[],
+                        out: &mut out,
+                    };
+                    thread::draw(ui, &mut env, &mut thread, &line, look, None, true);
+                } else {
+                    draw_line(ui, &mut env, &line, look, None);
+                }
+            };
+            frames.run(vec![], &mut draw);
+            let at = frames
+                .shapes(vec![], &mut draw)
+                .iter()
+                .find_map(|s| match s {
+                    egui::Shape::Mesh(m) if m.texture_id == picture.id() => Some(m.calc_bounds().center()),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("renderer {renderer}: the owner's picture is drawn"));
+            for pressed in [true, false] {
+                frames.run(
+                    vec![
+                        egui::Event::PointerMoved(at),
+                        egui::Event::PointerButton {
+                            pos: at,
+                            button: egui::PointerButton::Primary,
+                            pressed,
+                            modifiers: Default::default(),
+                        },
+                    ],
+                    &mut draw,
+                );
+            }
+            assert_eq!(
+                crate::ui::profile::take_open_request(&frames.ctx),
+                Some(owner),
+                "renderer {renderer}"
+            );
+            let actions = crate::ui::context::take_requests(&frames.ctx);
+            assert!(actions.is_empty(), "renderer {renderer}: {actions:?}");
+        }
     }
 }
