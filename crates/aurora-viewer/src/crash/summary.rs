@@ -672,6 +672,10 @@ const STATE_ROWS: &[(&str, &str)] = &[
     ("card_used_mb", "Card memory in use by all programs (MB)"),
     ("card_others_mb", "Card memory in use by other programs (MB)"),
     ("loading", "Still loading (textures in flight / awaiting upload / geometry)"),
+    (
+        "web_pages",
+        "Web page plugins running (count / seconds since the newest and the oldest started)",
+    ),
 ];
 
 /// Loader enumeration reports installed layers, not which layer was active
@@ -2209,7 +2213,7 @@ mod tests {
         std::fs::write(dir.join("vulkan-layers.txt"), "VK_LAYER_OBS_HOOK,VK_LAYER_NV_optimus\n").unwrap();
         std::fs::write(
             dir.join("alive.txt"),
-            "tick=1098\nresponsive=1075\nram_mb=5120\nprivate_mb=7300\npc_ram_mb=210/16384\npc_commit_mb=24500/24576\nscreen=world\nfps=0.4\nwindow=1920x1080\npreset=high\nvram_mb=5800/6000\nvram_headroom_60s_mb=-512\ntexture_pressure=7/7\nobjects=4200\nswapchain_10s=37\nregion_name=Private Place\neffects=shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100,draw192\nwindow_state=background\ngpu_ms=12.5\ngpu_peak_ms=2400.0\ngpu_peak_pass=effects\nuploads=12/34.5\nsession_s=45\nregion_s=20\nloading=12/3/40\ngpu_peak_ao_contact=20.5/2100.0\nlayers=VK_LAYER_OLD_NOTE\nloss_reason=unknown\nloss_cause=device-lost\nloss_seen_by=callback\nstall_ms=2300\nother_viewers=2/1\ncard_used_mb=6100\ncard_others_mb=3200\nlayers_note=/home/someone\n",
+            "tick=1098\nresponsive=1075\nram_mb=5120\nprivate_mb=7300\npc_ram_mb=210/16384\npc_commit_mb=24500/24576\nscreen=world\nfps=0.4\nwindow=1920x1080\npreset=high\nvram_mb=5800/6000\nvram_headroom_60s_mb=-512\ntexture_pressure=7/7\nobjects=4200\nswapchain_10s=37\nregion_name=Private Place\neffects=shadows3,contact-shadows,ao-gtao2,aa-smaa,scale100,draw192\nwindow_state=background\ngpu_ms=12.5\ngpu_peak_ms=2400.0\ngpu_peak_pass=effects\nuploads=12/34.5\nsession_s=45\nregion_s=20\nloading=12/3/40\ngpu_peak_ao_contact=20.5/2100.0\nlayers=VK_LAYER_OLD_NOTE\nloss_reason=unknown\nloss_cause=device-lost\nloss_seen_by=callback\nstall_ms=2300\nother_viewers=2/1\ncard_used_mb=6100\ncard_others_mb=3200\nweb_pages=2/12/185\nlayers_note=/home/someone\n",
         )
         .unwrap();
         let summary = build_at(&record, &dir, Some(10));
@@ -2244,6 +2248,7 @@ mod tests {
             "| Other Aurora viewers on this card (count / in front) | 2/1 |",
             "| Card memory in use by all programs (MB) | 6100 |",
             "| Card memory in use by other programs (MB) | 3200 |",
+            "| Web page plugins running (count / seconds since the newest and the oldest started) | 2/12/185 |",
         ] {
             assert!(body.contains(expected), "missing {expected:?} in\n{body}");
         }
@@ -2520,13 +2525,13 @@ mod tests {
         // the last state is the recovery's: the safe graphics after a second loss
         std::fs::write(
             dir.join("alive.txt"),
-            "tick=1098\nscreen=world\npreset=potato\neffects=scale100,draw64\nsession_s=900\nloss_cause=device-lost\n",
+            "tick=1098\nscreen=world\npreset=potato\neffects=scale100,draw64\nsession_s=900\nloss_cause=device-lost\nweb_pages=0\n",
         )
         .unwrap();
         // the loss that began the run, on the graphics the user chose
         std::fs::write(
             dir.join(super::super::STATE_AT_LOSS),
-            "screen=world\npreset=high\neffects=shadows3,contact-shadows,scale100,draw192\nsession_s=600\n",
+            "screen=world\npreset=high\neffects=shadows3,contact-shadows,scale100,draw192\nsession_s=600\nweb_pages=1/181/181\n",
         )
         .unwrap();
         let body = build_at(&record, &dir, None).body;
@@ -2537,6 +2542,10 @@ mod tests {
             at_loss.contains("| Effects on (graphics switches) | shadows3,contact-shadows,scale100,draw192 |"),
             "{body}"
         );
+        // the web page that had started 181 s before the loss, ended since
+        let web = "| Web page plugins running (count / seconds since the newest and the oldest started) |";
+        assert!(body.contains(&format!("{web} 0 |")), "{body}");
+        assert!(at_loss.contains(&format!("{web} 1/181/181 |")), "{body}");
         // only what differs: the screen was the same
         assert!(!at_loss.contains("| Screen |"), "{body}");
         let risk = body.lines().find(|l| l.starts_with("| Risk factors |")).expect("risk row");

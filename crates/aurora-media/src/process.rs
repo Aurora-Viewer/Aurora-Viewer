@@ -27,6 +27,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::net::{Ipv4Addr, SocketAddrV4, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub const CLASS_INTERNAL: &str = "internal";
@@ -43,6 +45,73 @@ const EXIT_TIMEOUT: Duration = Duration::from_secs(14);
 const INPUT_BUDGET: usize = 256 * 1024;
 /// Size of one socket read.
 const READ_CHUNK: usize = 16 * 1024;
+
+/// The web page plugins (`media_plugin_cef`) whose process runs, by id, with
+/// when each was launched: the crash report says how many ran and how long
+/// ago the newest and the oldest started. Each starts its own Chromium, with
+/// a fresh profile, whose GPU work at a set time after its start (a GPU
+/// check of its own) shows only against that time.
+static WEB_PAGES: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
+static WEB_PAGE_ID: AtomicU64 = AtomicU64::new(0);
+
+/// A web page plugin's process counted in [`WEB_PAGES`] while this lives:
+/// dropped when the process ends, is killed or the plugin is dropped.
+struct WebPageRunning(u64);
+
+impl WebPageRunning {
+    fn start(now: Instant) -> Self {
+        let id = WEB_PAGE_ID.fetch_add(1, Ordering::Relaxed);
+        WEB_PAGES.lock().unwrap_or_else(PoisonError::into_inner).push((id, now));
+        WebPageRunning(id)
+    }
+}
+
+impl Drop for WebPageRunning {
+    fn drop(&mut self) {
+        WEB_PAGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| *id != self.0);
+    }
+}
+
+/// The web page plugins running at `now`: how many, and the seconds since
+/// the newest and since the oldest of them started (0 and 0 with none).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebPages {
+    pub running: usize,
+    pub newest_s: u64,
+    pub oldest_s: u64,
+}
+
+impl WebPages {
+    pub fn now(now: Instant) -> WebPages {
+        let starts: Vec<Instant> = WEB_PAGES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .map(|(_, at)| *at)
+            .collect();
+        Self::of(&starts, now)
+    }
+
+    fn of(starts: &[Instant], now: Instant) -> WebPages {
+        let ages = starts.iter().map(|at| now.saturating_duration_since(*at).as_secs());
+        WebPages {
+            running: starts.len(),
+            newest_s: ages.clone().min().unwrap_or(0),
+            oldest_s: ages.max().unwrap_or(0),
+        }
+    }
+}
+
+/// The web page plugin, whatever the system names its library
+/// (`libmedia_plugin_cef.so`, `media_plugin_cef.dll`, `media_plugin_cef.dylib`).
+fn is_web_page_plugin(plugin_file: &Path) -> bool {
+    plugin_file
+        .file_stem()
+        .is_some_and(|stem| stem.to_string_lossy().trim_start_matches("lib") == "media_plugin_cef")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcState {
@@ -78,6 +147,8 @@ pub struct PluginProcess {
     exit_deadline: Option<Instant>,
     pub plugin_version: String,
     pub cpu_usage: f64,
+    /// Counts the process in [`WEB_PAGES`] while it runs (web pages only).
+    web_page: Option<WebPageRunning>,
 }
 
 impl PluginProcess {
@@ -113,6 +184,7 @@ impl PluginProcess {
             }
         }
         let child = cmd.spawn()?;
+        let web_page = is_web_page_plugin(plugin_file).then(|| WebPageRunning::start(Instant::now()));
         log::info!(
             "media: launched {} (port {port}) for {}",
             launcher.display(),
@@ -138,6 +210,7 @@ impl PluginProcess {
             exit_deadline: None,
             plugin_version: String::new(),
             cpu_usage: 0.0,
+            web_page,
         })
     }
 
@@ -167,6 +240,7 @@ impl PluginProcess {
         self.state = ProcState::Error(why);
         self.stream = None;
         self.listener = None;
+        self.web_page = None;
         if let Some(mut c) = self.child.take() {
             // Killing returns at once; waiting for the end does not when the
             // process is stuck in a driver (160 s in #3464), so the wait runs
@@ -249,6 +323,7 @@ impl PluginProcess {
             Some(Ok(Some(status))) => {
                 log::info!("media: plugin process exited ({status})");
                 self.child = None;
+                self.web_page = None;
                 true
             }
             Some(Ok(None)) => false,
@@ -713,8 +788,68 @@ mod tests {
             exit_deadline: None,
             plugin_version: String::new(),
             cpu_usage: 0.0,
+            web_page: None,
         };
         (process, plugin)
+    }
+
+    #[test]
+    fn web_pages_give_their_count_and_the_newest_and_oldest_ages() {
+        let now = Instant::now() + Duration::from_secs(1000);
+        assert_eq!(WebPages::of(&[], now), WebPages::default());
+        let starts = [
+            now - Duration::from_secs(185),
+            now - Duration::from_millis(12_400),
+            now - Duration::from_secs(900),
+        ];
+        assert_eq!(
+            WebPages::of(&starts, now),
+            WebPages {
+                running: 3,
+                newest_s: 12,
+                oldest_s: 900
+            }
+        );
+        // a start noted after `now` (another thread) counts as just started
+        assert_eq!(WebPages::of(&[now + Duration::from_secs(1)], now).newest_s, 0);
+    }
+
+    #[test]
+    fn a_web_page_counts_while_its_process_runs() {
+        let listed = |id: u64| {
+            WEB_PAGES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|(i, _)| *i == id)
+        };
+        let page = WebPageRunning::start(Instant::now());
+        let id = page.0;
+        assert!(listed(id));
+        let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
+        process.web_page = Some(page);
+        process.fail("test".into());
+        assert!(!listed(id), "a failed plugin's process is killed");
+        let page = WebPageRunning::start(Instant::now());
+        let id = page.0;
+        let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
+        process.web_page = Some(page);
+        drop(process);
+        assert!(!listed(id), "a dropped plugin is ended");
+    }
+
+    #[test]
+    fn only_the_web_page_plugin_is_counted() {
+        for web in ["libmedia_plugin_cef.so", "media_plugin_cef.dll", "media_plugin_cef.dylib"] {
+            assert!(is_web_page_plugin(Path::new(web)), "{web}");
+        }
+        for other in [
+            "libmedia_plugin_gstreamer.so",
+            "media_plugin_libvlc.dll",
+            "media_plugin_cef_extra.dll",
+        ] {
+            assert!(!is_web_page_plugin(Path::new(other)), "{other}");
+        }
     }
 
     /// `count` media messages numbered from 0, each ended by its `\0`.
