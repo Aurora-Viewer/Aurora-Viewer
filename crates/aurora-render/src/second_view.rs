@@ -274,8 +274,9 @@ pub(crate) fn packet(main: &FramePacket, job: &SecondViewJob) -> FramePacket {
             height,
             vsync: main.surface.vsync,
             fg_allowed: main.surface.fg_allowed,
-            // its own window: 0 x 0 is minimised, as the main window
-            minimised: width == 0 || height == 0,
+            // a texture shown in the interface, never a swapchain: never
+            // minimised (and never 0 x 0 here, `second_view_packet`)
+            minimised: false,
         },
         settings: picture_settings(main.settings),
         hover: None,
