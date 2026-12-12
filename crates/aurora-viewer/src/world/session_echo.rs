@@ -23,10 +23,21 @@
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
-/// How far apart the two copies of one message may arrive. The copies seen
-/// on the grid came within the same second or so; 10 s leaves room for a
-/// slow event queue poll without merging a resident's later repeat.
-pub const WINDOW: Duration = Duration::from_secs(10);
+/// How far apart the two copies of one message may arrive: 60 s.
+///
+/// On the grid (one session, 5 copies) the invitation came 0.2 s to 7.6 s
+/// after its IM_SESSION_SEND, through a slow event queue poll. The minute
+/// is the delivery delay Aurora already allows when it pairs a live message
+/// with its other copy in the Chat Service history (`MAX_DELIVERY_DELAY` in
+/// `chat_log/service/merge.rs`, from the Second Life viewer 26.5's
+/// LLChatServiceHistory). That is a precedent for how late the grid
+/// delivers one message, not the same rule: here two live copies are
+/// matched.
+///
+/// The one thing it costs: a resident's genuine repeat is hidden only if the
+/// grid sent the first by invitation and the repeat as IM_SESSION_SEND
+/// within the minute. A repeat by the same path is always kept.
+pub const WINDOW: Duration = Duration::from_secs(60);
 
 /// The path a session message came by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -167,7 +178,7 @@ mod tests {
         for i in 0..1000u64 {
             e.arrive(Path::Im, TESS, &format!("line {i}"), t + Duration::from_secs(i));
         }
-        assert_eq!(e.recent.len(), WINDOW.as_secs() as usize + 1, "the last 10 s, both ends included");
+        assert_eq!(e.recent.len(), WINDOW.as_secs() as usize + 1, "the last minute, both ends included");
         e.arrive(Path::Im, ROB, "later", t + Duration::from_secs(5000));
         assert_eq!(e.recent.len(), 1);
     }
@@ -189,5 +200,40 @@ mod tests {
         let mut e = Echoes::default();
         assert_eq!(e.arrive(Path::Invitation, TESS, "hi", t), None);
         assert!(e.arrive(Path::Im, TESS, "hi", t + WINDOW).is_some(), "at the window's edge");
+    }
+
+    /// The window is the Chat Service merge's delivery delay, a minute; the
+    /// gaps measured on the grid (0.2 s to 7.6 s) are well inside it.
+    #[test]
+    fn the_window_is_a_minute_and_holds_the_gaps_seen_on_the_grid() {
+        assert_eq!(WINDOW, Duration::from_secs(60));
+        let t = Instant::now();
+        for gap_ms in [222, 422, 3_800, 6_734, 7_600, 59_999] {
+            let mut e = Echoes::default();
+            assert_eq!(e.arrive(Path::Im, TESS, "hello", t), None);
+            let echo = e.arrive(Path::Invitation, TESS, "hello", t + Duration::from_millis(gap_ms));
+            assert_eq!(
+                echo,
+                Some(Echo {
+                    first: Path::Im,
+                    gap: Duration::from_millis(gap_ms)
+                }),
+                "{gap_ms} ms"
+            );
+        }
+    }
+
+    /// The trade-off of the minute, pinned so that it stays a known one: a
+    /// repeat that comes by the other path within the window is taken for
+    /// the first message's echo; by the same path it is kept.
+    #[test]
+    fn a_repeat_by_the_other_path_within_the_minute_is_taken_for_an_echo() {
+        let t = Instant::now();
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Invitation, TESS, "brb", t), None);
+        assert!(e.arrive(Path::Im, TESS, "brb", t + Duration::from_secs(30)).is_some());
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Im, TESS, "brb", t), None);
+        assert_eq!(e.arrive(Path::Im, TESS, "brb", t + Duration::from_secs(30)), None);
     }
 }

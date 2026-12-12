@@ -332,7 +332,7 @@ static ECHO_SENT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsiz
 /// `restore:echo`'s next step once the group chat has rejoined (from frame
 /// 600), one per call: the social poll calls every half second, so the
 /// invitation's copy comes about 0.5 s after the IM, well within the
-/// 10 s the fix compares.
+/// minute the fix compares (`session_echo::WINDOW`).
 pub fn restore_echo_events(frame: u64, agent: Uuid) -> Vec<NetEvent> {
     if !restore_echo() {
         return Vec::new();
