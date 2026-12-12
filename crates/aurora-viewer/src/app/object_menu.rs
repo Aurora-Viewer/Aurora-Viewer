@@ -74,6 +74,7 @@ enum Confirm {
         handle: aurora_net::RegionHandle,
         local_ids: Vec<u32>,
     },
+    Take(crate::build::PendingTake),
     Drop(ObjKey),
     Scripts(QueueKind, Vec<(Uuid, String)>),
 }
@@ -536,6 +537,10 @@ impl App {
                 self.world.ui_sounds.push(UiSound::ObjectRezOut);
                 self.flush_build();
             }
+            Confirm::Take(pending) => {
+                self.build.confirm_take(&mut self.world, pending);
+                self.flush_build();
+            }
             Confirm::Drop(key) => self.drop_attachment(key),
             Confirm::Scripts(kind, objects) => self.object_menu.queue = Some(ScriptQueue::new(kind, objects)),
         }
@@ -658,12 +663,14 @@ impl App {
         }
     }
 
-    /// Object.TakeSeparate / TakeSeparateCopy: each root its own item.
-    pub(super) fn take_separate(&mut self, id: Uuid, copy: bool) {
+    /// Object.Take / TakeCopy / TakeSeparate / TakeSeparateCopy.
+    pub(super) fn take_object(&mut self, id: Uuid, copy: bool, separate: bool) {
         if let Some(idx) = self.world.objects.index_of_uuid(&id)
             && self.build.select_for_action(&mut self.world, &self.settings.build, idx)
         {
-            self.build.take_separate(&mut self.world, copy);
+            if let Some(pending) = self.build.request_take(&mut self.world, copy, separate) {
+                self.object_menu.confirm = Some((Confirm::Take(pending), false));
+            }
             self.release_action_selection();
         }
     }
@@ -695,6 +702,13 @@ impl App {
                     aurora_i18n::tr!("common-ok"),
                     aurora_i18n::tr!("common-cancel"),
                 ),
+                Confirm::Take(pending) => (
+                    "object_take_confirm",
+                    aurora_i18n::tr!("ui-context-take"),
+                    pending.warning.text(),
+                    aurora_i18n::tr!("common-ok"),
+                    aurora_i18n::tr!("common-cancel"),
+                ),
                 Confirm::Drop(_) => (
                     "attachment_drop_confirm",
                     aurora_i18n::tr!("ui-context-drop"),
@@ -716,15 +730,17 @@ impl App {
                 text: &text,
                 yes,
                 no,
+                allow_ignore: !matches!(confirm, Confirm::Take(_)),
             };
             if let Some(yes) = ui::context::ask(ctx, p, &q, dont_ask)
                 && let Some((confirm, dont_ask)) = self.object_menu.confirm.take()
                 && yes
             {
-                if dont_ask {
+                if dont_ask && !matches!(&confirm, Confirm::Take(_)) {
                     let s = &mut self.settings;
                     match confirm {
                         Confirm::Return { .. } => s.confirm_return_to_owner = false,
+                        Confirm::Take(_) => {}
                         Confirm::Drop(_) => s.confirm_attachment_drop = false,
                         Confirm::Scripts(..) => s.confirm_script_modify = false,
                     }

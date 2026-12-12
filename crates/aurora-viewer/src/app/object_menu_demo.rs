@@ -32,7 +32,7 @@ impl App {
             }
             600 => self.object_menu_fixture(),
             // a selection of both objects in the build tools (Link, Take multiple)
-            650 if mode == "link" => {
+            650 if matches!(mode, "link" | "take-separate" | "take-separate-yes") => {
                 self.build.open_build(crate::build::Tool::Edit);
                 for (local, extend) in [(CRATE, false), (BELL, true)] {
                     let idx = self.world.objects.index_of(&key(local));
@@ -48,6 +48,21 @@ impl App {
                 {
                     object.update_flags &= !ui::context::flags::OBJECT_MODIFY;
                     if mode == "profile-other" {
+                        object.owner_id = crate::demo::DEMO_NOVA;
+                        object.update_flags &= !ui::context::flags::OBJECT_YOU_OWNER;
+                    }
+                }
+                if matches!(mode, "take-locked" | "take-locked-yes" | "take-separate" | "take-separate-yes")
+                    && let Some(index) = self.world.objects.index_of(&key(BELL))
+                    && let Some(object) = self.world.objects.get_mut(index)
+                {
+                    object.update_flags &= !ui::context::flags::OBJECT_MOVE;
+                }
+                if matches!(mode, "take-other" | "take-separate" | "take-separate-yes") {
+                    let local = if mode == "take-other" { BELL } else { CRATE };
+                    if let Some(index) = self.world.objects.index_of(&key(local))
+                        && let Some(object) = self.world.objects.get_mut(index)
+                    {
                         object.owner_id = crate::demo::DEMO_NOVA;
                         object.update_flags &= !ui::context::flags::OBJECT_YOU_OWNER;
                     }
@@ -125,6 +140,8 @@ impl App {
                         action: crate::build::script_queue::QueueKind::Reset,
                     }),
                     "return" | "return-yes" => bell.map(CtxAction::Return),
+                    "take-locked" | "take-locked-yes" | "take-other" => bell.map(CtxAction::Take),
+                    "take-separate" | "take-separate-yes" => bell.map(|id| CtxAction::TakeSeparate { id, copy: false }),
                     "wear" => bell.map(|id| CtxAction::Wear { id, point: 6, add: true }),
                     "particle-block" => self.object_menu.particle_owner.map(|id| CtxAction::SetParticleBlock {
                         id,
@@ -158,11 +175,13 @@ impl App {
                     self.object_menu_answer_yes();
                 }
             }
+            820 if matches!(mode, "take-locked-yes" | "take-separate-yes") => self.object_menu_answer_yes(),
             900 => {
                 let lines = self.object_menu_queue_lines();
                 log::info!(
-                    "demo object menu result: mode={mode}, bell={}, particle owner={:?}, blocked={}, muted={}, live owner particles={}, queue={lines:?}",
+                    "demo object menu result: mode={mode}, bell={}, crate={}, particle owner={:?}, blocked={}, muted={}, live owner particles={}, queue={lines:?}",
                     if id_of(self, BELL).is_some() { "in the world" } else { "gone" },
+                    if id_of(self, CRATE).is_some() { "in the world" } else { "gone" },
                     self.object_menu.particle_owner,
                     self.object_menu
                         .particle_owner

@@ -1684,6 +1684,45 @@ pub fn wearer(world: &World, idx: usize) -> Option<Uuid> {
     None
 }
 
+/// handle_take in llviewermenu.cpp: ConfirmObjectTakeLock,
+/// ConfirmObjectTakeNoOwn and ConfirmObjectTakeLockNoOwn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TakeWarning {
+    locked: bool,
+    not_owned: bool,
+}
+
+impl TakeWarning {
+    pub fn from_flags(flags: impl IntoIterator<Item = u32>) -> Option<Self> {
+        let mut warning = Self {
+            locked: false,
+            not_owned: false,
+        };
+        for f in flags {
+            warning.locked |= f & flags::OBJECT_MOVE == 0;
+            warning.not_owned |= f & flags::OBJECT_YOU_OWNER == 0;
+        }
+        (warning.locked || warning.not_owned).then_some(warning)
+    }
+
+    /// A delayed confirmation must not authorize a new kind of warning.
+    pub fn covers(self, f: u32) -> bool {
+        (self.locked || f & flags::OBJECT_MOVE != 0) && (self.not_owned || f & flags::OBJECT_YOU_OWNER != 0)
+    }
+
+    pub fn text(self) -> String {
+        let mut lines = Vec::new();
+        if self.locked {
+            lines.push(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked"));
+        }
+        if self.not_owned {
+            lines.push(aurora_i18n::tr!("ui-context-take-not-owned"));
+            lines.push(aurora_i18n::tr!("ui-context-take-permissions-warning"));
+        }
+        format!("{}\n\n{}", lines.join("\n"), aurora_i18n::tr!("ui-context-take-question"))
+    }
+}
+
 /// LLSelectMgr::selectDelete: deleting something locked, not copyable or
 /// not ours asks first (ConfirmObjectDelete* of notifications.xml, French
 /// skin). `flags`: the update flags of every prim deleted.
@@ -1747,8 +1786,8 @@ pub fn delete_confirm(ctx: &egui::Context, p: &Palette, text: &str) -> Option<bo
     answer
 }
 
-/// A question of the object menus with its "ignore" box (the okcancelignore
-/// template: ReturnToOwner, AttachmentDrop, ConfirmScriptModify).
+/// A question of the object menus with an optional "ignore" box
+/// (okcancelignore or mandatory okcancelbuttons in notifications.xml).
 /// Some(true) goes on, Some(false) cancels; the caller saves `dont_ask`
 /// once the answer is yes, like `teleport_confirm`.
 pub struct Question<'a> {
@@ -1757,6 +1796,7 @@ pub struct Question<'a> {
     pub text: &'a str,
     pub yes: &'a str,
     pub no: &'a str,
+    pub allow_ignore: bool,
 }
 
 pub fn ask(ctx: &egui::Context, p: &Palette, q: &Question, dont_ask: &mut bool) -> Option<bool> {
@@ -1768,15 +1808,17 @@ pub fn ask(ctx: &egui::Context, p: &Palette, q: &Question, dont_ask: &mut bool) 
         ui.add_space(6.0);
         crate::ui::widgets::dialog_text(ui, RichText::new(q.text).size(12.5).color(p.muted));
         ui.add_space(8.0);
-        super::widgets::checkbox(
-            ui,
-            p,
-            dont_ask,
-            RichText::new(aurora_i18n::tr!("ui-context-do-not-show-again"))
-                .size(12.5)
-                .color(p.muted),
-        );
-        ui.add_space(8.0);
+        if q.allow_ignore {
+            super::widgets::checkbox(
+                ui,
+                p,
+                dont_ask,
+                RichText::new(aurora_i18n::tr!("ui-context-do-not-show-again"))
+                    .size(12.5)
+                    .color(p.muted),
+            );
+            ui.add_space(8.0);
+        }
         ui.horizontal(|ui| {
             if super::widgets::default_button(super::widgets::flat_button(ui, p, q.yes)).clicked() {
                 answer = Some(true);
@@ -3049,6 +3091,25 @@ mod tests {
 
     const MINE: u32 = flags::OBJECT_YOU_OWNER | flags::OBJECT_ANY_OWNER | flags::OBJECT_MODIFY | flags::OBJECT_COPY;
     const THEIRS: u32 = flags::OBJECT_ANY_OWNER;
+
+    #[test]
+    fn take_warning_distinguishes_locked_non_owned_and_mixed_roots() {
+        let own = MINE | flags::OBJECT_MOVE;
+        let other = THEIRS | flags::OBJECT_MOVE | flags::OBJECT_MODIFY | flags::OBJECT_TRANSFER;
+        assert_eq!(TakeWarning::from_flags([]), None);
+        assert_eq!(TakeWarning::from_flags([own, own & !flags::OBJECT_COPY]), None);
+        let locked = TakeWarning::from_flags([own, MINE]).unwrap();
+        assert!(locked.locked && !locked.not_owned);
+        let non_owned = TakeWarning::from_flags([own, other]).unwrap();
+        assert!(!non_owned.locked && non_owned.not_owned);
+        let mixed = TakeWarning::from_flags([MINE, other]).unwrap();
+        assert!(mixed.locked && mixed.not_owned);
+        assert!(!locked.covers(other));
+        assert!(!non_owned.covers(MINE));
+        assert!(mixed.covers(MINE) && mixed.covers(other));
+        assert!(locked.text().contains(aurora_i18n::tr!("ui-context-at-least-one-object-is-locked")));
+        assert!(non_owned.text().contains(aurora_i18n::tr!("ui-context-take-permissions-warning")));
+    }
 
     #[test]
     fn own_object_can_be_taken_copied_and_deleted() {
