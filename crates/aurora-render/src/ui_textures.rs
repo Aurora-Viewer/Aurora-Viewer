@@ -54,9 +54,10 @@ impl UiTextures {
         delta: &TexturesDelta,
         now: Instant,
     ) {
+        let mut notes = Notes::default();
         for (id, deltas) in &delta.set {
             for image_delta in deltas {
-                self.set(egui, device, queue, *id, image_delta, now);
+                self.set(egui, device, queue, *id, image_delta, now, &mut notes);
             }
         }
         for id in &delta.free {
@@ -70,7 +71,7 @@ impl UiTextures {
             let image_delta = ImageDelta::full(refused.image.clone(), refused.options);
             match make_whole(egui, device, queue, *id, &image_delta) {
                 Ok(()) => {
-                    log::info!("interface texture {id:?}: made again");
+                    notes.made(*id);
                     false
                 }
                 Err(e) => {
@@ -83,6 +84,7 @@ impl UiTextures {
                 }
             }
         });
+        notes.finish();
     }
 
     fn set(
@@ -93,6 +95,7 @@ impl UiTextures {
         id: TextureId,
         image_delta: &ImageDelta,
         now: Instant,
+        notes: &mut Notes,
     ) {
         let ImageData::Color(image) = &image_delta.image;
         // refused before: its warning was given then
@@ -123,7 +126,7 @@ impl UiTextures {
         }
         let made = make_whole(egui, device, queue, id, image_delta);
         if made.is_ok() && warned {
-            log::info!("interface texture {id:?}: made again");
+            notes.made(id);
         }
         if let Err(e) = made {
             let [w, h] = image.size;
@@ -133,12 +136,7 @@ impl UiTextures {
                 backoff
             });
             if !warned {
-                let until = if e.memory {
-                    "until memory frees up"
-                } else {
-                    "until it is sent again"
-                };
-                log::warn!("interface texture {id:?} ({w}x{h}): {}, drawn without it {until}", e.reason);
+                notes.refused(id, [w, h], &e);
             }
             self.refused.insert(
                 id,
@@ -148,6 +146,52 @@ impl UiTextures {
                     backoff,
                 },
             );
+        }
+    }
+}
+
+/// The log lines of one [`UiTextures::apply`]: each texture is named once
+/// when it is refused and once when it is made again, but a full memory
+/// refuses every image of a frame at once (a window of thumbnails is
+/// hundreds), so past [`Notes::NAMED`] of either the rest are counted in
+/// one line.
+#[derive(Default)]
+struct Notes {
+    refused: usize,
+    made: usize,
+}
+
+impl Notes {
+    const NAMED: usize = 3;
+
+    fn refused(&mut self, id: TextureId, [w, h]: [usize; 2], e: &MadeRefused) {
+        self.refused += 1;
+        if self.refused <= Self::NAMED {
+            let until = if e.memory {
+                "until memory frees up"
+            } else {
+                "until it is sent again"
+            };
+            log::warn!("interface texture {id:?} ({w}x{h}): {}, drawn without it {until}", e.reason);
+        }
+    }
+
+    fn made(&mut self, id: TextureId) {
+        self.made += 1;
+        if self.made <= Self::NAMED {
+            log::info!("interface texture {id:?}: made again");
+        }
+    }
+
+    fn finish(&self) {
+        if self.refused > Self::NAMED {
+            log::warn!(
+                "{} more interface textures refused in the same frame, drawn without them",
+                self.refused - Self::NAMED
+            );
+        }
+        if self.made > Self::NAMED {
+            log::info!("{} more interface textures made again", self.made - Self::NAMED);
         }
     }
 }
