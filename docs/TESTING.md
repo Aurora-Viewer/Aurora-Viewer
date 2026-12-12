@@ -18283,7 +18283,10 @@ parts, against the scene without weather. `--scenes` picks some,
     `diag`;
   - the parts of the scene sync (in `sync`): `sync_list` removed and
     modified objects and the frame's list, `sync_plan` their placement,
-    `sync_apply` moves and full syncs that fit in the frame's time budget,
+    `sync_masks` the bake slots shown by what the avatars synced in full
+    wear, looked at again where something they wear changed (on the
+    helper threads), `sync_apply` moves and full syncs that fit in the
+    frame's time budget, of which `sync_avatars` the avatars' full syncs,
     `sync_anchors` anchors of the skeletons and of the attachment points
     (writing, sending with the posed palettes, centre of the anchored
     objects), `sync_flexibles` the flexible prims (physics, and the meshes

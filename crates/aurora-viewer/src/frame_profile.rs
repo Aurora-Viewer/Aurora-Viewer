@@ -176,8 +176,13 @@ pub enum Part {
     SyncList,
     /// `Scene::sync`: placement of the listed objects (in parallel).
     SyncPlan,
+    /// `Scene::sync`: the bake slots the attachments of the avatars synced
+    /// in full show, looked at again where needed (in parallel).
+    SyncMasks,
     /// `Scene::sync`: moves applied, full syncs within the time budget.
     SyncApply,
+    /// `Scene::sync`: the avatars' full syncs (part of `SyncApply`).
+    SyncAvatars,
     /// `Scene::sync`: anchors of the worn objects the GPU places, palettes
     /// uploaded, centres of the anchored objects.
     SyncAnchors,
@@ -252,7 +257,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 43] = [
+    pub const ALL: [Part; 45] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -265,7 +270,9 @@ impl Part {
         Part::Diag,
         Part::SyncList,
         Part::SyncPlan,
+        Part::SyncMasks,
         Part::SyncApply,
+        Part::SyncAvatars,
         Part::SyncAnchors,
         Part::SyncFlexibles,
         Part::SyncAlpha,
@@ -322,7 +329,9 @@ impl Part {
             Part::Diag => "diag",
             Part::SyncList => "sync_list",
             Part::SyncPlan => "sync_plan",
+            Part::SyncMasks => "sync_masks",
             Part::SyncApply => "sync_apply",
+            Part::SyncAvatars => "sync_avatars",
             Part::SyncAnchors => "sync_anchors",
             Part::SyncFlexibles => "sync_flexibles",
             Part::SyncAlpha => "sync_alpha",
@@ -1467,7 +1476,9 @@ mod tests {
         assert!(l.contains(" s_upload=0.12 "), "{l}");
         // the parts of the scene sync are listed with the streaming ones
         assert!(
-            l.contains(" s_sync_list=0.00 s_sync_plan=0.00 s_sync_apply=0.50 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_alpha=0.00 "),
+            l.contains(
+                " s_sync_list=0.00 s_sync_plan=0.00 s_sync_masks=0.00 s_sync_apply=0.50 s_sync_avatars=0.00 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_alpha=0.00 "
+            ),
             "{l}"
         );
         assert!(l.contains(" sync_backlog=0 | w_staged_mb=0.0 "), "{l}");
