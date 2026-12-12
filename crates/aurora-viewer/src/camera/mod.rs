@@ -1715,17 +1715,9 @@ impl Camera {
         scripted || self.sit_camera.is_some() || self.mode == CameraMode::Follow
     }
 
-    /// The user has left the ordinary camera behind the avatar (an orbit,
-    /// a pitch, a zoom, a pan, the free camera, the flycam or mouselook).
-    /// Opening the photo mode keeps that view (#5098).
-    pub fn photo_camera_moved(&self) -> bool {
-        self.free.is_some()
-            || self.flycam.is_some()
-            || self.mouselook()
-            || !self.focus_on_avatar
-            || self.orbit_yaw.abs() > 1.0e-3
-            || self.pitch.abs() > 1.0e-3
-            || (self.zoom_fraction - 1.0).abs() > 1.0e-3
+    /// Whether a joystick flycam currently owns the photo mode's view.
+    pub fn photo_camera_flycam(&self) -> bool {
+        self.flycam.is_some()
     }
 
     /// CameraConstraint: the plane the simulator keeps the camera in front of.
@@ -4815,9 +4807,9 @@ mod tests {
         let mut cam = Camera::default();
         settle(&mut cam, &mut w, &s);
         let home = cam.position;
-        assert!(!cam.photo_camera_moved(), "the ordinary camera is not a moved one");
+        assert!(!cam.photo_camera_flycam(), "the ordinary camera is not a flycam");
         cam.set_view(Vec3::new(150.0, 140.0, 40.0), Vec3::new(128.0, 128.0, 26.0), &mut w.agent, &s);
-        assert!(cam.photo_camera_moved(), "leaving the avatar counts as moved");
+        assert!(!cam.photo_camera_flycam(), "manual camera movement does not activate flycam");
         cam.start_free(&mut w.agent, &s);
         let shot = Vec3::new(160.0, 150.0, 45.0);
         *cam.free_mut().expect("free") = FreeCamera::from_view(shot, Vec3::new(128.0, 128.0, 26.0));
