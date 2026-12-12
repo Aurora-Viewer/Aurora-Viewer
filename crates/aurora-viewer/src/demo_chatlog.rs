@@ -272,34 +272,36 @@ pub fn clear_restore_echo(dir: &Path, agent: Uuid) {
     }
 }
 
-/// Remove the demo group chat's transcript from `dir`, only when `dir` is
-/// the demo account's own folder `own`. Transcripts anywhere else (a folder
-/// picked in Preferences, a shared Legacy Viewer folder) are never removed:
-/// a warning is logged and the file is kept. Returns whether a file was
-/// removed.
-fn clear_echo_group_transcript(dir: &Path, own: &Path) -> bool {
+/// Remove the demo group chat's transcripts from `dir`, the undated one and
+/// the dated ones ("Date in file names" writes `…-YYYY-MM.txt`, and the
+/// history reads the newest of them), only when `dir` is the demo account's
+/// own folder `own`. Transcripts anywhere else (a folder picked in
+/// Preferences, a shared Legacy Viewer folder) are never removed: a warning
+/// is logged and the files are kept. Returns how many files were removed.
+fn clear_echo_group_transcript(dir: &Path, own: &Path) -> usize {
     if !is_own_demo_folder(dir, own) {
         log::warn!(
-            "restore:echo: transcripts in {}, not the demo account's own {}: the group transcript is kept",
+            "restore:echo: transcripts in {}, not the demo account's own {}: the group transcripts are kept",
             dir.display(),
             own.display()
         );
-        return false;
+        return 0;
     }
     let stem = names::group(aurora_i18n::tr!("demo-northern-wolves"));
-    let Some(path) = names::file_path(dir, &stem, None).filter(|p| p.parent() == Some(dir) && p.is_file()) else {
-        return false;
-    };
-    match std::fs::remove_file(&path) {
-        Ok(()) => {
-            log::info!("restore:echo: started {} empty", path.display());
-            true
+    let mut removed = 0;
+    for path in names::all_files_for_stem(dir, &stem) {
+        if path.parent() != Some(dir) || !path.is_file() {
+            continue;
         }
-        Err(e) => {
-            log::warn!("restore:echo: {} not removed: {e}", path.display());
-            false
+        match std::fs::remove_file(&path) {
+            Ok(()) => {
+                log::info!("restore:echo: removed {}", path.display());
+                removed += 1;
+            }
+            Err(e) => log::warn!("restore:echo: {} not removed: {e}", path.display()),
         }
     }
+    removed
 }
 
 /// The demo account's own transcripts folder,
@@ -891,9 +893,10 @@ pub fn service_reply(agent: Uuid, id: u64, url: &str, body: Option<&aurora_llsd:
 mod tests {
     use super::*;
 
-    /// `restore:echo` empties its group transcript only in the demo
-    /// account's own folder: a transcript in any other folder (a folder
-    /// picked in Preferences, a shared Legacy Viewer one) is kept.
+    /// `restore:echo` empties its group's transcripts, undated and dated,
+    /// only in the demo account's own folder: the other conversations there
+    /// and every transcript in any other folder (a folder picked in
+    /// Preferences, a shared Legacy Viewer one) are kept.
     #[test]
     fn restore_echo_never_removes_a_transcript_outside_the_demo_folder() {
         let root = std::env::temp_dir().join(format!("aurora-echo-clear-{}", Uuid::new_v4()));
@@ -901,24 +904,38 @@ mod tests {
         let own = demo_transcripts_dir(&root.join("accounts"), agent);
         assert!(own.ends_with(std::path::Path::new(&agent.to_string()).join("chat_logs").join("demo")));
         let stem = names::group(aurora_i18n::tr!("demo-northern-wolves"));
+        let other = names::group("Builders");
         let shared = root.join("my chat logs");
+        // per folder: the group's undated file, two dated ones, another group
         let mut files = Vec::new();
         for dir in [&own, &shared] {
             std::fs::create_dir_all(dir).expect("test folder");
-            let path = names::file_path(dir, &stem, None).expect("group file name");
-            std::fs::write(&path, "[2026/12/11 10:00] Nova: kept\r\n").expect("test transcript");
-            files.push(path);
+            let paths = [
+                names::file_path(dir, &stem, None),
+                names::file_path(dir, &stem, Some((2026, 11, 30))),
+                names::file_path(dir, &stem, Some((2026, 12, 11))),
+                names::file_path(dir, &other, Some((2026, 12, 11))),
+            ];
+            for path in paths {
+                let path = path.expect("group file name");
+                std::fs::write(&path, "[2026/12/11 10:00] Nova: kept\r\n").expect("test transcript");
+                files.push(path);
+            }
         }
-        // the transcripts are elsewhere: refused, the file is kept
-        assert!(!clear_echo_group_transcript(&shared, &own));
-        assert!(files[1].is_file());
+        let (own_files, shared_files) = files.split_at(4);
+        assert!(own_files[1].to_string_lossy().ends_with("-2026-11.txt"), "{:?}", own_files[1]);
+        // the transcripts are elsewhere: refused, every file is kept
+        assert_eq!(clear_echo_group_transcript(&shared, &own), 0);
+        assert!(shared_files.iter().all(|f| f.is_file()));
         // a folder that only looks like the demo's, elsewhere: refused too
         let lookalike = root.join("elsewhere").join(agent.to_string()).join("chat_logs").join("demo");
-        assert!(!clear_echo_group_transcript(&lookalike, &own));
-        // the demo account's own folder: emptied
-        assert!(clear_echo_group_transcript(&own, &own));
-        assert!(!files[0].exists());
-        assert!(files[1].is_file());
+        assert_eq!(clear_echo_group_transcript(&lookalike, &own), 0);
+        // the demo account's own folder: the group's three files go, the
+        // other group's stays
+        assert_eq!(clear_echo_group_transcript(&own, &own), 3);
+        assert!(own_files[..3].iter().all(|f| !f.exists()), "{own_files:?}");
+        assert!(own_files[3].is_file());
+        assert!(shared_files.iter().all(|f| f.is_file()));
         let _ = std::fs::remove_dir_all(&root);
     }
 
