@@ -488,6 +488,9 @@ pub enum Action {
     /// Me › New Inventory Window (Inventory.NewWindow, Ctrl+Shift+I): the
     /// additional inventory window.
     NewInventoryWindow,
+    /// The Inventory window in its dual-panel layout (Ctrl+Alt+I), the
+    /// window's two-column button: Aurora's own, Firestorm has no such layout.
+    InventoryDual,
     /// Me › Outfits (CustomizeAvatar, Ctrl+O): the Appearance window.
     Appearance,
     /// Me › Exit (File.Quit, Ctrl+Q).
@@ -923,6 +926,7 @@ pub fn sections() -> &'static Vec<(&'static str, Vec<(Action, &'static str)>)> {
                     (Action::ContactSets, aurora_i18n::tr!("ui-contacts-contact-sets")),
                     (Action::Inventory, aurora_i18n::tr!("common-inventory")),
                     (Action::NewInventoryWindow, aurora_i18n::tr!("inventory-additional-window")),
+                    (Action::InventoryDual, aurora_i18n::tr!("inventory-dual-panel")),
                     (Action::Appearance, aurora_i18n::tr!("common-appearance")),
                     (Action::TextureLibrary, aurora_i18n::tr!("texture-library-title")),
                     (Action::IkEdit, aurora_i18n::tr!("ik-edit-title")),
@@ -1424,6 +1428,8 @@ impl KeyBindings {
             (Action::Inventory, [kmod(K::KeyI, true, false), None]),
             // menu_viewer.xml: New Inventory Window, Outfits, Exit
             (Action::NewInventoryWindow, [kmod(K::KeyI, true, true), None]),
+            // Aurora's own: no chord of menu_viewer.xml sits on Ctrl+Alt+I
+            (Action::InventoryDual, [kalt(K::KeyI, true, false), None]),
             (Action::Appearance, [kmod(K::KeyO, true, false), None]),
             (Action::Quit, [kmod(K::KeyQ, true, false), None]),
             (Action::TextureLibrary, [kmod(K::Space, true, false), None]),
@@ -3235,6 +3241,21 @@ mod tests {
         assert_eq!(Action::Fly.time_of_day(), None);
         kb.set(Action::EnvMidnight, 0, None);
         assert_eq!(kb.sanitized().get(Action::EnvMidnight)[0], None);
+    }
+
+    #[test]
+    fn dual_inventory_has_its_own_chord() {
+        let kb = KeyBindings::us_places([KeyCode::KeyW, KeyCode::KeyS, KeyCode::KeyA, KeyCode::KeyD]);
+        let key = Input::key(KeyCode::KeyI);
+        let mods = |shift, alt| Mods { ctrl: true, shift, alt };
+
+        // Ctrl+Alt+I, beside Ctrl+I and Ctrl+Shift+I
+        assert_eq!(kb.triggered(&key, mods(false, true)), Some(Action::InventoryDual));
+        assert_eq!(kb.triggered(&key, mods(false, false)), Some(Action::Inventory));
+        assert_eq!(kb.triggered(&key, mods(true, false)), Some(Action::NewInventoryWindow));
+
+        let chord = kb.get(Action::InventoryDual)[0].clone().expect("bound");
+        assert_eq!(kb.users(&chord), vec![Action::InventoryDual], "alone on its keys");
     }
 
     #[test]
