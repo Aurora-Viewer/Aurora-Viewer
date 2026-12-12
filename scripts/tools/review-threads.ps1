@@ -111,14 +111,14 @@ function Get-MergeGateRefusal([object[]]$Contexts, [int]$OpenThreads, [string]$H
     if ($short.Length -gt 9) { $short = $short.Substring(0, 9) }
     $ours = @($Contexts | Where-Object { $_.Name -eq 'CodeRabbit' })
     if ($ours.Count -eq 0) {
-        return "CodeRabbit has not reported on $short yet: wait for its check (gh pr checks --watch, then look for CodeRabbit), or comment '@coderabbitai review' if it paused its reviews."
+        return "CodeRabbit has not reported on $short yet: wait for its check (gh pr checks --watch, then look for CodeRabbit), or comment '@coderabbitai review' if it never reviewed this PR."
     }
     if (@($ours | Where-Object { $_.State -in @('PENDING', 'EXPECTED', 'QUEUED', 'IN_PROGRESS', 'WAITING', 'REQUESTED') }).Count) {
         return "CodeRabbit is still reviewing ${short}: wait for its check."
     }
     $failed = @($ours | Where-Object { $_.State -ne 'SUCCESS' })
     if ($failed.Count) {
-        return "CodeRabbit's check on $short ended $($failed[0].State), not a finished review (rate-limited, skipped or failed): read it on the PR, comment '@coderabbitai review' to run it again, or ask your human."
+        return "CodeRabbit's check on $short ended $($failed[0].State), not a finished review (paused, rate-limited or failed): read it on the PR; comment '@coderabbitai resume' if it paused its reviews, '@coderabbitai review' to run it again, or ask your human."
     }
     if ($OpenThreads -gt 0) {
         $s = ''

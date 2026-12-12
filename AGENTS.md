@@ -1022,7 +1022,8 @@ until that check of the last push has passed.
   `CodeRabbit` check of its head has passed and no thread is open, ties
   the merge to that head, and turns the auto-merge off if a push comes
   while it waits. A PR opened before CodeRabbit was installed has no such
-  check: comment `@coderabbitai review` on it first.
+  check: comment `@coderabbitai review` on it first. If its check says
+  "Review paused", comment `@coderabbitai resume` before your next push.
 - Your review's Findings say what you fixed and what you left, and why.
 - On an outside contributor's PR, its author cannot talk to it (only the
   organisation's members can): you hold the conversation, as the

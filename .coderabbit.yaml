@@ -71,6 +71,10 @@ reviews:
     enabled: true
     drafts: false
     auto_incremental_review: true
+    # Never pause on its own (the default pauses after 5 reviewed commits):
+    # the agents push fixes for its findings, and it must review each push
+    # to resolve its threads; merge-pr.ps1 waits for that review.
+    auto_pause_after_reviewed_commits: 0
 
   # It would label outside contributors' PRs: labels and slots are the
   # team's (the Review slots workflow).

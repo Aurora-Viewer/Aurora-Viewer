@@ -179,7 +179,8 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   themselves; if it holds to a finding they think wrong, they ask you.
   `merge-pr.ps1` queues a PR only once CodeRabbit has reviewed its last
   push and no thread is open; a PR opened before CodeRabbit came needs a
-  comment `@coderabbitai review` first. On
+  comment `@coderabbitai review` first, and a paused one `@coderabbitai
+  resume`. On
   an outside contributor's PR, the reviewer talks with it: only the
   organisation's members can. What they write in its threads teaches it
   for the next PRs, and so does what you write there ("not here,
