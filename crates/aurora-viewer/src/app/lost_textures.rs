@@ -2,6 +2,7 @@
 //! staging buffer for their write (aurora-render's write_staging.rs), so the
 //! slot kept what it held. Their owners send them again after a wait, which
 //! doubles while the memory stays full, instead of the device being lost.
+//! A local import's texture is prepared again by its import (app/imports.rs).
 
 use super::App;
 use aurora_render::Renderer;
@@ -70,7 +71,8 @@ impl LostTextures {
 impl App {
     /// Every frame: the slots the renderer could not stage are noted, and
     /// once their wait is over each owner sends its texture again (the
-    /// streamer's textures, the scene's own, media, the Director's cards).
+    /// streamer's textures, the scene's own, media, the Director's cards,
+    /// the local imports).
     pub(super) fn send_lost_textures(&mut self, renderer: &mut Renderer) {
         let now = Instant::now();
         self.lost_textures.note(renderer.take_lost_textures(), now);
@@ -88,7 +90,12 @@ impl App {
         if let Some(demo) = &mut self.stream_demo {
             demo.textures_lost();
         }
-        left.retain(|&slot| !(renderer.send_texture_again(slot) || self.media.texture_lost(slot) || self.director_card_lost(slot)));
+        left.retain(|&slot| {
+            !(renderer.send_texture_again(slot)
+                || self.media.texture_lost(slot)
+                || self.director_card_lost(slot)
+                || self.local_texture_lost(slot))
+        });
         log::info!(
             "textures: {} sent again after video memory refused their staging buffer, {} no longer held{}",
             due.len() - left.len(),
