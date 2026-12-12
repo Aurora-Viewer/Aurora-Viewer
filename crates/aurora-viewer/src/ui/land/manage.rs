@@ -1416,13 +1416,21 @@ fn parcel_media(
                 let rh = ui.add(
                     egui::DragValue::new(&mut height)
                         .custom_parser(aurora_i18n::parse_number)
-                        .range(0..=1024),
+                        .range(0..=1024)
+                        // a scripted size above the field's range (2048) is
+                        // shown as it is and resent only once the field is
+                        // edited or committed (#5700)
+                        .clamp_existing_to_range(false),
                 );
                 ui.label(RichText::new("×").size(12.0).color(p.muted));
                 let rw = ui.add(
                     egui::DragValue::new(&mut width)
                         .custom_parser(aurora_i18n::parse_number)
-                        .range(0..=1024),
+                        .range(0..=1024)
+                        // a scripted size above the field's range (2048) is
+                        // shown as it is and resent only once the field is
+                        // edited or committed (#5700)
+                        .clamp_existing_to_range(false),
                 );
                 (rh, rw)
             });

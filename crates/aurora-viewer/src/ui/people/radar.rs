@@ -844,8 +844,9 @@ pub(super) fn tool_menu(ui: &mut egui::Ui, p: &Palette, icon: &str, tip: &str, e
         ui.add_enabled(false, tool_button(p, icon, false)).on_disabled_hover_text(tip);
         return;
     }
-    let (resp, _) = egui::containers::menu::MenuButton::from_button(tool_button(p, icon, true)).ui(ui, content);
-    resp.on_hover_text(tip);
+    // `menu::button`: Aurora's menu frame, and the options' menu stays open
+    // for a click on the radius value (`menu::keep_open_on`, #5792)
+    menu::button(ui, p, tool_button(p, icon, true), content).on_hover_text(tip);
 }
 
 /// Options of the list (menu_fs_radar_options.xml). `blocked` asks for the
@@ -857,7 +858,9 @@ pub(super) fn options_menu(ui: &mut egui::Ui, p: &Palette, s: &mut RadarSettings
             ui.spacing_mut().item_spacing.x = 6.0;
             ui.add_space(menu::TEXT_INDENT - 6.0);
             ui.add_enabled(enabled, egui::Label::new(egui::RichText::new(label).size(12.5).color(p.muted)));
-            ui.add_enabled(enabled, value);
+            // the click that starts typing the value leaves the menu open (#5792)
+            let r = ui.add_enabled(enabled, value);
+            menu::keep_open_on(ui, r.rect);
         });
     };
     menu::toggle(

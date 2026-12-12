@@ -32,11 +32,10 @@ pub enum BrowserEntryPoint {
     /// A link of a text, a notification, a script or a server reply
     /// (LLWeb::loadURL).
     Link,
-    /// A Marketplace page opened from outside the Marketplace window.
+    /// A Marketplace page: a link to it, or the Marketplace listings'
+    /// Edit listing and dashboard (LLUrlAction::openURL, which follows the
+    /// browser choice, #5786).
     MarketplaceLink,
-    /// The Marketplace listings' open action: the Marketplace window in
-    /// every mode.
-    MarketplaceWindow,
     /// An "Open in browser" button (LLWeb::loadURLExternal): the system
     /// browser in every mode.
     ExplicitExternal,
@@ -50,7 +49,6 @@ pub fn should_use_system_browser(url: &str, behavior: crate::settings::BrowserBe
     use crate::settings::BrowserBehavior;
     match (entry, behavior) {
         (BrowserEntryPoint::ExplicitExternal, _) => true,
-        (BrowserEntryPoint::MarketplaceWindow, _) => false,
         (_, BrowserBehavior::SystemForAll) => true,
         (_, BrowserBehavior::BuiltInForAll) => false,
         // the grid's Marketplace (its host can be Aditi's) keeps its window
@@ -533,7 +531,7 @@ mod tests {
     }
 
     #[test]
-    fn marketplace_links_follow_the_choice_and_its_window_stays_inside() {
+    fn marketplace_links_follow_the_choice() {
         use crate::settings::BrowserBehavior::{BuiltInForAll, BuiltInForSecondLife, SystemForAll};
         let page = "https://marketplace.secondlife.com/p/item";
         // FSLoadSLMarketplace and loadURL: outside only with "system for all"
@@ -543,12 +541,6 @@ mod tests {
                 outside,
                 "{behavior:?}"
             );
-            // the listings' open action, even off the Marketplace host
-            assert!(!should_use_system_browser(
-                "https://not-the-marketplace.example/",
-                behavior,
-                BrowserEntryPoint::MarketplaceWindow
-            ));
         }
     }
 
