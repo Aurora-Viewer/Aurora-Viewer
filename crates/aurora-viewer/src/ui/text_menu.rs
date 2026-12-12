@@ -438,11 +438,46 @@ fn replace(ctx: &Context, input: &mut Vec<Event>, field: Id, word: &Misspelled, 
     input.push(Event::Paste(with));
 }
 
+/// A text field drawn on a sublayer whose host covers part of its rectangle.
+/// The host is valid only for this viewport and layout pass.
+#[derive(Clone, Copy)]
+struct HostLayer {
+    viewport: egui::ViewportId,
+    pass: u64,
+    field_layer: egui::LayerId,
+    host: egui::LayerId,
+}
+
+pub(crate) fn register_host_layer(ctx: &Context, field: Id, field_layer: egui::LayerId, host: egui::LayerId) {
+    let viewport = ctx.viewport_id();
+    let entry = HostLayer {
+        viewport,
+        pass: ctx.cumulative_pass_nr_for(viewport),
+        field_layer,
+        host,
+    };
+    ctx.data_mut(|d| d.insert_temp(field.with("text_menu_host_layer"), entry));
+}
+
+fn field_layer_matches(ctx: &Context, field: Id, field_layer: egui::LayerId, top: Option<egui::LayerId>) -> bool {
+    if top == Some(field_layer) {
+        return true;
+    }
+    let viewport = ctx.viewport_id();
+    ctx.data(|d| d.get_temp::<HostLayer>(field.with("text_menu_host_layer")))
+        .is_some_and(|entry| {
+            entry.viewport == viewport
+                && entry.pass == ctx.cumulative_pass_nr_for(viewport)
+                && entry.field_layer == field_layer
+                && top == Some(entry.host)
+        })
+}
+
 /// The text field `field` under `pos`, if the menu may open there.
 fn field_at(ctx: &Context, field: Id, pos: Pos2) -> Option<Field> {
     let state = TextEditState::load(ctx, field)?;
     let response = ctx.read_response(field)?;
-    if !response.interact_rect.contains(pos) || ctx.layer_id_at(pos) != Some(response.layer_id) {
+    if !response.interact_rect.contains(pos) || !field_layer_matches(ctx, field, response.layer_id, ctx.layer_id_at(pos)) {
         return None;
     }
     // the field's own right-click menu (`menu::context_menu`)
