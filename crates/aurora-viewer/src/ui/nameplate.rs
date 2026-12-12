@@ -70,6 +70,11 @@ pub const FULL_RANK_MARGIN: usize = 2;
 /// Full and compact plates that blur the world behind them, nearest first;
 /// the others (and the far pills) only tint it.
 pub const MAX_GLASS: usize = 16;
+/// Opacity of an icon only plate where the other styles end in the far
+/// pill (beyond Preferences › Avatars › "Compact plates up to",
+/// `COMPACT_DISTANCE` by default): it keeps its picture, dimmed, so the
+/// near ones stand out (the human's request of 2026-11-28).
+pub const FAR_ICON_OPACITY: f32 = 0.5;
 /// Pictures asked per second (profile, then texture): like the radar's
 /// profiles per sweep, a crowd does not fire dozens of requests at once.
 pub const PICTURES_PER_SECOND: u32 = 4;
@@ -85,17 +90,50 @@ pub enum Level {
     Compact,
     /// The display name alone.
     Far,
+    /// "Icon only" plates (`PlateStyle::Icon`): the picture in a round
+    /// plate, with its status dot, at every distance.
+    Icon,
+    /// "Name only" plates (`PlateStyle::Name`): the display name and the
+    /// group title in the compact pill, with the compact pill's badges,
+    /// up to the far distance.
+    Name,
+}
+
+/// The plates' look (Preferences › Avatars › "Plate style"), the human's
+/// request of 2026-11-21: the complete plate, the picture alone, or the
+/// name alone. Icon only keeps its picture at every distance, dimmed where
+/// the others end in the far pill (`FAR_ICON_OPACITY`; the human's request
+/// of 2026-11-28: a far name pill is a different style, not a smaller
+/// icon); name only ends in the far pill beyond the compact distance, like
+/// the complete plates. With "Expand a plate on hover", the hovered one
+/// shows the complete plate.
+pub fn styled_level(style: crate::settings::PlateStyle, level: Level) -> Level {
+    use crate::settings::PlateStyle;
+    match style {
+        PlateStyle::Plates => level,
+        PlateStyle::Icon => Level::Icon,
+        PlateStyle::Name if level == Level::Far => Level::Far,
+        PlateStyle::Name => Level::Name,
+    }
 }
 
 /// Level of a plate at `distance`, given the level it had: it changes only
 /// `LEVEL_MARGIN` past a threshold.
+#[cfg(test)]
 pub fn level_for(distance: f32, previous: Option<Level>) -> Level {
+    level_within(distance, previous, FULL_DISTANCE, COMPACT_DISTANCE)
+}
+
+/// `level_for` with Preferences › Avatars' "Full plates up to" and
+/// "Compact plates up to" in place of `FULL_DISTANCE` and
+/// `COMPACT_DISTANCE`.
+pub fn level_within(distance: f32, previous: Option<Level>, full_at: f32, compact_at: f32) -> Level {
     let m = LEVEL_MARGIN;
     let (full, compact) = match previous {
-        None => (FULL_DISTANCE, COMPACT_DISTANCE),
-        Some(Level::Full) => (FULL_DISTANCE + m, COMPACT_DISTANCE + m),
-        Some(Level::Compact) => (FULL_DISTANCE - m, COMPACT_DISTANCE + m),
-        Some(Level::Far) => (FULL_DISTANCE - m, COMPACT_DISTANCE - m),
+        None => (full_at, compact_at),
+        Some(Level::Full) => (full_at + m, compact_at + m),
+        Some(Level::Compact | Level::Icon | Level::Name) => (full_at - m, compact_at + m),
+        Some(Level::Far) => (full_at - m, compact_at - m),
     };
     if distance <= full {
         Level::Full
@@ -168,8 +206,15 @@ pub fn bounce_grow(t: f64) -> f32 {
 /// Level of a plate among the others: `level` is what its distance gives,
 /// `rank` its place among the plates near enough to be complete (0 for the
 /// nearest), `was_full` whether it was complete in the last frame.
+#[cfg(test)]
 pub fn crowd_level(level: Level, rank: usize, was_full: bool) -> Level {
-    let limit = if was_full { MAX_FULL + FULL_RANK_MARGIN } else { MAX_FULL };
+    crowd_level_of(level, rank, was_full, MAX_FULL)
+}
+
+/// `crowd_level` with Preferences › Avatars' "Most full plates" in place
+/// of `MAX_FULL`.
+pub fn crowd_level_of(level: Level, rank: usize, was_full: bool, max_full: usize) -> Level {
+    let limit = if was_full { max_full + FULL_RANK_MARGIN } else { max_full };
     if level == Level::Full && rank >= limit {
         Level::Compact
     } else {
@@ -263,12 +308,19 @@ pub enum Badge {
     /// Drawn as a silhouette by the resident's Never fully render setting.
     RenderNever,
     Blocked,
+    /// The Aurora team's or Linden Lab's mark, on an icon only plate (the
+    /// others carry the tag over their edge).
+    Staff(crate::world::staff::Mark),
 }
+
+/// The most badges a plate carries: five states, the staff mark, eight
+/// contact sets and "+n".
+pub const MAX_BADGES: usize = 15;
 
 /// The badges of a plate, in drawing order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Badges {
-    list: [Option<Badge>; 14],
+    list: [Option<Badge>; MAX_BADGES],
     len: usize,
 }
 
@@ -399,6 +451,7 @@ pub fn preview(ui: &mut egui::Ui, p: &Palette, appearance: std::sync::Arc<crate:
         size_progress: 1.0,
         halo: None,
         glass: 0.0,
+        dim: 0.0,
         hover: 0.0,
         grow: Vec2::ZERO,
         still: false,
@@ -416,9 +469,13 @@ pub enum SubLine<'a> {
     Detail(&'a Detail),
 }
 
-/// The lines under the name: none below the full level; at most two, a
-/// missing one leaving no empty line.
+/// The lines under the name: none below the full level, except the group
+/// title on a name only plate; at most two, a missing one leaving no empty
+/// line.
 pub fn sub_lines(level: Level, c: &Content) -> [Option<SubLine<'_>>; 2] {
+    if level == Level::Name {
+        return [c.title.as_deref().map(SubLine::Title), None];
+    }
     if level != Level::Full {
         return [None, None];
     }
@@ -433,22 +490,42 @@ pub fn sub_lines(level: Level, c: &Content) -> [Option<SubLine<'_>>; 2] {
 
 /// The badges of a plate: none on the far pill; a green microphone in the
 /// voice channel, always first, and nothing outside it (the human's choice
-/// of 2026-10-14, replacing the red struck-through microphone).
+/// of 2026-10-14, replacing the red struck-through microphone). The icon
+/// and name only plates keep every badge of the others (the human's
+/// request of 2026-11-28, after the design team's review), and the icon,
+/// too small for the team's tag, shows its mark as a badge after the
+/// microphone.
+#[cfg(test)]
 pub fn badges(level: Level, c: &Content) -> Badges {
+    badges_shown(level, c, &crate::settings::PlateBadges::default())
+}
+
+/// `badges`, keeping those Preferences › Avatars › "Badges on plates"
+/// shows; the Aurora team's and Linden Lab's marks always stay.
+pub fn badges_shown(level: Level, c: &Content, shown: &crate::settings::PlateBadges) -> Badges {
     let mut b = Badges::default();
     if level == Level::Far {
         return b;
     }
+    let staff = c.mark.filter(|_| level == Level::Icon).map(Badge::Staff);
     for (on, badge) in [
-        (c.in_voice, Badge::Voice),
-        (c.typing, Badge::Typing),
-        (c.friend && !c.appearance.replace_friend, Badge::Friend),
-        (c.too_complex, if c.render_never { Badge::RenderNever } else { Badge::TooComplex }),
-        (c.blocked, Badge::Blocked),
+        (c.in_voice && shown.voice, Some(Badge::Voice)),
+        (true, staff),
+        // the typing dots follow "Show typing in name tags" (`Content::typing`)
+        (c.typing, Some(Badge::Typing)),
+        (c.friend && !c.appearance.replace_friend && shown.friend, Some(Badge::Friend)),
+        (
+            c.too_complex && shown.complexity,
+            Some(if c.render_never { Badge::RenderNever } else { Badge::TooComplex }),
+        ),
+        (c.blocked && shown.blocked, Some(Badge::Blocked)),
     ] {
-        if on {
+        if let Some(badge) = badge.filter(|_| on) {
             b.push(badge);
         }
+    }
+    if !shown.contact_sets {
+        return b;
     }
     for icon in c.appearance.icons.iter().take(8) {
         b.push(Badge::Contact {
@@ -464,7 +541,7 @@ pub fn badges(level: Level, c: &Content) -> Badges {
 
 /// The status dot: on the picture only, and not for a blocked resident.
 pub fn status_dot(level: Level, c: &Content) -> Option<Presence> {
-    (level == Level::Full && !c.blocked).then_some(c.presence)
+    (matches!(level, Level::Full | Level::Icon) && !c.blocked).then_some(c.presence)
 }
 
 /// Measures of a plate in points, from the mockup's pixels.
@@ -495,6 +572,9 @@ impl Metrics {
             Level::Full => (66.0, 7.0, 23.0, 12.0, MOCKUP_NAME_PX, 54.0, 25.0, 14.0),
             Level::Compact => (40.0, 15.0, 15.0, 8.0, 14.5, 0.0, 21.0, 12.0),
             Level::Far => (26.0, 12.0, 12.0, 0.0, 12.5, 0.0, 0.0, 0.0),
+            // the full plate's picture with the same border around it
+            Level::Icon => (66.0, 6.0, 6.0, 0.0, MOCKUP_NAME_PX, 54.0, 25.0, 14.0),
+            Level::Name => (40.0, 15.0, 15.0, 8.0, 14.5, 0.0, 21.0, 12.0),
         };
         Metrics {
             // an even height: the pill's ends are exact half circles
@@ -542,7 +622,7 @@ pub struct Layout {
     pub subs: [Option<Pos2>; 2],
     /// Left and right of the text column.
     pub text_x: (f32, f32),
-    pub badges: [Rect; 14],
+    pub badges: [Rect; MAX_BADGES],
 }
 
 /// Lay a plate out: the picture at the left of a full plate, the lines
@@ -557,6 +637,9 @@ pub fn layout(level: Level, m: &Metrics, text: &TextSize, badges: usize) -> Layo
 /// edge from the text's left (the "Aurora Team" tag): the plate is at
 /// least as wide, and on a full plate its floating badges start past it.
 pub fn layout_with(level: Level, m: &Metrics, text: &TextSize, badges: usize, lead: f32) -> Layout {
+    if level == Level::Icon {
+        return icon_layout(m, badges);
+    }
     let s = m.scale;
     let text_left = if m.photo > 0.0 { m.pad_left + m.photo + m.gap } else { m.pad_left };
     let text_w = text.subs.iter().flatten().map(|v| v.x).fold(text.name.x, f32::max);
@@ -565,7 +648,11 @@ pub fn layout_with(level: Level, m: &Metrics, text: &TextSize, badges: usize, le
     } else {
         0.0
     };
-    let inline = if level == Level::Compact && badges > 0 { m.gap + row } else { 0.0 };
+    let inline = if matches!(level, Level::Compact | Level::Name) && badges > 0 {
+        m.gap + row
+    } else {
+        0.0
+    };
     let mut width = text_left + text_w + inline + m.pad_right;
     if level == Level::Full {
         // room for the floating badges, which start right of the picture
@@ -605,7 +692,7 @@ pub fn layout_with(level: Level, m: &Metrics, text: &TextSize, badges: usize, le
         radius: 7.5 * s,
     });
 
-    let mut rects = [Rect::NOTHING; 14];
+    let mut rects = [Rect::NOTHING; MAX_BADGES];
     let (mut x, top) = match level {
         // 15 px above the inner top edge, 20 px from the inner right edge
         Level::Full => (width - 21.0 * s - row, -14.0 * s),
@@ -622,6 +709,42 @@ pub fn layout_with(level: Level, m: &Metrics, text: &TextSize, badges: usize, le
         name,
         subs,
         text_x: (text_left, text_left + text_w),
+        badges: rects,
+    }
+}
+
+/// The icon only plate: a circle (the pill's ends meet) around the picture,
+/// its status dot in the same corner as on the full plate, the contact
+/// sets' badges floating over the top edge as on the full plate.
+fn icon_layout(m: &Metrics, badges: usize) -> Layout {
+    let h = m.height;
+    let photo = Circle {
+        center: Pos2::new(h * 0.5, h * 0.5),
+        radius: (h * 0.5 - m.pad_left).min(m.photo * 0.5),
+    };
+    let dot = Circle {
+        center: photo.center + Vec2::splat(photo.radius - 7.5 * m.scale),
+        radius: 7.5 * m.scale,
+    };
+    let row = if badges > 0 {
+        badges as f32 * m.badge + (badges - 1) as f32 * m.badge_gap
+    } else {
+        0.0
+    };
+    let mut rects = [Rect::NOTHING; MAX_BADGES];
+    let mut x = (h - row) * 0.5;
+    for r in rects.iter_mut().take(badges) {
+        *r = Rect::from_min_size(Pos2::new(x, -14.0 * m.scale), Vec2::splat(m.badge));
+        x += m.badge + m.badge_gap;
+    }
+    Layout {
+        size: Vec2::splat(h),
+        photo: Some(photo),
+        dot: Some(dot),
+        name: photo.center,
+        subs: [None, None],
+        // the loading bar, if any, short enough to stay inside the circle
+        text_x: (photo.center.x - photo.radius * 0.4, photo.center.x + photo.radius * 0.4),
         badges: rects,
     }
 }
@@ -865,6 +988,11 @@ struct Entry {
     voice: VoiceEnvelope,
     /// 1 when the plate blurs the world, 0 when it only tints it.
     glass: f32,
+    /// An icon only plate beyond the compact distance (`styled_level`): its
+    /// distance level stays Far for `level_for`'s margin, as the others'.
+    far: bool,
+    /// 1 when that far icon is dimmed (`FAR_ICON_OPACITY`), eased.
+    dim: f32,
     /// 1 while the pointer is on it (lighter surface and border), eased.
     hover: f32,
     hovered: bool,
@@ -913,13 +1041,35 @@ pub struct Plates {
     /// the world, and the complete ones still without their picture.
     levels: Vec<Level>,
     glass: Vec<bool>,
+    /// The icon only plates beyond the compact distance.
+    far: Vec<bool>,
     waiting: Vec<Uuid>,
-    /// Preferences › Aurora › "Full plates for friends only".
+    /// Preferences › Avatars › "Full plates for friends only".
     pub friends_only_full: bool,
+    /// Preferences › Avatars › "Plate style": complete, icon or name only.
+    pub style: crate::settings::PlateStyle,
+    /// Preferences › Avatars › "Plate style for friends" (None: `style`).
+    pub style_friends: Option<crate::settings::PlateStyle>,
+    /// Preferences › Avatars › "Badges on plates".
+    pub badges: crate::settings::PlateBadges,
+    /// Preferences › Avatars › "Full plates up to" and "Compact plates up
+    /// to", in metres, and "Most full plates"; 0 reads as the default
+    /// (`FULL_DISTANCE`, `COMPACT_DISTANCE`, `MAX_FULL`), for a
+    /// `Plates::default()` the app has not set yet.
+    pub full_distance: f32,
+    pub compact_distance: f32,
+    pub max_full: usize,
+    /// Preferences › Avatars › "Picture on full plates" switched off: text
+    /// full plates (the icon only plate keeps its picture).
+    pub no_picture: bool,
+    /// Preferences › Avatars › "Name tag size", 1 for 100 %: every measure
+    /// of the plates follows it (`paint::Env::scale`). 0 reads as 1, for a
+    /// `Plates::default()` the app has not set yet.
+    pub size: f32,
     /// Preferences › Avatars › "Tint friends’ plates": the friends' color
     /// of Preferences › Colors, read each frame so a new color shows at once.
     pub friend_tint: bool,
-    /// Preferences › Aurora › "Expand a plate on hover".
+    /// Preferences › Avatars › "Expand a plate on hover".
     pub expand_on_hover: bool,
     /// The avatar whose plate is under the pointer this frame (set by the
     /// viewer from the plates of the last frame, outside the windows).
@@ -947,13 +1097,21 @@ pub struct Plates {
 fn grows(from: Level, to: Level) -> bool {
     let rank = |level| match level {
         Level::Far => 0,
-        Level::Compact => 1,
+        Level::Compact | Level::Icon | Level::Name => 1,
         Level::Full => 2,
     };
     rank(to) > rank(from)
 }
 
 impl Plates {
+    /// The style of `c`'s plate: a friend's own when one is chosen.
+    pub fn style_of(&self, c: &Content) -> crate::settings::PlateStyle {
+        match self.style_friends {
+            Some(style) if c.friend => style,
+            _ => self.style,
+        }
+    }
+
     /// A click on `id`'s plate at `now`, for the click combo: counted,
     /// and the plate pressed in. None when it has no plate on screen.
     pub fn click(&mut self, id: Uuid, now: f64) -> Option<combo::Hit> {
@@ -978,6 +1136,17 @@ impl Plates {
     ) {
         let mut env = paint::Env::new(painter, p, icons, now);
         env.friend = self.friend_tint.then(|| crate::ui::colors::c(crate::ui::colors::get().tag_friend));
+        if self.size > 0.0 {
+            env.scale = SCALE * self.size;
+        }
+        env.badges = self.badges;
+        env.picture = !self.no_picture;
+        let or = |v: f32, default: f32| if v > 0.0 { v } else { default };
+        let full_at = or(self.full_distance, FULL_DISTANCE);
+        // as `Settings::sanitized` bounds them, already while Preferences
+        // are being dragged: the compact range never closes
+        let compact_at = or(self.compact_distance, COMPACT_DISTANCE).max(full_at + crate::settings::PLATE_COMPACT_MIN_SPAN);
+        let max_full = if self.max_full > 0 { self.max_full } else { MAX_FULL };
         // nearest first (`tags` ends with them): the level of each plate,
         // the complete ones limited in number, and the blur for the first ones
         let mut glass_left = if p.panel_alpha < 255 { MAX_GLASS } else { 0 };
@@ -987,6 +1156,9 @@ impl Plates {
         let mut levels = std::mem::take(&mut self.levels);
         levels.clear();
         levels.resize(tags.len(), Level::Far);
+        let mut far = std::mem::take(&mut self.far);
+        far.clear();
+        far.resize(tags.len(), false);
         if let Some(id) = self.hovered {
             self.hover_seen = Some((id, now));
         }
@@ -1001,28 +1173,48 @@ impl Plates {
         self.pointer_was = self.hovered;
         let mut rank = 0;
         for (i, tag) in tags.iter().enumerate().rev() {
-            let previous = self.entries.get(&tag.id).map(|e| e.level);
-            let mut level = preferred_level(level_for(tag.distance, previous), &tag.content, self.friends_only_full);
-            if level == Level::Full {
-                level = crowd_level(level, rank, previous == Some(Level::Full));
-                rank += 1;
+            // a far icon's distance level is Far, for the margin back in
+            let previous = self.entries.get(&tag.id).map(|e| if e.far { Level::Far } else { e.level });
+            let mut level = level_within(tag.distance, previous, full_at, compact_at);
+            let style = self.style_of(&tag.content);
+            if style == crate::settings::PlateStyle::Plates {
+                level = preferred_level(level, &tag.content, self.friends_only_full);
+                if level == Level::Full {
+                    level = crowd_level_of(level, rank, previous == Some(Level::Full), max_full);
+                    rank += 1;
+                }
+            } else {
+                far[i] = style == crate::settings::PlateStyle::Icon && level == Level::Far;
+                level = styled_level(style, level);
             }
-            level = hover_level(level, hover == Some(tag.id), self.expand_on_hover);
+            let hovered = hover == Some(tag.id);
+            level = hover_level(level, hovered, self.expand_on_hover);
             levels[i] = level;
-            if level != Level::Far && glass_left > 0 {
+            // a dimmed far icon only tints the world, like the far pills
+            let dimmed = far[i] && !hovered;
+            if level != Level::Far && !dimmed && glass_left > 0 {
                 glass_left -= 1;
                 glass[i] = true;
             }
         }
         let mut waiting = std::mem::take(&mut self.waiting);
         waiting.clear();
-        for ((tag, glass), level) in tags.iter().zip(glass.iter().copied()).zip(levels.iter().copied()) {
+        for (((tag, glass), level), far) in tags
+            .iter()
+            .zip(glass.iter().copied())
+            .zip(levels.iter().copied())
+            .zip(far.iter().copied())
+        {
+            let hovered = hover == Some(tag.id);
+            let dimmed = far && !hovered;
             let entry = self.entries.entry(tag.id).or_insert_with(|| Entry {
                 level,
                 from: level,
                 changed: f64::NEG_INFINITY,
                 voice: VoiceEnvelope::default(),
                 glass: if glass { 1.0 } else { 0.0 },
+                far,
+                dim: if dimmed { 1.0 } else { 0.0 },
                 hover: 0.0,
                 hovered: false,
                 bounced: f64::NEG_INFINITY,
@@ -1066,7 +1258,13 @@ impl Plates {
             } else {
                 (entry.glass - step).max(0.0)
             };
-            let hovered = hover == Some(tag.id);
+            // and the far icon's dimming over the same ease
+            entry.far = far;
+            entry.dim = if dimmed {
+                (entry.dim + step).min(1.0)
+            } else {
+                (entry.dim - step).max(0.0)
+            };
             // a jiggly plate has its jelly instead of the bounce
             if hovered && !entry.hovered && !self.still && !jiggle {
                 entry.bounced = now;
@@ -1098,6 +1296,7 @@ impl Plates {
                 },
                 halo: entry.voice.halo(),
                 glass: entry.glass,
+                dim: entry.dim * entry.dim * (3.0 - 2.0 * entry.dim),
                 hover: entry.hover * entry.hover * (3.0 - 2.0 * entry.hover),
                 grow,
                 still: self.still,
@@ -1108,7 +1307,8 @@ impl Plates {
             if self.click_combo && entry.combo.busy(now) {
                 combo::paint(&env, surface, &entry.combo, self.tally.get(tag.id), tag.fade, self.still);
             }
-            if entry.level == Level::Full && matches!(tag.picture, Picture::Wanted) {
+            let pictured = entry.level == Level::Icon || (entry.level == Level::Full && !self.no_picture);
+            if pictured && matches!(tag.picture, Picture::Wanted) {
                 waiting.push(tag.id);
             }
         }
@@ -1122,7 +1322,7 @@ impl Plates {
                 self.wanted_pics.insert(*id);
             }
         }
-        (self.levels, self.glass, self.waiting) = (levels, glass, waiting);
+        (self.levels, self.glass, self.far, self.waiting) = (levels, glass, far, waiting);
         // avatars that left the screen
         self.entries.retain(|_, e| now - e.seen < 5.0);
         self.tally.save_when_idle(now);

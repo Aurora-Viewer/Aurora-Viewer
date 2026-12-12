@@ -851,6 +851,15 @@ impl<'a> Cx<'a> {
         self.row(label, hint, f, |ui, s| super::combo(ui, get(s), choices))
     }
 
+    /// Several switches of one setting in a drop-down list, each its own
+    /// tick (`items`: the label and the switch in the setting).
+    pub fn checks<T: PartialEq + Clone>(&mut self, label: &str, hint: &str, f: &F<T>, items: &[(&str, fn(&mut T) -> &mut bool)]) -> bool {
+        let (p, get) = (self.p, f.get_mut);
+        let words: Vec<&str> = items.iter().map(|(l, _)| *l).collect();
+        self.keywords(&words.join(" "));
+        self.row(label, hint, f, |ui, s| super::checks(ui, &p, get(s), items))
+    }
+
     /// A drop-down list whose choices with a reason are greyed, the reason
     /// on hover.
     pub fn combo_blocked<T: PartialEq + Copy + Clone>(

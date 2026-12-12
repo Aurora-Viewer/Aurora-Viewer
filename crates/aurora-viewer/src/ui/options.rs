@@ -349,7 +349,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         // the software renderer's note above the choice (#3740)
         "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
-        "group-titles" => row(Page::Avatars, 1, tr!("ui-options-group-titles")),
+        "group-titles" => row(Page::Avatars, 0, tr!("ui-options-group-titles")),
         "plates" => row(Page::Avatars, 0, tr!("ui-options-plate-click")),
         "title-bars" => row(Page::Layout, 0, tr!("ui-options-title-bars-sample")),
         "attention" => row(Page::Chat, 1, tr!("ui-options-flash-on-message")),
@@ -1117,6 +1117,29 @@ fn combo<T: PartialEq + Copy>(ui: &mut egui::Ui, value: &mut T, choices: &[(T, &
         .show_ui(ui, |ui| {
             for (v, label) in choices {
                 changed |= ui.selectable_value(value, *v, *label).changed();
+            }
+        });
+    changed
+}
+
+/// The switches of one setting in a drop-down list that stays open while
+/// they are ticked (`menu::toggle` rows); it shows how many are on.
+fn checks<T>(ui: &mut egui::Ui, p: &Palette, value: &mut T, items: &[(&str, fn(&mut T) -> &mut bool)]) -> bool {
+    let on = items.iter().filter(|(_, get)| *get(value)).count();
+    let shown = match on {
+        n if n == items.len() => aurora_i18n::tr!("ui-options-checks-all").to_owned(),
+        0 => aurora_i18n::tr!("ui-options-checks-none").to_owned(),
+        n => aurora_i18n::tr!("ui-options-checks-some", shown = n, total = items.len()).to_owned(),
+    };
+    let mut changed = false;
+    egui::ComboBox::from_id_salt(ui.scope_id().with("checks"))
+        .width(COMBO_W)
+        .selected_text(shown)
+        .truncate()
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .show_ui(ui, |ui| {
+            for (label, get) in items {
+                changed |= super::menu::toggle(ui, p, "", label, get(value));
             }
         });
     changed
