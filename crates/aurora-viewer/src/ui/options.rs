@@ -525,6 +525,12 @@ pub struct OptionsUi {
     go_to: Option<(Page, usize, Option<RowFlash>)>,
     /// A received preferences link, resolved against the real rows in the count pass.
     pending_setting: Option<String>,
+    /// The game-control mode and capture a link replaced, put back if the
+    /// link finds no row.
+    link_restore: Option<(Option<crate::game_control::Mode>, Option<pages::game_controls::Capture>)>,
+    /// The label of the row a link found (the tests check the very row).
+    #[cfg(test)]
+    link_row: Option<String>,
     /// The cog to open with a row taken from the search.
     open_parent: Option<egui::Id>,
     /// The row lit after "Go to" (since when), and the scroll to it pending.
@@ -780,8 +786,11 @@ impl OptionsUi {
     /// The count pass locates the row, tab and folded parent by a stable path.
     pub fn open_setting(&mut self, path: String) {
         // a game-control mode's rows are drawn only while that mode is the
-        // one edited: show the mode the link names
+        // one edited: show the mode the link names (put back, with a binding
+        // waiting for input, if the link finds no row)
+        self.link_restore = None;
         if let Some(mode) = pages::game_controls::mode_of_link(&path) {
+            self.link_restore = Some((self.game_control_mode, self.game_control_capture));
             self.game_control_mode = Some(mode);
             self.game_control_capture = None;
         }
@@ -1704,8 +1713,16 @@ fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mu
     }
     let counts = std::mem::take(&mut cx.counts);
     st.counts = counts;
-    if st.pending_setting.take().is_some() {
+    let refused = st.pending_setting.take().is_some();
+    if refused {
         r.setting_unavailable = true;
+    }
+    // (a refused link leaves the game-control editor as it was)
+    if let Some((mode, capture)) = st.link_restore.take()
+        && refused
+    {
+        st.game_control_mode = mode;
+        st.game_control_capture = capture;
     }
 }
 

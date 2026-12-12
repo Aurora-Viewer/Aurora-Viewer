@@ -2656,34 +2656,39 @@ fn rows_without_a_path_of_their_own_open_from_their_link() {
     let p = crate::theme::Theme::default().palette();
     let mut settings = Settings::default();
     settings.proxy.socks_auth = aurora_proxy::SocksAuth::UserPass;
+    // a kind no window of the tests draws: a drawn one is named after its title
     settings.title_buttons.windows.insert(
-        "inventory".to_owned(),
+        "link_test_window".to_owned(),
         [(crate::ui::widgets::title_buttons::COLLAPSE.to_owned(), false)].into(),
     );
     let defaults = Settings::default();
+    // (link, page, tab, the very row)
     let mut cases = vec![
-        ("system.backup_save", Page::System),
-        ("privacy.show_in_search", Page::Privacy),
-        ("network.clear_cache", Page::Network),
-        ("keybinds.Forward", Page::Shortcuts),
-        ("audio.volume.music", Page::Sound),
-        ("audio.ui.TeleportOut", Page::Sound),
-        ("game_control.avatar.strafe_left_right", Page::GameControls),
-        ("joystick.mapping.0", Page::Controls),
-        ("camera.camera_offset", Page::Camera),
-        ("game_control.flycam.enabled", Page::GameControls),
-        ("game_controls.restore_actions.flycam", Page::GameControls),
-        ("game_controls.device", Page::GameControls),
-        ("privacy.content_rated", Page::Privacy),
-        ("proxy.credentials", Page::Network),
-        ("spelling.auto_replace_keywords", Page::Chat),
-        ("title_buttons.sync", Page::Layout),
-        ("title_buttons.window.inventory", Page::Layout),
+        ("system.backup_save", Page::System, 0, "Back up settings"),
+        ("privacy.show_in_search", Page::Privacy, 0, "Show me in search results"),
+        ("network.clear_cache", Page::Network, 0, "Clear cache"),
+        ("keybinds.Forward", Page::Shortcuts, 0, "Move forward"),
+        ("audio.volume.music", Page::Sound, 0, "Music"),
+        ("audio.ui.TeleportOut", Page::Sound, 1, "Teleport"),
+        ("game_control.avatar.strafe_left_right", Page::GameControls, 0, "Strafe ↔"),
+        ("joystick.mapping.0", Page::Controls, 1, "Forward / backward"),
+        ("camera.camera_offset", Page::Camera, 0, "Camera position"),
+        // another mode than the one edited, and two bindings side by side
+        ("game_control.flycam.enabled", Page::GameControls, 0, "Mode enabled"),
+        ("game_control.flycam.zoom_in", Page::GameControls, 0, "Zoom +"),
+        ("game_control.flycam.zoom_out", Page::GameControls, 0, "Zoom -"),
+        ("game_controls.restore_actions.flycam", Page::GameControls, 0, "Default mappings"),
+        ("game_controls.device", Page::GameControls, 1, "Device"),
+        ("privacy.content_rated", Page::Privacy, 0, "I want to access content rated"),
+        ("proxy.credentials", Page::Network, 0, "Credentials"),
+        ("spelling.auto_replace_keywords", Page::Chat, 6, "Keywords of the list"),
+        ("title_buttons.sync", Page::Layout, 0, "Sync to every window"),
+        ("title_buttons.window.link_test_window", Page::Layout, 0, "link_test_window"),
     ];
     if crate::url_scheme::supported() {
-        cases.push(("system.slurl_links", Page::System));
+        cases.push(("system.slurl_links", Page::System, 0, "Open SLurl and Hypergrid links in Aurora"));
     }
-    for (id, page) in cases {
+    for (id, page, tab, row) in cases {
         // logged in: the account rows of Privacy show only then
         let mut st = OptionsUi {
             account: Some(privacy::Account::default()),
@@ -2700,10 +2705,14 @@ fn rows_without_a_path_of_their_own_open_from_their_link() {
             count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
         });
         assert!(
-            matches!(st.go_to, Some((found, _, Some(RowFlash::Link(_)))) if found == page),
+            matches!(st.go_to, Some((found, t, Some(RowFlash::Link(_)))) if found == page && t == tab),
             "{id}: {:?}",
             st.go_to.map(|(page, tab, _)| (page, tab))
         );
+        assert_eq!(st.link_row.as_deref(), Some(row), "{id}");
+        if let Some(mode) = pages::game_controls::mode_of_link(id) {
+            assert_eq!(st.game_control_mode, Some(mode), "{id} shows its mode");
+        }
         assert!(!result.setting_unavailable, "{id}");
         assert!(!result.changed, "{id} changed a value");
         // (a window kind is the resident's own: the catalogue cannot name it)
@@ -2711,6 +2720,35 @@ fn rows_without_a_path_of_their_own_open_from_their_link() {
             assert_ne!(setting_link_label(id), aurora_i18n::tr!("common-preferences"), "{id} has no label");
         }
     }
+}
+
+/// A game-control link that finds no row leaves the editor as it was: the
+/// mode edited and a binding waiting for input.
+#[test]
+fn a_refused_game_control_link_keeps_the_editor() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let capture = pages::game_controls::Capture {
+        mode: Gc::Captive,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(Gc::Captive)[0],
+    };
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Captive),
+        game_control_capture: Some(capture),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.no_such_binding".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Captive));
+    assert_eq!(st.game_control_capture, Some(capture));
 }
 
 #[test]

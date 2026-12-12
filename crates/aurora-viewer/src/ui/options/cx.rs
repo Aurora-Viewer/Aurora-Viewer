@@ -828,6 +828,10 @@ impl<'a> Cx<'a> {
                     if self.row_link(t, label, Some(&wanted)) {
                         self.st.go_to = Some((self.page, self.tab, Some(RowFlash::Link(id))));
                         self.st.open_parent = self.parent.as_ref().map(|p| p.id);
+                        #[cfg(test)]
+                        {
+                            self.st.link_row = Some(label.to_owned());
+                        }
                     } else {
                         self.st.pending_setting = Some(wanted);
                     }
