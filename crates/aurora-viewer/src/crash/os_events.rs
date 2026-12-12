@@ -561,11 +561,13 @@ fn session_boot(list: &str, unix: u64, current: &str) -> Option<SessionBoot> {
 
 /// When the session's boot gave no kernel line in the window, the end of
 /// a query of every boot, or None to keep its own (empty) answer. A boot
-/// whose journal ended before the window is not the session's: a clock
+/// whose journal ended before the window may be an older one: a clock
 /// ahead at boot and set back during the session dates the session's boot
-/// after its end, and an older one was picked. Every boot then, ending
-/// where the next boot after the session starts, so that a boot in between
-/// adds no line; a quiet boot that did end in the window keeps its answer.
+/// after its end. It may also be the session's own, quiet for its last two
+/// minutes. Every boot then, ending where the next boot after the session
+/// starts, so that a boot in between adds no line, and the session's quiet
+/// boot gets none either; a quiet boot whose journal ran into the window
+/// keeps its answer.
 #[cfg(target_os = "linux")]
 fn fallback_until(boot: &SessionBoot, since: u64, until: u64) -> Option<u64> {
     boot.last
