@@ -363,15 +363,29 @@ mod imp {
         /// MetalFX interpolating `render` shown at `display` with
         /// `interpolator`, made for those sizes ([`Maker::interpolator`]);
         /// None, and no frame is generated, when it asks for texture usages
-        /// the viewer's lack or the video memory refused its textures (the
-        /// log says why).
+        /// the viewer's lack, the video memory refused its textures or the
+        /// device the pass that draws its inputs (the log says why).
         pub(crate) fn new(
             device: &wgpu::Device,
             queue: &wgpu::Queue,
             interpolator: Interpolator,
             render: (u32, u32),
             display: (u32, u32),
+            usages: (wgpu::TextureUsages, wgpu::TextureUsages),
+        ) -> Option<Self> {
+            Self::with_inputs(device, queue, interpolator, render, display, usages, "fs_depth_motion")
+        }
+
+        /// [`Self::new`] with the fragment entry of the inputs' pass named:
+        /// one the shader lacks stands for a pipeline the device refuses.
+        pub(super) fn with_inputs(
+            device: &wgpu::Device,
+            queue: &wgpu::Queue,
+            interpolator: Interpolator,
+            render: (u32, u32),
+            display: (u32, u32),
             (scene, output): (wgpu::TextureUsages, wgpu::TextureUsages),
+            entry: &str,
         ) -> Option<Self> {
             let read = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
             // SAFETY: plain reads of the interpolator's properties
@@ -417,46 +431,58 @@ mod imp {
                 failed("the video memory refused its textures");
                 return None;
             }
-            let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("MetalFX frame interpolation inputs"),
-                source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_motion.wgsl").into()),
-            });
-            let pipeline = {
-                use crate::pipeline_cache::CachedPipelines as _;
-                device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            // the device's refusals of the pass's shader, pipeline and
+            // buffer count too (Metal's compiler among them): a pipeline it
+            // refused, set in the frame's encoder, has the whole frame
+            // rejected, a black window, where only the generated frames
+            // are to be left out
+            let ((pipeline, buffer), refused) = crate::gpu_alloc::scoped_error(device, || {
+                let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("MetalFX frame interpolation inputs"),
-                    layout: None,
-                    vertex: wgpu::VertexState {
-                        module: &shader,
-                        entry_point: Some("vs_main"),
-                        compilation_options: Default::default(),
-                        buffers: &[],
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &shader,
-                        entry_point: Some("fs_depth_motion"),
-                        compilation_options: Default::default(),
-                        targets: &[Some(MOTION_FORMAT.into())],
-                    }),
-                    primitive: Default::default(),
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: DEPTH_FORMAT,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::Always),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("MetalFX frame interpolation inputs"),
-                size: std::mem::size_of::<MotionU>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
+                    source: wgpu::ShaderSource::Wgsl(include_str!("shaders/dlss_motion.wgsl").into()),
+                });
+                let pipeline = {
+                    use crate::pipeline_cache::CachedPipelines as _;
+                    device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+                        label: Some("MetalFX frame interpolation inputs"),
+                        layout: None,
+                        vertex: wgpu::VertexState {
+                            module: &shader,
+                            entry_point: Some("vs_main"),
+                            compilation_options: Default::default(),
+                            buffers: &[],
+                        },
+                        fragment: Some(wgpu::FragmentState {
+                            module: &shader,
+                            entry_point: Some(entry),
+                            compilation_options: Default::default(),
+                            targets: &[Some(MOTION_FORMAT.into())],
+                        }),
+                        primitive: Default::default(),
+                        depth_stencil: Some(wgpu::DepthStencilState {
+                            format: DEPTH_FORMAT,
+                            depth_write_enabled: Some(true),
+                            depth_compare: Some(wgpu::CompareFunction::Always),
+                            stencil: Default::default(),
+                            bias: Default::default(),
+                        }),
+                        multisample: Default::default(),
+                        multiview_mask: None,
+                        cache: None,
+                    })
+                };
+                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("MetalFX frame interpolation inputs"),
+                    size: std::mem::size_of::<MotionU>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                });
+                (pipeline, buffer)
             });
+            if let Some(why) = refused {
+                failed(&format!("the device refused its inputs' pass ({why})"));
+                return None;
+            }
             FAILED.store(false, Ordering::Relaxed);
             Some(Self {
                 raw: interpolator,
@@ -806,6 +832,29 @@ mod tests {
             made(&mut maker, &device, 256).is_some(),
             "the sizes refused before are still refused after others were asked"
         );
+    }
+
+    /// A pipeline the device refuses gives no interpolation: drawn in the
+    /// frame's encoder, it had the whole frame rejected, a black window,
+    /// where frame generation alone is to be left out.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refused_inputs_pipeline_gives_no_interpolation_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = metalfx_device() else {
+            return;
+        };
+        // (a refusal nothing checks goes to the device's handler, which
+        // panics unless told otherwise)
+        device.on_uncaptured_error(std::sync::Arc::new(|_| {}));
+        let mut maker = Maker::default();
+        let interpolator = made(&mut maker, &device, 256).expect("no interpolator after 10 s");
+        let scene = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
+        let output = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
+        let size = (256, 256);
+        let refused = Interpolation::with_inputs(&device, &queue, interpolator, size, size, (scene, output), "fs_missing");
+        assert!(refused.is_none(), "an interpolation with a pipeline the device refused");
+        assert_eq!(support(), crate::MetalFxSupport::Failed, "Preferences says so");
     }
 
     /// The square of the tests above, its depth and motion `render` pixels
