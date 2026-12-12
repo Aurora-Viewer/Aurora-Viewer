@@ -11084,7 +11084,8 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
   `GPU work at the later losses` the other two (`loss 2: … / loss 3: …`).
   The report's "Last state" table then shows the new device-lost fields
   (effects on, GPU frame times, session and region seconds,
-  `GPU loss: first seen by` = `demo`), and its first table the
+  `GPU loss: first seen by` = `demo`, the web page plugins running, `1/…`
+  with `AURORA_DEMO_WEB_BROWSER`, `0` without), and its first table the
   `Risk factors` (right under `Crash`), `GPU errors` (`none in the retained
   session log` in demo), `OS GPU reset records` and `Vulkan layers
   installed`: read it in the session's

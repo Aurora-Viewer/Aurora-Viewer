@@ -45,4 +45,4 @@ pub use media::{
     TIME_MEDIA_PLUGIN, mime_from_scheme, next_power_of_2, plugin_for_mime,
 };
 pub use message::PluginMessage;
-pub use process::{PluginPaths, PluginProcess, ProcState};
+pub use process::{PluginPaths, PluginProcess, ProcState, WebPages};
