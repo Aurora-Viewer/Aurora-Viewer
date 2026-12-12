@@ -262,6 +262,30 @@ param([string]$Action, [switch]$DryRun)
         Assert-ToolsTest ($left.Count -eq 1 -and (Get-Content -Raw -LiteralPath $left[0]).Contains("exec 'viewer' '--title' 'Test'")) 'An opened launcher must be left for Terminal, with its command.'
         Remove-Item -LiteralPath $left[0] -Force
 
+        # the Desktop shortcuts, in a folder of the fixture for the home folder
+        $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-MacShortcut' }, $true)
+        if (-not $definition) {
+            $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot 'tools/actions.ps1'), [ref]$tokens, [ref]$errors)
+            $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Invoke-MacShortcut' }, $true)
+        }
+        $fakeHome = Join-Path $fixture 'home'
+        New-Item -ItemType Directory -Path (Join-Path $fakeHome 'Desktop') -Force | Out-Null
+        $fakeTools = Join-Path $fixture 'repository/scripts/tools'
+        . ([scriptblock]::Create($definition.Extent.Text.Replace('$HOME', '$fakeHome').Replace('$PSScriptRoot', '$fakeTools')))
+        $script:said = @()
+        function Read-YesNo { $true }
+        function Wait-Back { }
+        function Write-Color { $script:said += $args[0] }
+        function chmod { $global:LASTEXITCODE = 1 }
+        $failed = $false
+        try { Invoke-MacShortcut } catch { $failed = $true }
+        Assert-ToolsTest ($failed -and -not ($script:said -match 'Created')) 'A shortcut that could not be made executable must be reported, not announced as created.'
+        function chmod { $global:LASTEXITCODE = 0 }
+        $script:said = @()
+        Invoke-MacShortcut
+        Assert-ToolsTest (($script:said -match 'Created') -and (Test-Path -LiteralPath (Join-Path $fakeHome 'Desktop/Aurora Tools.command'))) 'The shortcuts must be written and announced.'
+        function Write-Color { }
+
         $installers = { @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'rustup-init-*.sh' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
         $before = & $installers
         $script:ran = @()

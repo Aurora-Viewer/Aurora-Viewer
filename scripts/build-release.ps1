@@ -48,10 +48,11 @@ $bat = Join-Path $rel $(if ($IsMacOS) { 'build-release.command' } elseif ($IsLin
 if (-not $onWindows -and -not (Test-Path -LiteralPath $bat)) {
     @(
         '#!/bin/sh'
-        '# opened by Finder (macOS), no shell profile may have been read: Homebrew has pwsh and git'
+        '# opened by Finder (macOS), no shell profile may have been read: Homebrew has pwsh and git, rustup has cargo'
         'for b in /opt/homebrew/bin /usr/local/bin; do'
         '    [ -x "$b/brew" ] && case ":$PATH:" in *":$b:"*) ;; *) PATH="$b:$PATH" ;; esac'
         'done'
+        '[ -x "$HOME/.cargo/bin/cargo" ] && case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac'
         'export PATH'
         'self=$(readlink -f -- "$0")'
         '# double-clicked: open a terminal, as Windows opens a console for a .bat'

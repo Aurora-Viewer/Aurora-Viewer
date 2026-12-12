@@ -303,6 +303,8 @@ function Invoke-MacShortcut {
         $text = "#!/bin/sh`nexec '$($launcher -replace "'", "'\''")'$($l.Arguments)`n"
         [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $false))
         chmod +x $file
+        # (a file of another account can be written and still refuse this)
+        if ($LASTEXITCODE -ne 0) { throw "$file could not be made executable (chmod code $LASTEXITCODE)." }
     }
     Write-Color "  Created: Desktop ($desktop)" success
     Wait-Back

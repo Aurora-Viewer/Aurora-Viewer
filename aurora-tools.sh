@@ -10,6 +10,8 @@
 for b in /opt/homebrew/bin /usr/local/bin; do
     [ -x "$b/brew" ] && case ":$PATH:" in *":$b:"*) ;; *) PATH="$b:$PATH" ;; esac
 done
+# and rustup's, whose line in the profile was not read either
+[ -x "$HOME/.cargo/bin/cargo" ] && case ":$PATH:" in *":$HOME/.cargo/bin:"*) ;; *) PATH="$HOME/.cargo/bin:$PATH" ;; esac
 export PATH
 self=$(readlink -f -- "$0") || exit 1
 here=$(dirname -- "$self")
