@@ -3145,7 +3145,8 @@ pub(crate) struct Backend {
     /// size: not asked again until the window changes
     #[cfg(windows)]
     fg_hudless_refused: Option<wgpu::Extent3d>,
-    /// This frame's TAA jitter in pixels, y down: where it moved the image.
+    /// This frame's TAA jitter in pixels, y down: where it moved the image;
+    /// zero on a frame without TAA or FSR.
     taa_jitter: glam::Vec2,
     prev_view_proj: Option<Mat4>,
     /// The last frame's projection and view, without the jitter, for the
@@ -14540,6 +14541,10 @@ impl Backend {
             jittered = j;
             &jittered
         } else {
+            // (none this frame: MetalFX's frame generation and the far
+            // terrain's dither read it without TAA or FSR too, and took
+            // the last jittered frame's once those were turned off)
+            self.taa_jitter = glam::Vec2::ZERO;
             f
         };
         self.frame_index = self.frame_index.wrapping_add(1);
