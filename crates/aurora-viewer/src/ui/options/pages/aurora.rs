@@ -544,7 +544,7 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     &[
                         (WalkSpeedMatch::Off, tr!("ui-options-aurora-match-walk-speed-off"), false),
                         (WalkSpeedMatch::OwnPace, tr!("ui-options-aurora-match-walk-speed-own-pace"), true),
-                        (WalkSpeedMatch::Full, tr!("ui-options-aurora-match-walk-speed-full"), false),
+                        (WalkSpeedMatch::Full, tr!("ui-options-aurora-match-walk-speed-full"), true),
                     ],
                 );
             });

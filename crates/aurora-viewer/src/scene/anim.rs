@@ -1110,8 +1110,8 @@ impl Controller {
     /// (AGENT_WALK_ANIMS, by their signalled UUID) always match, within the
     /// Second Life viewer's 1.5; any other walking loop, an override's,
     /// as `gait_overrides` says: never faster than authored, or within
-    /// Aurora's limit. Edits, previews,
-    /// the poser and sits keep the authored pace.
+    /// Aurora's limit. Edits, previews, the poser, sits and flight keep the
+    /// authored pace.
     fn match_gait(&mut self, animation_now: Instant) {
         // MAX_TIME_DELTA is 2 s; a quarter keeps a hitch from jumping a step
         let dt = self
@@ -1119,13 +1119,21 @@ impl Controller {
             .map_or(0.0, |t| animation_now.saturating_duration_since(t).as_secs_f32())
             .min(0.25);
         self.gait_last = Some(animation_now);
-        let frozen = self.sitting || self.preview_start.is_some() || self.poser.is_some() || self.ik.edit.active;
+        // flying, hovering, jumping or falling: a loop that looks like a
+        // walk there (an upright kicking hover) does not walk on the ground
+        let airborne = self.motions.iter().any(|m| m.stop.is_none() && grounding::unplanted(m.id, false));
+        let frozen = self.sitting || airborne || self.preview_start.is_some() || self.poser.is_some() || self.ik.edit.active;
         let ground = if frozen { None } else { self.gait_velocity };
         for m in self.motions.iter_mut().filter(|m| m.stop.is_none() && !m.internal) {
             let Some(natural) = m.anim.gait else {
                 continue;
             };
-            let (ground, max) = if default_motions::walk_adjusted(m.id) {
+            // a "loop" that plays once does not wrap (Animation::local_time)
+            if m.anim.anim.ends_after.is_some() {
+                continue;
+            }
+            let built_in = default_motions::walk_adjusted(m.id);
+            let (ground, max) = if built_in {
                 (ground, gait::BUILT_IN_RATE_MAX)
             } else {
                 match self.gait_overrides {
@@ -1134,13 +1142,21 @@ impl Controller {
                     WalkSpeedMatch::Full => (ground, gait::OVERRIDE_RATE_MAX),
                 }
             };
-            let (magnitude, rate) = gait::step(m.gait_rate, ground, natural, max, dt);
+            let (magnitude, rate) = gait::step(m.gait_rate, ground, natural, max, built_in, dt);
             m.gait_rate = magnitude;
             let Some((loop_in, loop_out)) = m.anim.anim.loop_range() else {
                 continue;
             };
-            let span = f64::from(loop_out - loop_in);
-            m.gait_phase = (m.gait_phase + f64::from(dt) * f64::from(rate - 1.0)).rem_euclid(span);
+            // the intro before the loop plays at its authored pace; once in
+            // the loop, the shifted time stays within it so that it wraps
+            // the same way forward and backward
+            let elapsed = animation_now.saturating_duration_since(m.continuous_activation).as_secs_f64();
+            let (loop_in, span) = (f64::from(loop_in), f64::from(loop_out - loop_in));
+            if elapsed + m.gait_phase < loop_in {
+                continue;
+            }
+            let shifted = elapsed + m.gait_phase + f64::from(dt) * f64::from(rate - 1.0);
+            m.gait_phase = loop_in + (shifted - loop_in).rem_euclid(span) - elapsed;
         }
     }
 
@@ -1824,7 +1840,11 @@ impl Controller {
         if blend_native && self.legacy_rot.len() != rig.len() {
             self.legacy_rot.clone_from(&self.rot);
         }
-        if !hold_pose {
+        if hold_pose {
+            // a held pose (paused, IK edit) resumes from here, not with
+            // the time it was held
+            self.gait_last = None;
+        } else {
             self.match_gait(animation_now);
         }
         let mut pelvis_steps: Vec<(i32, Vec3)> = Vec::new();

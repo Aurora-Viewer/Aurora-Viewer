@@ -7392,6 +7392,11 @@ impl Scene {
                 let local = rot.inverse() * velocity;
                 local.is_finite().then_some(local)
             });
+            // our own flight, whatever an override signals in place of the
+            // built-in fly (other avatars': their signalled fly or hover)
+            if owner == world.agent_id && world.agent.flying {
+                motions.gait_velocity = None;
+            }
             motions.gait_overrides = self.walk_speed_match;
             let preview = if owner == world.agent_id && !self.ik_edit.active {
                 world.animation_preview_clock

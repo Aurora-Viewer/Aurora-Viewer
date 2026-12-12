@@ -381,8 +381,8 @@ impl PresencePosition {
 
 /// How an animation override's walks and runs follow the avatar's ground
 /// speed (Preferences › Aurora › Animations, scene/anim/gait.rs). The
-/// built-in walk, run and crouch-walk match whatever this says, as the
-/// Second Life viewer's do.
+/// built-in walk, run and crouch-walk always match, up to 1.5×, whatever
+/// this says, as the Second Life viewer's do.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub enum WalkSpeedMatch {
     /// Authored pace, as the reference viewers play an override.
