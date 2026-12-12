@@ -1506,9 +1506,14 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
     let follow = smoothstep(0.025 * hs, 0.135 * hs, s_away);
     let guide_delta = vec3<f32>(card.yz * (0.96 * follow), 0.0);
     let guide_rel = rel + guide_delta;
-    // Preserve direct hand response on short fringe. The stronger reach
-    // constraint fades in beyond the head-scaled fringe envelope.
-    let long_w = hair_smootherstep(0.22 * hs, 0.29 * hs, s_away);
+    // A changing reach ratio can give successive rows the same radius
+    // when they leave the fringe envelope. Behind the head keep one
+    // ratio along the lock. The root still eases in with cross_ramp.
+    let fringe_w = hair_smootherstep(0.22 * hs, 0.29 * hs, s_away);
+    let rear_guide = 1.0 - hair_smootherstep(-0.065 * hs, 0.0, guide_rel.x);
+    let reach_w = mix(fringe_w, 1.0, rear_guide);
+    // Ease contact sliding down the back independently of the reach.
+    let long_w = mix(fringe_w, hair_smootherstep(0.065 * hs, 0.28 * hs, -rel.z), rear_guide);
     var tether = vec4<f32>(0.0);
     var hair_axis = vec3<f32>(0.0);
     var rot_vec = vec3<f32>(0.0);
@@ -1639,8 +1644,8 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
             hair_axis = spine_acc * inv_w;
             let v = p_skel - root_posed;
             let len = length(v);
-            let excess = soft_ramp(len - mix(1.18, 1.035, long_w) * r_rest, max(0.015 * r_rest, 1e-4));
-            p_skel -= v * (excess * mix(0.65 * flex_w, 1.0, long_w) * cross_ramp / max(len, 1e-4));
+            let excess = soft_ramp(len - mix(1.18, 1.035, reach_w) * r_rest, max(0.015 * r_rest, 1e-4));
+            p_skel -= v * (excess * mix(0.65 * flex_w, 1.0, reach_w) * cross_ramp / max(len, 1e-4));
         }
     }
 
@@ -1692,18 +1697,24 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         let esc_raw = chest_left * (0.82 * lat_w) - chest_fwd * (0.58 + 0.42 * (1.0 - abs(lat_w)));
         let escape_dir = select(-chest_fwd, normalize(esc_raw), dot(esc_raw, esc_raw) > 1e-6);
         let torso_front = dot(p_before_col - chest_origin, chest_fwd);
-        let back_lock = rear_rest * (1.0 - smoothstep(0.065, 0.125, torso_front));
+        var rear_hold = 0.0;
+        var back_lock = rear_rest * (1.0 - smoothstep(0.065, 0.125, torso_front));
         let rear_pose = 1.0 - smoothstep(0.015, 0.085, torso_front);
         let anti_tunnel = prone_w * rear_rest * rear_pose;
         // Reduce movement through the midline while the lock is over the
         // torso. The fitted surface still handles final clearance and glide.
         if (has_front) {
             let chest_rel = p_before_col - chest_origin;
-            let side = front_lock - back_lock;
             let half_width = max(front_radii[0].y, 0.08);
             let along = dot(chest_rel, cross(chest_fwd, chest_left)) / max(front_radii[0].z, 0.12);
             let over = 1.0 - smoothstep(0.44, 1.36, abs(dot(chest_rel, chest_left)) / half_width);
             let vertical = smoothstep(-2.6, -1.4, along) * (1.0 - smoothstep(0.80, 1.40, along));
+            // A deep inward swing can put neighboring rows on opposite
+            // sides of the spine. Use the starting side over the torso,
+            // fading this guard out around the shoulders and sides.
+            rear_hold = rear_guide * smoothstep(0.0, 0.050, dot(chest_origin - hair_rest, chest_fwd)) * over * vertical;
+            back_lock = mix(back_lock, rear_rest, rear_hold);
+            let side = front_lock - back_lock;
             let block = smoothstep(0.40, 0.90, abs(side)) * over * vertical * col_w * long_w;
             let into = soft_ramp(0.045 - sign(side) * torso_front, 0.045);
             let rest = select(hair_rest, front_rest_raw, side > 0.0);
@@ -1793,7 +1804,9 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
             p_skel = hair_slide(p_skel, push / sum_len, tether, hair_axis, long_w);
         }
         p_skel = p_before_col + soft_cap_disp(p_skel - p_before_col, 0.24 * cap_scale);
-        let front_side = hair_chest_side(p_skel, p_before_col, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
+        // Do not let the pre-contact point pull a corrected back row through the chest again.
+        let before_front = mix(p_before_col, p_skel, rear_hold);
+        let front_side = hair_chest_side(p_skel, before_front, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
         var correction = hair_chest_push(p_skel - chest_fwd * front_pad, chest_fwd, front_centers, front_radii, front_side, col_w);
         if (live_slot != 0u && front_side > 0.25) {
             let hit = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, true, front_side);

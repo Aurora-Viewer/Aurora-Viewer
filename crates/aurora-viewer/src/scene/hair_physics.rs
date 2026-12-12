@@ -2843,7 +2843,11 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
     let mut p_skel = p_orig.lerp(p_head_rigid, release_w);
     let hair_rest = p_skel;
     let hs = (skull_r.x / 0.118).clamp(0.65, 1.65);
-    let long_w = smootherstep(0.22 * hs, 0.29 * hs, s_away);
+    let rel = p_head_rest - skull_c;
+    let fringe_w = smootherstep(0.22 * hs, 0.29 * hs, s_away);
+    let rear_guide = 1.0 - smootherstep(-0.065 * hs, 0.0, rel.x);
+    let reach_w = fringe_w + (1.0 - fringe_w) * rear_guide;
+    let long_w = fringe_w + (smootherstep(0.065 * hs, 0.28 * hs, -rel.z) - fringe_w) * rear_guide;
     let mut tether = Vec4::ZERO;
     let mut hair_axis = Vec3::ZERO;
 
@@ -2857,7 +2861,6 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             let t3 = t2 * t;
             (2.0 * t3 - 3.0 * t2 + 1.0) * p0 + (t3 - 2.0 * t2 + t) * m0 + (-2.0 * t3 + 3.0 * t2) * p1 + (t3 - t2) * m1
         };
-        let rel = p_head_rest - skull_c;
         let dir_h = (Vec3::new(rel.x, rel.y, rel.z.min(-0.02)) + Vec3::new(0.0, 0.0, -1e-4)).normalize_or(Vec3::NEG_Z);
         let u_away = (s_away - rel_start * 0.40).max(0.0);
         let mut disp_acc = Vec3::ZERO;
@@ -2990,8 +2993,8 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             hair_axis = spine_acc * inv_w;
             let v = p_skel - root_posed;
             let len = v.length();
-            let excess = soft_contact_ramp(len - (1.18 - 0.145 * long_w) * r_rest, (0.015 * r_rest).max(1e-4));
-            p_skel -= v * (excess * (0.65 * flex_w * (1.0 - long_w) + long_w) * cross_ramp / len.max(1e-4));
+            let excess = soft_contact_ramp(len - (1.18 - 0.145 * reach_w) * r_rest, (0.015 * r_rest).max(1e-4));
+            p_skel -= v * (excess * (0.65 * flex_w * (1.0 - reach_w) + reach_w) * cross_ramp / len.max(1e-4));
         }
     }
 
@@ -3131,7 +3134,6 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
         let m26 = Mat4::from_cols_array_2d(&palette[h_base + 26]);
         let m32 = Mat4::from_cols_array_2d(&palette[h_base + 32]);
         let m33 = Mat4::from_cols_array_2d(&palette[h_base + 33]);
-        let rel = p_head_rest - skull_c;
         let prone_w = m33.y_axis.truncate().length();
         let support3 = Vec4::from_array(palette[h_base + 62][3]);
         let use_body_map = support3.w > 0.5 && body_map.is_some();
@@ -3177,16 +3179,19 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
         };
         let escape_dir = (chest_left * (0.82 * lat_w) - chest_fwd * (0.58 + 0.42 * (1.0 - lat_w.abs()))).normalize_or(-chest_fwd);
         let torso_front = (p_before_col - chest_origin).dot(chest_fwd);
-        let back_lock = rear_rest * (1.0 - smoothstep(0.065, 0.125, torso_front));
+        let mut rear_hold = 0.0;
+        let mut back_lock = rear_rest * (1.0 - smoothstep(0.065, 0.125, torso_front));
         let rear_pose = 1.0 - smoothstep(0.015, 0.085, torso_front);
         let anti_tunnel = prone_w * rear_rest * rear_pose;
         if let Some(surface) = front {
             let chest_rel = p_before_col - chest_origin;
-            let side = front_lock - back_lock;
             let half_width = surface.radii[0].y.max(0.08);
             let along = chest_rel.dot(chest_fwd.cross(chest_left)) / surface.radii[0].z.max(0.12);
             let over = 1.0 - smoothstep(0.44, 1.36, chest_rel.dot(chest_left).abs() / half_width);
             let vertical = smoothstep(-2.6, -1.4, along) * (1.0 - smoothstep(0.80, 1.40, along));
+            rear_hold = rear_guide * smoothstep(0.0, 0.050, (chest_origin - hair_rest).dot(chest_fwd)) * over * vertical;
+            back_lock += (rear_rest - back_lock) * rear_hold;
+            let side = front_lock - back_lock;
             let block = smoothstep(0.40, 0.90, side.abs()) * over * vertical * col_w * long_w;
             let into = soft_contact_ramp(0.045 - side.signum() * torso_front, 0.045);
             let rest = if side > 0.0 { front_rest_raw } else { hair_rest };
@@ -3305,7 +3310,8 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
         }
         p_skel = p_before_col + (p_skel - p_before_col).clamp_length_max(0.24 * cap_scale);
         if let Some(surface) = front {
-            let front_side = surface.side_with_rest(p_skel, p_before_col, front_rest, head_front);
+            let before_front = p_before_col.lerp(p_skel, rear_hold);
+            let front_side = surface.side_with_rest(p_skel, before_front, front_rest, head_front);
             let correction = surface.push(p_skel, front_side, col_w);
             p_skel += correction;
             if correction.length_squared() > 1e-8 {
@@ -4187,6 +4193,48 @@ mod tests {
         eval_hair_rigged_vertex_with_body_map_ref(pal, map, [0; 4], [Mat4::IDENTITY; 4], [1.0, 0.0, 0.0, 0.0], point).0
     }
 
+    // A rigid swing preserves guide length. Rows offset from that guide
+    // should not pile up where short fringe transitions to long hair.
+    fn back_swing_palette(degrees: f32) -> Vec<[[f32; 4]; 4]> {
+        let h = AVATAR_HAIR_PHYSICS as usize;
+        let mut pal = straight_hair_palette(-0.104);
+        pal[h][0] = [0.01, 0.0, 0.0553, 0.118];
+        pal[h + 14][0] = [-0.955, 0.0, -0.296, 2.8];
+        pal[h + 14][1] = [-0.104, 0.0, 0.04, 0.66];
+        let angle = degrees.to_radians();
+        pal[h + 14][2][1] = angle;
+        pal[h + 14][3][1] = angle;
+        for (knot, t) in pal[h + 13].iter_mut().zip([0.21, 0.45, 0.72, 1.0]) {
+            let d = 0.66 * t;
+            *knot = [-d * angle.sin(), 0.0, d * (1.0 - angle.cos()), d];
+        }
+        pal
+    }
+
+    #[test]
+    fn hair_strain_swinging_back_rows_keep_their_spacing_through_the_fringe_transition() {
+        let root = Vec3::new(-0.104, 0.0, 0.04);
+        for degrees in [9.0, 18.0, 32.0] {
+            let pal = back_swing_palette(degrees);
+            for x in [-0.135, -0.16, -0.19] {
+                for y in [-0.04, 0.0, 0.04] {
+                    let point = |row: i32| hair_point(&pal, None, Vec3::new(x, y, -0.001 * row as f32));
+                    let mut prev = point(150);
+                    for row in 151..=400 {
+                        let p = point(row);
+                        let gap = p.distance(prev);
+                        assert!(
+                            (0.00090..0.00110).contains(&gap) && prev.z - p.z > 0.00075,
+                            "swing {degrees}, row {row}: {prev:?} -> {p:?}, gap {gap}"
+                        );
+                        prev = p;
+                    }
+                    assert!(point(550).distance(root) <= 1.036 * Vec3::new(x, y, -0.55).distance(root));
+                }
+            }
+        }
+    }
+
     #[test]
     fn hair_strain_resting_rows_keep_their_spacing_over_a_curved_back() {
         use super::super::hair_chest::{BODY_MAP_ANGLES, BODY_MAP_SLICES};
@@ -4289,6 +4337,25 @@ mod tests {
             rotation: Quat::IDENTITY,
         };
         pal[h + 63..h + 65].copy_from_slice(&chest.palette());
+        // An inward swing can carry the uncorrected tip beyond the
+        // spine. Every corrected row should still lie on the back.
+        let mut rear = back_swing_palette(-20.0);
+        rear[h + 25..h + 28].copy_from_slice(&spine.palette());
+        rear[h + 62][3][3] = 1.0;
+        rear[h + 63..h + 65].copy_from_slice(&chest.palette());
+        for y in [-0.04, 0.0, 0.04] {
+            let point = |row: i32| hair_point(&rear, Some(&map), Vec3::new(-0.065, y, -0.001 * row as f32));
+            let mut prev = point(310);
+            for row in 311..=526 {
+                let p = point(row);
+                assert!(
+                    p.x < -0.08 && p.truncate().length() >= 0.099 && p.distance(prev) < 0.0015 && prev.z - p.z > 0.0007,
+                    "inward swing, row {row}: {prev:?} -> {p:?}"
+                );
+                prev = p;
+            }
+        }
+
         for offset in [0.06, 0.11, 0.13, 0.15] {
             for (knot, fraction) in pal[h + 13].iter_mut().zip([0.25, 0.60, 1.0, 1.0]) {
                 knot[0] = -offset * fraction;
