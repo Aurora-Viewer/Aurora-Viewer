@@ -1369,10 +1369,15 @@ when unfocused") is ignored during a screenshot.
   must stop without teleporting. A failed teleport cancels recovery; a successful
   arrival that is still blocked cannot request another teleport until the
   follower has actually travelled at least 1 m. Recovery waits at most 30 s
-  for arrival/target loading, and movement, Escape, Stop or closing cancels it.
-  `follow-menu` shows the active follow's menu at 1400. `manual`, `escape`,
-  `stop` and `lost` start a follow, then cancel it at 1500 through the movement
-  controls, Escape's reset action, Stop following or target removal respectively.
+  for arrival/target loading, and movement, Stop or closing cancels it (Escape
+  cancels it only once the camera is settled on the avatar, as below).
+  `follow-menu` shows the active follow's menu at 1400. `manual`, `stop` and
+  `lost` start a follow, then cancel it at 1500 through the movement controls,
+  Stop following or target removal respectively. `escape` starts a follow,
+  cams round at 1400, then puts Escape's reset action on it at 1500: the
+  camera comes back to the avatar and the follow stays active (the milestone
+  logs still show `following=true` at 2000); Escape again at 2650, with the
+  camera on the avatar, cancels the follow (`following=false` at 2701).
   `flight` follows the wolf through takeoff at 900, landing at 1500, a
   second takeoff at 2100 and landing at 2700. Capture at 1400, 2000, 2600
   and 3200; flight must follow the leader and remain active after each landing.
