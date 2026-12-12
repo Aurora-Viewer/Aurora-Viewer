@@ -313,7 +313,7 @@ impl Editor {
                 session.checkpoint();
                 self.poser.drag_checkpoint = true;
             }
-            let before = data::editing(&self.poser.gesture, self.poser.subject, session);
+            let before = session.pose.clone();
             let mut edited = (*before).clone();
             let pose = &mut edited;
             let change = match self.poser.transform {
@@ -371,9 +371,7 @@ impl Editor {
     /// window's fields and the compact window's readout.
     pub(super) fn joint_value(&self, rig: &Rig, frame: &Frame, bone: usize) -> Option<Vec3> {
         let session = self.poser.sessions.get(&self.poser.subject)?;
-        // while a handle is dragged, the pose its drag builds, which
-        // `apply_joint_value` edits too (`data::Gesture`)
-        let pose = &data::editing(&self.poser.gesture, self.poser.subject, session);
+        let pose = &session.pose;
         let base = &session.base;
         Some(match self.poser.transform {
             0 => {
@@ -510,7 +508,8 @@ impl Editor {
         let Some(session) = self.poser.sessions.get(&self.poser.subject) else {
             return;
         };
-        let pose = data::editing(&self.poser.gesture, self.poser.subject, session);
+        let pose = session.pose.clone();
+        let release = self.poser.export_on_screen();
         let Some(mut value) = self.joint_value(rig, frame, bone) else {
             return;
         };
@@ -563,8 +562,7 @@ impl Editor {
                     if self.poser.transform == 0 && response.dragged() {
                         let (pointer_delta, fine) = ui.input(|i| (i.pointer.delta(), i.modifiers.shift));
                         let d = trackball::drag_delta(pointer_delta, self.poser.sensitivity, fine);
-                        let local = trackball::rotate(&cam, parent, pose.rotations[bone], d);
-                        let q = (pose.origin[bone].inverse() * local).normalize();
+                        let q = ball_turn(rig, &pose, bone, &cam, parent, d, release);
                         let (z, y, x) = q.to_euler(EulerRot::ZYX);
                         value = Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI;
                         edited = true;
@@ -616,6 +614,27 @@ impl Editor {
             }
         });
     }
+}
+/// The Rotation value (`Editor::joint_value`'s frame) a drag of the ball by
+/// `delta` gives `bone`: the camera's turn on the joint as `pose` shows it.
+/// With Also .bvh on (`release`) the turn is given to the joint as an export
+/// writes it, which `apply_joint_value` then shows: what the animation gave
+/// the joint has no part in the value.
+pub(super) fn ball_turn(
+    rig: &Rig,
+    pose: &SubjectPose,
+    bone: usize,
+    cam: &crate::build::geom::Cam,
+    parent: Quat,
+    delta: egui::Vec2,
+    release: bool,
+) -> Quat {
+    let (turned, origin) = if release {
+        (pose.authored_rotation(rig, bone), rig.local_rot[bone])
+    } else {
+        (pose.rotations[bone], pose.origin[bone])
+    };
+    (origin.inverse() * trackball::rotate(cam, parent, turned, delta)).normalize()
 }
 /// The trackball's side, its caption under it.
 const TRACKBALL: f32 = 200.0;

@@ -5,6 +5,9 @@
 //   newview/fsposeranimator.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
 //     originally LGPL 2.1 only
+//   newview/fsmaniprotatejoint.cpp
+//     Copyright (c) 2025 Beq Janus @ Second Life
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -200,30 +203,6 @@ impl Pose {
         self.forget_locks(rig, &released);
         released.contains(&true)
     }
-    /// `release_changed` while a drag goes on, `start` being the pose it
-    /// began on. A joint the drag turns keeps that turn as its handle shows
-    /// it, in its parent's frame, on what the joint showed released before
-    /// the drag: under the pointer it turns about the ring that is dragged.
-    /// A joint whose origin the drag replaced (a mirrored counterpart) is
-    /// released as everywhere else.
-    fn release_dragged(&mut self, rig: &Rig, start: &Self) {
-        let mut released = vec![false; rig.len()];
-        for bone in 0..rig.len() {
-            if !self.holds_captured(rig, bone) {
-                continue;
-            }
-            self.rotations[bone] = if self.origin[bone] == start.origin[bone] {
-                let turn = self.rotations[bone] * start.rotations[bone].inverse();
-                (turn * start.authored_rotation(rig, bone)).normalize()
-            } else {
-                self.authored_rotation(rig, bone)
-            };
-            self.origin[bone] = rig.local_rot[bone];
-            released[bone] = true;
-        }
-        self.forget_locks(rig, &released);
-        self.keep_exported_locks(rig);
-    }
     pub fn matrices(&self, rig: &Rig, model: Mat4) -> Vec<Mat4> {
         if self.locks.is_empty() {
             return rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
@@ -269,51 +248,54 @@ pub(super) fn bounded_scale(scale: Vec3) -> Vec3 {
     scale.signum() * scale.abs().clamp(Vec3::splat(0.001), Vec3::splat(10.0))
 }
 
-/// A drag (a handle, a marker) whose joints dropped their captured
-/// rotations while it goes on. Its handle was read from the
-/// pose as it stood when the drag began, so the drag keeps building that
-/// pose (`raw`), and the session shows the same pose released (`shown`,
-/// `Pose::release_dragged` from `start`, the pose the drag began on).
-/// It ends with the drag, and no longer counts once the session's pose is
-/// another one (an undo, an operation, a loaded file).
+/// A drag in progress (a handle, a marker, a field): the pose it began on
+/// (`start`) and the pose its last step left in the session (`shown`).
+///
+/// What a drag aims at was read on the pose it began on: the rotation its
+/// handle turns, the place its pointer holds. So a drag only goes on while
+/// the session still shows what it left there (`continues`): once another
+/// pose took its place (an undo, a loaded file), the drag's next step would
+/// carry what it read on the earlier pose onto that one.
+///
+/// With Also .bvh on, a turn is counted from `start` at every step
+/// (`Editor::commit_poser_edit`): the joint first shows what an export
+/// writes, and the turn is given to that. Firestorm does the same in the
+/// order of its calls: FSJointPose::setPublicRotation zeroes the base
+/// rotation, then keeps the turn, which FSManipRotateJoint::drag hands over
+/// in the joint's own frame (indra/newview/fsjointpose.cpp,
+/// fsmaniprotatejoint.cpp, originally LGPL 2.1).
 pub(super) struct Gesture {
     subject: Uuid,
     shown: Arc<Pose>,
-    raw: Arc<Pose>,
     start: Arc<Pose>,
 }
-/// The pose an edit starts from: the session's, or the one the drag in
-/// progress is building.
-pub(super) fn editing(gesture: &Option<Gesture>, subject: Uuid, session: &Session) -> Arc<Pose> {
+/// Whether `gesture` is the drag that left the session's pose.
+fn current(gesture: &Gesture, subject: Uuid, session: &Session) -> bool {
+    gesture.subject == subject && (Arc::ptr_eq(&gesture.shown, &session.pose) || *gesture.shown == *session.pose)
+}
+/// Whether the drag in progress may take another step: the session still
+/// shows the pose its last step left.
+pub(super) fn continues(gesture: &Option<Gesture>, subject: Uuid, session: &Session) -> bool {
+    gesture.as_ref().is_some_and(|gesture| current(gesture, subject, session))
+}
+/// The pose the drag in progress began on; the session's when none is.
+pub(super) fn drag_start(gesture: &Option<Gesture>, subject: Uuid, session: &Session) -> Arc<Pose> {
     match gesture {
-        Some(gesture) if gesture.subject == subject && Arc::ptr_eq(&gesture.shown, &session.pose) => gesture.raw.clone(),
+        Some(gesture) if current(gesture, subject, session) => gesture.start.clone(),
         _ => session.pose.clone(),
     }
 }
-/// Store an edit made on `editing`'s pose. With `release` (Also .bvh), the
-/// session shows it as an export writes it: every joint the edit leaves
-/// with a change on a captured rotation drops that rotation
-/// (`Pose::release_dragged`).
-pub(super) fn store(gesture: &mut Option<Gesture>, subject: Uuid, session: &mut Session, rig: &Rig, mut edited: Pose, release: bool) {
+/// Store an edit of the session's pose. `drag` says that it is a step of a
+/// drag, which the next step continues (`Gesture`).
+pub(super) fn store(gesture: &mut Option<Gesture>, subject: Uuid, session: &mut Session, rig: &Rig, mut edited: Pose, drag: bool) {
     edited.forget_locks_since(rig, &session.pose);
-    let start = match gesture.take() {
-        Some(gesture) if gesture.subject == subject && Arc::ptr_eq(&gesture.shown, &session.pose) => gesture.start,
-        _ => session.pose.clone(),
-    };
-    if release && edited.shows_more_than_export(rig) {
-        let mut shown = edited.clone();
-        shown.release_dragged(rig, &start);
-        let shown = Arc::new(shown);
-        session.pose = shown.clone();
-        *gesture = Some(Gesture {
-            subject,
-            shown,
-            raw: Arc::new(edited),
-            start,
-        });
-    } else {
-        session.pose = Arc::new(edited);
-    }
+    let start = drag_start(gesture, subject, session);
+    session.pose = Arc::new(edited);
+    *gesture = drag.then(|| Gesture {
+        subject,
+        shown: session.pose.clone(),
+        start,
+    });
 }
 
 #[derive(Clone)]

@@ -2407,6 +2407,168 @@ fn poser_with_also_bvh_sliders_moves_and_operations_show_the_export_too() {
         rig.local_rot[left]
     ));
 }
+/// Two rotations within a twentieth of a degree.
+fn same(a: Quat, b: Quat) -> bool {
+    a.dot(b).abs() > 0.999_999_9
+}
+/// With Also .bvh on, a joint turned by a handle shows what an export
+/// writes from the drag's first step, and that holds the turn alone: the
+/// same turn writes the same rotation whatever the animation gives the
+/// joint. A ring of the joint's own axes turns the exported joint about
+/// that axis; any other turn is the world's, given to the exported joint.
+#[test]
+fn poser_with_also_bvh_a_handle_turn_writes_nothing_of_the_joints_captured_rotation() {
+    let animations = [
+        Quat::from_euler(EulerRot::ZYX, 0.9, -0.4, 0.7),
+        Quat::from_euler(EulerRot::ZYX, -0.3, 0.6, 0.2),
+    ];
+    for own_axis in [true, false] {
+        let mut written = Vec::new();
+        for played in animations {
+            let (world, mut editor, left, right, _) =
+                captured_with(&[("mElbowLeft", played), ("mElbowRight", Quat::from_rotation_z(-0.7))]);
+            let rig = world.avatar_lib.rig.clone();
+            let frame = Frame::new(&world).unwrap();
+            editor.poser.also_bvh = true;
+            editor.select(left, &rig, &frame);
+            editor.set_pose_side(Side::Mirror, &rig, &frame);
+            let session = &editor.poser.sessions[&world.agent_id];
+            assert!(!session.pose.exports_in_full(&rig, left));
+            let at = session.pose.positions[left];
+            let parent = session.pose.matrices(&rig, frame.model)[rig.parent[left].unwrap()]
+                .to_scale_rotation_translation()
+                .1;
+            // one drag over two frames: the handle turns the rotation the
+            // drag found on the joint, further at each frame
+            for angle in [0.5_f32, 0.8] {
+                let (handle, expected) = if own_axis {
+                    let turn = Quat::from_rotation_y(angle);
+                    (played * turn, rig.local_rot[left] * turn)
+                } else {
+                    let turn = parent.inverse() * Quat::from_rotation_z(angle) * parent;
+                    (turn * played, turn * rig.local_rot[left])
+                };
+                editor.poser.own_axis_turn = own_axis;
+                editor.poser_transform(&rig, &frame, at, handle, true);
+                let session = &editor.poser.sessions[&world.agent_id];
+                assert!(session.pose.exports_in_full(&rig, left) && !session.pose.shows_more_than_export(&rig));
+                assert!(
+                    same(session.pose.rotations[left], expected),
+                    "own axis {own_axis}, {angle}: {:?} for {expected:?}",
+                    session.pose.rotations[left]
+                );
+                let authored = session.authored(&rig, frame.model).unwrap();
+                assert!(same(authored.rotations[left], expected), "the export holds what is shown");
+                // Mirror: the other elbow is the reflection of what is shown
+                assert!(session.pose.exports_in_full(&rig, right));
+                assert!(same(
+                    session.pose.rotations[right],
+                    data::mirrored(&rig, session.pose.rotations[left], left, right)
+                ));
+            }
+            if own_axis {
+                // the Rotation values read the turn
+                editor.poser.transform = 0;
+                let value = editor.joint_value(&rig, &frame, left).unwrap();
+                assert!(
+                    (value - Vec3::new(0.0, 0.8_f32.to_degrees(), 0.0)).abs().max_element() < 0.05,
+                    "{value:?}"
+                );
+            }
+            written.push(editor.poser.sessions[&world.agent_id].pose.rotations[left]);
+        }
+        assert!(same(written[0], written[1]), "own axis {own_axis}: {written:?}");
+    }
+}
+/// The ball of the window turns about the camera's axes. With Also .bvh on
+/// its first step gives the turn to the joint as an export writes it.
+#[test]
+fn poser_with_also_bvh_the_ball_writes_nothing_of_the_joints_captured_rotation() {
+    let proj = Projector {
+        view_proj: glam::camera::rh::proj::directx::perspective_infinite_reverse(0.8, 1.0, 0.05)
+            * glam::camera::rh::view::look_to_mat4(Vec3::new(-3.0, -4.0, 2.0), Vec3::new(3.0, 4.0, -2.0).normalize(), Vec3::Z),
+        width: 900.0,
+        height: 900.0,
+        ppp: 1.5,
+    };
+    let cam = crate::ik_edit::gizmo::camera(&proj).unwrap();
+    let drag = egui::vec2(0.3, -0.2);
+    let mut written = Vec::new();
+    for played in [
+        Quat::from_euler(EulerRot::ZYX, 0.9, -0.4, 0.7),
+        Quat::from_euler(EulerRot::ZYX, -0.3, 0.6, 0.2),
+    ] {
+        let (world, mut editor, left, _, _) = captured_with(&[("mElbowLeft", played)]);
+        let rig = world.avatar_lib.rig.clone();
+        let frame = Frame::new(&world).unwrap();
+        editor.poser.also_bvh = true;
+        editor.poser.transform = 0;
+        editor.select(left, &rig, &frame);
+        editor.set_pose_side(Side::Left, &rig, &frame);
+        let pose = editor.poser.sessions[&world.agent_id].pose.clone();
+        let parent = frame.joints[rig.parent[left].unwrap()].to_scale_rotation_translation().1;
+        let q = controls::ball_turn(&rig, &pose, left, &cam, parent, drag, true);
+        let (z, y, x) = q.to_euler(EulerRot::ZYX);
+        editor.apply_joint_value(&rig, &frame, left, Vec3::new(x, y, z) * 180.0 / std::f32::consts::PI);
+        let session = &editor.poser.sessions[&world.agent_id];
+        assert!(session.pose.exports_in_full(&rig, left));
+        let expected = trackball::rotate(&cam, parent, rig.local_rot[left], drag);
+        assert!(same(session.pose.rotations[left], expected), "{:?}", session.pose.rotations[left]);
+        written.push(session.pose.rotations[left]);
+        // with the option off the ball turns the joint the animation holds
+        let off = controls::ball_turn(&rig, &pose, left, &cam, parent, drag, false);
+        assert!(same(played * off, trackball::rotate(&cam, parent, played, drag)));
+    }
+    assert!(same(written[0], written[1]), "{written:?}");
+}
+/// What a drag aims at was read on the pose it began on. Once another pose
+/// took that one's place under it (an undo), the drag ends: its next steps
+/// change nothing, with the option on or off.
+#[test]
+fn poser_a_drag_ends_once_another_pose_took_the_place_of_its_own() {
+    for also_bvh in [false, true] {
+        let (world, mut editor, left, _, played) = captured_animation();
+        let rig = world.avatar_lib.rig.clone();
+        let frame = Frame::new(&world).unwrap();
+        editor.select(left, &rig, &frame);
+        editor.set_pose_side(Side::Left, &rig, &frame);
+        // the T-pose, then the animation again: the history holds a pose
+        // whose elbow an export writes in full
+        editor.pose_operation(&rig, &frame, controls::Operation::TPose);
+        editor.pose_operation(&rig, &frame, controls::Operation::ResetAll);
+        end_drag(&mut editor);
+        editor.poser.also_bvh = also_bvh;
+        editor.select(left, &rig, &frame);
+        let session = &editor.poser.sessions[&world.agent_id];
+        assert!(!session.pose.exports_in_full(&rig, left), "the elbow follows the animation again");
+        let at = session.pose.positions[left];
+        let wrist = place(&rig, &session.pose, rig.names["mWristLeft"]);
+        // a handle's drag begins on that elbow
+        editor.poser_transform(&rig, &frame, at, played * Quat::from_rotation_y(0.2), true);
+        // two undo steps under the drag: the T-pose is back
+        editor.step_history(&rig, false);
+        editor.step_history(&rig, false);
+        let before = editor.poser.sessions[&world.agent_id].pose.clone();
+        assert!(before.exports_in_full(&rig, left) && near(before.rotations[left], rig.local_rot[left]));
+        // the drag's next steps: a turn, then a place, both read on the
+        // animation's arm
+        editor.poser_transform(&rig, &frame, at, played * Quat::from_rotation_y(0.3), true);
+        assert!(
+            *editor.poser.sessions[&world.agent_id].pose == *before,
+            "bvh {also_bvh}: the turn is dropped"
+        );
+        editor.position = wrist + Vec3::new(0.0, 0.02, 0.0);
+        assert!(editor.commit_poser_manipulation(&rig, &frame, false));
+        assert!(
+            *editor.poser.sessions[&world.agent_id].pose == *before,
+            "bvh {also_bvh}: the move is dropped"
+        );
+        // the next drag edits again
+        end_drag(&mut editor);
+        editor.poser_transform(&rig, &frame, at, rig.local_rot[left] * Quat::from_rotation_y(0.3), true);
+        assert!(*editor.poser.sessions[&world.agent_id].pose != *before);
+    }
+}
 #[test]
 fn poser_with_also_bvh_a_moved_joint_starts_from_the_exported_pose() {
     let (world, mut editor, left, _, played) = captured_animation();
@@ -3001,6 +3163,8 @@ fn reset_joint_in_mirror_resets_both_sides_and_one_side_otherwise() {
     let right = rig.names["mElbowRight"];
     let bend_both = |world: &mut World, editor: &mut Editor| {
         let frame = Frame::new(world).unwrap();
+        // a new drag: one whose pose an operation replaced does not go on
+        end_drag(editor);
         editor.select(left, &rig, &frame);
         let base = editor.poser.sessions[&world.agent_id].pose.clone();
         editor.poser_transform(&rig, &frame, base.positions[left], Quat::from_rotation_z(0.6), true);

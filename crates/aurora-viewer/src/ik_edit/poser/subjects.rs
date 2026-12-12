@@ -1,9 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
 //   newview/fsfloaterposer.cpp, newview/fsfloaterposer.h,
-//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
-//   newview/fsposeranimator.h
+//   newview/fsjointpose.cpp, newview/fsjointpose.h,
+//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsmaniprotatejoint.cpp
+//     Copyright (c) 2025 Beq Janus @ Second Life
 //     originally LGPL 2.1 only
 //   newview/llcontrolavatar.cpp, newview/llcontrolavatar.h,
 //   newview/llviewerobject.cpp
@@ -355,15 +358,20 @@ impl Editor {
         if !session.enabled {
             return true;
         }
+        let own_axis = std::mem::take(&mut self.poser.own_axis_turn);
+        // what a drag aims at was read on the pose it began on (the rotation
+        // its handle turns, the place under its pointer). Once another pose
+        // took that one's place (an undo, a loaded file), the drag ends: its
+        // next step would carry what it read there onto that pose
+        if change.is_none() && self.poser.drag_checkpoint && !data::continues(&self.poser.gesture, self.poser.subject, session) {
+            self.gizmo.cancel();
+            self.drag = None;
+            return true;
+        }
         let release = self.poser.export_on_screen();
         let base = session.base.clone();
-        // a rotation was read from the joint as it stood when the drag
-        // began: it goes on the pose that drag builds (`data::Gesture`)
-        let mut raw = if rotate {
-            data::editing(&self.poser.gesture, self.poser.subject, session)
-        } else {
-            session.pose.clone()
-        };
+        let mut raw = session.pose.clone();
+        let mut rotation = rotation;
         let moved = (self.poser.subject, bone);
         let mut shift = self
             .poser
@@ -371,6 +379,31 @@ impl Editor {
             .filter(|(of, _)| *of == moved)
             .map_or(Vec3::ZERO, |(_, shift)| shift);
         let mut target = self.position;
+        if rotate && release {
+            // the editor's rotation is the joint's as the drag found it,
+            // turned by the handle: the turn alone is kept, and given to
+            // the joint as an export writes it. A ring of the joint's own
+            // axes turns it about that axis (FSManipRotateJoint::drag hands
+            // the turn over in the joint's own frame, and FSJointPose::
+            // setPublicRotation keeps it once the base is zeroed; indra/
+            // newview/fsmaniprotatejoint.cpp, fsjointpose.cpp, originally
+            // LGPL 2.1); any other turn is the world's
+            let start = data::drag_start(&self.poser.gesture, self.poser.subject, session);
+            let facing = |pose: &SubjectPose| pose.matrices(rig, frame.model)[bone].to_scale_rotation_translation().1;
+            let mut shown = (*start).clone();
+            shown.release_joints(rig, &[bone]);
+            let (from, to) = (facing(&start), facing(&shown));
+            rotation = if own_axis {
+                to * from.inverse() * rotation
+            } else {
+                rotation * from.inverse() * to
+            }
+            .normalize();
+            if !rotation.is_finite() {
+                return true;
+            }
+            raw = Arc::new(shown);
+        }
         if !rotate {
             if release {
                 let at = |pose: &SubjectPose| pose.matrices(rig, frame.model)[bone].w_axis.truncate();
@@ -391,9 +424,10 @@ impl Editor {
         let Some(mut edited) = self.manipulated(rig, frame, &raw, &base, rotation, (!rotate).then_some(target)) else {
             return true;
         };
-        if !rotate && release {
-            // what the move changed beside the chains shown as exported
-            // above is shown the same way, and stays where that puts it
+        if release {
+            // what the edit changed beside the joints shown as exported
+            // above (a follower, a counterpart, a chain) is shown the same
+            // way, and stays where that puts it
             edited.release_changed(rig);
         }
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
@@ -403,7 +437,7 @@ impl Editor {
             session.checkpoint();
             self.poser.drag_checkpoint = true;
         }
-        data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, release);
+        data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, true);
         if !rotate {
             self.poser.move_shift = Some((moved, shift));
         }

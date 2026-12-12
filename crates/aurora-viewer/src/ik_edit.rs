@@ -778,6 +778,8 @@ impl Editor {
                 self.rotate_pole(model_rotation.inverse() * pose.rotation * model_rotation);
             } else {
                 self.set_rotation(model_rotation.inverse() * pose.rotation);
+                // a ring of the joint's own axes (`basis` above)
+                self.poser.own_axis_turn = self.poser.active && self.space == Space::Local && self.gizmo.turned_axis_ring();
             }
             self.commit_manipulation(rig, frame, tool == Tool::Rotate);
         }

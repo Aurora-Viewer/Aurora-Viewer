@@ -252,8 +252,14 @@ The screen shows what such an export writes (#5275). While **Also .bvh** is
 ticked, a joint drops the rotation the captured animation gave it as soon
 as you change it and keeps your change on the rest skeleton, as in Firestorm
 (`FSJointPose::setPublicRotation` with its base zeroed while "Also save BVH"
-is on): a handle turns it about the ring you drag, a slider keeps the value
-you give it, which is what the export writes. A position move starts from the exported pose: at its
+is on). A turn is given to the joint as the export writes it, from the
+drag's first step: the joint jumps once to the exported pose, then turns. A
+ring of the joint's own axes turns it about that axis, and the export holds
+that turn alone, as Firestorm's bone frame does (`FSManipRotateJoint::drag`
+hands the turn over in the joint's own frame); a ring of the world's axes,
+the outer ring, a free rotation and the window's ball give the world's turn
+to the exported joint, and Mirror reflects what is shown. A slider keeps the
+value you give it, which is what the export writes. A position move starts from the exported pose: at its
 first step the joint and the chain it bends show what the export writes,
 changed or not, and the joint then moves as far from there as you drag it.
 It jumps once to the exported pose, as in Firestorm
@@ -270,6 +276,9 @@ joint of the chain it bends starts to count from the rest rotation (shown as
 exported, a hand preset, a loaded file, a counterpart given by Mirror or a
 mirrored edit): it was read on a pose that joint no longer holds, and the
 chain is not bent back to it. Lock the joint again on the pose shown then.
+A drag ends once another pose took the place of its own under it (Ctrl+Z
+while you drag, a file that finishes loading), with the option on or off:
+what a drag aims at was read on the pose it began on. Start a new drag.
 The joints you leave
 alone keep following the animation and are not exported; Reset joint gives a
 joint back to the animation. Ticking the option shows the joints you had

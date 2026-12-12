@@ -167,9 +167,13 @@ pub(super) struct State {
     storage: storage::Service,
     preset: usize,
     drag_checkpoint: bool,
-    /// The drag whose joints are shown as the export writes them while it
-    /// still builds the pose it began on (`data::Gesture`).
+    /// The drag in progress (`data::Gesture`).
     gesture: Option<data::Gesture>,
+    /// The rotation about to be stored turns the joint about one of its own
+    /// axes (a ring of the handles in the joint's frame): set right before
+    /// `commit_poser_edit`, which takes it. Any other turn is the world's
+    /// (a ring in the world's frame, the roll ring, a free rotation).
+    pub(in crate::ik_edit) own_axis_turn: bool,
     /// The move in progress with Also .bvh on, by its subject and joint: how
     /// far the joint went when its chain was shown as exported, at the
     /// drag's first step. The drag's places were read where the joint stood
@@ -776,7 +780,9 @@ impl Editor {
             self.poser.move_shift = None;
             self.select(shoulder, rig, &pose);
             if let Some((local, _)) = authoring::local_pose(rig, &pose) {
+                // about the shoulder's own Y axis, as a ring of its handles turns it
                 let turned = local.rotations[shoulder] * Quat::from_rotation_y(-0.5);
+                self.poser.own_axis_turn = true;
                 self.poser_transform(rig, &pose, local.positions[shoulder], turned, true);
             }
         }
