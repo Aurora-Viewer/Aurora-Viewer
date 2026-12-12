@@ -66,6 +66,8 @@ struct Arrival {
     at: Instant,
     /// Already matched by a copy from the other path.
     matched: bool,
+    /// Its copy raised a keyword alert.
+    alerted: bool,
 }
 
 /// The recent messages of one session, by the path they came by.
@@ -74,11 +76,16 @@ pub struct Echoes {
     recent: Vec<Arrival>,
 }
 
-/// A copy dropped: the path of the copy it repeats and how much later it came.
+/// A copy dropped: the path of the copy it repeats, how much later it came,
+/// and whether the copy shown raised a keyword alert. When it did not, the
+/// dropped copy raises its own: the paths can write the sender's name
+/// differently ("tess.touch", "tess.touch Resident") and a keyword that
+/// counts the speaker's name may match only one. One alert at most.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Echo {
     pub first: Path,
     pub gap: Duration,
+    pub alerted: bool,
 }
 
 impl Echoes {
@@ -97,6 +104,7 @@ impl Echoes {
             return Some(Echo {
                 first: a.path,
                 gap: now.saturating_duration_since(a.at),
+                alerted: a.alerted,
             });
         }
         self.recent.push(Arrival {
@@ -105,8 +113,17 @@ impl Echoes {
             text: text.to_owned(),
             at: now,
             matched: false,
+            alerted: false,
         });
         None
+    }
+
+    /// The message [`Echoes::arrive`] just recorded raised a keyword alert:
+    /// its copy from the other path, when it comes, raises none.
+    pub fn alerted(&mut self) {
+        if let Some(a) = self.recent.last_mut() {
+            a.alerted = true;
+        }
     }
 }
 
@@ -127,7 +144,8 @@ mod tests {
             echo,
             Some(Echo {
                 first: Path::Invitation,
-                gap: Duration::from_millis(300)
+                gap: Duration::from_millis(300),
+                alerted: false
             })
         );
         let mut e = Echoes::default();
@@ -216,7 +234,8 @@ mod tests {
                 echo,
                 Some(Echo {
                     first: Path::Im,
-                    gap: Duration::from_millis(gap_ms)
+                    gap: Duration::from_millis(gap_ms),
+                    alerted: false
                 }),
                 "{gap_ms} ms"
             );
@@ -235,5 +254,18 @@ mod tests {
         let mut e = Echoes::default();
         assert_eq!(e.arrive(Path::Im, TESS, "brb", t), None);
         assert_eq!(e.arrive(Path::Im, TESS, "brb", t + Duration::from_secs(30)), None);
+    }
+
+    /// The echo says whether the copy shown raised a keyword alert, so the
+    /// dropped copy raises one only when it did not.
+    #[test]
+    fn the_echo_says_whether_the_copy_shown_alerted() {
+        let t = Instant::now();
+        let mut e = Echoes::default();
+        assert_eq!(e.arrive(Path::Invitation, TESS, "one", t), None);
+        assert_eq!(e.arrive(Path::Invitation, TESS, "two", t), None);
+        e.alerted();
+        assert_eq!(e.arrive(Path::Im, TESS, "one", t).map(|e| e.alerted), Some(false));
+        assert_eq!(e.arrive(Path::Im, TESS, "two", t).map(|e| e.alerted), Some(true));
     }
 }

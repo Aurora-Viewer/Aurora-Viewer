@@ -451,26 +451,40 @@ impl World {
         self.conversation_push(session, l, unread);
     }
 
-    /// True when this copy of a message of an open session repeats one that
+    /// `Some` when this copy of a message of an open session repeats one that
     /// came by the other path moments ago (#6319, `session_echo`): it is
-    /// dropped before its sound, unread count, flash, keyword alert and
-    /// transcript line. `text` is the message as received, before the
+    /// dropped before its sound, unread count, flash and transcript line,
+    /// and raises its keyword alert only when the copy shown raised none
+    /// (`Echo::alerted`). `text` is the message as received, before the
     /// OmniFilter replaces it and before the "(Saved …)" prefix; `sender` its
     /// sender's UUID.
-    fn session_echo(&mut self, session: Uuid, path: super::session_echo::Path, sender: Uuid, text: &str) -> bool {
-        let Some(s) = self.groups.sessions.get_mut(&session) else {
-            return false;
-        };
-        let Some(echo) = s.echoes.arrive(path, sender, text, Instant::now()) else {
-            return false;
-        };
+    fn session_echo(
+        &mut self,
+        session: Uuid,
+        path: super::session_echo::Path,
+        sender: Uuid,
+        text: &str,
+    ) -> Option<super::session_echo::Echo> {
+        let echo = self
+            .groups
+            .sessions
+            .get_mut(&session)?
+            .echoes
+            .arrive(path, sender, text, Instant::now())?;
         log::info!(
             "chat session {session}: dropped the {} copy of a message from {sender}, already shown from its {} {} ms earlier",
             path.name(),
             echo.first.name(),
             echo.gap.as_millis()
         );
-        true
+        Some(echo)
+    }
+
+    /// The message `session_echo` just recorded raised a keyword alert.
+    fn session_echo_alerted(&mut self, session: Uuid) {
+        if let Some(s) = self.groups.sessions.get_mut(&session) {
+            s.echoes.alerted();
+        }
     }
 
     pub(super) fn session_system(&mut self, session: Uuid, text: impl Into<String>) {
@@ -1062,11 +1076,20 @@ impl World {
             );
         }
         let muted = self.mutes.text_muted(&inv.from, &inv.from_name);
-        let echo = !muted
-            && echo_check
+        let echo = if muted {
+            None
+        } else {
+            echo_check
                 .as_deref()
-                .is_some_and(|received| self.session_echo(session, super::session_echo::Path::Invitation, inv.from, received));
-        if !muted && !echo {
+                .and_then(|received| self.session_echo(session, super::session_echo::Path::Invitation, inv.from, received))
+        };
+        // the IM_SESSION_SEND copy shown raised no keyword alert: this one
+        // may, by the name its own path writes (#6319)
+        if echo.is_some_and(|echo| !echo.alerted) {
+            let open = super::attention::Open::Conversation(session);
+            self.keyword_alert(inv.from, &inv.from_name, &inv.message, false, open);
+        }
+        if !muted && echo.is_none() {
             let new = !self.groups.sessions.contains_key(&session);
             // an invitation opens the chat even when snoozed, as in the
             // Legacy Viewer (LLViewerChatterBoxInvitation does not look)
@@ -1078,7 +1101,9 @@ impl World {
             // keyword alert that copy would have (#6319)
             if echo_check.is_some() {
                 let open = super::attention::Open::Conversation(session);
-                self.keyword_alert(inv.from, &inv.from_name, &inv.message, false, open);
+                if self.keyword_alert(inv.from, &inv.from_name, &inv.message, false, open) {
+                    self.session_echo_alerted(session);
+                }
             }
             if !inv.from_name.is_empty() {
                 self.social.names.entry(inv.from).or_insert_with(|| inv.from_name.clone());
@@ -1179,8 +1204,16 @@ impl World {
                 if im.offline { ", offline" } else { "" }
             );
         }
-        // the copy of a message its invitation already showed (#6319)
-        if !im.offline && self.session_echo(session, super::session_echo::Path::Im, im.from_agent_id, received) {
+        // the copy of a message its invitation already showed (#6319); it
+        // raises the keyword alert the invitation's copy did not, by the name
+        // its own path writes ("tess.touch Resident", not "tess.touch")
+        let open = super::attention::Open::Conversation(session);
+        if !im.offline
+            && let Some(echo) = self.session_echo(session, super::session_echo::Path::Im, im.from_agent_id, received)
+        {
+            if !echo.alerted {
+                self.keyword_alert(im.from_agent_id, &im.from_name, &im.message, false, open);
+            }
             return true;
         }
         if !im.from_name.is_empty() {
@@ -1199,9 +1232,11 @@ impl World {
         // a snoozed chat that opens again sounds as a new one
         // (UISndNewIncomingGroupIMSession in restoreSnoozedSession)
         self.session_sound(session, reopened, &im.message);
-        // on receipt, whether or not the chat is in front (FIRE-10178)
-        let open = super::attention::Open::Conversation(session);
-        self.keyword_alert(im.from_agent_id, &im.from_name, &im.message, false, open);
+        // on receipt, whether or not the chat is in front (FIRE-10178); a
+        // live copy was recorded above, its invitation copy then raises none
+        if self.keyword_alert(im.from_agent_id, &im.from_name, &im.message, false, open) && !im.offline {
+            self.session_echo_alerted(session);
+        }
         self.session_push(session, l, true);
         true
     }

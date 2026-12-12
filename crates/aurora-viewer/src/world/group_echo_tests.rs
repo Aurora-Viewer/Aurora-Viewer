@@ -390,3 +390,33 @@ fn two_messages_a_filter_replaces_alike_are_both_shown() {
         assert!(!shown[0].contains("sale"), "{order}: {shown:?}");
     }
 }
+
+/// A keyword that counts the speaker's name and matches only the name the
+/// IM_SESSION_SEND path writes ("tess.touch Resident"; the invitation says
+/// "tess.touch"): the message alerts once in either order, never twice and
+/// never not at all.
+#[test]
+fn a_speaker_name_keyword_only_the_im_copy_matches_alerts_once() {
+    crate::keywords::set_for_this_thread(Some(&crate::keywords::KeywordSettings {
+        on: true,
+        in_im: true,
+        speakers_name: true,
+        words: "resident".into(),
+        ..Default::default()
+    }));
+    for invitation_first in [true, false] {
+        let mut w = reopened();
+        w.attention.clear();
+        if invitation_first {
+            invited(&mut w, invite(GROUP, TESS, "hello all"));
+            w.on_session_im_unfiltered(&send(GROUP, TESS, "hello all"));
+        } else {
+            w.on_session_im_unfiltered(&send(GROUP, TESS, "hello all"));
+            invited(&mut w, invite(GROUP, TESS, "hello all"));
+        }
+        assert_eq!(texts(&w, GROUP), ["hello all"], "invitation first: {invitation_first}");
+        let alerts = w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
+        assert_eq!(alerts, 1, "invitation first: {invitation_first}");
+    }
+    crate::keywords::set_for_this_thread(None);
+}
