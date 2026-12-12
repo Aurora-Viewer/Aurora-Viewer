@@ -52,7 +52,7 @@ const MAX_REDIRECTS: usize = 5;
 pub enum Load {
     /// None: every preview waits for a click.
     Never,
-    /// Links to the trusted sites (`link_trust.rs`).
+    /// Links to trusted sites and recognized metadata-only music catalogs.
     #[default]
     Trusted,
     /// Any link that does not hide its destination.
@@ -104,6 +104,8 @@ pub struct Settings {
     /// clicked.
     pub blur_groups: bool,
     pub load: Load,
+    /// Providers the resident explicitly allowed to load catalog details.
+    pub music_details: Vec<MusicProvider>,
     pub player: Player,
     pub size: Size,
     /// Sites whose links get no preview (a link's menu adds them).
@@ -129,6 +131,7 @@ impl Default for Settings {
             nearby: false,
             blur_groups: true,
             load: Load::default(),
+            music_details: Vec::new(),
             player: Player::default(),
             size: Size::default(),
             hidden_sites: Vec::new(),
@@ -202,9 +205,14 @@ pub enum Target {
     Video(Video),
     /// A video file on a trusted site.
     Clip(Clip),
+    Music(Music),
     /// The page of an image service, which leads to its picture.
     Page(Service),
 }
+
+mod music;
+pub(crate) use music::spotify_catalog_from_click;
+pub use music::{Kind as MusicKind, Music, Provider as MusicProvider};
 
 /// A video file the media plugins' browser plays in a video card (#983):
 /// an `.mp4` or `.webm` link, an Imgur `.gifv` (its `.mp4`), a Gyazo video
@@ -536,7 +544,10 @@ fn player_server() -> Option<u16> {
                     let _ = stream.write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n");
                     continue;
                 }
-                let answer = match player_answer(line, port).or_else(|| clip_answer(line)) {
+                let answer = match player_answer(line, port)
+                    .or_else(|| clip_answer(line))
+                    .or_else(|| music::player_answer(line))
+                {
                     Some(page) => format!(
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\n\
                          Content-Length: {}\r\nConnection: close\r\n\r\n{page}",
@@ -608,6 +619,9 @@ pub fn target(url: &str) -> Option<Target> {
     let parsed = reqwest::Url::parse(url).ok()?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return None;
+    }
+    if let Some(music) = Music::of(&parsed) {
+        return Some(Target::Music(music));
     }
     let host = host(url)?;
     let host = host.strip_prefix("m.").or_else(|| host.strip_prefix("music.")).unwrap_or(&host);
@@ -716,6 +730,11 @@ pub fn decide(s: &Settings, place: Place, from: Sender, url: &str) -> Option<(Ta
         Trust::Dangerous(_) => return None,
         Trust::Trusted if s.load != Load::Never => Start::Load,
         Trust::Unknown if s.load == Load::All => Start::Load,
+        Trust::Unknown
+            if s.load == Load::Trusted && matches!(&target, Target::Music(music) if s.music_details.contains(&music.provider)) =>
+        {
+            Start::Load
+        }
         _ => Start::Ask,
     };
     // only a preview about to load by itself is looked at further
@@ -753,6 +772,7 @@ pub struct ClipInfo {
 }
 
 pub enum Content {
+    Music(music::Info),
     Picture(Picture),
     Video(VideoInfo),
     Clip(ClipInfo),
@@ -789,19 +809,42 @@ pub enum Failure {
 /// a public name the proxy's network resolves to one of its own machines is
 /// the remaining risk (stricter than the Legacy Viewer, which has no check).
 pub fn client(trusted_only: bool) -> Option<reqwest::Client> {
-    aurora_proxy::http_client(|b| configure(trusted_only, b))
+    preview_client(if trusted_only { Redirects::Trusted } else { Redirects::Public })
+}
+
+/// An opted-in music request can follow redirects within its original API
+/// or artwork origin. It cannot broaden site trust or reach another origin.
+pub(crate) fn music_details_client() -> Option<reqwest::Client> {
+    preview_client(Redirects::SameOrigin)
+}
+
+#[derive(Clone, Copy)]
+enum Redirects {
+    Public,
+    Trusted,
+    SameOrigin,
+}
+
+fn preview_client(redirects: Redirects) -> Option<reqwest::Client> {
+    aurora_proxy::http_client(|b| configure(redirects, b))
         .map_err(|e| log::warn!("link previews: no HTTP client: {e}"))
         .ok()
 }
 
-fn configure(trusted_only: bool, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+fn configure(redirects: Redirects, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
         let to = attempt.url().as_str();
-        let off_trusted = trusted_only && crate::link_trust::classify(to) != Trust::Trusted;
+        let off_limits = match redirects {
+            Redirects::Public => false,
+            Redirects::Trusted => crate::link_trust::classify(to) != Trust::Trusted,
+            Redirects::SameOrigin => attempt
+                .previous()
+                .first()
+                .is_none_or(|from| from.origin() != attempt.url().origin()),
+        };
         // a redirect never leads a preview to a region (`waits_for_click`):
         // only a link the user clicked may name one
-        if attempt.previous().len() >= MAX_REDIRECTS || off_trusted || waits_for_click(to) || crate::link_trust::leads_to_local_network(to)
-        {
+        if attempt.previous().len() >= MAX_REDIRECTS || off_limits || waits_for_click(to) || crate::link_trust::leads_to_local_network(to) {
             attempt.stop()
         } else {
             attempt.follow()
@@ -1219,6 +1262,12 @@ pub fn demo(target: &Target, url: &str) -> Result<Content, Failure> {
         return Err(Failure::Unavailable);
     }
     match target {
+        Target::Video(video) if video.id == "K4DyBUG242c" => Ok(Content::Video(VideoInfo {
+            title: "On & On (feat. Daniel Levi)".into(),
+            channel: "NoCopyrightSounds".into(),
+            thumbnail: Some(demo_still(480, 360, 1)),
+            aspect: Some(16.0 / 9.0),
+        })),
         // a short is upright; the zoo clip is 4:3, as on YouTube
         Target::Video(_) if url.contains("/shorts/") => Ok(Content::Video(VideoInfo {
             title: "Aurora short".into(),
@@ -1238,6 +1287,7 @@ pub fn demo(target: &Target, url: &str) -> Result<Content, Failure> {
             thumbnail: None,
             aspect: None,
         })),
+        Target::Music(_) => Err(Failure::NotPicture),
         Target::Picture if file.ends_with(".gif") || file.ends_with(".webp") => Ok(Content::Picture(demo_gif())),
         Target::Picture => Ok(Content::Picture(demo_still(640, 480, 0))),
         // the saved answers of each service lead to the picture's address,
@@ -1980,7 +2030,7 @@ mod tests {
         let plain = test_client();
         assert!(rt.block_on(fetch_picture(&plain, &format!("{base}/a.png"))).is_ok());
         // the previews' clients stop at it
-        let guarded = configure(false, reqwest::Client::builder())
+        let guarded = configure(Redirects::Public, reqwest::Client::builder())
             .no_proxy()
             .pool_max_idle_per_host(0)
             .build()

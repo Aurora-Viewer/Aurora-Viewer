@@ -684,6 +684,31 @@ fn link_previews(cx: &mut Cx) {
                 (Size::Large, tr!("ui-options-link-previews-large"), true),
             ],
         );
+        if !cx.s.link_previews.music_details.is_empty() {
+            cx.below().row(
+                tr!("ui-options-link-previews-music-details"),
+                tr!("ui-options-link-previews-music-details-hint"),
+                &field!(link_previews.music_details),
+                |ui, s| {
+                    let mut removed = None;
+                    ui.horizontal_wrapped(|ui| {
+                        for (i, provider) in s.link_previews.music_details.iter().enumerate() {
+                            ui.label(egui::RichText::new(provider.name()).size(12.0).color(p.ink));
+                            let tip = tr!("ui-options-link-previews-music-details-remove", provider = provider.name());
+                            if crate::ui::widgets::icon_button(ui, &p, "x", &tip, true) {
+                                removed = Some(i);
+                            }
+                        }
+                    });
+                    if let Some(i) = removed {
+                        s.link_previews.music_details.remove(i);
+                    }
+                    removed.is_some()
+                },
+            );
+        } else {
+            cx.track(&field!(link_previews.music_details));
+        }
         if !cx.s.link_previews.hidden_sites.is_empty() {
             let sites = cx.s.link_previews.hidden_sites.join(" ");
             cx.below().keywords(&sites).row(

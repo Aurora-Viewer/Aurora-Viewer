@@ -8049,7 +8049,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_CHAT_INPUT=1\|long\|ime\|os-ime` | Paragraph drafts, Japanese IME composition in chat inputs, or an empty field for a real input method |
 | `AURORA_DEMO_SPELLING=1\|menu\|replace` | Misspelled words underlined in the chat bar and Conversations; their suggestions; auto-replace while typing |
 | `AURORA_DEMO_CONV_EMOJI=1` | Messages of emoji alone in the friend's conversation, drawn large (with `AURORA_DEMO_CONV`) |
-| `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `net` uses real sites |
+| `AURORA_DEMO_CONV_PREVIEWS=1\|states\|videos\|clips\|services\|links\|music\|net` | Picture, GIF and YouTube cards; `clips` shows video files and an animated WebP; `links[:gif\|image\|video]` isolates URL actions; `services[:gyazo,…]` shows service pages and social posts; `music` shows music links; `net` uses real sites |
 | `AURORA_DEMO_PREVIEW_PLAY=card\|window` | The first video card plays by itself, in its card or in the player window |
 | `AURORA_DEMO_VIDEO_VOLUME=<0-100>` | The level a playing video starts at, as if kept from an earlier one |
 | `AURORA_DEMO_GIFS=1\|klipy\|sent\|recent\|menu\|nokey\|net` | Conversations open on the GIF picker of the field, its results made here; `sent` sends the first GIF; `recent` its Recent tab; `menu` the button's right-click menu; `nokey` no button; `net` the real services |
@@ -10499,6 +10499,39 @@ failure. Grid validation and any paid upload are performed by the human.
   tall (2.4 times the text, sharp: the font's own bitmap), the messages
   that mix text and emoji at the text's size; in the Legacy lines every
   message at the text's size. Capture at frame 900.
+- **`AURORA_DEMO_CONV_PREVIEWS=music[:spotify|apple|youtube|suno|soundcloud]`**:
+  `music:spotify-track`, `music:spotify-album` and `music:spotify-playlist`
+  isolate each Spotify card in its own conversation.
+  `music:suno` shows a song, album and playlist. Suno uses the same collection
+  player URL format for albums and playlists. `music:soundcloud` shows a track,
+  a released compilation and a user playlist. Both collections use SoundCloud's
+  `/sets/` player. `music:youtube` shows a single YouTube Music track with the usual
+  YouTube player and a YouTube Music playlist with next/previous controls.
+  with `AURORA_DEMO_CONV=aurora:im` and `AURORA_DEMO_SOUND=1`, open the demo private conversation and click
+  a music card's preview button. Spotify, YouTube Music collections and
+  SoundCloud request playback when their players load. The provider's Play
+  control is available if a second click is needed. Check
+  the album or playlist track list, the Open in browser action, and that starting
+  another preview stops the first. Open a card while chat follows the
+  newest messages and check that the expanded player scrolls into view.
+  Narrow the chat and check that the
+  player stays in the conversation and its controls remain clickable.
+  With the default Known sites setting, links from unknown sites show a generic
+  music card. Click **Show details** to load the title, cover and available
+  credits while leaving the player closed. The triangle still opens the player.
+  Choose **Always show details…** and cancel the confirmation: the provider's
+  other cards should stay generic. Repeat and allow: its tracks, albums and
+  playlists should load their details without opening a player. A different
+  unknown provider still needs its own permission. Ordinary external links
+  retain their warnings. Remove the provider in Preferences › Chat › Link
+  previews or select Never to stop automatic loads.
+  The All links setting allows catalog details to load automatically.
+  Check Spotify's external-link icon with the Spotify app closed.
+  After accepting the Viewer’s usual external-link confirmation if shown, the
+  system browser opens the Spotify catalog page.
+  The demo uses public catalog links and loads the
+  player on demand. Available playback depends on the provider, item,
+  account and region.
 - **`AURORA_DEMO_CONV_PREVIEWS=1|states|net`**: with `AURORA_DEMO_CONV`,
   links with their cards (`link_preview.rs`, `ui/chat/previews.rs`). `1`,
   in the friend's conversation: a picture of an unknown site (its card asks
