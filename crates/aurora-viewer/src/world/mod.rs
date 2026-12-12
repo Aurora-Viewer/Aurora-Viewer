@@ -2277,6 +2277,14 @@ impl World {
         self.inventory_background.report(&self.inventory, std::time::Instant::now())
     }
 
+    pub fn apply_inventory_reply_slice(&mut self) -> bool {
+        if !self.inventory_background.apply_reply_slice(&mut self.inventory) {
+            return false;
+        }
+        self.announce_inventory_limit();
+        true
+    }
+
     /// Persist the fetched inventory (next login skips unchanged folders).
     pub fn save_inventory_cache(&self) {
         // not applied yet: the file holds more than the inventory in memory
