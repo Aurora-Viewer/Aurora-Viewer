@@ -514,8 +514,13 @@ impl ProbeManager {
         let edge = eased_edge(self.edge, full.map_or(self.range, |f| f.min(self.range)), dt);
         self.edge = Some(edge);
         let capture = self.next_capture(&order, eye, now, dt);
-        // (a frame's variant is its capture's, its last one included)
-        let split = capture.map_or_else(|| self.split_now(std::time::SystemTime::now()), |c| c.pass != CapturePass::Both);
+        // (a frame's variant is its capture's, its last one included; then,
+        // on a frame the pace leaves without one, the refresh's under way;
+        // then the clock's)
+        let split = capture
+            .map(|c| c.pass)
+            .or(self.updating.map(|u| u.pass))
+            .map_or_else(|| self.split_now(std::time::SystemTime::now()), |pass| pass != CapturePass::Both);
         // probe list for the shaders, closest first (refSphere order)
         let mut list = Vec::with_capacity(self.slots as usize);
         list.push(ProbeGpu {
