@@ -3317,19 +3317,15 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
                 if (fast_matte) {
                     local_h += (diff_pi_h + f0_h * hf(0.12)) * lcol_h * (lnl_h * atten_h);
                 } else {
-                    let h_h = normalize(ll_h + v_h);
-                    let nh_h = max(dot(n_h, h_h), hf(0.0));
-                    let vh_h = max(dot(v_h, h_h), hf(0.0));
-                    let om_vh = hf(1.0) - vh_h;
-                    let om_vh2 = om_vh * om_vh;
-                    let f_h = f0_h + (hv3(1.0) - f0_h) * (om_vh2 * om_vh2 * om_vh);
-                    let a2_h = a_h * a_h;
-                    let denom_h = nh_h * nh_h * (a2_h - hf(1.0)) + hf(1.0);
-                    let d_h = a2_h / max(hf(PI) * denom_h * denom_h, hf(1e-4));
-                    let v_vis_h = hf(0.5) / max(lnl_h * sqrt(nv_h * nv_h * (hf(1.0) - a2_h) + a2_h) + nv_h * sqrt(lnl_h * lnl_h * (hf(1.0) - a2_h) + a2_h), hf(1e-4));
-                    let spec_h = (d_h * v_vis_h) * f_h;
-                    let kd_h = (hv3(1.0) - f_h) * diff_pi_h;
-                    local_h += (kd_h + spec_h) * lcol_h * (lnl_h * atten_h);
+                    let ll_f = vec3<f32>(ll_h);
+                    let h_f = normalize(ll_f + v);
+                    let nh_f = max(dot(n, h_f), 0.0);
+                    let vh_f = max(dot(v, h_f), 0.0);
+                    let f_f = f_schlick(f0, vh_f);
+                    let spec_f = d_ggx(nh_f, a) * v_smith(nv, f32(lnl_h), a) * f_f;
+                    let kd_f = (vec3<f32>(1.0) - f_f) * diffuse_color * (1.0 / PI);
+                    let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
+                    local_h += hv3((kd_f + spec_f) * lcol_f * (f32(lnl_h) * f32(atten_h)));
                 }
             }
         }

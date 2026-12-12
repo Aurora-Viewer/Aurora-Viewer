@@ -306,10 +306,7 @@ pub fn tiles(view: Mat4, proj: Mat4, eye: Vec3, size: [u32; 2], probes: &[ProbeG
             (&mut sets.slices[..], reach.z),
         ] {
             for set in &mut table[from..=to] {
-                let count: u32 = set.iter().map(|w| w.count_ones()).sum();
-                if count < 6 {
-                    set[word] |= bit;
-                }
+                set[word] |= bit;
             }
         }
     }
