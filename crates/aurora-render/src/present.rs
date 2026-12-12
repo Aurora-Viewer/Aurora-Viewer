@@ -181,18 +181,48 @@ static RECREATIONS: AtomicU64 = AtomicU64::new(0);
 /// sl-ngx's presenter, if one runs, is paused through it (dlss.rs
 /// `pause_presenter`): wgpu waits for the whole device when it makes a
 /// swapchain again, which no queue may be used beside.
-pub(crate) fn configure(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+pub(crate) fn configure(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) {
     let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
-    configure_locked(surface, device, config);
+    configure_locked(surface, device, lost, config);
 }
 
 /// [`configure`]'s work, `SWAPCHAIN` held: the count, sl-ngx's presenter
 /// paused, the surface configured (also [`configure_main`]'s).
-fn configure_locked(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+fn configure_locked(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) {
     RECREATIONS.fetch_add(1, Ordering::Relaxed);
     #[cfg(all(feature = "dlss", target_os = "linux"))]
     let _paused = crate::dlss::pause_presenter();
-    surface.configure(device, config);
+    settled(device, lost, || surface.configure(device, config));
+}
+
+/// `configure` between two reads of the GPU's progress into the loss
+/// record. wgpu waits for the whole device inside a configuration, and its
+/// news never reaches the record: a refused swapchain drops the work-done
+/// callbacks that wait made due, and a device lost while the swapchain is
+/// made is written up before `configure` returns (wgpu-core 30
+/// `Device::configure_surface`). Work the GPU had finished would read as
+/// unfinished, and the loss as a GPU that had finished nothing
+/// (`device_lost.rs`, `hang_or_fault`). So the record waits for the device
+/// first ([`DeviceLost::wait`](crate::device_lost::DeviceLost::wait)):
+/// the same wait wgpu makes for a configuration it goes on with, which then
+/// finds nothing left, so it costs no GPU time. A poll after it, without waiting, finishes in the record what
+/// another thread submitted in between when wgpu's wait emptied the queue
+/// (a refusal for that work, `GpuWaitTimeout`, leaves it unfinished until
+/// later news). Neither reads a device already lost.
+pub(crate) fn settled(device: &wgpu::Device, lost: &crate::device_lost::DeviceLost, configure: impl FnOnce()) {
+    let _ = lost.wait(device);
+    configure();
+    lost.poll(device);
 }
 
 /// [`configure`], and whether wgpu took the configuration. A surface whose
@@ -232,7 +262,7 @@ pub(crate) fn try_configure(
         Some(Ok(_)) => {}
     }
     let refused = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    configure(surface, device, config);
+    configure(surface, device, lost, config);
     match pollster::block_on(refused.pop()) {
         None => Ok(()),
         Some(e) => Err(format!("its swapchain could not be made: {e}")),
@@ -243,12 +273,17 @@ pub(crate) fn try_configure(
 /// interface windows shown outside it nor the VR mirror): its size and
 /// recreations are what frame generation's pacing thread checks before
 /// presenting on that swapchain (frame_gen_present.rs).
-pub(crate) fn configure_main(surface: &wgpu::Surface<'_>, device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) {
+pub(crate) fn configure_main(
+    surface: &wgpu::Surface<'_>,
+    device: &wgpu::Device,
+    lost: &crate::device_lost::DeviceLost,
+    config: &wgpu::SurfaceConfiguration,
+) {
     let _swapchain = SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
     MAIN_RECREATIONS.fetch_add(1, Ordering::Relaxed);
     MAIN_SIZE.store((u64::from(config.width) << 32) | u64::from(config.height), Ordering::Relaxed);
     MAIN_OUTDATED.store(false, Ordering::Relaxed);
-    configure_locked(surface, device, config);
+    configure_locked(surface, device, lost, config);
 }
 
 /// Held while a surface is configured, and by frame generation's pacing

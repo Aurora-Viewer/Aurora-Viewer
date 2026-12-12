@@ -472,12 +472,12 @@ impl Entry {
         if (self.config.width, self.config.height) != (width, height) {
             self.config.width = width;
             self.config.height = height;
-            crate::present::configure(&self.surface, device, &self.config);
+            crate::present::configure(&self.surface, device, lost, &self.config);
         }
         let target = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => t,
             wgpu::CurrentSurfaceTexture::Outdated | wgpu::CurrentSurfaceTexture::Lost => {
-                crate::present::configure(&self.surface, device, &self.config);
+                crate::present::configure(&self.surface, device, lost, &self.config);
                 return false;
             }
             _ => return false,

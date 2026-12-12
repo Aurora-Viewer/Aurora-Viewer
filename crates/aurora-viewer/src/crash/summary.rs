@@ -1477,7 +1477,11 @@ fn gpu_work_row(text: &str) -> Option<String> {
         }
     };
     let verdict = aurora_render::GPU_WORK_VERDICTS.iter().find(|v| **v == verdict)?;
-    let detection_note = if verdict.starts_with("a hang") || verdict.starts_with("undecided") {
+    // a watchdog's latency, unmeasured; not after the stalled GPU's hang,
+    // which the viewer saw itself: its ending says the card finished
+    // nothing for 0.5 s or more before the loss
+    let stalled = *verdict == aurora_render::GPU_WORK_VERDICTS[4];
+    let detection_note = if (verdict.starts_with("a hang") && !stalled) || verdict.starts_with("undecided") {
         "; noticed after about 1 s (detection latency; actual hang duration unknown)"
     } else {
         ""
@@ -1896,6 +1900,17 @@ mod tests {
             gpu_work_in(&twice),
             Some((FAULT.to_owned(), Some(format!("loss 2: {expected_hang}"))))
         );
+    }
+
+    /// A GPU that finished nothing while the render thread went on
+    /// submitting (#3240): its hang ending names no frame, and is
+    /// published as it is, without the watchdog's latency note: the viewer
+    /// saw that hang itself, and its ending says so.
+    #[test]
+    fn a_stalled_gpu_s_hang_is_published() {
+        const STALL: &str = "last submission frame 105, 0.005 s before, not finished, frame 100 finished 2.267 s before, a hang (the card had finished nothing for 0.5 s or more)";
+        let own = format!("[t ERROR aurora_render::main_thread] GPU work at the loss: {STALL}\n");
+        assert_eq!(gpu_work_in(&own), Some((STALL.to_owned(), None)));
     }
 
     /// The RX 9070 XT reports of 0.9.3 (#2238): a hang, then each

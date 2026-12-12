@@ -731,6 +731,8 @@ impl Renderer {
         let throttle = std::sync::Mutex::new(crate::gpu_alloc::LogThrottle::new(std::time::Duration::from_secs(10)));
         device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
             let text = error_text(&e);
+            // (a submit rejected is no news of the GPU's work, device_lost.rs)
+            crate::device_lost::note_gpu_error();
             // (a frame rejected for a ray-tracing level never built: the
             // levels are made again, rt_levels.rs)
             crate::rt_levels::note_gpu_error(&text);
@@ -764,14 +766,17 @@ impl Renderer {
             _ => {
                 on_lost.note_reason(reason, &message);
                 on_lost.set_by("callback");
+                // hang or fault, for the crash report (device_lost.rs): read
+                // before the log writes, since a submit another thread makes
+                // after the loss still adds its submission to the record
+                let work = on_lost.work_at_loss();
                 // a replaced renderer's device lost late leaves the running
                 // renderer's cache in use
                 if on_lost.is_current() {
                     crate::pipeline_cache::device_lost();
                 }
                 log::error!("GPU device lost ({reason:?}): {message}");
-                // hang or fault, for the crash report (device_lost.rs)
-                log::error!("GPU work at the loss: {}", on_lost.work_at_loss());
+                log::error!("GPU work at the loss: {work}");
             }
         });
         let info = GpuInfo {

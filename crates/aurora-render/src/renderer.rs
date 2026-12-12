@@ -6135,7 +6135,7 @@ impl Backend {
             view_formats: vec![],
         };
         if !external {
-            crate::present::configure_main(&surface, &device, &config);
+            crate::present::configure_main(&surface, &device, &lost, &config);
         }
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
@@ -12058,7 +12058,7 @@ impl Backend {
             }
             return false;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         log::info!("presentation: the window's surface made again for DLSS frame generation");
         true
     }
@@ -12139,7 +12139,7 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
     }
 
     /// Linux: sl-ngx's presenter started while frame generation runs, or
@@ -12227,7 +12227,7 @@ impl Backend {
             Err(why) => {
                 log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
                 self.fg_present_refused = Some(why);
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
         }
     }
@@ -12248,7 +12248,7 @@ impl Backend {
             if presenter.end() {
                 self.fg = None;
                 drop(presenter);
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             } else {
                 // Streamline's lock not had: the presenter may still read
                 // the ring, which is left to it (`Presenter::end`), and its
@@ -12272,7 +12272,7 @@ impl Backend {
             return false;
         }
         self.fg_presenter_left = None;
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         true
     }
 
@@ -14063,7 +14063,7 @@ impl Backend {
             // again here, the thread that owns the surface)
             if crate::present::take_main_outdated() && !self.external {
                 self.quiet_fsr_fg();
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
             if crate::frame_gen::mode().is_none() {
                 // (with TAA or FSR: DLSS has its own frame generation)
