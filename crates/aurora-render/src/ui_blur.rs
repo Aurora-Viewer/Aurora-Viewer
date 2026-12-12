@@ -50,6 +50,9 @@ pub(crate) fn take_boundary(primitives: &mut Vec<egui::ClippedPrimitive>) -> Opt
 
 /// Step between two taps of the shader, in UI points.
 const STEP: f32 = 3.0;
+/// Where the cover's flag sits in the passes' uniforms (`direction.z`,
+/// shaders/ui_blur.wgsl).
+const COVER_OFFSET: u64 = 8;
 /// Farthest tap of the shader, in steps (shaders/ui_blur.wgsl).
 const LAST_TAP: f32 = 3.230_769_2;
 
@@ -99,6 +102,10 @@ pub(crate) struct Blur {
     intermediate: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     groups: [wgpu::BindGroup; 2],
+    /// The passes' uniforms (shaders/ui_blur.wgsl `direction`).
+    uniforms: [wgpu::Buffer; 2],
+    /// [`Blur::set_cover`] as last written.
+    cover: std::cell::Cell<bool>,
 }
 
 impl Blur {
@@ -167,17 +174,19 @@ impl Blur {
             ..Default::default()
         });
         // Constant radius in UI points, independent of window size or DPI.
-        let groups = [
-            (&view, [STEP * scale / size[0] as f32, 0.0, 0.0, 0.0]),
-            (&intermediate, [0.0, STEP * scale / size[1] as f32, 0.0, 0.0]),
+        let uniforms = [
+            [STEP * scale / size[0] as f32, 0.0, 0.0, 0.0],
+            [0.0, STEP * scale / size[1] as f32, 0.0, 0.0],
         ]
-        .map(|(source, direction)| {
-            let uniform = crate::gpu_alloc::buffer_init(
+        .map(|direction: [f32; 4]| {
+            crate::gpu_alloc::buffer_init(
                 device,
                 "UI backdrop direction",
                 bytemuck::cast_slice(&direction),
-                wgpu::BufferUsages::UNIFORM,
-            );
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            )
+        });
+        let groups = [(&view, &uniforms[0]), (&intermediate, &uniforms[1])].map(|(source, uniform)| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("UI backdrop"),
                 layout: &layout,
@@ -239,6 +248,21 @@ impl Blur {
             intermediate,
             pipeline,
             groups,
+            uniforms,
+            cover: std::cell::Cell::new(false),
+        }
+    }
+
+    /// Whether the alpha of the image to blur is the cover of what was
+    /// drawn over the world's image (HDR screen output, renderer.rs
+    /// `POST_NO_COVER`) and not the image's own: the backdrop is then
+    /// opaque, as the interface blends it by its alpha.
+    pub fn set_cover(&self, queue: &wgpu::Queue, cover: bool) {
+        if self.cover.replace(cover) != cover {
+            let flag = if cover { 1.0f32 } else { 0.0 };
+            for uniform in &self.uniforms {
+                queue.write_buffer(uniform, COVER_OFFSET, bytemuck::bytes_of(&flag));
+            }
         }
     }
 
@@ -295,6 +319,84 @@ impl Blur {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The backdrop carries the frame's alpha (a cut-out photo's), and is
+    /// opaque where that alpha is the cover of what was drawn over the
+    /// world's image (HDR screen output, 0 on the world itself): the
+    /// interface blends the backdrop by its alpha.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_the_backdrop_is_opaque_where_the_frames_alpha_is_a_cover() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter");
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let format = wgpu::TextureFormat::Bgra8Unorm;
+        let blur = Blur::new(&device, format, [8, 8], 1.0);
+        let extent = wgpu::Extent3d {
+            width: 8,
+            height: 8,
+            depth_or_array_layers: 1,
+        };
+        // a grey frame nothing was drawn over: its alpha 0
+        let frame: Vec<u8> = [200u8, 200, 200, 0].repeat(64);
+        queue.write_texture(
+            blur.source.as_image_copy(),
+            &frame,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(32),
+                rows_per_image: None,
+            },
+            extent,
+        );
+        let output = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("backdrop"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("backdrop"),
+            size: crate::readback::readback_size(256 * 8),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        for (cover, alpha) in [(false, 0), (true, 255), (false, 0)] {
+            blur.set_cover(&queue, cover);
+            let mut encoder = device.create_command_encoder(&Default::default());
+            blur.encode(&mut encoder, &output.create_view(&Default::default()));
+            encoder.copy_texture_to_buffer(
+                output.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &readback,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(256),
+                        rows_per_image: None,
+                    },
+                },
+                extent,
+            );
+            queue.submit([encoder.finish()]);
+            readback.map_async(wgpu::MapMode::Read, .., |_| {});
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU readback");
+            {
+                let data = readback.get_mapped_range(..).expect("mapped");
+                for row in 0..8 {
+                    for px in data[row * 256..row * 256 + 32].as_chunks::<4>().0 {
+                        assert!(px[..3].iter().all(|c| c.abs_diff(200) <= 1), "{cover} {px:?}");
+                        assert_eq!(px[3], alpha, "{cover} {px:?}");
+                    }
+                }
+            }
+            readback.unmap();
+        }
+    }
 
     #[test]
     fn tessellation_keeps_lower_layers_before_the_blur_and_modal_layers_after_it() {

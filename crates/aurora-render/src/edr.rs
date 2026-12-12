@@ -51,7 +51,11 @@
 //! only where the frame still holds that image (`kept`): any pixel a
 //! later pass changed (a window, a name tag, an outline, a HUD attachment)
 //! shows as the frame has it. A pass added later is covered without
-//! knowing of this one. When the world's image does not reach the frame as
+//! knowing of this one. A colour alone would let a highlight through a
+//! pixel of its own colour (white on a blown-out sun), so the frame's alpha
+//! says it too: 0 as the tone mapping leaves it on such a frame
+//! (renderer.rs `POST_NO_COVER`), then the cover of what the interface, the
+//! name tags and the HUD attachments blend over it. When the world's image does not reach the frame as
 //! drawn (a photo look, RLVa's reduced scene or spheres, a modal's blur),
 //! no light is added and the frame shows as before.
 //!
@@ -876,7 +880,8 @@ mod tests {
             "let new_peak = h - d * d / (peak + d - EDR_KNEE);",
             "let light = over / max(1.0 - over / (1.0 - EDR_KNEE), 1e-4);",
             "let new_peak = EDR_KNEE + light / (1.0 + light / (h - EDR_KNEE));",
-            "let keep = 1.0 - clamp(max(d.r, max(d.g, d.b)) * 255.0 / edr.ramp, 0.0, 1.0);",
+            "let same = 1.0 - clamp(max(d.r, max(d.g, d.b)) * 255.0 / edr.ramp, 0.0, 1.0);",
+            "let keep = min(1.0 - frame.a, same);",
         ] {
             assert!(source.contains(line), "{line}");
         }
@@ -932,18 +937,25 @@ mod tests {
         let bloom = crate::bloom::Bloom::new(&device, &post_layout);
         let mut edr = Edr::checked(&device, [&post_layout, &bloom.post_layout]).expect("the pass");
         let format = wgpu::TextureFormat::Bgra8Unorm;
-        edr.ensure_targets(&device, (4, 1), format);
+        edr.ensure_targets(&device, (5, 1), format);
         let t = edr.targets.as_ref().expect("targets");
         let extent = wgpu::Extent3d {
-            width: 4,
+            width: 5,
             height: 1,
             depth_or_array_layers: 1,
         };
-        // the world's image (BGRA): white (the tone mapped light), white,
-        // a mid grey, white; the frame: the same, but a dark window drawn
-        // over the second pixel and a faint veil (2 steps) over the fourth
-        let world: [u8; 16] = [255, 255, 255, 255, 255, 255, 255, 255, 128, 128, 128, 255, 255, 255, 255, 255];
-        let frame: [u8; 16] = [255, 255, 255, 255, 40, 40, 40, 255, 128, 128, 128, 255, 253, 253, 253, 255];
+        // the world's image (BGRA, its alpha 0: nothing drawn over it yet):
+        // white (the tone mapped light), white, a mid grey, white, white;
+        // the frame: the same, but a dark window drawn over the second
+        // pixel (its alpha: what covers the world), a faint veil (2 steps)
+        // by a pass that writes no alpha over the fourth, and a white
+        // window, the highlight's own colour, over the fifth
+        let world: [u8; 20] = [
+            255, 255, 255, 0, 255, 255, 255, 0, 128, 128, 128, 0, 255, 255, 255, 0, 255, 255, 255, 0,
+        ];
+        let frame: [u8; 20] = [
+            255, 255, 255, 0, 40, 40, 40, 255, 128, 128, 128, 0, 253, 253, 253, 0, 255, 255, 255, 255,
+        ];
         let upload = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("frame upload"),
             size: extent,
@@ -956,16 +968,16 @@ mod tests {
         });
         let layout = wgpu::TexelCopyBufferLayout {
             offset: 0,
-            bytes_per_row: Some(16),
+            bytes_per_row: Some(20),
             rows_per_image: None,
         };
         queue.write_texture(t.world.as_image_copy(), &world, layout, extent);
         queue.write_texture(upload.as_image_copy(), &frame, layout, extent);
-        // the scene: 8 times white on the first, second and fourth pixels,
-        // a mid grey's light on the third (under the knee: no light over)
+        // the scene: 8 times white on every pixel but the third, a mid
+        // grey's light there (under the knee: no light over)
         // (0x4800 is 8 as a 16-bit float, 0x3400 a quarter)
         let (bright, grey) = ([0x4800u16, 0x4800, 0x4800, 0], [0x3400u16, 0x3400, 0x3400, 0]);
-        let post = crate::renderer::post_group_for_tests(&device, &queue, &post_layout, &[bright, bright, grey, bright]);
+        let post = crate::renderer::post_group_for_tests(&device, &queue, &post_layout, &[bright, bright, grey, bright, bright]);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("window image"),
             size: extent,
@@ -1009,9 +1021,9 @@ mod tests {
             readback.map_async(wgpu::MapMode::Read, .., |_| {});
             device.poll(wgpu::PollType::wait_indefinitely()).expect("GPU readback");
             let data = readback.get_mapped_range(..).expect("mapped");
-            (0..4).map(|i| half(&data[i * 8..i * 8 + 8])).collect()
+            (0..5).map(|i| half(&data[i * 8..i * 8 + 8])).collect()
         };
-        let as_drawn: Vec<f32> = [255u8, 40, 128, 253]
+        let as_drawn: Vec<f32> = [255u8, 40, 128, 253, 255]
             .iter()
             .map(|v| srgb_to_linear(f32::from(*v) / 255.0))
             .collect();
@@ -1042,6 +1054,9 @@ mod tests {
         // under a faint veil: most of it still
         let veiled = as_drawn[3] + over * kept(2.0);
         assert!((lit[3][0] - veiled).abs() < 0.01 * veiled, "{lit:?} {veiled}");
+        // under a window of the highlight's own colour: the window, as
+        // drawn (its colour says nothing, what covers the world does)
+        assert!((lit[4][0] - as_drawn[4]).abs() < 2e-3, "{lit:?}");
         for px in &lit {
             assert!(px.iter().all(|c| c.is_finite() && *c <= 4.0), "{lit:?}");
         }

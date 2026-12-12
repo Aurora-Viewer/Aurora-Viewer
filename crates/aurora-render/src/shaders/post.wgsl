@@ -80,7 +80,9 @@ struct PostParams {
     // a cut-out photo (FrameParams::cutout): the scene's alpha holds what
     // shows through each pixel; 1: the photo, straight color and coverage,
     // 2: the live view, over a checkerboard, 3: the live view, over the
-    // key color
+    // key color; -1: no cut-out, and the frame's alpha left at 0 for the
+    // passes drawn over the world's image to leave their cover in (HDR
+    // screen output, `fs_edr`)
     cutout: f32,
     // one step of a color channel of the target (1 / 255 for 8 bits), 0
     // where it has none to hide (`dithered`)
@@ -435,7 +437,8 @@ fn fs_post(in: Out) -> @location(0) vec4<f32> {
         let l = dot(m, vec3<f32>(0.2126, 0.7152, 0.0722));
         m = vec3<f32>(clamp(a * 10.0, 0.0, 1.0), clamp(a * 2.0, 0.0, 1.0), l * 0.5);
     }
-    var alpha = 1.0;
+    // (-1: no cover yet, what is drawn over the world's image adds its own)
+    var alpha = select(1.0, 0.0, post.cutout < -0.5);
     if (post.cutout > 2.5) {
         // the live view against a key color (a green screen to film
         // against): what is left empty shows that color, flat
@@ -656,11 +659,18 @@ fn fs_edr_plain(in: Out) -> @location(0) vec4<f32> {
 @fragment
 fn fs_edr(in: Out) -> @location(0) vec4<f32> {
     let px = vec2<i32>(in.clip.xy);
-    let shown = textureLoad(edr_frame, px, 0).rgb;
+    let frame = textureLoad(edr_frame, px, 0);
+    let shown = frame.rgb;
     let d = abs(shown - textureLoad(edr_world, px, 0).rgb);
     // whatever was drawn over the world's image hides the highlight under
-    // it: a window, a name tag, an outline, a HUD attachment
-    let keep = 1.0 - clamp(max(d.r, max(d.g, d.b)) * 255.0 / edr.ramp, 0.0, 1.0);
+    // it: a window, a name tag, an outline, a HUD attachment. Two signs of
+    // it, the stronger one taken: the frame's alpha, 0 where the tone
+    // mapping drew (`PostParams::cutout` -1) and the cover of what the
+    // interface's passes blended over it since, which hides a highlight
+    // under a pixel of its own colour too; and the colour's change, for the
+    // passes that write no alpha (the outlines, a selection's halo)
+    let same = 1.0 - clamp(max(d.r, max(d.g, d.b)) * 255.0 / edr.ramp, 0.0, 1.0);
+    let keep = min(1.0 - frame.a, same);
     var over = vec3<f32>(0.0);
     if (keep > 0.0) {
         over = edr_over(in.uv);

@@ -206,6 +206,11 @@ impl Glass {
         }
     }
 
+    /// [`super::ui_blur::Blur::set_cover`] for the glass's backdrops.
+    pub fn set_cover(&self, queue: &wgpu::Queue, cover: bool) {
+        self.blur.set_cover(queue, cover);
+    }
+
     pub fn encode(&self, encoder: &mut wgpu::CommandEncoder, scene: &wgpu::Texture) {
         encoder.copy_texture_to_texture(
             scene.as_image_copy(),

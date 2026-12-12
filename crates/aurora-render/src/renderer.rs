@@ -398,7 +398,9 @@ struct PostU {
     /// Written on the GPU by `Exposure::encode`; 1 until then.
     auto_exposure: f32,
     /// A cut-out photo (cutout.rs): 1 the snapshot, 2 the live view over
-    /// its checkerboard, 3 the live view over `cutout_key`.
+    /// its checkerboard, 3 the live view over `cutout_key`. -1: no cut-out,
+    /// and the frame's alpha left at 0 for the cover of what is drawn over
+    /// the world's image (HDR screen output, [`POST_NO_COVER`]).
     cutout: f32,
     /// One step of a color channel of the target ([`dither_step`]).
     dither: f32,
@@ -423,6 +425,12 @@ fn dither_step(format: wgpu::TextureFormat) -> f32 {
 
 /// Where `PostU::auto_exposure` sits in the post uniforms.
 const POST_AUTO_EXPOSURE_OFFSET: u64 = std::mem::offset_of!(PostU, auto_exposure) as u64;
+/// Where `PostU::cutout` sits in the post uniforms.
+const POST_CUTOUT_OFFSET: u64 = std::mem::offset_of!(PostU, cutout) as u64;
+/// `PostU::cutout` of a frame HDR screen output adds its light to: the tone
+/// mapping leaves the frame's alpha at 0, and the interface's passes blend
+/// their cover into it (shaders/post.wgsl `fs_edr`).
+const POST_NO_COVER: f32 = -1.0;
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
@@ -20138,6 +20146,9 @@ impl Backend {
         let draws_part = rg.part_faces.1 > 0 && self.part_lit && self.part.is_some() && self.part_depth.is_some();
         let draws_fit = self.fit_lit && rg.fit_garment.1 > 0 && rg.fit_body.1 > 0 && self.fit_clip.is_some();
         let mut edr_cmd = None;
+        // whether the frame's alpha holds the cover of what is drawn over
+        // the world's image (HDR screen output adding its light)
+        let mut edr_cover = false;
         // ---- post (tonemap) to the swapchain
         {
             let ts = match (&self.timer, timer_slot) {
@@ -20186,11 +20197,20 @@ impl Backend {
             // anti-aliasing drew the world's image straight into the frame
             // (no photo look, no RLVa reduced scene or spheres, no modal's
             // blur, which all redraw it), kept here as it is now: what is
-            // drawn over it from here on hides the highlight under it. Not
-            // on a cut-out view (no world behind) nor a debug view.
+            // drawn over it from here on hides the highlight under it, by
+            // the cover it leaves in the frame's alpha (the interface, the
+            // name tags, the HUD attachments) or by the colour it changes
+            // (the outlines and halos, which write no alpha). Not on a
+            // cut-out view (no world behind) nor a debug view.
             if let (Some(held), Some(edr)) = (&edr_held, &self.edr) {
                 let direct = looks.is_none() && self.rlva_scaled.is_none() && f.rlva_spheres.is_empty() && self.ui_blur.is_none();
                 let light = (direct && edr_mapped && !debug_view && !f.cutout).then(|| {
+                    // (decided here, once the frame's passes are known: the
+                    // uniforms are written again before the frame's commands
+                    // run, the cut-out's value alone)
+                    self.queue
+                        .write_buffer(&self.post_buffer, POST_CUTOUT_OFFSET, bytemuck::bytes_of(&POST_NO_COVER));
+                    edr_cover = true;
                     edr.keep_world(&mut encoder);
                     crate::edr::Light {
                         post: post_bg,
@@ -20639,6 +20659,10 @@ impl Backend {
             match &self.ui_glass {
                 Some(glass) if window_glass => glass.resolve(rest, scale, glass.texture),
                 _ => crate::ui_glass::skip(rest),
+            }
+            if let Some(glass) = &self.ui_glass {
+                // (the frame's alpha is not the image's own on such a frame)
+                glass.set_cover(&self.queue, edr_cover);
             }
             if self.label_depth.enabled() {
                 // the labels leave egui-wgpu's hands: drawn below behind
