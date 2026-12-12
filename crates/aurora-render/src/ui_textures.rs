@@ -17,9 +17,13 @@
 //! ([`gpu_alloc::try_made`]). A refused one is replaced by one transparent
 //! texel, so the frames stay valid and draw nothing of it, and its image is
 //! kept here: what egui writes into it meanwhile is written into that copy.
-//! One the memory refused is tried again after [`Backoff`]'s wait; one the
-//! device can never take as it is (wider than it allows) waits for egui to
-//! send it whole again, as retrying would not cure it (#3751).
+//! Those the memory refused are tried again after one [`Backoff`] wait for
+//! all of them, smallest first, until one is refused again: a full memory
+//! refuses every image of a frame at once, and trying them all at every
+//! wait would ask the full card for hundreds of textures, and their
+//! stand-ins, each time. One the device can never take as it is (wider
+//! than it allows) waits for egui to send it whole again, as retrying
+//! would not cure it (#3751).
 
 use crate::gpu_alloc::{self, Backoff, MadeRefused};
 use egui::epaint::{ClippedPrimitive, ImageData, ImageDelta, Primitive};
@@ -32,6 +36,8 @@ use std::time::Instant;
 #[derive(Default)]
 pub struct UiTextures {
     refused: HashMap<TextureId, Refused>,
+    /// When to try again the images the memory refused.
+    backoff: Backoff,
 }
 
 /// A whole image the device refused, with what egui wrote into it since
@@ -39,13 +45,17 @@ pub struct UiTextures {
 struct Refused {
     image: Arc<ColorImage>,
     options: TextureOptions,
-    /// When to try again; `None` when only a new whole image can be made.
-    backoff: Option<Backoff>,
+    /// The memory refused it: tried again after the wait. Otherwise only a
+    /// new whole image can be made.
+    memory: bool,
 }
 
 impl UiTextures {
     /// Sends a frame's texture changes to `egui`, then tries again the
-    /// images the memory refused whose wait is over.
+    /// images the memory refused, if the wait is over. On a `lost` device
+    /// every object comes back invalid, which says nothing of the memory:
+    /// the changes go to egui-wgpu as they are and nothing is tried again
+    /// (the renderer that replaces it gets them all from the main thread).
     pub fn apply(
         &mut self,
         egui: &mut egui_wgpu::Renderer,
@@ -53,38 +63,80 @@ impl UiTextures {
         queue: &wgpu::Queue,
         delta: &TexturesDelta,
         now: Instant,
+        lost: bool,
     ) {
+        self.changes(egui, device, queue, delta, now, lost).log();
+    }
+
+    /// [`Self::apply`], with the lines it leaves to log.
+    fn changes(
+        &mut self,
+        egui: &mut egui_wgpu::Renderer,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        delta: &TexturesDelta,
+        now: Instant,
+        lost: bool,
+    ) -> Notes {
         let mut notes = Notes::default();
         for (id, deltas) in &delta.set {
             for image_delta in deltas {
-                self.set(egui, device, queue, *id, image_delta, now, &mut notes);
+                if lost {
+                    // (one refused stays in its copy: egui-wgpu holds at
+                    // most its stand-in, and panics at a write into a
+                    // texture it does not hold)
+                    match self.refused.get_mut(id) {
+                        Some(refused) => refused.keep(image_delta),
+                        None => egui.update_texture(device, queue, *id, image_delta),
+                    }
+                } else {
+                    self.set(egui, device, queue, *id, image_delta, now, &mut notes);
+                }
             }
         }
         for id in &delta.free {
             self.refused.remove(id);
             egui.free_texture(id);
         }
-        self.refused.retain(|id, refused| {
-            let Some(backoff) = refused.backoff.as_mut().filter(|b| b.ready(now)) else {
-                return true;
+        if !lost {
+            self.retry(egui, device, queue, now, &mut notes);
+        }
+        notes.finish();
+        notes
+    }
+
+    /// The images the memory refused, tried again smallest first once the
+    /// wait is over, until the memory refuses one: at most one refused
+    /// texture (and its stand-in) per wait, however many are waiting.
+    fn retry(&mut self, egui: &mut egui_wgpu::Renderer, device: &wgpu::Device, queue: &wgpu::Queue, now: Instant, notes: &mut Notes) {
+        if !self.backoff.ready(now) {
+            return;
+        }
+        let mut due: Vec<(usize, TextureId)> = self
+            .refused
+            .iter()
+            .filter(|(_, r)| r.memory)
+            .map(|(id, r)| (r.image.width() * r.image.height(), *id))
+            .collect();
+        due.sort_unstable();
+        for (_, id) in due {
+            let Some(refused) = self.refused.get_mut(&id) else {
+                continue;
             };
             let image_delta = ImageDelta::full(refused.image.clone(), refused.options);
-            match make_whole(egui, device, queue, *id, &image_delta) {
+            match make_whole(egui, device, queue, id, &image_delta) {
                 Ok(()) => {
-                    notes.made(*id);
-                    false
+                    self.refused.remove(&id);
+                    notes.made(id);
                 }
-                Err(e) => {
-                    if e.memory {
-                        backoff.failed(now);
-                    } else {
-                        refused.backoff = None;
-                    }
-                    true
+                Err(e) if e.memory => {
+                    self.backoff.failed_try(now);
+                    return;
                 }
+                Err(_) => refused.memory = false,
             }
-        });
-        notes.finish();
+        }
+        self.backoff.succeeded();
     }
 
     fn set(
@@ -102,20 +154,15 @@ impl UiTextures {
         let mut warned = false;
         if let Some(refused) = self.refused.get_mut(&id) {
             match image_delta.pos {
-                // a new whole image the device may take: tried now, unless
-                // the memory refused the last one and its wait is not over
-                None if refused.backoff.is_none() => {
+                // a new whole image the device may take: tried now
+                None if !refused.memory => {
                     self.refused.remove(&id);
                     warned = true;
                 }
-                None => {
-                    refused.image = image.clone();
-                    refused.options = image_delta.options;
-                    return;
-                }
-                Some(pos) => {
-                    patch(Arc::make_mut(&mut refused.image), pos, image);
-                    refused.options = image_delta.options;
+                // the memory refused the last one: tried with the others
+                // once the wait is over; a write lands in the copy
+                _ => {
+                    refused.keep(image_delta);
                     return;
                 }
             }
@@ -129,36 +176,47 @@ impl UiTextures {
             notes.made(id);
         }
         if let Err(e) = made {
-            let [w, h] = image.size;
-            let backoff = e.memory.then(|| {
-                let mut backoff = Backoff::default();
-                backoff.failed(now);
-                backoff
-            });
+            if e.memory {
+                // (a wait under way keeps its schedule)
+                self.backoff.failed_try(now);
+            }
             if !warned {
-                notes.refused(id, [w, h], &e);
+                notes.refused(id, image.size, &e);
             }
             self.refused.insert(
                 id,
                 Refused {
                     image: image.clone(),
                     options: image_delta.options,
-                    backoff,
+                    memory: e.memory,
                 },
             );
         }
     }
 }
 
+impl Refused {
+    /// What egui sends for the image while it is refused, kept in its copy.
+    fn keep(&mut self, image_delta: &ImageDelta) {
+        let ImageData::Color(image) = &image_delta.image;
+        match image_delta.pos {
+            None => self.image = image.clone(),
+            Some(pos) => patch(Arc::make_mut(&mut self.image), pos, image),
+        }
+        self.options = image_delta.options;
+    }
+}
+
 /// The log lines of one [`UiTextures::apply`]: each texture is named once
-/// when it is refused and once when it is made again, but a full memory
-/// refuses every image of a frame at once (a window of thumbnails is
-/// hundreds), so past [`Notes::NAMED`] of either the rest are counted in
-/// one line.
+/// when it is refused, with what the error scopes caught, and once when it
+/// is made again; but a full memory refuses every image of a frame at once
+/// (a window of thumbnails is hundreds), so past [`Notes::NAMED`] of either
+/// the rest are counted in one line.
 #[derive(Default)]
 struct Notes {
     refused: usize,
     made: usize,
+    lines: Vec<(log::Level, String)>,
 }
 
 impl Notes {
@@ -167,31 +225,48 @@ impl Notes {
     fn refused(&mut self, id: TextureId, [w, h]: [usize; 2], e: &MadeRefused) {
         self.refused += 1;
         if self.refused <= Self::NAMED {
+            // as the device's handler writes them (gpu_alloc.rs `say`)
+            self.lines.extend(e.errors.iter().map(|line| (log::Level::Error, line.clone())));
             let until = if e.memory {
                 "until memory frees up"
             } else {
                 "until it is sent again"
             };
-            log::warn!("interface texture {id:?} ({w}x{h}): {}, drawn without it {until}", e.reason);
+            self.lines.push((
+                log::Level::Warn,
+                format!("interface texture {id:?} ({w}x{h}): {}, drawn without it {until}", e.reason),
+            ));
         }
     }
 
     fn made(&mut self, id: TextureId) {
         self.made += 1;
         if self.made <= Self::NAMED {
-            log::info!("interface texture {id:?}: made again");
+            self.lines.push((log::Level::Info, format!("interface texture {id:?}: made again")));
         }
     }
 
-    fn finish(&self) {
+    fn finish(&mut self) {
         if self.refused > Self::NAMED {
-            log::warn!(
-                "{} more interface textures refused in the same frame, drawn without them",
-                self.refused - Self::NAMED
-            );
+            self.lines.push((
+                log::Level::Warn,
+                format!(
+                    "{} more interface textures refused in the same frame, drawn without them",
+                    self.refused - Self::NAMED
+                ),
+            ));
         }
         if self.made > Self::NAMED {
-            log::info!("{} more interface textures made again", self.made - Self::NAMED);
+            self.lines.push((
+                log::Level::Info,
+                format!("{} more interface textures made again", self.made - Self::NAMED),
+            ));
+        }
+    }
+
+    fn log(self) {
+        for (level, line) in self.lines {
+            log::log!(level, "{line}");
         }
     }
 }
@@ -234,11 +309,13 @@ fn make_whole(
 ) -> Result<(), MadeRefused> {
     let [w, h] = image_delta.image.size();
     let bytes = w as u64 * h as u64 * 4;
-    gpu_alloc::try_made(device, bytes, || egui.update_texture(device, queue, id, image_delta)).inspect_err(|_| {
+    gpu_alloc::try_made(device, bytes, || egui.update_texture(device, queue, id, image_delta)).map_err(|mut e| {
         let blank = ImageDelta::full(ColorImage::filled([1, 1], Color32::TRANSPARENT), image_delta.options);
-        if gpu_alloc::try_made(device, 4, || egui.update_texture(device, queue, id, &blank)).is_err() {
+        if let Err(blank) = gpu_alloc::try_made(device, 4, || egui.update_texture(device, queue, id, &blank)) {
             egui.free_texture(&id);
+            e.errors.extend(blank.errors);
         }
+        e
     })
 }
 
@@ -352,7 +429,8 @@ mod tests {
     /// through `apply`, no frame is, the writes meanwhile land in the copy,
     /// and the image is made once egui sends one the device takes. (The
     /// refusal here is the device's limit, which retrying cannot cure: the
-    /// memory's, retried after a wait, is `AURORA_GPU_OOM`'s demo run.)
+    /// memory's, retried after a wait, is
+    /// `memory_refused_interface_textures_wait_together`.)
     #[test]
     fn a_refused_interface_texture_voids_no_frame() {
         let _gpu = crate::test_gpu::lock();
@@ -376,7 +454,7 @@ mod tests {
             if !set.is_empty() {
                 delta.set.insert(id, set.into_iter().collect());
             }
-            textures.apply(egui, &device, &queue, &delta, now);
+            textures.apply(egui, &device, &queue, &delta, now, false);
             delta.clear();
         };
 
@@ -402,7 +480,7 @@ mod tests {
         let start = Instant::now();
         apply(&mut textures, &mut egui, vec![refused_image(&device), glyph()], start);
         assert_eq!(textures.refused.len(), 1);
-        assert!(textures.refused[&id].backoff.is_none(), "not the memory's refusal");
+        assert!(!textures.refused[&id].memory, "not the memory's refusal");
         assert_eq!(taken(), Vec::<String>::new(), "the scopes catch the refusal");
         for _ in 0..3 {
             frame(&device, &queue, &mut egui, id);
@@ -430,7 +508,7 @@ mod tests {
         assert_eq!(textures.refused.len(), 1);
         let mut delta = TexturesDelta::default();
         delta.free.insert(id);
-        textures.apply(&mut egui, &device, &queue, &delta, later);
+        textures.apply(&mut egui, &device, &queue, &delta, later, false);
         delta.clear();
         assert_eq!(textures.refused.len(), 0);
         assert!(egui.texture(&id).is_none());
@@ -451,7 +529,7 @@ mod tests {
             .into_iter()
             .collect(),
         );
-        textures.apply(&mut egui, &device, &queue, &delta, later);
+        textures.apply(&mut egui, &device, &queue, &delta, later, false);
         delta.clear();
         let missing = TextureId::Managed(2);
         for gone in [missing, id] {
@@ -460,7 +538,7 @@ mod tests {
                 Refused {
                     image: Arc::new(ColorImage::filled([1, 1], Color32::WHITE)),
                     options: TextureOptions::default(),
-                    backoff: None,
+                    memory: false,
                 },
             );
         }
@@ -481,5 +559,163 @@ mod tests {
             .collect();
         assert_eq!(left, [(Rect::NOTHING, false), (clip, false), (clip, false)]);
         assert_eq!(taken(), Vec::<String>::new());
+
+        // the log of a refusal: what the scopes caught, as the device's
+        // handler writes it, then the warning
+        let mut fresh = UiTextures::default();
+        let mut delta = TexturesDelta::default();
+        delta
+            .set
+            .insert(TextureId::Managed(3), [refused_image(&device)].into_iter().collect());
+        let notes = fresh.changes(&mut egui, &device, &queue, &delta, later, false);
+        delta.clear();
+        let lines: Vec<&str> = notes.lines.iter().map(|(_, l)| l.as_str()).collect();
+        assert!(lines[0].starts_with("wgpu error: "), "{lines:#?}");
+        let warning = lines.last().expect("a warning");
+        assert!(
+            warning.starts_with("interface texture Managed(3) (") && warning.ends_with("drawn without it until it is sent again"),
+            "{lines:#?}"
+        );
+        assert_eq!(taken(), Vec::<String>::new());
+    }
+
+    /// The memory's refusal ([`gpu_alloc::tests::refuse_made`]): every
+    /// refused image keeps a stand-in the frames can draw; the log names
+    /// three and counts the rest; they wait one [`Backoff`] together, and
+    /// each wait tries them smallest first until one is refused again, so a
+    /// full card is asked for one texture per wait, not all of them; an
+    /// image egui sends again while waiting waits with them; a refused
+    /// stand-in leaves its meshes out; a lost device tries nothing.
+    #[test]
+    fn memory_refused_interface_textures_wait_together() {
+        use crate::gpu_alloc::tests::{refusals_left, refuse_made};
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let errors = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = errors.clone();
+        device.on_uncaptured_error(Arc::new(move |e: wgpu::Error| {
+            sink.lock().expect("errors").push(e.to_string());
+        }));
+        let taken = || std::mem::take(&mut *errors.lock().expect("errors"));
+        let mut egui = egui_wgpu::Renderer::new(&device, wgpu::TextureFormat::Rgba8Unorm, Default::default());
+        let mut textures = UiTextures::default();
+        let whole = |n: usize| ImageDelta::full(ColorImage::filled([n, n], Color32::WHITE), TextureOptions::default());
+        // one frame's changes; the lines it leaves to log
+        let apply = |textures: &mut UiTextures, egui: &mut egui_wgpu::Renderer, set: Vec<(TextureId, ImageDelta)>, now, lost| {
+            let mut delta = TexturesDelta::default();
+            for (id, d) in set {
+                delta.set.entry(id).or_default().push(d);
+            }
+            let notes = textures.changes(egui, &device, &queue, &delta, now, lost);
+            delta.clear();
+            notes.lines.into_iter().map(|(_, line)| line).collect::<Vec<_>>()
+        };
+        let ids: Vec<(TextureId, usize)> = [5, 2, 8, 3, 6]
+            .into_iter()
+            .enumerate()
+            .map(|(i, n)| (TextureId::Managed(10 + i as u64), n))
+            .collect();
+        let start = Instant::now();
+        let at = |s| start + Duration::from_secs(s);
+
+        // five refused in one frame (their stand-ins made): three named
+        // with their errors, two counted
+        refuse_made(5, 5);
+        let set = ids.iter().map(|&(id, n)| (id, whole(n))).collect();
+        let lines = apply(&mut textures, &mut egui, set, at(0), false);
+        assert_eq!(refusals_left(), 0);
+        assert_eq!(lines.len(), 3 * 3 + 1, "{lines:#?}");
+        assert_eq!(lines.iter().filter(|l| l.starts_with("wgpu error: ")).count(), 6);
+        assert!(
+            lines[9].starts_with("2 more interface textures refused in the same frame"),
+            "{lines:#?}"
+        );
+        assert!(textures.refused.values().all(|r| r.memory));
+        for &(id, _) in &ids {
+            let stand_in = egui.texture(&id).and_then(|t| t.texture.as_ref()).expect("stand-in");
+            assert_eq!([stand_in.width(), stand_in.height()], [1, 1]);
+            frame(&device, &queue, &mut egui, id);
+        }
+        assert_eq!(taken(), Vec::<String>::new(), "no frame is refused");
+
+        // before the wait (2 s): nothing tried; one sent again and a glyph
+        // written meanwhile wait with the others
+        refuse_made(1, 5);
+        let resent = ids[2].0;
+        let lines = apply(&mut textures, &mut egui, vec![(resent, whole(7)), (resent, glyph())], at(1), false);
+        assert_eq!((refusals_left(), lines.len()), (1, 0), "{lines:#?}");
+        assert_eq!(textures.refused[&resent].image.size, [7, 7]);
+        assert_eq!(textures.refused[&resent].image.pixels[0], Color32::RED);
+
+        // the wait over: one try, refused again, nothing logged; the next
+        // wait twice as long (4 s)
+        let lines = apply(&mut textures, &mut egui, vec![], at(2), false);
+        assert_eq!((refusals_left(), lines.len(), textures.refused.len()), (0, 0, 5));
+        refuse_made(1, 5);
+        apply(&mut textures, &mut egui, vec![], at(5), false);
+        assert_eq!(refusals_left(), 1, "not tried before the wait is over");
+
+        // smallest first: 2x2 made, 3x3 refused, the rest not tried
+        refuse_made(1, 3 * 3 * 4);
+        let lines = apply(&mut textures, &mut egui, vec![], at(6), false);
+        assert_eq!(refusals_left(), 0);
+        assert_eq!(lines, [format!("interface texture {:?}: made again", ids[1].0)]);
+        assert_eq!(textures.refused.len(), 4);
+        // memory back after the next wait (8 s): all made, three named
+        let lines = apply(&mut textures, &mut egui, vec![], at(13), false);
+        assert_eq!((lines.len(), textures.refused.len()), (0, 4), "not yet");
+        let lines = apply(&mut textures, &mut egui, vec![], at(14), false);
+        assert_eq!(lines.len(), 4, "{lines:#?}");
+        assert_eq!(lines[3], "1 more interface textures made again");
+        assert!(textures.refused.is_empty());
+        let made = egui.texture(&resent).and_then(|t| t.texture.as_ref()).expect("made");
+        assert_eq!([made.width(), made.height()], [7, 7], "the image sent while waiting");
+        for &(id, _) in &ids {
+            frame(&device, &queue, &mut egui, id);
+        }
+        assert_eq!(taken(), Vec::<String>::new());
+
+        // its stand-in refused too: egui-wgpu holds nothing for it, its
+        // meshes are left out, its errors and the stand-in's logged; made
+        // after the wait (2 s again: the last wait ended in success)
+        let bare = TextureId::Managed(20);
+        refuse_made(2, 0);
+        let lines = apply(&mut textures, &mut egui, vec![(bare, whole(4))], at(20), false);
+        assert_eq!((refusals_left(), lines.len()), (0, 5), "{lines:#?}");
+        assert!(egui.texture(&bare).is_none());
+        let mut primitives = [ClippedPrimitive {
+            clip_rect: Rect::from_min_size(Pos2::ZERO, vec2(32.0, 32.0)),
+            primitive: Primitive::Mesh(Mesh::with_texture(bare)),
+        }];
+        textures.skip_missing(&egui, &mut primitives);
+        assert_eq!(primitives[0].clip_rect, Rect::NOTHING);
+        assert_eq!(apply(&mut textures, &mut egui, vec![], at(22), false).len(), 1);
+        assert!(egui.texture(&bare).is_some());
+
+        // a lost device: egui-wgpu takes the image as it is, nothing is
+        // tried in scopes or again, nothing logged
+        refuse_made(1, 5);
+        let waiting = TextureId::Managed(21);
+        apply(&mut textures, &mut egui, vec![(waiting, whole(4))], at(30), false);
+        refuse_made(1, 5);
+        let lost = TextureId::Managed(22);
+        let lines = apply(&mut textures, &mut egui, vec![(lost, whole(4))], at(60), true);
+        assert_eq!((refusals_left(), lines.len()), (1, 0));
+        assert!(egui.texture(&lost).is_some() && !textures.refused.contains_key(&lost));
+        assert!(textures.refused.contains_key(&waiting), "not tried again while lost");
+        // a write into a refused one egui-wgpu does not hold (egui-wgpu
+        // would panic): into its copy
+        refuse_made(2, 0);
+        let gone = TextureId::Managed(23);
+        apply(&mut textures, &mut egui, vec![(gone, whole(4))], at(60), false);
+        assert!(egui.texture(&gone).is_none());
+        apply(&mut textures, &mut egui, vec![(gone, glyph())], at(60), true);
+        assert_eq!(textures.refused[&gone].image.pixels[0], Color32::RED);
+        refuse_made(0, 0);
+        let _ = taken();
     }
 }

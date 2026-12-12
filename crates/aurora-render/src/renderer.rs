@@ -13211,8 +13211,14 @@ impl Backend {
         self.vr.started();
         // Keep the desktop egui texture atlas current, even though the headset has no UI.
         let mirror_ui = packet.ui.take().map(|mut ui| {
-            self.ui_textures
-                .apply(&mut self.egui, &self.device, &self.queue, &ui.textures_delta, Instant::now());
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
             ui.textures_delta.clear();
             ui.retain_vr_hint();
             let mut ui = ui.tessellate();
@@ -13873,8 +13879,14 @@ impl Backend {
         // egui textures first, so they are never lost on a skipped frame
         // (a refused one is made again later, ui_textures.rs)
         if let Some(ui) = &mut egui_frame {
-            self.ui_textures
-                .apply(&mut self.egui, &self.device, &self.queue, &ui.textures_delta, Instant::now());
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
             // applied: egui's debug builds refuse to drop a delta that is not
             ui.textures_delta.clear();
         }

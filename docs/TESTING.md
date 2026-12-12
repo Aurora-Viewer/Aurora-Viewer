@@ -6844,8 +6844,9 @@ both open states and the selection count. Capture at frame 620.
   the log). The interface's textures (egui's font atlas and its images,
   `ui_textures.rs`) count as their own size: one refused is drawn as
   nothing (with the atlas refused, text and window backgrounds are
-  missing: egui draws its fills from it) and is tried again
-  after 2 s, then twice as long each time up to 30 s; the log says once
+  missing: egui draws its fills from it). Those refused wait together
+  and are tried again, smallest first until one is refused, after 2 s,
+  then twice as long each time up to 30 s; the log says once
   `interface texture Managed(0) (<w>x<h>): out of video memory
   (AURORA_GPU_OOM), drawn without it until memory frees up`, then
   `interface texture Managed(0): made again`. A frame names at most three
