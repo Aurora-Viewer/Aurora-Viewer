@@ -108,9 +108,9 @@ fn a_reopened_chat_shows_once_a_message_its_invitation_repeats_in_either_order()
         let mut w = reopened();
         if invitation_first {
             invited(&mut w, invite(GROUP, TESS, "hello all"));
-            assert!(w.on_session_im(&send(GROUP, TESS, "hello all ")));
+            assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "hello all ")));
         } else {
-            assert!(w.on_session_im(&send(GROUP, TESS, "hello all")));
+            assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "hello all")));
             invited(&mut w, invite(GROUP, TESS, " hello all"));
         }
         let order = if invitation_first { "invitation first" } else { "IM first" };
@@ -145,9 +145,9 @@ fn a_dropped_copy_raises_no_second_keyword_alert() {
         w.attention.clear();
         if invitation_first {
             invited(&mut w, invite(GROUP, TESS, "builders meet now"));
-            w.on_session_im(&send(GROUP, TESS, "builders meet now"));
+            w.on_session_im_unfiltered(&send(GROUP, TESS, "builders meet now"));
         } else {
-            w.on_session_im(&send(GROUP, TESS, "builders meet now"));
+            w.on_session_im_unfiltered(&send(GROUP, TESS, "builders meet now"));
             invited(&mut w, invite(GROUP, TESS, "builders meet now"));
         }
         let alerts = w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
@@ -159,12 +159,12 @@ fn a_dropped_copy_raises_no_second_keyword_alert() {
 #[test]
 fn a_message_sent_twice_is_kept_back_to_back_and_after_its_echo() {
     let mut w = reopened();
-    w.on_session_im(&send(GROUP, TESS, "again"));
-    w.on_session_im(&send(GROUP, TESS, "again"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "again"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "again"));
     assert_eq!(texts(&w, GROUP), ["again", "again"], "back to back by the same path");
     // the invitation's copy matches one of them only
     invited(&mut w, invite(GROUP, TESS, "again"));
-    w.on_session_im(&send(GROUP, TESS, "again"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "again"));
     assert_eq!(texts(&w, GROUP).len(), 3, "{:?}", texts(&w, GROUP));
     assert_eq!(w.im_messages.len(), 3);
 }
@@ -173,7 +173,7 @@ fn a_message_sent_twice_is_kept_back_to_back_and_after_its_echo() {
 fn two_senders_with_the_same_text_are_both_kept() {
     let mut w = reopened();
     invited(&mut w, invite(GROUP, TESS, "hi"));
-    w.on_session_im(&send(GROUP, ROB, "hi"));
+    w.on_session_im_unfiltered(&send(GROUP, ROB, "hi"));
     assert_eq!(texts(&w, GROUP), ["hi", "hi"]);
 }
 
@@ -182,8 +182,8 @@ fn a_chat_opened_by_its_invitation_is_unchanged() {
     // "Reopen conversations at login" off: the invitation opens the chat
     let mut w = world();
     invited(&mut w, invite(GROUP, TESS, "first"));
-    w.on_session_im(&send(GROUP, TESS, "first"));
-    w.on_session_im(&send(GROUP, TESS, "second"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "first"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "second"));
     assert_eq!(
         texts(&w, GROUP),
         ["first", "first", "second"],
@@ -196,7 +196,7 @@ fn a_chat_opened_by_its_invitation_is_unchanged() {
 fn a_conference_invitation_is_unchanged() {
     let mut w = world();
     invited(&mut w, invite(CONFERENCE, ROB, "join us"));
-    assert!(w.on_session_im(&send(CONFERENCE, ROB, "join us")));
+    assert!(w.on_session_im_unfiltered(&send(CONFERENCE, ROB, "join us")));
     assert_eq!(texts(&w, CONFERENCE), ["join us", "join us"]);
 }
 
@@ -206,7 +206,7 @@ fn a_chat_we_open_ourselves_is_unchanged() {
     w.start_group_chat(GROUP, true);
     joined(&mut w, GROUP);
     for (from, text) in [(TESS, "a"), (TESS, "a"), (ROB, "a"), (TESS, "b")] {
-        assert!(w.on_session_im(&send(GROUP, from, text)));
+        assert!(w.on_session_im_unfiltered(&send(GROUP, from, text)));
     }
     assert_eq!(texts(&w, GROUP), ["a", "a", "a", "b"]);
     assert_eq!(unread(&w, GROUP), 4);
@@ -219,8 +219,8 @@ fn a_snoozed_chat_reopens_with_its_message_once() {
     // 0 s: closed until its next message
     assert!(w.snooze_group_chat(GROUP, 0));
     w.im_messages.clear();
-    assert!(w.on_session_im(&send(GROUP, TESS, "back")));
-    assert!(w.on_session_im(&send(GROUP, TESS, "back")));
+    assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "back")));
+    assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "back")));
     assert_eq!(texts(&w, GROUP), ["back", "back"]);
     assert!(w.im_messages[0].new_session, "sounds as a new chat");
 }
@@ -234,7 +234,7 @@ fn offline_group_messages_are_unchanged() {
     invited(&mut w, offline.clone());
     let mut im = send(GROUP, TESS, "while you were away");
     im.offline = true;
-    w.on_session_im(&im);
+    w.on_session_im_unfiltered(&im);
     invited(&mut w, offline);
     let shown = texts(&w, GROUP);
     assert_eq!(shown.len(), 3, "{shown:?}");
@@ -249,7 +249,7 @@ fn a_blocked_group_chat_and_a_blocked_sender_stay_hidden() {
     let mut w = world();
     w.set_group_chat_blocked(GROUP, true);
     invited(&mut w, invite(GROUP, TESS, "hi"));
-    assert!(w.on_session_im(&send(GROUP, TESS, "hi")));
+    assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "hi")));
     assert!(
         texts(&w, GROUP).is_empty() && !w.groups.sessions.contains_key(&GROUP),
         "blocked chat"
@@ -268,8 +268,8 @@ fn a_blocked_group_chat_and_a_blocked_sender_stay_hidden() {
         )
         .expect("muted");
     invited(&mut w, invite(GROUP, ROB, "hi"));
-    w.on_session_im(&send(GROUP, ROB, "hi"));
-    w.on_session_im(&send(GROUP, TESS, "hi"));
+    w.on_session_im_unfiltered(&send(GROUP, ROB, "hi"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "hi"));
     assert_eq!(texts(&w, GROUP), ["hi"], "only Tess's line");
 }
 
@@ -285,9 +285,9 @@ fn a_repeated_message_is_written_once_to_the_transcript() {
     w.restore_saved_group_chat(GROUP);
     joined(&mut w, GROUP);
     invited(&mut w, invite(GROUP, TESS, "once"));
-    w.on_session_im(&send(GROUP, TESS, "once"));
-    w.on_session_im(&send(GROUP, TESS, "twice"));
-    w.on_session_im(&send(GROUP, TESS, "twice"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "once"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "twice"));
+    w.on_session_im_unfiltered(&send(GROUP, TESS, "twice"));
     assert!(w.chat_log.flush(Duration::from_secs(10)));
     let path = w.chat_log.file_of(&chat_log::names::group("Builders")).expect("group transcript");
     let log: Vec<String> = chat_log::store::read_tail(&path)
@@ -319,7 +319,7 @@ fn an_invitation_while_the_chat_is_restoring_opens_it_as_before() {
         .filter(|c| matches!(c, NetCommand::SendImDialog { dialog: d, .. } if *d == dialog::SESSION_GROUP_START))
         .count();
     assert_eq!(starts, 0, "no rejoin of our own");
-    assert!(w.on_session_im(&send(GROUP, TESS, "morning")));
+    assert!(w.on_session_im_unfiltered(&send(GROUP, TESS, "morning")));
     assert_eq!(texts(&w, GROUP), ["morning", "morning"]);
 }
 
@@ -341,4 +341,52 @@ fn an_invitation_alone_in_an_open_chat_is_shown_and_alerts_once() {
     let alerts = w.attention.iter().filter(|a| a.cause == attention::Cause::Keyword).count();
     assert_eq!(alerts, 1);
     crate::keywords::set_for_this_thread(None);
+}
+
+/// An OmniFilter rule that replaces two different messages with the same
+/// text: they are two messages, both shown, in either order. The copies are
+/// matched on the body as received; what is shown is the replacement.
+#[test]
+fn two_messages_a_filter_replaces_alike_are_both_shown() {
+    use crate::omnifilter::{DEFAULT_SET, Engine, Rule, RuleSet};
+    let filtered = |w: &mut World| {
+        let mut rule = Rule::new("sales");
+        rule.enabled = true;
+        rule.content = "sale".into();
+        rule.chat_replace = "ad".into();
+        w.omnifilter = Engine::with_sets(vec![RuleSet {
+            name: DEFAULT_SET.into(),
+            rules: vec![rule],
+        }]);
+        w.omnifilter.enabled = true;
+    };
+    for invitation_first in [true, false] {
+        let order = if invitation_first { "invitation first" } else { "IM first" };
+        let mut w = reopened();
+        filtered(&mut w);
+        if invitation_first {
+            invited(&mut w, invite(GROUP, TESS, "sale one"));
+            w.apply(NetEvent::InstantMessage(send(GROUP, TESS, "sale two")));
+        } else {
+            w.apply(NetEvent::InstantMessage(send(GROUP, TESS, "sale one")));
+            invited(&mut w, invite(GROUP, TESS, "sale two"));
+        }
+        let shown = texts(&w, GROUP);
+        assert_eq!(shown.len(), 2, "{order}: {shown:?}");
+        assert!(shown.iter().all(|t| t.contains("ad") && !t.contains("sale")), "{order}: {shown:?}");
+        assert_eq!((unread(&w, GROUP), w.im_messages.len()), (2, 2), "{order}");
+        // the same message by both paths is still shown once, filtered
+        let mut w = reopened();
+        filtered(&mut w);
+        if invitation_first {
+            invited(&mut w, invite(GROUP, TESS, "sale one"));
+            w.apply(NetEvent::InstantMessage(send(GROUP, TESS, "sale one")));
+        } else {
+            w.apply(NetEvent::InstantMessage(send(GROUP, TESS, "sale one")));
+            invited(&mut w, invite(GROUP, TESS, "sale one"));
+        }
+        let shown = texts(&w, GROUP);
+        assert_eq!(shown.len(), 1, "{order}: {shown:?}");
+        assert!(!shown[0].contains("sale"), "{order}: {shown:?}");
+    }
 }

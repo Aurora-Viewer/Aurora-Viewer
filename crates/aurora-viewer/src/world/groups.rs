@@ -455,7 +455,8 @@ impl World {
     /// came by the other path moments ago (#6319, `session_echo`): it is
     /// dropped before its sound, unread count, flash, keyword alert and
     /// transcript line. `text` is the message as received, before the
-    /// "(Saved …)" prefix; `sender` its sender's UUID.
+    /// OmniFilter replaces it and before the "(Saved …)" prefix; `sender` its
+    /// sender's UUID.
     fn session_echo(&mut self, session: Uuid, path: super::session_echo::Path, sender: Uuid, text: &str) -> bool {
         let Some(s) = self.groups.sessions.get_mut(&session) else {
             return false;
@@ -993,6 +994,9 @@ impl World {
         if inv.from == self.agent_id || session.is_nil() {
             return;
         }
+        // the body as received matches it with its other copy (#6319): a
+        // rule may give two different messages the same replacement
+        let received = inv.message.clone();
         // LLIMMgr::addMessage, IM_SESSION_INVITE
         if !self.omnifilter_session_invite(&mut inv) {
             return;
@@ -1001,7 +1005,7 @@ impl World {
         // get one, #6319) may carry a message also coming as IM_SESSION_SEND;
         // the invitation that opens a chat, and an offline one, never count
         let open_before = self.groups.sessions.contains_key(&session) && !self.groups.restoring.contains(&session);
-        let echo_check = (open_before && !inv.offline).then(|| inv.message.clone());
+        let echo_check = (open_before && !inv.offline).then_some(received);
         let in_group = self.groups.is_member(&session);
         if in_group && !self.rlva_allows_im("recvim", session) {
             return;
@@ -1120,9 +1124,17 @@ impl World {
         }
     }
 
+    /// A session message no OmniFilter rule replaced, for the tests.
+    #[cfg(test)]
+    pub(super) fn on_session_im_unfiltered(&mut self, im: &aurora_net::InstantMessage) -> bool {
+        self.on_session_im(im, &im.message)
+    }
+
     /// IM_SESSION_SEND / IM_SESSION_INVITE over UDP (llimprocessing.cpp).
-    /// True when the message belonged to a session.
-    pub(super) fn on_session_im(&mut self, im: &aurora_net::InstantMessage) -> bool {
+    /// True when the message belonged to a session. `received` is its body
+    /// before the OmniFilter replaced it, which matches it with its other
+    /// copy (#6319); `im` carries the body shown, alerted on and logged.
+    pub(super) fn on_session_im(&mut self, im: &aurora_net::InstantMessage, received: &str) -> bool {
         if im.dialog != dialog::SESSION_SEND && im.dialog != dialog::SESSION_INVITE {
             return false;
         }
@@ -1168,7 +1180,7 @@ impl World {
             );
         }
         // the copy of a message its invitation already showed (#6319)
-        if !im.offline && self.session_echo(session, super::session_echo::Path::Im, im.from_agent_id, &im.message) {
+        if !im.offline && self.session_echo(session, super::session_echo::Path::Im, im.from_agent_id, received) {
             return true;
         }
         if !im.from_name.is_empty() {
@@ -1570,12 +1582,12 @@ mod tests {
         assert!(w.social.ims.iter().all(|s| s.other != group));
         assert!(sent(&mut w).is_empty(), "the session is not left");
         // during it, nothing opens
-        assert!(w.on_session_im(&im("during")));
+        assert!(w.on_session_im_unfiltered(&im("during")));
         assert!(!w.groups.sessions.contains_key(&group), "dropped");
         assert!(sent(&mut w).is_empty());
         // once it is over, the next message opens it and joins again
         w.groups.snooze(group, Instant::now());
-        assert!(w.on_session_im(&im("after")));
+        assert!(w.on_session_im_unfiltered(&im("after")));
         assert!(w.groups.sessions.contains_key(&group));
         assert_eq!(sent(&mut w), vec![dialog::SESSION_GROUP_START]);
         let lines = w.social.ims.iter().find(|s| s.other == group).map(|s| s.lines.len());
@@ -1627,10 +1639,10 @@ mod tests {
         };
         w.im_messages.clear();
         assert!(w.snooze_group_chat(group, 3600));
-        assert!(w.on_session_im(&im("during")));
+        assert!(w.on_session_im_unfiltered(&im("during")));
         assert!(w.im_messages.is_empty(), "nothing reaches the app during the snooze");
         w.groups.snooze(group, Instant::now());
-        assert!(w.on_session_im(&im("after")));
+        assert!(w.on_session_im_unfiltered(&im("after")));
         let flashes: Vec<bool> = std::mem::take(&mut w.im_messages)
             .iter()
             .map(|m| w.message_flashes_conversations(m))
