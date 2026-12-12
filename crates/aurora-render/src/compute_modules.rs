@@ -434,6 +434,26 @@ mod tests {
                     !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && digits.chars().any(|c| c != '0')
                 })
         });
+        // in integers: `++` and a step with `u` or `i` are theirs alone
+        // (WGSL refuses them on a float); behind a bare number, by the
+        // counter's declared type, or else by its first value
+        let whole = |number: &str| {
+            let number = number.trim_start_matches('-').trim_start();
+            let number = number.strip_suffix(['u', 'i']).unwrap_or(number);
+            match number.strip_prefix("0x").or(number.strip_prefix("0X")) {
+                Some(hex) => !hex.is_empty() && hex.chars().all(|c| c.is_ascii_hexdigit()),
+                None => !number.is_empty() && number.chars().all(|c| c.is_ascii_digit()),
+            }
+        };
+        let in_integers = step.ends_with("++")
+            || step.ends_with(['u', 'i'])
+            || init["var ".len() + name.len()..].split_once('=').is_some_and(|(kind, first)| {
+                let first = first.trim();
+                match kind.trim().strip_prefix(':') {
+                    Some(kind) => matches!(kind.trim(), "u32" | "i32"),
+                    None => first.starts_with("u32(") || first.starts_with("i32(") || whole(first),
+                }
+            });
         // the bound: the test up to an `&&` outside its parentheses
         let mut depth = 0i32;
         let bound = test
@@ -453,7 +473,7 @@ mod tests {
             .filter_map(|path| path.split('.').next())
             .filter(|w| *w != name && w.starts_with(|c: char| c.is_alphabetic() || c == '_'))
             .any(|w| [l.body.as_str(), step, test].iter().any(|text| writes(text, w)));
-        !name.is_empty() && counts_up && steps_up && !writes(&l.body, name) && !moved
+        !name.is_empty() && counts_up && steps_up && in_integers && !writes(&l.body, name) && !moved
     }
 
     /// Whether the one loop of `wgsl` ends by its form.
@@ -586,6 +606,44 @@ mod tests {
         assert!(ends("while (rayQueryProceed(&rq)) { rayQueryConfirmIntersection(&rq); }"));
     }
 
+    /// A count reaches its bound only in integers: past 2^24 a float and
+    /// one more are the same float. `++` and a step with `u` or `i` are an
+    /// integer's alone, which WGSL refuses on a float; behind a bare number
+    /// the counter's declared type or its first value has to say it.
+    #[test]
+    fn a_count_in_floats_is_not_an_ending_form() {
+        assert!(!ends("for (var t = 0.0; t < 1e9; t += 1) { }"));
+        assert!(!ends("for (var t = 0f; t < far; t += 1) { }"));
+        assert!(!ends("for (var t = 1e3; t < far; t += 1) { }"));
+        assert!(!ends("for (var t = 0x1p4; t < far; t += 1) { }"));
+        assert!(!ends("for (var t = f32(first); t < far; t += 2) { }"));
+        assert!(!ends("for (var t: f32 = 0; t < far; t += 1) { }"));
+        // nothing here says what `first` is
+        assert!(!ends("for (var t = first; t < far; t += 1) { }"));
+        assert!(!ends("for (var t = -first; t <= first; t += 1) { }"));
+        assert!(ends("for (var i = 0; i < n; i += 4) { }"));
+        assert!(ends("for (var i = -3; i <= 3; i += 2) { }"));
+        assert!(ends("for (var i = 0x1f; i < n; i += 4) { }"));
+        assert!(ends("for (var i: u32 = first; i < n; i += 4) { }"));
+        assert!(ends("for (var i : i32 = first; i < n; i += 4) { }"));
+        assert!(ends("for (var k = i32(index); k < n; k += 64) { }"));
+        assert!(ends("for (var i = first; i < n; i++) { }"));
+        assert!(ends("for (var i = lid.x; i < COLS; i += 16u) { }"));
+        // what the two steps rest on
+        let refused = |wgsl: &str| {
+            naga::front::wgsl::parse_str(wgsl).map_or(true, |module| {
+                naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
+                    .validate(&module)
+                    .is_err()
+            })
+        };
+        assert!(refused("fn f() { var t = 0.0; t++; }"));
+        assert!(refused("fn f() { var t = 0.0; t += 1u; }"));
+        assert!(refused("fn f() { var t = 0.0; t += 1i; }"));
+        assert!(!refused("fn f() { var t = 0u; t++; t += 1u; }"));
+        assert!(!refused("fn f() { var t = 0.0; t += 1; }"));
+    }
+
     /// The loops that end for a reason their form does not show: the file,
     /// the header, how many of them the file has, and why they end.
     const ENDING: &[(&str, &str, usize, &str)] = &[
@@ -654,6 +712,18 @@ mod tests {
             "loop",
             2,
             "each leaves when `next_light` gives -1, which it does once the walk's 64 bits are cleared",
+        ),
+        (
+            "shaders/oit_stochastic.wgsl",
+            "for (var dy = -radius; dy <= radius; dy += 1)",
+            1,
+            "an i32 count: radius is the enclosing loop's own count, from 1 to 2",
+        ),
+        (
+            "shaders/oit_stochastic.wgsl",
+            "for (var dx = -radius; dx <= radius; dx += 1)",
+            1,
+            "an i32 count: radius is the enclosing loop's own count, from 1 to 2",
         ),
         (
             "shaders/smaa.wgsl",
