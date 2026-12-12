@@ -271,8 +271,10 @@ function Test-XcodeTools {
     $LASTEXITCODE -eq 0 -and $dir -and (Test-Path -LiteralPath "$dir".Trim())
 }
 
-# macOS side of Install-Tool: Homebrew, installed first when it is missing
-# (its installer asks for the password); rustup from rustup.rs.
+# macOS side of Install-Tool: Homebrew's packages, rustup from rustup.rs.
+# Homebrew itself is never installed from here: its installer is the head of
+# its repository, not a fixed version, and asks for the password; the user
+# runs it from brew.sh, as for Apple's command line tools.
 function Install-MacTool([string]$Id, [string]$What) {
     if ($Id -eq 'Rustlang.Rustup') {
         Write-Color "  Installing $What…" muted
@@ -283,11 +285,7 @@ function Install-MacTool([string]$Id, [string]$What) {
     $package = Get-BrewPackage $Id
     if (-not $package) { throw "$What has no Homebrew package the tools know: install it by hand." }
     if (-not (Find-Brew)) {
-        Write-Color '  Installing Homebrew, the package manager of macOS (it asks for your password)…' muted
-        # the installer's own command (brew.sh), run by sh: PowerShell would
-        # join the script's lines inside "$(…)"
-        sh -c '/bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"'
-        if (-not (Find-Brew)) { throw 'installing Homebrew: see https://brew.sh, then run the repair again.' }
+        throw "$What comes from Homebrew, which is not installed: install it with the command of https://brew.sh (it asks for your password), then run the repair again."
     }
     Add-BrewPath
     Write-Color "  Installing $What (Homebrew)…" muted
@@ -301,7 +299,7 @@ function Get-InstallText([string]$Id, [string]$What, [string]$Windows) {
     if ($IsMacOS) {
         if ($Id -eq 'Rustlang.Rustup') { return 'installed with rustup.rs (for your account)' }
         if (Find-Brew) { return 'installed with Homebrew' }
-        return 'installed with Homebrew (installed first, asks for your password)'
+        return 'installed with Homebrew, once you install it (brew.sh)'
     }
     if ($Id -eq 'Rustlang.Rustup' -and -not (Get-LinuxPackages $Id)) { return 'installed with rustup.rs (for your account)' }
     $manager = Get-LinuxPackageManager
@@ -362,7 +360,7 @@ function Get-Checks($P, [switch]$Offline) {
         & $add (New-Check xcode 'Xcode command line tools' $(if ($xcode) { 'installed' }) $(if ($xcode) { 'ok' } else { 'todo' }) $(if ($xcode) { 'nothing to do' } else { "Apple's installer window opened (xcode-select --install)" }))
         $brew = Find-Brew
         $brewVersion = if ($brew) { "$(& $brew --version 2>$null | Select-Object -First 1)".Trim() }
-        & $add (New-Check brew 'Homebrew' $brewVersion $(if ($brew) { 'ok' } else { 'info' }) $(if ($brew) { 'nothing to do' } else { 'installed when a tool needs it' }))
+        & $add (New-Check brew 'Homebrew' $brewVersion $(if ($brew) { 'ok' } else { 'info' }) $(if ($brew) { 'nothing to do' } else { 'to install yourself (brew.sh) when a tool needs it' }))
     } else {
         $msvc = Get-MsvcName
         & $add (New-Check msvc 'Visual Studio C++ tools' $msvc $(if ($msvc) { 'ok' } else { 'todo' }) $(if ($msvc) { 'nothing to do' } else { 'installed with winget (several GB)' }))

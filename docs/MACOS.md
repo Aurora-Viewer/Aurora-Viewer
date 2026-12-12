@@ -187,10 +187,12 @@ the clone, in Terminal:
 ```
 
 Its **Repair / update** installs what is missing: Apple's command line tools
-(their installer window opens: finish it, then run the repair again),
-Homebrew (it asks for your password), the GitHub CLI, Rust, the compiler
-cache, the agents' search tools and the reference viewers' sources, then logs
-in to GitHub.
+(their installer window opens: finish it, then run the repair again), the
+GitHub CLI, Rust, the compiler cache, the agents' search tools and the
+reference viewers' sources, then logs in to GitHub. The tools come from
+Homebrew, which you install yourself with the command of
+[brew.sh](https://brew.sh) (it asks for your password): when a tool needs it
+and it is missing, the repair stops and says so.
 
 ## Signing (for the maintainers)
 

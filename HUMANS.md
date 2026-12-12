@@ -489,8 +489,8 @@ there (`scripts/test-tools-console.py`, Python 3).
 (`./aurora-tools.sh`), with PowerShell 7 (`brew install powershell`). What
 stands for a Windows part: Apple's command line tools (`xcode-select
 --install`, whose installer window the repair opens) for the Visual Studio C++
-tools; Homebrew for `winget`, installed by the repair when a tool needs it
-(its installer asks for the password), with rustup.rs for Rust; a Terminal
+tools; Homebrew for `winget`, which you install yourself from brew.sh (the
+repair stops and says so when a tool needs it), with rustup.rs for Rust; a Terminal
 window for the Debug viewer's console; `RELEASE/build-release.command` for the
 `.bat`, which Finder opens in Terminal; Notification Centre for the
 notifications; `.command` files on the Desktop for the shortcuts (they can be
