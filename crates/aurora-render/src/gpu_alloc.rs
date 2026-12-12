@@ -33,6 +33,27 @@ pub fn try_buffer(device: &wgpu::Device, desc: &wgpu::BufferDescriptor) -> Resul
     refused(oom, invalid).map(|()| buffer)
 }
 
+/// What `make` asked of the device, or why it was refused: for objects a
+/// library makes itself, which cannot go through [`try_buffer`] or
+/// [`try_texture`] (egui-wgpu's texture of a whole image, ui_textures.rs).
+/// `bytes` is their size, for `AURORA_GPU_OOM` (nothing is made then).
+/// What the scopes caught is logged as the device's handler logs it, for
+/// the crash report's `GPU errors` row.
+pub fn try_made(device: &wgpu::Device, bytes: u64, make: impl FnOnce()) -> Result<(), String> {
+    if let Some(e) = injected_failure(bytes) {
+        return Err(e);
+    }
+    let oom = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let invalid = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    make();
+    let invalid = pollster::block_on(invalid.pop());
+    let oom = pollster::block_on(oom.pop());
+    for e in oom.iter().chain(&invalid) {
+        say(e);
+    }
+    refused(oom, invalid)
+}
+
 /// An invalid buffer only shows when it is used: a clear of its first bytes
 /// is recorded into an encoder that is finished and dropped, never
 /// submitted (nothing reaches the GPU), for the error scope around it to

@@ -2676,6 +2676,9 @@ pub(crate) struct Backend {
     water_copy_idle: Option<Instant>,
     surface_srgb: bool,
     egui: EguiSlot,
+    /// egui's textures video memory refused, kept to be made again
+    /// (ui_textures.rs); moved with `egui`.
+    ui_textures: crate::ui_textures::UiTextures,
     ui_blur: Option<crate::ui_blur::Blur>,
     /// What a full video memory refused of the frame's targets, and when to
     /// try again (gpu_alloc.rs).
@@ -7036,6 +7039,7 @@ impl Backend {
             water_copy_idle: None,
             surface_srgb,
             egui,
+            ui_textures: Default::default(),
             ui_blur: None,
             oom,
             seed: None,
@@ -13206,14 +13210,8 @@ impl Backend {
         self.vr.started();
         // Keep the desktop egui texture atlas current, even though the headset has no UI.
         let mirror_ui = packet.ui.take().map(|mut ui| {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas.iter() {
-                    self.egui.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
-            for id in &ui.textures_delta.free {
-                self.egui.free_texture(id);
-            }
+            self.ui_textures
+                .apply(&mut self.egui, &self.device, &self.queue, &ui.textures_delta, Instant::now());
             ui.textures_delta.clear();
             ui.retain_vr_hint();
             ui.tessellate()
@@ -13639,6 +13637,7 @@ impl Backend {
             Ok(mut fresh) if !fresh.remake => {
                 log::info!("renderer: made again, whole ({took} ms)");
                 fresh.egui.0 = self.egui.0.take();
+                fresh.ui_textures = std::mem::take(&mut self.ui_textures);
                 fresh.outside = std::mem::take(&mut self.outside);
                 // (a set still compiling is the new one's to wait for: the
                 // old one's drop would hold this frame for it)
@@ -13868,15 +13867,10 @@ impl Backend {
             && snapshot.is_none();
 
         // egui textures first, so they are never lost on a skipped frame
+        // (a refused one is made again later, ui_textures.rs)
         if let Some(ui) = &mut egui_frame {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas.iter() {
-                    self.egui.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
-            for id in &ui.textures_delta.free {
-                self.egui.free_texture(id);
-            }
+            self.ui_textures
+                .apply(&mut self.egui, &self.device, &self.queue, &ui.textures_delta, Instant::now());
             // applied: egui's debug builds refuse to drop a delta that is not
             ui.textures_delta.clear();
         }
