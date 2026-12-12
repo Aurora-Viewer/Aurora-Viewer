@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llaisapi.cpp, llinventory/llfoldertype.cpp,
+//   llinventory/llfoldertype.h, newview/llinventorymodelbackgroundfetch.cpp,
+//   newview/llinventorymodelbackgroundfetch.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Fetch of the whole inventory in the background, from login on, so that
 //! folders are loaded before they are opened.
 //!
@@ -839,7 +852,8 @@ impl BackgroundFetch {
                 }
                 return;
             }
-            if error.kind == FetchFailure::Transient && attempt < BACKGROUND_RETRIES {
+            let superseded = error.kind == FetchFailure::SupersededCapability;
+            if superseded || (error.kind == FetchFailure::Transient && attempt < BACKGROUND_RETRIES) {
                 for id in &targets {
                     self.pending.remove(id);
                     if let Some(f) = inv.folders.get_mut(id)
@@ -849,10 +863,15 @@ impl BackgroundFetch {
                         inv.retrying_folders.insert(*id);
                     }
                 }
-                let delay = BACKGROUND_BACKOFF[attempt.min(BACKGROUND_BACKOFF.len() as u32 - 1) as usize];
+                let delay = if superseded {
+                    std::time::Duration::ZERO
+                } else {
+                    BACKGROUND_BACKOFF[attempt.min(BACKGROUND_BACKOFF.len() as u32 - 1) as usize]
+                };
+                let next_attempt = attempt + u32::from(!superseded);
                 log::debug!(
-                    "background inventory read of {folder} failed transiently; retry {} in {delay:?}",
-                    attempt + 1
+                    "background inventory read of {folder} failed ({:?}); retry {next_attempt} in {delay:?}",
+                    error.kind
                 );
                 self.retries.push(Retry {
                     due: now + delay,
@@ -860,7 +879,7 @@ impl BackgroundFetch {
                     folder,
                     children,
                     depth,
-                    attempt: attempt + 1,
+                    attempt: next_attempt,
                 });
                 return;
             }

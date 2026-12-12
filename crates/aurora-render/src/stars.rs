@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llinventory/llsettingssky.cpp, llinventory/llsettingssky.h,
+//   newview/llvowlsky.cpp, newview/llvowlsky.h
+//     Copyright (C) 2010-2017, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Night sky: the stars the sky shader draws (`sky_stars` in env.wgsl).
 //!
 //! Two catalogues share one storage buffer (`StarSky` in env.wgsl), the
@@ -561,7 +573,7 @@ mod tests {
 
     #[test]
     fn the_shader_reads_the_map_at_its_size() {
-        let env = include_str!("shaders/env.wgsl");
+        let env = crate::env_wgsl();
         assert!(env.contains(&format!("const MW_WIDTH: u32 = {MILKY_WAY_WIDTH}u;")));
         assert!(env.contains(&format!("const MW_HEIGHT: u32 = {MILKY_WAY_HEIGHT}u;")));
         assert!(env.contains("@binding(25) var milky_way_map: texture_2d<u32>;"));

@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpreviewscript.cpp, newview/llpreviewscript.h,
+//   newview/llselectmgr.cpp, newview/llselectmgr.h, newview/lltoolgrab.cpp,
+//   newview/lltoolgrab.h, newview/llviewermenu.cpp, newview/llviewermenu.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h,
+//   newview/llviewerparcelmgr.cpp, newview/llviewerparcelmgr.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Sending the build tool commands (see `crate::build`), each to the
 //! simulator of the region the objects / land belong to.
 
@@ -490,6 +505,32 @@ impl Session<'_> {
                     self.send(addr, &m, true);
                 }
             }
+            BuildCmd::SetNewObjectNextOwner {
+                local_id,
+                modify,
+                copy,
+                transfer,
+                ..
+            } => {
+                let mut m = ObjectPermissions::default();
+                m.agent_data.agent_id = agent_id;
+                m.agent_data.session_id = session_id;
+                m.header_data.override_ = false;
+                m.object_data = [
+                    (modify, crate::build::perm::MODIFY),
+                    (copy, crate::build::perm::COPY),
+                    (transfer, crate::build::perm::TRANSFER),
+                ]
+                .into_iter()
+                .map(|(set, mask)| object_permissions::ObjectData {
+                    object_local_id: local_id,
+                    field: crate::build::perm_field::NEXT_OWNER,
+                    set: set as u8,
+                    mask,
+                })
+                .collect();
+                self.send(addr, &m, true);
+            }
             BuildCmd::SetGroup { local_ids, group_id, .. } => {
                 for chunk in local_ids.chunks(MAX_PER_PACKET) {
                     let mut m = ObjectGroup::default();
@@ -608,7 +649,8 @@ impl Session<'_> {
                 m.agent_data.agent_id = agent_id;
                 m.agent_data.session_id = session_id;
                 m.object_data.object_id = object_id;
-                self.send(addr, &m, true);
+                // unreliable, as LLToolGrab::startSpin (lltoolgrab.cpp)
+                self.send(addr, &m, false);
             }
             BuildCmd::SpinUpdate { object_id, rotation, .. } => {
                 let mut m = ObjectSpinUpdate::default();
@@ -623,7 +665,8 @@ impl Session<'_> {
                 m.agent_data.agent_id = agent_id;
                 m.agent_data.session_id = session_id;
                 m.object_data.object_id = object_id;
-                self.send(addr, &m, true);
+                // unreliable, as LLToolGrab::stopSpin
+                self.send(addr, &m, false);
             }
             BuildCmd::DuplicateOnRay {
                 local_ids,
@@ -956,6 +999,7 @@ fn build_handle(c: &BuildCmd) -> Option<crate::types::RegionHandle> {
         BuildCmd::RezInventory(rez) => rez.handle,
         BuildCmd::SetPhysicsParams { handle, .. }
         | BuildCmd::SetPermissions { handle, .. }
+        | BuildCmd::SetNewObjectNextOwner { handle, .. }
         | BuildCmd::SetGroup { handle, .. }
         | BuildCmd::SetOwner { handle, .. }
         | BuildCmd::SetSaleInfo { handle, .. }

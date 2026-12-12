@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llstatusbar.cpp, newview/llstatusbar.h, newview/llviewermedia.cpp,
+//   newview/llviewermedia.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Top-right audio controls (Firestorm style): parcel media and parcel
 //! music play toggles, and the speaker. A click on the speaker mutes or
 //! restores all sound (LLStatusBar::onClickVolume, MuteAudio); hovering it

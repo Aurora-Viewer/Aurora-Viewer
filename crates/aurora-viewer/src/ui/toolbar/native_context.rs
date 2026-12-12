@@ -49,6 +49,32 @@ impl Drop for Scope {
     }
 }
 
+/// A menu of its own drawn inside a native control (an emoji of the chat
+/// block's picker or of its recent row): the control's scope is set aside
+/// while this lives, so that menu does not end with the button's and the
+/// block's settings (`append`).
+pub(crate) struct Outside {
+    ctx: Context,
+    scope: Option<String>,
+}
+
+impl Outside {
+    pub fn new(ctx: &Context) -> Self {
+        Self {
+            ctx: ctx.clone(),
+            scope: ctx.data_mut(|data| data.remove_temp::<String>(scope_id())),
+        }
+    }
+}
+
+impl Drop for Outside {
+    fn drop(&mut self) {
+        if let Some(scope) = self.scope.take() {
+            self.ctx.data_mut(|data| data.insert_temp(scope_id(), scope));
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Request {
     pub command: Option<String>,
@@ -66,11 +92,27 @@ pub(crate) fn start_group(ui: &mut Ui, p: &Palette) {
 }
 
 /// The same wording, icon and final position, adjacent to button appearance.
+/// The menu closes: customization opens in its window.
 pub(crate) fn item(ui: &mut Ui, p: &Palette) -> bool {
+    mark_footer(ui);
+    let clicked = menu::item(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"));
+    // where the demo's right-click scenario clicks it
+    let rect = ui.min_rect();
+    ui.ctx().data_mut(|data| {
+        data.insert_temp(
+            Id::unique("toolbar_context_customize_row"),
+            egui::Rect::from_min_max(egui::pos2(rect.left(), rect.bottom() - 12.0), rect.max),
+        )
+    });
+    clicked
+}
+
+/// This popup ends with the interface's shared rows: it is a toolbar
+/// context, which a second stationary right click closes (`context_shown`).
+pub(crate) fn mark_footer(ui: &Ui) {
     let frame = ui.ctx().cumulative_frame_nr_for(egui::ViewportId::ROOT);
     ui.ctx()
         .data_mut(|data| data.insert_temp(ui.layer_id().id.with("toolbar_context_footer"), frame));
-    menu::item(ui, p, super::drawers::CUSTOMIZE_ICON, aurora_i18n::tr!("toolbar-interface-edit"))
 }
 
 #[derive(Clone)]
@@ -160,6 +202,12 @@ pub(crate) fn dismiss_repeated_click(ctx: &Context) -> bool {
 }
 
 fn request(ui: &mut Ui, p: &Palette, command: Option<String>) {
+    // customizing already, "Customize interface" is gone (human request,
+    // 2026-11-29); locked, it stays: customizing pauses the lock (agreed
+    // with the maintainers, 2026-12-02)
+    if super::ToolbarUi::editing(ui.ctx()) {
+        return;
+    }
     start_group(ui, p);
     if item(ui, p) {
         ui.ctx().data_mut(|data| data.insert_temp(request_id(), Request { command }));
@@ -281,5 +329,20 @@ mod tests {
         }
         assert!(ctx.data(|data| data.get_temp::<String>(scope_id())).is_none());
         assert!(take(&ctx).is_none(), "scoping and hover never enqueue an edit");
+    }
+
+    #[test]
+    fn a_menu_of_its_own_stands_outside_the_native_scope_and_gives_it_back() {
+        let ctx = Context::default();
+        let block = Scope::new(&ctx, "bar_chat");
+        {
+            let _alone = Outside::new(&ctx);
+            assert!(target(&ctx).is_none(), "no native target for the menu drawn here");
+        }
+        assert_eq!(target(&ctx).as_deref(), Some("bar_chat"));
+        // outside any native control: nothing to set aside, nothing given back
+        drop(block);
+        drop(Outside::new(&ctx));
+        assert!(target(&ctx).is_none());
     }
 }

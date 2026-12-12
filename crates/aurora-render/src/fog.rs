@@ -478,7 +478,7 @@ pub struct Fog {
     inject_layout: wgpu::BindGroupLayout,
     integrate_layout: wgpu::BindGroupLayout,
     sky_layout: wgpu::BindGroupLayout,
-    sky_pipelines: Vec<((u32, Option<wgpu::TextureFormat>), wgpu::RenderPipeline)>,
+    sky_pipelines: Vec<((u32, Option<wgpu::TextureFormat>, bool), wgpu::RenderPipeline)>,
     sky_group: Option<wgpu::BindGroup>,
     params: wgpu::Buffer,
     noise: wgpu::TextureView,
@@ -501,12 +501,17 @@ pub struct Fog {
     walls_coarse: wgpu::ComputePipeline,
 }
 
+/// The fog's module: common and fog.wgsl.
+pub(crate) fn shader_source() -> String {
+    format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/fog.wgsl"))
+}
+
 impl Fog {
     /// `noise` the noise's mip levels (`noise_ready`).
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, noise: &[Vec<u8>]) -> Fog {
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("fog"),
-            source: wgpu::ShaderSource::Wgsl(format!("{}\n{}", crate::common_shader_source(), include_str!("shaders/fog.wgsl")).into()),
+            source: wgpu::ShaderSource::Wgsl(shader_source().into()),
         });
         let cs = wgpu::ShaderStages::COMPUTE;
         let tex = |binding, visibility, sample_type, view_dimension| wgpu::BindGroupLayoutEntry {
@@ -1116,9 +1121,10 @@ impl Fog {
         self.flow.walls_ok = false;
     }
 
-    /// Makes the sky's pipeline for the scene pass's sample count and
-    /// G-buffer (`gbuf`: its format), and binds what it reads this frame:
-    /// before the pass.
+    /// Makes the sky's pipeline for the scene pass's sample count,
+    /// G-buffer (`gbuf`: its format) and base colour (`albedo`: Ray
+    /// Reconstruction's, as the clouds' composite), and binds what it reads
+    /// this frame: before the pass.
     #[allow(clippy::too_many_arguments)]
     pub fn prepare_sky(
         &mut self,
@@ -1128,6 +1134,7 @@ impl Fog {
         dummy_volume: &wgpu::TextureView,
         samples: u32,
         gbuf: Option<wgpu::TextureFormat>,
+        albedo: bool,
         color: wgpu::TextureFormat,
         depth: wgpu::TextureFormat,
     ) {
@@ -1150,7 +1157,7 @@ impl Fog {
                 },
             ],
         }));
-        if self.sky_pipelines.iter().any(|(k, _)| *k == (samples, gbuf)) {
+        if self.sky_pipelines.iter().any(|(k, _)| *k == (samples, gbuf, albedo)) {
             return;
         }
         let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -1179,6 +1186,13 @@ impl Fog {
                 blend: None,
                 write_mask: wgpu::ColorWrites::empty(),
             }));
+            if albedo {
+                targets.push(Some(wgpu::ColorTargetState {
+                    format: crate::renderer::ALBEDO_FORMAT,
+                    blend: None,
+                    write_mask: wgpu::ColorWrites::empty(),
+                }));
+            }
         }
         let pipeline = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
             label: Some("fog sky"),
@@ -1211,14 +1225,15 @@ impl Fog {
             multiview_mask: None,
             cache: None,
         });
-        self.sky_pipelines.push(((samples, gbuf), pipeline));
+        self.sky_pipelines.push(((samples, gbuf, albedo), pipeline));
     }
 
     /// Draws the sky's fog in scene pass A, after the sky and the clouds
     /// (everything drawn after covers it where it stands). `prepare_sky`
-    /// was called for these `samples`.
-    pub fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>, samples: u32, gbuf: Option<wgpu::TextureFormat>) {
-        let (Some(group), Some((_, pipeline))) = (&self.sky_group, self.sky_pipelines.iter().find(|(k, _)| *k == (samples, gbuf))) else {
+    /// was called for these `samples`, `gbuf` and `albedo`.
+    pub fn draw_sky(&self, pass: &mut wgpu::RenderPass<'_>, samples: u32, gbuf: Option<wgpu::TextureFormat>, albedo: bool) {
+        let key = (samples, gbuf, albedo);
+        let (Some(group), Some((_, pipeline))) = (&self.sky_group, self.sky_pipelines.iter().find(|(k, _)| *k == key)) else {
             return;
         };
         pass.set_pipeline(pipeline);
@@ -1508,7 +1523,7 @@ mod tests {
             assert!((0.0..=1.0).contains(&got), "{za} {zb}: {got}");
             assert!((got - numeric(za, zb, 20.0, 6.0)).abs() < 2e-3, "{za} {zb}: {got}");
         }
-        assert!(include_str!("shaders/common.wgsl").contains("let b = max(hi, base);"));
+        assert!(crate::common_wgsl().contains("let b = max(hi, base);"));
     }
 
     #[test]
@@ -1617,7 +1632,7 @@ mod tests {
 
     #[test]
     fn the_shader_compiles_with_common_and_matches_its_constants() {
-        let src = format!("{}\n{}", crate::COMMON_SHADER, include_str!("shaders/fog.wgsl"));
+        let src = format!("{}\n{}", crate::common_shader(), include_str!("shaders/fog.wgsl"));
         let module = naga::front::wgsl::parse_str(&src).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
         naga::valid::Validator::new(naga::valid::ValidationFlags::all(), naga::valid::Capabilities::all())
             .validate(&module)

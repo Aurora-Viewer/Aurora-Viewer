@@ -1,3 +1,28 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fslslbridge.cpp, newview/fslslbridge.h
+//     Copyright (C) 2011-2017, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llappearancemgr.cpp, newview/llappearancemgr.h,
+//   newview/llviewerobject.cpp, newview/llviewerobject.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/rlvhandler.cpp, newview/rlvhandler.h
+//     Copyright (c) 2009-2018, Kitty Barnett
+//     originally LGPL 2.1
+//   newview/rlvhelper.cpp
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's private attachment factory and confirmed Movelock state.
 //! The library-copy/attach/script-upload sequence follows FSLSLBridge
 //! (indra/newview/fslslbridge.cpp, originally LGPL 2.1).
@@ -23,7 +48,7 @@ pub const NAME: &str = "#Aurora Bridge v1.0";
 pub(crate) const POINT: u8 = 31;
 // Stable inventory/script names let upgrades replace the existing controller
 // instead of wearing two bridges with competing physics.
-const VERSION: &str = "1.44";
+const VERSION: &str = "1.45";
 /// The controller's and query script's owner-say tags, never shown in chat.
 /// `<auroraPortal>` is a 1.42 query script's, kept hidden until it is
 /// replaced: portals are this viewer's own and no longer relayed.
@@ -118,20 +143,31 @@ fn legacy_bridge_name(name: &str) -> bool {
 /// wears on `point` (FSLSLBridge::isBridgeValid and getAttachedID, used by
 /// RlvHandler::onGetAttach and RlvForceWear::isForceDetachable).
 pub(crate) fn viewer_bridge(world: &World, item: Uuid, point: u8) -> bool {
-    let inv = &world.inventory;
-    point == POINT
-        && inv.items.get(&item).is_some_and(|entry| {
-            let folder = if entry.name == NAME {
-                FOLDER
-            } else if legacy_bridge_name(&entry.name) {
-                "#Firestorm"
-            } else {
-                return false;
-            };
-            entry.owner == world.agent_id
-                && entry.asset_type == 6
-                && root_folder(inv, folder).is_some_and(|folder| super::inventory::actions::under(inv, item, folder))
-        })
+    point == POINT && bridge_item(&world.inventory, world.agent_id, item, true)
+}
+
+/// Aurora's own bridge item, by the rule of [`viewer_bridge`]: the outfit
+/// actions keep it worn and linked in the COF, as LLAppearanceMgr keeps
+/// `FSLSLBridge::getBridge` (updateCOF, removeItemsFromAvatar and
+/// updateIsDirty, indra/newview/llappearancemgr.cpp). A bridge the Legacy
+/// Viewer left worn is not this viewer's: an outfit change may take it off.
+pub(crate) fn own_bridge(inv: &super::inventory::Inventory, item: Uuid) -> bool {
+    bridge_item(inv, inv.owner, item, false)
+}
+
+fn bridge_item(inv: &super::inventory::Inventory, agent: Uuid, item: Uuid, legacy: bool) -> bool {
+    inv.items.get(&item).is_some_and(|entry| {
+        let folder = if entry.name == NAME {
+            FOLDER
+        } else if legacy && legacy_bridge_name(&entry.name) {
+            "#Firestorm"
+        } else {
+            return false;
+        };
+        entry.owner == agent
+            && entry.asset_type == 6
+            && root_folder(inv, folder).is_some_and(|folder| super::inventory::actions::under(inv, item, folder))
+    })
 }
 
 pub(crate) fn private_channel(key: Uuid) -> i32 {
@@ -1011,7 +1047,7 @@ impl Bridge {
             && self.accept_candidate(world, now)
         {
             if self.ready() {
-                self.send_mode(prefs, now);
+                self.send_mode(prefs, world.agent.is_sitting(), now);
             }
             return;
         }
@@ -1032,7 +1068,7 @@ impl Bridge {
                     self.discover(world, now);
                 }
                 if !self.watch_silence(world, now) {
-                    self.send_mode(prefs, now);
+                    self.send_mode(prefs, world.agent.is_sitting(), now);
                 }
             }
             return;
@@ -1347,16 +1383,20 @@ impl Bridge {
         });
         aurora_i18n::tr!("bridge-timeout-stage", stage = stage.to_owned())
     }
-    fn send_mode(&mut self, prefs: &Preferences, now: Instant) {
+    /// The send key includes the seat state: the script keeps no timer to
+    /// notice a sit or stand, so the viewer's command carries the transition
+    /// and the script re-reads the simulator's AGENT_SITTING for it (v1.45).
+    fn send_mode(&mut self, prefs: &Preferences, seated: bool, now: Instant) {
         if self.error.is_some() && self.last_send.is_some_and(|last| now.duration_since(last) < Duration::from_secs(5)) {
             return;
         }
         let motion = if self.motion.valid() { self.motion } else { Motion::default() };
         let enabled = prefs.enabled && prefs.mode == LockMode::Bridge;
-        let mode = (enabled, true, motion);
-        // Release / lock / one-shot action transitions must not sit behind a slow HTTP reply.
-        // A higher sequence supersedes the older command on the simulator;
-        // its late acknowledgement is ignored by the receive path.
+        let mode = (enabled, seated, motion);
+        // Release / lock / seat / one-shot action transitions must not sit
+        // behind a slow HTTP reply. A higher sequence supersedes the older
+        // command on the simulator; its late acknowledgement is ignored by
+        // the receive path.
         let supersedes = self.pending.is_some_and(|(_, _, pending)| {
             pending.0 != mode.0 || pending.1 != mode.1 || pending.2.mode != motion.mode || pending.2.action != motion.action
         });

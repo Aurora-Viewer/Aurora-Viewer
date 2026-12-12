@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llmessage/llpacketring.cpp, newview/llviewerthrottle.cpp,
+//   newview/llviewerthrottle.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/app_settings/settings.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The bandwidth asked from the simulator (AgentThrottle): how much it may
 //! send per second on each of its seven channels. Port of LLViewerThrottle
 //! (indra/newview/llviewerthrottle.cpp, originally LGPL 2.1).
@@ -20,6 +35,7 @@
 //! median; with Firestorm's default, 1,531 kb/s and 22 s; with this one,
 //! 2,475 kb/s and 10 s, with 0.07 % of the packets lost.
 
+use crate::Build;
 use std::time::{Duration, Instant};
 
 /// Resend, Land, Wind, Cloud, Task, Texture, Asset (`LLViewerThrottle::sNames`).
@@ -77,23 +93,30 @@ fn total(group: &Group) -> f32 {
 /// The most a group is built for: `GROUP_KBPS`'s end, unless
 /// `AURORA_THROTTLE_MAX_KBPS=<n>` (6,000 to 50,000) raises it for a launch,
 /// to measure what a simulator sends when asked for more than the Legacy
-/// Viewer ever asks (with `AURORA_BANDWIDTH_KBPS` for the setting).
+/// Viewer ever asks (with `AURORA_BANDWIDTH_KBPS` for the setting). A
+/// measurement variable (docs/TESTING.md): a published build ignores it and
+/// keeps `MAX_BANDWIDTH`, as every Second Life viewer does.
+fn group_max_from(value: Option<&str>, build: Build) -> f32 {
+    let end = *GROUP_KBPS.end();
+
+    if build == Build::Published {
+        return end;
+    }
+
+    match value.and_then(|v| v.trim().parse::<f32>().ok()) {
+        Some(n) if n.is_finite() => {
+            let n = n.clamp(end, 50_000.0);
+            log::info!("simulator bandwidth: up to {n:.0} kb/s asked (AURORA_THROTTLE_MAX_KBPS)");
+            n
+        }
+        _ => end,
+    }
+}
+
+/// `AURORA_THROTTLE_MAX_KBPS` read once.
 fn group_max() -> f32 {
     static MAX: std::sync::OnceLock<f32> = std::sync::OnceLock::new();
-    *MAX.get_or_init(|| {
-        let end = *GROUP_KBPS.end();
-        match std::env::var("AURORA_THROTTLE_MAX_KBPS")
-            .ok()
-            .and_then(|v| v.trim().parse::<f32>().ok())
-        {
-            Some(n) if n.is_finite() => {
-                let n = n.clamp(end, 50_000.0);
-                log::info!("simulator bandwidth: up to {n:.0} kb/s asked (AURORA_THROTTLE_MAX_KBPS)");
-                n
-            }
-            _ => end,
-        }
-    })
+    *MAX.get_or_init(|| group_max_from(std::env::var("AURORA_THROTTLE_MAX_KBPS").ok().as_deref(), crate::build()))
 }
 
 /// The channels for a total of `kbps` (`LLViewerThrottle::getThrottleGroup`).
@@ -223,6 +246,12 @@ mod tests {
 
     fn close(a: &Group, b: &Group) -> bool {
         a.iter().zip(b).all(|(x, y)| (x - y).abs() < 0.01)
+    }
+
+    #[test]
+    fn a_published_build_ignores_the_max_kbps_variable() {
+        assert_eq!(group_max_from(Some("50000"), Build::Development), 50_000.0);
+        assert_eq!(group_max_from(Some("50000"), Build::Published), *GROUP_KBPS.end());
     }
 
     #[test]

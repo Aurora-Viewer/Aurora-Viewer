@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolplacer.cpp, newview/lltoolplacer.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! "Place on surface": with the button (or P) on, the surface under the
 //! cursor shows where the selection would go, a hologram of it there, and a
 //! click puts it there, centred on the point clicked; the tool then turns
@@ -424,7 +435,6 @@ impl BuildTool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use glam::EulerRot;
 
     fn cube(center: Vec3, half: Vec3, rotation: Quat) -> Bounds {
         Bounds { center, rotation, half }
@@ -432,7 +442,7 @@ mod tests {
 
     /// The build floater's rotation (degrees, X then Y then Z).
     fn euler(x: f32, y: f32, z: f32) -> Quat {
-        Quat::from_euler(EulerRot::ZYX, z.to_radians(), y.to_radians(), x.to_radians())
+        crate::build::geom::rotation_from_euler(Vec3::new(x, y, z).map(f32::to_radians))
     }
 
     #[test]

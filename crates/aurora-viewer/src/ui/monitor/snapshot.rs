@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaterperformance.cpp, newview/fsfloaterperformance.h,
+//   newview/llfloaterperformance.cpp, newview/llfloaterperformance.h
+//     Copyright (C) 2021, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the resource monitor draws, gathered by the app every half second
 //! (`app/monitor.rs`) and kept for a minute: the latest snapshot whole,
 //! the history as the few numbers the graphs need.
@@ -18,6 +30,11 @@ pub const HISTORY: usize = 120;
 pub struct FrameParts {
     pub cpu: [f32; 7],
     pub gpu: Option<[f32; aurora_render::GpuElement::ALL.len()]>,
+    /// The frame's whole GPU time (ms): with `gpu`, its sum; without (Apple
+    /// GPUs), the frame's own timing.
+    pub gpu_total: Option<f32>,
+    /// `gpu` is timed pass by pass (Apple GPUs): some elements are in others.
+    pub gpu_by_pass: bool,
     /// The render thread's time per frame (ms); None without one.
     pub render_thread: Option<f32>,
 }
@@ -37,6 +54,9 @@ pub struct TextureInfo {
     pub target: u64,
     pub pressure: u8,
     pub max_pressure: u8,
+    /// The highest step held because the window stepped back, not because
+    /// the memory is short (texture_budget::stepped_back).
+    pub stepped_back: Option<crate::scene::texture_budget::SteppedBack>,
     /// Textures lowered on the GPU this session.
     pub reduced: u64,
     /// The budget follows the video memory (the setting).
@@ -258,6 +278,9 @@ pub struct Snapshot {
     pub cpu: Option<CpuSnapshot>,
     pub probes: Option<ProbeTotals>,
     pub fps: f32,
+    /// The frames shown a second while DLSS frame generation shows frames;
+    /// `fps` stays the frames drawn.
+    pub fg_shown_fps: Option<f32>,
     pub frame_ms: f32,
     pub parts: FrameParts,
     pub memory: Option<ProcessMemory>,
@@ -302,7 +325,7 @@ impl Point {
             cpu: s.cpu.as_ref().map(|c| c.process),
             media_cpu: media.map(|v| v as f32),
             machine: s.cpu.as_ref().and_then(|c| c.machine),
-            gpu_ms: s.parts.gpu.map(|g| g.iter().sum()),
+            gpu_ms: s.parts.gpu_total,
             ram: s.memory.map(|m| m.working_set as f64),
             vram: s.vram.usage.map(|v| v as f64),
             net_in: s.net.in_kbps,
@@ -360,6 +383,7 @@ mod tests {
             cpu: None,
             probes: None,
             fps,
+            fg_shown_fps: None,
             frame_ms: 1000.0 / fps,
             parts: FrameParts::default(),
             memory: None,

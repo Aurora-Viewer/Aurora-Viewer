@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelobject.cpp, newview/llpanelobject.h,
+//   llprimitive/llprimitive.h, newview/llselectmgr.cpp, newview/llselectmgr.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Object tab (LLPanelObject, indra/newview/llpanelobject.cpp, Firestorm,
 //! originally LGPL 2.1): lock / physical / temporary / phantom, position,
 //! size and rotation with copy / paste actions, the prim shape (22
@@ -13,7 +25,7 @@ use crate::world::World;
 use aurora_net::build::{perm, perm_field};
 use aurora_prim::params::*;
 use egui::{Color32, RichText, Vec2};
-use glam::{EulerRot, Quat, Vec3};
+use glam::Vec3;
 use std::time::Instant;
 
 /// FLAGS_USE_PHYSICS / TEMPORARY_ON_REZ / PHANTOM (llprimitive.h).
@@ -674,18 +686,8 @@ pub fn show_transform_arranged(
     });
     let can_move = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Move);
     let can_scale = known && crate::build::manip::can_transform_selection(world, &tool.selection, s.edit_linked, EditMode::Stretch);
-    let (z, y, x) = if local { local_rot } else { wr }.to_euler(EulerRot::ZYX);
-    let wrap = |a: f32| {
-        let d = (a.to_degrees() / 0.05).round() * 0.05;
-        if d == 0.0 {
-            0.0
-        } else if d < 0.0 {
-            d + 360.0
-        } else {
-            d
-        }
-    };
-    let mut rot = [wrap(x), wrap(y), wrap(z)];
+    // LLPanelObject::getState: LLQuaternion::getEulerAngles (#4890)
+    let mut rot = crate::build::geom::euler_degrees_shown(if local { local_rot } else { wr });
     let mut pos = if local { local_pos } else { wp - off }.to_array();
     let region = world
         .regions
@@ -795,7 +797,8 @@ pub fn show_transform_arranged(
     if copy {
         copy_vector(ui, tool, 2, Vec3::from_array(rot), decimals);
     }
-    let to_q = |r: [f32; 3]| Quat::from_euler(EulerRot::ZYX, r[2].to_radians(), r[1].to_radians(), r[0].to_radians());
+    // LLPanelObject::sendRotation: LLQuaternion::setQuat (#4890)
+    let to_q = |r: [f32; 3]| crate::build::geom::rotation_from_euler(Vec3::from_array(r).map(f32::to_radians));
     if let Some(v) = paste {
         tool.set_transform(world, s, None, None, Some(to_q(v.to_array())), true);
     } else if e.changed {
@@ -955,12 +958,16 @@ fn mixed_vectors(tool: &BuildTool, world: &World, s: &BuildSettings) -> [[bool; 
         };
         let local = crate::build::select_type(world, idx) != crate::build::SelectType::World;
         let Some(off) = world.region_offset(o.key.region) else { continue };
-        let (z, y, x) = if local { o.rotation } else { rot }.to_euler(EulerRot::ZYX);
+        let Vec3 { x, y, z } = crate::build::geom::euler_from_rotation(if local { o.rotation } else { rot });
         let values = [if local { o.position } else { pos - off }.to_array(), o.scale.to_array(), [x, y, z]];
         let reference = first.get_or_insert(values);
         for (row, flags) in mixed.iter_mut().enumerate() {
             for (axis, flag) in flags.iter_mut().enumerate() {
-                *flag |= (reference[row][axis] - values[row][axis]).abs() > 0.0001;
+                *flag |= if row == 2 {
+                    crate::build::geom::angles_differ(reference[row][axis], values[row][axis])
+                } else {
+                    (reference[row][axis] - values[row][axis]).abs() > 0.0001
+                };
             }
         }
     }
@@ -1387,7 +1394,7 @@ impl BuildTool {
             }
             1 => self.set_transform(world, s, None, Some(v), None, true),
             _ => {
-                let q = Quat::from_euler(EulerRot::ZYX, v.z.to_radians(), v.y.to_radians(), v.x.to_radians());
+                let q = crate::build::geom::rotation_from_euler(v.map(f32::to_radians));
                 self.set_transform(world, s, None, None, Some(q), true);
             }
         }
@@ -1413,6 +1420,7 @@ mod tests {
     #[test]
     fn a_sculpt_map_the_agent_cannot_copy_is_copied_as_the_default_one() {
         let mut w = World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
+        w.agent_id = uuid::Uuid::from_u128(0x5c00);
         let map = uuid::Uuid::from_u128(0x5c01);
         let sculpt = Some(SculptParams {
             texture: map,

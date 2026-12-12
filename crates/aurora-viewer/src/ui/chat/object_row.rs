@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Everything no person said, on one small row (#475, #741, Preferences ›
 //! Chat, off by default): what objects and scripts say (their owner-say,
 //! their llRegionSayTo to us and their IMs included) and the viewer's
@@ -172,7 +187,14 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
             if times {
                 let galley = time_galley(ui.painter(), p, line);
                 let at = r.right() - galley.size().x;
+                let behind = super::select::head_begin(ui);
+                let width = galley.size().x;
                 crate::ui::widgets::paint_on_baseline(ui.painter(), galley, at, baseline, p.muted_dim);
+                super::select::head_end(
+                    ui,
+                    behind,
+                    egui::Rect::from_min_size(egui::pos2(at, r.top()), egui::vec2(width, r.height())),
+                );
             }
             x = 4.0 + w;
         }
@@ -204,7 +226,9 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
             if galley.elided {
                 resp = resp.on_hover_text(&name);
             }
+            let behind = super::select::head_begin(ui);
             crate::ui::widgets::paint_on_baseline(ui.painter(), galley, r.left(), baseline, color);
+            super::select::head_end(ui, behind, r);
             if matches!(line.kind, ChatKind::Object(_) | ChatKind::ObjectIm) && !line.source.is_nil() {
                 for r in [cube, resp] {
                     object_sender(&r.on_hover_cursor(egui::CursorIcon::PointingHand), p, world, line);
@@ -215,7 +239,9 @@ pub(super) fn draw(ui: &mut egui::Ui, env: &mut LineEnv, line: &ChatLine, mark: 
         if times && place.time_column.is_none() {
             let galley = time_galley(ui.painter(), p, line);
             let (r, _) = ui.allocate_exact_size(egui::vec2(galley.size().x, row_h), egui::Sense::hover());
+            let behind = super::select::head_begin(ui);
             crate::ui::widgets::paint_on_baseline(ui.painter(), galley, r.left(), baseline, p.muted_dim);
+            super::select::head_end(ui, behind, r);
             ui.add_space(GAP);
         }
         let brackets = notice && super::system_brackets(world, line);
@@ -345,6 +371,7 @@ pub(super) mod tests {
                     plain_history: false,
                     compact_automated: on,
                     compact_notices: on,
+                    usernames: true,
                     menu: None,
                     bubbles: style,
                     previews: None,
@@ -481,6 +508,7 @@ pub(super) mod tests {
                                 plain_history: false,
                                 compact_automated: true,
                                 compact_notices: true,
+                                usernames: true,
                                 menu: None,
                                 bubbles: None,
                                 previews: None,

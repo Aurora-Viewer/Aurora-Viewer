@@ -580,7 +580,7 @@ pub fn init() {
         // wgpu's panic for a device lost during a wait, caught by the
         // renderer and taken as the loss (aurora-render device_lost.rs);
         // any other panic there is reported
-        if aurora_render::in_guarded_poll() && info.payload_as_str().is_some_and(aurora_render::is_loss_panic) {
+        if aurora_render::in_guarded_poll() && info.payload_as_str().is_some_and(aurora_render::is_poll_loss_panic) {
             log::warn!("wgpu: {info}");
             return;
         }
@@ -598,6 +598,13 @@ pub fn init() {
         // other panic there is reported
         if aurora_render::in_guarded_drop() && info.payload_as_str().is_some_and(aurora_render::is_drop_loss_panic) {
             log::error!("GPU recovery: wgpu failed dropping the lost renderer, taken: {info}");
+            return;
+        }
+        // egui-wgpu's interface upload on a device lost since the frame's
+        // checks: taken as the loss, the frame goes without its interface
+        // (aurora-render device_lost.rs `ui_upload_guarded`, #3844)
+        if aurora_render::in_guarded_ui_upload() {
+            log::warn!("GPU device lost during the interface upload: {info}");
             return;
         }
         let bt = std::backtrace::Backtrace::force_capture();

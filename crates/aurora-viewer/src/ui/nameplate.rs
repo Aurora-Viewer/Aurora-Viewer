@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llspeakers.cpp, newview/llvoavatar.cpp, newview/llvoavatar.h,
+//   newview/llvoiceclient.cpp, newview/llvoiceclient.h,
+//   newview/llvoicevisualizer.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar name plates: the rounded glass plate floating above an avatar,
 //! with its profile picture, a status dot, up to three lines and round
 //! badges (docs/BRANDING.md, "Name plate"). `ui::hud` decides which
@@ -785,6 +798,16 @@ pub struct Halo {
     pub heat: f32,
 }
 
+impl Halo {
+    /// The colour of the voice's ring away from a plate (the dot of a
+    /// map): the plate's own, green then amber and red past the overdriven
+    /// level, as faint as the voice is low.
+    pub(crate) fn ring_color(&self, p: &Palette) -> Color32 {
+        let ring = paint::loud_ring(p, self.level, self.heat);
+        ring.color.gamma_multiply(self.gate.clamp(0.0, 1.0) * ring.alpha)
+    }
+}
+
 /// One of the three typing dots at `time` seconds: (opacity, lift in mockup
 /// pixels). The mockup's `dot` keyframes: a dot rises and lights up in the
 /// first 30 % of its 1.1 s, comes back by 60 %, then rests; each dot starts
@@ -893,7 +916,7 @@ pub struct Plates {
     waiting: Vec<Uuid>,
     /// Preferences › Aurora › "Full plates for friends only".
     pub friends_only_full: bool,
-    /// Preferences › Avatars › "Tint friends' plates": the friends' color
+    /// Preferences › Avatars › "Tint friends’ plates": the friends' color
     /// of Preferences › Colors, read each frame so a new color shows at once.
     pub friend_tint: bool,
     /// Preferences › Aurora › "Expand a plate on hover".

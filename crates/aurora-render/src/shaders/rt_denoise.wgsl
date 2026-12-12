@@ -29,12 +29,32 @@
 // filtered at once, each by its own variance: rt_lights.wgsl's share of
 // the local light (r, its frames in a, its second moment in the guide) and
 // the sun's light
-// (g, its frames in b; a ray is stopped or is not, so its second moment is
-// its mean). Between the passes b and a are their variances. One pass's
+// (g, its frames in b as rt_lights.wgsl `sun_frames_kept` packs them,
+// below zero where its shadow is sharp; a ray is
+// stopped or is not, so its second moment is its mean). Between the passes
+// b and a are their variances. One pass's
 // reads serve both, and a shadow's sharp edge is not blurred by the noise
 // of the other light's penumbra across it. Beside the pair,
 // `cs_atrous_pair` filters the share by colour (rt_lights.wgsl's tint) with
 // the share's weights, where `params.mode.x` says there is one.
+//
+// `cs_atrous_shares` is another filter, with such passes (one more,
+// rt_shadows.rs `SHARE_PASSES`) and the same stops at another surface: the
+// two shares rt_gi.wgsl's sky pass gives each
+// traced pixel (`gi_sky_pixel`: r what it sees of the sky, g what its
+// reflection sees of the place), each the mean of rays that passed or did
+// not, with their number beside (b, a). No variance is measured: such a
+// mean says its own (`share_lack`), and the sky pass marks the tiles
+// itself. A history cannot be long enough where one ray in a hundred
+// passes (the floor under a parked car: each pixel's mean is nothing, or a
+// bright dot). Each pass pools the rays of the surface around into the
+// pixels that lack some, ray for ray: a pixel weighs as the rays it holds,
+// one the view just uncovered as its one or two, and takes its surface's
+// share at once. The pooled share goes on with the rays it now stands for,
+// and a pixel that has enough stops there: a wall's foot keeps the detail
+// its rays resolve, the floor under the car is pooled through every pass.
+// A neighbour whose share is too far from the pixel's to be the same
+// share's chance is left out (`alike`), so a shadow's edge stays.
 
 struct Params {
     // width, height of the image, z: this pass's step (pixels), w: the
@@ -42,7 +62,9 @@ struct Params {
     size: vec4<f32>,
     // x: 1 when the pair has a tint beside (`input_tint`); y: over 0 when
     // `cs_atrous`'s image is kept as the next frame's history, a number
-    // that changes with the frame (`dithered`); z: 1 when `output` holds
+    // that changes with the frame (`dithered`), and for `cs_atrous_shares`
+    // the part of the rays its weights count that this pass brings
+    // (rt_shadows.rs `pooled_rays_brought`); z: 1 when `output` holds
     // the tiles with no noise already, w: 1 when `output_tint` does
     mode: vec4<f32>,
 };
@@ -51,7 +73,9 @@ struct Params {
 @group(0) @binding(1) var input: texture_2d<f32>;
 @group(0) @binding(2) var guide: texture_2d<f32>;
 @group(0) @binding(3) var output: texture_storage_2d<rgba16float, write>;
-// one per 8×8 tile, row by row: 1 when a pixel of it has variance
+// one per 8×8 tile, row by row: 1 when a pixel of it has variance (for
+// `cs_atrous_shares`: when its shares have rays to pool, rt_gi.wgsl
+// `sky_tiles`)
 @group(0) @binding(4) var<storage, read_write> tiles: array<u32>;
 // `cs_atrous_pair` alone: rgb the share by colour, read and written only
 // with `params.mode.x`
@@ -230,7 +254,7 @@ fn cs_variance(
     }
     workgroupBarrier();
     let p = vec2<i32>(id.xy);
-    if (inside(p) && variance_at(p) > params.size.w) {
+    if (inside(p) && variance_at(p) > noise_floor()) {
         atomicOr(&tile_noisy, 1u);
     }
     workgroupBarrier();
@@ -286,7 +310,7 @@ fn cs_atrous(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id
     }
     // no noise about it (lit through, or shadowed through, for long
     // enough): nothing to filter, which is most of the image
-    if (v <= params.size.w * v_w) {
+    if (v <= noise_floor() * v_w) {
         textureStore(output, p, c);
         return;
     }
@@ -347,8 +371,15 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
         textureStore(output, p, vec4<f32>(c.rg, 0.0, 0.0));
         return vec2<f32>(0.0);
     }
-    var variance = vec2<f32>(max(g.w - c.r * c.r, 0.0), c.g * (1.0 - c.g));
-    if (min(c.a, c.b) < SHORT_HISTORY) {
+    // A sharp shadow's sun (its frames below zero, rt_lights.wgsl
+    // `SHARP_PENUMBRA`) has no noise to filter: what it holds between lit
+    // and dark is how much of the pixel the shadow covers, and its
+    // neighbours' is another amount. Filtered as a penumbra's noise, the
+    // shadow of a part thinner than a pixel went into the light around it.
+    let sharp = c.b < 0.0;
+    let sun_frames = floor(abs(c.b));
+    var variance = vec2<f32>(max(g.w - c.r * c.r, 0.0), select(c.g * (1.0 - c.g), 0.0, sharp));
+    if (min(c.a, select(sun_frames, SHORT_HISTORY, sharp)) < SHORT_HISTORY) {
         let n = unpack_normal(g.xy);
         let slope = depth_slope(p, g.z);
         var m1 = vec2<f32>(0.0);
@@ -376,8 +407,8 @@ fn variance_pair_at(p: vec2<i32>) -> vec2<f32> {
             if (c.a < SHORT_HISTORY) {
                 variance.x = max(m2 - m1.x * m1.x, 0.0) * SHORT_HISTORY / max(c.a, 1.0);
             }
-            if (c.b < SHORT_HISTORY) {
-                variance.y = max(variance.y, m1.y * (1.0 - m1.y)) * SHORT_HISTORY / max(c.b, 1.0);
+            if (!sharp && sun_frames < SHORT_HISTORY) {
+                variance.y = max(variance.y, m1.y * (1.0 - m1.y)) * SHORT_HISTORY / max(sun_frames, 1.0);
             }
         }
     }
@@ -398,7 +429,7 @@ fn cs_variance_pair(
     let p = vec2<i32>(id.xy);
     if (inside(p)) {
         let v = variance_pair_at(p);
-        if (max(v.x, v.y) > params.size.w) {
+        if (v.x > noise_floor() || v.y > sun_floor(textureLoad(input, p, 0).g)) {
             atomicOr(&tile_noisy, 1u);
         }
     }
@@ -406,6 +437,22 @@ fn cs_variance_pair(
     if (local == 0u) {
         tiles[tile.x + tile.y * tiles_wide()] = atomicLoad(&tile_noisy);
     }
+}
+
+// The variance under which a pixel is left alone (rt_shadows.rs
+// `SHARE_NOISE_FLOOR`: half a percent of the whole light).
+fn noise_floor() -> f32 {
+    return params.size.w;
+}
+
+// The same for the sun's shadow, by what the pixel shows: a deviation of
+// 2 % of the light the pixel has (`sun`, the sun's share that arrives, over
+// a shade taken as 0.3 % of the sun), and never more than `noise_floor`.
+// Half a percent of the whole sun is nothing in full light and many times
+// the shade at the dark end of a penumbra, where it left the dots alone.
+fn sun_floor(sun: f32) -> f32 {
+    let shown = 0.02 * (clamp(sun, 0.0, 1.0) + 0.003);
+    return min(noise_floor(), shown * shown);
 }
 
 // A pixel of the pair's image, and of its tint's where there is one.
@@ -454,7 +501,7 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
             }
         }
     }
-    let noisy = v > vec2<f32>(params.size.w * v_w);
+    let noisy = v > vec2<f32>(noise_floor(), sun_floor(c.g)) * v_w;
     if (!any(noisy)) {
         store_pair(p, c, t);
         return;
@@ -495,4 +542,97 @@ fn cs_atrous_pair(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgro
         vec4<f32>(select(c.rg, sum / safe, filtered), select(c.ba, variance / (safe * safe), filtered)),
         vec4<f32>(select(t.rgb, tint / safe.x, filtered.x), t.a),
     );
+}
+
+// rt_gi.wgsl's, which say why: both shaders hold the same (rt_shadows.rs
+// `the_shares_lack_the_same_rays_in_both_shaders`).
+const SHARE_SURE: f32 = 0.015;
+const SHARE_LEAST: f32 = 0.002;
+fn share_lack(m: vec2<f32>, n: vec2<f32>) -> vec2<f32> {
+    let likely = (m * n + vec2<f32>(0.5)) / (n + vec2<f32>(1.0));
+    let allowed = SHARE_SURE * (likely + vec2<f32>(SHARE_LEAST));
+    let wanted = likely * (vec2<f32>(1.0) - likely) / (allowed * allowed);
+    return clamp(wanted / max(n, vec2<f32>(1e-3)) - vec2<f32>(1.0), vec2<f32>(0.0), vec2<f32>(1.0)) * step(vec2<f32>(0.5), n);
+}
+
+// How many standard deviations apart two shares may be and still be pooled
+// (`alike`), and the most rays a pooled share is counted for (a 16-bit
+// float holds 65,504).
+const SHARE_APART: f32 = 1.5;
+const SHARE_RAYS: f32 = 40000.0;
+
+// How alike two shares are, each the means (`rg`) of its rays (`ba`): 1
+// where the chance of one same share explains how far apart the means are,
+// towards 0 past `SHARE_APART` standard deviations of it. That share is
+// taken from both's rays together, as likely as they leave it
+// (`share_lack`). A ray's worth of each mean is no difference: the one ray
+// of a pixel just uncovered, passed or not, says nothing of where it is.
+fn alike(a: vec4<f32>, b: vec4<f32>) -> vec2<f32> {
+    let likely = (a.rg * a.ba + b.rg * b.ba + vec2<f32>(0.5)) / (a.ba + b.ba + vec2<f32>(1.0));
+    let each = vec2<f32>(1.0) / max(a.ba, vec2<f32>(1e-3)) + vec2<f32>(1.0) / max(b.ba, vec2<f32>(1e-3));
+    let apart = max(abs(a.rg - b.rg) - each, vec2<f32>(0.0));
+    let variance = likely * (vec2<f32>(1.0) - likely) * each;
+    return exp(-apart * apart / (2.0 * SHARE_APART * SHARE_APART * variance));
+}
+
+@compute @workgroup_size(8, 8)
+fn cs_atrous_shares(@builtin(global_invocation_id) id: vec3<u32>, @builtin(workgroup_id) tile: vec3<u32>) {
+    let p = vec2<i32>(id.xy);
+    if (!inside(p)) {
+        return;
+    }
+    if (calm(vec2<i32>(tile.xy))) {
+        if (params.mode.z < 0.5) {
+            textureStore(output, p, textureLoad(input, p, 0));
+        }
+        return;
+    }
+    let c = textureLoad(input, p, 0);
+    let g = textureLoad(guide, p, 0);
+    let lack = share_lack(c.rg, c.ba);
+    // enough rays of its own (the open ground, a share the probes gave):
+    // nothing to pool, which is most of the image
+    if (g.z <= 0.0 || all(lack <= vec2<f32>(0.0))) {
+        textureStore(output, p, c);
+        return;
+    }
+    let step = i32(params.size.z);
+    let n = unpack_normal(g.xy);
+    let slope = depth_slope(p, g.z);
+    // the rays that passed, the rays, and the rays by their weights squared
+    // (the pixel's own weigh 1)
+    var passed = c.rg * c.ba;
+    var rays = c.ba;
+    var squared = c.ba;
+    for (var y = -1; y <= 1; y++) {
+        for (var x = -1; x <= 1; x++) {
+            let q = p + vec2<i32>(x, y) * step;
+            if ((x == 0 && y == 0) || !inside(q)) {
+                continue;
+            }
+            let pixels = length(vec2<f32>(f32(x), f32(y))) * f32(step);
+            let k = select(0.5, 1.0, x == 0) * select(0.5, 1.0, y == 0);
+            let near = k * geometry_weight(n, g.z, slope, textureLoad(guide, q, 0), pixels);
+            if (near <= 0.0) {
+                continue;
+            }
+            let cq = textureLoad(input, q, 0);
+            let w = lack * near * alike(c, cq);
+            passed += cq.rg * cq.ba * w;
+            rays += cq.ba * w;
+            squared += cq.ba * w * w;
+        }
+    }
+    // The rays the pooled share stands for, by its deviation: the weighted
+    // rays' sum squared over the sum of the weights squared, were the
+    // pixels' rays all their own. From the second pass on they are not:
+    // pixels a step apart hold some of the same rays already, and the pass
+    // brings `params.mode.y` of what the weights count.
+    let pooled = rays * rays / max(squared, vec2<f32>(1e-6));
+    let counted = min(c.ba + (pooled - c.ba) * params.mode.y, vec2<f32>(SHARE_RAYS));
+    let filtered = lack > vec2<f32>(0.0);
+    textureStore(output, p, vec4<f32>(
+        select(c.rg, passed / max(rays, vec2<f32>(1e-6)), filtered),
+        select(c.ba, counted, filtered),
+    ));
 }

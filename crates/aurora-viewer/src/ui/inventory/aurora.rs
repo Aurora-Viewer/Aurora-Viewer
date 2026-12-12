@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llinventoryfilter.cpp, newview/llinventoryfilter.h,
+//   newview/llinventorygallery.cpp, newview/llinventorygallery.h,
+//   newview/llinventoryobserver.cpp, newview/llinventoryobserver.h,
+//   newview/llinventorypanel.cpp
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora's inventory window (`Settings::classic_inventory` off): one
 //! window that widens. At its default size, the Legacy Viewer's tree under
 //! icon tabs, with the selection's card at the bottom. From ~720 px the
@@ -16,7 +30,7 @@ mod details;
 pub(super) mod filter;
 mod gallery;
 mod history;
-pub(super) mod marquee;
+pub(crate) mod marquee;
 mod rights;
 pub(super) mod rows;
 mod sidebar;
@@ -135,17 +149,23 @@ pub fn demo_place(ctx: &egui::Context, frame: u64) {
             | "aurora-worn-medium"
             | "aurora-delete-confirm-medium"
             | "aurora-gallery-medium"
-            | "aurora-explorer-medium" => egui::vec2(800.0, 640.0),
+            | "aurora-explorer-medium"
+            | "aurora-explorer-enter"
+            | "aurora-explorer-enter-ctrl-a" => egui::vec2(800.0, 640.0),
             "aurora-wide"
             | "aurora-gallery"
             | "aurora-system-folders"
             | "aurora-gallery-system-folders"
             | "aurora-filtered"
+            | "aurora-recent-date-cleared"
             | "aurora-gallery-large"
             | "aurora-explorer"
             | "aurora-explorer-path"
             | "aurora-explorer-menu"
             | "aurora-explorer-undo"
+            | "aurora-explorer-band"
+            | "aurora-explorer-band-selected"
+            | "aurora-explorer-band-empty"
             | "aurora-explorer-tabs"
             | "aurora-explorer-split"
             | "aurora-combination"
@@ -237,12 +257,27 @@ pub fn sync_state(p: &Palette, inv: &Inventory, st: &InventoryUi) -> (egui::Colo
     }
 }
 
-/// What the shortcuts count, kept until the inventory, the recent cutoff
-/// or what is worn changes, and rebuilt at most twice a second.
+/// What the shortcuts count. Counted once, then followed from the items
+/// the inventory changes (`Items::changed_since`), as the Second Life
+/// viewer's panels follow an LLInventoryObserver's changed ids: counting
+/// 300,000 items again cost a frame of about 40 ms at every wear or detach.
+/// Everything is counted again when the folders move, the recent cutoff or
+/// the searched folders change, at most twice a second.
 #[derive(Default)]
 pub struct Counts {
-    key: Option<(u64, i64, usize, bool, bool, bool)>,
+    /// The cutoff, the searched folders and the folders' places it counted
+    /// with (`Counts::shape`).
+    key: Option<(i64, bool, bool, bool, u64)>,
     at: Option<std::time::Instant>,
+    generation: Option<u64>,
+    /// The item journal's revision the counts follow.
+    revision: u64,
+    /// The folders the Recent count leaves out (Trash, outfits, Library,
+    /// as the options say).
+    skipped: view::IdSet,
+    cutoff: i64,
+    recent_ids: view::IdSet,
+    favorite_items: view::IdSet,
     pub recent: usize,
     pub favorites: usize,
     pub received: usize,
@@ -250,42 +285,101 @@ pub struct Counts {
 }
 
 impl Counts {
-    fn update(&mut self, inv: &Inventory, prefs: &InventoryPreferences, worn: usize) {
+    /// The folders' places and types, order-free: a change of any moves
+    /// what the scopes hold.
+    fn shape(inv: &Inventory) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut sum = inv.folders.len() as u64;
+        for (id, f) in &inv.folders {
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            (id, f.info.parent, f.info.type_default, f.library).hash(&mut hasher);
+            sum = sum.wrapping_add(hasher.finish());
+        }
+        sum
+    }
+
+    fn is_recent(&self, it: &aurora_net::inventory::InvItem) -> bool {
+        it.created_at > 0 && it.created_at >= self.cutoff && !self.skipped.contains(&it.parent)
+    }
+
+    fn update(&mut self, inv: &Inventory, prefs: &InventoryPreferences) {
         use rayon::prelude::*;
+        if self.generation == Some(inv.generation) && self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(1)) {
+            return;
+        }
         let cutoff = view::recent_cutoff(prefs, view::now());
         let key = (
-            inv.generation,
             cutoff,
-            worn,
             prefs.search_trash,
             prefs.search_library,
             prefs.search_outfits,
+            Self::shape(inv),
         );
-        if self.key == Some(key) || self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
-            return;
+        let followed = self.key == Some(key)
+            && inv
+                .items
+                .changed_since(self.revision)
+                .map(|changed| {
+                    for id in changed {
+                        match inv.items.get(&id) {
+                            Some(it) => {
+                                if self.is_recent(it) {
+                                    self.recent_ids.insert(id);
+                                } else {
+                                    self.recent_ids.remove(&id);
+                                }
+                                if it.favorite {
+                                    self.favorite_items.insert(id);
+                                } else {
+                                    self.favorite_items.remove(&id);
+                                }
+                            }
+                            None => {
+                                self.recent_ids.remove(&id);
+                                self.favorite_items.remove(&id);
+                            }
+                        }
+                    }
+                })
+                .is_some();
+        if !followed {
+            if self.key.is_some() && self.at.is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(500)) {
+                return;
+            }
+            let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
+            let mut skipped = view::IdSet::default();
+            // The Recent tab's items (LLInventoryFilter::checkAgainstFilterType
+            // with the "since logout" age), in the folders it searches.
+            if !prefs.search_trash {
+                skipped.extend(view::within(inv, &roots(&[14])));
+            }
+            if !prefs.search_outfits {
+                skipped.extend(view::within(inv, &roots(&[46, 48])));
+            }
+            if !prefs.search_library {
+                skipped.extend(view::within(inv, &[inv.lib_root]));
+            }
+            self.skipped = skipped;
+            self.cutoff = cutoff;
+            let this = &*self;
+            let recent_ids = inv
+                .items
+                .par_iter()
+                .filter(|(_, it)| this.is_recent(it))
+                .map(|(id, _)| *id)
+                .collect();
+            // Count explicit favorites, not every outfit link whose original
+            // has a star (LLInventoryFavoritesItemsPanel::findAndInitRootContent).
+            let favorite_items = inv.items.par_iter().filter(|(_, it)| it.favorite).map(|(id, _)| *id).collect();
+            self.recent_ids = recent_ids;
+            self.favorite_items = favorite_items;
+            self.key = Some(key);
         }
-        self.key = Some(key);
+        self.revision = inv.items.revision();
+        self.generation = Some(inv.generation);
         self.at = Some(std::time::Instant::now());
-        let roots = |kinds: &[i32]| kinds.iter().filter_map(|kind| rules::system(inv, *kind)).collect::<Vec<_>>();
-        let trash = view::within(inv, &roots(&[14]));
-        let outfits = view::within(inv, &roots(&[46, 48]));
-        let library = view::within(inv, &[inv.lib_root]);
-        // The Recent tab's items (LLInventoryFilter::checkAgainstFilterType
-        // with the "since logout" age), in the folders it searches.
-        self.recent = inv
-            .items
-            .par_iter()
-            .filter(|(_, it)| {
-                it.created_at > 0
-                    && it.created_at >= cutoff
-                    && (prefs.search_trash || !trash.contains(&it.parent))
-                    && (prefs.search_outfits || !outfits.contains(&it.parent))
-                    && (prefs.search_library || !library.contains(&it.parent))
-            })
-            .count();
-        // Count explicit favorites, not every outfit link whose original
-        // has a star (LLInventoryFavoritesItemsPanel::findAndInitRootContent).
-        self.favorites = inv.items.values().filter(|it| it.favorite).count() + inv.folders.values().filter(|f| f.info.favorite).count();
+        self.recent = self.recent_ids.len();
+        self.favorites = self.favorite_items.len() + inv.folders.values().filter(|f| f.info.favorite).count();
         let held = |kind: i32| {
             rules::system(inv, kind)
                 .and_then(|id| inv.folders.get(&id))
@@ -321,8 +415,9 @@ pub(super) fn contents(
         explorer: false,
     });
     controls::init_filters(st, prefs);
-    if st.scope.is_nil() {
-        st.counts.update(inv, prefs, facts.worn.len());
+    // the counts are the sidebar's, which the narrow window has not
+    if st.scope.is_nil() && layout != Layout::Compact {
+        st.counts.update(inv, prefs);
     }
     // A folder window's explorer stays under its folder.
     let base = base(inv, st);
@@ -696,6 +791,10 @@ fn explorer_list(
         if banded {
             marquee::end(ui, p, st, list_rect, out.id, out.inner_rect);
         }
+        // The keys act on the folder listed, as its rows, menus and arrows
+        // do: Enter goes into a folder (`keyboard::open_selected`) instead of
+        // folding it in the tree hidden behind the explorer (#5376).
+        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
         if let Some(frame) = &mut st.aurora {
             frame.explorer = false;
         }
@@ -733,7 +832,10 @@ fn explorer_list(
         _ => toolbar::status_bar(ui, p, st, explore, message),
     });
     ui.advance_cursor_after_rect(room);
-    clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+    // the explorer's folder took its keys while it was listed
+    if !explore {
+        clipboard::shortcuts(ui, inv, target, st, prefs, facts, actions);
+    }
     drag::drop_menu(ui, p, inv, st, prefs, facts, actions);
 }
 
@@ -1281,17 +1383,24 @@ mod tests {
         }
     }
 
-    /// Press at `from`, move to `to` in steps, and report what was carried
-    /// before the release.
+    /// Press at `from` and move to `to` as a hand does: 4 then 5 points
+    /// first, past the drag's threshold (3) and within egui's click distance
+    /// (6), where a band once picked its row up, then the rest in steps.
+    /// Reports what was carried before the release.
     fn press_and_move(h: &mut Harness, from: egui::Pos2, to: egui::Pos2) -> bool {
+        let modifiers = h.modifiers;
         let button = |pos, pressed| egui::Event::PointerButton {
             pos,
             button: egui::PointerButton::Primary,
             pressed,
-            modifiers: Default::default(),
+            modifiers,
         };
         h.run(vec![egui::Event::PointerMoved(from)]);
         h.run(vec![button(from, true)]);
+        let towards = (to - from).normalized();
+        for start in [4.0, 5.0] {
+            h.run(vec![egui::Event::PointerMoved(from + towards * start)]);
+        }
         for step in 1..=6 {
             h.run(vec![egui::Event::PointerMoved(from.lerp(to, step as f32 / 6.0))]);
         }
@@ -1299,6 +1408,43 @@ mod tests {
         h.run(vec![button(to, false)]);
         h.frames(2);
         carried
+    }
+
+    /// The entries the drops of `h` moved, and where to, in order.
+    fn moved(h: &Harness) -> Vec<(Uuid, Uuid)> {
+        use aurora_net::inventory::operations::Operation;
+        let mut moved: Vec<(Uuid, Uuid)> = h
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                InvAction::Drop(change) => Some(change),
+                _ => None,
+            })
+            .flat_map(|change| change.operations.iter())
+            .filter_map(|op| match op {
+                Operation::Patch { id, body, .. } => Some((*id, body["parent_id"].as_uuid())),
+                _ => None,
+            })
+            .collect();
+        moved.sort();
+        moved
+    }
+
+    fn dropped(h: &Harness) -> bool {
+        h.actions.iter().any(|a| matches!(a, InvAction::Drop(_) | InvAction::Edit(_)))
+    }
+
+    /// The wide explorer's list in the right-click tests folder.
+    fn explorer() -> Harness {
+        let mut h = Harness::new(WIDE_SIZE);
+        h.st.show_original(&h.inv, Uuid::from_u128(8100));
+        h.frames(4);
+        h
+    }
+
+    /// Where a row is blank: past its name, before its columns.
+    fn blank(row: Rect) -> egui::Pos2 {
+        egui::pos2(row.left() + row.width() * 0.45, row.center().y)
     }
 
     #[test]
@@ -1562,6 +1708,11 @@ mod tests {
         let mut h = Harness::new(WIDE_SIZE);
         h.st.show_original(&h.inv, Uuid::from_u128(8100));
         h.frames(4);
+        // unselected (Show original selects it): a selected row drags from
+        // anywhere on it
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.frames(2);
         let row = h.row(8100);
         // from the date column, down over the next rows: a band, no cargo
         let from = egui::pos2(row.right() - 12.0, row.center().y);
@@ -1581,6 +1732,112 @@ mod tests {
             press_and_move(&mut h, name, egui::pos2(name.x + 10.0, row.bottom() + 70.0)),
             "the name carries the item"
         );
+    }
+
+    /// The reported bug: a band started beside an unselected row's name and
+    /// let go over a folder moved that row into the folder. It only selects.
+    #[test]
+    fn a_band_from_the_blank_part_of_an_unselected_row_moves_nothing() {
+        let mut h = explorer();
+        let (note, subfolder) = (Uuid::from_u128(8103), Uuid::from_u128(8001));
+        let from = blank(h.row(8103));
+        let to = egui::pos2(from.x + 20.0, h.row(8001).center().y);
+        assert!(!press_and_move(&mut h, from, to), "nothing carried");
+        assert!(!dropped(&h), "nothing dropped");
+        assert_eq!(h.inv.items[&note].parent, Uuid::from_u128(8000));
+        assert!(
+            h.st.selection.contains(&note) && h.st.selection.contains(&subfolder),
+            "the band selects the rows it crossed: {:?}",
+            h.st.selection
+        );
+    }
+
+    /// Dolphin's Details view: a drag from the blank part of a selected row
+    /// carries the selection, never a band; several rows selected, all of
+    /// them.
+    #[test]
+    fn a_drag_from_the_blank_part_of_a_selected_row_moves_the_selection() {
+        let (object, note, subfolder) = (Uuid::from_u128(8100), Uuid::from_u128(8103), Uuid::from_u128(8001));
+        let mut h = explorer();
+        let from = blank(h.row(8103));
+        h.click(from, Default::default());
+        assert_eq!(h.st.selection, HashSet::from([note]));
+        let to = egui::pos2(from.x + 20.0, h.row(8001).center().y);
+        assert!(press_and_move(&mut h, from, to), "the selected row is carried");
+        assert!(!h.st.marquee.drawing());
+        assert_eq!(moved(&h), vec![(note, subfolder)]);
+
+        let mut h = explorer();
+        h.click(blank(h.row(8103)), Default::default());
+        let other = blank(h.row(8100));
+        h.click(other, egui::Modifiers::CTRL | egui::Modifiers::COMMAND);
+        assert_eq!(h.st.selection, HashSet::from([object, note]));
+        let from = blank(h.row(8103));
+        assert!(press_and_move(&mut h, from, to), "the selection is carried");
+        assert_eq!(moved(&h), vec![(object, subfolder), (note, subfolder)]);
+    }
+
+    /// A band from the list's empty space, let go over a folder, moves
+    /// nothing either.
+    #[test]
+    fn a_band_from_the_empty_space_moves_nothing() {
+        let mut h = explorer();
+        let last = (8000..8300u128)
+            .filter_map(|n| rows::tests::drawn(&h.ctx, Uuid::from_u128(n)))
+            .max_by(|a, b| a.bottom().total_cmp(&b.bottom()))
+            .expect("rows");
+        let from = egui::pos2(last.left() + 200.0, last.bottom() + 14.0);
+        let to = egui::pos2(from.x, h.row(8001).center().y);
+        assert!(!press_and_move(&mut h, from, to), "the empty space carries nothing");
+        assert!(!dropped(&h));
+        assert!(h.st.selection.contains(&Uuid::from_u128(8001)), "banded: {:?}", h.st.selection);
+    }
+
+    /// A band whose list stops being drawn before its release (another
+    /// view) is over: the rows drag again once the list is back.
+    #[test]
+    fn a_band_cut_short_by_another_view_leaves_the_rows_draggable() {
+        let mut h = explorer();
+        h.st.selection.clear();
+        h.st.selected = None;
+        h.frames(2);
+        let from = blank(h.row(8103));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+        h.run(vec![egui::Event::PointerMoved(from)]);
+        h.run(vec![button(from, true)]);
+        for step in 1..=4 {
+            h.run(vec![egui::Event::PointerMoved(from - egui::vec2(0.0, 12.0 * step as f32))]);
+        }
+        assert!(h.st.marquee.drawing(), "a band is out");
+        // the Combination view draws no band: the release is not seen there
+        h.prefs.explorer.view = view::ExplorerView::Combination;
+        h.frames(2);
+        h.run(vec![button(from - egui::vec2(0.0, 48.0), false)]);
+        h.prefs.explorer.view = view::ExplorerView::List;
+        h.frames(3);
+        assert!(!h.st.marquee.drawing(), "the band is over");
+        let row = h.row(8103);
+        let name = egui::pos2(row.left() + 40.0, row.center().y);
+        let to = egui::pos2(name.x, h.row(8001).center().y);
+        assert!(press_and_move(&mut h, name, to), "the name carries the row again");
+    }
+
+    /// An item's row takes a drop for the folder it is listed in (Firestorm's
+    /// LLFolderViewItem::handleDragAndDrop): in the explorer that is the
+    /// folder the row came from, so nothing moves.
+    #[test]
+    fn a_drop_on_an_item_row_of_the_same_folder_moves_nothing() {
+        let mut h = explorer();
+        let (from_row, to_row) = (h.row(8103), h.row(8100));
+        let from = egui::pos2(from_row.left() + 40.0, from_row.center().y);
+        let to = egui::pos2(from.x, to_row.center().y);
+        assert!(press_and_move(&mut h, from, to), "the name carries the row");
+        assert!(moved(&h).is_empty(), "{:?}", moved(&h));
     }
 
     #[test]
@@ -2226,7 +2483,7 @@ mod tests {
         ]);
         let prefs = InventoryPreferences::default();
         let mut counts = Counts::default();
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.recent, 1, "the trash is not searched by default");
         assert_eq!(counts.favorites, 2, "a favourite item and a favourite folder");
         assert_eq!(counts.received, 1);
@@ -2280,18 +2537,16 @@ mod tests {
         }]);
         let prefs = InventoryPreferences::default();
         let mut counts = Counts::default();
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 2, "one explicit item and one explicit folder, not their aliases");
         assert!(rules::is_favorite(&inv, id(100)) && rules::is_favorite(&inv, id(20)));
         inv.items.get_mut(&id(100)).expect("link").favorite = true;
         inv.generation += 1;
-        counts.at = None;
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 3, "an explicitly flagged link still counts");
         inv.items.get_mut(&id(10)).expect("original").favorite = false;
         inv.generation += 1;
-        counts.at = None;
-        counts.update(&inv, &prefs, 0);
+        counts.update(&inv, &prefs);
         assert_eq!(counts.favorites, 2, "a changed original must not add or remove alias entries");
     }
 }

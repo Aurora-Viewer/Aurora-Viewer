@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llappviewer.cpp, newview/llappviewer.h, llrender/llgl.cpp,
+//   newview/llstartup.cpp, newview/llstartup.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer — a Second Life client in Rust (wgpu / Vulkan).
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
@@ -13,6 +25,8 @@ mod autoreplace;
 mod avatar_align;
 mod avatar_studio;
 mod blender_live;
+#[cfg(any(windows, target_os = "linux"))]
+mod dlss_install;
 // Bug report form, disabled for now: "Report a bug" (login screen, top bar,
 // crash window) opens GitHub's issue chooser in the browser instead
 // (`links::NEW_ISSUE`). Its code stays in the tree, out of the build
@@ -51,6 +65,7 @@ mod disk_io;
 mod dof;
 mod editor_sync;
 mod external_url;
+mod far_terrain;
 mod fast_hash;
 mod film_sound;
 mod frame_par;
@@ -91,6 +106,7 @@ mod mac_quit;
 mod mac_window_menu;
 mod machine_id;
 mod media;
+mod motion_blur;
 mod movement;
 mod natural_order;
 mod net_adapters;
@@ -112,7 +128,12 @@ mod report_abuse;
 mod save_retry;
 mod saves;
 mod scene;
+mod screen_info;
+#[cfg(any(target_os = "linux", test))]
+mod screen_power;
 mod screen_rate;
+#[cfg(target_os = "linux")]
+mod session_lock;
 mod settings;
 mod shape_editor;
 mod slapp;
@@ -133,11 +154,16 @@ mod ui_sound;
 mod uninstall;
 mod updater;
 mod url_scheme;
+mod vehicle_hud;
 mod voice;
+#[cfg(target_os = "linux")]
+mod wayland_queue;
 mod wearable_editor;
 mod weather;
 #[cfg(any(windows, test))]
 mod wide_chars;
+mod window_display;
+mod window_hidden;
 mod window_hold;
 mod window_show;
 mod world;
@@ -183,6 +209,13 @@ fn main() -> anyhow::Result<()> {
     // the stochastic transparency's measurement switches that weaken it
     // (AURORA_ST_GUARDS) are read by development builds alone
     aurora_render::oit_stochastic::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
+    // the shader reload (Dev Toolbox T2, AURORA_SHADER_RELOAD) reads the
+    // source checkout: development builds alone
+    aurora_render::shader_reload::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
+    // the network's measurement variables that ask the grid for more than
+    // a Second Life viewer does (AURORA_THROTTLE_MAX_KBPS,
+    // AURORA_FETCH_SLOTS): development builds alone
+    aurora_net::set_development_build(env!("AURORA_BUILD_PROFILE") != "release");
     // without a window: before the crash watcher, the logs and the link
     // hand-off
     if cli::get().uninstall {
@@ -274,7 +307,10 @@ fn main() -> anyhow::Result<()> {
     // the log writer thread ends with the process: its queue first
     logging::drain(logging::DRAIN_WAIT);
     crash::finished(result.is_ok());
-    result
+    // on Linux, and on Windows after a GPU loss or stall, ended here without
+    // the libraries' exit, where the NVIDIA driver crashed after the session
+    // was marked closed
+    crash::end_process(result)
 }
 
 #[cfg(windows)]
@@ -386,6 +422,7 @@ fn run_viewer() -> anyhow::Result<()> {
     // the browsers stop with the app; their private profiles are removed
     // while the plugins let go of their files
     let restart_vr = app.requested_vr_restart();
+    let restart = app.requested_restart();
     app.leak_session_at_exit();
     drop(app);
     media::private_profile::finish(std::time::Duration::from_secs(8));
@@ -393,6 +430,8 @@ fn run_viewer() -> anyhow::Result<()> {
     result?;
     if let Some(mode) = restart_vr {
         app::restart_with_vr(mode);
+    } else if restart {
+        app::restart_plain();
     }
     Ok(())
 }

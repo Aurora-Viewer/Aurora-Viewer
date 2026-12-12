@@ -287,12 +287,93 @@ fn copies_wait_a_limited_time_and_go_with_the_setting() {
     let t0 = Instant::now();
     world.update_avatar_cache(t0);
     assert_eq!(copies_of(&world, &OTHER).len(), 1);
+    // still listed, still not come: the avatar is not undressed
+    world.update_avatar_cache(t0 + WINDOW * 10);
+    assert_eq!(copies_of(&world, &OTHER).len(), 1, "kept as long as it is listed");
     world.avatar_cache.set_enabled(false);
     world.update_avatar_cache(t0);
     assert!(copies_of(&world, &OTHER).is_empty(), "the setting off takes them away");
     world.avatar_cache.set_enabled(true);
     world.update_avatar_cache(t0 + WINDOW + Duration::from_secs(1));
     assert!(copies_of(&world, &OTHER).is_empty(), "too late: never drawn again");
+}
+
+/// `OTHER` wearing a scarf (920) kept in the cache, listed, not come.
+fn other_with_a_kept_scarf() -> (World, RegionHandle, ObjectUpdate) {
+    let (mut world, handle, me) = setup();
+    let prims = worn(&me, me.local_id, 70_000, 920, 2, None)
+        .iter()
+        .map(|u| file::WornPrim {
+            update_flags: 0,
+            data: aurora_net::objects::encode_compressed(u),
+            overrides: Vec::new(),
+        })
+        .collect();
+    world.avatar_cache.insert_set(
+        OTHER,
+        KeptAvatar {
+            saved_at: unix_now(),
+            objects: vec![WornObject {
+                root_id: Uuid::from_u128(920),
+                item_id: Uuid::nil(),
+                point: 2,
+                prims,
+            }],
+            look: None,
+            motions: Vec::new(),
+        },
+    );
+    world.apply(NetEvent::Appearance(appearance(OTHER, vec![(Uuid::from_u128(920), 2)])));
+    (world, handle, me)
+}
+
+#[test]
+fn a_copy_kept_long_goes_once_its_object_comes() {
+    let (mut world, handle, me) = other_with_a_kept_scarf();
+    let t0 = Instant::now();
+    world.update_avatar_cache(t0);
+    let late = t0 + WINDOW * 4;
+    world.update_avatar_cache(late);
+    assert_eq!(copies_of(&world, &OTHER).len(), 1);
+    let other = world
+        .objects
+        .index_of_uuid(&OTHER)
+        .and_then(|i| world.objects.get(i))
+        .expect("other");
+    let local = other.key.local_id;
+    world.apply(NetEvent::ObjectUpdates {
+        handle,
+        objects: worn(&me, local, 80_000, 920, 2, None),
+    });
+    world.update_avatar_cache(late + Duration::from_secs(1));
+    assert_eq!(copies_of(&world, &OTHER).len(), 1, "until the real one is drawn");
+    world.update_avatar_cache(late + Duration::from_secs(1) + HANDOVER);
+    assert!(copies_of(&world, &OTHER).is_empty());
+}
+
+#[test]
+fn a_derendered_object_has_no_copy() {
+    let hide = |world: &mut World| {
+        world.derender(
+            Uuid::from_u128(920),
+            crate::world::derender::Entry {
+                name: "scarf".into(),
+                region: String::new(),
+                kind: crate::world::derender::Kind::Object,
+                date: 0,
+                permanent: false,
+            },
+        )
+    };
+    let (mut world, _, _) = other_with_a_kept_scarf();
+    let t0 = Instant::now();
+    world.update_avatar_cache(t0);
+    assert_eq!(copies_of(&world, &OTHER).len(), 1);
+    hide(&mut world);
+    world.update_avatar_cache(t0 + Duration::from_secs(1));
+    assert!(copies_of(&world, &OTHER).is_empty(), "derendered: it never comes");
+    world.update_avatar_cache(t0 + Duration::from_secs(2));
+    assert!(copies_of(&world, &OTHER).is_empty());
 }
 
 #[test]

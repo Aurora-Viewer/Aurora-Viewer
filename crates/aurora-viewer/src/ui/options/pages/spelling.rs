@@ -1,3 +1,18 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterautoreplacesettings.cpp
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+//   newview/llfloaterautoreplacesettings.h
+//     Copyright (c) 2011 LordGregGreg Back
+//     Copyright (C) 2012, Linden Research, Inc.
+//     originally LGPL 2.1 or later
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Preferences › Chat › Spelling: the Legacy Viewer's two floaters in one
 //! tab. Spell checking (floater_spellcheck.xml,
 //! LLFloaterSpellCheckerSettings): on / off, the main dictionary, the

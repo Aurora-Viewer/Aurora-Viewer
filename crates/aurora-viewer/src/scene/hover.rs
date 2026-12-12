@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lltoolpie.cpp, newview/lltoolpie.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the cursor is over, without searching the scene every frame.
 //!
 //! The hover cursor (touch, sit, buy…) needs the object under the pointer
@@ -1208,6 +1219,7 @@ mod tests {
             glow_pool: false,
             rez_glow: false,
             system: None,
+            layer: None,
             first_person_hidden: false,
         }
     }
@@ -1748,6 +1760,7 @@ mod tests {
         let key = GeomKey::Mesh {
             id: uuid::Uuid::from_u128(77),
             lod: 0,
+            alt: 0,
         };
         let uvs = vec![[0.0; 2]; positions.len()];
         scene.geoms.insert(

@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/pbrterrainUtilF.glsl
+//     Copyright (C) 2023, Linden Research, Inc.
+//     Copyright © 2015 Inigo Quilez
+//     originally LGPL 2.1 only, with parts under the MIT licence
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Exercise the production terrain material mixer with real GPU texture samples.
 use crate::DrawRecord;
 use crate::pipeline_cache::CachedPipelines;
@@ -11,9 +23,9 @@ fn pbr_terrain_samples_all_layers_maps_and_triplanar_normals_on_gpu() {
         return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("terrain GPU device");
-    let common = include_str!("shaders/common.wgsl");
-    let env = include_str!("shaders/env.wgsl");
-    let object = include_str!("shaders/object.wgsl");
+    let common = crate::common_wgsl();
+    let env = crate::env_wgsl();
+    let object = crate::object_wgsl();
     let declaration = |source: &str, name: &str| {
         let start = source.find(&format!("struct {name} {{")).unwrap();
         let end = source[start..].find("};").unwrap() + start + 2;
@@ -501,9 +513,9 @@ fn pbr_terrain_shadow_depth_and_paintmap_holes_agree_on_gpu() {
         return;
     };
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("terrain masks GPU");
-    let common = include_str!("shaders/common.wgsl");
-    let env = include_str!("shaders/env.wgsl");
-    let object = include_str!("shaders/object.wgsl");
+    let common = crate::common_wgsl();
+    let env = crate::env_wgsl();
+    let object = crate::object_wgsl();
     let structure = |source: &str, name: &str| {
         let start = source.find(&format!("struct {name} {{")).unwrap();
         let end = source[start..].find("};").unwrap() + start + 2;
@@ -567,7 +579,7 @@ fn shadow_surface(vi: u32, sample_index: u32) -> TerrainShadowOut {
     // entry points and their alpha/gradient/material code unchanged; the
     // frame's mip bias (sample_tex, unused here) is 0 without its uniform.
     let source = source
-        .replace("frame.tex_lod.x", "0.0")
+        .replace("frame_tex_lod_x()", "0.0")
         .replace("tex_pages[texture_page_index(loc)]", "tex_pages")
         .replace("tex_pages[texture_page_index(ramp_loc)]", "alpha_ramp")
         .replace("let ramp_loc = tex_loc.values[6u];", "let ramp_loc = 0u;")

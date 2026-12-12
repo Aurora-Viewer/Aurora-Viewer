@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloaternearbychat.cpp, newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Inspect the actual painted text in every chat renderer (#1323).
 
 use super::*;
@@ -60,7 +72,7 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                                 &pics,
                                 &mut names,
                                 &mut wanted,
-                                850.0,
+                                LinesPlace::above(850.0),
                                 60.0,
                                 40,
                                 false,
@@ -84,6 +96,7 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                             plain_history: false,
                             compact_automated: renderer == 4,
                             compact_notices: false,
+                            usernames: true,
                             menu: None,
                             bubbles: (renderer == 2).then_some(true),
                             previews: None,
@@ -136,12 +149,9 @@ fn volume_emphasis_reaches_conversations_toasts_links_emoji_and_search() {
                                 egui::FontFamily::Proportional
                             };
                             assert_eq!(section.format.font_id.family, family, "{case}");
+                            // every volume in its sender's colour (#6040)
                             if text == "Volume text" && matches!(renderer, 0 | 5) {
-                                let color = match volume {
-                                    ChatType::Whisper => p.muted,
-                                    ChatType::Shout => p.ink,
-                                    _ => crate::ui::colors::chat_color(&line, &world),
-                                };
+                                let color = crate::ui::colors::chat_color(&line, &world);
                                 assert_eq!(section.format.color, color, "{case}");
                             }
                         }

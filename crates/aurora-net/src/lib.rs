@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llagentlanguage.cpp, newview/llagentlanguage.h,
+//   newview/llappcorehttp.cpp, newview/llappcorehttp.h,
+//   newview/llviewermessage.cpp, newview/llviewermessage.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Aurora Viewer network layer: login, UDP circuits, capabilities, event
 //! queue and HTTP asset fetching, running on a dedicated tokio runtime.
 
@@ -22,6 +35,7 @@ pub mod god;
 pub mod group_money;
 pub mod groups;
 pub mod home;
+pub mod http_body;
 mod im_reply;
 pub mod inventory;
 pub mod land;
@@ -68,6 +82,7 @@ pub mod url_floater;
 pub mod user_info;
 pub mod viewer_stats;
 pub mod voice_moderation;
+pub mod worn_trace;
 pub mod xmlrpc;
 
 pub use fetch::{FetchRequest, FetchResult, Fetcher, Lane};
@@ -155,10 +170,47 @@ pub const LIMITED_FETCH_SLOTS: usize = 24;
 /// Idle connections kept per host in the limited mode.
 const LIMITED_IDLE_PER_HOST: usize = 32;
 
-/// `AURORA_FETCH_SLOTS=<n>` (1 to 256): the requests under way at once
-/// fixed for one launch, to compare, whatever the mode.
+/// The profile that built the viewer, as the measurement variables see it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Build {
+    /// `dev`, `ci` or `debugging`.
+    Development,
+    /// `release`: what users run.
+    Published,
+}
+
+/// The viewer was built with a development profile (`set_development_build`).
+static DEVELOPMENT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Tells the network the viewer's build profile, at start, before any
+/// client: `AURORA_THROTTLE_MAX_KBPS` and `AURORA_FETCH_SLOTS` are read by
+/// development builds only.
+pub fn set_development_build(on: bool) {
+    DEVELOPMENT.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn build() -> Build {
+    if DEVELOPMENT.load(std::sync::atomic::Ordering::Relaxed) {
+        return Build::Development;
+    }
+
+    Build::Published
+}
+
+/// `AURORA_FETCH_SLOTS` read for this launch.
 fn fetch_slots_override() -> Option<usize> {
-    match std::env::var("AURORA_FETCH_SLOTS").ok().map(|v| v.trim().parse::<usize>()) {
+    fetch_slots_from(std::env::var("AURORA_FETCH_SLOTS").ok().as_deref(), build())
+}
+
+/// `AURORA_FETCH_SLOTS=<n>` (1 to 256): the requests under way at once
+/// fixed for one launch, to compare, whatever the mode. A measurement
+/// variable (docs/TESTING.md): a published build ignores it.
+fn fetch_slots_from(value: Option<&str>, build: Build) -> Option<usize> {
+    if build == Build::Published {
+        return None;
+    }
+
+    match value.map(|v| v.trim().parse::<usize>()) {
         Some(Ok(n)) if (1..=256).contains(&n) => {
             log::info!("asset fetch: {n} requests at once (AURORA_FETCH_SLOTS)");
             Some(n)
@@ -251,12 +303,17 @@ impl NetClient {
         }
         let asset_tls = simulator_tls()?;
         let asset_http = aurora_proxy::http_client(|b| {
-            b.user_agent(aurora_version::user_agent())
-                .pool_max_idle_per_host(idle_per_host)
-                .connect_timeout(std::time::Duration::from_secs(30))
-                .gzip(false)
-                .redirect(reqwest::redirect::Policy::limited(10))
-                .tls_backend_preconfigured(asset_tls)
+            // an answer that stops arriving is given up long before a mesh's
+            // transfer timeout (fetch::STALL_TIMEOUT)
+            fetch::cut_when_stalled(
+                b.user_agent(aurora_version::user_agent())
+                    .pool_max_idle_per_host(idle_per_host)
+                    .connect_timeout(std::time::Duration::from_secs(30))
+                    .gzip(false)
+                    .redirect(reqwest::redirect::Policy::limited(10))
+                    .tls_backend_preconfigured(asset_tls),
+                fetch::STALL_TIMEOUT,
+            )
         })
         .map_err(|e| NetError::Http(e.to_string()))?;
         let (fetcher, fetch_results) = Fetcher::paced(rt.handle(), asset_http, fetch_slots, stats.clone());
@@ -389,7 +446,10 @@ impl NetClient {
         self.rt.handle()
     }
 
-    /// HTTP client for capabilities (voice provisioning uses it too).
+    /// HTTP client for capabilities (voice provisioning uses it too). Its
+    /// requests run on [`NetClient::runtime`]: a connection opened from a
+    /// runtime that ends fails under the request that reuses it, an event
+    /// queue poll included.
     pub fn caps_http(&self) -> reqwest::Client {
         self.caps_http.clone()
     }
@@ -406,5 +466,11 @@ mod asset_limit_tests {
         // the comparison override wins in both modes
         assert_eq!(asset_limits(AssetConnections::Adaptive, Some(64)), (Some(64), 64));
         assert_eq!(asset_limits(AssetConnections::Limited, Some(8)), (Some(8), 32));
+    }
+
+    #[test]
+    fn a_published_build_ignores_the_fetch_slots_variable() {
+        assert_eq!(fetch_slots_from(Some("256"), Build::Development), Some(256));
+        assert_eq!(fetch_slots_from(Some("256"), Build::Published), None);
     }
 }

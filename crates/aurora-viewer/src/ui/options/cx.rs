@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llsearchableui.cpp
+//     Copyright (C) 2019, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The engine of the preferences' pages. Every setting is one row declared
 //! through [`Cx`]: the same declaration lays the row out in the page's two
 //! columns, marks it when it differs from its default (a dot that puts it
@@ -466,6 +477,12 @@ impl<'a> Cx<'a> {
         self.greyed = off;
     }
 
+    /// Greys the rows that follow when `off` too, on top of what greys them
+    /// already (a branch hidden on its page, shown greyed in search).
+    pub fn also_greyed(&mut self, off: bool) {
+        self.greyed |= off;
+    }
+
     /// Hide an inactive branch on its page, while retaining its settings
     /// in search, modified views, reset and declaration passes.
     pub fn conditional(&mut self, visible: bool, body: impl FnOnce(&mut Self)) {
@@ -557,6 +574,25 @@ impl<'a> Cx<'a> {
         self.ui.horizontal(|ui| {
             ui.add_space(x - ui.cursor().left());
             ui.add(egui::Label::new(egui::RichText::new(text).size(11.5).color(self.p.muted)).wrap());
+        });
+        self.ui.add_space(4.0);
+    }
+
+    /// A two-line status block under a row (shown on the page only): `line`
+    /// in the normal ink, `detail` muted below it.
+    pub fn status(&mut self, line: &str, detail: &str) {
+        if self.mode != Mode::Show || self.pick.is_some() {
+            return;
+        }
+        self.end_block();
+        self.end_line();
+        let x = self.ui.available_rect_before_wrap().left() + GUTTER + self.grid.indent;
+        self.ui.horizontal(|ui| {
+            ui.add_space(x - ui.cursor().left());
+            ui.vertical(|ui| {
+                ui.add(egui::Label::new(egui::RichText::new(line).size(12.0).color(self.p.ink)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(detail).size(11.5).color(self.p.muted)).wrap());
+            });
         });
         self.ui.add_space(4.0);
     }
@@ -785,6 +821,21 @@ impl<'a> Cx<'a> {
         self.row(label, hint, f, |ui, s| super::slider_whole(ui, get(s), range, suffix))
     }
 
+    /// A slider moving by `step`, its value shown with no more decimals than
+    /// the step has.
+    pub fn slider_step(
+        &mut self,
+        label: &str,
+        hint: &str,
+        f: &F<f32>,
+        range: std::ops::RangeInclusive<f32>,
+        step: f64,
+        suffix: &str,
+    ) -> bool {
+        let get = f.get_mut;
+        self.row(label, hint, f, |ui, s| super::slider_step(ui, get(s), range, step, suffix))
+    }
+
     /// A slider of named levels.
     pub fn stepped(&mut self, label: &str, hint: &str, f: &F<u8>, levels: &[&str]) -> bool {
         let (p, get) = (self.p, f.get_mut);
@@ -841,6 +892,21 @@ impl<'a> Cx<'a> {
                 .clicked()
             {
                 st.go_to = Some((page, tab, None));
+            }
+            false
+        });
+    }
+
+    /// A row that opens the row of another page holding the setting `path`
+    /// (`OptionsUi::open_setting`: its page and tab, the row lit), for a
+    /// setting that lives elsewhere but is looked for here (#4942).
+    pub fn link_setting(&mut self, label: &str, hint: &str, button: &str, path: &'static str) {
+        let p = self.p;
+        self.row_with(label, hint, &Nothing, |ui, _, st, _| {
+            if crate::ui::widgets::action_button(ui, &p, "arrow-right", button, crate::ui::widgets::ActionKind::Flat, vec2(0.0, 26.0))
+                .clicked()
+            {
+                st.open_setting(path.to_owned());
             }
             false
         });

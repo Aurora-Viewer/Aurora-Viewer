@@ -1,3 +1,26 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+//   llappearance/llavatarappearance.cpp, llappearance/llavatarappearance.h,
+//   llappearance/lldriverparam.cpp, llappearance/lldriverparam.h,
+//   llappearance/llpolymorph.cpp, llappearance/llpolyskeletaldistortion.cpp,
+//   llappearance/llpolyskeletaldistortion.h,
+//   llappearance/llviewervisualparam.h, llappearance/llwearable.cpp,
+//   llappearance/llwearable.h, llappearance/llwearabletype.cpp,
+//   llappearance/llwearabletype.h, llcharacter/llcharacter.cpp,
+//   llcharacter/llcharacter.h, llcharacter/llvisualparam.cpp,
+//   llcharacter/llvisualparam.h, llmath/llquantize.h, newview/llagent.cpp,
+//   newview/llagent.h, newview/llvoavatar.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Avatar shape: the visual parameters of `avatar_lad.xml` applied to the
 //! skeleton, ported from LLVisualParam / LLDriverParam /
 //! LLPolySkeletalDistortion and LLAvatarAppearance::computeBodySize

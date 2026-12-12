@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llmaterialeditor.cpp, newview/llmaterialeditor.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Material map selection and cached inventory texture previews.
 
 use super::*;
@@ -166,9 +177,13 @@ impl Imports {
             }
         }
     }
+    /// `name` is what the map is called on screen: the caller asks the shared
+    /// rule ([`crate::world::inventory::actions::asset_label`]), never the UUID
+    /// of a texture the agent may not see.
     pub fn request_remote_map(
         &mut self,
         asset: Uuid,
+        name: String,
         pixels: Arc<crate::scene::jobs::SculptMap>,
         jobs: &crate::scene::jobs::Jobs,
         ctx: &egui::Context,
@@ -189,7 +204,7 @@ impl Imports {
                 path: None,
                 empty_alpha: false,
                 key: asset,
-                name: asset.to_string(),
+                name,
                 asset: Some(asset),
                 pixels: Arc::new(DecodedImage {
                     width: pixels.width,

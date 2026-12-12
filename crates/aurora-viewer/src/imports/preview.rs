@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterbvhpreview.cpp, llcharacter/llhandmotion.cpp,
+//   llcharacter/llhandmotion.h, newview/llmodelpreview.cpp,
+//   newview/llmodelpreview.h, llappearance/llpolymorph.cpp,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Prepares preview geometry and image maps on background workers. Orbit,
 //! lighting, PBR maps and the final display run entirely on the GPU.
 
@@ -63,7 +77,7 @@ pub(crate) fn material_geometry(shape: MaterialShape) -> Result<Vec<(Arc<[Vertex
                             aurora_assets::import_gltf::Document::parse(include_bytes!("../../../../assets/models/aurora-3d.glb"), |_| {
                                 Err(aurora_assets::AssetError::invalid("bundled model must be self-contained"))
                             })?;
-                        let skeleton = aurora_assets::Skeleton::parse(include_bytes!("../../assets/character/avatar_skeleton.xml"))?;
+                        let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml())?;
                         let scene = aurora_assets::import_mesh::gltf::parse(&doc, &skeleton)?;
                         let mut parts = Vec::new();
                         // The GLB's front faces -Y. Present the emblem near face-on

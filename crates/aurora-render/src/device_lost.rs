@@ -14,7 +14,7 @@
 //! session is not reported as a Rust panic (aurora-viewer logging.rs).
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,8 +23,8 @@ thread_local! {
 }
 
 /// True while [`poll_guarded`] waits on this thread: a panic now whose
-/// message is the loss ([`is_loss_panic`]) is wgpu's answer to a device
-/// lost during the wait, caught there.
+/// message is the loss ([`is_poll_loss_panic`]) is wgpu's answer to a
+/// device lost during the wait, caught there.
 pub fn in_guarded_poll() -> bool {
     GUARDED.with(Cell::get)
 }
@@ -35,6 +35,16 @@ pub fn in_guarded_poll() -> bool {
 pub fn is_loss_panic(message: &str) -> bool {
     let message = message.to_ascii_lowercase();
     message.contains("device is lost") || message.contains("device lost")
+}
+
+/// wgpu's panic for a wait that found the device lost: the loss itself
+/// ([`is_loss_panic`]), or the wait running out of memory, which wgpu-core
+/// reports after losing the device (`Device::maintain` takes every error of
+/// the fence through `handle_hal_error`, which loses the device on out of
+/// memory too) and `Device::poll` then panics on ("Not enough memory
+/// left."). Any other panic during a guarded wait is a bug.
+pub fn is_poll_loss_panic(message: &str) -> bool {
+    is_loss_panic(message) || (message.starts_with("Error in Device::poll:") && message.contains("Not enough memory left."))
 }
 
 /// `device.poll`, `None` when wgpu found the device lost during it
@@ -67,7 +77,7 @@ fn guarded<T>(wait: impl FnOnce() -> T) -> Option<T> {
                 .downcast_ref::<String>()
                 .map(String::as_str)
                 .or_else(|| payload.downcast_ref::<&str>().copied());
-            if message.is_some_and(is_loss_panic) {
+            if message.is_some_and(is_poll_loss_panic) {
                 None
             } else {
                 std::panic::resume_unwind(payload)
@@ -119,7 +129,11 @@ pub fn start_guarded<T>(start: impl FnOnce() -> T) -> Result<T, String> {
             .cloned()
             .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()));
         match message {
-            Some(message) if is_start_loss_panic(&message) => message,
+            Some(message) if is_start_loss_panic(&message) => {
+                // the run goes on: a VR step this start left is over
+                crate::start_progress::vr_step_over();
+                message
+            }
             _ => std::panic::resume_unwind(payload),
         }
     })
@@ -190,12 +204,57 @@ pub(crate) fn drop_guarded(lost: bool, drop: impl FnOnce()) {
     }
 }
 
+thread_local! {
+    /// The loss flag of the device whose interface [`ui_upload_guarded`] is
+    /// uploading on this thread, while it does.
+    static UI_UPLOAD: std::cell::RefCell<Option<Arc<AtomicBool>>> = const { std::cell::RefCell::new(None) };
+}
+
+/// True while [`ui_upload_guarded`] uploads an interface on this thread and
+/// its device is lost: the panic hook leaves a panic now to it (aurora-viewer
+/// logging.rs). wgpu-core loses the device inside the call that finds the
+/// loss (`handle_hal_error` → `Device::lose`, which runs the device-lost
+/// callback on that thread, wgpu 30), so the flag is set before egui-wgpu
+/// panics on the staging buffer it was refused.
+pub fn in_guarded_ui_upload() -> bool {
+    UI_UPLOAD.with(|u| u.borrow().as_ref().is_some_and(|lost| lost.load(Ordering::Acquire)))
+}
+
+/// egui-wgpu's `update_buffers` for one interface, its panic taken as the
+/// loss when the device is lost by then (`None`: nothing uploaded, the
+/// frame draws no interface). Its staging writes can be the first calls of
+/// a frame to find a loss that came after the frame's own checks: wgpu
+/// gives no buffer and egui-wgpu panics ("Failed to create staging
+/// buffer…", #3844, #4987, #5063). A panic with the device still working (a
+/// buffer refused by a full card) is not the loss and goes on, reported.
+pub(crate) fn ui_upload_guarded<T>(lost: &DeviceLost, upload: impl FnOnce() -> T) -> Option<T> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            UI_UPLOAD.with(|u| *u.borrow_mut() = None);
+        }
+    }
+    UI_UPLOAD.with(|u| *u.borrow_mut() = Some(lost.lost.clone()));
+    let _reset = Reset;
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(upload)) {
+        Ok(done) => Some(done),
+        Err(_) if lost.get() => {
+            log::error!("GPU device lost while the interface was uploaded: this frame goes without it");
+            None
+        }
+        Err(payload) => std::panic::resume_unwind(payload),
+    }
+}
+
 /// Shared between the device-lost callback, the main thread and the render
 /// thread.
 #[derive(Clone, Debug, Default)]
 pub struct DeviceLost {
     lost: Arc<AtomicBool>,
     work: Arc<Mutex<Work>>,
+    /// The renderer it belongs to, in the order they started
+    /// ([`DeviceLost::for_new_renderer`]).
+    generation: u64,
 }
 
 /// The GPU work the render thread last gave the device and the last it saw
@@ -225,28 +284,25 @@ pub struct Submission {
 /// driver's device-lost callback, a wait on the device that panicked, the
 /// start, the demo's simulated loss.
 const SEEN_BY: [&str; 5] = ["callback", "wait", "start", "demo", "other"];
-/// The first sighting (index in [`SEEN_BY`] + 1, 0 none), the reason wgpu
-/// gave (1 unknown, 2 other) and what its message is about ([`CAUSES`]).
-static FIRST_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-static REASON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-static CAUSE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The loss on record, one word: the first sighting (its index in
+/// [`SEEN_BY`] plus one, 0 none) in the low byte, the reason wgpu gave (1
+/// unknown, 2 other) in the next, what its message is about ([`CAUSES`]) in
+/// the third, and the renderer it is of, its generation, from bit 32. Each
+/// renderer starts
+/// with none ([`DeviceLost::for_new_renderer`]), and a renderer replaced
+/// since writes nothing here: its device can outlive it (a render thread
+/// left behind, a pipeline worker), and its loss coming late is not the
+/// running renderer's. One word, so that a start between the check of the
+/// generation and the write cannot let the replaced renderer's write in.
+static RECORD: AtomicU64 = AtomicU64::new(0);
+/// A device of this process was lost, the renderer it was of replaced
+/// since or not: never forgotten.
+static EVER_LOST: AtomicBool = AtomicBool::new(false);
 const CAUSES: [&str; 4] = ["device-lost", "out-of-memory", "timeout", "other"];
+const GENERATION_SHIFT: u32 = 32;
 
-/// A new renderer begins with no loss on record.
-pub(crate) fn forget_details() {
-    for a in [&FIRST_SEEN, &REASON, &CAUSE] {
-        a.store(0, Ordering::Relaxed);
-    }
-}
-
-/// The reason wgpu gave and the class of its message. The message itself is
-/// not kept: only the fixed word that its text matches.
-pub(crate) fn note_reason(reason: wgpu::DeviceLostReason, message: &str) {
-    REASON.store(
-        if matches!(reason, wgpu::DeviceLostReason::Unknown) { 1 } else { 2 },
-        Ordering::Relaxed,
-    );
-    CAUSE.store(cause_of(message), Ordering::Relaxed);
+fn generation_of(record: u64) -> u64 {
+    record >> GENERATION_SHIFT
 }
 
 fn cause_of(message: &str) -> u8 {
@@ -264,27 +320,65 @@ fn cause_of(message: &str) -> u8 {
 
 /// What is known of the loss: the reason, what the message is about and how
 /// it was first seen, all fixed words. None before any loss.
+/// Of the running renderer: a loss of a renderer replaced since is not.
 pub fn loss_details() -> Option<(&'static str, &'static str, &'static str)> {
-    let seen = SEEN_BY.get(usize::from(FIRST_SEEN.load(Ordering::Relaxed)).checked_sub(1)?)?;
-    let reason = match REASON.load(Ordering::Relaxed) {
+    let record = RECORD.load(Ordering::Relaxed);
+    let seen = SEEN_BY.get(((record & 0xff) as usize).checked_sub(1)?)?;
+    let reason = match (record >> 8) & 0xff {
         1 => "unknown",
         2 => "other",
         _ => "none",
     };
     let cause = CAUSES
-        .get(usize::from(CAUSE.load(Ordering::Relaxed)).wrapping_sub(1))
+        .get((((record >> 16) & 0xff) as usize).wrapping_sub(1))
         .copied()
         .unwrap_or("none");
     Some((reason, cause, seen))
 }
 
+/// A device was lost in this process, whichever renderer it was of,
+/// [`loss_details`]'s or one replaced since.
+pub fn ever_lost() -> bool {
+    EVER_LOST.load(Ordering::Relaxed)
+}
+
 impl DeviceLost {
+    /// The handle of a renderer that starts now: the loss on record was
+    /// another renderer's, and is forgotten.
+    pub(crate) fn for_new_renderer() -> Self {
+        let next = |record: u64| ((generation_of(record) + 1) & 0xffff_ffff) << GENERATION_SHIFT;
+        let (Ok(before) | Err(before)) = RECORD.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| Some(next(r)));
+        Self {
+            generation: generation_of(next(before)),
+            ..Self::default()
+        }
+    }
+
+    /// This handle's renderer is the running one, not one replaced since.
+    pub(crate) fn is_current(&self) -> bool {
+        generation_of(RECORD.load(Ordering::Relaxed)) == self.generation
+    }
+
     /// The loss, first seen by `by` (a word of [`SEEN_BY`]); the first
-    /// sighting stays.
+    /// sighting stays, and only the running renderer's is recorded.
     pub fn set_by(&self, by: &str) {
-        let index = SEEN_BY.iter().position(|w| *w == by).unwrap_or(SEEN_BY.len() - 1) as u8 + 1;
-        let _ = FIRST_SEEN.compare_exchange(0, index, Ordering::Relaxed, Ordering::Relaxed);
+        let index = SEEN_BY.iter().position(|w| *w == by).unwrap_or(SEEN_BY.len() - 1) as u64 + 1;
+        EVER_LOST.store(true, Ordering::Relaxed);
+        let _ = RECORD.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| {
+            (generation_of(r) == self.generation && r & 0xff == 0).then_some(r | index)
+        });
         self.lost.store(true, Ordering::Release);
+    }
+
+    /// The reason wgpu gave and the class of its message, for the running
+    /// renderer only. The message itself is not kept: only the fixed word
+    /// that its text matches.
+    pub(crate) fn note_reason(&self, reason: wgpu::DeviceLostReason, message: &str) {
+        let reason: u64 = if matches!(reason, wgpu::DeviceLostReason::Unknown) { 1 } else { 2 };
+        let cause = u64::from(cause_of(message));
+        let _ = RECORD.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| {
+            (generation_of(r) == self.generation).then_some((r & !0xff_ff00) | reason << 8 | cause << 16)
+        });
     }
 
     pub fn get(&self) -> bool {
@@ -302,6 +396,14 @@ impl DeviceLost {
         let submission = Submission { token: w.count, frame };
         w.submitted = Some((submission, Instant::now()));
         submission
+    }
+
+    /// The frame of the latest submission noted (0 before any): work
+    /// submitted between frames, outside a frame's own path (DLSS's
+    /// feature and its first clear, dlss.rs), is noted under the frame it
+    /// follows, so that it shows in the line of a loss too.
+    pub fn last_frame(&self) -> u64 {
+        self.work.lock().ok().and_then(|w| w.submitted.map(|(s, _)| s.frame)).unwrap_or(0)
     }
 
     /// The GPU finished `submission` (`on_submitted_work_done`).
@@ -532,6 +634,22 @@ pub(crate) fn demo_frame_of(demo: bool, var: Option<&str>, renderer: usize) -> O
     var?.split(',').nth(renderer)?.trim().parse().ok()
 }
 
+/// `AURORA_DEMO_GPU_LOST_UPLOAD=<frame>`, with `AURORA_DEMO` only: at that
+/// frame (once in the run), render_view's interface upload loses the device
+/// itself, right before egui-wgpu's `update_buffers`, after every check of
+/// the frame (#5091: the loss its checks cannot see).
+pub(crate) fn demo_upload_loss(frame: u64) -> bool {
+    static AT: std::sync::LazyLock<Option<u64>> = std::sync::LazyLock::new(|| {
+        demo_frame(
+            std::env::var_os("AURORA_DEMO").is_some(),
+            std::env::var("AURORA_DEMO_GPU_LOST_UPLOAD").ok().as_deref(),
+        )
+    });
+    // once in the run: the frames count again from each new renderer
+    static DONE: AtomicBool = AtomicBool::new(false);
+    *AT == Some(frame) && !DONE.swap(true, Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -540,9 +658,51 @@ mod tests {
     /// test runner runs them in parallel.
     static DETAILS: std::sync::Mutex<()> = std::sync::Mutex::new(());
     /// The tests that panic, or swap the process's panic hook to watch one,
-    /// take turns: the hook is the process's, and a panic on another
-    /// test's thread would reach it.
+    /// take turns: the hook is the process's.
     static PANICS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    /// Runs `body` with `watch` as the panic hook for the panics of this
+    /// thread alone. A test elsewhere in the binary that panics on purpose
+    /// on a thread of its own, without [`PANICS`] (dlss.rs's poisoned lock),
+    /// reaches the hook too: its panic goes to the hook in place before, as
+    /// without this one, instead of being taken for this test's (the flaky
+    /// "the hook knew the panic was the guarded drop's" on macOS).
+    fn watching_panics<T>(watch: impl Fn(&std::panic::PanicHookInfo<'_>) + Send + Sync + 'static, body: impl FnOnce() -> T) -> T {
+        let me = std::thread::current().id();
+        let before = Arc::new(std::panic::take_hook());
+        let others = Arc::clone(&before);
+        std::panic::set_hook(Box::new(move |info| {
+            if std::thread::current().id() == me {
+                watch(info)
+            } else {
+                others(info)
+            }
+        }));
+        let done = body();
+        // drops this hook, and with it `others`
+        drop(std::panic::take_hook());
+        std::panic::set_hook(Arc::into_inner(before).expect("the hook held the only other reference"));
+        done
+    }
+
+    /// A panic on another thread while a test watches its own goes past the
+    /// watch: it can neither clear nor set what the test records.
+    #[test]
+    fn a_panic_on_another_thread_does_not_reach_the_watch() {
+        let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
+        static SEEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        watching_panics(
+            |_| {
+                SEEN.fetch_add(1, Ordering::Relaxed);
+            },
+            || {
+                let other = std::thread::spawn(|| panic!("another test's thread"));
+                assert!(other.join().is_err());
+                assert!(std::panic::catch_unwind(|| panic!("this test's")).is_err());
+            },
+        );
+        assert_eq!(SEEN.load(Ordering::Relaxed), 1, "only this thread's panic was watched");
+    }
 
     #[test]
     fn a_panic_while_starting_comes_back_as_its_message() {
@@ -577,18 +737,20 @@ mod tests {
             }
         }
         let owned = Owned(dropped.clone());
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|info| {
-            SEEN.store(
-                in_guarded_drop() && info.payload_as_str().is_some_and(is_drop_loss_panic),
-                Ordering::Relaxed,
-            )
-        }));
-        drop_guarded(true, move || {
-            let _owned = owned;
-            panic!("Unexpected error while waiting for queue idle on drop: {:?}", "Unexpected")
-        });
-        std::panic::set_hook(before);
+        watching_panics(
+            |info| {
+                SEEN.store(
+                    in_guarded_drop() && info.payload_as_str().is_some_and(is_drop_loss_panic),
+                    Ordering::Relaxed,
+                )
+            },
+            || {
+                drop_guarded(true, move || {
+                    let _owned = owned;
+                    panic!("Unexpected error while waiting for queue idle on drop: {:?}", "Unexpected")
+                })
+            },
+        );
         assert!(SEEN.load(Ordering::Relaxed), "the hook knew the panic was the guarded drop's");
         assert!(dropped.load(Ordering::Relaxed), "what the drop held is dropped while it unwinds");
         assert!(!in_guarded_drop(), "the guard is reset after the panic");
@@ -601,15 +763,20 @@ mod tests {
     #[test]
     fn another_panic_dropping_a_renderer_goes_on() {
         let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let not_lost = std::panic::catch_unwind(|| {
-            drop_guarded(false, || {
-                panic!("Unexpected error while waiting for queue idle on drop: Unexpected")
-            })
-        });
-        let bug = std::panic::catch_unwind(|| drop_guarded(true, || panic!("index out of bounds")));
-        std::panic::set_hook(before);
+        let (not_lost, bug) = watching_panics(
+            |_| {},
+            || {
+                let not_lost = std::panic::catch_unwind(|| {
+                    drop_guarded(false, || {
+                        panic!("Unexpected error while waiting for queue idle on drop: Unexpected")
+                    })
+                });
+                (
+                    not_lost,
+                    std::panic::catch_unwind(|| drop_guarded(true, || panic!("index out of bounds"))),
+                )
+            },
+        );
         assert!(not_lost.is_err(), "a device not lost is not guarded");
         let payload = bug.expect_err("not taken as the loss");
         assert_eq!(payload.downcast_ref::<&str>(), Some(&"index out of bounds"));
@@ -672,10 +839,9 @@ mod tests {
     #[test]
     fn the_first_sighting_and_the_class_of_the_message_are_kept() {
         let _turn = DETAILS.lock().unwrap_or_else(|e| e.into_inner());
-        forget_details();
+        let lost = DeviceLost::for_new_renderer();
         assert_eq!(loss_details(), None);
-        let lost = DeviceLost::default();
-        note_reason(
+        lost.note_reason(
             wgpu::DeviceLostReason::Unknown,
             "Parent device is lost: ERROR_DEVICE_LOST at /home/someone",
         );
@@ -684,7 +850,37 @@ mod tests {
         assert_eq!(loss_details(), Some(("unknown", "device-lost", "callback")));
         assert_eq!(cause_of("vk out of memory"), 2);
         assert_eq!(cause_of("something else"), 4);
-        forget_details();
+        let _next = DeviceLost::for_new_renderer();
+        assert_eq!(loss_details(), None);
+    }
+
+    /// A replaced renderer's device can outlive it (a render thread left
+    /// behind, a pipeline worker): its loss coming late leaves the running
+    /// renderer's record alone, and is still a loss of the process.
+    #[test]
+    fn a_replaced_renderer_s_late_loss_is_not_the_running_one_s() {
+        let _turn = DETAILS.lock().unwrap_or_else(|e| e.into_inner());
+        // the tests that lose a device all hold `DETAILS`: the mark starts
+        // clear here, so the replaced renderer's loss must set it
+        EVER_LOST.store(false, Ordering::Relaxed);
+        let old = DeviceLost::for_new_renderer();
+        let new = DeviceLost::for_new_renderer();
+        assert!(new.is_current() && !old.is_current());
+        assert_eq!(loss_details(), None);
+        assert!(!ever_lost());
+        old.note_reason(wgpu::DeviceLostReason::Unknown, "device lost");
+        old.set_by("callback");
+        assert!(old.get() && !new.get());
+        assert_eq!(loss_details(), None);
+        assert!(ever_lost());
+        // the running renderer's own loss is recorded as before, with its
+        // reason and cause
+        new.note_reason(wgpu::DeviceLostReason::Unknown, "Device lost: timed out");
+        new.set_by("wait");
+        assert_eq!(loss_details(), Some(("unknown", "timeout", "wait")));
+        let _next = DeviceLost::for_new_renderer();
+        assert_eq!(loss_details(), None);
+        assert!(ever_lost());
     }
 
     /// wgpu's panic for a device lost during a wait (`handle_error_fatal`)
@@ -694,22 +890,77 @@ mod tests {
     fn a_panic_during_a_guarded_wait_is_the_loss() {
         let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
         static SEEN: AtomicBool = AtomicBool::new(false);
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| SEEN.store(in_guarded_poll(), Ordering::Relaxed)));
-        let lost: Option<u32> = guarded(|| panic!("Device::poll: Validation Error: Parent device is lost"));
-        std::panic::set_hook(before);
+        let lost: Option<u32> = watching_panics(
+            |_| SEEN.store(in_guarded_poll(), Ordering::Relaxed),
+            || guarded(|| panic!("Device::poll: Validation Error: Parent device is lost")),
+        );
         assert_eq!(lost, None);
         assert!(SEEN.load(Ordering::Relaxed), "the hook knew the panic was the guarded wait's");
         assert!(!in_guarded_poll(), "the guard is reset after the panic");
         assert_eq!(guarded(|| 7), Some(7));
         assert!(!in_guarded_poll());
         // any other panic is not the loss: it goes on
-        let before = std::panic::take_hook();
-        std::panic::set_hook(Box::new(|_| {}));
-        let bug = std::panic::catch_unwind(|| guarded(|| -> u32 { panic!("index out of bounds") }));
-        std::panic::set_hook(before);
+        let bug = watching_panics(
+            |_| {},
+            || std::panic::catch_unwind(|| guarded(|| -> u32 { panic!("index out of bounds") })),
+        );
         assert!(bug.is_err());
         assert!(!in_guarded_poll());
+    }
+
+    /// A wait that ran out of memory lost the device in wgpu-core before
+    /// `Device::poll` panicked on it: the guard takes it as the loss, and
+    /// takes no other out-of-memory panic.
+    #[test]
+    fn an_out_of_memory_wait_is_the_loss() {
+        let oom = "Error in Device::poll: Validation Error\n\nCaused by:\n  Not enough memory left.\n";
+        assert!(is_poll_loss_panic(oom));
+        assert!(is_poll_loss_panic(
+            "Error in Device::poll: Validation Error\n\nCaused by:\n  Parent device is lost\n"
+        ));
+        assert!(!is_poll_loss_panic(
+            "Error in Queue::submit: Validation Error\n\nCaused by:\n  Not enough memory left.\n"
+        ));
+        assert!(!is_poll_loss_panic("index out of bounds"));
+        let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
+        let lost: Option<u32> = watching_panics(|_| {}, || guarded(|| panic!("{oom}")));
+        assert_eq!(lost, None);
+        assert!(!in_guarded_poll());
+    }
+
+    /// #5091: egui-wgpu's panic on a staging buffer the lost device refused
+    /// is the loss: the hook sees the guard and the lost device, the caller
+    /// gets nothing; the guard is off afterwards. With the device working,
+    /// the same panic goes on, and the hook does not stand aside for it.
+    #[test]
+    fn a_panic_uploading_the_interface_of_a_lost_device_is_the_loss() {
+        let _turn = PANICS.lock().unwrap_or_else(|e| e.into_inner());
+        static SEEN: AtomicBool = AtomicBool::new(false);
+        let lost = DeviceLost::default();
+        let skipped: Option<u32> = watching_panics(
+            |_| SEEN.store(in_guarded_ui_upload(), Ordering::Relaxed),
+            || {
+                ui_upload_guarded(&lost, || {
+                    // as wgpu does: the loss marked first, then egui-wgpu panics
+                    lost.lost.store(true, Ordering::Release);
+                    panic!("Failed to create staging buffer for index data. Index count: 26523.")
+                })
+            },
+        );
+        assert_eq!(skipped, None);
+        assert!(SEEN.load(Ordering::Relaxed), "the hook knew the panic was the lost device's");
+        assert!(!in_guarded_ui_upload(), "the guard is reset after the panic");
+        // the device working: the panic goes on, the hook does not stand aside
+        let working = DeviceLost::default();
+        assert_eq!(ui_upload_guarded(&working, || 7), Some(7));
+        SEEN.store(true, Ordering::Relaxed);
+        let bug = watching_panics(
+            |_| SEEN.store(in_guarded_ui_upload(), Ordering::Relaxed),
+            || std::panic::catch_unwind(|| ui_upload_guarded(&working, || -> u32 { panic!("Failed to create staging buffer") })),
+        );
+        assert!(bug.is_err());
+        assert!(!SEEN.load(Ordering::Relaxed), "a panic with the device working is reported");
+        assert!(!in_guarded_ui_upload());
     }
 
     /// The line of the loss tells a hang (the last frame not finished after
