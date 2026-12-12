@@ -32,6 +32,7 @@
 //! `AURORA_SOFT_SHADOWS=0|1|alt` overrides the setting for a comparison;
 //! `alt` switches every second.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::Mat4;
@@ -312,7 +313,7 @@ impl SoftShadows {
     const COPY_OUT: wgpu::TextureUsages = wgpu::TextureUsages::empty();
 
     pub(crate) fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("soft shadows"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/soft_shadows.wgsl").into()),
         });

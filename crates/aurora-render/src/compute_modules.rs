@@ -1,0 +1,609 @@
+//! The shader modules of the compute passes, whose loops run as written on
+//! Apple GPUs.
+//!
+//! wgpu writes a counter into every loop of a shader it checks
+//! (`ShaderRuntimeChecks::force_loop_bounding`): an infinite loop is
+//! undefined behaviour for the compilers behind it, and the counter ends
+//! one after 2^64 passes. In Metal's language it is a pair of integers
+//! counted down and tested at each pass of each loop, which Apple's
+//! compiler keeps in the loops it would otherwise have unrolled. On an M5
+//! Pro (Metal System Trace, the pass's GPU time in a frame, with the
+//! counter then without): contact shadows 2.0 ms then 1.7, ambient
+//! occlusion 1.6 then 1.4, the traced lamps' denoiser 2.6 then 2.3; the
+//! whole frame 36.0 ms then 34.6 with everything traced.
+//!
+//! - **Compute only.** Left out of the draws' shaders too (a wgpu changed
+//!   for the measure), the forward ones got slower: the Low level's scene
+//!   pass 5.5 ms then 6.3. A module with a vertex or a fragment stage keeps
+//!   `create_shader_module`.
+//! - **Metal only**: nothing was measured elsewhere, and the counters stay.
+//! - **Every loop of the crate's shaders ends**, which is what leaving the
+//!   counter out asks: a test reads them all ([`tests`],
+//!   `every_loop_of_the_shaders_ends`). A new loop that is not a plain
+//!   counted one is listed there with why it ends.
+//! - `AURORA_SHADER_LOOPS=bounded` keeps the counters, to compare.
+
+use std::sync::OnceLock;
+
+/// The compute passes' shader modules ([the module's documentation](self)).
+pub(crate) trait ComputeModules {
+    /// The module of a compute pass, from a source of this crate. Its loops
+    /// run as written on Metal when all its entry points are compute ones
+    /// ([`compute_only`]); a source with a vertex or a fragment stage is
+    /// `create_shader_module`'s, and is made as there with a warning.
+    fn create_compute_module(&self, desc: wgpu::ShaderModuleDescriptor<'_>) -> wgpu::ShaderModule;
+}
+
+impl ComputeModules for wgpu::Device {
+    fn create_compute_module(&self, desc: wgpu::ShaderModuleDescriptor<'_>) -> wgpu::ShaderModule {
+        static ASKED: OnceLock<Option<String>> = OnceLock::new();
+        let asked = ASKED.get_or_init(|| std::env::var("AURORA_SHADER_LOOPS").ok());
+        let compute = matches!(&desc.source, wgpu::ShaderSource::Wgsl(wgsl) if compute_only(wgsl));
+        if !compute {
+            log::warn!(
+                "shader module {:?} is not a compute one: made with its loops counted",
+                desc.label.unwrap_or_default()
+            );
+        }
+        if !compute || counted(self.adapter_info().backend, asked.as_deref()) {
+            return self.create_shader_module(desc);
+        }
+        let checks = wgpu::ShaderRuntimeChecks {
+            force_loop_bounding: false,
+            ..wgpu::ShaderRuntimeChecks::checked()
+        };
+        // SAFETY: of wgpu's checks only the loops' counter is left out, which
+        // asks that no loop of the shader be infinite. The sources are this
+        // crate's own, and every loop of them ends: the test
+        // `every_loop_of_the_shaders_ends` reads each one.
+        unsafe { self.create_shader_module_trusted(desc, checks) }
+    }
+}
+
+/// Whether the loops of a compute module keep wgpu's counter on `backend`;
+/// `asked` is `AURORA_SHADER_LOOPS`.
+fn counted(backend: wgpu::Backend, asked: Option<&str>) -> bool {
+    backend != wgpu::Backend::Metal || asked.is_some_and(|asked| asked.trim().eq_ignore_ascii_case("bounded"))
+}
+
+/// Whether the WGSL `source` has compute entry points and no other.
+fn compute_only(source: &str) -> bool {
+    let has = |stage: &str| {
+        source
+            .lines()
+            .any(|line| line.split("//").next().is_some_and(|code| code.contains(stage)))
+    };
+    has("@compute") && !has("@vertex") && !has("@fragment")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    #[test]
+    fn only_metal_leaves_the_loops_counter_out() {
+        assert!(!counted(wgpu::Backend::Metal, None));
+        assert!(!counted(wgpu::Backend::Metal, Some("")));
+        assert!(counted(wgpu::Backend::Metal, Some("bounded")));
+        assert!(counted(wgpu::Backend::Metal, Some(" Bounded ")));
+        for backend in [wgpu::Backend::Vulkan, wgpu::Backend::Dx12, wgpu::Backend::Gl] {
+            assert!(counted(backend, None), "{backend:?}");
+        }
+    }
+
+    #[test]
+    fn a_source_is_a_compute_one_by_its_entry_points() {
+        assert!(compute_only("@compute @workgroup_size(8, 8)\nfn cs() {}"));
+        assert!(compute_only(
+            "// drawn by a @fragment stage elsewhere\n@compute @workgroup_size(1) fn cs() {}"
+        ));
+        assert!(!compute_only("@compute @workgroup_size(1) fn cs() {}\n@fragment fn fs() {}"));
+        assert!(!compute_only("@vertex fn vs() {}\n@fragment fn fs() {}"));
+        assert!(!compute_only("fn helper() {}"));
+    }
+
+    /// Counted loops, a walk over a word's bits and a `loop` with its own
+    /// way out give what they compute, from a module made here.
+    #[test]
+    fn a_compute_modules_loops_give_what_they_compute_gpu() {
+        use crate::pipeline_cache::CachedPipelines;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::BACKENDS,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        const SOURCE: &str = "
+            @group(0) @binding(0) var<storage, read_write> out: array<u32, 4>;
+            @compute @workgroup_size(1)
+            fn cs() {
+                var sum = 0u;
+                for (var i = 0u; i < 100u; i++) {
+                    if (i == 50u) { continue; }
+                    sum += i;
+                }
+                var ones = 0u;
+                var bits = 0xb5u;
+                for (; bits != 0u; bits &= bits - 1u) { ones++; }
+                var steps = 0u;
+                loop {
+                    if (steps >= 7u) { break; }
+                    steps++;
+                }
+                var grid = 0u;
+                for (var y = -1; y <= 1; y++) {
+                    for (var x = -1; x <= 1; x++) { grid += u32((x + 2) * (y + 2)); }
+                }
+                out[0] = sum;
+                out[1] = ones;
+                out[2] = steps;
+                out[3] = grid;
+            }";
+        assert!(compute_only(SOURCE));
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
+            label: Some("loops"),
+            source: wgpu::ShaderSource::Wgsl(SOURCE.into()),
+        });
+        let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+            label: Some("loops"),
+            layout: None,
+            module: &module,
+            entry_point: Some("cs"),
+            compilation_options: Default::default(),
+            cache: None,
+        });
+        const BYTES: u64 = 16;
+        let out = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("loops out"),
+            size: BYTES,
+            usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC,
+            mapped_at_creation: false,
+        });
+        let read = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("loops readback"),
+            size: crate::readback::readback_size(BYTES),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("loops"),
+            layout: &pipeline.get_bind_group_layout(0),
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: out.as_entire_binding(),
+            }],
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.dispatch_workgroups(1, 1, 1);
+        }
+        encoder.copy_buffer_to_buffer(&out, 0, &read, 0, BYTES);
+        queue.submit([encoder.finish()]);
+        read.map_async(wgpu::MapMode::Read, ..BYTES, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+        let got = crate::readback::u32_array::<4>(&read.get_mapped_range(..BYTES).expect("mapped"));
+        assert_eq!(got, [4900, 5, 7, 36]);
+    }
+
+    /// A shader file whose entry points are all compute ones is not handed
+    /// to `create_shader_module` as it is: its loops would keep the counter.
+    /// (A source put together by a function is not seen here.)
+    #[test]
+    fn a_compute_shader_file_goes_through_create_compute_module() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut found = Vec::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("source folder").filter_map(Result::ok) {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|e| e != "rs") || path.file_name().is_some_and(|n| n == "compute_modules.rs") {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).expect("source file");
+                let lines: Vec<&str> = text.lines().collect();
+                for (n, line) in lines.iter().enumerate() {
+                    if !line.contains(".create_shader_module(") {
+                        continue;
+                    }
+                    // the descriptor's own lines: up to the call's end
+                    let named: Vec<&str> = lines[n..]
+                        .iter()
+                        .take(8)
+                        .take_while(|l| !l.trim_start().starts_with("});"))
+                        .filter_map(|l| l.split("include_str!(\"").nth(1)?.split('"').next())
+                        .collect();
+                    let folder = path.parent().expect("a file's folder");
+                    let compute = !named.is_empty()
+                        && named.iter().all(|file| {
+                            std::fs::read_to_string(folder.join(file))
+                                .is_ok_and(|wgsl| !wgsl.contains("@vertex") && !wgsl.contains("@fragment"))
+                        })
+                        && named
+                            .iter()
+                            .any(|file| std::fs::read_to_string(folder.join(file)).is_ok_and(|wgsl| compute_only(&wgsl)));
+                    if compute {
+                        found.push(format!("{}:{}", path.display(), n + 1));
+                    }
+                }
+            }
+        }
+        assert!(found.is_empty(), "use create_compute_module (compute_modules.rs): {found:#?}");
+    }
+
+    /// A loop of a shader source: its line, its header (up to the brace)
+    /// and its body.
+    struct Loop {
+        line: usize,
+        header: String,
+        body: String,
+    }
+
+    /// The loops of the WGSL `text`, comments left out.
+    fn loops(text: &str) -> Vec<Loop> {
+        let lines: Vec<&str> = text.lines().map(|l| l.split("//").next().unwrap_or("")).collect();
+        let mut found = Vec::new();
+        for (n, line) in lines.iter().enumerate() {
+            let mut starts: Vec<usize> = ["for (", "for(", "while (", "while(", "loop {", "loop{"]
+                .iter()
+                .flat_map(|k| line.match_indices(k).map(|(at, _)| at))
+                // a word of its own: not the end of a name
+                .filter(|&at| !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
+                .collect();
+            starts.sort_unstable();
+            for at in starts {
+                let rest: String = std::iter::once(&line[at..])
+                    .chain(lines[n + 1..].iter().copied())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                // the header ends at the first brace outside its parentheses
+                let mut depth = 0i32;
+                let Some(open) = rest.char_indices().find_map(|(i, c)| {
+                    match c {
+                        '(' => depth += 1,
+                        ')' => depth -= 1,
+                        '{' if depth == 0 => return Some(i),
+                        _ => {}
+                    }
+                    None
+                }) else {
+                    continue;
+                };
+                let mut depth = 0i32;
+                let close = rest[open..]
+                    .char_indices()
+                    .find_map(|(i, c)| {
+                        match c {
+                            '{' => depth += 1,
+                            '}' => depth -= 1,
+                            _ => {}
+                        }
+                        (depth == 0).then_some(open + i)
+                    })
+                    .unwrap_or(rest.len());
+                let header = rest[..open].split_whitespace().collect::<Vec<_>>().join(" ");
+                found.push(Loop {
+                    line: n + 1,
+                    // (written without the space in a few places)
+                    header: match header.split_once('(') {
+                        Some((word, rest)) if !word.ends_with(' ') => format!("{word} ({rest}"),
+                        _ => header,
+                    },
+                    body: rest[open..close].to_owned(),
+                });
+            }
+        }
+        found
+    }
+
+    /// Whether `body` writes the variable `name`, or hands out a pointer to
+    /// it.
+    fn writes(body: &str, name: &str) -> bool {
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        body.match_indices(name).any(|(at, _)| {
+            let before = &body[..at];
+            let after = body[at + name.len()..].trim_start();
+            if before.ends_with(word) || before.ends_with('.') || after.starts_with(word) {
+                return false;
+            }
+            // (`&i`, where `a && i` and `a & i` are written with spaces)
+            before.ends_with('&')
+                || ["++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=", "<<=", ">>="]
+                    .iter()
+                    .any(|op| after.starts_with(op))
+                || (after.starts_with('=') && !after.starts_with("=="))
+        })
+    }
+
+    /// Whether a loop ends by its form alone: a ray query's walk, or a
+    /// count upwards, `for (var i = …; i < …; i++)` (or `<=`, or `+=` a
+    /// number), whose body leaves `i` alone. (Its bound is never the
+    /// largest number of its type: they count texels, lights and steps.)
+    fn ends_by_its_form(l: &Loop) -> bool {
+        if l.header.starts_with("while (rayQueryProceed(&") {
+            return true;
+        }
+        let Some(inner) = l.header.strip_prefix("for (").and_then(|h| h.strip_suffix(')')) else {
+            return false;
+        };
+        let parts: Vec<&str> = inner.split(';').map(str::trim).collect();
+        let [init, test, step] = parts[..] else {
+            return false;
+        };
+        let Some(name) = init.strip_prefix("var ").and_then(|v| v.split([' ', ':', '=']).next()) else {
+            return false;
+        };
+        let counts_up = test
+            .strip_prefix(name)
+            .map(str::trim_start)
+            .is_some_and(|t| t.starts_with('<') && !t.starts_with("<<"));
+        let steps_up = step.strip_prefix(name).map(str::trim).is_some_and(|s| {
+            s == "++"
+                || s.strip_prefix("+=").map(str::trim).is_some_and(|by| {
+                    let digits = by.trim_end_matches(['u', 'i']);
+                    !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && digits.chars().any(|c| c != '0')
+                })
+        });
+        !name.is_empty() && counts_up && steps_up && !writes(&l.body, name)
+    }
+
+    #[test]
+    fn a_loops_form_says_whether_it_ends() {
+        let ends = |wgsl: &str| {
+            let found = loops(wgsl);
+            assert_eq!(found.len(), 1, "{wgsl}");
+            ends_by_its_form(&found[0])
+        };
+        assert!(ends("for (var i = 0u; i < n; i++) { sum += a[i]; }"));
+        assert!(ends("for (var y = -3; y <= 3; y += 2) {\n    for_each(y); // i++\n}"));
+        assert!(ends("for (var i: u32 = 0u; i < min(n, 8u); i++) { if (i == 3u) { continue; } }"));
+        assert!(ends("while (rayQueryProceed(&rq)) { rayQueryConfirmIntersection(&rq); }"));
+        // the counter is written, stepped by nothing or by a variable, or
+        // counted down; or the loop is not a count at all
+        assert!(!ends("for (var i = 0u; i < n; i++) { i = 0u; }"));
+        assert!(!ends("for (var i = 0u; i < n; i++) { step(&i); }"));
+        assert!(!ends("for (var i = 0u; i < n; i += 0u) { }"));
+        assert!(!ends("for (var s = a; s <= b; s += by) { }"));
+        assert!(!ends("for (var i = n; i >= 0u; i--) { }"));
+        assert!(!ends("for (var i = 0u; i < n; j++) { }"));
+        assert!(!ends("for (; boxes != 0u; boxes &= boxes - 1u) { }"));
+        assert!(!ends("while (hi - lo > 1u) { lo = hi; }"));
+        assert!(!ends("loop { if (done()) { break; } }"));
+        // a test of the counter is no write, and the short form is read
+        assert!(ends("for (var i = 0u; i < n; i++) { if (a && i != 0u && i == b) { continue; } }"));
+        assert!(ends("for(var c=0;c<3;c++){ s+=v[c]; }"));
+        // two loops, the inner one in the outer one's body
+        let nested = loops("for (var y = 0; y < 2; y++) {\n    for (var x = 0; x < 2; x++) { x = 0; }\n}");
+        assert_eq!(nested.len(), 2);
+        assert!(ends_by_its_form(&nested[0]) && !ends_by_its_form(&nested[1]));
+        assert_eq!((nested[0].line, nested[1].line), (1, 2));
+        let line = loops("for (var y = 0; y < 2; y++) { for (var x = 0; x < 2; x++) { x = 0; } }");
+        assert_eq!(line.len(), 2);
+        assert!(ends_by_its_form(&line[0]) && !ends_by_its_form(&line[1]));
+    }
+
+    /// The loops that end for a reason their form does not show: the file,
+    /// the header, how many of them the file has, and why they end.
+    const ENDING: &[(&str, &str, usize, &str)] = &[
+        (
+            "shaders/common.wgsl",
+            "for (; boxes != 0u; boxes &= boxes - 1u)",
+            1,
+            "each pass clears the lowest set bit of a 32-bit word",
+        ),
+        (
+            "shaders/common.wgsl",
+            "for (var held = probe_word(k, count, tiles, cell); held != 0u; held &= held - 1u)",
+            1,
+            "each pass clears the lowest set bit of a 32-bit word",
+        ),
+        (
+            "shaders/common.wgsl",
+            "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
+            3,
+            "`next_light` clears a bit of the walk's 64 at each call, and gives -1 once none is left",
+        ),
+        (
+            "shaders/common.wgsl",
+            "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
+            3,
+            "`next_light`, as above",
+        ),
+        (
+            "shaders/env.wgsl",
+            "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
+            2,
+            "`next_light` (common.wgsl), as there",
+        ),
+        (
+            "shaders/env.wgsl",
+            "while (j > 0 && zs[j - 1] > gn.z)",
+            1,
+            "an insertion sort's step: `j` goes down by one at each pass, to 0 at most",
+        ),
+        (
+            "shaders/object.wgsl",
+            "for (var i = next_light(&lights); i >= 0; i = next_light(&lights))",
+            1,
+            "`next_light` (common.wgsl), as there",
+        ),
+        (
+            "shaders/object.wgsl",
+            "for (var i = next_light(&spots); i >= 0; i = next_light(&spots))",
+            1,
+            "`next_light` (common.wgsl), as there",
+        ),
+        (
+            "shaders/object.wgsl",
+            "for (var b = have - 1u; b > want; b--)",
+            1,
+            "entered with `have > want`: `b` goes down by one to `want`",
+        ),
+        (
+            "shaders/object.wgsl",
+            "for (; at > 0u; at--)",
+            1,
+            "an insertion sort's step: `at` goes down by one at each pass, to 0 at most",
+        ),
+        (
+            "shaders/fog.wgsl",
+            "loop",
+            2,
+            "each leaves when `next_light` gives -1, which it does once the walk's 64 bits are cleared",
+        ),
+        (
+            "shaders/smaa.wgsl",
+            "loop",
+            6,
+            "SMAA's searches: the diagonal ones count their steps to `MAX_SEARCH_STEPS_DIAG`, the others move the \
+             coordinate two texels at each pass towards an end a fixed number of steps away",
+        ),
+        (
+            "shaders/looks.wgsl",
+            "while (min_v < 255u && cumulated[min_v] < min_c)",
+            1,
+            "`min_v` goes up by one at each pass, to 255 at most",
+        ),
+        (
+            "shaders/looks.wgsl",
+            "while (max_v > 0u && cumulated[max_v] > max_c)",
+            1,
+            "`max_v` goes down by one at each pass, to 0 at most",
+        ),
+        (
+            "shaders/gtao.wgsl",
+            "for (var shift = 5u; shift < 6u; shift--)",
+            1,
+            "six passes, 5 down to 0: the unsigned counter then wraps past 6",
+        ),
+        (
+            "shaders/cull.wgsl",
+            "for (var off = 1u; off < 256u; off <<= 1u)",
+            1,
+            "the offset doubles from 1: eight passes",
+        ),
+        (
+            "shaders/cull.wgsl",
+            "for (var off = 1u; off < 128u; off <<= 1u)",
+            1,
+            "the offset doubles from 1: seven passes",
+        ),
+        (
+            "shaders/exposure.wgsl",
+            "for (var n = 128u; n > 0u; n >>= 1u)",
+            1,
+            "the count halves from 128: eight passes",
+        ),
+        (
+            "shaders/water_ocean.wgsl",
+            "for (var len = 2u; len <= N; len = len << 1u)",
+            1,
+            "the length doubles from 2 to `N`, 256",
+        ),
+        (
+            "shaders/rt_pose.wgsl",
+            "while (hi - lo > 1u)",
+            1,
+            "a binary search: `mid` is strictly between the two, and one of them takes it",
+        ),
+        (
+            "shaders/rt_lights.wgsl",
+            "for (var i = next_light(&walk); i < MAX_LIGHTS; i = next_light(&walk))",
+            2,
+            "its `next_light` clears a bit of the set's 64 at each call, and gives `MAX_LIGHTS` once none is left",
+        ),
+        (
+            "shaders/rt_lights.wgsl",
+            "for (var i = next_light(&near); i < MAX_LIGHTS; i = next_light(&near))",
+            3,
+            "`next_light`, as above",
+        ),
+        (
+            "shaders/rt_lights.wgsl",
+            "for (; sent < samples; sent++)",
+            1,
+            "a count upwards whose body only sets `sent` to 2 as it leaves",
+        ),
+        (
+            "shaders/contact_shadows.wgsl",
+            "for (var i = SAMPLE_COUNT - 1; i >= 0; i--)",
+            1,
+            "a signed count down to 0",
+        ),
+        (
+            "shaders/frame_gen.wgsl",
+            "for (var s = step_scale; s <= break_dist && keep; s += step_scale)",
+            1,
+            "`step_scale` is a texel's length, above 0, and `break_dist` at most 0.71: a few thousand passes at most",
+        ),
+    ];
+
+    /// No loop of this crate's shaders is infinite, which
+    /// [`ComputeModules::create_compute_module`] relies on: each is a count
+    /// upwards or a ray query's walk ([`ends_by_its_form`]), or is listed in
+    /// [`ENDING`] with why it ends. The `.wgsl` files, and the loops written
+    /// in WGSL inside the Rust sources (a `for (var …` or `for (; …`).
+    #[test]
+    fn every_loop_of_the_shaders_ends() {
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut unknown = Vec::new();
+        let mut listed = vec![0usize; ENDING.len()];
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("source folder").filter_map(Result::ok) {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                // (this file's own tests write loops that do not end)
+                if path.file_name().is_some_and(|n| n == "compute_modules.rs") {
+                    continue;
+                }
+                let wgsl = path.extension().is_some_and(|e| e == "wgsl");
+                if !wgsl && path.extension().is_none_or(|e| e != "rs") {
+                    continue;
+                }
+                let name = path.strip_prefix(&src).expect("under src").to_string_lossy().replace('\\', "/");
+                let text = std::fs::read_to_string(&path).expect("source file");
+                for l in loops(&text) {
+                    if !wgsl && !(l.header.starts_with("for (var ") || l.header.starts_with("for (;")) {
+                        continue;
+                    }
+                    if ends_by_its_form(&l) {
+                        continue;
+                    }
+                    match ENDING.iter().position(|(file, header, ..)| *file == name && *header == l.header) {
+                        Some(i) => listed[i] += 1,
+                        None => unknown.push(format!("{name}:{}: {}", l.line, l.header)),
+                    }
+                }
+            }
+        }
+        assert!(
+            unknown.is_empty(),
+            "loops that are not a plain count upwards: check that each ends, then list it in ENDING with why: {unknown:#?}"
+        );
+        let other: Vec<_> = ENDING
+            .iter()
+            .zip(&listed)
+            .filter(|(e, seen)| e.2 != **seen)
+            .map(|(e, seen)| format!("{}: `{}` {} times, {seen} found", e.0, e.1, e.2))
+            .collect();
+        assert!(
+            other.is_empty(),
+            "ENDING no longer counts the shaders' loops (check a new one before counting it): {other:#?}"
+        );
+    }
+}

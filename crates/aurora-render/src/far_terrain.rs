@@ -8,6 +8,7 @@
 //! most of what is hidden is already covered (far_terrain.wgsl). It takes
 //! no part in the prepass, the shadows, the probes nor the picking passes.
 
+use crate::compute_modules::ComputeModules;
 use crate::far_objects::{Camera, FarModelDraw, FarObjects};
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
@@ -513,7 +514,7 @@ impl FarTerrain {
                 entry(4, S::COMPUTE, storage(false)),
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("far terrain cull"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/far_terrain_cull.wgsl").into()),
         });
