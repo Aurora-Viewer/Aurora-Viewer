@@ -6848,7 +6848,11 @@ both open states and the selection count. Capture at frame 620.
   after 2 s, then twice as long each time up to 30 s; the log says once
   `interface texture Managed(0) (<w>x<h>): out of video memory
   (AURORA_GPU_OOM), drawn without it until memory frees up`, then
-  `interface texture Managed(0): made again`. Before, egui-wgpu kept the
+  `interface texture Managed(0): made again`. A frame names at most three
+  refused textures and three made again, and counts the rest in one line
+  each (`<n> more interface textures refused in the same frame`): a full
+  memory refuses every image of a frame at once, hundreds with a window
+  of thumbnails. Before, egui-wgpu kept the
   refused texture, invalid, and every frame after it was refused at
   `Queue::submit` (#5550). With
   `AURORA_DEMO_GEOMETRY=700,60` and a value of 64,
