@@ -277,10 +277,43 @@ const FILES: &[(&str, &[u8])] = character_files![
     "avatar_eye.llm",
 ];
 
+/// Byte equality for const contexts (`str`'s `PartialEq` is not const yet).
+const fn bytes_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i < a.len() {
+        if a[i] != b[i] {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
 impl AvatarLibrary {
     /// One of the avatar definition files, by its name in `assets/character`.
     pub fn file(name: &str) -> Option<&'static [u8]> {
         FILES.iter().find(|(n, _)| *n == name).map(|(_, data)| *data)
+    }
+
+    /// `avatar_skeleton.xml`, from its one copy in [`FILES`]: the import
+    /// paths read it from here instead of including the file again (each
+    /// own `include_bytes!` put another copy in the binary; it was there
+    /// six times). Const, so the plug-in file tables can take their
+    /// skeleton entry from it; never inlined, so no other codegen unit
+    /// touches [`FILES`].
+    #[inline(never)]
+    pub const fn skeleton_xml() -> &'static [u8] {
+        let mut i = 0;
+        while i < FILES.len() {
+            if bytes_eq(FILES[i].0.as_bytes(), b"avatar_skeleton.xml") {
+                return FILES[i].1;
+            }
+            i += 1;
+        }
+        panic!("avatar_skeleton.xml is in FILES")
     }
 
     pub fn load() -> AvatarLibrary {

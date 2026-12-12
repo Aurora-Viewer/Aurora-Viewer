@@ -641,7 +641,7 @@ impl HistoryUi {
                 };
                 let seq = clock.first + row.line as u64;
                 super::line_menu::highlight(ui, menu, seq, line, p, |ui| {
-                    super::select::row(ui, seq, selection.of_row(seq), painted, |ui| {
+                    super::select::row_with_head(ui, seq, selection.of_row(seq), selection.covers_head(seq), painted, |ui| {
                         super::draw_line(ui, &mut env, line, row.look, mark.filter(|_| row.hit));
                     });
                 });

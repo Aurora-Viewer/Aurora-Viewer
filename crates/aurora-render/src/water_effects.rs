@@ -22,6 +22,14 @@ const _: () = assert!(crate::water_fft::OCEAN_N == SEA_GRID && OCEAN_ROW == 320)
 /// (`sea_diffs`, read by `water_fx_sea_diffs`).
 const SEA_DIFF_ROW: u32 = OCEAN_ROW + OCEAN_ROWS;
 const _: () = assert!(SEA_DIFF_ROW == 1472);
+/// Where the blurred copies of the spectrum's displacement start, under the
+/// sea grid's differences, and the rows they take (water_fft.rs
+/// `displacement_mips`, read by `water_fx_ocean_shape`).
+const OCEAN_MIP_ROW: u32 = SEA_DIFF_ROW + SEA_GRID as u32;
+const ALL_MIP_ROWS: u32 = (crate::water_fft::OCEAN_TILES.len() * crate::water_fft::OCEAN_MIP_ROWS) as u32;
+// (common.wgsl `water_fx_ocean_level` reads them at 1600 + 64 c, the copy
+// halved m times from column 128 - 2 (128 >> m), m up to 5)
+const _: () = assert!(OCEAN_MIP_ROW == 1600 && crate::water_fft::OCEAN_MIP_ROWS == 64 && crate::water_fft::OCEAN_MIPS == 5);
 pub const SEA_EXTENT: f32 = 512.0;
 const MAX_WATER_IMPULSES: usize = 192;
 // Three connected quads per sheet instance; ordinary droplets use the first
@@ -886,16 +894,14 @@ pub(crate) fn sim_source() -> std::borrow::Cow<'static, str> {
     crate::water_shader_source(&["water_sim.wgsl"], include_str!("shaders/water_sim.wgsl"))
 }
 
-/// The caustics' source (water_spectrum.wgsl, water_caustics.wgsl).
+/// The caustics' source (water_spectrum.wgsl, water_caustics.wgsl):
+/// built once from the spectrum's one copy (lib.rs) and the caustics
+/// file's, so neither is stored twice in the binary.
+static CAUSTICS_SOURCE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{}\n{}", crate::water_spectrum_wgsl(), include_str!("shaders/water_caustics.wgsl")));
+
 pub(crate) fn caustics_source() -> std::borrow::Cow<'static, str> {
-    crate::water_shader_source(
-        &["water_spectrum.wgsl", "water_caustics.wgsl"],
-        concat!(
-            include_str!("shaders/water_spectrum.wgsl"),
-            "\n",
-            include_str!("shaders/water_caustics.wgsl")
-        ),
-    )
+    crate::water_shader_source(&["water_spectrum.wgsl", "water_caustics.wgsl"], &CAUSTICS_SOURCE)
 }
 
 /// Tells the [`WaterGpu`]s apart: a resize makes a new one.
@@ -1172,11 +1178,12 @@ impl WaterGpu {
             // then the previous sea grid's, fading out, then the spectrum's
             // maps (water_fft.rs, OCEAN_N wide: per cascade its displacement,
             // its slopes, then its lingering foam), then the sea grid's
-            // differences (`sea_diffs`)
+            // differences (`sea_diffs`), then the displacement's blurred
+            // copies for the mesh (`displacement_mips`)
             size: if sea_rows {
                 wgpu::Extent3d {
                     width: SEA_GRID as u32,
-                    height: SEA_DIFF_ROW + SEA_GRID as u32,
+                    height: OCEAN_MIP_ROW + ALL_MIP_ROWS,
                     depth_or_array_layers: 1,
                 }
             } else {
@@ -1610,6 +1617,31 @@ impl WaterGpu {
                     depth_or_array_layers: 1,
                 },
             );
+            if ground.ocean.mips.len() == ALL_MIP_ROWS as usize * crate::water_fft::OCEAN_N {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.ground,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: OCEAN_MIP_ROW,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&ground.ocean.mips),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(crate::water_fft::OCEAN_N as u32 * 16),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width: crate::water_fft::OCEAN_N as u32,
+                        height: ALL_MIP_ROWS,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
         }
         self.particles = if flags & 0xc0 != 0 {
             // (whole events only: a cut through one drew part of a splash)
@@ -1769,9 +1801,9 @@ mod tests {
     fn the_shared_shader_gives_each_slot_to_one_resource() {
         let mut seen = std::collections::HashMap::new();
         let sources = [
-            ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
-            ("object.wgsl", include_str!("shaders/object.wgsl")),
+            ("common.wgsl", crate::common_wgsl()),
+            ("env.wgsl", crate::env_wgsl()),
+            ("object.wgsl", crate::object_wgsl()),
         ];
         for (file, source) in sources {
             for line in source.lines() {
@@ -2072,7 +2104,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
         let sea_buffer = crate::gpu_alloc::buffer_init(&device, "sea", bytemuck::bytes_of(&sea), wgpu::BufferUsages::UNIFORM);
         let source = format!(
             "{}\n{}",
-            include_str!("shaders/water_spectrum.wgsl"),
+            crate::water_spectrum_wgsl(),
             r#"
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
 @group(0) @binding(1) var<uniform> sea:WaterSea;

@@ -38,7 +38,7 @@ use crate::world::objects::ObjKey;
 use aurora_net::RegionHandle;
 use aurora_net::build::{BuildCmd, TransformUpdate};
 use egui::{Pos2, Stroke};
-use glam::{EulerRot, Quat, Vec3};
+use glam::{Quat, Vec3};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -788,9 +788,8 @@ impl Manip {
                     .and_then(|k| world.objects.index_of(k))
                     .and_then(|i| Scene::object_transform(world, i, now, 0))
                     .map(|(_, r, _)| r);
-                let (z, y, x) = r.unwrap_or(Quat::IDENTITY).to_euler(EulerRot::ZYX);
-                let deg = |v: f32| (v.to_degrees() / 0.05).round() * 0.05;
-                [deg(x), deg(y), deg(z)]
+                // LLManipRotate::render: LLQuaternion::getEulerAngles (#4890)
+                super::geom::euler_degrees_readout(r.unwrap_or(Quat::IDENTITY))
             }
             EditMode::Stretch | EditMode::Face | EditMode::Align => (f.bounds.half * 2.0).to_array(),
         };
@@ -2309,6 +2308,7 @@ mod object_snap_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use glam::EulerRot;
 
     #[test]
     fn shift_arrow_drag_copies_once_with_the_current_rez_group() {

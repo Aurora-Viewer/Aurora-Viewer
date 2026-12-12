@@ -2984,7 +2984,7 @@ mod tests {
     /// `texture_page_index` as common.wgsl defines it, with LF line endings
     /// (a Windows checkout has CRLF).
     fn page_helper() -> String {
-        let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+        let common = crate::common_wgsl().replace("\r\n", "\n");
         let start = common.find("fn texture_page_index(").expect("page helper in common.wgsl");
         let end = start + common[start..].find("\n}\n").expect("end of the page helper") + 2;
         common[start..end].to_owned()
@@ -3005,7 +3005,7 @@ mod tests {
 
     #[test]
     fn every_scene_page_lookup_uses_the_bound_page_helper() {
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         assert_eq!(common.matches("fn texture_page_index(").count(), 1);
         assert!(common.contains("let last_bound_page = max(tex_loc.page_count, 1u) - 1u;"));
         assert!(common.contains("return select(page, 0u, page > last_bound_page);"));
