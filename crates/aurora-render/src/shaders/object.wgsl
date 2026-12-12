@@ -1031,7 +1031,6 @@ fn hair_body_map_push(
     let p2 = m25[2].xyz;
     let p3 = m25[3].xyz;
     let p4 = vec3<f32>(m26[0].w, m26[1].w, m26[2].w);
-    let spine_len = max(m25[0].w, 0.25);
     let u1 = m25[1].w;
     let u2 = m25[2].w;
     let u3 = m25[3].w;
@@ -1117,7 +1116,7 @@ fn hair_body_map_push(
     let dx = dot(rel, fwd);
     let dy = dot(rel, left);
     let r_cur = length(vec2<f32>(dx, dy));
-    let skin_margin = 0.004;
+    let skin_margin = 0.002;
     if (r_cur > r_max_local + skin_margin + 0.024) {
         return vec3<f32>(0.0);
     }
@@ -1145,10 +1144,10 @@ fn hair_body_map_push(
     let e_t_raw = cross(up, e_r);
     let e_t = select(left, normalize(e_t_raw), dot(e_t_raw, e_t_raw) > 1e-6);
     let dr_dtheta = dot(rows * angle.slope, height.weight) * 5.09295817894;
-    let dr_dz = dot(radii, height.slope) * (31.0 / spine_len);
     let slope_t = clamp(dr_dtheta / max(r_surf, 0.04), -0.85, 0.85);
-    let slope_z = clamp(dr_dz, -0.75, 0.75);
-    let n_raw = e_r - e_t * slope_t - up * slope_z;
+    // The guide already travels along the 3D slope. Correct individual
+    // rows within a cross-section so opposite slopes cannot stack them.
+    let n_raw = e_r - e_t * slope_t;
     let n_surf = select(e_r, normalize(n_raw), dot(n_raw, n_raw) > 1e-6);
 
     let load = rest_pose.w * smoothstep(-0.25, 0.45, dot(n_surf, rest_pose.xyz));
@@ -1160,7 +1159,7 @@ fn hair_body_map_push(
     let recovery = 1.35 * max(rear_recovery, front_recovery);
     let pen_rad = depth + smoothstep(0.0, 0.018, depth) * max(recovery - depth, 0.0);
     let pen_perp = pen_rad * max(dot(n_surf, e_r), 0.45);
-    let pen = soft_ramp(pen_perp, 0.006) * end_w;
+    let pen = soft_ramp(pen_perp, 0.003) * end_w;
     if (pen <= 1e-5) {
         return vec3<f32>(0.0);
     }
@@ -1248,10 +1247,13 @@ fn hair_chest_push(
         let y = dot(delta, left) / r.y;
         let z = dot(delta, up) / r.z;
         let radial2 = y * y + z * z;
+        // Fade deep recovery out over a longer distance along the lock.
+        // Keep the footprint narrow at the sides so a head turn can clear it.
+        let axial = smoothstep(0.30, 0.88, abs(z));
         let back_scale = max(r.x * 2.8, 0.26);
-        let back_q = min(dx / back_scale, 0.0);
+        let back_q = min(dx / back_scale, 0.0) * (1.0 - axial);
         let eff_r2 = radial2 + back_q * back_q;
-        if (eff_r2 >= 1.16) {
+        if (eff_r2 >= 1.16 + 0.84 * axial) {
             continue;
         }
         // Extend the last part of the dome along its tangent. A square
@@ -1260,14 +1262,14 @@ fn hair_chest_push(
         let height = select((h2 + 0.16) / 0.80, sqrt(max(h2, vec2<f32>(0.0))), h2 > vec2<f32>(0.16));
         let front_height = height.x;
         let shell_height = height.y;
-        let back_blend = smoothstep(-0.16, 0.13 + 0.15 * smoothstep(0.025, 0.065, -dx), 1.0 - eff_r2);
+        let back_blend = mix(smoothstep(-0.16, 0.13 + 0.15 * smoothstep(0.025, 0.065, -dx), 1.0 - eff_r2), 1.0, axial);
         let eff_height = select(mix(shell_height, front_height, back_blend), front_height, dx >= 0.0);
         let margin_fade = 0.0020 * smoothstep(0.0, 0.14, 1.0 - eff_r2);
         let raw = r.x * eff_height + margin_fade - max(dx, 0.0) - min(dx, 0.0) * back_blend;
-        let hit = soft_ramp(raw, 0.003) * smoothstep(-0.16, -0.12, 1.0 - eff_r2);
+        let hit = soft_ramp(raw, 0.003) * smoothstep(-0.16 - 0.84 * axial, -0.12 - 0.33 * axial, 1.0 - eff_r2);
         best = hair_soft_max0(best, hit, 0.005);
-        let z_glide = select(0.0, z * 0.45, z < 0.0);
-        let slope = (left * y + up * z_glide) / max(eff_height, 0.45);
+        // Vertical glide belongs to the guide. Keep card rows in order.
+        let slope = left * (y / max(eff_height, 0.45));
         let w = hit * hit;
         tangent += (slope / max(1.0, length(slope))) * w;
         tangent_weight += w;

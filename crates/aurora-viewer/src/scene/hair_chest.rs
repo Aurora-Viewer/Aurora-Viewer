@@ -1,6 +1,6 @@
-//! Exact mesh-fitted body and anterior chest/breast contact for hair.
-//! Measured once off the main thread whenever the avatar's outfit or shape changes;
-//! follows the live articulated spine (`mPelvis -> mTorso -> mChest -> mNeck -> mHead`)
+//! Mesh-fitted body and anterior chest/breast contact for hair.
+//! Decoded off-thread, then fitted when the avatar's outfit or shape changes.
+//! Follows the live articulated spine (`mPelvis -> mTorso -> mChest -> mNeck -> mHead`)
 //! and live bouncing `LEFT_PEC` / `RIGHT_PEC` bones.
 
 use super::anim::Rig;
@@ -10,7 +10,7 @@ use super::avatar::AvatarLibrary;
 use super::hair_physics::HairRig;
 use aurora_assets::{MeshFace, SkinInfo};
 use aurora_render::SkinBind;
-use glam::{Mat4, Quat, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use std::f32::consts::{PI, TAU};
 use std::sync::Arc;
 
@@ -325,6 +325,31 @@ pub(super) fn hair_core_weight(anchor: f32, offset: f32, transverse: f32, radius
         * smoothstep(0.0, 0.014, depth)
 }
 
+// The fixed-length guide can slide up or down a slope as a unit. A card
+// vertex has no neighbors in the shader, so its residual contact stays
+// within the spine section to avoid folding one row over the next.
+#[derive(Clone, Copy)]
+pub(super) struct BodyContact {
+    margin: f32,
+    follow_slope: bool,
+}
+
+impl BodyContact {
+    pub(super) fn guide(margin: f32) -> Self {
+        Self {
+            margin,
+            follow_slope: true,
+        }
+    }
+
+    // CPU reference for the two vertex shaders.
+    #[cfg(test)]
+    pub(super) const CARD: Self = Self {
+        margin: 0.002,
+        follow_slope: false,
+    };
+}
+
 impl BodySurfaceMap {
     // At the front and back seams the cubic basis has weights [1,23,23,1]/48.
     // Keep these radii available for a deep crossing where the polar angle
@@ -385,8 +410,8 @@ impl BodySurfaceMap {
         )
     }
 
-    /// Evaluate the exact fitted surface radius and smoothed outward push in skeleton space
-    /// (mirrored identically by `hair_body_map_push` in `object.wgsl` and `rt_common.wgsl`).
+    /// Evaluate the fitted torso in skeleton space. The card path mirrors
+    /// hair_body_map_push in object.wgsl and rt_common.wgsl.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn push(
         &self,
@@ -399,8 +424,9 @@ impl BodySurfaceMap {
         front_lock: f32,
         back_lock: f32,
         rest_pose: Vec4,
-        skin_margin: f32,
+        contact: BodyContact,
     ) -> Vec3 {
+        let skin_margin = contact.margin;
         let sp = spine.eval(p);
         if sp.d_min > spine.max_r + 0.09 || sp.end_top > 0.032 || sp.end_bot > 0.048 {
             return Vec3::ZERO;
@@ -443,7 +469,7 @@ impl BodySurfaceMap {
         let e_t = sp.up.cross(e_r).normalize_or(sp.left);
         let dr_dz = dr_du * ((BODY_MAP_SLICES - 1) as f32 / spine.spine_len.max(0.25));
         let slope_t = (dr_dtheta / r_surf.max(0.04)).clamp(-0.85, 0.85);
-        let slope_z = dr_dz.clamp(-0.75, 0.75);
+        let slope_z = if contact.follow_slope { dr_dz.clamp(-0.75, 0.75) } else { 0.0 };
         let n_surf = (e_r - e_t * slope_t - sp.up * slope_z).normalize_or(e_r);
 
         let load = rest_pose.w * smoothstep(-0.25, 0.45, n_surf.dot(rest_pose.truncate()));
@@ -457,7 +483,7 @@ impl BodySurfaceMap {
         let recovery = 1.35 * rear_recovery.max(front_recovery);
         let pen_rad = depth + smoothstep(0.0, 0.018, depth) * (recovery - depth).max(0.0);
         let pen_perp = pen_rad * n_surf.dot(e_r).max(0.45);
-        let pen = soft_ramp(pen_perp, 0.006) * end_w;
+        let pen = soft_ramp(pen_perp, 0.003) * end_w;
         if pen <= 1e-5 {
             return Vec3::ZERO;
         }
@@ -512,12 +538,92 @@ pub(super) struct SampledChestVert {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct SampledChestFace {
-    pub verts: Vec<SampledChestVert>,
+    verts: Vec<SampledChestVert>,
+    // The original strided samples come first. Extra triangle corners must
+    // not bias the chest, limb or cross-section percentile estimates.
+    samples: usize,
+    triangles: Vec<[u16; 3]>,
 }
 
-/// Compact strided vertex samples extracted once off the main thread per
-/// `(mesh_uuid, lod)` so `fit_chest_surfaces` produces the exact same surface
-/// fit without re-decoding high-LOD meshes on the main thread.
+// Cache connectivity with the skin data, never keep a second full high LOD.
+// Bound both the retained topology per asset and the work of fitting a crowd.
+const FACE_TRIANGLES: usize = 4096;
+const MESH_TRIANGLES: usize = 8192;
+const FIT_TRIANGLES: usize = 32768;
+
+impl SampledChestFace {
+    fn from_face(face: &MeshFace, budget: usize) -> Self {
+        let n = face.positions.len();
+        if n == 0 || face.joints.len() != n || face.weights.len() != n {
+            return Self::default();
+        }
+        let vertex = |vi: usize| SampledChestVert {
+            pos: face.positions[vi],
+            joints: face.joints[vi],
+            weights: face.weights[vi],
+        };
+        let stride = (n / BODY_FACE_SAMPLE_CAP).max(1);
+        let verts: Vec<_> = (0..n).step_by(stride).map(vertex).collect();
+        let mut result = Self {
+            samples: verts.len(),
+            verts,
+            triangles: Vec::new(),
+        };
+        // Check before passing untrusted asset data to the native simplifier.
+        if budget == 0
+            || face.indices.is_empty()
+            || !face.indices.len().is_multiple_of(3)
+            || face.indices.iter().any(|&i| i as usize >= n)
+            || face.positions.iter().any(|&p| !Vec3::from_array(p).is_finite())
+        {
+            return result;
+        }
+        let limit = budget.min(FACE_TRIANGLES);
+        if stride == 1 && face.indices.len() <= limit * 3 {
+            result.triangles = face.indices.as_chunks::<3>().0.to_vec();
+            return result;
+        }
+
+        // Use original vertices (including joint weights) even on dense faces.
+        // If topology prevents a bounded reduction, retain the point fit.
+        let indices: Vec<_> = face.indices.iter().map(|&i| u32::from(i)).collect();
+        let target = limit.min(BODY_FACE_SAMPLE_CAP) * 3;
+        let compact = if indices.len() > target {
+            meshopt::simplify_decoder(&indices, &face.positions, target, 0.01, meshopt::SimplifyOptions::None, None)
+        } else {
+            indices
+        };
+        if compact.is_empty() || compact.len() > limit * 3 {
+            return result;
+        }
+        let mut remap = vec![u16::MAX; n];
+        for (i, vi) in (0..n).step_by(stride).enumerate() {
+            remap[vi] = i as u16;
+        }
+        for &vi in &compact {
+            let vi = vi as usize;
+            if remap[vi] == u16::MAX {
+                if result.verts.len() == result.samples + BODY_FACE_SAMPLE_CAP {
+                    result.verts.truncate(result.samples);
+                    result.verts.shrink_to_fit();
+                    return result;
+                }
+                remap[vi] = result.verts.len() as u16;
+                result.verts.push(vertex(vi));
+            }
+        }
+        result.verts.shrink_to_fit();
+        result.triangles = compact
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|tri| tri.map(|i| remap[i as usize]))
+            .collect();
+        result
+    }
+}
+
+/// Prepared once on the mesh decode worker per (asset, LOD).
 #[derive(Clone, Debug, Default)]
 pub(super) struct SampledChestMesh {
     pub faces: Vec<SampledChestFace>,
@@ -525,22 +631,13 @@ pub(super) struct SampledChestMesh {
 
 impl SampledChestMesh {
     pub(super) fn from_faces(faces: &[MeshFace]) -> Self {
+        let mut budget = MESH_TRIANGLES;
         let faces = faces
             .iter()
             .map(|face| {
-                if face.positions.is_empty() || face.joints.len() != face.positions.len() || face.weights.len() != face.positions.len() {
-                    return SampledChestFace::default();
-                }
-                let stride = (face.positions.len() / BODY_FACE_SAMPLE_CAP).max(1);
-                let mut verts = Vec::with_capacity(face.positions.len().div_ceil(stride));
-                for vi in (0..face.positions.len()).step_by(stride) {
-                    verts.push(SampledChestVert {
-                        pos: face.positions[vi],
-                        joints: face.joints[vi],
-                        weights: face.weights[vi],
-                    });
-                }
-                SampledChestFace { verts }
+                let sampled = SampledChestFace::from_face(face, budget);
+                budget -= sampled.triangles.len();
+                sampled
             })
             .collect();
         Self { faces }
@@ -657,14 +754,68 @@ fn percentile_sorted(sorted: &[f32], q: f32) -> f32 {
 
 #[derive(Clone, Copy)]
 struct TrunkSample {
+    primary: bool,
     p_skel: Vec3,
     w_l: f32,
     w_r: f32,
 }
 
+type BodyRadii = [[f32; BODY_MAP_ANGLES]; BODY_MAP_SLICES];
+
+// Slice the skinned triangles in the same spine coordinates used for lookup.
+// A slice intersects a triangle in a line segment. Intersect that segment
+// with each bin's center ray, keeping the outside surface across layers.
+// This only runs during a refit. No triangles are uploaded or traversed per frame.
+fn triangle_radii(corners: &[Option<Vec3>], triangles: &[[usize; 3]], centers: &[f32; BODY_MAP_SLICES], bs: f32) -> BodyRadii {
+    let mut hits = [[0.0f32; BODY_MAP_ANGLES]; BODY_MAP_SLICES];
+    let rays: [Vec2; BODY_MAP_ANGLES] = std::array::from_fn(|it| Vec2::from_angle((it as f32 + 0.5) * (TAU / BODY_MAP_ANGLES as f32) - PI));
+    for &tri in triangles {
+        let [Some(mut a), Some(mut b), Some(mut c)] = tri.map(|i| corners[i]) else {
+            continue;
+        };
+        if a.z > b.z {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if b.z > c.z {
+            std::mem::swap(&mut b, &mut c);
+        }
+        if a.z > b.z {
+            std::mem::swap(&mut a, &mut b);
+        }
+        if c.z - a.z < 1e-5 {
+            continue;
+        }
+        // Include the lower edge and exclude the upper one, so shared
+        // horizontal edges are covered once without a zero denominator.
+        for iz in (a.z.ceil() as usize)..(c.z.ceil() as usize).min(BODY_MAP_SLICES) {
+            let z = iz as f32;
+            let cross = |lo: Vec3, hi: Vec3| lo.truncate().lerp(hi.truncate(), (z - lo.z) / (hi.z - lo.z)) - Vec2::X * centers[iz];
+            let p = cross(a, c);
+            let q = if z < b.z { cross(a, b) } else { cross(b, c) };
+            let edge = q - p;
+            let area = p.perp_dot(edge);
+            for (hit, &dir) in hits[iz].iter_mut().zip(&rays) {
+                let denom = dir.perp_dot(edge);
+                if denom.abs() < 1e-8 {
+                    continue;
+                }
+                let t = p.perp_dot(dir) / denom;
+                if (-1e-5..=1.00001).contains(&t) {
+                    let radius = area / denom;
+                    if radius > *hit && (0.015 * bs..=0.34 * bs).contains(&radius) {
+                        *hit = radius;
+                    }
+                }
+            }
+        }
+    }
+    hits
+}
+
 fn bake_body_surface_map(
     neutral_spine: LiveSpine,
     trunk_samples: &[TrunkSample],
+    triangles: &[[usize; 3]],
     exclude_pec: [bool; 2],
     bs: f32,
 ) -> Option<Arc<BodySurfaceMap>> {
@@ -675,15 +826,11 @@ fn bake_body_surface_map(
     let u2 = neutral_spine.knots[1];
     let u3 = neutral_spine.knots[2];
 
-    struct ProjSample {
-        u: f32,
-        lx: f32,
-        ly: f32,
-    }
-    let mut projected: Vec<ProjSample> = Vec::with_capacity(trunk_samples.len());
+    let mut projected = vec![None; trunk_samples.len()];
+    let mut primary_count = 0;
     let mut slice_xs: [Vec<f32>; BODY_MAP_SLICES] = std::array::from_fn(|_| Vec::new());
 
-    for &s in trunk_samples {
+    for (i, &s) in trunk_samples.iter().enumerate() {
         if (exclude_pec[0] && s.w_l >= 0.35) || (exclude_pec[1] && s.w_r >= 0.35) {
             continue;
         }
@@ -708,13 +855,17 @@ fn bake_body_surface_map(
         if lx.abs() > max_x || ly.abs() > max_y {
             continue;
         }
-        projected.push(ProjSample { u: sp.u, lx, ly });
         let fz = sp.u * (BODY_MAP_SLICES - 1) as f32;
+        projected[i] = Some(Vec3::new(lx, ly, fz));
+        if !s.primary {
+            continue;
+        }
+        primary_count += 1;
         let iz = (fz.round() as usize).min(BODY_MAP_SLICES - 1);
         slice_xs[iz].push(lx);
     }
 
-    if projected.len() < 120 {
+    if primary_count < 120 {
         return None;
     }
 
@@ -772,15 +923,19 @@ fn bake_body_surface_map(
         let it = (((theta + PI) * (BODY_MAP_ANGLES as f32 / TAU)).floor() as i32).rem_euclid(BODY_MAP_ANGLES as i32) as usize;
         bins[iz * BODY_MAP_ANGLES + it].push(r);
     };
-    for p in &projected {
-        let fz = (p.u * (BODY_MAP_SLICES - 1) as f32).clamp(0.0, (BODY_MAP_SLICES - 1) as f32);
+    for (corner, sample) in projected.iter().zip(trunk_samples) {
+        let Some(p) = corner else { continue };
+        if !sample.primary {
+            continue;
+        }
+        let fz = p.z;
         let iz = (fz.round() as usize).min(BODY_MAP_SLICES - 1);
-        deposit(iz, p.lx, p.ly);
+        deposit(iz, p.x, p.y);
         let frac = fz - iz as f32;
         if frac > 0.22 && iz + 1 < BODY_MAP_SLICES {
-            deposit(iz + 1, p.lx, p.ly);
+            deposit(iz + 1, p.x, p.y);
         } else if frac < -0.22 && iz > 0 {
-            deposit(iz - 1, p.lx, p.ly);
+            deposit(iz - 1, p.x, p.y);
         }
     }
 
@@ -881,6 +1036,21 @@ fn bake_body_surface_map(
                 }
                 (None, None) => baseline_r(iz, it),
             };
+        }
+    }
+
+    // Prefer the triangle at the actual sample center over nearby vertices.
+    // Keep the robust point fit in holes, for system bodies and when a hit
+    // is far from its local envelope (e.g. an accessory or an inner layer).
+    if !triangles.is_empty() {
+        let hits = triangle_radii(&projected, triangles, &cx, bs);
+        for (row, traced) in radii.iter_mut().zip(hits) {
+            for (r, hit) in row.iter_mut().zip(traced) {
+                if hit > 0.0 {
+                    let agreement = 1.0 - smoothstep(0.016 * bs, 0.040 * bs, (hit - *r).abs());
+                    *r += agreement * (hit - *r);
+                }
+            }
         }
     }
 
@@ -990,6 +1160,7 @@ pub(super) fn fit_body_surfaces<'a>(
 
     let mut samples: Vec<ChestSample> = Vec::new();
     let mut trunk_samples: Vec<TrunkSample> = Vec::new();
+    let mut trunk_triangles = Vec::new();
     let mut arm_prox: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
     let mut arm_dist: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
     let mut fore_prox: [Vec<f32>; 2] = [Vec::new(), Vec::new()];
@@ -1133,7 +1304,7 @@ pub(super) fn fit_body_surfaces<'a>(
             })
             .collect();
 
-        let mut sample_vert = |raw_pos: [f32; 3], joints: [u8; 4], weights: [f32; 4]| {
+        let mut sample_vert = |raw_pos: [f32; 3], joints: [u8; 4], weights: [f32; 4], primary: bool| {
             let mut w_sum = 0.0f32;
             let mut w_chest = 0.0f32;
             let mut w_map = 0.0f32;
@@ -1182,7 +1353,7 @@ pub(super) fn fit_body_surfaces<'a>(
                 }
             }
             if w_sum <= 1e-4 {
-                return;
+                return None;
             }
             let inv_s = 1.0 / w_sum;
             let f_chest = w_chest * inv_s;
@@ -1202,7 +1373,7 @@ pub(super) fn fit_body_surfaces<'a>(
                 && f_head < 0.45;
             let want_limb = f_arm[0] >= 0.55 || f_arm[1] >= 0.55 || f_fore[0] >= 0.55 || f_fore[1] >= 0.55 || f_head >= 0.65;
             if !(want_chest || want_trunk || want_limb) {
-                return;
+                return None;
             }
             let raw = Vec3::from_array(raw_pos);
             let mut p_skel = Vec3::ZERO;
@@ -1213,44 +1384,56 @@ pub(super) fn fit_body_surfaces<'a>(
                     p_skel += transforms[j].transform_point3(raw) * (w * inv_s);
                 }
             }
-            if want_chest {
+            if primary && want_chest {
                 push_chest_sample(p_skel, f_l, f_r);
             }
+            if primary && want_limb {
+                push_limb_sample(p_skel, f_arm, f_fore, f_map, f_head);
+            }
             if want_trunk && p_skel.is_finite() {
+                let index = trunk_samples.len();
                 trunk_samples.push(TrunkSample {
+                    primary,
                     p_skel,
                     w_l: f_l,
                     w_r: f_r,
                 });
-            }
-            if want_limb {
-                push_limb_sample(p_skel, f_arm, f_fore, f_map, f_head);
+                Some(index)
+            } else {
+                None
             }
         };
 
-        if let Some(sampled) = input.sampled {
-            for (fi, face) in sampled.faces.iter().enumerate() {
-                if !face_shown(input.hidden_faces, fi) || face.verts.is_empty() {
-                    continue;
-                }
-                for v in &face.verts {
-                    sample_vert(v.pos, v.joints, v.weights);
-                }
+        let prepared;
+        let sampled = if let Some(sampled) = input.sampled {
+            sampled
+        } else {
+            prepared = SampledChestMesh::from_faces(input.faces.unwrap_or_default());
+            &prepared
+        };
+        for (fi, face) in sampled.faces.iter().enumerate() {
+            if !face_shown(input.hidden_faces, fi) || face.verts.is_empty() {
+                continue;
             }
-        } else if let Some(faces) = input.faces {
-            for (fi, face) in faces.iter().enumerate() {
-                if !face_shown(input.hidden_faces, fi)
-                    || face.positions.is_empty()
-                    || face.joints.len() != face.positions.len()
-                    || face.weights.len() != face.positions.len()
-                {
-                    continue;
+            let budget = FIT_TRIANGLES - trunk_triangles.len();
+            if face.triangles.is_empty() || budget == 0 {
+                for v in &face.verts[..face.samples] {
+                    sample_vert(v.pos, v.joints, v.weights, true);
                 }
-                let stride = (face.positions.len() / BODY_FACE_SAMPLE_CAP).max(1);
-                for vi in (0..face.positions.len()).step_by(stride) {
-                    sample_vert(face.positions[vi], face.joints[vi], face.weights[vi]);
-                }
+                continue;
             }
+            let remap: Vec<_> = face
+                .verts
+                .iter()
+                .enumerate()
+                .map(|(i, v)| sample_vert(v.pos, v.joints, v.weights, i < face.samples))
+                .collect();
+            // Never bridge across an excluded arm, hidden face or head.
+            let valid = face.triangles.iter().filter_map(|&triangle| {
+                let [a, b, c] = triangle.map(|vi| remap[vi as usize]);
+                Some([a?, b?, c?])
+            });
+            trunk_triangles.extend(valid.take(budget));
         }
     }
 
@@ -1328,7 +1511,12 @@ pub(super) fn fit_body_surfaces<'a>(
                         && (w_fore[0] + w_fore[1]) < 0.20
                         && w_head < 0.45;
                     if want_trunk && p_skel.is_finite() {
-                        trunk_samples.push(TrunkSample { p_skel, w_l, w_r });
+                        trunk_samples.push(TrunkSample {
+                            primary: true,
+                            p_skel,
+                            w_l,
+                            w_r,
+                        });
                     }
                     if w_arm[0] >= 0.55 || w_arm[1] >= 0.55 || w_fore[0] >= 0.55 || w_fore[1] >= 0.55 || w_head >= 0.65 {
                         push_limb_sample(p_skel, w_arm, w_fore, w_map, w_head);
@@ -1364,7 +1552,8 @@ pub(super) fn fit_body_surfaces<'a>(
 
     if samples.len() < 12 {
         let pecs = fit_pecs(hair, rig, neutral, bounds_fallback);
-        let body_map = neutral_spine.and_then(|sp| bake_body_surface_map(sp, &trunk_samples, [pecs[0].is_some(), pecs[1].is_some()], bs));
+        let body_map = neutral_spine
+            .and_then(|sp| bake_body_surface_map(sp, &trunk_samples, &trunk_triangles, [pecs[0].is_some(), pecs[1].is_some()], bs));
         return ChestFit {
             wall: None,
             pecs,
@@ -1643,7 +1832,8 @@ pub(super) fn fit_body_surfaces<'a>(
         }
     }
 
-    let body_map = neutral_spine.and_then(|sp| bake_body_surface_map(sp, &trunk_samples, [pecs[0].is_some(), pecs[1].is_some()], bs));
+    let body_map = neutral_spine
+        .and_then(|sp| bake_body_surface_map(sp, &trunk_samples, &trunk_triangles, [pecs[0].is_some(), pecs[1].is_some()], bs));
 
     ChestFit {
         wall: Some(wall_fit),
@@ -1769,7 +1959,7 @@ impl ChestSurface {
 
     /// Cliff-free, hole-free smooth-union anterior chest + breast contour push with
     /// coherent lateral glide into the cleavage valley or around each breast's outer curve.
-    pub fn push_with_margin(self, point: Vec3, side: f32, weight: f32, extra_margin: f32) -> Vec3 {
+    pub(super) fn contact_push(self, point: Vec3, side: f32, weight: f32, contact: BodyContact) -> Vec3 {
         if side <= 1e-4 || weight <= 1e-4 {
             return Vec3::ZERO;
         }
@@ -1788,33 +1978,36 @@ impl ChestSurface {
             let y = delta.dot(left) / radii.y;
             let z = delta.dot(up) / radii.z;
             let radial2 = y * y + z * z;
+            // A guide has fixed-length links that already carry its neighbors.
+            // On cards extend the release along the lock at the top and bottom
+            // only. A wider side footprint catches the edge of a turning card.
+            let axial = if contact.follow_slope {
+                0.0
+            } else {
+                smoothstep(0.30, 0.88, z.abs())
+            };
             let back_scale = (radii.x * 2.8).max(0.26);
-            let back_q = (dx / back_scale).min(0.0);
+            let back_q = (dx / back_scale).min(0.0) * (1.0 - axial);
             let eff_r2 = radial2 + back_q * back_q;
-            // Continue sqrt(h2) along its tangent below h=0.40. This
-            // bounds the slope at the rim and stays outside the dome.
-            const H: f32 = 0.40;
-            if eff_r2 >= 1.0 + H * H {
+            if eff_r2 >= 1.16 + 0.84 * axial {
                 continue;
             }
-            let height = |h2: f32| if h2 > H * H { h2.sqrt() } else { (h2 + H * H) / (2.0 * H) };
+            // Continue sqrt(h2) along its tangent below height 0.4.
+            let height = |h2: f32| if h2 > 0.16 { h2.sqrt() } else { (h2 + 0.16) / 0.80 };
             let front_height = height(1.0 - radial2);
             let shell_height = height(1.0 - eff_r2);
-            // Keep shallow contacts outside the rim. Widen the transition
-            // for deep crossings where a sharp change would stretch a card.
-            let back_blend = smoothstep(-H * H, 0.13 + 0.15 * smoothstep(0.025, 0.065, -dx), 1.0 - eff_r2);
+            let recovery = smoothstep(-0.16, 0.13 + 0.15 * smoothstep(0.025, 0.065, -dx), 1.0 - eff_r2);
+            let back_blend = recovery + (1.0 - recovery) * axial;
             let eff_height = if dx >= 0.0 {
                 front_height
             } else {
                 shell_height + (front_height - shell_height) * back_blend
             };
-            let margin_fade = extra_margin * smoothstep(0.0, 0.14, 1.0 - eff_r2);
-            let raw = radii.x * eff_height + margin_fade - dx.max(0.0) - dx.min(0.0) * back_blend;
-            let hit = soft_ramp(raw, 0.003) * smoothstep(-H * H, -0.12, 1.0 - eff_r2);
+            let margin = contact.margin * smoothstep(0.0, 0.14, 1.0 - eff_r2);
+            let raw = radii.x * eff_height + margin - dx.max(0.0) - dx.min(0.0) * back_blend;
+            let hit = soft_ramp(raw, 0.003) * smoothstep(-0.16 - 0.84 * axial, -0.12 - 0.33 * axial, 1.0 - eff_r2);
             best = soft_max0(best, hit, 0.005);
-            // Glide laterally into the cleavage valley or around the outer curve, and gently
-            // downward on the under-curve—ZERO upward lift on top of the breasts!
-            let z_glide = if z < 0.0 { z * 0.45 } else { 0.0 };
+            let z_glide = if contact.follow_slope { z.min(0.0) * 0.45 } else { 0.0 };
             let slope = (left * y + up * z_glide) / eff_height.max(0.45);
             let w = hit * hit;
             tangent += slope.clamp_length_max(1.0) * w;
@@ -1829,7 +2022,7 @@ impl ChestSurface {
 
     #[cfg(test)]
     pub fn push(self, point: Vec3, side: f32, weight: f32) -> Vec3 {
-        self.push_with_margin(point, side, weight, 0.0020)
+        self.contact_push(point, side, weight, BodyContact::CARD)
     }
 
     #[cfg(test)]
@@ -1883,6 +2076,83 @@ mod tests {
             origin: Vec3::ZERO,
             rotation: Quat::IDENTITY,
         }
+    }
+
+    fn ring_indices(rows: u16, sides: u16) -> Vec<u16> {
+        let mut indices = Vec::new();
+        for row in 0..rows - 1 {
+            for side in 0..sides {
+                let a = row * sides + side;
+                let b = row * sides + (side + 1) % sides;
+                indices.extend([a, b, a + sides, b, b + sides, a + sides]);
+            }
+        }
+        indices
+    }
+
+    #[test]
+    fn hair_body_map_measures_triangle_interiors_on_both_sides_of_the_back_seam() {
+        // An octagon has a 7.6 mm difference between the midpoint of a
+        // flat face and a vertex. Binning just the vertices rounds it out.
+        let spine = LiveSpine {
+            pts: std::array::from_fn(|i| Vec3::Z * (i as f32 * 0.20)),
+            fwd: [Vec3::X; 4],
+            left: [Vec3::Y; 4],
+            knots: [0.25, 0.5, 0.75],
+            spine_len: 0.80,
+            max_r: 0.10,
+        };
+        let mut samples = Vec::new();
+        for i in 0..32 {
+            for j in 0..8 {
+                let angle = (j as f32 + 0.5) * TAU / 8.0;
+                samples.push(TrunkSample {
+                    p_skel: (Vec2::from_angle(angle) * 0.10).extend(i as f32 * 0.8 / 31.0),
+                    primary: true,
+                    w_l: 0.0,
+                    w_r: 0.0,
+                });
+            }
+        }
+        let triangles: Vec<_> = ring_indices(32, 8).as_chunks::<3>().0.iter().map(|t| t.map(usize::from)).collect();
+        let fit = |tris: &[[usize; 3]]| bake_body_surface_map(spine, &samples, tris, [false; 2], 1.0).unwrap();
+        let points = fit(&[]);
+        let mesh = fit(&triangles);
+        let expected = 0.10 * (PI / 8.0).cos() / (PI / BODY_MAP_ANGLES as f32).cos();
+        for row in 5..24 {
+            for bin in [0, 15, 16, 31] {
+                assert!((mesh.radii[row][bin] - expected).abs() <= BODY_MAP_R_STEP, "row {row}, bin {bin}");
+                assert!(points.radii[row][bin] > expected + 0.006);
+            }
+        }
+    }
+
+    #[test]
+    fn hair_body_map_dense_faces_keep_bounded_connectivity_and_reject_bad_indices() {
+        let positions: Vec<_> = (0..80)
+            .flat_map(|row| (0..96).map(move |i| (Vec2::from_angle(i as f32 * TAU / 96.0) * 0.1).extend(row as f32 * 0.01).to_array()))
+            .collect();
+        let mut face = MeshFace {
+            joints: vec![[0; 4]; positions.len()],
+            weights: vec![[1.0, 0.0, 0.0, 0.0]; positions.len()],
+            positions,
+            indices: ring_indices(80, 96),
+            normals: vec![],
+            uvs: vec![],
+            normalized_scale: None,
+        };
+        let sampled = SampledChestFace::from_face(&face, MESH_TRIANGLES);
+        assert!(!sampled.triangles.is_empty() && sampled.triangles.len() <= FACE_TRIANGLES);
+        assert!(sampled.verts.len() <= sampled.samples + BODY_FACE_SAMPLE_CAP);
+        for t in &sampled.triangles {
+            for &v in t {
+                let p = Vec3::from_array(sampled.verts[v as usize].pos);
+                assert!((p.truncate().length() - 0.1).abs() < 1e-5);
+            }
+        }
+        face.indices[0] = u16::MAX;
+        let fallback = SampledChestFace::from_face(&face, MESH_TRIANGLES);
+        assert!(fallback.triangles.is_empty() && fallback.verts.len() == sampled.samples);
     }
 
     #[test]
@@ -2392,7 +2662,7 @@ mod tests {
             positions,
             normals: Vec::new(),
             uvs: Vec::new(),
-            indices: Vec::new(),
+            indices: ring_indices(48, 40),
             joints,
             weights,
             normalized_scale: None,
@@ -2412,6 +2682,25 @@ mod tests {
             None,
         );
         let map = fit.body_map.expect("full slender body mesh must bake a BodySurfaceMap");
+        let cached = SampledChestMesh::from_faces(&faces);
+        let cached_fit = |hidden_faces| {
+            fit_body_surfaces(
+                &hair,
+                rig,
+                &neutral,
+                [ChestMeshInput {
+                    skin: &skin,
+                    bounds: &[],
+                    faces: None,
+                    sampled: Some(&cached),
+                    hidden_faces,
+                }],
+                None,
+                None,
+            )
+        };
+        assert_eq!(cached_fit(0).body_map.unwrap().radii, map.radii);
+        assert!(cached_fit(1).body_map.is_none());
 
         // 1. Verify exact 12-bit SkinBind pack/unpack round-trip across every cell.
         let packed = map.pack_skin_binds();
@@ -2424,14 +2713,13 @@ mod tests {
                 let actual = ((axial >> shift) & 4095u32) as f32 * BODY_MAP_R_STEP;
                 assert!((actual - expected).abs() < 0.51 * BODY_MAP_R_STEP);
             }
-            for it in 0..BODY_MAP_ANGLES {
+            for (it, &radius) in map.radii[iz].iter().enumerate() {
                 let w = it >> 1;
                 let bits = packed[iz].inverse_bind[w >> 2][w & 3] as u32;
                 let r_unpacked = ((bits >> ((it & 1) * 12)) & 4095) as f32 * BODY_MAP_R_STEP;
                 assert!(
-                    (r_unpacked - map.radii[iz][it]).abs() < 1e-6,
-                    "SkinBind round-trip mismatch at ({iz},{it}): {r_unpacked} vs {}",
-                    map.radii[iz][it]
+                    (r_unpacked - radius).abs() < 1e-6,
+                    "SkinBind round-trip mismatch at ({iz},{it}): {r_unpacked} vs {radius}"
                 );
             }
         }
@@ -2449,7 +2737,7 @@ mod tests {
             0.0,
             1.0,
             Vec4::ZERO,
-            0.004,
+            BodyContact::CARD,
         );
         assert!(
             neck_push.length() < 0.001,
@@ -2466,7 +2754,7 @@ mod tests {
             0.0,
             1.0,
             Vec4::ZERO,
-            0.004,
+            BodyContact::CARD,
         );
         assert!(
             waist_push.length() < 0.002,
@@ -2483,7 +2771,7 @@ mod tests {
             0.0,
             1.0,
             Vec4::ZERO,
-            0.004,
+            BodyContact::CARD,
         );
         assert!(
             waist_inside_push.x < -0.015,
@@ -2505,8 +2793,30 @@ mod tests {
         // 4. Verify zero seam across theta = +/-PI (straight back) and smooth live spine bend!
         let p_neg = spine.pts[2] + Vec3::new(-0.055, -0.0005, 0.0);
         let p_pos = spine.pts[2] + Vec3::new(-0.055, 0.0005, 0.0);
-        let push_neg = map.push(&spine, p_neg, p_neg, Vec3::X, -Vec3::X, 0.0, 0.0, 1.0, Vec4::ZERO, 0.004);
-        let push_pos = map.push(&spine, p_pos, p_pos, Vec3::X, -Vec3::X, 0.0, 0.0, 1.0, Vec4::ZERO, 0.004);
+        let push_neg = map.push(
+            &spine,
+            p_neg,
+            p_neg,
+            Vec3::X,
+            -Vec3::X,
+            0.0,
+            0.0,
+            1.0,
+            Vec4::ZERO,
+            BodyContact::CARD,
+        );
+        let push_pos = map.push(
+            &spine,
+            p_pos,
+            p_pos,
+            Vec3::X,
+            -Vec3::X,
+            0.0,
+            0.0,
+            1.0,
+            Vec4::ZERO,
+            BodyContact::CARD,
+        );
         assert!(
             push_neg.distance(push_pos) < 0.002,
             "body map must be seamless across theta = +/-PI on the spine: {push_neg:?} vs {push_pos:?}"
@@ -2525,7 +2835,7 @@ mod tests {
             0.0,
             1.0,
             Vec4::ZERO,
-            0.004,
+            BodyContact::CARD,
         );
         assert!(
             back_escape.x < -0.025,

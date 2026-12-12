@@ -45,7 +45,7 @@ use super::appendage_physics::{
     resolve_chain_collisions, smoothstep,
 };
 use super::enhanced_physics::{EnhancedRig, shaped_targets};
-use super::hair_chest::{BodySurfaceMap, ChestSurface, LimbFit, LiveSpine, PecFit, WallFit};
+use super::hair_chest::{BodyContact, BodySurfaceMap, ChestSurface, LimbFit, LiveSpine, PecFit, WallFit};
 use super::picking::PickFace;
 use aurora_assets::SkinInfo;
 use aurora_render::{AVATAR_HAIR_MARK, AVATAR_HAIR_MATRICES, AVATAR_HAIR_PHYSICS};
@@ -2098,7 +2098,7 @@ impl HairPhysics {
                                 let escape_dir_s = (chest_left_s * (0.82 * strand_side) - chest_fwd_s * 0.58).normalize_or(-chest_fwd_s);
                                 let support_up_s = to_skel.transform_vector3(Vec3::Z).normalize_or(Vec3::Z);
                                 let rest_pose_s = support_up_s.extend(self.recline);
-                                let margin = (link_r * 0.55).max(0.003);
+                                let margin = (link_r * 0.5).max(0.002);
                                 let sample_contact = |u: f32| {
                                     let sample_w = pivot_w.lerp(hit.pos, u);
                                     let p_s = to_skel.transform_point3(sample_w);
@@ -2115,8 +2115,18 @@ impl HairPhysics {
                                     } else {
                                         0.0
                                     };
-                                    let push_s =
-                                        body_map.push(&spine, p_s, before_s, chest_fwd_s, escape_dir_s, at, fl, bl, rest_pose_s, margin);
+                                    let push_s = body_map.push(
+                                        &spine,
+                                        p_s,
+                                        before_s,
+                                        chest_fwd_s,
+                                        escape_dir_s,
+                                        at,
+                                        fl,
+                                        bl,
+                                        rest_pose_s,
+                                        BodyContact::guide(margin),
+                                    );
                                     to_world.transform_vector3(push_s)
                                 };
                                 let corr = hair_link_contact(sample_contact(1.0), sample_contact(HAIR_MID_SAMPLE), 0.095);
@@ -2154,7 +2164,7 @@ impl HairPhysics {
                                     let sample_w = pivot_w.lerp(hit.pos, u);
                                     let p_s = to_skel.transform_point3(sample_w);
                                     let side = front.side_with_rest(p_s, p_s, rest_s, head_front);
-                                    to_world.transform_vector3(front.push_with_margin(p_s, side, 0.90, margin))
+                                    to_world.transform_vector3(front.contact_push(p_s, side, 0.90, BodyContact::guide(margin)))
                                 };
                                 let corr =
                                     hair_link_contact(sample_contact(1.0, rest_tip_s), sample_contact(HAIR_MID_SAMPLE, rest_mid_s), 0.085);
@@ -2415,7 +2425,7 @@ impl HairPhysics {
         let body_map_slot_1 = if let (Some(map), Some(base_idx)) = (geom.body_map.as_deref(), geom.body_map_base)
             && let Some(live_spine) = LiveSpine::from_palette(hrig, map, palette)
         {
-            // When the exact mesh-fitted body surface map is active, H[25..28] carries the live
+            // When the mesh-fitted body surface map is active, H[25..28] carries the live
             // articulated spine polyline replacing the 7 puffy torso capsules (`neck`, `upper_chest`,
             // `trap_l/r`, `back_l/r`, `lower_torso`), while H[28..31] and H[31][2..4] keep live
             // breast fallback + measured arms, forearms, and jaw/cranium!
@@ -3095,7 +3105,7 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
                     front_lock,
                     back_lock,
                     rest_pose,
-                    0.004,
+                    BodyContact::CARD,
                 );
                 push += bm;
                 max_pen = max_pen.max(bm.length());
@@ -4068,6 +4078,50 @@ mod tests {
     }
 
     #[test]
+    fn hair_strain_resting_rows_keep_their_spacing_over_a_curved_back() {
+        use super::super::hair_chest::{BODY_MAP_ANGLES, BODY_MAP_SLICES};
+        let spine = LiveSpine {
+            pts: std::array::from_fn(|i| Vec3::Z * (i as f32 * 0.20 - 0.80)),
+            fwd: [Vec3::X; 4],
+            left: [Vec3::Y; 4],
+            knots: [0.25, 0.50, 0.75],
+            spine_len: 0.80,
+            max_r: 0.145,
+        };
+        let profile: [f32; BODY_MAP_SLICES] = std::array::from_fn(|i| {
+            let bell = |center: f32, width: f32| (-((i as f32 - center) / width).powi(2)).exp();
+            0.107 + 0.037 * bell(18.0, 1.35) - 0.021 * bell(15.0, 1.1)
+        });
+        let map = BodySurfaceMap {
+            radii: profile.map(|radius| [radius; BODY_MAP_ANGLES]),
+            centers: [[0.0; 2]; BODY_MAP_SLICES],
+            slice_max_r: profile,
+            knots: spine.knots,
+            spine_len: spine.spine_len,
+            max_r: spine.max_r,
+        };
+        let h = AVATAR_HAIR_PHYSICS as usize;
+        for x in [-0.05, -0.07, -0.09, -0.11] {
+            let mut pal = straight_hair_palette(x);
+            pal[h + 25..h + 28].copy_from_slice(&spine.palette());
+            pal[h + 62][3][3] = 1.0;
+            for y in [-0.04, 0.0, 0.04] {
+                let point = |i: i32| hair_point(&pal, Some(&map), Vec3::new(x, y, -0.001 * i as f32));
+                let mut prev = point(200);
+                for i in 201..=520 {
+                    let p = point(i);
+                    assert!(prev.z - p.z > 0.00078 && prev.distance(p) < 0.0017, "row {i}: {prev:?} -> {p:?}");
+                    prev = p;
+                }
+                let r = point(510).truncate().length();
+                if x >= -0.09 {
+                    assert!((0.107..0.111).contains(&r), "gap on the flat section: {r}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn hair_strain_deep_body_crossing_keeps_neighbors_on_the_same_side() {
         use super::super::hair_chest::{BODY_MAP_ANGLES, BODY_MAP_SLICES};
         let spine = LiveSpine {
@@ -4128,6 +4182,17 @@ mod tests {
         for offset in [0.06, 0.11, 0.13, 0.15] {
             for (knot, fraction) in pal[h + 13].iter_mut().zip([0.25, 0.60, 1.0, 1.0]) {
                 knot[0] = -offset * fraction;
+            }
+            // Keep rows ordered through the lower rim even after a deep
+            // front crossing. Clearing a dome alone can hide a folded card.
+            for y in [-0.10, -0.08, 0.08, 0.10] {
+                let point = |z: i32| hair_point(&pal, Some(&map), Vec3::new(0.11, y, -0.002 * z as f32));
+                let mut prev = point(190);
+                for row in 191..=240 {
+                    let p = point(row);
+                    assert!(prev.z - p.z > 0.0012 && prev.distance(p) < 0.009, "lower rim {prev:?} -> {p:?}");
+                    prev = p;
+                }
             }
             for j in [1, 2] {
                 for z in -41..=41 {
@@ -5161,7 +5226,7 @@ mod tests {
             let span = out_a.distance(out_b);
             assert!(
                 span < 0.072,
-                "{label}: 4 cm hair card stretched across breast peak: span={span:.4} m"
+                "{label}: 4 cm hair card stretched across breast peak: span={span:.4} m ({out_a:?} to {out_b:?})"
             );
         }
     }
@@ -5535,10 +5600,10 @@ mod tests {
             } else {
                 (0.088f32, 0.135f32)
             };
-            for it in 0..super::super::hair_chest::BODY_MAP_ANGLES {
+            for (it, radius) in radii[iz].iter_mut().enumerate() {
                 let theta = -std::f32::consts::PI + (it as f32 + 0.5) * (TAU / super::super::hair_chest::BODY_MAP_ANGLES as f32);
                 let r = (rx * theta.cos()).hypot(ry * theta.sin());
-                radii[iz][it] = r;
+                *radius = r;
                 slice_max_r[iz] = slice_max_r[iz].max(r);
             }
         }
