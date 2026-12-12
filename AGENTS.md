@@ -993,7 +993,12 @@ instruction, and it does not replace this review nor the human validation.
 The `main` ruleset requires every review thread to be resolved before the
 merge, and CodeRabbit resolves its own threads once the conversation
 settles them. So, once CI is done and before your review comment, talk
-with it in its threads until it has resolved them all:
+with it in its threads until it has resolved them all.
+
+Its review shows as the `CodeRabbit` check of the PR, pending until its
+review of the last push is posted. `gh pr checks <n> --watch` (section 8,
+step 8) waits for it with the rest. An empty thread list means nothing
+while that check is pending: the review is still to come.
 
 - `./scripts/review-threads.ps1 -Pr <n>` lists its open threads, `-Show
   <id>` reads one whole.
@@ -1009,8 +1014,11 @@ with it in its threads until it has resolved them all:
   on GitHub): it resolves them once convinced. If it still holds to a
   finding after a few exchanges and you are sure it is wrong, stop and
   ask your human. Never ask it to approve.
-- Each push can open new threads: list them again after your last push.
-  The merge waits until the list says none is open.
+- Each push starts a new review and can open new threads: after your last
+  push, wait for the checks again, then list the threads. The ruleset only
+  holds a merge while a thread is open, not while CodeRabbit is still
+  reviewing, so run `merge-pr.ps1` only once the `CodeRabbit` check of
+  the last push has passed and the list says none is open.
 - Your review's Findings say what you fixed and what you left, and why.
 - On an outside contributor's PR, its author cannot talk to it (only the
   organisation's members can): you hold the conversation, as the

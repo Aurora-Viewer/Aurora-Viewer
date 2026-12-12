@@ -51,28 +51,65 @@ function Invoke-Gh {
     $output
 }
 
-# No double quote in the query: PowerShell 5.1 drops the inner quotes of a
-# native argument. The values go in as variables.
-$query = @'
-query($owner: String!, $name: String!, $number: Int!) {
+# No double quote in the queries: PowerShell 5.1 drops the inner quotes of a
+# native argument. The values go in as variables. Every page is read, of the
+# threads and of each thread's comments: a thread past the first page, or a
+# reply past the first hundred, must not go unseen.
+$threadsQuery = @'
+query($owner: String!, $name: String!, $number: Int!, $after: String) {
   repository(owner: $owner, name: $name) {
     pullRequest(number: $number) {
-      reviewThreads(first: 100) {
-        pageInfo { hasNextPage }
+      reviewThreads(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
         nodes {
-          isResolved isOutdated path line
-          comments(first: 100) { nodes { databaseId author { login } createdAt url body } }
+          id isResolved isOutdated path line
+          comments(first: 100) {
+            pageInfo { hasNextPage endCursor }
+            nodes { databaseId author { login } createdAt url body }
+          }
         }
       }
     }
   }
 }
 '@
-$data = (Invoke-Gh api graphql -f "query=$query" -f "owner=$owner" -f "name=$name" -F "number=$Pr") -join "`n" | ConvertFrom-Json
-$pull = $data.data.repository.pullRequest
-if (-not $pull) { throw "No pull request #$Pr in $repo." }
-if ($pull.reviewThreads.pageInfo.hasNextPage) { Write-Warning "#$Pr has more than 100 review threads: only the first 100 are read." }
-$threads = @($pull.reviewThreads.nodes | ForEach-Object { ConvertTo-ReviewThread $_ })
+$commentsQuery = @'
+query($id: ID!, $after: String) {
+  node(id: $id) {
+    ... on PullRequestReviewThread {
+      comments(first: 100, after: $after) {
+        pageInfo { hasNextPage endCursor }
+        nodes { databaseId author { login } createdAt url body }
+      }
+    }
+  }
+}
+'@
+function Invoke-Graphql([string]$Query, [string[]]$Variables) {
+    $ghArgs = @('api', 'graphql', '-f', "query=$Query") + $Variables
+    (Invoke-Gh @ghArgs) -join "`n" | ConvertFrom-Json
+}
+$nodes = @()
+$after = $null
+do {
+    $vars = @('-f', "owner=$owner", '-f', "name=$name", '-F', "number=$Pr")
+    if ($after) { $vars += @('-f', "after=$after") }
+    $pull = (Invoke-Graphql $threadsQuery $vars).data.repository.pullRequest
+    if (-not $pull) { throw "No pull request #$Pr in $repo." }
+    $nodes += @($pull.reviewThreads.nodes)
+    $after = $pull.reviewThreads.pageInfo.endCursor
+} while ($pull.reviewThreads.pageInfo.hasNextPage)
+foreach ($node in $nodes) {
+    $page = $node.comments.pageInfo
+    $comments = @($node.comments.nodes)
+    while ($page.hasNextPage) {
+        $more = (Invoke-Graphql $commentsQuery @('-f', "id=$($node.id)", '-f', "after=$($page.endCursor)")).data.node.comments
+        $comments += @($more.nodes)
+        $page = $more.pageInfo
+    }
+    $node.comments.nodes = $comments
+}
+$threads = @($nodes | ForEach-Object { ConvertTo-ReviewThread $_ })
 
 if ($Reply) {
     $refusal = Get-ReplyRefusal $threads $Reply
