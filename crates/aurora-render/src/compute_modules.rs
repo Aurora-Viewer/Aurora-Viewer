@@ -345,15 +345,37 @@ mod tests {
         found
     }
 
-    /// Whether `body` writes the variable `name`, or hands out a pointer to
-    /// it.
+    /// Whether `body` writes the variable `name`, a field or an element of
+    /// it (`n.x = …`, `n[i] = …`), or hands out a pointer to it.
     fn writes(body: &str, name: &str) -> bool {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         body.match_indices(name).any(|(at, _)| {
             let before = &body[..at];
-            let after = body[at + name.len()..].trim_start();
+            let mut after = body[at + name.len()..].trim_start();
             if before.ends_with(word) || before.ends_with('.') || after.starts_with(word) {
                 return false;
+            }
+            // past the fields and the indices, to what is done to them
+            loop {
+                if let Some(field) = after.strip_prefix('.') {
+                    after = field.trim_start().trim_start_matches(word).trim_start();
+                    continue;
+                }
+                let mut depth = 0i32;
+                let index = after.starts_with('[').then(|| {
+                    after.char_indices().find_map(|(i, c)| {
+                        match c {
+                            '[' => depth += 1,
+                            ']' => depth -= 1,
+                            _ => {}
+                        }
+                        (depth == 0).then_some(i + 1)
+                    })
+                });
+                let Some(Some(end)) = index else {
+                    break;
+                };
+                after = after[end..].trim_start();
             }
             // (`&i`, where `a && i` and `a & i` are written with spaces)
             before.ends_with('&')
@@ -371,6 +393,10 @@ mod tests {
     /// The test is read whole: the walk's is the query alone, and the
     /// count's has no `||`, which would keep it true past the bound (an
     /// `&&` only ends the loop sooner), and hands out no pointer to `i`.
+    /// The bound stays where it is: the loop writes none of the names it
+    /// reads ([`writes`]). (As far as the text shows: a field written
+    /// through another name, or a global written inside a function the
+    /// body calls, is not seen.)
     fn ends_by_its_form(l: &Loop) -> bool {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         if let Some(query) = l.header.strip_prefix("while (rayQueryProceed(&") {
@@ -399,7 +425,26 @@ mod tests {
                     !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()) && digits.chars().any(|c| c != '0')
                 })
         });
-        !name.is_empty() && counts_up && steps_up && !writes(&l.body, name)
+        // the bound: the test up to an `&&` outside its parentheses
+        let mut depth = 0i32;
+        let bound = test
+            .char_indices()
+            .find_map(|(i, c)| {
+                match c {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0 && test[i..].starts_with("&&")).then_some(&test[..i])
+            })
+            .unwrap_or(test);
+        // the names it reads: its words but the numbers and the fields
+        let moved = bound
+            .split(|c: char| !word(c) && c != '.')
+            .filter_map(|path| path.split('.').next())
+            .filter(|w| *w != name && w.starts_with(|c: char| c.is_alphabetic() || c == '_'))
+            .any(|w| [l.body.as_str(), step, test].iter().any(|text| writes(text, w)));
+        !name.is_empty() && counts_up && steps_up && !writes(&l.body, name) && !moved
     }
 
     /// Whether the one loop of `wgsl` ends by its form.
@@ -489,6 +534,33 @@ mod tests {
         assert!(ends("for (var i = 0u; i < 8u && keep; i++) { }"));
         assert!(ends("for (var i = 0u; i <= n && a[i] != 0u && i != m; i++) { }"));
         assert!(ends("while (rayQueryProceed(&rq)) { }"));
+    }
+
+    /// The bound ends a count only if it stays where it is: a loop whose
+    /// body writes a name the bound reads (the name, a field or an element
+    /// of it, a pointer to it) is not seen to end. Whole names: `x` is not
+    /// the field of `n.x`, nor `n` the start of `nn`.
+    #[test]
+    fn a_bound_the_body_moves_is_not_an_ending_form() {
+        assert!(!ends("for (var i = 0u; i < n; i++) { n++; }"));
+        assert!(!ends("for (var i = 0u; i < n; i++) { if (a[i] > 0.0) { n = n + 1u; } }"));
+        assert!(!ends("for (var i = 0u; i < min(n, cap); i++) { cap += 1u; }"));
+        assert!(!ends("for (var i = 0u; i < n; i++) { grow(&n); }"));
+        assert!(!ends("for (var i = 0u; i < n.x; i++) { n.x += 1u; }"));
+        assert!(!ends("for (var i = 0u; i < n.x; i++) { n = vec4u(9u); }"));
+        assert!(!ends("for (var i = 0u; i < last[k]; i++) { last[k] = i + 2u; }"));
+        assert!(!ends("for (var i = 0u; i < last[k].far; i++) { last[at(k, 0u)] . far = i + 2u; }"));
+        assert!(!ends("for (var i = 0u; i < n && more(&n); i++) { }"));
+        assert!(!ends("for (var i = 0u; i < select(a, b, c && d); i++) { d = false; }"));
+        assert!(ends("for (var i = 0u; i < n.x; i++) { x = fract(sin(x) * 43758.5453 + 0.1); }"));
+        assert!(ends("for (var i = 0u; i < n; i++) { nn++; n_far = 1u; cfg.n = 2u; }"));
+        assert!(ends("for (var i = 0u; i < n; i++) { if (n == 3u && a[n] >= n) { sum += n; } }"));
+        assert!(ends(
+            "for (var i = 0u; i < last[k].far; i++) { if (last[k].far != 0u) { sum += last[i].far; } }"
+        ));
+        // what an `&&` beside the bound reads is the body's to write: it
+        // only ends the loop sooner
+        assert!(ends("for (var k = 0u; k < 3u && s < 0.0; k++) { s = shade(k); }"));
     }
 
     /// The loops that end for a reason their form does not show: the file,
