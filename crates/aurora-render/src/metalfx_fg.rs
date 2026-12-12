@@ -875,7 +875,7 @@ mod tests {
             let commands = interpolation.encode(&device, &mut encoder, &values).expect("MetalFX's commands");
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some("readback"),
-                size: u64::from(row * SIZE),
+                size: crate::readback::readback_size(u64::from(row * SIZE)),
                 usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                 mapped_at_creation: false,
             });

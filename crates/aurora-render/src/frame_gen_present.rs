@@ -35,6 +35,15 @@
 //! one, or frame generation turned on after the start) the pacing thread
 //! presents through wgpu, under the same lock.
 //! `AURORA_FG_PRESENT_QUEUE=0` keeps the one queue.
+//!
+//! On Metal (macOS, MetalFX's frames: metalfx_fg.rs) the pacing thread has a
+//! command queue of its own too (`raw::RawPresent`), as Apple's frame
+//! interpolation sample does: a Metal device gives a second queue whenever
+//! it is asked, so it needs nothing at the device's opening. It takes the
+//! layer's drawables itself, draws the frame's image into each and presents
+//! it. On wgpu's one queue the real frame's copy ran behind the next
+//! frame's work: with ray tracing on an Apple M5 Pro the real frame and the
+//! next generated one reached the screen together.
 
 use bytemuck::{Pod, Zeroable};
 use std::sync::mpsc::{Receiver, SyncSender};
@@ -79,9 +88,42 @@ pub(crate) fn set_wanted(on: bool) {
 /// `AURORA_FG_PRESENT_QUEUE=0`, nor on macOS. Turned on later, frame
 /// generation presents on wgpu's queue until the next start.
 pub(crate) fn present_queue() -> bool {
-    cfg!(not(target_os = "macos"))
-        && (WANTED.load(std::sync::atomic::Ordering::Relaxed) || crate::frame_gen::presents())
-        && std::env::var("AURORA_FG_PRESENT_QUEUE").map_or(true, |v| v.trim() != "0")
+    cfg!(not(target_os = "macos")) && (WANTED.load(std::sync::atomic::Ordering::Relaxed) || crate::frame_gen::presents()) && queue_allowed()
+}
+
+/// The presents may have a queue of their own: not with
+/// `AURORA_FG_PRESENT_QUEUE=0`.
+fn queue_allowed() -> bool {
+    std::env::var("AURORA_FG_PRESENT_QUEUE").map_or(true, |v| v.trim() != "0")
+}
+
+/// The pacing thread's statistics are logged: the test modes and
+/// `AURORA_PROFILE` only (the setting does not fill the log).
+fn stats_logged() -> bool {
+    static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::frame_gen::mode().is_some() || *PROFILE.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some_and(|v| v != "0"))
+}
+
+/// The gaps on the screen between the frames presented, from the times
+/// the display showed each (`generated`, seconds; 0 for a frame it never
+/// showed): real to generated and generated to real, in ms, and the frames
+/// never shown.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn screen_gaps(mut shown: Vec<(bool, f64)>) -> (Vec<f32>, Vec<f32>, usize) {
+    let before = shown.len();
+    shown.retain(|(_, at)| *at > 0.0);
+    let dropped = before - shown.len();
+    shown.sort_by(|a, b| a.1.total_cmp(&b.1));
+    let (mut real_to_gen, mut gen_to_real) = (Vec::new(), Vec::new());
+    for pair in shown.windows(2) {
+        let gap = ((pair[1].1 - pair[0].1) * 1000.0) as f32;
+        match (pair[0].0, pair[1].0) {
+            (false, true) => real_to_gen.push(gap),
+            (true, false) => gen_to_real.push(gap),
+            _ => {}
+        }
+    }
+    (real_to_gen, gen_to_real, dropped)
 }
 
 /// Whether the device was opened with the second queue.
@@ -333,8 +375,19 @@ impl Presenter {
                 )
             })
             .flatten();
+        // (Metal: a second queue of the device, asked now)
         #[cfg(target_os = "macos")]
-        let raw: Option<raw::RawPresent> = None;
+        let raw = queue_allowed()
+            .then(|| {
+                raw::RawPresent::new(
+                    device,
+                    surface.clone(),
+                    size,
+                    std::array::from_fn(|i| reals[i].0.clone()),
+                    std::array::from_fn(|i| composed[i].0.clone()),
+                )
+            })
+            .flatten();
         log::info!(
             "frame gen: presents on {}",
             if raw.is_some() { "a second queue" } else { "wgpu's queue" }
@@ -904,11 +957,7 @@ impl Pacer {
     }
 
     fn log(&mut self) {
-        // (the test modes and AURORA_PROFILE only: the setting does not
-        // fill the log)
-        static PROFILE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-        let profile = *PROFILE.get_or_init(|| std::env::var_os("AURORA_PROFILE").is_some_and(|v| v != "0"));
-        if crate::frame_gen::mode().is_none() && !profile {
+        if !stats_logged() {
             return;
         }
         let s = &mut self.stats;
@@ -923,13 +972,23 @@ impl Pacer {
         let late_max = s.late.iter().copied().fold(0.0f32, f32::max);
         let frames = s.real.max(1) as f32;
         let waited = std::mem::take(&mut *self.waited_ms.lock().unwrap_or_else(|e| e.into_inner()));
-        #[cfg(not(target_os = "macos"))]
         if let Some(raw) = self.raw.as_mut() {
             log::info!(
                 "frame gen present (second queue): a frame, swapchain image {:.2} ms, copy wait {:.2} ms",
                 std::mem::take(&mut raw.acquire_ms) / frames,
                 std::mem::take(&mut raw.copy_wait_ms) / frames
             );
+            // (Metal tells when the display showed each frame: the gaps
+            // above are between the presents asked)
+            #[cfg(target_os = "macos")]
+            {
+                let (real_to_gen, gen_to_real, dropped) = screen_gaps(raw.take_shown());
+                let (rg, rg_sd) = mean_sd(&real_to_gen);
+                let (gr, gr_sd) = mean_sd(&gen_to_real);
+                log::info!(
+                    "frame gen present (on screen): real to generated {rg:.2} ms (sd {rg_sd:.2}), generated to real {gr:.2} ms (sd {gr_sd:.2}), {dropped} never shown"
+                );
+            }
         }
         log::info!(
             "frame gen present ({}): {:.1} real + {:.1} generated a second; presents real to generated {rg:.2} ms (sd {rg_sd:.2}), generated to real {gr:.2} ms (sd {gr_sd:.2}); real copy done after its aim {late:.2} ms (sd {late_sd:.2}, max {late_max:.2}); a frame: pacing GPU wait {:.2} ms, sleep {:.2} ms, render thread waited {:.2} ms",
@@ -1339,30 +1398,348 @@ mod raw {
     }
 }
 
+/// The copies and presents on a second command queue, raw Metal through
+/// wgpu-hal's handles: the layer's own drawables, which wgpu takes none of
+/// while the pacing thread presents, and the frames' images, read once
+/// wgpu's queue is through them.
 #[cfg(target_os = "macos")]
 mod raw {
-    /// No second queue on Metal: the type only, never made.
-    pub(super) struct RawPresent;
+    use objc2::rc::{Retained, autoreleasepool};
+    use objc2::runtime::{NSObject, ProtocolObject};
+    use objc2_foundation::NSString;
+    use objc2_metal::{
+        MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder, MTLCommandQueue, MTLDevice, MTLDrawable, MTLLibrary, MTLLoadAction,
+        MTLPixelFormat, MTLPrimitiveType, MTLRenderCommandEncoder, MTLRenderPassDescriptor, MTLRenderPipelineDescriptor,
+        MTLRenderPipelineState, MTLStoreAction, MTLTexture,
+    };
+    use objc2_quartz_core::{CALayer, CAMetalDrawable, CAMetalLayer};
+    use std::collections::VecDeque;
+    use std::sync::{Arc, Mutex};
+    use wgpu::hal::api::Metal;
 
+    /// The frame's image drawn over the whole drawable, pixel for pixel
+    /// (the layer's drawables are framebuffer-only: a blit cannot write
+    /// them).
+    const COPY: &str = r#"
+#include <metal_stdlib>
+using namespace metal;
+struct Corner { float4 position [[position]]; };
+vertex Corner copy_vertex(uint index [[vertex_id]]) {
+    float2 p = float2((index << 1) & 2, index & 2);
+    Corner corner;
+    corner.position = float4(p * 2.0 - 1.0, 0.0, 1.0);
+    return corner;
+}
+fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[texture(0)]]) {
+    return image.read(uint2(in.position.xy));
+}
+"#;
+
+    /// A copy committed on the second queue, to check later without
+    /// blocking: its number.
     #[derive(Clone, Copy)]
-    pub(super) struct Copy;
+    pub(super) struct Copy(u64);
+
+    type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
+    type Commands = Retained<ProtocolObject<dyn MTLCommandBuffer>>;
+
+    pub(super) struct RawPresent {
+        layer: Retained<CAMetalLayer>,
+        queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
+        pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+        format: MTLPixelFormat,
+        size: (u32, u32),
+        /// The real frames' and the generated frames' images, by slot.
+        reals: [Texture; super::SLOTS],
+        composed: [Texture; super::SLOTS],
+        /// (the textures and the layer's surface alive as long as their
+        /// handles are used)
+        _textures: Vec<wgpu::Texture>,
+        _surface: Arc<wgpu::Surface<'static>>,
+        /// The copies not seen through yet, oldest first.
+        copies: VecDeque<(u64, Commands)>,
+        count: u64,
+        logged: bool,
+        /// When the display showed each frame (`generated`, the host time
+        /// in seconds, 0 for one it never showed), for the statistics.
+        shown: Option<Arc<Mutex<Vec<(bool, f64)>>>>,
+        /// Time spent getting drawables (ms), for the statistics.
+        pub(super) acquire_ms: f32,
+        /// Time spent waiting for the copies (ms).
+        pub(super) copy_wait_ms: f32,
+    }
+
+    // SAFETY: the Metal objects are used by the pacing thread alone once
+    // made, the queue included (wgpu has its own); Metal's devices, queues
+    // and layers may be used from any thread.
+    unsafe impl Send for RawPresent {}
+
+    fn through(commands: &Commands) -> bool {
+        let status = commands.status();
+        status == MTLCommandBufferStatus::Completed || status == MTLCommandBufferStatus::Error
+    }
+
+    /// The pipeline that draws a frame's image into a drawable of `format`.
+    pub(super) fn copy_pipeline(
+        device: &ProtocolObject<dyn MTLDevice>,
+        format: MTLPixelFormat,
+    ) -> Result<Retained<ProtocolObject<dyn MTLRenderPipelineState>>, String> {
+        let library = device
+            .newLibraryWithSource_options_error(&NSString::from_str(COPY), None)
+            .map_err(|e| e.localizedDescription().to_string())?;
+        let function = |name: &str| {
+            library
+                .newFunctionWithName(&NSString::from_str(name))
+                .ok_or_else(|| format!("no {name} in the shader"))
+        };
+        let descriptor = MTLRenderPipelineDescriptor::new();
+        descriptor.setVertexFunction(Some(&*function("copy_vertex")?));
+        descriptor.setFragmentFunction(Some(&*function("copy_fragment")?));
+        // SAFETY: the first colour attachment always exists.
+        unsafe { descriptor.colorAttachments().objectAtIndexedSubscript(0) }.setPixelFormat(format);
+        device
+            .newRenderPipelineStateWithDescriptor_error(&descriptor)
+            .map_err(|e| e.localizedDescription().to_string())
+    }
+
+    /// The layer's window is covered or on no screen: its drawables are
+    /// not given back, and the next one would be waited for. As wgpu-hal's
+    /// acquire checks (gfx-rs/wgpu#8309).
+    fn occluded(layer: &CAMetalLayer) -> bool {
+        const VISIBLE: usize = 1 << 1;
+        let mut current: Option<Retained<CALayer>> = Some(Retained::into_super(objc2::Message::retain(layer)));
+        while let Some(layer) = current {
+            // SAFETY: plain property reads; the layer's delegate is the
+            // view that hosts it, which has a window.
+            let delegate: Option<Retained<NSObject>> = unsafe { objc2::msg_send![&*layer, delegate] };
+            if let Some(delegate) = delegate {
+                let window: Option<Retained<NSObject>> = unsafe { objc2::msg_send![&*delegate, window] };
+                return window.is_some_and(|window| {
+                    let state: usize = unsafe { objc2::msg_send![&*window, occlusionState] };
+                    state & VISIBLE == 0
+                });
+            }
+            current = layer.superlayer();
+        }
+        false
+    }
 
     impl RawPresent {
-        pub(super) fn show(&mut self, _generated: bool, _slot: usize) -> Option<Copy> {
-            None
+        pub(super) fn new(
+            device: &wgpu::Device,
+            surface: Arc<wgpu::Surface<'static>>,
+            size: (u32, u32),
+            reals: [wgpu::Texture; super::SLOTS],
+            composed: [wgpu::Texture; super::SLOTS],
+        ) -> Option<RawPresent> {
+            // SAFETY: the handles are retained here; the device and the
+            // surface outlive the presenter (the renderer drops it first).
+            let (raw_device, layer): (Retained<ProtocolObject<dyn MTLDevice>>, _) = unsafe {
+                let device = device.as_hal::<Metal>()?;
+                let surface = surface.as_hal::<Metal>()?;
+                let layer = surface.render_layer().lock().clone();
+                (device.raw_device().clone(), layer)
+            };
+            let refused = |what: &str, why: String| {
+                log::warn!("frame gen: no second queue for the presents ({what}: {why})");
+            };
+            let format = layer.pixelFormat();
+            let queue = raw_device.newCommandQueue()?;
+            queue.setLabel(Some(&NSString::from_str("frame gen present")));
+            let pipeline = copy_pipeline(&raw_device, format).map_err(|e| refused("its pipeline", e)).ok()?;
+            // SAFETY: the textures are kept alive by `_textures`.
+            let raw = |t: &wgpu::Texture| -> Option<Texture> { unsafe { t.as_hal::<Metal>().map(|h| Retained::from(h.raw_handle())) } };
+            let mut images = Vec::with_capacity(super::SLOTS * 2);
+            for texture in reals.iter().chain(&composed) {
+                let image = raw(texture)?;
+                // (drawn as it is: the same encoding on both sides)
+                if image.pixelFormat() != format {
+                    refused("its images", format!("{:?} for a layer of {format:?}", image.pixelFormat()));
+                    return None;
+                }
+                images.push(image);
+            }
+            let composed_images: [Texture; super::SLOTS] = std::array::from_fn(|i| images[super::SLOTS + i].clone());
+            let real_images: [Texture; super::SLOTS] = std::array::from_fn(|i| images[i].clone());
+            let mut textures: Vec<wgpu::Texture> = reals.into_iter().collect();
+            textures.extend(composed);
+            Some(RawPresent {
+                layer,
+                queue,
+                pipeline,
+                format,
+                size,
+                reals: real_images,
+                composed: composed_images,
+                _textures: textures,
+                _surface: surface,
+                copies: VecDeque::new(),
+                count: 0,
+                logged: false,
+                shown: super::stats_logged().then(Default::default),
+                acquire_ms: 0.0,
+                copy_wait_ms: 0.0,
+            })
         }
 
-        pub(super) fn finished(&self, _copy: &Copy) -> bool {
-            true
+        /// One frame drawn into a drawable of the layer and presented on
+        /// the second queue; its copy's number.
+        pub(super) fn show(&mut self, generated: bool, slot: usize) -> Option<Copy> {
+            let _swapchain = crate::present::SWAPCHAIN.lock().unwrap_or_else(|e| e.into_inner());
+            if crate::present::main_size() != self.size {
+                return None;
+            }
+            while self.copies.front().is_some_and(|(_, commands)| through(commands)) {
+                self.copies.pop_front();
+            }
+            if occluded(&self.layer) {
+                return None;
+            }
+            // (wgpu leaves the wait for a drawable without an end: a second
+            // at most here, the swapchain's lock being held)
+            self.layer.setAllowsNextDrawableTimeout(true);
+            let t = std::time::Instant::now();
+            autoreleasepool(|_| {
+                let Some(drawable) = self.layer.nextDrawable() else {
+                    if !self.logged {
+                        log::warn!("frame gen: no drawable for the present");
+                        self.logged = true;
+                    }
+                    return None;
+                };
+                self.acquire_ms += t.elapsed().as_secs_f32() * 1000.0;
+                let target = drawable.texture();
+                // (a layer configured again since: the render thread makes
+                // another presenter for it)
+                if (target.width(), target.height()) != (self.size.0 as usize, self.size.1 as usize) || target.pixelFormat() != self.format
+                {
+                    return None;
+                }
+                let source = if generated { &self.composed[slot] } else { &self.reals[slot] };
+                let pass = MTLRenderPassDescriptor::renderPassDescriptor();
+                // SAFETY: the first colour attachment always exists.
+                let color = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
+                color.setTexture(Some(&target));
+                color.setLoadAction(MTLLoadAction::DontCare);
+                color.setStoreAction(MTLStoreAction::Store);
+                let commands = self.queue.commandBuffer()?;
+                let encoder = commands.renderCommandEncoderWithDescriptor(&pass)?;
+                encoder.setRenderPipelineState(&self.pipeline);
+                // SAFETY: the pipeline's fragment reads one texture, at
+                // index 0, and its vertex makes the three corners itself;
+                // wgpu's queue is through the image (the pacing thread
+                // waited), and the command buffer retains what it uses.
+                unsafe {
+                    encoder.setFragmentTexture_atIndex(Some(source), 0);
+                    encoder.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::Triangle, 0, 3);
+                }
+                encoder.endEncoding();
+                let drawable: Retained<ProtocolObject<dyn MTLDrawable>> = ProtocolObject::from_retained(drawable);
+                if let Some(shown) = &self.shown {
+                    let shown = shown.clone();
+                    let handler = block2::RcBlock::new(move |drawable: std::ptr::NonNull<ProtocolObject<dyn MTLDrawable>>| {
+                        // SAFETY: Metal calls the handler with its drawable.
+                        let at = unsafe { drawable.as_ref() }.presentedTime();
+                        if let Ok(mut shown) = shown.lock() {
+                            shown.push((generated, at));
+                        }
+                    });
+                    // SAFETY: the drawable copies the block.
+                    unsafe { drawable.addPresentedHandler(block2::RcBlock::as_ptr(&handler)) };
+                }
+                commands.presentDrawable(&drawable);
+                commands.commit();
+                self.count += 1;
+                self.copies.push_back((self.count, commands));
+                Some(Copy(self.count))
+            })
         }
 
-        pub(super) fn wait(&mut self, _copy: &Copy) {}
+        /// Whether the copy is through, without blocking.
+        pub(super) fn finished(&self, copy: &Copy) -> bool {
+            self.copies
+                .iter()
+                .find(|(count, _)| *count == copy.0)
+                .is_none_or(|(_, commands)| through(commands))
+        }
+
+        /// Until the copy is through.
+        pub(super) fn wait(&mut self, copy: &Copy) {
+            let Some((_, commands)) = self.copies.iter().find(|(count, _)| *count == copy.0) else {
+                return;
+            };
+            if through(commands) {
+                return;
+            }
+            let t = std::time::Instant::now();
+            commands.waitUntilCompleted();
+            self.copy_wait_ms += t.elapsed().as_secs_f32() * 1000.0;
+        }
+
+        /// The times the display showed the frames presented since the
+        /// last call (`super::screen_gaps`).
+        pub(super) fn take_shown(&mut self) -> Vec<(bool, f64)> {
+            self.shown
+                .as_ref()
+                .and_then(|shown| shown.lock().ok().map(|mut shown| std::mem::take(&mut *shown)))
+                .unwrap_or_default()
+        }
+    }
+
+    impl Drop for RawPresent {
+        fn drop(&mut self) {
+            // (as wgpu configured it)
+            self.layer.setAllowsNextDrawableTimeout(false);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_gaps_on_the_screen_are_between_a_real_frame_and_a_generated_one() {
+        // generated, real, generated, real, 4 and 6 ms apart; one never shown
+        let shown = vec![(false, 10.010), (true, 10.004), (true, 10.014), (false, 10.020), (true, 0.0)];
+        let (real_to_gen, gen_to_real, dropped) = screen_gaps(shown);
+        assert_eq!(dropped, 1);
+        assert_eq!(real_to_gen.len(), 1);
+        assert!((real_to_gen[0] - 4.0).abs() < 1e-2, "{real_to_gen:?}");
+        assert_eq!(gen_to_real.len(), 2);
+        assert!(gen_to_real.iter().all(|gap| (gap - 6.0).abs() < 1e-2), "{gen_to_real:?}");
+        assert_eq!(screen_gaps(Vec::new()), (Vec::new(), Vec::new(), 0));
+    }
+
+    /// The second queue's copy shader, written in Metal's own language,
+    /// compiles and makes its pipeline for the window's formats (an Apple
+    /// GPU: nothing else builds it).
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_second_queues_copy_pipeline_is_made_gpu() {
+        use objc2_metal::MTLPixelFormat;
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::BACKENDS,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        // SAFETY: the device lives to the end of the test.
+        let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("a Metal device");
+        for format in [
+            MTLPixelFormat::BGRA8Unorm,
+            MTLPixelFormat::BGRA8Unorm_sRGB,
+            MTLPixelFormat::RGBA8Unorm,
+        ] {
+            if let Err(e) = raw::copy_pipeline(hal.raw_device(), format) {
+                panic!("{format:?}: {e}");
+            }
+        }
+    }
 
     #[test]
     fn only_vsync_waits_long_for_an_image() {

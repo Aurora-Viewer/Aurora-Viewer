@@ -5474,7 +5474,7 @@ both open states and the selection count. Capture at frame 620.
 - **`AURORA_DEMO_AA_SWITCH=<frame>:<mode>[,<frame>:<mode>…]`**: the
   anti-aliasing changes at each frame given (modes of `AURORA_AA`; 8 and 9
   turn frame generation off and on, as its switch in Preferences ›
-  Graphics › Image would). A change
+  Graphics › Image would: FSR's, and MetalFX's on a Mac). A change
   of MSAA samples, or of SSR, compiles the scene's pipelines on a worker
   thread (#1746, #1722): the log gives `compiling the pipelines for <n>
   sample(s)` then `pipelines for <n> sample(s) ready in … ms`, and with
@@ -15427,6 +15427,7 @@ What the inventory must show with these scenarios:
 | `AURORA_FSR_COMPOSITION=0` | FSR without its transparency and composition mask (running texture animations) |
 | `AURORA_FSR_MIP_BIAS=0` | FSR's smaller modes without the textures' mip bias |
 | `AURORA_FSR_FG=0\|1` | FSR Frame Generation (Preferences › Graphics › Image, FSR's group) off or on for this launch |
+| `AURORA_METALFX_FG=<1/0>` | macOS: MetalFX frame interpolation (Preferences › Graphics › Frame generation) on or off for this launch, whatever the setting |
 | `AURORA_FG_PROTO=mid\|live\|present` | Frame generation's test modes: interpolated frames written to files, or (`present`) shown between the real ones, whatever the settings |
 | `AURORA_FG_PROTO_DIR=<folder>`, `AURORA_FG_PROTO_FRAMES=<first>-<last>` | Where the test modes write their frames, and which |
 | `AURORA_FG_PROTO_FLOW=0` | Frame generation without its optical flow |
@@ -16254,6 +16255,53 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_OPTIONS=graphics:metalfx-reactive`, with MetalFX chosen
   (`AURORA_METALFX=1`, `AURORA_AA=7`), opens Preferences on its switch,
   with the experimental mark.
+- **`AURORA_METALFX_FG=1|0`**: Apple MetalFX's frame interpolation
+  (`metalfx_fg.rs`; macOS 26 and later), as Preferences › Graphics › Frame
+  generation › "MetalFX frame interpolation" (experimental, off by
+  default), for this launch and whatever the setting. It runs with any
+  anti-aliasing. The log gives `frame generation: on (MetalFX)`, `MetalFX
+  frame interpolation: interpolator <render> to <window> <format> made in
+  <n> ms` (2 to 5 ms on an Apple M5 Pro), `objects' motion from the
+  prepass` and `frame gen: presents on a second queue`: the pacing thread
+  draws the frames into the layer's drawables on a Metal command queue of
+  its own (`frame_gen_present.rs` `raw`). `AURORA_FG_PRESENT_QUEUE=0` keeps
+  wgpu's one queue, to compare. With `AURORA_PROFILE=1` the pacing thread
+  logs every 2 s, after its `frame gen present (…)` line (the gaps between
+  the presents it asked for), `frame gen present (on screen): real to
+  generated … ms (sd …), generated to real … ms (sd …), <n> never shown`:
+  the gaps between the times Metal says the frames were shown, from each
+  drawable's `presentedTime`. Even gaps and none never shown are what to
+  look for. In a window that fills the screen the times are the screen's
+  refreshes; in a smaller one without vertical sync they follow the
+  presents.
+  - Measured on an Apple M5 Pro (120 Hz screen, a 1920x1080 window: 3840x1884
+    pixels, the world at 1920x942; demo plaza, High): 108 frames a second
+    without it, 60 drawn and 60 generated with it (the window fills the
+    screen, whose 120 Hz holds the presents: nothing gained there),
+    8.33 / 8.33 ms apart on screen, none dropped. With the four ray-traced lights and TAA: 28 without, 23 drawn
+    and 23 generated with it, 22 / 22 ms apart on screen (sd 4 ms, a
+    refresh being 8.33 ms); with vertical sync (`AURORA_PRESENT_MODE=fifo`)
+    24 and 24. On wgpu's one queue the same view gave 24 and 24, but the
+    real frame's copy waited behind the next frame's work: with vertical
+    sync its presents came 31 and 8 ms apart, the generated frame on screen
+    for one refresh. MetalFX's own work is about 5 ms a generated frame at
+    3840x1884 and 1.7 ms at 1920x1080 (it follows the window's pixels).
+  - After a cut (a teleport, a snapped camera, a new size) MetalFX returns
+    the newer frame as it is for three frames: none of them is shown
+    (`metalfx_fg::WARM_UP`; a GPU test draws a moving square through it).
+  - Its frames can be written to files as the test modes' are:
+    `AURORA_FG_PROTO_DIR` and `AURORA_FG_PROTO_FRAMES=<first>-<last>` write
+    `real_<n>` and `live_<n>` (the frame between `n - 1` and `n`).
+  - `AURORA_DEMO_AA_SWITCH=700:9,1300:8` turns it on and off while the
+    viewer runs (without `AURORA_METALFX_FG`, which holds it either way):
+    off, the pacing thread ends and wgpu presents again;
+    `AURORA_DEMO_WINDOW_SIZE_SWITCH` makes a new interpolator and a new
+    `frame gen: presenting <w>x<h>` for each size. For moving frames to
+    write, `AURORA_DEMO_CROWD=30` and
+    `AURORA_DEMO_CAMERA=drift,960,540,60,6,2400` with frames 1000 to 1005:
+    the generated frame's posts stand half way between its neighbours'.
+    `AURORA_DEMO_OPTIONS=graphics:metalfx-fg` opens Preferences on its
+    switch.
 - **`AURORA_FSR_FG=0|1`**: Preferences › Graphics › Image › AMD FidelityFX Super
   Resolution › FSR Frame Generation for this launch. With TAA or FSR
   (`AURORA_AA=5` or `7`) on Vulkan,
@@ -16295,7 +16343,8 @@ What the inventory must show with these scenarios:
   - On Vulkan, `present` opens the device with a second queue and presents
     on it (`frame gen: presents on a second queue` in the log): the real
     frame then shows on time with the GPU busy too.
-    `AURORA_FG_PRESENT_QUEUE=0` keeps wgpu's one queue, to compare. Two
+    `AURORA_FG_PRESENT_QUEUE=0` keeps wgpu's one queue, to compare (on
+    Metal too, where MetalFX's frames have a second queue of their own). Two
     images go to the swapchain for each drawn frame, so it is made with a
     frame latency of 4 instead of 2 (`AURORA_FG_SWAPCHAIN_LATENCY`): with 2
     the pacing thread waited about 5 ms a frame for the compositor to give

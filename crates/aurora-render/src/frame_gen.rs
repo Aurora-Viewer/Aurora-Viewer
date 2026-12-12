@@ -596,6 +596,46 @@ struct MetalFxGen {
     commands: Option<wgpu::CommandBuffer>,
     /// The time of the frame before (s).
     time: Option<f32>,
+    /// The frame whose generated frame the result holds, for the files
+    /// (MetalFX writes it after the frame's own encoder: read a frame later).
+    made: Option<u64>,
+}
+
+/// The files of `AURORA_FG_PROTO_DIR`: the folder, the frames wanted, the
+/// thread that writes the pictures and the frames' times.
+type Files = (
+    Option<PathBuf>,
+    Option<(u64, u64)>,
+    Option<std::sync::mpsc::Sender<Picture>>,
+    Option<std::fs::File>,
+);
+
+fn files() -> Files {
+    let dir = std::env::var_os("AURORA_FG_PROTO_DIR").map(PathBuf::from);
+    let frames_wanted = frame_range();
+    let writer = dir.as_ref().and_then(|dir| {
+        if let Err(e) = std::fs::create_dir_all(dir) {
+            log::warn!("frame gen: {} not made: {e}", dir.display());
+            return None;
+        }
+        let (tx, rx) = std::sync::mpsc::channel::<Picture>();
+        let dir = dir.clone();
+        std::thread::Builder::new()
+            .name("frame gen files".into())
+            .spawn(move || {
+                for picture in rx {
+                    write_ppm(&dir, picture);
+                }
+            })
+            .ok()
+            .map(|_| tx)
+    });
+    let csv = dir.as_ref().and_then(|dir| {
+        let mut f = std::fs::File::create(dir.join("frames.csv")).ok()?;
+        writeln!(f, "frame,time").ok()?;
+        Some(f)
+    });
+    (dir, frames_wanted, writer, csv)
 }
 
 pub(crate) struct FrameGen {
@@ -684,6 +724,9 @@ impl FrameGen {
                 return None;
             }
             log::info!("frame generation: on (MetalFX)");
+            // (its frames to files where a folder is given: the only way
+            // to look at one, there being no test mode of its own)
+            let (dir, frames_wanted, writer, csv) = files();
             return Some(FrameGen {
                 mode: Mode::Live,
                 pipelines: None,
@@ -695,11 +738,11 @@ impl FrameGen {
                 since_reset: 0,
                 camera: None,
                 mid_start: None,
-                dir: None,
-                frames_wanted: None,
+                dir,
+                frames_wanted,
                 readbacks: Vec::new(),
-                writer: None,
-                csv: None,
+                writer,
+                csv,
                 timer: None,
                 logged_inputs: false,
                 had_motion: None,
@@ -783,30 +826,7 @@ impl FrameGen {
             empty_motion,
         };
 
-        let dir = std::env::var_os("AURORA_FG_PROTO_DIR").map(PathBuf::from);
-        let frames_wanted = frame_range();
-        let writer = dir.as_ref().and_then(|dir| {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                log::warn!("frame gen: {} not made: {e}", dir.display());
-                return None;
-            }
-            let (tx, rx) = std::sync::mpsc::channel::<Picture>();
-            let dir = dir.clone();
-            std::thread::Builder::new()
-                .name("frame gen files".into())
-                .spawn(move || {
-                    for picture in rx {
-                        write_ppm(&dir, picture);
-                    }
-                })
-                .ok()
-                .map(|_| tx)
-        });
-        let csv = dir.as_ref().and_then(|dir| {
-            let mut f = std::fs::File::create(dir.join("frames.csv")).ok()?;
-            writeln!(f, "frame,time").ok()?;
-            Some(f)
-        });
+        let (dir, frames_wanted, writer, csv) = files();
         let timer = device.features().contains(wgpu::Features::TIMESTAMP_QUERY).then(|| Timer {
             queries: device.create_query_set(&wgpu::QuerySetDescriptor {
                 label: Some("frame gen"),
@@ -1123,8 +1143,9 @@ impl FrameGen {
                 (follows(self.last, 1) && follows(self.before_last, 2) && (n - start).is_multiple_of(2)).then_some(2)
             }
         };
+        let made_before = self.metalfx.as_mut().and_then(|m| m.made.take());
         if self.metalfx.is_some() {
-            self.encode_metalfx(device, queue, encoder, &f, slot, pair.is_some());
+            self.encode_metalfx(device, queue, encoder, &f, slot, pair.is_some().then_some(n));
         } else {
             self.encode_amd(device, queue, encoder, &f, slot, pair);
         }
@@ -1145,7 +1166,12 @@ impl FrameGen {
         if real_wanted {
             self.read_back(device, encoder, format!("real_{n}"), &frames.scene[slot].0);
         }
-        if let (true, Some(name)) = (gen_wanted, gen_name) {
+        if self.metalfx.is_some() {
+            // (the result still holds the frame before's here)
+            if let Some(made) = made_before.filter(|made| self.wanted(*made)) {
+                self.read_back(device, encoder, format!("live_{made}"), &frames.result.0);
+            }
+        } else if let (true, Some(name)) = (gen_wanted, gen_name) {
             self.read_back(device, encoder, name, &frames.result.0);
         }
         self.frames = Some(frames);
@@ -1155,7 +1181,7 @@ impl FrameGen {
     }
 
     /// MetalFX's interpolation between this frame and the one before
-    /// (`follows`: there is one), into a command buffer the renderer submits
+    /// (`follows`: there is one, this frame's number), into a command buffer the renderer submits
     /// after the frame's own (`take_commands`). No frame is generated while
     /// the interpolator is being made, or where MetalFX refuses.
     fn encode_metalfx(
@@ -1165,15 +1191,15 @@ impl FrameGen {
         encoder: &mut wgpu::CommandEncoder,
         f: &FrameInputs,
         slot: usize,
-        follows: bool,
+        follows: Option<u64>,
     ) {
         let fr = self.frames.as_ref().expect("made by encode");
         let m = self.metalfx.as_mut().expect("asked by encode");
         m.commands = None;
         let delta = m.time.replace(f.time).map_or(0.0, |before| f.time - before);
-        if !follows {
+        let Some(n) = follows else {
             return;
-        }
+        };
         if m.interpolation.is_none() {
             let Some(interpolator) = m.maker.interpolator(device, fr.render, fr.display, fr.scene_format) else {
                 return;
@@ -1211,6 +1237,7 @@ impl FrameGen {
                 // scene as it is: not shown)
                 if self.since_reset >= crate::metalfx_fg::WARM_UP {
                     self.generated = Some(slot);
+                    m.made = Some(n);
                 }
                 self.since_reset += 1;
             }
