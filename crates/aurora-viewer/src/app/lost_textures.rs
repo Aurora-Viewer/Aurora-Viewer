@@ -3,6 +3,8 @@
 //! slot kept what it held. Their owners send them again after a wait, which
 //! doubles while the memory stays full, instead of the device being lost.
 //! A local import's texture is prepared again by its import (app/imports.rs).
+//! The demo's own textures, made on the processor, whose first page video
+//! memory refused wait with them (scene/textures.rs, `take_refused_local`).
 
 use super::App;
 use aurora_render::Renderer;
@@ -76,6 +78,8 @@ impl App {
     pub(super) fn send_lost_textures(&mut self, renderer: &mut Renderer) {
         let now = Instant::now();
         self.lost_textures.note(renderer.take_lost_textures(), now);
+        // (and the demo's own textures whose first page was refused)
+        self.lost_textures.note(self.scene.textures.take_refused_local(), now);
         let due = self.lost_textures.take_due(now);
         if due.is_empty() {
             return;
