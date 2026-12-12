@@ -381,6 +381,16 @@ fn uploaded_collision(draft: &Draft) -> (Option<[glam::Vec3; 2]>, aurora_assets:
     (mesh, convex)
 }
 
+/// The NormalizedScale written in the uploaded physics_mesh.
+fn uploaded_physics_scale(draft: &Draft) -> Option<[f32; 3]> {
+    let resources = aurora_llsd::from_xml(&request(draft).resources).expect("resources");
+    let asset = resources["mesh_list"][0].as_binary();
+    let header = aurora_assets::parse_mesh_header(asset).expect("mesh header");
+    let (offset, size) = header.physics_mesh?;
+    let faces = aurora_assets::decode_mesh_lod(&asset[offset..offset + size]).expect("physics_mesh");
+    faces.iter().find_map(|face| face.normalized_scale)
+}
+
 #[test]
 fn mesh_collision_file_fills_the_visual_box_like_the_second_life_viewer() {
     // #5212: a collision file smaller than the visual cube and off its
@@ -405,6 +415,14 @@ fn mesh_collision_file_fills_the_visual_box_like_the_second_life_viewer() {
                 "its own normalized scale, as LLModel::writeModel writes for the physics model"
             );
         }
+        // the collision model's own scale goes out with it, never the
+        // visual model's (LLModel::writeModel), in metres and centimetres
+        let scale = uploaded_physics_scale(&draft).expect("NormalizedScale in physics_mesh");
+        assert!(
+            glam::Vec3::from_array(scale).abs_diff_eq(physics.size, 0.0001),
+            "uploaded NormalizedScale {scale:?}, collision model {:?}",
+            physics.size
+        );
         let (mesh, convex) = uploaded_collision(&draft);
         assert_unit_box(mesh.expect("triangle collision is uploaded"), "the uploaded physics_mesh");
         assert_unit_box(

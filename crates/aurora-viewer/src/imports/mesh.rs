@@ -1,8 +1,10 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   [Firestorm] newview/llmeshrepository.cpp, newview/llmodelpreview.cpp,
-//   newview/llmodelpreview.h
-//     Copyright (C) 2010-2020, Linden Research, Inc.
+//   [Firestorm] newview/llmeshrepository.cpp
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   [Firestorm] newview/llmodelpreview.cpp, newview/llmodelpreview.h
+//     Copyright (C) 2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
 //   [Second Life viewer] llprimitive/llmodel.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
