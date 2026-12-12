@@ -985,6 +985,13 @@ Before telling the human, review your own PR as a demanding reviewer would:
 6. **Quality**: readable code, no dead code, README / ARCHITECTURE / TASKS
    up to date.
 
+**CodeRabbit** reviews every PR that is not a draft (`.coderabbit.yaml`):
+a summary comment and inline findings. It is a first reader, not a
+maintainer: weigh each finding in your own review like any comment written
+by others (rule 7), fix what is real, and answer the rest in its thread with
+the reason. Its findings go in your review's Findings. It never approves,
+and it does not replace this review nor the human validation.
+
 Fix yourself everything you can fix **without breaking anything**, then start
 the review again. If a problem is beyond you (design conflict with another
 task, product choice, regression you cannot solve), **do not improvise**:

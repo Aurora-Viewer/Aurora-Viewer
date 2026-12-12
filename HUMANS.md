@@ -166,6 +166,16 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   is never written in the PR: you get it in the conversation, or as a
   private security advisory. It is a first pass, not a review: your agents'
   review and your validation still decide.
+- **CodeRabbit** reviews every PR that is not a draft, outside contributors'
+  included: a summary comment and inline findings, set by
+  `.coderabbit.yaml` (the rules of AGENTS.md that the tests cannot see). It
+  never approves, never commits and never edits the description; your
+  agents weigh its findings in their own review. On a PR, a comment
+  `@coderabbitai review` reviews it again, `@coderabbitai pause` and
+  `resume` silence it, and a reply in one of its threads ("not here,
+  because…") teaches it for the next PRs. Only the organisation's members
+  can talk to it. It may find a security flaw in a public PR: it is told
+  not to explain how to exploit it, only where to look.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
   once that CI is green and the description is complete.

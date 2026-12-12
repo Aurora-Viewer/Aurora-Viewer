@@ -2408,6 +2408,7 @@ aurora-viewer/                  git repository (GitHub: Aurora-Viewer/Aurora-Vie
 ├─ Cargo.toml                   workspace: version, edition, licence, common lints
 ├─ rust-toolchain.toml          the Rust version, the same on every PC and in the CI (rustup installs it; Dependabot proposes the next stable release)
 ├─ rustfmt.toml                 formatting (140-character lines)
+├─ .coderabbit.yaml             CodeRabbit's review of each PR: the AGENTS.md rules the tests cannot see, no approval, no commit
 ├─ README.md                    overview, differences from Firestorm, build
 ├─ AGENTS.md                    rules for AI agents (Claude, Codex…)
 ├─ CLAUDE.md                    points to AGENTS.md
