@@ -251,12 +251,17 @@ mod imp {
                 }
                 self.working = None;
             }
+            // (before the one kept: the viewer refuses sizes MetalFX made an
+            // interpolator for, which is still the one kept)
+            if self.refused == Some(sizes) {
+                return None;
+            }
             if let Some((at, made)) = &self.made
                 && *at == sizes
             {
                 return Some(made.share());
             }
-            if self.refused != Some(sizes) && super::support() != crate::MetalFxSupport::NoDevice {
+            if super::support() != crate::MetalFxSupport::NoDevice {
                 self.start(device, sizes);
             }
             None
@@ -729,6 +734,43 @@ mod tests {
             return None;
         }
         Some((device, queue))
+    }
+
+    /// The interpolator for a window of `side` pixels each way, once the
+    /// worker has made it; None when it is not there after ten seconds.
+    #[cfg(target_os = "macos")]
+    fn made(maker: &mut Maker, device: &wgpu::Device, side: u32) -> Option<imp::Interpolator> {
+        let started = std::time::Instant::now();
+        loop {
+            if let Some(made) = maker.interpolator(device, (side, side), (side, side), wgpu::TextureFormat::Bgra8Unorm) {
+                return Some(made);
+            }
+            if started.elapsed() > std::time::Duration::from_secs(10) {
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    /// Sizes the viewer refused give no interpolator, though the one made
+    /// for them is kept: given again at the next frame, the interpolation
+    /// was set up, refused and warned of at every frame.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn refused_sizes_give_no_interpolator_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = metalfx_device() else {
+            return;
+        };
+        let mut maker = Maker::default();
+        assert!(made(&mut maker, &device, 256).is_some(), "no interpolator after 10 s");
+        maker.refuse((256, 256), (256, 256), wgpu::TextureFormat::Bgra8Unorm);
+        assert!(
+            maker
+                .interpolator(&device, (256, 256), (256, 256), wgpu::TextureFormat::Bgra8Unorm)
+                .is_none(),
+            "the sizes are refused, and their interpolator given all the same"
+        );
     }
 
     /// The square of the tests above, its depth and motion `render` pixels
