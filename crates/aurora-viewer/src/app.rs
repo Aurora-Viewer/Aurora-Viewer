@@ -20875,6 +20875,9 @@ impl App {
                         self.look_hover.and_then(|(idx, _)| idx),
                     )
                 };
+                if !bare {
+                    self.look_missing_tip(&ctx);
+                }
                 ui::contact_markers::draw(
                     &ctx,
                     &p,
