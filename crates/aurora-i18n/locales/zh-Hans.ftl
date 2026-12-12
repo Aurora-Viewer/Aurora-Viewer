@@ -88,7 +88,6 @@ anim-couple-face = 面对面
 anim-couple-face-tip = 让人物 B 站在您前方半米处并面向您
 anim-couple-reset-place = 重置位置
 anim-timeline-keys-selected = 已选 { $count } 个关键帧：拖动即可移动，Ctrl+C 复制，Delete 删除，右键或 Esc 取消选择
-anim-edit-shortcut-play = 播放或暂停（空格）
 anim-edit-shortcut-rewind = 回到开头（Home）
 anim-edit-shortcut-undo = 撤销（Ctrl+Z）
 anim-edit-shortcut-redo = 重做（Ctrl+Y 或 Ctrl+Shift+Z）
@@ -1552,7 +1551,6 @@ ao-migrate-name-exists = Aurora 已有同名的套组。请换一个名称。
 ao-duplicate = 复制
 ao-loading = 正在加载动画文件夹…
 ao-saving = 正在更新库存…
-ao-saved = 套组已保存。
 ao-empty = 创建套组或导入记事卡以开始。
 ao-sits = 覆盖坐下
 ao-smart = 智能坐下
@@ -2130,7 +2128,6 @@ ui-options-chat-beyond-range = 超出聊天范围的文字亮度
 ui-options-chat-beyond-range-hint = 来自超出聊天范围（20 米）的居民与物件的文字，例如通过喊话听到的，以此亮度显示：1 与其他文字一样亮，数值越低越暗。默认 0.8，与传统查看器一致。
 ui-options-chat-keep-focus = 发送后保持聊天栏激活
 ui-options-chat-enter-toggles = 在对话中按 Enter 切换输入
-ui-options-chat-enter-toggles-hint = 在空输入框中按 Enter 时，对话窗口（附近聊天、私聊与群组聊天）也会回到移动控制状态，与聊天栏相同；从世界中按 Enter 会重新开始输入。
 ui-options-chat-enter-last-field = Enter 返回上次使用的聊天输入框
 ui-options-chat-enter-last-field-hint = 从世界中按 Enter 会回到您上次使用的聊天输入框（点击过或发言过的），附近聊天、群组聊天或私聊，且其窗口已打开；否则始终使用聊天栏。关闭该项或该窗口已关闭时，Enter 使用聊天栏。
 ui-options-gesture-autocomplete = 在附近聊天中补全手势
@@ -3535,7 +3532,7 @@ ui-options-slurl-links-open-help = 为当前用户注册 secondlife://、hop:// 
 ui-options-slurl-links-other = 这些链接当前在 { $program } 中打开。
 ui-options-backup = 备份
 ui-options-backup-save = 备份设置
-ui-options-backup-save-help = 将偏好设置、颜色、快捷键、状态栏、窗口布局、皮肤及各账号的偏好文件（联系人分组、语音音量、已封锁资源…）保存到一个文件，以便在重置后或另一台电脑上恢复。其中不含任何登录信息，也不包含您的 GIF 服务密钥。
+ui-options-backup-save-help = 将偏好设置、颜色、快捷键、状态栏、窗口布局、皮肤及各账号的偏好文件（联系人分组、语音音量、已屏蔽资源…）保存到一个文件，以便在重置后或另一台电脑上恢复。其中不含任何登录信息，也不包含您的 GIF 服务密钥。
 ui-options-backup-save-button = 备份…
 ui-options-backup-restore = 恢复设置
 ui-options-backup-restore-help = 读取备份文件并一次性恢复您选择的部分。本机的登录信息、窗口大小、文件夹、音频设备和 GIF 服务密钥将保持不变。
@@ -5868,7 +5865,7 @@ ui-chat-blocked-hidden = { $count ->
     [one] 已隐藏 { $count } 条消息
    *[other] 已隐藏 { $count } 条消息
     }
-ui-chat-blocked-show = 您封锁的居民的消息：选择“显示”会把它们淡化显示在这里。
+ui-chat-blocked-show = 您屏蔽的居民的消息：选择“显示”会把它们淡化显示在这里。
 ui-chat-copy-message = 复制消息
 ui-chat-quote-message = 引用
 ui-chat-drop-to-give = 拖到此处给予 { $name }
@@ -6176,7 +6173,6 @@ ui-options-preset-potato = 极低
 ui-options-preset-low = 低
 ui-options-preset-medium = 中
 ui-options-preset-high = 高
-ui-options-preset-deluxe = 极高 (RT)
 ui-options-preset-custom = 自定义
 ui-options-preset-mac-mid-high = 中高（推荐此 Mac 使用）
 graphics-saved-title = 已保存的图形配置
@@ -6325,7 +6321,6 @@ ui-options-look-at-lines-help = 从每个化身到其注视准星的连线
 ui-options-my-look-at = 我的注视目标
 ui-options-private-look-at = 不向他人发送我的注视目标
 ui-options-private-point-at = 不发送我的选择目标提示
-ui-options-private-point-at-help = 隐藏您正在编辑的物件，编辑时手臂保持放下，并隐藏编辑光束。
 ui-options-private-edit-beam = 隐藏编辑光束
 ui-options-private-edit-beam-help = 编辑或抓取物体时彻底隐藏编辑光束，自己和其他人都看不到，也不会发送。不影响选择目标提示以及给予或放下物品时的光束。
 ui-options-private-look-at-help = 他人看到您直视前方，而非看您所看之处
@@ -11937,7 +11932,7 @@ ui-land-manage-name = 名称
 ui-land-manage-picture-desc = 显示在搜索与顶栏中。
 ui-land-manage-show = 显示
 ui-land-manage-hide = 隐藏
-ui-land-manage-media-why = 音乐（URL、收藏）、地块媒体（类型、页面、替换纹理、大小、循环）、手势与物件声音、化身声音（所有人/群组）、语音（开启、限于地块）、隐藏元素表面媒体。
+ui-land-manage-media-why = 音乐（URL、收藏）、地块媒体（类型、页面、替换纹理、大小、循环）、手势与物件声音、化身声音（所有人/群组）、语音（开启、限于地块）、隐藏基本体表面媒体。
 ui-land-manage-parcel-media = 地块媒体
 ui-land-manage-env-region = 区域的
 ui-land-manage-env-inventory = 来自库存
@@ -12154,7 +12149,7 @@ ui-group-notices-saved = 已保存
 ui-group-notices-attachment = 附件
 ui-group-notices-subject = 主题
 ui-group-notices-message = 消息……
-ui-group-notices-drop = 从库存拖入项目（可复制 + 可转让）
+ui-group-notices-drop = 从物品栏、收藏或地点拖入物品或地标（需要复制和转让权限）。
 ui-group-notices-not-attachable = 此项目无法作为附件：它必须可复制且可转让，且未被穿戴。
 ui-group-notices-remove-attachment = 移除附件
 ui-group-notices-send = { $count ->
@@ -14427,7 +14422,6 @@ inventory-new-outfit = 新建装扮
 inventory-listing-refresh = 刷新列表
 inventory-recover-folder = 移动到失物招领
 inventory-show-main = 在主视图中显示
-inventory-open-current = 在此窗口中打开
 inventory-copy-outfit-list = 将装扮列表复制到剪贴板
 appearance-outfit-copy-entry = { $item } - { $creator }
 appearance-outfit-copy-preparing = 正在准备装扮列表…
@@ -15176,7 +15170,6 @@ ui-options-build-editing = 编辑
 ui-options-build-auto-material-tab = 打开与所选内容相符的材质标签页
 ui-options-build-auto-material-tab-hint = 选中物件时，若其某个面显示 PBR 材质则打开 PBR 标签页，否则打开 Blinn-Phong。关闭后保持上次选择的标签页。
 ui-options-build-show-beams = 显示选择光束
-ui-options-build-show-beams-hint = 显示您和其他化身在编辑、抓取或给予物品时的选择光束。此选项仅控制显示；隐私设置中的“隐藏编辑光束”还会阻止本地显示和网络发送。
 ui-options-build-beam-color = 光束颜色
 ui-options-build-beam-color-hint = 您所发射的光束颜色，其他玩家看到的也是这个颜色。
 large-surface-title = 表面积过大的物件
@@ -15428,3 +15421,1577 @@ game-control-action-boom-down = 相机下移 ↓
 game-control-action-escape = Esc
 picker-local-newest = 最新优先
 picker-local-name = 名称 A–Z
+
+### Release translations
+
+ui-options-planet-curvature = 行星曲率
+ui-options-planet-curvature-help = 在圆形星球上绘制世界:开放的水落到真正的地平线,而不是流出眼睛高度,下面是天空。 只有视图变化:区域、物理和其他人看到的东西保持平坦。 在地球上,绘制距离内的降落是几厘米;在远海上显示。
+ui-options-planet-radius = 行星半径
+ui-options-planet-radius-help = 地球的半径是6371公里:从10米高处,海洋在11公리远处结束。 一个较小的行星使地平线更接近
+ui-options-camera-frame-while-posing = 摆姿势时框架头像
+ui-options-camera-frame-while-posing-tip = 打开姿势框架会将头像设置为帧,点击关节会使摄像头靠近它。 拖动关节不会移动摄像机。
+ui-options-camera-still-while-posing = 拍照时保持相机静止
+ui-options-camera-still-while-posing-tip = 当您拍照时,相机会停止跟踪头像、焦点和身体部位,而走路不会重置它。 轨道、缩放、平移和预设仍然有效。
+ui-options-group-emotes = 包含发件人的消息的群组表情
+ui-options-group-emotes-hint = 在 Aurora 聊天样式下，像“/me waves”这样的动作会和同一个人紧接着发送的前后消息共用标题，动作本身不另起标题。
+content-perms-nested = 在对象中包含对象
+content-perms-nested-help = 也会修改容器中对象的内容，最多处理 5 层嵌套。每个对象都会在世界中生成在收纳它的基本体上方 2 米处。系统会停止正在运行的脚本，修改内容，再启动脚本并将对象存回原处。在删除世界中的临时副本之前，会先设置并核对存回对象的权限。没有复制、转让或修改权限的对象会保持关闭。您需要在对象生成的位置拥有建造权限。
+content-perms-nested-preview =
+    { $objects ->
+        [one] { $objects } 内容中的对象将被打开,跳过: { $skipped }.
+       *[other] { $objects } 内容中的对象将被打开,跳过: { $skipped }.
+    }
+content-perms-nested-entry = { $name } ({ $reason })
+content-perms-nested-separator = { ", " }
+content-perms-nested-skip-no-copy = 禁止复制或转让
+content-perms-nested-skip-no-modify = 无法修改
+content-perms-nested-skip-depth = 超过5级深
+content-perms-nested-rezzing = 放置对象 “{ $name }世界上最美丽的女人 { $level })…
+content-perms-nested-stopping = 停止“{ $name }”的脚本
+content-perms-nested-applying = 更改“{ $name }”内容
+content-perms-nested-restoring = 开始“{ $name }”的脚本再次 . .
+content-perms-nested-saving = 保存对象“{ $name }”回到其容器中 . .
+content-perms-nested-deleting = 在世界上删除临时副本 “{ $name }”…
+content-perms-nested-finished = 已更新物品：{ $count }。处理的嵌套对象：{ $objects }。已跳过：{ $skipped }。
+content-perms-nested-kept-next =
+    { $kept ->
+        [one] { $kept }保留在原来的旁边:名称不同。
+       *[other] { $kept }保留在他们的原始旁边:名称不同。
+    }
+content-perms-nested-stopped = 停止:世界中的临时副本被删除,原始项目保持不变。
+content-perms-nested-stop-help = 停止操作，并删除仍在世界中的临时副本。原始物品保持原状，已保存回容器的对象会保留改动。
+content-perms-nested-scripts-warning = 每个对象都会先在世界中生成（rez），因此爆炸、传送或发放物品等生成时触发的脚本动作，会在脚本被停止前执行。要防止这些动作，请先在您管理的区域中通过「区域／地产」开启「禁用脚本」，操作完成后再关闭该选项。
+content-perms-nested-original-kept = “{ $name }”已保存回来,但它的原始项目无法删除:两者都在内容中。
+content-perms-nested-copy-left = 世界中“{ $name }”的临时副本无法删除:手动删除。
+content-perms-nested-save-unconfirmed = 保存回来没有被确认
+content-perms-nested-saved-perms-unconfirmed = 操作已停止：无法确认存回容器中的对象权限。世界中的临时工作副本已保留，请先检查，再决定是否删除。
+content-perms-nested-timeout = 模拟器没有及时响应
+content-perms-nested-rez-refused = 停止: 模拟器拒绝放置在世界 “{ $name }” ({ $reason }).
+content-perms-nested-rez-timeout = 停止:“{ $name }”在15秒内没有出现,如果它后来出现在原始对象上方,请删除它。
+content-perms-nested-not-ours = 停止:在世界中放置的“{ $name }”对象不来自这些内容,它被留在世界。
+content-perms-nested-unverified = 停止:出现在“{ $name }”的对象无法从这些内容中检查是否放置在世界上,因此它被留在世界中。
+content-perms-nested-group-split = 停止 : “ { $name } ” ( 保存为一个的多个物体)作为单一物体返回,其放置在世界中的部分保留在世界中:选择它们并将它们重新组合。
+content-perms-nested-failed = “{ $name }” 保持不变： { $reason }.
+content-perms-nested-original-gone = “{ $name }”已保留在世界中。系统未能确认它已存回，原始物品也已不在。
+content-perms-nested-gone = 物体离开了世界
+content-perms-nested-land-denied = 停止:您无法在这个原始对象上面建造,因为这些对象会被放置在世界中。
+content-perms-nested-parcel-full = 停止:包没有空间留给世界中的临时副本。
+content-perms-nested-rlva = 停止:在世界中放置对象受到限制(RLVa ) 。
+content-perms-nested-too-many = 太多的脚本
+content-perms-nested-unreadable = 您访问的页面无法找到
+content-perms-demo-chest = 储物柜
+content-perms-demo-notes = 存储箱内的笔记
+content-perms-demo-outer = 外盒
+content-perms-demo-glow = 脚本,使对象发光
+content-perms-demo-readme = 先读我
+content-perms-demo-inner = 內容器
+content-perms-demo-inner-note = 内盒内的说明
+content-perms-demo-tiny = 非常小的盒子
+content-perms-demo-spin = 旋转对象的脚本
+content-perms-demo-heirloom = 家族遗物
+content-perms-demo-sealed = 密封盒
+content-perms-demo-linked = 连接对象组
+content-perms-demo-pebble = 小圆石
+content-perms-demo-stack = 箱堆
+dev-toolbox-o10 = 阿凡達搜尋框
+ui-appearance-date-newest-first = 日期:最新的首先
+ui-appearance-date-oldest-first = 日期:最早的第一个
+ui-appearance-favorites-to-top = 返回顶部
+ui-appearance-images-to-top = 回到顶部
+ui-environment-sort-by-name = 按字母顺序排列
+ui-environment-sorted-by-name = 按照名称排序。 单击以从库存中恢复订单。
+ui-environment-in-inventory-order = 在您的库存顺序。 点击排序他们 A–Z.
+ui-chat-contacts-groups-sub = 团体 · { $count }
+ui-options-soft-shadows = 柔影
+ui-options-soft-shadows-help = 太阳阴影的边缘越柔和,物体距离其阴影越远,就像在现实生活中一样:高杆的阴影向顶部模糊,而脚仍保持清晰。 试验性,默认关闭;显卡耗费毫秒
+ui-options-shadow-softness = 影子柔軟度
+ui-options-shadow-softness-help = 柔和阴影的光线大小:1是2.3度的光,2是一个较大的光,柔化阴影两倍(真正的太阳大约是0.2 ) , 0是一个没有尺寸的光:阴影像以前一样,投影机包括在内
+ui-options-shadow-softness-needs-soft = 打开软阴影以使用此功能
+ui-options-shadow-intensity = 陰影強度
+ui-options-shadow-intensity-help = 太阳影子有多暗:1是正常的黑暗,较低让更多的光线进入他们
+ui-options-system-fonts-searching = 寻找字体…
+demo-emotes-nova = /me设置了一个长凳下来的喷泉
+demo-emotes-orion = 从这里看起来很棒!
+demo-teleport-access-neighbour = 成年邻居(演示)
+photo-light-shadow-softness = 影子柔軟度
+photo-light-shadow-intensity = 陰影強度
+photo-light-shadow-reset = 回到首选项的值
+world-teleport-access-blocked-title = 电传阻止
+world-teleport-access-adults-only = 您要访问的区域包含{ $rating }个内容,仅供成人访问。
+world-teleport-access-change-and-reteleport = 您尝试前往的区域含有 { $rating } 分级的内容。您的当前偏好设置不允许 { $rating } 分级的内容。您可以更改设置并继续传送，也可以取消本次传送。
+world-teleport-access-change = 您尝试前往的区域含有 { $rating } 分级的内容。您的当前偏好设置不允许 { $rating } 分级的内容。您可以更改设置或取消传送。更改设置后，请重新尝试传送。
+world-teleport-access-out-of-sync = 我们正在与您的电传技术困难,因为您的偏好设置与服务器同步。
+world-teleport-access-rated = 您选择的位置评分为{ $rating }。
+world-teleport-access-allow = 您的当前偏好设置不允许 { $rating } 分级的内容。允许此类内容将更新您的偏好设置。
+world-teleport-access-allow-button = 允许{ $rating }内容
+world-teleport-access-not-on-account = 您正在访问的区域评级为 { $rating },这对于您的帐户类型不可用。
+world-teleport-access-change-and-continue = 改变并继续
+world-teleport-access-change-preferences = 更改首选项
+world-teleport-access-preference-changed-title = 内容评级更改
+world-teleport-access-preference-changed = 您将不再收到关于即将访问包含 { $rating } 内容的区域的通知。 您可以在"偏好设置 › 隐私"中更改您的内容偏好。
+people-show-group-sheet = 显示群组详细信息
+people-group-details-empty = 没有要显示的组
+ui-options-plate-click-own-help = 左键点击某人的盘子,光标变成手形。 在你自己的盘子上,点击会打开你的个人资料或菜单;按住那里的按钮仍然会转动你的头像。
+ao-import-unfinished-retry = 未完成作品 AO 导入已存在于 #Aurora/{ $folder }使用恢复通知中的 AO 重试之前关闭窗口。
+ao-unfinished-import =
+    { $count ->
+        [one] #Aurora/{ $folder } 中的 AO 导入尚未完成。套数：{ $count }。
+       *[other] #Aurora/{ $folder } 中的 AO 导入尚未完成。套数：{ $count }。
+    }
+ao-finish-import = 完成进口
+ao-show-in-inventory = 在库存中显示
+ao-duplicate-native =
+    { $count ->
+        [one] 找到了另一个文件夹：#Aurora/{ $folder }。套数：{ $count }。要将它合并到正在使用的 AO 文件夹吗？
+       *[other] 找到了另一个文件夹：#Aurora/{ $folder }。套数：{ $count }。要将它合并到正在使用的 AO 文件夹吗？
+    }
+ao-native-already-exists = 已存在此名称的内置动画覆盖
+rlva-tools-retained = 在登录前保留
+rlva-read-at-login = 更改将在下次登录时生效。
+rlva-debug-commands-chat = 每个命令也会在附近的聊天中获得一行,在对象名称下:它执行了什么、失败了什么以及为什么、等待登录的是什么。
+rlva-blocked-start-im = 无法找到页面 IM 会议 { $recipient } 由于 RLV 限制
+rlva-blocked-start-conference = 无法找到页面 [RECIPIENT] 由于 RLV 限制
+rlva-anonym-waiting = （加载中…）
+rlva-anonym-unknown = （未知）
+rlva-blocked-teleport = 由于RLV限制,无法启动传送
+rlva-blocked-permission-attach = 试图连接 '{ $object }您访问的页面不存在 RLV 限制
+rlva-blocked-permission-teleport = '{ $object }' 被拒绝权限,以电传你由于 RLV 限制
+rlva-blocked-view-notecard = 由于RLVa限制,无法打开notecard。
+rlva-blocked-view-script = 由于RLVa限制,无法打开脚本。
+rlva-blocked-view-texture = 由于RLVa限制,无法打开纹理。
+rlva-debug-explicit-point = 忽略库存项目和文件夹上的附加点名称
+rlva-debug-explicit-point-hint = 当附加点被锁定时,Wear and Add 将对象发送到其默认点而不是其名称或文件夹名称提供的点(不完整 ) 。
+phototools-environment-settings = 环境设置
+phototools-quick-environments = 快速環境
+phototools-environment-presets = 环境预设
+phototools-general-render = 一般渲染设置
+phototools-render-options = 渲染选项
+ui-bars-clouds-paused = 云停止
+ui-bars-clouds-paused-tip = 云彩在此会话中保持静止。 点击让它们再次移动。
+phototools-tab-dof-glow = 景深和辉光
+phototools-lights-shadows = 光线和阴影设置
+phototools-ambient-occlusion = 环境光遮蔽设置
+phototools-dof = 景深设置
+phototools-tone-mapping = HDR 色调映射设置
+phototools-glow = 发光设置
+phototools-photo-banner = 照片窗口打开:照片的窗口也有行更改照片。 场景深度保留为您的下一张照片;光线,曝光,阴影,环境遮挡和磨损灯光持续到照片视窗关闭。
+phototools-photo-boost = 照片质量提升:图形行显示提升值,您在其中所做的更改将保留为您自己的更改。
+phototools-photo-focus-help = 点击:在世界上最后点击的点。 指针:指针下方的点. 手动:您设置的距离.
+phototools-photo-distance-help = 手动对焦时镜头聚焦的距离。
+phototools-director-lens = 当 Director's Lens 窗口打开时,它会在下面的设置上显示。
+phototools-view-angle-viewfinder = 取景器拥有视角:当它关闭时,您的视角会回来。
+ui-options-dof-show-focus-point = 显示焦点
+ui-options-dof-show-focus-point-help = 镜头聚焦点上的小十字线:黄色是自由的,红色是锁定的。
+
+### Updated release translations
+
+render-features-menu = 渲染特性
+render-features-ui = 界面
+toolbar-command-ao-mini = 迷你 AO 窗口
+keybinds-ui-feature = 显示/隐藏整个界面 (渲染功能 › UI)
+import-image-size-limit = 最大图像大小
+import-image-size-single = 最大图像大小
+import-image-size-inherit = 全局设置（{ $size } 像素）
+import-image-size-pixels = { $size } 像素
+import-image-size-inherit-help = 全局设置遵循底部"导入"旁边的限制,其当前值显示在括号中。 较大的图像会自动缩小到选定的限度。
+import-image-size-global-help = 导入的最大图像大小。 个别图像和材料选择优先,较大的图像自动缩小。
+ui-chat-applink-preferences-tip = 在"首选项"中打开此设置
+ui-options-bento-idle = 修复Bento空闲动画
+ui-options-bento-idle-hint = 在所有其他动画下播放优先级 0 Bento 动画,因此手、嘴、翅膀和尾巴回到自然姿势而不是在动画后停留;其他人也会看到它
+build-ui-copied-object-uuids =
+    { $count ->
+        [one] UUID号物体复制品
+       *[other] 复制的对象UUID
+    }
+ui-appearance-batch-choose-folder = 在{ $folder }拍摄的服装
+ui-appearance-batch-all = 所有装扮
+ui-appearance-batch-chosen = { $chosen } 2013年1月1日至 { $total }
+ui-appearance-batch-select-missing = 无照片
+ui-inventory-dialogs-detach-and-delete = 取下并删除
+ui-inventory-dialogs-detach-and-delete-body = 您的化身正在佩戴其中一些物品。系统会先取下这些物品，再将它们移入回收站。
+ui-inventory-delete-detach-cannot = 无法再取下并删除这些正在佩戴的物品。
+ui-inventory-delete-detach-refused = 此项目不能卸载和删除。
+ui-inventory-delete-detach-busy = 另一个库存变化正在进行中,一旦完成后再试一次。
+ui-inventory-delete-detach-timeout = 未能取下正在佩戴的物品，因此没有删除它们。
+common-modify = 修改
+build-ui-contents-filters = 内容过滤器
+build-ui-contents-next-owner-permissions = 下一个所有者的权限
+ui-options-voice-output = 语音输出
+ui-options-voice-output-used-for-voice-chat = 用于语音聊天;世界声音,音乐和媒体使用 音频输出
+ui-options-same-as-audio-output = 与音频输出相同
+ui-options-copy-setting-link = 复制链接到设置
+ui-options-setting-unavailable = 此设置不可用。
+ui-context-show-in-inventory-none = 您的库存中没有任何物品具有此物品的名称。
+ui-profile-aurora-help = 居民的个人资料:他们是谁,您可以用他们做什么,然后他们的选择,分类,第一次生活,网络个人资源和你的笔记。 Preferences › Aurora › Profiles 带回了旧版查看器窗口。
+ui-profile-aurora-tab-picks = 精选
+ui-profile-aurora-part-places =
+    { $count ->
+        [one] 精选: { $count }
+       *[other] 精选: { $count }
+    }
+ui-profile-aurora-snapshot = 画面
+ui-profile-aurora-picks-empty = 还没有精选
+ui-profile-aurora-picks-empty-text = { $name } 尚未分享任何精选。
+ui-profile-aurora-picks-empty-own = 分享对您重要的内容
+ui-profile-aurora-picks-empty-own-text = 您可以在精选里展示自己在意的地点、人物或事物。
+ui-profile-aurora-delete-pick = 删除精选“{ $name }”？
+script-search-whole-words = 完整字
+ao-mini-title = 迷你 AO 窗口
+ao-quick-pin = 打开mini AO窗口
+build-layout-button-icon = 图标
+build-layout-button-label = 标签
+build-layout-button-both = 图标和标签
+build-detach-shown = 在它自己的窗口中:点击隐藏它。 将该窗口的标题拖到构建窗口上,以重新放置它。
+build-detach-hidden = 在自己的窗口中,隐藏:点击显示它。
+build-material-save-as = 保存材料为
+build-material-save-name = 库存中新材料的名称:
+build-material-new-material = 新材料
+build-material-save-not-allowed = 保存需要在每个选择的面上有一个 PBR 材料,对象上的复制和修改权限,以及库存中具有复制与修改 权限的材料副本。
+build-material-saved = 材料"{ $name }"已保存至您的库存。
+build-material-save-failed = 该材料无法保存到您的库存。
+toolbar-add-from-menu = 添加到工具栏
+toolbar-remove-from-menu = 从工具栏中删除
+toolbar-command-build-edit = 编辑对象
+toolbar-command-build-create = 创建基本体
+toolbar-command-build-land = 编辑土地
+
+### Updated release translations
+
+inventory-search-no-copy = 不可复制
+inventory-search-no-modify = 无法修改
+inventory-search-no-transfer = 不可转让
+ui-options-chat-keep-focus-hint = 按 Enter 发送消息，聊天栏会保持输入焦点，空栏时按 Enter 也一样。按 Esc 或点击场景可恢复移动操作。
+ui-options-chat-enter-toggles-hint = 在「对话」窗口的空白输入框按 Enter 可恢复移动操作，适用于附近聊天、私聊和群聊。在场景中按 Enter 可再次输入。
+build-ui-features-physics-none-root-hint = 只有链接集的子素数才能使用物理形状 None:根素数,或单独的素数保持 Prim 或 Convex hull。
+controls-position-tip = 摄像头位置:设置摄像机在头像后面的位置,准确
+camera-position-hint = 从头像的米:X向前,Y左边,Z上。 Ctrl +轮提高相机,Shift +轮焦点。
+camera-position-save = 保存为相机位置 . .
+photo-looks-replace = 替换
+photo-looks-empty = 还没有效果。 指向下面的过滤器试用,然后点击或拖动到这里。
+photo-looks-active = 进行中
+photo-looks-count = { $count } 2013年1月1日至 { $max }
+photo-looks-expand-all = 全部展开
+photo-looks-collapse-all = 全部折叠
+photo-looks-hint = 效果从上到下应用。拖动卡片或选中卡片后按 Alt + ↑ ↓ 可调整顺序。右键单击卡片可移除效果。
+photo-looks-right-click-out = 右键单击:将其从活动效果中移除
+photo-looks-drop = 在这里拖动效果,或点击下面的一个
+photo-looks-full = { $max } 2013年1月1日至 { $max }:删除一个,或打开"替换"以交换一个。
+photo-looks-catalogue = 效應目錄
+photo-looks-catalogue-tip = 指向效果以在照片上试用;点按它以添加它,或将其拖到活动效果中
+photo-looks-catalogue-fold = 显示或隐藏目录
+photo-looks-replace-tip = 替换:在目录中点击将替换选定的卡片,而不是添加新卡片
+photo-looks-replacing = 点击交换 { $name }
+photo-looks-done = 完成
+photo-looks-take-out-zone = 下来拿出来
+photo-looks-hide = 隐藏{ $name }(它保持其位置)
+photo-looks-show = 表演{ $name }
+photo-looks-more = 更多操作
+photo-looks-move-up = 上移
+photo-looks-move-down = 下移
+photo-looks-replace-one = 替换.
+photo-looks-take-out = 取出
+photo-looks-not-in-360-tag = 不在360度
+photo-looks-all = 全部
+photo-looks-favorites = 收藏夹:您主演的每个效果
+photo-looks-favorites-empty = 指向某个效果并点击它的星标:它会在列表中显示第一,并且在这里。
+photo-looks-favorite = 添加到收藏夹
+photo-looks-unfavorite = 从收藏夹中删除
+photo-looks-card = { $name }, { $place } 2013年1月1日至 { $count }Alt + 箭头键移动它。
+photo-looks-legacy-note = 传统查看器过滤器没有额外设置。
+photo-knob-toning = 色调调整
+photo-knob-local-contrast = 局部对比
+build-face-button = 面部 { $number }: 在每个选定的prim上选择它。 Shift+click: 添加或删除它。
+build-face-invert = 翻转所选面孔
+build-face-all = 选择每个面孔
+ui-options-aurora-controls-compact = 紧凑型相机控制
+ui-options-aurora-controls-compact-movement = 紧凑型运动控制器
+ui-options-aurora-controls-compact-movement-help = 控制窗口的移动标签打开紧凑:移动按钮和走路,跑步和飞行。 其标题栏按钮在紧凑和全部之间切换,并设置这一点。
+poser-face-position-drag = 拖动以每像素 0.1 mm 移动接头,或点按以键入位置。
+build-layout-clicks = 点击对象
+build-ui-floaters-shift-click = Shift + 单击
+build-ui-floaters-ctrl-click = Ctrl + 单击
+build-ui-floaters-click-object = 添加或移除对象
+build-ui-floaters-click-face = 选择面孔
+build-ui-floaters-clicks-hint = 使用编辑工具,在对齐之外,Ctrl + Shift + 单击添加或删除点击的面。
+build-ui-floaters-ctrl-right-click = Ctrl + 右键单击
+build-ui-floaters-right-click-menu = 打开菜单
+build-ui-floaters-right-click-edit = 编辑对象
+build-ui-floaters-double-click-linked = 双击prim:切换“编辑链接部分”
+blender-live-tab-place = 位置
+blender-live-tab-avatar = 化身
+blender-live-more = 更多
+blender-live-place = 位置
+blender-live-linked-prims = 显示或隐藏链接的prim
+blender-live-tag-rigged = 已绑定骨骼
+blender-live-card-rigged =
+    { $triangles ->
+        [one] 三角形: { $triangles }
+       *[other] 三角形: { $triangles }
+    }
+blender-live-card-static =
+    静态 · { $triangles ->
+        [one] 三角形: { $triangles }
+       *[other] 三角形: { $triangles }
+    }
+blender-live-card-linkset =
+    静态 · { $prims ->
+        [one] 基本体: { $prims }
+       *[other] 基本体: { $prims }
+    } · { $triangles ->
+        [one] 三角形: { $triangles }
+       *[other] 三角形: { $triangles }
+    }
+blender-live-triangles =
+    { $triangles ->
+        [one] 三角形: { $triangles }
+       *[other] 三角形: { $triangles }
+    }
+blender-live-place-help = 所选静态网格的位置。 被操纵的网格总是跟随你的头像。
+blender-live-place-none = 选择静态对象以放置它。
+blender-live-where = 哪里
+blender-live-transform = 位置、旋转和大小
+blender-live-from = 从
+blender-live-plugins-help = Aurora 在每个Blender中安装匹配的插件,保留前一个插件的备份并且永远不会安装旧版本。
+blender-live-ago-seconds = { $count } s
+blender-live-ago-minutes = { $count }分钟
+blender-live-ago-hours = { $count } h
+blender-live-show-all = 全部显示
+blender-live-hide-all = 隐藏所有
+blender-live-bend-section = 检查重量
+blender-live-elbows = 肘部
+blender-live-knees = 膝蓋
+blender-live-bend-hold = 保持这个姿势,而不是我的动画
+blender-live-bend-note = 只有你在你的头像上看到弯曲,你的动画、其他居民的视图和导入不会改变。
+blender-live-levels = 详细程度
+blender-live-quick-look-tip = 快速查看:查看此对象更大
+blender-live-quick-look-drag = 拖动旋转它,双击再次面对它。
+blender-live-quick-look-bend = 弯曲如在头像选项卡:肘部 { $elbows }°，膝盖 { $knees }°.
+blender-live-undo = 撤销
+blender-live-undo-drop = 把{ $name }扔到地上
+blender-live-undo-attach = 已将 { $name } 移到 { $point }
+parcel-environment-apply-save = 仅对自己应用并为此地块保存
+parcel-environment-save = 保存这个环境的包裹:它会回来,每当你在这里
+parcel-environment-forget = 忘记为此包裹保存的环境
+parcel-environment-not-saved = 该包尚未被识别,因此其环境没有保存。 稍后再试。
+parcel-environment-left = 您在环境能够保存之前离开了包,因此它没有被保存。
+parcel-environment-title = 为包保存的环境
+parcel-environment-help = 您可以为地块保存个人环境。进入地块时，即会替换您当前的本地环境，离开后恢复原有环境。只有您看得见。可在环境窗口保存，也可从物品栏的环境物品菜单保存。
+parcel-environment-empty = 没有保存环境
+parcel-environment-remove-all = 删除所有
+parcel-environment-remove-all-title = 删除为包裹保存的每个环境?
+parcel-environment-remove-all-text = 您为当前网格的地块保存的环境将被删除。其他网格的保存记录会保留。此操作无法撤销。
+
+### Updated release translations
+
+anim-edit-shortcut-play = 播放或暂停
+area-search-scope-heading = 哪里
+area-search-scope-parcel = 地块
+area-search-scope-region = 区域
+area-search-scope-neighbours = 邻居
+area-search-objects-heading = 哪些物体
+inventory-copy-selection-count =
+    { $count ->
+        [one] 复制1项
+       *[other] 复制{ $count }项
+    }
+inventory-link-selection-count =
+    { $count ->
+        [one] 链接 1项
+       *[other] 链接 { $count }个条目
+    }
+inventory-drop-move-here = 搬到这里来
+inventory-drop-copy-here = 复制到这里
+inventory-drop-link-here = 在这里创建链接
+inventory-sort-description = 描述
+inventory-sort-reversed = { $order }(逆转)
+inventory-column-creator = 创造者
+inventory-column-count = 项目
+inventory-columns-fit = 调整所有列的大小以适合
+inventory-columns-reset-widths = 重置列宽度
+inventory-back = 返回
+inventory-forward = 向前
+inventory-up = 上升一个级别
+keybinds-inventory-root = 返回顶部
+keybinds-inventory-search = 搜索库存
+keybinds-inventory-filter = 过滤文件夹
+keybinds-inventory-preview = 显示预览窗格
+keybinds-inventory-view-large = 大型图片
+keybinds-inventory-view-medium = 媒体图片
+keybinds-inventory-view-small = 小图片
+keybinds-inventory-view-compact = 紧凑视图
+keybinds-inventory-view-details = 详细信息视图
+keybinds-inventory-view-tiles = 瓷砖视图
+keybinds-inventory-toggle = 选择或取消选择焦点中的行
+keybinds-inventory-menu = 打开所选项的菜单
+keybinds-inventory-purge = 从垃圾桶中清理
+keybinds-inventory-refused = { $keys } 仍然是库存列表自己的密钥:选择另一个。
+inventory-path-edit = 键入路径
+inventory-path-subfolders = 子文件夹
+inventory-copy-path = 复制路径
+inventory-show-in-folder = 在文件夹中显示
+inventory-pin = 快速访问
+inventory-unpin = 从快速访问取消固定
+inventory-quick-access = 快速访问
+inventory-quick-access-drop = 在此处拖放文件夹以固定它
+inventory-invert-selection = 反转选择
+inventory-undo = 撤销
+inventory-redo = 重做
+inventory-undo-step = 撤销{ $what }
+inventory-redo-step = 重做{ $what }
+inventory-history-move =
+    { $count ->
+        [one] 移动1个项目
+       *[other] 移动{ $count }个项目
+    }
+inventory-history-delete =
+    { $count ->
+        [one] 删除1个项目
+       *[other] 删除{ $count }个项目
+    }
+inventory-history-rename = 重命名
+inventory-history-new-folder = 新建文件夹
+inventory-history-copy =
+    { $count ->
+        [one] 1件物品的副本
+       *[other] { $count }项的副本
+    }
+inventory-history-link =
+    { $count ->
+        [one] 链接到1项
+       *[other] 链接到{ $count }个项目
+    }
+inventory-undo-nothing = 没有任何东西可以撤销:这些项目已经移动或消失。
+inventory-redo-nothing = 无需重做:这些项目已移动或消失。
+inventory-undo-empty = 没有什么可撤销的。
+inventory-redo-empty = 没有什么要重做的。
+inventory-undo-dropped = 最后一步的项目已经移动或消失:它已被丢弃。 再次撤销之前的一步。
+inventory-redo-dropped = 下一步的项目已经移动或消失:它被丢弃了。 再次重复以后的步骤。
+inventory-undo-folder-not-empty = 这个新文件夹包含了从以下时间开始放在那里的项目:首先将它们移出,或者自行删除该文件夾。
+inventory-undo-kept-out = 这些物品现在在当前装备或市场列表中:在那里更改它们。
+inventory-restore-to = 返回上一页{ $folder }”
+inventory-restore-to-origins = 恢复到他们的文件夹
+inventory-purge-no-undo = 撤销不能将它们带回来。
+inventory-new-tab = 新标签
+inventory-close-tab = 关闭选项卡
+inventory-next-tab = 下一个选项卡
+inventory-previous-tab = 上一页
+inventory-open-in-new-tab = 在新标签中打开
+inventory-tabs-limit = 最多{ $count }个标签。
+inventory-copy-to-other-pane = 复制到其他窗格
+inventory-move-to-other-pane = 移动到其他窗格
+inventory-resize-columns = 拖移以调整列的大小: 连按两次以将左侧列调整到其内容。
+inventory-resize-columns-first = 拖移以调整列的大小。 连按两次以将第一列设为正常宽度。
+inventory-sort-by-column = 点按以按此列排序,再次点按可反转顺序。 拖移以移动列。
+inventory-filter-hint = 过滤此文件夹
+inventory-filter-close = 关闭过滤器(Esc)
+inventory-filter-nothing = 这里没有任何内容与过滤器匹配
+inventory-view-compact = 紧凑视图
+inventory-view-tiles = 瓷砖视图
+inventory-view-per-folder = 记住每个文件夹的视图
+inventory-group-by = 按类别分列
+inventory-group-none = 无
+inventory-group-folders = 文件夹
+inventory-group-unknown-creator = 创建者未知
+inventory-group-today = 今天
+inventory-group-yesterday = 昨天
+inventory-group-this-week = 过去7天
+inventory-group-this-month = 过去30天内
+inventory-group-this-year = 今年初
+inventory-group-earlier = 很久以前
+inventory-group-no-date = 无日期
+cmdline-mod-zoffset-usage = 设置你的头像的悬停高度(用法: /zoffset value 或 +delta ) 。
+dev-toolbox-n4 = 库存装载
+dev-toolbox-what-n4 = 文件夹读取,失败并离开,加载程序在飞行和重试中读取;没有名称
+ui-context-inspect-avatar = 检查头像
+inspect-window = 检查
+inspect-tab-objects = 物件
+inspect-objects-title =
+    { $count ->
+        [one] 小行星{ $count }
+       *[other] 小行星{ $count }
+    }
+inspect-summary-items =
+    { $count ->
+        [one] { $count }个条目
+       *[other] { $count }项
+    }
+inspect-open-profile = 打开个人资料
+inspect-over-limit = 超过您的限制
+inspect-limit-tip = 您的复杂度限制:{ $limit }
+inspect-search = 搜索物品或创建者
+inspect-outlined = { $name }在世界上概述
+inspect-area-head = 头
+inspect-area-body = 身体部位
+inspect-area-arms = 手臂和手
+inspect-area-legs = 腿和脚
+inspect-area-hud = HUD
+inspect-area-other = 其他
+inspect-area-world = 物件
+inspect-own-eyes = 系统眼
+inspect-own-body = 系统机构
+inspect-own-description = 头像本身的一部分,而不是附件
+inspect-own-maker = 化身 · Second Life
+inspect-own-place = 化身
+inspect-thousands = { $n }k
+inspect-megabytes = { $n }兆字节
+inspect-section-complexity = { $value }複雜度
+inspect-no-match = 没有找到匹配“{ $query }”的内容。
+inspect-spoken-worn = { $name }, 穿着 { $point }复杂性 { $complexity }由下列国家提出 { $creator }
+inspect-spoken-object = { $name }, 拥有 { $owner }复杂性 { $complexity }由下列国家提出 { $creator }
+inspect-look-at-tip = 移动相机到它
+inspect-profile-tip = 打开创作者的个人资料
+inspect-made-by = 制造商
+inspect-owned-by = 拥有者
+inspect-worn-on = 穿戴位置
+inspect-prims-count =
+    { $count ->
+        [one] 小行星{ $count }
+       *[other] { $count }質數
+    }
+inspect-percent = { $percent }%
+inspect-tile-tmem = 纹理内存
+inspect-tile-vram = 圖形記憶體
+inspect-tile-prims = 基本体
+board-close = 关闭{ $title }
+board-grow = 放大 { $title }
+board-remove = 删除{ $name }
+board-more = 和{ $count }更多
+board-more-short = +{ $count }
+board-some-of = { $shown } 2013年1月1日至 { $all }
+board-of-all = 第{ $all }段
+stage-turn-left = 左转
+stage-turn-right = 右转
+stage-higher = 从高处看
+stage-lower = 从下面看
+stage-nearer = 更近
+stage-further = 更远
+stage-reset = 回到开头
+stage-hint = 拖动旋转,右键拖动移动
+stage-light = 光背景
+stage-dark = 暗色背景
+stage-playing = AO
+stage-paused = 已暂停
+stage-pause-tip = 暂停他们的动画
+stage-play-tip = 播放他们的动画
+stage-loading = 准备3D视图
+stage-nothing = 还没有什么要展示的3D。
+stage-refused = 3D视图关闭,而RLVa限制了您可能看到的内容。
+inspect-your-limit = 您的限额: { $limit }
+inspect-without-it = { $value } 没有它
+inspect-you = 您
+inspect-person = 人物
+inspect-difference = 差异
+inspect-drawn-in-full = 全额提款
+inspect-nobody = 没有人的复杂性尚未被发现。
+inspect-aside-count = { $count } 留存
+inspect-is-aside = 留存
+inspect-set-aside = 留出
+inspect-set-aside-tip = 只有在这个窗口中:世界上没有什么变化,你只能看到它的复杂性。
+inspect-put-back = 把它放回去
+inspect-put-back-tip = 重新计算此项目
+inspect-complexity-spoken = 复杂性 { $value }数目 { $rank } 2013年1月1日至 { $count } 这里的人
+inspect-stage-outfit = 衣服
+inspect-stage-objects = 对象
+inspect-stage-back = 返回顶部
+inspect-place-made-by = { $place } · 由 { $name }
+inspect-owned-by-name = 由{ $name }拥有
+inspect-tile-items = 项目
+inspect-tile-figures = 图表
+inspect-col-item = 名称
+inspect-point = 点
+inspect-look-at = 看向
+inspect-selected-count = { $count }选定
+inspect-worn-count = 小行星{ $count }
+inspect-creators-word = 创造者
+inspect-areas-word = 身体部位
+inspect-owners-word = 业主
+inspect-triangles-word = 三角面
+inspect-made-of = { $count } 2013年1月1日至 { $all } 项目
+inspect-kilobytes = { $n }千字节
+inspect-linkset-order = { $count },在左侧顺序
+inspect-reset-columns = 重置列
+inspect-by-creators =
+    { $count ->
+        [one] { $items } 由一个创建者
+       *[other] { $items } 由 { $count } 创造者
+    }
+inspect-owner-button = 业主简介
+inspect-group-button = 群组档案
+inspect-creator-button = 创作者简介
+inspect-land-others = 其他{ $n }
+inspect-land-these = 这些{ $n }
+inspect-land-free = 免费 { $n }
+inspect-land-unknown = 包裹的房间显示当物品都在你所在的包裹上。
+ui-login-unencrypted = 未加密登录
+ui-login-unencrypted-body = { $server } 的登录地址以 http:// 开头，而不是 https://，登录信息将不会加密。能够查看您的网络流量的人，例如在公共 Wi-Fi、共享网络上或通往网格的途中，可能读取您的密码并使用您的账号。尚未发送任何信息。您可以向网格索取 https:// 登录地址。此选择将为该服务器保存。
+ui-login-unencrypted-accept = 不加密并登录
+world-appearance-clothing-layers-full = 所有60层衣服都在使用中。 在穿上这件物品之前取下一层衣物。
+ui-options-ray-tracing = 光線追蹤
+ui-options-ray-traced-shadows = 光線追蹤太陽影
+ui-options-ray-traced-shadows-help = 太阳和月亮的阴影按照光线逐一追踪,而不是从阴影图中读取:确切地了解物体在任何距离上的接触点。 需要阴影和具有光线跟踪功能的显卡,显卡成本更高
+ui-options-ray-traced-lights = 局部光影
+ui-options-ray-traced-lights-help = 来自周围点灯(灯、蜡烛)的阴影,在其他情况下它们不会投射影像,当投影机阴影开启时,来自投影仪的阴暗,而不是其阴影图。 最昂贵的光线跟踪选项:集成显卡上最好不使用
+ui-options-rt-quality = 光线跟踪质量
+ui-options-rt-quality-help = 每个跟踪效果都保持开启:较低的级别会在粗糙的网格上追踪较少的样本和间接光线,以便在较小的图形卡上每秒获得更多帧数。 高级是 Deluxe (RT) 的完整图像。 选择级别还可以设置投影阴影的灯光
+ui-options-rt-sun-softness = 日影柔软度
+ui-options-rt-sun-softness-help = 太阳影子边缘的柔软程度:1是真正的太阳,0是尖锐的边缘,更多是模糊的太陽
+ui-options-rt-lamp-softness = 局部光影柔度
+ui-options-rt-lamp-softness-help = 灯具追踪影子的边缘有多柔和:1 跟随每个灯具的大小,0 锐利的边界
+ui-options-rt-shadow-lamps = 投影的光
+ui-options-rt-shadow-lamps-help = 最近的灯具中有多少投射了痕迹影子;其他灯具仍然亮着,没有影子。 显卡成本更低
+ui-options-ray-traced-indirect = 间接光
+ui-options-ray-traced-indirect-help = 由周围表面反射的光线,在屏幕显示之外追踪,取代 GTAO 的间接光线
+ui-options-gi-probes = 全局照明探头
+ui-options-gi-probes-help = 探头在场景中传播,保持光线的几个反弹和他们看到的天空:封闭的房间仍然黑暗,光线绕过角落。 大约0.8 ms的图形卡
+ui-options-ray-traced-reflections = 光線追蹤反射
+ui-options-ray-traced-reflections-help = 屏幕不显示的反射,而不是必须在屏幕空间反射
+ui-options-ray-tracing-unsupported = 此显卡或其驱动程序没有光线跟踪
+ui-options-ray-tracing-vr = 在为 VR 启动的会话中不可用
+ui-options-tab-ray-tracing = 光線追蹤
+ui-options-deluxe-rt-warning-title = 打开豪华版(RT)?
+ui-options-deluxe-rt-warning-text = Deluxe (RT) 是高级模式,影子和间接光线由图形卡追踪。 它需要具有硬件光线跟踪的显卡(NVIDIA RTX、AMD Radeon RX 6000 或更高版本、Intel Arc)和最新驱动程序,并且成本远高于 High:在中端显卡上,帧速率可能会在繁忙场所下降很多。 Ray Tracing 仍在测试中:如果图像看起来不对或者查看器速度减慢,请返回到 High。
+ui-options-deluxe-rt-warning-turn-on = 打开
+ui-options-ray-tracing-needs-shadows = 需要影子
+ui-options-ray-tracing-needs-ssr = 需要屏幕空间反射
+ui-options-preset-deluxe = 豪华房(RT)
+ui-options-normal-precision = 反射精度
+ui-options-normal-precision-help = 每个表面的反射方向保留的精度。 标准可以显示光滑曲线表面(如汽车油漆)反射中的步骤;高级会删除这些步骤并使用更多视频内存。 自动使用高级与光线跟踪反射,在这里步骤显示最多,否则使用标准
+ui-options-normal-precision-automatic = 自动
+ui-options-normal-precision-standard = 标准
+ui-options-normal-precision-high = 高
+ui-options-private-point-at-help = 隐藏您正在编辑的对象,保持编辑臂下降,并隐藏编辑光束。
+common-window-outside = 移出查看器窗口
+common-window-inside = 返回到查看者窗口
+common-window-rename-name = 双击以重命名
+common-carry-hint = 点击放到这里,Esc放开它
+common-window-paused-photo = 照片模式打开时暂停
+common-window-paused-director = 导演播放时暂停
+common-window-paused-interface = 当接口关闭时暂停
+ui-options-warn-live-preview = 无法预览纹理或材料时警告
+ui-options-warn-live-preview-help = 在构建窗口的选择器中,单击不复制项目将不应用任何内容,直到 OK: say so。
+ui-texture-picker-live-preview-texture = 我们无法显示此纹理的预览,因为它是非复制的。
+ui-texture-picker-live-preview-material = 我们无法显示此材料的预览,因为它是非复制。
+fetch-invalid-url = 无效的URL
+ui-chat-close-all-ims = 关闭所有 IM 对话
+ui-chat-close-all-ims-question = 关闭所有 IM 对话并结束活动呼叫?
+ui-chat-confirm-close-all-ims = 关闭所有 IM 对话前确认
+ui-chat-confirm-close-all-ims-help = 当有一个活动的语音呼叫时,在关闭所有 IM 对话之前询问。
+ui-options-aurora-controls-compact-help = Controls 窗口在相机上以紧凑的方式打开,包括操纵杆、缩放和滚动。 其标题栏按钮可在紧凑和完整之间切换,并设置这一点。 使用 Classic 窗户时,相机会在 Legacy Viewer 的小型相机窗口中打开。
+rlva-restart-hint = RLVa 在您登录时启动。 一旦运行,打开或关闭它将在下次启动查看器时生效:限制对象持有保留到那时为止。
+rlva-toggle-title = RLVa
+rlva-toggle-enabled-restart = RLVa 将在您重新启动后启用。
+rlva-toggle-disabled-restart = 重新启动后,RLVa 将被禁用。
+livemesh-import-connect = 连接带有插件 0.11.0 或更高版本的 Blender,或带有嵌入式插件0.2.0 的 Maya,以准备导入 LOD。
+livemesh-import-preparing = 在Blender或Maya中准备对象及其LOD . .
+livemesh-import-ready = 收到LOD，准备进入导入器
+livemesh-import-failed = 导入准备失败:{ $error }
+livemesh-import-timeout = Blender 或 Maya 未完成导入准备工作。 检查连接(在 Blender 中,使用对象模式)并重试。
+livemesh-shape-apply-tooltip = 选中修改权限,然后调整在 Blender 或 Maya 中选择的骨架及其绑定网格(对于 MayaStar 设备,通过 MayaStar) 选择本地兼容 Second Life 的骨骼。
+livemesh-shape-update-apply = 将 Blender 插件更新到 0.10.0 或更高版本,或将 Maya 插品更新至 04.0或更高,然后重新连接。
+livemesh-shape-applied = 应用到选定骨架的形状。
+livemesh-shape-tooltip = 检查磨损形状的修改权限,并在 Blender 或 Maya 中创建新的操纵参考体。
+livemesh-shape-connect = 首先在Blender或Maya中连接Aurora插件。
+livemesh-shape-update-plugin = 将 Blender 插件更新到 0.9.0 或更高版本,或将 Maya 插品更新至 0,3.0或更高,然后重新连接。
+livemesh-shape-timeout = Blender 或 Maya 未确认导入,请重试(在 Blender 中切换到物件模式 ) 。
+livemesh-shape-success = 形状作为新的装配式参考体导入。
+blender-live-maya-version = Aurora 适用于 Maya 的 LiveMesh { $version }
+blender-live-maya-instructions = 保存 ZIP 文件并将其解压,然后将 install.mel 拖动到 Maya 视窗中。 从 Aurora 架子上打开 LiveMesh,添加网格并单击 Connect。
+blender-live-save-maya = 保存 Maya 插件
+blender-live-maya-saved = 插件已保存。 解压 ZIP 文件并将 install.mel 拖入 Maya 视窗。
+livemesh-plugin-connected = 插件连接
+livemesh-token-refused = 某个程序试图在没有此预览密钥的情况下进行连接。 只有 Blender 或 Maya 中的 Aurora 插件可以连接.
+livemesh-waiting-plugin = 等待Blender或Maya . .
+blender-live-objects-help = Blender 或 Maya 发送的网格。 选择一个放置它,或从菜单导入它。
+blender-live-size-note = Size 乘以插件发送的内容,因此后来在 Blender 或 Maya 中进行编辑时保留它。
+blender-live-avatar-help = 对于装饰网格:将形状发送到 Blender 或 Maya 以在其上建模。
+livemesh-shape-section = 在Blender或Maya中创建你的形状
+blender-live-import-help = 冻结正常导入的对象快照:审查、价格,然后确认。 之后在 Blender 或 Maya 中进行编辑时不会更改它。
+blender-live-changed-tip = 自 Blender 或 Maya 最后一次更改此对象以来的时间
+fit-lab-section = 健身室
+fit-lab-help = 穿着您所穿的衣服的模特站在您面前,展示这件衣服如何适合不同的身材。 只有您可以看到它们:不会发送或保存任何信息。
+fit-lab-body-me = 我
+fit-lab-body-slim = 瘦
+fit-lab-body-curvy = 曲线
+fit-lab-body-full = 完整數字
+fit-lab-body-athletic = 運動
+fit-lab-body-tall = 高
+fit-lab-body-petite = 小型
+fit-lab-motion = 动态
+fit-lab-motion-stand = 站起
+fit-lab-motion-walk = 行走
+fit-lab-motion-sit = 坐下
+fit-lab-motion-range = 运动范围
+fit-lab-pose = 姿势
+fit-lab-pose-all = 所有,反过来
+fit-lab-pose-arms-up = 举起手臂
+fit-lab-pose-reach = 向前迈进
+fit-lab-pose-hug = 手臂交叉
+fit-lab-pose-squat = 蹲姿
+fit-lab-pose-kneel = 跪
+fit-lab-pose-knee-up = 膝盖抬起
+fit-lab-pose-twist = 扭转
+fit-lab-pose-bend = 向前弯曲
+fit-lab-motion-like-me = 像我一样
+fit-lab-show = 显示模特
+fit-lab-place = 把他们带到这里
+fit-lab-remove = 移除模型
+fit-lab-choose = 至少选择一个身体。
+fit-lab-clip = 显示身体穿过的位置
+fit-lab-clip-note = 红色:身体从衣服中出来。 琥珀色:在你的头像和模特上,从摄像机的角度看,身体和衣服相遇。 所有其他装扮的衣物都算作身体:取下外套或穿在衣服上的头发。
+blender-live-levels-pending = 当您点击"导入"时,Blender 或 Maya 会准备详细级别。
+blender-live-levels-note = 在 Blender 或 Maya 中从每个对象的 LiveMesh 设置中准备。
+blender-live-quick-look-changed = { $ago }年前在Blender或Maya中更改。
+blender-live-warning-textures = 跳过纹理,显示纯色
+blender-live-warning-not-sent = 未在预览中
+blender-live-undo-derez = 德雷兹泽德 { $name } 还在插件列表中
+blender-live-undo-detach = 分离式 { $name } · 仍在插件列表中
+inventory-open-current = 打开
+inventory-folder-back = 返回
+inventory-folder-forward = 向前
+inventory-folder-up = 向上移动一个级别
+area-search-metres = { $n } m
+area-search-band-reach = 在可及范围内
+area-search-band-close = 近距离
+area-search-band-around = 你周围
+area-search-band-further = 进一步
+area-search-band-far = 远
+area-search-band = 面积
+area-search-within = { $distance }年之内
+area-search-within-across = 内部{ $distance }横向
+area-search-between = { $from }–{ $to }
+area-search-any-distance = 显示每个距离
+area-search-from = 距离
+area-search-to = 距离
+area-search-bar-tip =
+    { $count ->
+        [one] 一个物体， { $from } 至 { $to }
+       *[other] { $count } 物体， { $from } 至 { $to }
+    }
+area-search-of-objects = { $total }个物体
+area-search-li = 小行星{ $value }
+area-search-li-count = { $value }地球撞擊
+area-search-owner-count =
+    { $count ->
+        [one] 一个所有人
+       *[other] { $count }号车主
+    }
+area-search-object-count =
+    { $count ->
+        [one] 一个物体
+       *[other] 小行星{ $count }
+    }
+area-search-objects-word = 物件
+area-search-in-reach = 这里
+area-search-tab-objects = 物件
+area-search-tab-owners = 所有者
+area-search-hint-wide = 对象、所有者、创建者或 UUID
+area-search-kind-heading = 物体类型
+area-search-kind-tip = 点击:只有这些。 再次:隐藏。
+area-search-kind-any = 任何
+area-search-kind-only = 只有这些
+area-search-kind-hidden = 隐藏
+area-search-kind-attached = 连生
+area-search-kind-probes = 探测器
+area-search-click-all = 全部
+area-search-click-any-short = 任何
+area-search-permissions = 权限
+area-search-price-heading = 销售价格,对于出售的物品
+area-search-price-to = 至
+area-search-price-tip = 首先选择“出售”
+area-search-linked = 連結質數
+area-search-one-field = 在一个字段中搜索
+area-search-regex-switch = 正则表达式
+area-search-regex-invalid = 正则表达式的定义
+area-search-reset-filters-tip = 恢复每个过滤器;搜索文本保留
+area-search-save-defaults-tip = 从现在开始使用这些过滤器打开
+area-search-reset-search = 重置搜索文本
+area-search-reset-filters = 重置过滤选项
+area-search-reset-ranges = 重置距离和价格
+area-search-reset-all = 重置一切
+area-search-more = 更多
+area-search-several = 选择几个
+area-search-several-tip = 点击将添加到选择(也可以使用 Ctrl 或 Shift + 点按,Ctrl+A)
+area-search-actions = 行动
+area-search-nothing = 尚未收到任何物品。
+area-search-nothing-for-sale = 这里没有什么可卖的。
+area-search-not-for-sale = 不出售
+area-search-from-price = 从{ $price }起
+area-search-nearest = 最近的第一
+area-search-heaviest = 最重的先
+area-search-order-tip = 更改顺序:最近或最重的首先
+area-search-rank = #{ $rank } 2013年1月1日至 { $all }
+area-search-rank-here = #{ $rank } 这里
+area-search-card-more = 显示每个图形
+area-search-card-less = 收起
+area-search-open-group = 打开群组
+area-search-spoken = { $name }, { $distance }土地影响 { $li }, 拥有 { $owner }
+area-search-owner-spoken = { $name }, { $count } 物体，地面撞击 { $li }
+area-search-stage-line = { $distance } 离开 · { $li } 土地影响 · { $owner }
+area-search-tile-3d = 三维视图
+area-search-on = { $count }年起
+area-search-on-word = 关于
+area-search-more-on =
+    { $count ->
+        [one] 再添加一个过滤器
+       *[other] { $count } 更多筛选器
+    }
+ui-options-legacy-lists = 从传统查看器导入列表
+ui-options-legacy-lists-help = 添加此帐户的传送历史记录、资产黑名单、媒体过滤列表和联系人集合。 Legacy Viewer 的文件仅限读取。
+ui-options-legacy-lists-button = 从传统查看器导入…
+ui-options-legacy-lists-no-account = 登录以导入此帐户的列表。
+ui-options-legacy-lists-title = 从传统查看器导入
+ui-options-legacy-lists-searching = 寻找传统查看器的文件夹 . .
+ui-options-legacy-lists-none = 此帐户没有带有列表的 Legacy Viewer 文件夹。
+ui-options-legacy-lists-teleports = 电传历史({ $count })
+ui-options-legacy-lists-derender = 资产黑名单({ $count })
+ui-options-legacy-lists-media = 媒体过滤器列表({ $count })
+ui-options-legacy-lists-contact-set-entries = 触点集成条目({ $count })
+ui-options-legacy-lists-confirm = 导入
+ui-options-legacy-lists-added = 添加或更新。 传送历史: { $teleports }资产黑名单: { $derender }媒体过滤器: { $media }, 联系人设置条目: { $sets }.
+ui-options-legacy-lists-nothing = 没有什么新的:这个帐户已经有这些列表。
+ui-options-legacy-lists-failed = 无法读取: { $files }.
+ui-options-legacy-lists-unsaved = 无法保存,留下来,因为它是:{ $files }。
+ui-options-legacy-lists-other-grid = 在这个网格上,一个同名的文件夹可以属于另一个网格:检查它是否正确。
+ui-options-build-show-beams-hint = 在编辑、抓取或给予时显示您的选择光束和其他头像的选选光束。 这只控制显示;使用隐私 > 隐藏编辑光束 以停止本地和网络上的编辑照射。
+teleport-failed-title = 传送失败
+teleport-error-invalid-tport = 每分钟的传送尝试限制为6次,如果遇到问题,请等待一分钟再试一次。 如果问题仍然存在,请退出并重新登录。
+teleport-error-invalid-region-handoff = 处理您的区域跨越遇到问题,您可能需要重新登录才能跨越区域。 如果继续收到此消息,请联系支持。
+teleport-error-blocked-tport = 对不起,您访问的页面暂时无法显示,请稍后再试。 如果仍然无法浏览,请退出并重新登录以解决问题。
+teleport-error-nolandmark-tport = 抱歉,系统无法找到地标目的地。
+teleport-error-timeout-tport = 抱歉,系统无法完成传送连接,稍后再试。
+teleport-error-no-help-island = 您不能传送回欢迎岛。
+teleport-error-noaccess-tport = 抱歉,您没有权限访问该传送目标。
+teleport-error-missing-attach-tport = 您的附件尚未到达。 尝试等待几秒钟或退出并重新登录,然后再尝试传送。
+teleport-error-too-many-uploads-tport = 此区域的资产队列目前已堵塞,因此您的传输请求将无法及时成功。 请在几分钟后重试或前往较少人流的区域。
+teleport-error-expired-tport = 抱歉,系统无法及时完成您的传送请求。 请在几分钟后重试。
+teleport-error-expired-region-handoff = 抱歉,系统无法及时完成您的区域过境。 请在几分钟后重试。
+teleport-error-preexisting-tport = 对不起,系统无法启动您的电传,请稍后再试。
+teleport-error-no-host = 无法找到传送目标。 目标可能暂时不可用或不再存在,请在几分钟后重试。
+teleport-error-no-inventory-host = 库存系统目前无法使用。
+teleport-error-must-get-age-region = 您必须年满18岁才能进入本区域。
+teleport-error-special-usage-blocked = 无法找到页面{ $region }' 是技能游戏区域,您必须满足某些条件才能进入。 有关详细信息,请查看技能玩家常见问题: https://wiki.secondlife.com/wiki/Linden_Lab_Official:Second_Life_Skill_Gaming_FAQ
+teleport-error-special-usage-blocked-unnamed = 无法进入区域。 这是一个技能游戏区域,您必须满足某些条件才能进入。 详情请参阅技能玩家常见问题:https://wiki.secondlife.com/wiki/Linden_Lab_Official:Second_Life_Skill_Gaming_FAQ
+teleport-hint-hypergrid-home-refused = 您的家庭网络拒绝了您的返回,这通常意味着它的 Hypergrid 地址设置与其他网络使用的地址不匹配。 联系您家庭电网的运营商;同时再次登录将带您回家。
+teleport-hint-hypergrid-unreachable = 您访问的页面不存在,可能已被删除、重命名或暂时不可用。
+teleport-hint-hypergrid-visitors-refused = 那个网格只允许某些网格的居民进入。
+teleport-hint-hypergrid-destination-gone = 目标区域不再存在或已移动。 地标和其他网格链接可能过时。
+toolbar-edit = 自定义按钮和菜单
+toolbar-title = 按钮和菜单
+toolbar-interface-locked = 接口锁定
+toolbar-help = 将按钮或菜单条目拖动到顶部、底部或侧边栏,然后在此处放回按钮以移除它。 右键点击任何按钮可更改其外观。
+toolbar-help-classic = 将按钮或菜单条目拖动到顶部、底部或侧边栏,然后在此处放回按钮以移除它。 右键点击任何按钮可更改其外观。
+toolbar-help-modes = 为每个按钮选择图标、标签、两者或栏默认值。 在Aurora菜单中拖动条目以重新排列它。
+import-menu-textures = 纹理
+import-menu-animations = 动画
+import-menu-sounds = 声音
+import-menu-materials = 材质
+import-menu-meshes = 网格模型
+import-menu-options = 导入选项
+import-upload-payment-title = 上傳
+import-upload-payment = 你付了L${ $cost }上传。
+import-quick-textures =
+    { $count ->
+        [one] 导入 · 纹理: 1 · L${ $cost }?
+       *[other] 导入 · 纹理: { $count } · L${ $cost }?
+    }
+import-quick-materials =
+    { $count ->
+        [one] 导入 · 材质: 1 · L${ $cost }?
+       *[other] 导入 · 材质: { $count } · L${ $cost }?
+    }
+import-quick-sounds =
+    { $count ->
+        [one] 导入 · 声音: 1 · L${ $cost }?
+       *[other] 导入 · 声音: { $count } · L${ $cost }?
+    }
+import-quick-textures-size =
+    { $count ->
+        [one] 请选择导入尺寸。符合条件的纹理可按 2048 × 2048 导入：
+       *[other] ({ $count }) 请选择导入尺寸。符合条件的纹理可按 2048 × 2048 导入：
+    }
+import-quick-materials-size =
+    { $count ->
+        [one] 请选择导入尺寸。材质中符合条件的图像可按 2048 × 2048 导入：
+       *[other] ({ $count }) 请选择导入尺寸。材质中符合条件的图像可按 2048 × 2048 导入：
+    }
+import-quick-size-choice = { $size } px · L${ $cost }
+import-quick-free-full-size = 直接按 2048 × 2048 上传免费图像，无需询问
+import-quick-free-full-size-help = "Import textures"和"Import materials"只在上传费用为 L$ 时才询问 1024 或 2048。
+ui-bars-customize-bars = 自定义界面
+build-tool-in-use = 使用中
+build-create-options-toggle = 显示/隐藏选项
+build-create-keep-creating = 继续创造
+build-create-center-on-prim = 中心在prim
+build-create-copy-prim-rotation = 复制原始旋转
+build-create-align-to-surface = 对齐到曲面
+build-capture-shape-button = 复制一个prim的形状:点击这个,然后在世界上一个prim
+build-capture-shape-armed = 点击一个prim复制它的形状(Escape取消)
+build-capture-shape-full = 保留20个形状。 删除一个来复制另一个
+build-capture-shape-remove = 删除此形状
+build-capture-shape-tooltip = 复制形状({ $kind })
+build-capture-shape-not-a-prim = 只能复制prim的形状
+build-capture-shape-mesh-or-sculpt = 网格或雕刻原型的形状不能复制
+build-capture-shape-no-modify = 您需要权限来修改此prim复制其形状
+import-other-options = 其他选择
+toolbar-button-icons = 仅图标
+toolbar-button-text = 仅标签
+toolbar-button-icons-text = 图标和标签
+toolbar-icon-default = 恢复默认图标
+toolbar-icon-choose = 选择一个图标
+toolbar-icon-change = 更改图标
+toolbar-presets = 预设
+toolbar-interfaces = 接口
+toolbar-interfaces-shown = 显示在接口块中
+toolbar-interfaces-hidden = 从接口块隐藏
+toolbar-preset-light = Aurora
+toolbar-preset-old-school = 小行星Aurora
+toolbar-preset-photographer = 小行星Aurora
+toolbar-preset-legacy = 旧版
+toolbar-import-textures = 导入纹理
+toolbar-import-sounds = 导入声音
+toolbar-import-animations = 导入动画
+toolbar-import-materials = 进口材料
+toolbar-import-meshes = 导入网格
+toolbar-import-local = 本地文件
+toolbar-import-advanced = 高级导入
+toolbar-import-settings = 导入设置
+toolbar-import-bar = 进口栏
+toolbar-icon-search = 查找图标
+toolbar-in-top = 在顶部工具栏中
+toolbar-bar-top = 顶部工具栏
+toolbar-drop-here = 拖放到此处
+toolbar-separator = 分隔线
+toolbar-interface-edit = 自定义界面
+toolbar-edit-done = 完成
+toolbar-edit-top = 顶部
+toolbar-edit-bottom = 底部
+toolbar-edit-left = 向左
+toolbar-edit-right = 右
+toolbar-edit-help = 单击项目以选择它,拖动以移动它,或右键单击以获取编辑选项。 关闭此窗口以完成操作。
+toolbar-edit-locked = 酒吧是锁定的,解锁他们下面改变界面。
+toolbar-edit-move = 移到
+toolbar-edit-split-before = 分割前
+toolbar-edit-split-after = 分割后
+toolbar-edit-merge-before = 与上一个块合并
+toolbar-edit-merge-after = 与下一个块合并
+toolbar-edit-merge-groups = 合并这些块
+toolbar-drawer = 抽屉
+toolbar-drawer-default-mode = 按钮的默认显示
+toolbar-drawer-closes = 点击按钮后关闭
+toolbar-block-shortcut = 快捷方式：
+toolbar-drawer-hides-needs-shortcut = 需要快捷方式
+toolbar-floating-close-button = 添加关闭按钮
+toolbar-block-name = 区块名称:
+toolbar-block-button-mode = 块按钮显示
+toolbar-button-inherited = 继承
+toolbar-drawer-hides-button = 浮动时隐藏按钮
+toolbar-floating-new = 浮动块
+toolbar-floating-orientation = 方向
+toolbar-floating-horizontal = 水平
+toolbar-floating-vertical = 垂直
+toolbar-floating-empty = 在这里放置按钮
+toolbar-shortcut-title = 快捷键
+toolbar-shortcut-block-name = 分组：{ $name }
+toolbar-shortcut-none = 没有捷径
+toolbar-shortcut-press-key = 按某个键
+toolbar-shortcut-esc = Esc 取消
+toolbar-shortcut-clear = 移除
+toolbar-shortcut-overrides = Takes over { $name }: 此快捷方式运行工具栏,而不是其默认使用。
+toolbar-shortcut-used = 已经{ $names }的快捷方式。
+toolbar-shortcut-replace = 替换
+toolbar-shortcut-add = 添加
+toolbar-shortcut-save = 保存
+toolbar-shortcut-choose-key = 选择一个键
+toolbar-shortcut-help = 打开或关闭 Ctrl、Alt 和 Shift,然后点击键盘上的按键来更改它。 除了 F1 到 F24 之外,Ctrl 或 Alt 是必需的。
+toolbar-shortcut-inactive = 此按钮不在任何栏中:它的快捷方式一旦重新放置就会工作。
+toolbar-shortcut-refused-keyboard = 只有键盘键才能成为快捷方式。
+toolbar-shortcut-refused-modifier = 单独的修饰键不能成为快捷键。
+toolbar-shortcut-refused-needs-modifier = 添加 Ctrl 或 Alt:单独或与 Shift 键一起在文本字段中键入。
+toolbar-shortcut-refused-altgr = Ctrl+Alt与此键是AltGr,它在许多键盘上输入字符。
+toolbar-shortcut-refused-editing = 文本字段使用此快捷键(全部选择、复制、剪切、粘贴、撤销、重做 ) 。
+toolbar-shortcut-refused-navigation = 使用此键移动和删除文本字段。
+toolbar-shortcut-refused-typing = 聊天和对话框使用此键。
+toolbar-shortcut-refused-system = 系统会保留此快捷方式。
+toolbar-shortcut-refused-window = 此快捷键关闭或切换窗口。
+toolbar-shortcut-refused-zoom = 此快捷方式缩放界面。
+toolbar-spacer = 块间距
+toolbar-add-spacer = 添加块间距
+toolbar-button-settings = 按钮设置
+toolbar-button-edit = 编辑按钮
+toolbar-button-edit-title = 编辑按钮
+toolbar-button-name = 按钮名称:
+toolbar-button-display = 按钮显示
+toolbar-shortcut-fixed-block-help = 固定块的快捷方式显示和隐藏它;当界面被编辑时,它保持显示。
+toolbar-block-settings = 块设置
+toolbar-parent-block-settings = 父块设置
+toolbar-block-edit = 编辑块
+toolbar-block-edit-title = 编辑块
+toolbar-block-alignment = 调整
+toolbar-block-sizing = 按钮尺寸
+toolbar-block-fixed-options = 固定模式选项
+toolbar-block-floating-options = 浮动模式选项
+toolbar-block-kind-fixed = 固定块
+toolbar-block-kind-drawer = 抽屉
+toolbar-block-kind-floating = 浮动块
+toolbar-block-remove = 移除封锁
+toolbar-move-block = 拖动以移动整个方块
+toolbar-remove-block = 移除封锁
+toolbar-drawer-empty = 这个抽屉是空的。
+toolbar-drawer-drop = 拖动按钮到此处以添加或重新排序它们。
+toolbar-separator-settings = 块间距设置
+toolbar-separator-size = 大小/最小(px)
+toolbar-separator-stretch = 填充可用空间
+toolbar-separator-help = 灵活间隙共享方块留下的空间。 大小是它们的最小宽度,或侧边栏中的高度。
+toolbar-block-navigation = 导航和SLURL
+toolbar-block-account = 账户和余额
+toolbar-block-system = 时钟、指示灯和音频
+toolbar-block-status = 可用性状况
+toolbar-block-balance = 余额
+toolbar-block-clock = 时钟
+toolbar-block-ping = 区域延迟
+toolbar-block-fps = 帧率(FPS)
+toolbar-block-network = 网络流量
+toolbar-block-media = 地块媒体
+toolbar-block-music = 地块音乐
+toolbar-block-volume = 数量
+toolbar-block-notifications = 通知
+toolbar-block-conversations = 对话图标
+toolbar-block-chat = 附近聊天输入
+toolbar-category-all = 所有类别
+toolbar-section-main = 主要
+toolbar-section-advanced = 高级
+toolbar-search-all = 搜索包括高级命令。
+toolbar-category-avatar = 头像和运动
+toolbar-category-communication = 通讯
+toolbar-category-world = 世界和旅行
+toolbar-category-creation = 创建和内容
+toolbar-category-interface = 界面和摄像头
+toolbar-category-advanced = 高级工具
+toolbar-category-help = 帮助
+toolbar-category-custom = 自定义命令
+toolbar-bar-settings = 工具栏设置
+toolbar-menu-group = 菜单: { $name }
+toolbar-location-bar = SLURL地址栏
+toolbar-command-build-tool-focus = 构建 - 摄像头
+toolbar-command-build-tool-grab = 建设 - 移动
+toolbar-command-build-tool-edit = 构建 - 编辑
+toolbar-command-build-tool-create = 构建 - 创建
+toolbar-command-build-tool-land = 建筑-土地
+bug-copy-version = 复制查看器版本
+toolbar-notecard-save = 保存到笔记本电脑
+toolbar-notecard-load = 从一个notecard加载
+toolbar-notecard-name = Aurora接口
+toolbar-notecard-help = 工具栏、按钮、抽屉式导航栏和菜单的布局和外观。
+toolbar-notecard-saved = 界面布局保存在您的库存中。
+toolbar-notecard-invalid = 此笔记卡不包含兼容的界面布局。
+toolbar-notecard-unavailable = 您访问的页面不存在或已被删除
+toolbar-notecard-layout-changed = 在加载卡片时,界面发生了变化。 重新加载它以应用其布局。
+toolbar-notecard-demo-valid = 摄影师界面
+toolbar-notecard-demo-invalid = 其他笔记卡
+toolbar-notecard-too-large = 此接口配置对于 notecard 来说太大。
+toolbar-saved-interfaces = 保存的接口
+toolbar-saved-interfaces-empty = 还没有保存的接口。
+toolbar-notecard-destination = 文件夹: { $path }
+toolbar-notecard-folder-error = 无法加载模块:Public到这里去看看!
+toolbar-current-preset = 选择的接口:{ $name }
+toolbar-preset-custom = 自定义界面
+toolbar-preset-unsaved = 未保存的更改
+toolbar-preset-save-title = 保存界面
+toolbar-preset-save-name = 接口名称
+toolbar-preset-save-new = 新的个人界面
+toolbar-preset-save-replace = 替换此个人界面
+toolbar-preset-save-unavailable = 无法在此处保存该接口。 请选择其他名称或可用的可编辑个人接口
+toolbar-interface-delete-unavailable = 此个人界面无法删除。
+toolbar-interface-delete-confirm = 要将个人界面“{ $name }”移入回收站吗？
+
+### Weather, graphics, chat and contacts refresh
+
+director-motion-blur = 运动模糊
+director-motion-blur-hint = Director 摄像头有自己的快门,当这个窗口打开时,移动的物体和镜头转动会造成运动模糊,包括在现场影片中。 渲染采样每帧多个瞬间以模拟真实的快门速度,因此需要比例更长的时间。
+director-shutter = 快门
+director-shutter-tip = 按影片帧率计算的快门角度。电影通常使用 180°。角度越小，运动物体越清晰。超过 360° 时，运动拖影会持续超过一帧。
+ui-options-sun-rays = 太阳和月亮的光线
+ui-options-sun-rays-help = 当您朝向图像时,日光和夜间月光在图像上形成条纹,由前面的物体切割:树木、建筑物、云彩。 无可见雾气。 与传统查看器不同
+ui-options-sun-rays-strength = 强度
+ui-options-sun-rays-strength-help = 光线是多么明亮
+ui-options-show-recent-emojis-legacy-places-hint = 使用传统聊天样式:最近使用的表情符号作为对话字段下方和聊天栏上方的一行。 默认关闭,因为传统查看器保持其行关闭。
+ui-options-chat-lines-direction = 附近聊天线路的位置
+ui-options-chat-lines-direction-hint = 叠加在场景上的附近聊天文字会跟随聊天栏。自动模式下，它通常显示在聊天栏上方，下方空间更多时则显示在下方。
+ui-options-chat-lines-direction-auto = 自动
+ui-options-chat-lines-direction-up = 聊天栏上方
+ui-options-chat-lines-direction-down = 聊天栏下方
+ui-chat-recent-emojis-show = 显示最近使用的表情
+ui-chat-recent-emojis-hide = 隐藏最近的表情符号
+ui-options-motion-blur = 运动模糊
+ui-options-motion-blur-enable = 运动模糊
+ui-options-motion-blur-enable-help = 涂抹什么移动,和整个视图时,相机转动,就像一个相机的快门;Aurora自己的,默认关闭。
+ui-options-motion-blur-strength = 强度
+ui-options-motion-blur-strength-help = 快门开启时长，以 1/60 秒为基准的百分比表示，与帧率无关。默认值为 50%，相当于 180° 快门角度。
+common-window-reset = 重置位置和大小
+people-contact-sheet-collapse = 折叠联系方式
+people-contact-sheet-expand = 展开联系方式
+people-contact-sheet-no-room = 窗格太窄,无法在列表旁边显示联系人详细信息
+people-group-sheet-collapse = 折叠群组详细信息
+people-group-sheet-expand = 展开群组详细信息
+people-group-sheet-no-room = 窗格太窄,无法在列表旁边显示组详细信息
+ui-weather-fog = 雾
+ui-weather-fog-on-tip = 在低处聚集的雾,随着风而漂移并在灯光周围发光。 仅供您观看
+ui-weather-fog-look = 雾效模式
+ui-weather-fog-look-tip = 高度雾几乎不影响性能。体积雾可以呈现雾中的阳光和阴影。加入光源后，还能看到灯具和霓虹招牌透过雾透出的光。
+ui-weather-fog-look-height = 高度雾
+ui-weather-fog-look-volume = 体积雾
+ui-weather-fog-look-lights = 体积雾及光源
+ui-weather-fog-density = 雾密度
+ui-weather-fog-density-tip = 雾有多厚:左边是轻微的雾,右边是无法透过的雾
+ui-weather-fog-mist = 雾
+ui-weather-fog-light = 微雾
+ui-weather-fog-thick = 浓雾
+ui-weather-fog-dense = 极浓雾
+ui-weather-fog-height = 高度
+ui-weather-fog-height-tip = 雾在稀释之前从地面上升到多高
+ui-weather-fog-low = 低到地面
+ui-weather-fog-high = 达到更高水平
+ui-weather-fog-drift = 随风移动
+ui-weather-fog-drift-tip = 设置雾跟随风速的多少。 启用时使用Aurora天气风,否则使用区域风。
+ui-weather-fog-still = 静止雾
+ui-weather-fog-windblown = 随风而动
+ui-weather-fog-glow = 发光灯周围
+ui-weather-fog-glow-tip = 控制光线在雾中散射的方式。 左端均匀地散射光线,右端集中太阳和每个灯光周围的光芒。
+ui-weather-fog-glow-soft = 均匀光散射
+ui-weather-fog-glow-tight = 集中
+ui-weather-fog-from-sky = 在雾气笼罩的天空下更厚
+ui-weather-fog-from-sky-tip = 该区域的天空雾气会影响雾密度。 雾气使雾更密,晴空使雾变薄。
+ui-weather-fog-follow-sky = 使用天空光色
+ui-weather-fog-follow-sky-tip = 启用时,雾从天空的光线中获取颜色,就像雾一样。 禁用时则使用自己的颜色。
+ui-weather-fog-colour-tip = 雾的本身颜色
+
+### Current interface and animation override updates
+
+toolbar-undo = 撤销（Ctrl+Z）
+toolbar-redo = 重做（Ctrl+Y）
+toolbar-confirm-restore-undoable = 恢复默认按钮和工具栏? 撤销将返回您现在的界面。
+toolbar-confirm-clear-undoable = 将每个按钮返回到这个窗口,并且让工具栏保持空白? 撤销会恢复您现在的界面。
+import-sound-seek = 移动预览播放头
+import-wav-file-size-limit = WAV文件太大,每个文件的最大大小为{ $limit } MiB。
+build-default-object-permissions-failed = 保存默认对象权限时出现问题:{ $reason },请稍后再试设置默认权限。
+import-confirm-sound-pieces =
+    { $count ->
+        [one] 1个音频剪辑将被上传。
+       *[other] { $count }个音频剪辑将被上传。
+    }
+import-sound-mp3-info = MP3音频格式 { $duration } s · { $channels } 频道
+ao-saved = 套组已保存。
+rez-marketplace-listed-stock = 市场上市有库存供出售。 使用您常规库存中的物品来降级它或将其添加到物品内容中。
+build-ui-texture-align-current-layer = 将当前纹理层对齐到所选的面
+ui-options-dlss-note = NVIDIA DLSS 将世界画得更小,然后在窗口大小上重新锐化,以获得更高的帧率。 仅限 NVIdia 图形卡,并且您已安装了 DLСС 文件。
+ui-options-dlss-quality = DLSS模式
+ui-options-dlss-quality-help = 世界比窗口小多少。 DLAA保留窗口的大小,仅平滑边缘。
+ui-options-dlss-dlaa = 行政法律事务司(100%)
+ui-options-dlss-fallback = DLSS 无法启动,因此 FSR 将绘制:{ $why }
+ui-options-dlss-no-device = DLSS 文件已安装,但此显卡或其驱动程序未打开 DLСС。 日志中说明了原因。
+ui-options-dlss-failed = 在查看器运行时,NVIDIA 库拒绝了此显卡上的 DLSS。 日志中说明了原因。
+ui-options-dlss-off = DLSS 在此运行中关闭(AURORA_DLSS=0 ) 。
+ui-options-dlss-model = DLSS模型
+ui-options-dlss-model-help = 神经网络DLSS绘制。 自动让NVIDIA选择一个为每个模式,并且驱动程序更新可能会改变它。 K是最轻的,L和M提供了更清晰、更稳定的图像,但成本较高,最好在RTX 40卡及更高版本上使用。
+ui-options-dlss-model-auto = 自动(NVIDIA 选择)
+ui-options-dlss-model-k = K(轻型)
+ui-options-dlss-model-l = L(最尖锐)
+ui-options-dlss-model-m = M(锐利,比L轻)
+ui-options-dlss = NVIDIA DLSS
+ui-options-dlss-vr = DLSS 文件已安装,但 VR 头戴式设备的设备在没有 DLBS 所需内容的情况下被打开,因此 FSR 在使用头戴型号时绘制。
+ui-options-dlss-busy = 显卡在 NVIDIA 库仍然忙碌时重置,因此 DLSS 在查看器重新启动之前关闭。 日志中说明了原因。
+ui-options-dlss-retry = 再次尝试 DLSS
+ui-options-dlss-retry-help = 请求 NVIDIA 库重新启动 DLSS,例如在驱动程序更新后或视频内存腾出后。 如果 FSR 再次拒绝,则继续绘制。
+ui-options-dlss-retry-button = 重试
+ui-options-dlss-rr = 光线重建
+ui-options-dlss-rr-help = 当光线跟踪开启时,DLSS还会清理影子、亮点、间接光和反射,这是Aurora自身过滤的基础:更稳定的光线和更细致的细节,但成本较高。 当关闭光线追踪或阴影时, DLSS将按照常规绘制。
+ui-options-dlss-rr-unavailable = 此显卡或其驱动程序不具备 DLSS Ray Rebuilding。
+ui-options-dlss-rr-refused = NVIDIA 库在查看器运行时拒绝 Ray Reconstruction:DLSS 在没有它的情况下绘制。
+ui-options-dlss-rr-idle = 现在不绘制:Ray Rebuilding 清理光线跟踪的内容,因此在光线追踪和阴影打开时进行绘制。 DLSS 在此期间按照常规绘制图像。
+ui-options-dlss-rr-snapshot-refused = 照片或电影拒绝 Ray Rebuilding:在您重试之前,照片和电影使用不带 DLSS 的 DLSD;视图保留它。
+ui-options-dlss-rr-model = 射线重建模型
+ui-options-dlss-rr-model-help = 神经网络 Ray Reconstruction 进行去噪和升级。 自动让 NVIDIA 选择,驱动程序更新可能会改变它。 F 是 Ray Reconstraction 2,NVIDIA目前的选择。 D 和 E 是第一个转换器模型。
+ui-options-dlss-rr-model-d = D(第一变压器)
+ui-options-dlss-rr-model-e = E(变压器)
+ui-options-dlss-rr-model-f = F(光线重建2)
+ui-options-dlss-fg = 帧生成
+ui-options-dlss-fg-help = DLSS 在查看器绘制的每两个帧之间创建一个帧并显示它,以同样的绘制成本实现更流畅的运动。 屏幕将帧进行步进:查看者以半刷新率绘制并显露每次刷新,垂直同步打开,运行时设置帧速限制。 添加一些输入延迟。 试验性,默认关闭。
+ui-options-dlss-fg-help-windows = DLSS 在查看器绘制的每两个帧之间创建一个帧并显示它,以同样的绘制成本实现更流畅的运动。 NVIDIA 库自行呈现帧,使用 Reflex 降低输入延迟;运行时不应用垂直同步。 打开它在重新启动后生效;关闭它立即停止,NVIDIA 在下次重新开始时释放窗口。 需要 Windows 10 (20H1) 或更高版本,并启用硬件加速 GPU 排程。
+ui-options-dlss-fg-restart = 重新启动查看器以使此更改生效。
+ui-options-dlss-fg-unavailable = DLSS 帧生成在此不提供:它需要具有该功能的 NVIDIA 图形卡和带有帧生产功能的 DLСС 库。
+ui-options-dlss-fg-unavailable-gpu-scheduling = DLSS 帧生成需要 Windows 的硬件加速 GPU 排程,该排程已关闭:在 Settings › System › Display › Graphics 中打开它,然后重新启动 PC。
+ui-options-dlss-fg-unavailable-windows = DLSS 帧生成需要 Windows 10(20H1)或更高版本。
+ui-options-dlss-fg-unavailable-driver = DLSS 帧生成需要更新的 NVIDIA 驱动程序。
+ui-options-dlss-fg-unavailable-files = DLSS 帧生成在此处不可用:DLSS文件夹中没有帧生产库,否则将无法加载。 再次运行 DLСС 设置。
+ui-options-dlss-fg-unavailable-other = DLSS 帧生成在此处不可用:NVIDIA 库回复了 { $reason }。
+ui-options-dlss-fg-status-not-running = 目前未运行:在查看者窗口位于前方并且 DLSS 绘制世界时,帧生成会运行。
+ui-options-dlss-fg-status-presenter = 运行:DLSS帧生成,由 sl-ngx 在其自己的交换链上展示。
+ui-options-dlss-fg-status-streamline = 运行:DLSS 帧生成,由 NVIDIA Streamline 显示。
+ui-options-dlss-fg-status-streamline-off = 不运行: 简化在此窗口大小({ $status })关闭帧生成,在另一个大小时重新启动。
+ui-options-dlss-fg-status-fallback = 运行备用方法:查看器自动显示两个帧,因此它以屏幕刷新率的一半绘制,并且关闭 Reflex。 为什么: { $why }
+ui-options-dlss-fg-why-old-sl-ngx = 安装的 sl-ngx 比其演示器更老。
+ui-options-dlss-fg-why-no-queue = 显卡没有为演讲者提供第二个队列。
+ui-options-dlss-fg-why-second-camera = 第二个摄像头保持窗口。 一旦窗口关闭,演讲者就会开始演讲。
+ui-options-dlss-fg-why-stalled = 演示者停止拍摄帧。 关闭并打开帧生成以重试。
+ui-options-dlss-fg-why-failed = 无法运行演示器({ $detail } ) 。
+ui-options-dlss-fg-why-none = 这个构建没有演示器。
+ui-options-dlss-fg-status-reflex-off = Reflex:关闭,因为图形驱动程序缺少 VK_NV_low_latency2;输入延迟会稍高。
+ui-options-dlss-fg-status-held-small = 不运行:窗口在一个侧面小于{ $min }像素,最少的帧生成需要。 它以更大的尺寸返回。
+ui-options-dlss-fg-status-held-memory = 未运行:视频内存中没有空间用于深度和运动的帧生成副本。
+ui-options-dlss-fg-status-held-no-copy = 不运行:无法复制深度或运动 DLSS 读取以用于帧生成。
+ui-options-dlss-fg-status-present-mode = 运行备用方式:AURORA_PRESENT_MODE 强制使用演示者 Fifo 以外的演示模式,因此观看者在该模式下自行展示两个帧,并且 Reflex 关闭。
+ui-options-dlss-fg-status-reflex-failed = Reflex:关闭,因为它的一个调用失败了(日志中说明了哪个 ) ; 输入延迟稍高。
+ui-options-dlss-reflex = 反射
+ui-options-dlss-reflex-help = NVIDIA Reflex 通过防止显卡排队帧来缩短输入和屏幕之间的时间。 On + Boost 也会在处理器使用更多电源时保持显卡时钟的高速运行。 Frame generation 至少按照 NVIdia 要求将 Reflex 在 On 状态下保持。 在 Windows 上,从 Off 打开 Reflex 就会在重新启动后生效,除非开始时已经打开了 frame generation 。 在 Linux 上 sl-ngx 的演示程序在自己的交换链上运行,它以垂直同步方式呈现任何设置,并且每个帧都有副本。
+ui-options-dlss-reflex-off = 关
+ui-options-dlss-reflex-on = 开
+ui-options-dlss-reflex-boost = 开启+提升
+ui-options-dlss-reflex-kept-on = 帧生成运行,因此 Reflex 保持开启:NVIDIA 需要它。
+ui-options-dlss-reflex-present-mode = Reflex 关闭:AURORA_PRESENT_MODE 强制使用另一种演示模式,而不是 sl-ngx 演示者的 Fifo,它在 Linux 上运行 Reflex。
+ui-options-dlss-reflex-refused = Reflex 已关闭,因为 sl-ngx 在 Linux 上运行的演示器无法运行。 原因:{ $why }
+ui-options-dlss-reflex-unavailable = Reflex 无法在此处使用:它需要 NVIDIA 显卡和驱动程序,以及 DLSS 文件夹中的 NVIdia sl.reflex.dll、sl.pcl.dll 和 NvLowLatencyVk.dll(DLSS 安装脚本将添加这些文件:重新运行 ) 。
+ui-options-dlss-reflex-unavailable-linux = Reflex 并不在这里可用:在 Linux 上,它运行在 sl-ngx 的演示器上,需要一个与其构建的 sl-n 、图形卡上的第二个队列和具有 VK_NV_low_latency2 的图形驱动程序。
+ui-options-dlss-update-running = 在后台为此查看器版本构建 sl-ngx,从下次启动时开始使用。
+ui-options-dlss-update-done = sl-ngx 已为此查看器版本更新,请重启查看程序以使用它。
+ui-options-dlss-update-licence = sl-ngx 未更新:NVIDIA DLSS 许可证自安装以来发生了变化,运行 { $script } 以读取并更新。
+ui-options-dlss-update-failed = 无法更新此版本的查看器的 sl-ngx。 原因: { $why }要更新,请运行以下命令: { $script } 更新。 ({ $script } --update)
+ui-options-dlss-not-installed = NVIDIA DLSS 文件尚未安装。 安装 NVIdia DLSD 下面的安装 NViDIA LDSD 将在您接受 NVIDIAN 许可后从 NVIDIO 下载这些文件,并在重新启动后启动 DLDS。 { $folder }.
+ui-options-dlss-install = 安装 NVIDIA DLSS
+ui-options-dlss-install-help = 从 NVIDIA 下载 DLSS,并在您接受 NVIdia 许可后设置它。
+ui-options-dlss-install-button = 安装…
+ui-options-dlss-install-fetching = 获取 NVIDIA 的许可证
+ui-options-dlss-install-intro-windows = DLSS是NVIDIA开发的,并非Aurora的一部分。 浏览器从NVIdia下载DLSS(约58MB)并设置它。 请先阅读并接受NVIDI的许可协议:
+ui-options-dlss-install-intro-linux = DLSS是NVIDIA开发的,并非Aurora的一部分。 浏览器从NVIdia下载DLSS(约118 MB)并使用g++构建其库。 请先阅读并接受NVIDI的许可协议:
+ui-options-dlss-install-accept = 接受并安装
+ui-options-dlss-install-starting = 正在启动…
+ui-options-dlss-install-downloading = 正在下载 DLSS . .
+ui-options-dlss-install-building = 构建 DLSS 库
+ui-options-dlss-install-installing = 安装
+ui-options-dlss-install-done = NVIDIA DLSS 安装完成。 重新启动查看器以打开它。
+ui-options-dlss-install-restart = 现在重新启动
+ui-options-dlss-install-later = 稍后
+ui-options-dlss-install-failed = 无法安装 DLSS:{ $why }
+ui-options-dlss-install-needs-gxx = 构建DLSS库需要g++,但它没有安装。 安装它,然后再试一次(Debian, Ubuntu: sudo apt install g++; Fedora: sudo dnf install gcc-c++; Arch: sudo pacman -S gcc ) 。
+dlss-update-title = NVIDIA DLSS 更新
+dlss-update-failed-title = NVIDIA DLSS 未更新
+dlss-update-logout = 重新启动会先将您从世界中登出。
+dlss-update-restart = 现在重新启动
+dlss-update-later = 稍后
+ui-options-fsr-fg = FSR 帧生成
+ui-options-fsr-fg-help = AMD FidelityFX 帧插值:屏幕上帧数最多可达两倍(垂直同步时,绘制的帧以半刷新率定位 ) , 增加约半帧延迟,快速运动或新粒子可能会留下伪影。 不适用于 VR 或照片。
+ui-options-fsr-fg-needs = FSR 帧生成需要 TAA 或 FSR3.1 在抗锯齿中。
+ui-options-commands-change-frame-rate-limit = 更改帧速率限制 (+n 或 -n:相对,0:无限制)
+app-chat-commands-frame-rate-limit-set = 帧速率限制设置为{ $limit } FPS。
+app-chat-commands-frame-rate-limit-off = 帧速率限制关闭。
+ui-options-pointer = 鼠标指针
+ui-options-pointer-size = 指针大小
+ui-options-pointer-size-help = Aurora的指针大小以物理像素显示。 System 使用操作系统的指标大小。
+ui-options-pointer-look = 指针眼
+ui-options-pointer-look-help = 当没有特殊操作光标活动时使用的形状。 主题箭头使用活动主题的颜色。
+ui-options-pointer-original = 主题箭头
+ui-options-pointer-arrow = 箭头
+ui-options-pointer-crosshair = 十字形指针
+ui-options-pointer-ring = 環形指針
+ui-options-pointer-system = 原始系统光标
+ui-options-touch-cursor = 触摸光标
+ui-options-touch-size = 触摸光标大小
+ui-options-touch-size-help = 当可以触摸对象时显示的手指光标大小。
+ui-options-touch-look = 触摸光标外观
+ui-options-touch-look-help = 选择当对象可以触摸时显示的手指光标。
+ui-options-touch-finger = 指手
+ui-options-touch-click = 點擊手
+ui-options-touch-move = 移動手
+ui-options-touch-pointer = 常规鼠标指针
+ui-bars-tip-fps-fg = { $shown } 显示， { $drawn } 抽签
+ui-bars-fps-fg = 框架生成:{ $rates }
+world-status-auto-reply-rejects-friendship = 您发送信息的居民已启用拒绝所有友情请求的模式,他们不想被友情邀请打扰,但您仍然可以向他们发送IM。
+world-status-auto-reply-rejects-teleports = 您发信息的居民已启用了拒绝所有传送请求和提议的模式,他们不想被传送要求打扰,但您仍然可以向他们发送IM。
+world-status-auto-reply-mode = 您发送的居民已启用自动回复模式,不想被打扰。 您的消息仍将显示在他们的IM窗口中,以供稍后阅读。
+inventory-give-protected = 此物品位于受保护的库存文件夹中。
+inventory-give-take-off-first = 给它之前,把这个项目脱下来。
+inventory-give-transfer-required = 未经转让许可，此物品不得赠送。
+inventory-give-trash = 给它之前从垃圾桶恢复此项目。
+inventory-give-use-original = 提供原始项目或文件夹,而不是其链接。
+ui-pay-terminal-ready = 非接觸式
+ui-pay-terminal-ready-help = 按住卡片上的按钮进行支付
+ui-pay-terminal-reading = 阅读卡片
+ui-pay-terminal-reading-help = 继续保持
+ui-pay-terminal-playing-help = 取消会将卡片收回
+ui-pay-terminal-sending = 发送
+ui-pay-terminal-sending-help = 等待着你们的回答。
+ui-pay-terminal-accepted = 已接受付款
+ui-pay-terminal-accepted-help = { $name } 收到的 { $amount }
+ui-pay-terminal-cancelled = 付款取消
+ui-pay-terminal-cancelled-help = 卡片太早取出:没有付款
+ui-pay-terminal-amount = 金额
+ui-pay-terminal-amount-help = 输入要支付的金额
+ui-pay-terminal-price-help = 选择要付的价格
+ui-pay-terminal-short = 余额太低
+demo-compact-wrap-shout = 大家都在舞台上,下一组五分钟后开始,所以拿起一杯饮料,找到你的朋友,并在灯光熄灭之前回到房间的中央!
+demo-compact-wrap-paragraph = 对此我们表示歉意! 有些构建需要比其他构建更长的时间来准备。 目前,当更新通知显示时,您不必立即退出,感谢您在我们继续改进查看器期间的耐心。
+demo-compact-wrap-emote = 文龙一边说着,一边用手指在女儿的阴户上轻轻地摸了一下,然后就将她的阴茎含进嘴里。
+demo-compact-wrap-link = 此布局的注释如下:
+demo-compact-wrap-short = 谢谢
+demo-compact-wrap-object-name = 长廊欢迎板
+demo-compact-wrap-object-text = 欢迎! 触摸这块板子,了解大厅的规则、每周活动以及桥对面商店的地标。
+photo-vf-keep-framing-tip = 照片模式在关闭的视图上重新打开(点击切换)
+ui-places-legacy-history-import = 从检测到的旧版查看器导入
+ui-places-legacy-history-folder = 选择 Legacy Viewer 文件夹 . .
+ui-places-legacy-history-imported-at-login =
+    { $count ->
+        [one] 从登录时的旧版查看器导入了一个传送历史位置。
+       *[other] 从登录时的传统查看器导入了{ $count }个传送历史位置。
+    }
+ui-options-commands-cmd-fps = 帧率
+ui-options-commands-frame-rate-limit = 帧率上限
+perf-drawn = { $drawn }抽籤
+perf-drawn-ms = { $ms } ms 的时间
+monitor-fps-shown = { $fps } 财务支助方案/{ $shown }
+fg-tag = 一般事务人员
+fg-tag-tip = 帧生成显示这些帧:DLSS 在查看者绘制的每两个帧之间创建一个帧。
+fg-tag-tip-fsr = 帧生成显示这些帧:FSR在观看者绘制的每两个帧之间创建一个帧。
+update-notice-how = 如何更新
+update-packaged = 您的软件包管理器安装 Aurora标签:更新 Aurora 是的,我知道。
+update-packaged-settings = 您的软件包管理器安装 Aurora更新。 Aurora 只告诉你需要登录的更新。
+build-create-open-build-too = 开放构建
+build-create-close-with-build = 与构建关闭
+people-recent-seconds =
+    { $count ->
+        [one] { $count }秒
+       *[other] { $count }秒
+    }
+people-recent-minutes =
+    { $count ->
+        [one] { $count }分钟
+       *[other] { $count }分钟
+    }
+people-recent-hours =
+    { $count ->
+        [one] { $count }小时
+       *[other] { $count }小时
+    }
+people-recent-last-interaction = 上次互动: { $date } 2014年1月1日至 { $time } { $zone }
+ui-options-display-recovery = 显示器更改时恢复窗口位置
+ui-options-display-recovery-help = 恢复查看器和分离窗口到其保存的显示器,调整位置以适应显示缩放的变化。 如果显示屏断开连接或标题栏不在屏幕上,Aurora 将窗口移动到可访问的显表。
+ui-options-aurora-pay-contactless = 非接觸式支付
+ui-options-aurora-pay-contactless-help = 在Aurora窗口中,通过按住卡片的按钮直到终端的四个灯亮起来,或通过支付按钮进行支付。 提前放开会取消支付,关闭:支付键在点击时支付费用。
+ui-options-chat-logs-dated-shared = 分享的同时， Aurora 添加到 Legacy Viewer 读取的文件中,无论是否有日期。 Aurora只能在自己的文件夹中。
+ui-options-chat-logs-legacy-sharing = 与旧版查看器共享 { $folder }
+ui-options-chat-logs-legacy-append-only = Aurora 会在现有文件中添加新行,而不会重写或重命名它们。
+ui-options-chat-logs-legacy-found =
+    { $count ->
+        [one] 找到现有聊天日志 { $folder } ({ $count } 文件) — 与 Legacy Viewer 共享它?
+       *[other] 找到现有聊天日志 { $folder } ({ $count } 如何与 Legacy Viewer 共享它?
+    }
+ui-options-chat-logs-legacy-folder-found = 发现了 Legacy Viewer 聊天日志文件夹({ $folder } ) — 与 Legacy 查看器共享它?
+ui-options-chat-logs-other-account = 此文件夹属于另一个帐户:{ $folder },当前文件夾将继续使用。
+ui-options-chat-logs-main-grid-folder = 这个文件夹({ $folder })保存你的主网格日志,而不是第二人生 Beta (Aditi) 的日志。 保留当前文件。
+ui-options-chat-logs-switch-to = 切换到{ $folder }
+ui-options-chat-logs-change-failed = 无法更改文件夹:保留前一个文件夾。
+search-places-relevance = 相关性
+search-places-traffic-desc = 流量:从高到低
+search-places-name-asc = 包裹名称: A到Z
+search-places-name-desc = 包裹名称: Z到A
+search-places-traffic-fallback = 相关性不可用;按流量排序的结果。
+ui-group-profile-title-loading = 集团简介 - 加载中 . .
+ui-group-profile-title-named = 集团简介 - { $name }
+ui-group-notices-copy-tip = 将此通知复制到您可以发送通知的其他群组:每个群组都会在自己的窗口中打开,准备发送
+ui-group-notices-copy-to = 复制此通知
+ui-group-notices-copy-replaces = { $group }(取代正在书面形式发出的通知)
+ui-group-notices-copy-limit = 一次最多可存储{ $count }个组:再复制以获得更多。
+ui-group-notices-copy-tick-pinned = 勾选固定的组
+ui-group-notices-copy-others = 其他群体
+ui-group-notices-copy-copied = { $group }(复制)
+ui-group-notices-copy-clear = 清除选择
+ui-group-notices-copy-do =
+    { $count ->
+        [0] 复制
+        [one] 复制到{ $shown }组
+       *[other] 复制到{ $shown }组
+    }
+poser-hint-position-only = 米, 头像轴 · 仅此联合
+poser-move-joint-only = 只移动这个关节
+poser-move-joint-only-hint = 直接移动这个关节,而不弯曲链条。 Mirror模式也会移动相反的关节。
+poser-ball-position-only = 拖动手柄在世界 · 这个关节只有
+received-inbox-destination-blocked = 要粘贴到收件箱,请复制某个项目并选择其中的购买文件夹。
+received-inbox-copy-only = 复制一个项目与复制权限粘贴到这个购买文件夹。
+received-inbox-edit-move-out = 将此项目移出 Marketplace 收到的项目 以编辑其属性。
+ui-appearance-folders-cannot-move = 装备文件夹只有在它只包含装备和文件的时候才会移动:最多255个,最多4级文件。
+ui-options-legacy-lists-policy = 此窗口将选定的列表添加到该帐户。 传送历史记录也可以自动导入一次,在第一次合格登录第二人生时。 您删除的旧传送访问保持删除。 重新导入其他列表可恢复删除条目。
+toolbar-command-build-focus = 聚焦相機
+toolbar-command-build-grab = 移动对象
+interface-notice-title = 接口现在是模块化的
+interface-notice-intro = 现在,可以移动和重新排列条形图、方块和抽屉式导航栏,并且查看器提供了现成的界面。
+interface-notice-offer = 申请 { $interface } 改变你的工具栏,并给予窗口 Aurora 您现有的工具栏将被保存。 要恢复它们,请选择“ 恢复 ” 。{ $previous }下{ $customize }”.
+interface-notice-later = 接口选项始终可用于“{ $customize }世界上最好的 Aurora 菜单。
+interface-notice-try = 试试{ $interface }接口
+interface-notice-keep = 留下我的
+toolbar-previous-interface = 前一界面
+toolbar-previous-interface-tip = 将您在尝试{ $interface }接口之前的条带回来
+ao-status-off = AO减
+ao-turn-on = 打开AO
+ao-turn-off = 关闭AO
+ao-no-set = 尚未设置
+ao-no-set-line = 制作一个开始
+ao-set-count =
+    { $count ->
+        [one] { $count }套
+       *[other] { $count }套
+    }
+ao-animation-count =
+    { $count ->
+        [one] { $count }動畫
+       *[other] { $count }動畫
+    }
+ao-loads-at-login = 登录时的负载
+ao-sets-tip = 切换集合或创建新集合
+ao-your-sets = 您的分组
+ao-set-more = 更多关于此套件
+ao-load-at-login = 登录时加载
+ao-delete-set = 删除
+ao-delete-set-confirm = 要删除“{ $set }”套装吗？其中的动画会保留在库存里。
+ao-sits-line = 你的座位,甚至在家具上
+ao-smart-line = 家具与自己的姿势保持它
+ao-mouselook-line = 当你瞄准时,站稳
+ao-migrate-link = 从另一个查看器中导入集合
+ao-all-slots = 所有插槽
+ao-essentials = 基本
+ao-all-slots-hint = 你的每一个插槽 AO, { $count } 总的来说。
+ao-essentials-hint = 只有{ $count }核心动画每个人都注意到。
+ao-category-general-line = 站立、坐着和打字
+ao-category-ground-line = 走路、跑步和转动
+ao-category-jumping-line = 跳跃和着陆
+ao-category-flight-line = 空中移动
+ao-category-water-line = 仅当您打开游泳时才需要
+ao-tab-movement-short = 移动
+ao-movement-intro = 模拟器物理和延迟可能会限制速度,因此请务必仔细阅读。
+ao-experimental = 试验性
+ao-swimming-switch = 游泳
+ao-page-hint = 从您的库存拖动动画到一个插槽。 点击插槽编辑它。
+ao-slot-default = 默认动画
+ao-slot-empty-hint = 第二人生的默认播放 · 在这里放置动画
+ao-more-count = +{ $count } 更多
+ao-playing-now = 现在播放
+ao-playing = 播放中
+ao-together = 一起
+ao-main = 主要
+ao-new-layer = 新层:在顶部玩,有自己的回合
+ao-layer-line = { $layer }播放在主列表的顶部。
+ao-remove-layer = 删除此图层
+ao-turns-solo = 添加第二个动画,他们将轮流。
+ao-turns-manual = 你自己切换
+ao-turns-every = 切换到下一个
+ao-turns-each-time = 每次启动都有不同的
+ao-seconds-suffix = { " s" }
+ao-order-in-order = 顺序
+ao-order-shuffle = 随机顺序,循环通过动画
+ao-order-manual = 手动
+ao-order-in-order-line = 一个接着一个,从顶部
+ao-order-shuffle-line = 每次随机一个
+ao-order-manual-line = 只有当你选择
+ao-preview = 预览
+ao-preview-place = { $index } 的 { $count }
+ao-preview-none = 没有内容可供预览
+ao-preview-previous = 上一个动画
+ao-preview-next = 下一个动画
+ao-drop-box = 点击这里,或点击选择
+ao-line-standing = 当你站在静止
+ao-line-standing-up = 从坐姿起身
+ao-line-sitting = 椅子和物品
+ao-line-ground-sit = 没有对象
+ao-line-typing = 当您在聊天中键入时
+ao-line-always = 其他一切下播放
+ao-line-walking = 当你走
+ao-line-running = 当你跑
+ao-line-crouching = 蹲姿
+ao-line-crouch-walk = 蹲姿移動
+ao-line-turning = 转动到位
+ao-line-pre-jumping = 跳跃前
+ao-line-jumping = 当在空中
+ao-line-falling = 下降
+ao-line-soft-landing = 短暂的跌落之后
+ao-line-landing = 经过长时间的跌落
+ao-line-flying = 飞向前方
+ao-line-flying-slow = 低速
+ao-line-hovering = 留在空中
+ao-line-flying-up = 飞升
+ao-line-flying-down = 飞下去
+ao-line-floating = 仍然在表面
+ao-line-swimming-forward = 移动在表面
+ao-line-underwater-swimming = 水下移動
+ao-line-swimming-up = 水下升起
+ao-line-swimming-down = 更深入的探索
+ao-line-underwater-floating = 仍然在水下
+ao-line-water-entry = 进入水中
+ao-line-water-flight-exit = 从水到空气
+ao-line-water-shore-exit = 从水中出来到一个悬崖
+ao-line-water-dive-jump = 跳入头部
+ao-line-water-dive-entry = 打水
+ao-line-water-cannonball = 跳跃在卷起
+ao-line-swimming-style = 游泳姿势
+ao-welcome = 欢迎来到我的网站 AO
+ao-welcome-title = 给你的头像自己的移动方式
+ao-welcome-body = AO将第二人生的默认动画(站立、走路、坐着等)替换为您自己的动画,让周围的人都能看到。
+ao-welcome-step-1 = 打开一个群组
+ao-welcome-step-1-line = 一般,地面,跳跃 . .
+ao-welcome-step-2 = 将动画拖放到其插槽上
+ao-welcome-step-2-line = 直接从您的库存中选择,在预览中观看。
+ao-welcome-step-3 = 打开你的AO
+ao-welcome-step-3-line = 用电源按钮在这个窗口的顶部。
+ao-welcome-name = 命名您的第一套
+ao-welcome-default-name = 我的第一套
+ao-welcome-create = 创建我的套装
+ao-welcome-migrate = 从 Legacy Viewer 或 Alchemy 中带来一组
+ao-welcome-library = 还没有动画吗? 从图库中的免费动画开始。 在市场上购买的动画会进入您的库存。
+ao-layer-earlier = 移动此图层
+ao-layer-later = 稍后移动此图层
+ao-mini-default = 默认动画
+ao-mini-sets-tip = 点击以更改设置
+ao-swim-ready-tag = 准备游泳
+ao-manage-sets = 管理集合
+ao-rename-stack-or-layer = 重新命名堆栈或图层
+ao-combine-layer-choice = 玩在顶部,与自己的回合
+ao-stack = 堆栈
+ao-layer = 层
+ao-new-stack = 新堆栈
+ao-new-layer-name = 新层
+ao-layer-example = 一个层在主列表的顶部播放,并自行轮流播放。 例如:随着身体姿势变化而改变的手势跟随它们。
+ao-stack-example = 堆栈会同时播放多个动画,例如:身体姿势和手部动画。
+ao-layer-name = 层名称
+ao-stack-name = 堆栈名称
+ao-create-layer = 创建层
+ao-create-stack = 创建堆栈
+ao-stack-name-exists = 堆栈或层已有该名称。
+ao-dissolve-layer = 溶解层
+ao-split-stack = 分离
+ao-add-to-stack = 添加到收藏夹
+ao-play-in-world = 世界上最好的
+ao-remove-member = 删去 " { $name } &quot.
+ao-row-help = 点击预览 · 双击或Shift+click在世界上播放它 · 拖动重新排序 · 右键单击更多
+ao-switch = AO
+ao-order-tip = 他们如何轮流
+ao-run-multiplier = 跑步乘数
+ao-flight-multiplier = 飞行乘数
+ao-swim-speed-label = 速度
+ao-water-walk-line = 打开时关闭游泳。
+ao-make-stack = 做一个堆栈与 . .
+ao-layer-tab = 层
+ao-active = 进行中
+ao-use-set = 使用
+ao-use-set-tip = 让这套你的AO播放
+ao-use-this-set = 使用此设置
+ao-not-in-use = 编辑未使用的集合:您的 AO 戏剧 { $set }.
+ao-set-options = 设置选项
+ao-add-sets = 加法集
+ao-new-line = 从空白开始
+ao-import-short = 导入
+ao-import-tile-line = 从一张笔记卡
+ao-next-in = 下一步 { $seconds } s
+ao-stop-seconds = { $count } s
+ao-stop-minutes = { $count }分钟
+ao-stop-auto = 自动
+ao-mini-close = 关闭 mini AO
+ao-cycle-off = 关
+ao-switches-every = 每{ $time }个交换机
+ao-tile-swimming = 游泳
+ao-tile-water-walk = 水上漫步
