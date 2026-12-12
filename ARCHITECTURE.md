@@ -2929,6 +2929,22 @@ experimental fits (`Settings::ground_sit_experimental_limbs`), and every limb
 fit fades out unless the pose is upright or lying on its back.
 `demo_ground_sit.rs` (`AURORA_DEMO_GROUND_SIT`) stages such sits offline.
 
+`scene/anim/gait.rs` matches a walk's playback rate to the avatar's ground
+speed so that its planted foot does not slide (after the Second Life
+viewer's LLWalkAdjustMotion). Each loop's natural pace is measured once when
+it binds (`BoundAnim::gait`: the lower ankle's mean backward speed over the
+loop on the rest skeleton; None unless both feet take turns on the ground,
+upright). `Controller::match_gait` then eases each motion's rate towards
+ground speed over that pace every frame and keeps the difference as a loop
+phase (`Motion::gait_phase`), read by `Motion::local_time`. The ground speed
+is measured from where the avatar is drawn (`GroundTrack`), since the
+simulator's velocity misses a braked crawl and our predicted movement. The
+built-in walk, run and crouch-walk always match (within 1.5, as the Second
+Life viewer); any other walking loop, an animation override's, as
+`Settings::walk_speed_match` says (`WalkSpeedMatch`: off, never faster than
+authored, or within 2). Sits, flight, previews, the poser and IK edits keep
+the authored pace.
+
 Object and attachment menus offer Object information immediately after Script
 information, without a preference. `world/bridge/services.rs` correlates these
 separate requests and formats the extended `llGetObjectDetails` report in nearby

@@ -1108,6 +1108,11 @@ pub struct Scene {
     pub ground_sit_max_height: f32,
     /// Dynamic ground sit's experimental hand, knee and back fits.
     pub ground_sit_experimental_limbs: bool,
+    /// Match an animation override's walk to the ground speed
+    /// (`Settings::walk_speed_match`, anim/gait.rs).
+    pub walk_speed_match: crate::settings::WalkSpeedMatch,
+    /// Each posed avatar's drawn ground velocity, for walk speed matching.
+    gait_tracks: HashMap<Uuid, anim::GroundTrack>,
     /// Verified native Movelock standing pose, not a manually requested seat.
     pub(crate) ground_feet_native_stand: bool,
     /// Current movement input/AO semantics, before simulator velocity arrives.
@@ -2314,6 +2319,8 @@ impl Scene {
             ground_sit_height: false,
             ground_sit_max_height: crate::settings::DEFAULT_GROUND_SIT_HEIGHT,
             ground_sit_experimental_limbs: false,
+            walk_speed_match: crate::settings::WalkSpeedMatch::OwnPace,
+            gait_tracks: HashMap::new(),
             ground_feet_native_stand: false,
             ground_feet_own_moving: false,
             avatar_complexity: HashMap::new(),
@@ -7299,6 +7306,9 @@ impl Scene {
         // impostors keeping their last pose
         let mut held: Vec<Uuid> = Vec::new();
         let every_frame = impostors::pose_every_frame();
+        // forget the ground tracks of avatars no longer posed
+        self.gait_tracks
+            .retain(|_, t| now.saturating_duration_since(t.at()) < std::time::Duration::from_secs(5));
         let mut owners = std::mem::take(&mut self.pose_owners);
         owners.extend(self.palette_slots.iter().map(|(k, v)| (*k, *v)));
         let changed = self.changed_skeletons(world);
@@ -7369,6 +7379,25 @@ impl Scene {
             }
             motions.poser = self.poser.get(&owner).zip(model).map(|(pose, model)| (pose.clone(), model));
             motions.sitting = !control && world.objects.get(idx).is_some_and(|o| o.parent_id != 0);
+            // walk speed matching (anim/gait.rs): the ground velocity in the
+            // avatar's own frame (LLWalkAdjustMotion's avatar_velocity)
+            // as drawn (anim::GroundTrack): the simulator's velocity misses a
+            // braked crawl and our predicted movement
+            motions.gait_velocity = Self::object_transform(world, idx, now, 0).and_then(|(pos, rot, _)| {
+                let velocity = self
+                    .gait_tracks
+                    .entry(owner)
+                    .or_insert_with(|| anim::GroundTrack::new(pos, now))
+                    .update(pos, now);
+                let local = rot.inverse() * velocity;
+                local.is_finite().then_some(local)
+            });
+            // our own flight, whatever an override signals in place of the
+            // built-in fly (other avatars': their signalled fly or hover)
+            if owner == world.agent_id && world.agent.flying {
+                motions.gait_velocity = None;
+            }
+            motions.gait_overrides = self.walk_speed_match;
             let preview = if owner == world.agent_id && !self.ik_edit.active {
                 world.animation_preview_clock
             } else {

@@ -6,7 +6,7 @@
 
 use super::super::cx::{Cx, F, field};
 use crate::build::MoveHologram;
-use crate::settings::{ChatStyle, DestinationsStyle, NotificationsStyle, PhotoWindowStyle, Settings, WorldMapStyle};
+use crate::settings::{ChatStyle, DestinationsStyle, NotificationsStyle, PhotoWindowStyle, Settings, WalkSpeedMatch, WorldMapStyle};
 use crate::theme::Palette;
 use crate::world::beams::Style as BeamStyle;
 use crate::world::lookat::{Aim, Style};
@@ -535,6 +535,16 @@ pub fn page(cx: &mut Cx, tab: usize) {
                     &[
                         (true, tr!("ui-options-aurora-animation-clock-synchronized"), true),
                         (false, tr!("ui-options-aurora-animation-clock-legacy"), false),
+                    ],
+                );
+                cx.choice(
+                    tr!("ui-options-aurora-match-walk-speed"),
+                    tr!("ui-options-aurora-match-walk-speed-help"),
+                    &field!(walk_speed_match),
+                    &[
+                        (WalkSpeedMatch::Off, tr!("ui-options-aurora-match-walk-speed-off"), false),
+                        (WalkSpeedMatch::OwnPace, tr!("ui-options-aurora-match-walk-speed-own-pace"), true),
+                        (WalkSpeedMatch::Full, tr!("ui-options-aurora-match-walk-speed-full"), true),
                     ],
                 );
             });
