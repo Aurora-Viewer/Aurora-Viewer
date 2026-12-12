@@ -3291,7 +3291,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
         let kd = (vec3<f32>(1.0) - f) * diffuse_color / PI;
         col += (kd + spec) * frame.sun_color.rgb * sun_glass * nl * shadow;
     }
-    var local_h = hv3(0.0);
+    var local = vec3<f32>(0.0);
     let diff_pi_h = hv3(diffuse_color * (1.0 / PI));
     let f0_h = hv3(f0);
     let n_h = hv3(n);
@@ -3313,9 +3313,9 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
             if (lnl_h > hf(0.0)) {
                 let atten_h = hf(ll_light_atten(dist / radius, lt.color_falloff.w));
                 if (atten_h < hf(0.04)) { continue; }
-                let lcol_h = hv3(min(lt.color_falloff.rgb, vec3<f32>(65000.0)));
+                let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
                 if (fast_matte) {
-                    local_h += (diff_pi_h + f0_h * hf(0.12)) * lcol_h * (lnl_h * atten_h);
+                    local += vec3<f32>(diff_pi_h + f0_h * hf(0.12)) * lcol_f * (f32(lnl_h) * f32(atten_h));
                 } else {
                     let ll_f = vec3<f32>(ll_h);
                     let h_f = normalize(ll_f + v);
@@ -3325,12 +3325,11 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
                     let spec_f = d_ggx(nh_f, a) * v_smith(nv, f32(lnl_h), a) * f_f;
                     let kd_f = (vec3<f32>(1.0) - f_f) * diffuse_color * (1.0 / PI);
                     let lcol_f = min(lt.color_falloff.rgb, vec3<f32>(65000.0));
-                    local_h += hv3((kd_f + spec_f) * lcol_f * (f32(lnl_h) * f32(atten_h)));
+                    local += (kd_f + spec_f) * lcol_f * (f32(lnl_h) * f32(atten_h));
                 }
             }
         }
     }
-    var local = vec3<f32>(local_h);
     for (var i = next_light(&spots); i >= 0; i = next_light(&spots)) {
         local += pbr_local_light(projector_at(i, world_pos, n, frag), n, v, f0, a, nv, diffuse_color);
     }

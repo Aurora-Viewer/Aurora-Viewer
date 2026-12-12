@@ -4039,7 +4039,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
                     let mn_h = hv3(m.n);
                     let hemi_h = hv3(mix(frame.ground_color.rgb, frame.sky_zenith.rgb, m.n.z * 0.5 + 0.5));
                     let sun_l_h = hv3(normalize(frame.sun_dir.xyz));
-                    var acc_h = hemi_h * hf(0.65) + hv3(frame.sun_color.rgb) * (max(dot(mn_h, sun_l_h), hf(0.0)) * hf(0.25));
+                    var acc = mix(frame.ground_color.rgb, frame.sky_zenith.rgb, m.n.z * 0.5 + 0.5) * 0.65 + frame.sun_color.rgb * (f32(max(dot(mn_h, sun_l_h), hf(0.0))) * 0.25);
                     var h_lights = light_walk(in.world_pos, in.clip.xy);
                     let h_share = local_share(in.clip.xy);
                     var h_cnt = 0u;
@@ -4053,13 +4053,13 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
                             if (lnl_h > hf(0.0)) {
                                 let att_h = hf(ll_light_atten(dist / rad, lt.color_falloff.w));
                                 if (att_h >= hf(0.04)) {
-                                    acc_h += hv3(min(lt.color_falloff.rgb, vec3<f32>(65000.0))) * (lnl_h * att_h * hf(0.55));
+                                    acc += min(lt.color_falloff.rgb, vec3<f32>(65000.0)) * (f32(lnl_h) * f32(att_h) * 0.55);
                                     h_cnt += 1u;
                                 }
                             }
                         }
                     }
-                    b_col = vec3<f32>(hv3(b_col) * acc_h) + m.emissive;
+                    b_col = b_col * acc + m.emissive;
                 } else {
                     b_col = b_col + m.emissive;
                 }

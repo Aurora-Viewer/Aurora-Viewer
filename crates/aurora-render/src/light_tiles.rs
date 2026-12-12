@@ -258,9 +258,7 @@ pub fn bin(view: Mat4, proj: Mat4, eye: Vec3, size: [u32; 2], lights: &[PointLig
         };
         for (sets, [from, to]) in [(&mut columns[..], reach.x), (&mut rows[..], reach.y), (&mut slices[..], reach.z)] {
             for set in &mut sets[from..=to] {
-                if light.projector.is_some() || set.count_ones() < 24 {
-                    *set |= 1 << i;
-                }
+                *set |= 1 << i;
             }
         }
     }
