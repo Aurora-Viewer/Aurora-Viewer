@@ -6092,7 +6092,6 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     let d = normalize(world_from_depth(uv, 0.5) - cam);
     let horizon = 1.0 - smoothstep(0.2, 0.4, abs(d.z));
     if (horizon <= 0.0) { discard; }
-    let flat_len = length(d.xy);
     // a pixel's angle at the middle of the screen, the same for every pixel:
     // a layer's columns must keep one width all down the screen, or they
     // drift sideways and the streaks bend into arcs
@@ -6136,12 +6135,17 @@ fn fs_rain_far(in: RainWetOut) -> @location(0) vec4<f32> {
     lift *= horizon * open;
 
     // the veil: drops too fine to see, more the farther the surface behind
-    // (smoothly: a step per layer drew an edge where one met the ground)
-    let veil_from = 22.0 / max(flat_len, 0.05);
+    // (smoothly: a step per layer drew an edge where one met the ground).
+    // It grows from the nearest point `open` looks at (12 m, `reach` above),
+    // slowly first and then as a straight line, 10 m behind the distance:
+    // it began at one distance with a corner there (22 m along the ground),
+    // a ring around the camera, whiter the more snow (#5758)
+    let veil_near = max(scene - 12.0, 0.0);
+    let veil_eased = veil_near * veil_near / (veil_near + 10.0);
     // snow hides the distance sooner, and whiter
     let snow = snowing();
     let veil_reach = select(90.0, 55.0, snow);
-    let veil = (1.0 - exp(-max(scene - veil_from, 0.0) / veil_reach)) * 0.2 * horizon * open * select(1.0, 1.6, snow);
+    let veil = (1.0 - exp(-veil_eased / veil_reach)) * 0.2 * horizon * open * select(1.0, 1.6, snow);
     let a = clamp(lift * pow(heavy, 1.2), 0.0, 0.5) + clamp(veil * heavy * heavy * 1.25, 0.0, select(0.25, 0.4, snow));
     if (a < 0.002) { discard; }
     // the rain's own colour: what is behind it lightened toward the sky,
