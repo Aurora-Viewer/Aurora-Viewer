@@ -814,6 +814,9 @@ impl BackgroundFetch {
         let single = children.is_empty();
         let targets = if single { vec![folder] } else { children.clone() };
         if let Err(error) = outcome {
+            if error.kind == FetchFailure::TooBig && error.status == Some(403) {
+                inv.background_403s.current.extend(targets.iter().copied());
+            }
             // A throttled or briefly unavailable server: ask again later
             // instead of ending the walk with this folder missing. The HTTP
             // layer already retried a few times (ais.rs).
@@ -856,6 +859,10 @@ impl BackgroundFetch {
             if superseded || (error.kind == FetchFailure::Transient && attempt < BACKGROUND_RETRIES) {
                 for id in &targets {
                     self.pending.remove(id);
+                    if superseded && error.status == Some(403) {
+                        let queued = inv.folders.get(id).is_some_and(|f| f.state != FetchState::Fetched) && !inv.too_big.contains(id);
+                        inv.background_403s.note_superseded(*id, queued);
+                    }
                     if let Some(f) = inv.folders.get_mut(id)
                         && f.state == FetchState::Fetching
                     {
