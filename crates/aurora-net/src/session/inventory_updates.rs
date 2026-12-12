@@ -384,6 +384,7 @@ mod tests {
         let sim = Sim::new(address, 10);
         let mut session = Session {
             default_perms: Default::default(),
+            language_posted: Default::default(),
             asset_imports: Default::default(),
             sh: &sh,
             sock: std::sync::Arc::new(crate::circuit_socket::CircuitSocket::direct(sock.clone())),
