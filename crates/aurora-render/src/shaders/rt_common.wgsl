@@ -53,7 +53,7 @@ const AVATAR_SOFT_DEFORM: u32 = 277u;
 const AVATAR_SOFT_MARK: f32 = -3.0;
 const AVATAR_HAIR_PHYSICS: u32 = 288u;
 const AVATAR_HAIR_MARK: f32 = -4.0;
-const PALETTE_STRIDE: u32 = 353u;
+const PALETTE_STRIDE: u32 = 362u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 20u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -909,6 +909,43 @@ fn hair_chest_side(
     return enabled * max(front_gate, stray_front);
 }
 
+// Local wearer only. Each packed sample holds two 12-bit ray hits
+// from the current skinned torso triangles (hair_live.rs).
+fn hair_live_read(base: u32, index: u32, shift: u32) -> f32 {
+    let packed = skin_binds[base + index / 16u].inverse_bind[(index / 4u) % 4u][index % 4u];
+    return f32((u32(packed) >> shift) & 4095u);
+}
+
+fn hair_live_depth(slot: u32, point: vec3<f32>, forward: vec3<f32>, left: vec3<f32>, front: bool, lock: f32) -> vec2<f32> {
+    if (slot == 0u || slot + 191u > arrayLength(&skin_binds) || lock <= 0.25) {
+        return vec2<f32>(0.0);
+    }
+    let yz = vec2<f32>(dot(point, left), dot(point, cross(forward, left)));
+    let uv = yz * 100.0 + vec2<f32>(23.5, 37.0);
+    let border = min(uv, vec2<f32>(47.0, 63.0) - uv);
+    if (min(border.x, border.y) <= 0.0) { return vec2<f32>(0.0); }
+    let i = u32(uv.y) * 48u + u32(uv.x);
+    let t = fract(uv);
+    let w = vec4<f32>(1.0 - t.x, t.x, 1.0 - t.x, t.x) * vec4<f32>(1.0 - t.y, 1.0 - t.y, t.y, t.y);
+    let shift = select(0u, 12u, front);
+    let base = slot - 1u;
+    let q = vec4<f32>(hair_live_read(base, i, shift), hair_live_read(base, i + 1u, shift),
+                      hair_live_read(base, i + 48u, shift), hair_live_read(base, i + 49u, shift));
+    let valid = dot(w, select(vec4<f32>(0.0), vec4<f32>(1.0), q > vec4<f32>(0.0)));
+    let depth = 0.00015 * dot(q, w) / max(valid, 1e-5);
+    let coverage = smoothstep(0.2, 1.0, valid) * smoothstep(0.0, 3.0, min(border.x, border.y));
+    let weight = coverage * smoothstep(0.25, 0.9, lock) * smoothstep(0.15, 0.55, depth / (abs(yz.x) + 0.001));
+    return vec2<f32>(depth, weight);
+}
+
+fn hair_live_push(hit: vec2<f32>, point: vec3<f32>, normal: vec3<f32>, fallback: vec3<f32>, gain: f32) -> vec3<f32> {
+    if (hit.y <= 0.0) { return fallback; }
+    let travel = min(rt_soft_ramp(hit.x + 0.002 - dot(point, normal), 0.003), 0.24) * gain;
+    let tangent = fallback - normal * dot(fallback, normal);
+    let slide = tangent * min(1.0, 0.24 * travel / max(length(tangent), 1e-5));
+    return mix(fallback, normal * travel + slide, hit.y);
+}
+
 fn hair_chest_push(
     point: vec3<f32>, forward: vec3<f32>, centers: mat4x4<f32>, radii: mat4x4<f32>,
     side: f32, weight: f32,
@@ -1319,14 +1356,22 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
         }
         let cap_scale = max(push_w, col_w);
         let ci_start = select(0u, 3u, use_body_map);
+        let live_slot = u32(max(front_radii[3].w, 0.0) + 0.5);
+        var live_back = vec2<f32>(0.0);
+        if (live_slot != 0u && back_lock > 0.25) {
+            live_back = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, false, back_lock);
+        }
         for (var iter = 0u; iter < 3u; iter++) {
             var push = vec3<f32>(0.0);
             var max_pen = 0.0;
             if (use_body_map) {
-                let bm = rt_hair_body_map_push(
+                var bm = rt_hair_body_map_push(
                     body_map_1 - 1u, m25, m26, m27, p_skel, p_before_col,
                     chest_fwd, escape_dir, anti_tunnel, front_lock, back_lock, rest_pose,
                 );
+                if (live_back.y > 0.0) {
+                    bm = hair_live_push(live_back, p_skel - chest_origin, -chest_fwd, bm, 1.0);
+                }
                 push += bm;
                 max_pen = max(max_pen, length(bm));
             }
@@ -1393,13 +1438,21 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
             p_skel = p_before_col + total_p * (tmax / tlen);
         }
         let front_side = hair_chest_side(p_skel, p_before_col, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
-        let correction = hair_chest_push(p_skel, chest_fwd, front_centers, front_radii, front_side, col_w);
+        var correction = hair_chest_push(p_skel, chest_fwd, front_centers, front_radii, front_side, col_w);
+        if (live_slot != 0u && front_side > 0.25) {
+            let hit = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, true, front_side);
+            correction = hair_live_push(hit, p_skel - chest_origin, chest_fwd, correction, front_side * col_w);
+        }
         p_skel += correction;
         if (dot(correction, correction) > 1e-8) {
             let slid = hair_slide(p_skel, chest_fwd, tether, hair_axis, long_w);
             let travel = slid - p_skel;
             if (dot(travel, travel) > 1e-8) {
-                let residual = hair_chest_push(slid, chest_fwd, front_centers, front_radii, front_side, col_w);
+                var residual = hair_chest_push(slid, chest_fwd, front_centers, front_radii, front_side, col_w);
+                if (live_slot != 0u && front_side > 0.25) {
+                    let hit = hair_live_depth(live_slot, slid - chest_origin, chest_fwd, chest_left, true, front_side);
+                    residual = hair_live_push(hit, slid - chest_origin, chest_fwd, residual, front_side * col_w);
+                }
                 p_skel = slid + chest_fwd * min(dot(residual, chest_fwd), 2.0 * length(travel));
             }
         }
@@ -1468,7 +1521,7 @@ fn placed_world_pos(record: u32, v: u32) -> vec4<f32> {
             }
         }
     }
-    if ((flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
+    if (ident.w == 0u && (flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
         && palettes[flags.y + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK) {
         let s = v * SKIN_WORDS;
         let jw = skin[s];

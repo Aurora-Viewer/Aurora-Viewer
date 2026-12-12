@@ -35,8 +35,14 @@ pub(super) struct SkinBinds {
     /// (first binding, count) of each rigged mesh.
     ranges: HashMap<Uuid, (u32, u32)>,
     cards: HashMap<super::GeomKey, HairCardRange>,
+    // A mesh can also be rezzed independently of the wearer. Keep the
+    // animation-only view separate from its normal skin bindings.
+    pelvic: HashMap<Uuid, (u32, u32)>,
     /// Per-avatar 32-slice packed body collision surface map range (`base`).
     body_maps: HashMap<Uuid, u32>,
+    // Two slots for the one local wearer. Motion vectors must still see
+    // the surface referenced by the previous palette.
+    live_slots: Option<[u32; 2]>,
     /// Free ranges of `list` (its capacity is the list's length).
     free: Option<RangeAllocator>,
     /// Ranges of `list` not sent to the GPU yet.
@@ -48,6 +54,75 @@ struct HairCardRange {
     len: u32,
     // First packed response block (one-based) for each material face.
     faces: Vec<u32>,
+}
+
+// Some pelvic accessories use Bento tail joints for their own animations.
+// Preserve those authored transforms, including the fitted collision volumes,
+// before secondary physics edits the shared palette. Never overlap real joints.
+const PELVIC_JOINTS: [&str; aurora_render::AVATAR_PELVIC_MATRICES as usize] = [
+    "mTail1", "mTail2", "mTail3", "mTail4", "mTail5", "mTail6", "BELLY", "BUTT", "PELVIS",
+];
+const PELVIC_BASE: usize = super::anim::AVATAR_PELVIC_POSE;
+
+pub(super) fn save_pelvic_pose(rig: &Rig, palette: &mut [[[f32; 4]; 4]]) {
+    if palette.len() >= PELVIC_BASE + PELVIC_JOINTS.len() {
+        for (i, name) in PELVIC_JOINTS.iter().enumerate() {
+            if let Some(&j) = rig.names.get(*name) {
+                palette[PELVIC_BASE + i] = palette[j];
+            }
+        }
+    }
+}
+
+/// Test only weighted joints and bounds, in the neutral pelvis frame.
+/// Attachment point and gender alone cannot distinguish an accessory from
+/// a full body, trousers, a skirt or an actual tail.
+pub(super) fn pelvic_accessory(rig: &Rig, skin: &aurora_assets::SkinInfo, bounds: &[super::animesh::JointBounds]) -> bool {
+    if bounds.is_empty() || rig.len() == 0 {
+        return false;
+    }
+    let pelvis = rig.default_world_inv[rig.pelvis];
+    let mut lo = glam::Vec3::splat(f32::MAX);
+    let mut hi = -lo;
+    let mut pelvic = false;
+    for b in bounds {
+        let k = b.joint as usize;
+        let (Some(name), Some(&inv)) = (skin.joint_names.get(k), skin.inverse_bind.get(k)) else {
+            return false;
+        };
+        let (j, ib) = rig.skin_bind(name, inv);
+        let canonical = rig.canonical_names[j].as_str();
+        let anchor = matches!(canonical, "mPelvis" | "mGroin" | "Pelvis" | "Groin" | "Tail Base" | "Tail Tip");
+        pelvic |= anchor || PELVIC_JOINTS.contains(&canonical);
+        if !anchor
+            && !matches!(
+                canonical,
+                "mTorso" | "mSpine1" | "mSpine2" | "mHipLeft" | "mHipRight" | "L_UPPER_LEG" | "R_UPPER_LEG"
+            )
+            && !PELVIC_JOINTS.contains(&canonical)
+        {
+            return false;
+        }
+        // JointBounds already include the mesh bind shape.
+        let m = pelvis * rig.default_world_inv[j].inverse() * ib;
+        if !m.is_finite() || !b.min.is_finite() || !b.max.is_finite() {
+            return false;
+        }
+        let center = m.transform_point3((b.min + b.max) * 0.5);
+        let ext = glam::Mat3::from_mat4(m).abs() * ((b.max - b.min) * 0.5);
+        lo = lo.min(center - ext);
+        hi = hi.max(center + ext);
+    }
+    pelvic
+        && lo.x > -0.055
+        && hi.x > 0.045
+        && lo.x + hi.x > 0.055
+        && lo.y > -0.135
+        && hi.y < 0.135
+        && (hi.y - lo.y) < 0.20
+        && lo.z > -0.44
+        && hi.z < 0.105
+        && lo.z < -0.015
 }
 
 impl SkinBinds {
@@ -102,6 +177,20 @@ impl SkinBinds {
         self.list[start..end].copy_from_slice(binds);
         self.mark(start..end);
         base
+    }
+
+    pub(super) fn write_live_surface(&mut self, surface: &super::hair_live::Surface, rig: &Rig) -> u32 {
+        self.system(rig);
+        let len = super::hair_live::BLOCKS as u32;
+        let [base, other] = self.live_slots.unwrap_or_else(|| {
+            let base = self.alloc(2 * len);
+            [base, base + len]
+        });
+        let range = base as usize..(base + len) as usize;
+        self.list[range.clone()].copy_from_slice(&surface.packed);
+        self.mark(range);
+        self.live_slots = Some([other, base]);
+        base + 1
     }
 
     /// Existing base index of an avatar's body collision surface map, if allocated.
@@ -214,8 +303,34 @@ impl SkinBinds {
         base
     }
 
+    pub(super) fn pelvic_mesh(&mut self, mesh: Uuid, skin: &aurora_assets::SkinInfo, rig: &Rig) -> u32 {
+        if let Some(&(base, _)) = self.pelvic.get(&mesh) {
+            return base;
+        }
+        let original = self.mesh(mesh, skin, rig);
+        let count = self.ranges[&mesh].1;
+        let base = self.alloc(count);
+        for i in 0..count {
+            let mut binding = self.list[(original + i) as usize];
+            let joint = binding.joint[0] as usize;
+            if let Some(slot) = PELVIC_JOINTS.iter().position(|name| rig.names.get(*name) == Some(&joint)) {
+                binding.joint[1] = binding.joint[0];
+                binding.joint[0] = (PELVIC_BASE + slot) as u32;
+            }
+            self.list[(base + i) as usize] = binding;
+        }
+        self.pelvic.insert(mesh, (base, count));
+        self.mark(base as usize..(base + count) as usize);
+        base
+    }
+
     /// Give back the range of a mesh no draw record refers to any more.
     pub(super) fn release(&mut self, mesh: &Uuid) {
+        if let Some((base, len)) = self.pelvic.remove(mesh)
+            && let Some(free) = self.free.as_mut()
+        {
+            free.free(base, len);
+        }
         if let Some((base, len)) = self.ranges.remove(mesh)
             && let Some(free) = &mut self.free
         {
@@ -318,6 +433,56 @@ mod tests {
         assert_eq!(binds.hair_cards(key, &geom, &rig), addresses);
         binds.release_hair_cards(&key);
         assert_eq!(binds.hair_cards(key, &geom, &rig), addresses);
+    }
+
+    #[test]
+    fn pelvic_accessories_keep_animation_without_altering_the_wearers_tail_or_body() {
+        use crate::scene::animesh::JointBounds;
+        use crate::scene::avatar::AvatarLibrary;
+        use glam::Vec3;
+        let lib = AvatarLibrary::load();
+        let rig = &lib.rig;
+        let names = ["mPelvis", "mTail1", "BELLY", "BUTT", "mGroin", "PELVIS"];
+        let mut asset = skin(&names);
+        let pelvis = rig.default_world_inv[rig.pelvis].inverse();
+        asset.inverse_bind = names.map(|name| rig.default_world_inv[rig.names[name]] * pelvis).to_vec();
+        let probe = |min, max| {
+            (0..names.len() as u8)
+                .map(|joint| JointBounds { joint, min, max })
+                .collect::<Vec<_>>()
+        };
+        let front = probe(Vec3::new(0.015, -0.055, -0.22), Vec3::new(0.20, 0.055, -0.04));
+        assert!(pelvic_accessory(rig, &asset, &front));
+        assert!(pelvic_accessory(rig, &asset, &front[4..5]));
+        let tail = probe(Vec3::new(-0.41, -0.06, -0.18), Vec3::new(-0.015, 0.06, 0.02));
+        assert!(!pelvic_accessory(rig, &asset, &tail));
+        let hips = probe(Vec3::new(-0.16, -0.19, -0.20), Vec3::new(0.14, 0.19, 0.10));
+        assert!(!pelvic_accessory(rig, &asset, &hips));
+        let mut skin = SkinBinds::default();
+        let id = Uuid::new_v4();
+        let normal = skin.mesh(id, &asset, rig);
+        let protected = skin.pelvic_mesh(id, &asset, rig);
+        let mut palette = vec![Mat4::IDENTITY.to_cols_array_2d(); super::super::anim::PALETTE_JOINTS];
+        let authored = Mat4::from_rotation_z(0.26).to_cols_array_2d();
+        palette[rig.names["mTail1"]] = authored;
+        save_pelvic_pose(rig, &mut palette);
+        for name in ["mTail1", "BELLY", "BUTT", "PELVIS"] {
+            palette[rig.names[name]] = Mat4::from_rotation_y(0.50).to_cols_array_2d();
+        }
+        let at = |base: u32, i: u32| palette[skin.list()[(base + i) as usize].joint[0] as usize];
+        assert_eq!(at(protected, 0), at(normal, 0));
+        assert_eq!(at(protected, 1), authored);
+        assert_eq!(at(protected, 4), at(normal, 4));
+        for i in [1, 2, 3, 5] {
+            assert_ne!(at(protected, i), at(normal, i));
+            assert_eq!(
+                skin.list()[(protected + i) as usize].joint[1],
+                skin.list()[(normal + i) as usize].joint[0]
+            );
+        }
+        assert_eq!(skin.pelvic_mesh(id, &asset, rig), protected);
+        skin.release(&id);
+        assert!(skin.pelvic.is_empty() && skin.ranges.is_empty());
     }
 
     #[test]

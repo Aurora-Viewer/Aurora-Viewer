@@ -282,7 +282,7 @@ pub(super) struct BodySurfaceMap {
 }
 
 #[inline]
-fn soft_ramp(u: f32, eps: f32) -> f32 {
+pub(super) fn soft_ramp(u: f32, eps: f32) -> f32 {
     if u <= -eps {
         0.0
     } else if u < eps {
@@ -538,11 +538,11 @@ pub(super) struct SampledChestVert {
 
 #[derive(Clone, Debug, Default)]
 pub(super) struct SampledChestFace {
-    verts: Vec<SampledChestVert>,
+    pub(super) verts: Vec<SampledChestVert>,
     // The original strided samples come first. Extra triangle corners must
     // not bias the chest, limb or cross-section percentile estimates.
     samples: usize,
-    triangles: Vec<[u16; 3]>,
+    pub(super) triangles: Vec<[u16; 3]>,
 }
 
 // Cache connectivity with the skin data, never keep a second full high LOD.
@@ -627,6 +627,7 @@ impl SampledChestFace {
 #[derive(Clone, Debug, Default)]
 pub(super) struct SampledChestMesh {
     pub faces: Vec<SampledChestFace>,
+    pub(super) detail: Vec<SampledChestFace>,
 }
 
 impl SampledChestMesh {
@@ -640,7 +641,65 @@ impl SampledChestMesh {
                 sampled
             })
             .collect();
-        Self { faces }
+        Self { faces, detail: vec![] }
+    }
+
+    // Only the wearer retains extra connectivity for dense faces. The
+    // ordinary fit (including its sampling distribution) stays unchanged.
+    pub(super) fn decoded(faces: &[MeshFace], local: bool) -> Self {
+        let mut mesh = Self::from_faces(faces);
+        if local {
+            let mut budget = 16_384usize;
+            mesh.detail = faces
+                .iter()
+                .zip(&mesh.faces)
+                .map(|(face, coarse)| {
+                    let n = face.positions.len();
+                    let count = face.indices.len() / 3;
+                    if n == 0
+                        || n > 65536
+                        || budget == 0
+                        || count <= coarse.triangles.len()
+                        || !face.indices.len().is_multiple_of(3)
+                        || face.joints.len() != n
+                        || face.weights.len() != n
+                        || face.indices.iter().any(|&v| v as usize >= n)
+                        || face.positions.iter().any(|&p| !Vec3::from_array(p).is_finite())
+                    {
+                        return SampledChestFace::default();
+                    }
+                    let limit = budget.min(10_240);
+                    let indices: Vec<u32> = face.indices.iter().map(|&v| u32::from(v)).collect();
+                    let indices = if count > limit {
+                        meshopt::simplify_decoder(&indices, &face.positions, 3 * limit, 0.004, meshopt::SimplifyOptions::None, None)
+                    } else {
+                        indices
+                    };
+                    if indices.len() / 3 > limit || indices.len() / 3 <= coarse.triangles.len() {
+                        return SampledChestFace::default();
+                    }
+                    let mut out = SampledChestFace::default();
+                    let mut ids = vec![u16::MAX; n];
+                    for tri in indices.as_chunks::<3>().0 {
+                        out.triangles.push(tri.map(|v| {
+                            let i = v as usize;
+                            if ids[i] == u16::MAX {
+                                ids[i] = out.verts.len() as u16;
+                                out.verts.push(SampledChestVert {
+                                    pos: face.positions[i],
+                                    joints: face.joints[i],
+                                    weights: face.weights[i],
+                                });
+                            }
+                            ids[i]
+                        }));
+                    }
+                    budget -= out.triangles.len();
+                    out
+                })
+                .collect();
+        }
+        mesh
     }
 }
 
@@ -653,7 +712,7 @@ pub(super) struct ChestMeshInput<'a> {
 }
 
 #[inline]
-fn face_shown(hidden: u64, face: usize) -> bool {
+pub(super) fn face_shown(hidden: u64, face: usize) -> bool {
     face >= 64 || (hidden & (1u64 << face)) == 0
 }
 
@@ -678,7 +737,7 @@ fn is_trunk_joint_name(name: &str) -> bool {
 }
 
 #[inline]
-fn is_body_map_trunk_joint(name: &str) -> bool {
+pub(super) fn is_body_map_trunk_joint(name: &str) -> bool {
     matches!(
         name,
         "mPelvis"
@@ -2025,7 +2084,6 @@ impl ChestSurface {
         self.contact_push(point, side, weight, BodyContact::CARD)
     }
 
-    #[cfg(test)]
     pub fn from_palette(centers: [[f32; 4]; 4], radii: [[f32; 4]; 4], forward: Vec3) -> Option<Self> {
         use glam::{Mat3, Vec4};
 

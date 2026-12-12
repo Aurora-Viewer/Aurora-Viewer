@@ -333,6 +333,12 @@ fn tangent_space_transform(t: vec3<f32>, w: f32, n: vec3<f32>, scale: vec2<f32>,
 
 // Skinning matrix of one mesh joint: owner joint world matrix times the
 // mesh's inverse bind matrix (LLSkinningUtil::initSkinningMatrixPalette).
+// Weather and pose tools are indexed by the original skeleton joint,
+// even when a worn mesh uses a copy of its authored transform.
+fn source_joint(joint: vec4<u32>) -> u32 {
+    return select(joint.x, joint.y, joint.x >= SKELETON_ANCHOR);
+}
+
 fn joint_matrix(rec: DrawRecord, j: u32) -> mat4x4<f32> {
     let b = skin_binds[rec.flags.z + j];
     return palettes[rec.flags.y + b.joint.x] * b.inverse_bind;
@@ -748,7 +754,7 @@ fn avatar_soft_offset(
 }
 
 fn has_soft_deform(rec: DrawRecord) -> bool {
-    return (rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
+    return rec.hair.w == 0u && (rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
         && palettes[rec.flags.y + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK;
 }
 
@@ -1225,6 +1231,43 @@ fn hair_chest_side(
     return enabled * max(front_gate, stray_front);
 }
 
+// Local wearer only. Each packed sample holds two 12-bit ray hits
+// from the current skinned torso triangles (hair_live.rs).
+fn hair_live_read(base: u32, index: u32, shift: u32) -> f32 {
+    let packed = skin_binds[base + index / 16u].inverse_bind[(index / 4u) % 4u][index % 4u];
+    return f32((u32(packed) >> shift) & 4095u);
+}
+
+fn hair_live_depth(slot: u32, point: vec3<f32>, forward: vec3<f32>, left: vec3<f32>, front: bool, lock: f32) -> vec2<f32> {
+    if (slot == 0u || slot + 191u > arrayLength(&skin_binds) || lock <= 0.25) {
+        return vec2<f32>(0.0);
+    }
+    let yz = vec2<f32>(dot(point, left), dot(point, cross(forward, left)));
+    let uv = yz * 100.0 + vec2<f32>(23.5, 37.0);
+    let border = min(uv, vec2<f32>(47.0, 63.0) - uv);
+    if (min(border.x, border.y) <= 0.0) { return vec2<f32>(0.0); }
+    let i = u32(uv.y) * 48u + u32(uv.x);
+    let t = fract(uv);
+    let w = vec4<f32>(1.0 - t.x, t.x, 1.0 - t.x, t.x) * vec4<f32>(1.0 - t.y, 1.0 - t.y, t.y, t.y);
+    let shift = select(0u, 12u, front);
+    let base = slot - 1u;
+    let q = vec4<f32>(hair_live_read(base, i, shift), hair_live_read(base, i + 1u, shift),
+                      hair_live_read(base, i + 48u, shift), hair_live_read(base, i + 49u, shift));
+    let valid = dot(w, select(vec4<f32>(0.0), vec4<f32>(1.0), q > vec4<f32>(0.0)));
+    let depth = 0.00015 * dot(q, w) / max(valid, 1e-5);
+    let coverage = smoothstep(0.2, 1.0, valid) * smoothstep(0.0, 3.0, min(border.x, border.y));
+    let weight = coverage * smoothstep(0.25, 0.9, lock) * smoothstep(0.15, 0.55, depth / (abs(yz.x) + 0.001));
+    return vec2<f32>(depth, weight);
+}
+
+fn hair_live_push(hit: vec2<f32>, point: vec3<f32>, normal: vec3<f32>, fallback: vec3<f32>, gain: f32) -> vec3<f32> {
+    if (hit.y <= 0.0) { return fallback; }
+    let travel = min(soft_ramp(hit.x + 0.002 - dot(point, normal), 0.003), 0.24) * gain;
+    let tangent = fallback - normal * dot(fallback, normal);
+    let slide = tangent * min(1.0, 0.24 * travel / max(length(tangent), 1e-5));
+    return mix(fallback, normal * travel + slide, hit.y);
+}
+
 fn hair_chest_push(
     point: vec3<f32>, forward: vec3<f32>, centers: mat4x4<f32>, radii: mat4x4<f32>,
     side: f32, weight: f32,
@@ -1658,14 +1701,22 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         }
         let cap_scale = max(push_w, col_w);
         let ci_start = select(0u, 3u, use_body_map);
+        let live_slot = u32(max(front_radii[3].w, 0.0) + 0.5);
+        var live_back = vec2<f32>(0.0);
+        if (live_slot != 0u && back_lock > 0.25) {
+            live_back = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, false, back_lock);
+        }
         for (var iter = 0u; iter < 3u; iter++) {
             var push = vec3<f32>(0.0);
             var max_pen = 0.0;
             if (use_body_map) {
-                let bm = hair_body_map_push(
+                var bm = hair_body_map_push(
                     body_map_1 - 1u, m25, m26, m27, p_skel, p_before_col,
                     chest_fwd, escape_dir, anti_tunnel, front_lock, back_lock, rest_pose,
                 );
+                if (live_back.y > 0.0) {
+                    bm = hair_live_push(live_back, p_skel - chest_origin, -chest_fwd, bm, 1.0);
+                }
                 push += bm;
                 max_pen = max(max_pen, length(bm));
             }
@@ -1720,13 +1771,21 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
         }
         p_skel = p_before_col + soft_cap_disp(p_skel - p_before_col, 0.24 * cap_scale);
         let front_side = hair_chest_side(p_skel, p_before_col, front_rest, head_front, chest_fwd, chest_origin, front_centers[3].w);
-        let correction = hair_chest_push(p_skel, chest_fwd, front_centers, front_radii, front_side, col_w);
+        var correction = hair_chest_push(p_skel, chest_fwd, front_centers, front_radii, front_side, col_w);
+        if (live_slot != 0u && front_side > 0.25) {
+            let hit = hair_live_depth(live_slot, p_skel - chest_origin, chest_fwd, chest_left, true, front_side);
+            correction = hair_live_push(hit, p_skel - chest_origin, chest_fwd, correction, front_side * col_w);
+        }
         p_skel += correction;
         if (dot(correction, correction) > 1e-8) {
             let slid = hair_slide(p_skel, chest_fwd, tether, hair_axis, long_w);
             let travel = slid - p_skel;
             if (dot(travel, travel) > 1e-8) {
-                let residual = hair_chest_push(slid, chest_fwd, front_centers, front_radii, front_side, col_w);
+                var residual = hair_chest_push(slid, chest_fwd, front_centers, front_radii, front_side, col_w);
+                if (live_slot != 0u && front_side > 0.25) {
+                    let hit = hair_live_depth(live_slot, slid - chest_origin, chest_fwd, chest_left, true, front_side);
+                    residual = hair_live_push(hit, slid - chest_origin, chest_fwd, residual, front_side * col_w);
+                }
                 p_skel = slid + chest_fwd * min(dot(residual, chest_fwd), 2.0 * length(travel));
             }
         }
@@ -1764,7 +1823,7 @@ fn prev_eye_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
     }
     if ((rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)) {
         let base = rec.flags.y;
-        if (prev_palettes[base + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK) {
+        if (rec.hair.w == 0u && prev_palettes[base + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK) {
             let skin = prev_skin_matrix(rec, in.joints, in.weights);
             let p_skel = skin * vp;
             let d_skel = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel.xyz, true);
@@ -2862,7 +2921,7 @@ fn avatar_wet_memory(rec: DrawRecord, in: VsIn, block: u32) -> f32 {
             let p = palettes[rec.flags.y + b.joint.x];
             let linear = mat3x3<f32>(p[0].xyz, p[1].xyz, p[2].xyz);
             let local = (b.inverse_bind * pos).xyz;
-            wet += avatar_wet_joint(block, b.joint.x, linear * local, linear) * w;
+            wet += avatar_wet_joint(block, source_joint(b.joint), linear * local, linear) * w;
             sum += w;
         }
         return wet / max(sum, 1e-4);
@@ -3414,7 +3473,7 @@ fn avatar_snow(rec: DrawRecord, in: VsIn, world_n: vec3<f32>) -> f32 {
     for (var k = 0u; k < 4u; k++) {
         let w = in.weights[k];
         if (w > 0.0) {
-            sum += w * snow_on_joint(base, skin_binds[rec.flags.z + in.joints[k]].joint.x, n_skel);
+            sum += w * snow_on_joint(base, source_joint(skin_binds[rec.flags.z + in.joints[k]].joint), n_skel);
             weight += w;
         }
     }
@@ -6102,7 +6161,7 @@ fn vs_part_mask(in: VsIn) -> PoserPartOut {
         let w = in.weights;
         var share = 0.0;
         for (var k = 0u; k < 4u; k++) {
-            if (w[k] > 0.0 && in_poser_part(skin_binds[rec.flags.z + in.joints[k]].joint.x)) {
+            if (w[k] > 0.0 && in_poser_part(source_joint(skin_binds[rec.flags.z + in.joints[k]].joint))) {
                 share += w[k];
             }
         }
@@ -6171,7 +6230,7 @@ fn vs_part_pick(in: VsIn) -> PoserPickOut {
     if ((rec.flags.x & FLAG_SKINNED) != 0u && total > 1e-4) {
         for (var k = 0u; k < 4u; k++) {
             if (in.weights[k] <= 0.0) { continue; }
-            let part_id = poser_pick_class(skin_binds[rec.flags.z + in.joints[k]].joint.x);
+            let part_id = poser_pick_class(source_joint(skin_binds[rec.flags.z + in.joints[k]].joint));
             let part = select(0u, part_id, part_id <= 6u);
             let weight = in.weights[k] / total;
             // FXC cannot address a dynamic component of an output struct's

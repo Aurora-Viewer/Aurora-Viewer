@@ -195,7 +195,7 @@ pub fn unpack_terrain_frame(frame: SkinVertex) -> (Vec3, Vec3) {
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
 pub struct SkinBind {
     pub inverse_bind: [[f32; 4]; 4],
-    /// x: palette joint index.
+    /// x is the palette joint. For animation-only copies y is the original joint for weather and picking.
     pub joint: [u32; 4],
 }
 
@@ -366,8 +366,12 @@ pub const AVATAR_HAIR_MATRICES: u32 = 65;
 /// Sentinel written into `palettes[base + AVATAR_HAIR_PHYSICS][3][3]` when
 /// hair physics is active on that skeleton.
 pub const AVATAR_HAIR_MARK: f32 = -4.0;
-/// Palette entries per skeleton (the viewer's `anim::PALETTE_JOINTS`).
-pub const PALETTE_STRIDE: u32 = AVATAR_HAIR_PHYSICS + AVATAR_HAIR_MATRICES;
+/// Authored pose of the tail and three fitted pelvic joints, before secondary movement.
+/// Separate from the 206 body/attachment joints and their identity entry.
+pub const AVATAR_PELVIC_POSE: u32 = AVATAR_HAIR_PHYSICS + AVATAR_HAIR_MATRICES;
+pub const AVATAR_PELVIC_MATRICES: u32 = 9;
+/// Palette entries per skeleton.
+pub const PALETTE_STRIDE: u32 = AVATAR_PELVIC_POSE + AVATAR_PELVIC_MATRICES;
 
 /// How long an object's change of level of detail fades (ms): its old faces
 /// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
@@ -430,7 +434,7 @@ pub struct DrawRecord {
     /// z: marks ([`DrawRecord::FOLIAGE`]). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
-    /// Hair attachment kind, one-based card-response block and first vertex.
+    /// Hair kind, one-based card-response block, first vertex and flag for an animation-only pelvic accessory.
     pub hair: [u32; 4],
 }
 

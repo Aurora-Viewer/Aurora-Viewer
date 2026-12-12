@@ -481,6 +481,8 @@ pub struct HairGeometry {
     pub(super) body_map: Option<Arc<BodySurfaceMap>>,
     /// Base index in `skin_binds` where the 32-slice `body_map` is uploaded for GPU shaders.
     pub(super) body_map_base: Option<u32>,
+    pub(super) live_mesh: Option<Arc<super::hair_live::LiveMesh>>,
+    pub(super) live_surface: Option<Arc<super::hair_live::Surface>>,
     pub(super) limb_fit: LimbFit,
 }
 
@@ -499,6 +501,8 @@ impl Default for HairGeometry {
             wall_fit: None,
             body_map: None,
             body_map_base: None,
+            live_mesh: None,
+            live_surface: None,
             limb_fit: LimbFit::default(),
         }
     }
@@ -815,6 +819,8 @@ impl HairGeometry {
             wall_fit: None,
             body_map: None,
             body_map_base: None,
+            live_mesh: None,
+            live_surface: None,
             limb_fit: LimbFit::default(),
         }
     }
@@ -2127,6 +2133,10 @@ impl HairPhysics {
                                         rest_pose_s,
                                         BodyContact::guide(margin),
                                     );
+                                    let push_s = match (&geom.live_surface, contacts.front) {
+                                        (Some(live), Some(frame)) if s <= 2 => live.refine(frame, p_s, false, bl, margin, push_s),
+                                        _ => push_s,
+                                    };
                                     to_world.transform_vector3(push_s)
                                 };
                                 let corr = hair_link_contact(sample_contact(1.0), sample_contact(HAIR_MID_SAMPLE), 0.095);
@@ -2164,7 +2174,12 @@ impl HairPhysics {
                                     let sample_w = pivot_w.lerp(hit.pos, u);
                                     let p_s = to_skel.transform_point3(sample_w);
                                     let side = front.side_with_rest(p_s, p_s, rest_s, head_front);
-                                    to_world.transform_vector3(front.contact_push(p_s, side, 0.90, BodyContact::guide(margin)))
+                                    let push = front.contact_push(p_s, side, 0.90, BodyContact::guide(margin));
+                                    let push = geom
+                                        .live_surface
+                                        .as_ref()
+                                        .map_or(push, |live| live.refine(front, p_s, true, side, margin, push));
+                                    to_world.transform_vector3(push)
                                 };
                                 let corr =
                                     hair_link_contact(sample_contact(1.0, rest_tip_s), sample_contact(HAIR_MID_SAMPLE, rest_mid_s), 0.085);

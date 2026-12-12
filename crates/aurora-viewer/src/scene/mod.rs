@@ -76,6 +76,7 @@ mod foot_support;
 pub mod geometry_need;
 mod grounding;
 mod hair_chest;
+mod hair_live;
 pub mod hair_physics;
 mod hand_ik;
 pub mod hover;
@@ -5095,7 +5096,7 @@ impl Scene {
             if let Some(mut record) = renderer.records.get(face.record).copied() {
                 let block = cards.get(face.te_index as usize).copied().unwrap_or(0);
                 let offset = if block == 0 { 0 } else { face.cmd.base_vertex as u32 };
-                let hair = [object.hair_kind.as_u32(), block, offset, 0];
+                let hair = [object.hair_kind.as_u32(), block, offset, record.hair[3]];
                 if record.hair != hair {
                     record.hair = hair;
                     renderer.records.set(face.record, record);
@@ -5128,9 +5129,17 @@ impl Scene {
         let bake_wearer = Self::bake_wearer(world, idx, g.hud);
         let rigged_owner = match g.geom {
             Some(GeomKey::Mesh { id, .. }) => match self.meshes.meta(&id).and_then(|m| m.skin).filter(|s| !s.joint_names.is_empty()) {
-                Some(skin) => {
-                    Self::skeleton_owner(world, idx).map(|(owner, i)| (owner, i, self.skin_binds.mesh(id, &skin, &self.avatar_lib.rig)))
-                }
+                Some(skin) => Self::skeleton_owner(world, idx).map(|(owner, i)| {
+                    let rig = &self.avatar_lib.rig;
+                    let protected =
+                        !g.hud && wearer.is_some_and(|(id, _)| id == owner) && skin_binds::pelvic_accessory(rig, &skin, &geom.joint_bounds);
+                    let binds = if protected {
+                        self.skin_binds.pelvic_mesh(id, &skin, rig)
+                    } else {
+                        self.skin_binds.mesh(id, &skin, rig)
+                    };
+                    (owner, i, binds, protected)
+                }),
                 None => None,
             },
             _ => None,
@@ -5394,10 +5403,11 @@ impl Scene {
                 self.textures.force_foliage(base_tex, rec.tex[0]);
             }
             let rigged = rigged_owner.is_some();
-            if let Some((owner, _, binds)) = rigged_owner {
+            if let Some((owner, _, binds, protected)) = rigged_owner {
                 rec.flags[0] |= flags::SKINNED;
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
+                rec.hair[3] = u32::from(protected);
             }
             // texture animation: written once, evaluated by the vertex shaders
             let pbr = rec.flags[0] & flags::PBR != 0;
@@ -7686,6 +7696,7 @@ impl Scene {
                 } else {
                     Default::default()
                 };
+                skin_binds::save_pelvic_pose(&rig, chunk);
                 job.run(physics_rig, &rig, base, now, chunk, contacts, &appendage_contacts, &hair_contacts);
                 ran_physics = true;
             }
@@ -7698,6 +7709,7 @@ impl Scene {
             }
             if let Some((_, local)) = couple_local.filter(|(id, _)| id == owner) {
                 shift_display_pose(local, chunk);
+                shift_display_pose(local, &mut chunk[anim::AVATAR_PELVIC_POSE..]);
             }
             if *owner == world.agent_id {
                 avatar_studio::write_inspection_pose(&rig, base, studio_pose, studio_ground, chunk);
@@ -7705,23 +7717,54 @@ impl Scene {
                     ran_physics = false;
                 }
                 if world.avatar_studio {
-                    avatar_studio::lift_display_pose(studio_ground.map(|(model, _)| model), self.studio_hover_height, chunk);
+                    let model = studio_ground.map(|(model, _)| model);
+                    avatar_studio::lift_display_pose(model, self.studio_hover_height, chunk);
+                    avatar_studio::lift_display_pose(model, self.studio_hover_height, &mut chunk[anim::AVATAR_PELVIC_POSE..]);
                 }
             }
             if ran_physics && let (Some(job), Some(physics_rig)) = (physics.as_mut(), physics_rig.as_deref()) {
                 job.state.write_soft_deform(physics_rig, &rig, base, &job.params, chunk);
                 job.state
                     .write_hair_deform(physics_rig, &rig, base, &job.hair, job.skel_to_world, chunk);
+                // Pose the actual local triangle set after joint physics.
+                // GPU uploads stay outside the parallel pose batch.
+                if *owner == world.agent_id {
+                    let h = anim::AVATAR_HAIR_PHYSICS;
+                    job.hair.live_surface = None;
+                    if job.update
+                        && chunk[h][3][3] == aurora_render::AVATAR_HAIR_MARK
+                        && let Some(mesh) = &job.hair.live_mesh
+                        && let Some(chest) = hair_chest::ChestSurface::from_palette(
+                            chunk[h + 63],
+                            chunk[h + 64],
+                            Vec4::from_array(chunk[h + 62][3]).truncate(),
+                        )
+                    {
+                        job.hair.live_surface = mesh.pose(chunk, chest);
+                    }
+                }
             } else {
+                skin_binds::save_pelvic_pose(&rig, chunk);
                 hair_physics::HairPhysics::clear_palette(chunk);
             }
         });
         drop(jobs);
         drop(chunks);
         self.palettes = pal;
-        for (_, motions, _, owner, _, physics) in work.drain(..) {
+        for (slot, motions, _, owner, _, physics) in work.drain(..) {
             if owner == world.agent_id {
                 world.ik_edit_base.clone_from(&motions.ik.edit_base);
+                let h = slot * anim::PALETTE_JOINTS + anim::AVATAR_HAIR_PHYSICS;
+                let live = physics
+                    .as_ref()
+                    .and_then(|job| job.hair.live_surface.as_ref())
+                    .filter(|_| self.palettes[h][3][3] == aurora_render::AVATAR_HAIR_MARK);
+                if let Some(skeleton) = self.skeletons.get_mut(&owner) {
+                    skeleton.hair.live_surface = live.cloned();
+                }
+                if let Some(surface) = live {
+                    self.palettes[h + 64][3][3] = self.skin_binds.write_live_surface(surface, &rig) as f32;
+                }
             }
             self.motions.insert(owner, motions);
             if let Some(job) = physics {
@@ -8109,7 +8152,12 @@ impl Scene {
                             && let Some(skin) = self.meshes.meta(&mesh.texture).and_then(|m| m.skin)
                         {
                             let geom = g_opt.and_then(|g| g.geom).and_then(|k| self.geom_ready(&k));
-                            entries.push((skin, geom));
+                            if !geom
+                                .as_deref()
+                                .is_some_and(|g| skin_binds::pelvic_accessory(&rig, &skin, &g.joint_bounds))
+                            {
+                                entries.push((skin, geom));
+                            }
                         }
                     }
                     appendage_physics::AppendageGeometry::measure(
@@ -8137,7 +8185,7 @@ impl Scene {
             let system_upper_hidden = system_part_hidden("upper");
             let system_lower_hidden = system_part_hidden("lower");
             let mut hair_hasher = std::collections::hash_map::DefaultHasher::new();
-            (generation, system_upper_hidden, system_lower_hidden).hash(&mut hair_hasher);
+            (generation, system_upper_hidden, system_lower_hidden, owner == world.agent_id).hash(&mut hair_hasher);
             // Hash rest-pose transforms of hair/body joints so mesh joint overrides
             // still invalidate hair/body fitting without depending on unrelated wearables.
             for j in [
@@ -8394,7 +8442,9 @@ impl Scene {
                                 .into_iter()
                                 .find(|&lod| view.header.lods[lod].and_then(|r| view.bytes.section(r)).is_some())
                         {
-                            let (cached, w) = self.chest_decode_cache.get_or_spawn(mesh_id, lod, view, &self.jobs);
+                            let (cached, w) = self
+                                .chest_decode_cache
+                                .get_or_spawn(mesh_id, lod, owner == world.agent_id, view, &self.jobs);
                             sampled = cached;
                             waiting = w;
                         }
@@ -8433,6 +8483,20 @@ impl Scene {
                             let packed = map.pack_skin_binds();
                             measured.body_map_base = Some(self.skin_binds.set_body_map(owner, &packed, &rig));
                             measured.body_map = Some(map);
+                            if owner == world.agent_id {
+                                measured.live_mesh = hair_live::LiveMesh::collect(
+                                    &rig,
+                                    chest_meshes.iter().filter_map(|(skin, geom, decoded, hidden)| {
+                                        if geom
+                                            .as_deref()
+                                            .is_some_and(|g| skin_binds::pelvic_accessory(&rig, skin, &g.joint_bounds))
+                                        {
+                                            return None;
+                                        }
+                                        Some((skin.as_ref(), decoded.as_deref()?, *hidden))
+                                    }),
+                                );
+                            }
                         }
                     }
                 }
@@ -8939,13 +9003,13 @@ struct AvatarSkeleton {
 }
 
 /// Background-decoded strided vertex samples for worn chest/torso meshes,
-/// keyed by `(mesh_uuid, lod_level)` so high-LOD zlib decompression never
+/// keyed by `(mesh_uuid, lod_level, local detail)` so high-LOD zlib decompression never
 /// stalls the main thread or repeats across avatars / camera LOD changes.
 struct ChestDecodeCache {
-    entries: FastMap<(Uuid, usize), Option<Arc<hair_chest::SampledChestMesh>>>,
-    pending: FastSet<(Uuid, usize)>,
-    tx: crossbeam_channel::Sender<((Uuid, usize), Option<Arc<hair_chest::SampledChestMesh>>)>,
-    rx: crossbeam_channel::Receiver<((Uuid, usize), Option<Arc<hair_chest::SampledChestMesh>>)>,
+    entries: FastMap<(Uuid, usize, bool), Option<Arc<hair_chest::SampledChestMesh>>>,
+    pending: FastSet<(Uuid, usize, bool)>,
+    tx: crossbeam_channel::Sender<((Uuid, usize, bool), Option<Arc<hair_chest::SampledChestMesh>>)>,
+    rx: crossbeam_channel::Receiver<((Uuid, usize, bool), Option<Arc<hair_chest::SampledChestMesh>>)>,
     generation: u64,
 }
 
@@ -8982,10 +9046,11 @@ impl ChestDecodeCache {
         &mut self,
         id: Uuid,
         lod: usize,
+        local: bool,
         view: meshes::MeshView,
         jobs: &Jobs,
     ) -> (Option<Arc<hair_chest::SampledChestMesh>>, bool) {
-        let key = (id, lod);
+        let key = (id, lod, local);
         if let Some(cached) = self.entries.get(&key) {
             return (cached.clone(), false);
         }
@@ -8999,7 +9064,7 @@ impl ChestDecodeCache {
                     .and_then(|r| *r)
                     .and_then(|r| view.bytes.section(r))
                     .and_then(|section| aurora_assets::decode_mesh_lod(section).ok())
-                    .map(|faces| Arc::new(hair_chest::SampledChestMesh::from_faces(&faces)));
+                    .map(|faces| Arc::new(hair_chest::SampledChestMesh::decoded(&faces, local)));
                 let _ = tx.send((key, sampled));
             });
         }
