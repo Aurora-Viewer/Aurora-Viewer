@@ -303,6 +303,11 @@ fn mouselook(cx: &mut Cx) {
             tr!("ui-options-camera-show-interface-tip"),
             &field!(camera.show_interface_in_mouselook),
         );
+        cx.toggle(
+            tr!("ui-options-camera-free-pointer"),
+            tr!("ui-options-camera-free-pointer-tip"),
+            &field!(camera.mouselook_free_cursor),
+        );
         // FSMouselookCombatFeatures, ExodusMouselookIFF and
         // ExodusMouselookIFFRange (panel_preferences_move.xml)
         cx.toggle(

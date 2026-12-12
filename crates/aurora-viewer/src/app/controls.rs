@@ -26,8 +26,16 @@ impl App {
         self.joystick_status(ctx, p);
         self.controls_demo();
         let flight = self.snapshots.ui.free;
+        // The Controls window's zoom: the viewing angle in mouselook with the
+        // free pointer, the camera's distance otherwise.
+        let zoom = if self.free_mouselook_zoom() {
+            let aspect = self.view_aspect();
+            self.camera.free_lens_fraction(&self.settings.camera, aspect)
+        } else {
+            self.camera.zoom_fraction()
+        };
         let view = View {
-            zoom: self.camera.zoom_fraction(),
+            zoom,
             roll: self.camera.roll,
             preset: self.settings.camera.preset,
             shots: &self.settings.camera_shots,
@@ -146,7 +154,14 @@ impl App {
                 }
             }
             ControlAction::LevelRoll => self.camera.roll = 0.0,
-            ControlAction::Zoom(fraction) => self.camera.set_zoom_fraction(fraction),
+            ControlAction::Zoom(fraction) => {
+                if self.free_mouselook_zoom() {
+                    let aspect = self.view_aspect();
+                    self.camera.set_free_lens_fraction(fraction, aspect);
+                } else {
+                    self.camera.set_zoom_fraction(fraction);
+                }
+            }
             ControlAction::Mouselook => self.toggle_mouselook(),
             ControlAction::ObjectView => self.object_view = !self.object_view,
             ControlAction::Walk | ControlAction::Run => {
