@@ -13281,7 +13281,13 @@ impl Backend {
                 gpu.pixel_scale = world.session.height as f32 * eye.projection.y_axis.y;
             }
         };
-        let desktop_size = (packet.surface.width, packet.surface.height);
+        // minimised, the mirror gets 0 x 0 and draws nothing: like the
+        // desktop frames, it must not recreate the swapchain at the old size
+        let desktop_size = if packet.surface.minimised {
+            (0, 0)
+        } else {
+            (packet.surface.width, packet.surface.height)
+        };
         apply(&mut packet, 0);
         apply(&mut other, 1);
         packet.hover = None;
@@ -14060,8 +14066,10 @@ impl Backend {
             // every frame of a drag. It starts again once the size holds.
             // The test modes always run.
             // (a swapchain the pacing thread found out of date: configured
-            // again here, the thread that owns the surface)
-            if crate::present::take_main_outdated() && !self.external {
+            // again here, the thread that owns the surface; not while
+            // minimised, where it cannot be made: left for the restore, and
+            // frame generation is off until then)
+            if !surface.minimised && crate::present::take_main_outdated() && !self.external {
                 self.quiet_fsr_fg();
                 crate::present::configure_main(&self.surface, &self.device, &self.config);
             }
@@ -14073,6 +14081,7 @@ impl Backend {
                     && !external_output
                     && !self.external
                     && !self.vr.state().engaged()
+                    && !surface.minimised
                     && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now());
                 // and not while video memory is full: it gives its own back
                 let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
@@ -14102,6 +14111,11 @@ impl Backend {
             // frame generation presents it itself, after the
             // generated frame (frame_gen.rs `present`)
             Some(FrameTarget::Offscreen(target))
+        } else if surface.minimised {
+            // minimised: no image to ask for. The swapchain cannot be
+            // created at 0 x 0, and recreating it at the old size is out of
+            // spec and waits for the GPU each time.
+            None
         } else {
             match self.surface.get_current_texture() {
                 wgpu::CurrentSurfaceTexture::Success(t) | wgpu::CurrentSurfaceTexture::Suboptimal(t) => Some(FrameTarget::Surface(t)),
