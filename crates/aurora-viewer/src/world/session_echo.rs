@@ -13,12 +13,14 @@
 //!
 //! Aurora drops the later copy only when the two copies came by different
 //! paths, carry the same sender (UUID, never the name, which the paths can
-//! write differently) and the same trimmed text, and arrive within
-//! [`WINDOW`] of each other. Each earlier copy matches at most one later
-//! copy. A message sent twice comes by the same path twice, so it is always
-//! kept. Offline copies and the invitation that opens a session are never
-//! recorded (`World::on_session_invite`), so a chat opened by its invitation
-//! behaves as before.
+//! write differently) and the same trimmed text as received (before the
+//! OmniFilter, which can replace two different messages alike), and arrive
+//! within [`WINDOW`] of each other. Each earlier copy matches at most one
+//! later copy. A message sent twice comes by the same path twice, so it is
+//! always kept. Offline copies and the invitation that opens a session are
+//! never recorded (`World::on_session_invite`), so a chat opened by its
+//! invitation behaves as before. The dropped copy raises the keyword alert
+//! the copy shown did not ([`Echo::alerted`]).
 
 use std::time::{Duration, Instant};
 use uuid::Uuid;
