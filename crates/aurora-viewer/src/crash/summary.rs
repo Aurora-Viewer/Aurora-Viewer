@@ -158,7 +158,15 @@ fn build_at(record: &super::Record, dir: &Path, boot_unix: Option<u64>) -> Summa
         rows.push(("Session duration", format!("{duration} s{approximate}")));
     }
     if stopped.is_none() {
-        rows.push(("End of session", unseen_end(seen, boot_unix).to_owned()));
+        // The crashed session's system, as the System row names it.
+        let windows = if record.os.is_empty() {
+            cfg!(windows)
+        } else {
+            // `std::env::consts::OS` ("windows") when sysinfo names none.
+            record.os.get(..7).is_some_and(|os| os.eq_ignore_ascii_case("windows"))
+        };
+        let end = oom_kill_end(&text(super::os_events::OOM_KILL)).unwrap_or_else(|| unseen_end(seen, boot_unix, windows));
+        rows.push(("End of session", end.to_owned()));
     }
     // `freeze.txt` is the watchdog's word that the window was frozen at the
     // end; it answers for 5 s more than its last `responsive`, itself up to
@@ -1052,13 +1060,30 @@ pub(crate) fn state_value(value: &str) -> Option<String> {
     ok.then(|| value.to_owned())
 }
 
-/// What a missing watcher's word means.
-fn unseen_end(tick: Option<u64>, boot_unix: Option<u64>) -> &'static str {
+/// What a missing watcher's word means. Only Windows gives a boot time
+/// (crash/native.rs). Off Windows no watcher outlives the viewer: the words
+/// the crash triage keys on stay ("stopped together"), the system is not
+/// named.
+fn unseen_end(tick: Option<u64>, boot_unix: Option<u64>, windows: bool) -> &'static str {
     match (tick, boot_unix) {
         (Some(tick), Some(boot)) if boot > tick && boot - tick <= RESTART_WINDOW => {
             "not seen: Windows started again right after (system crash, power loss or forced restart)"
         }
-        _ => "not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped)",
+        _ if windows => "not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped)",
+        _ => "not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped)",
+    }
+}
+
+/// The end the kernel's out-of-memory kill line (crash/os_events.rs) tells:
+/// a fixed text, the line itself stays private.
+fn oom_kill_end(line: &str) -> Option<&'static str> {
+    let line = line.trim();
+    if line.is_empty() {
+        None
+    } else if line.contains("Memory cgroup out of memory") {
+        Some("seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group)")
+    } else {
+        Some("seen in the kernel log: the out-of-memory killer ended the viewer")
     }
 }
 
@@ -2253,6 +2278,66 @@ mod tests {
         for private in ["Private", "secret", "region_name", "someone", "layers_note", "OLD_NOTE"] {
             assert!(!body.contains(private), "leaked {private}:\n{body}");
         }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_linux_session_end_names_no_windows_and_an_out_of_memory_kill() {
+        let (dir, mut record) = session();
+        record.os = "Linux (Pop!_OS 24.04) (7.2.15, x86_64)".into();
+        std::fs::write(dir.join("alive.txt"), "tick=1500\nresponsive=1499\n").unwrap();
+        let end = |body: &str| {
+            body.lines()
+                .find(|line| line.starts_with("| End of session |"))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        // Kept words the crash triage groups by, and no Windows.
+        let body = build_at(&record, &dir, None).body;
+        assert_eq!(
+            end(&body),
+            "| End of session | not seen: the viewer and its watcher stopped together (process ended from outside, or the system stopped) |"
+        );
+        // The kernel's kill line: a fixed text, never the line's name, user or sizes.
+        let line = "1765480000.123456 host kernel: Out of memory: Killed process 4242 (aurora-viewer) total-vm:40000000kB, anon-rss:30000000kB, file-rss:0kB, shmem-rss:0kB, UID:1000 pgtables:90000kB oom_score_adj:0";
+        std::fs::write(dir.join(super::super::os_events::OOM_KILL), line).unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert_eq!(
+            end(&body),
+            "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |"
+        );
+        assert!(body.contains("| Session duration | 500 s (last sign of life) |"), "{body}");
+        for private in ["4242", "total-vm", "UID:1000", "host kernel"] {
+            assert!(!body.contains(private), "leaked {private}:\n{body}");
+        }
+        std::fs::write(
+            dir.join(super::super::os_events::OOM_KILL),
+            line.replace("Out of memory:", "Memory cgroup out of memory:"),
+        )
+        .unwrap();
+        assert_eq!(
+            end(&build_at(&record, &dir, None).body),
+            "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer at its memory limit (control group) |"
+        );
+        // A session that told its end keeps its own word.
+        std::fs::write(dir.join("stopped-unix.txt"), "1510").unwrap();
+        assert!(!build_at(&record, &dir, None).body.contains("End of session"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_windows_session_the_system_named_only_as_windows_keeps_its_windows_end() {
+        let (dir, mut record) = session();
+        // sysinfo named no version: `std::env::consts::OS`, in lower case.
+        record.os = "windows (26200, x86_64)".into();
+        std::fs::write(dir.join("alive.txt"), "tick=1500\nresponsive=1499\n").unwrap();
+        let body = build_at(&record, &dir, None).body;
+        assert!(
+            body.contains(
+                "| End of session | not seen: the viewer and its watcher stopped together (process tree ended, or Windows stopped) |"
+            ),
+            "{body}"
+        );
         std::fs::remove_dir_all(dir).unwrap();
     }
 

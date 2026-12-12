@@ -1,6 +1,7 @@
-//! Best-effort OS GPU-reset records collected for a stopped session.
-//! Raw kernel lines remain in the private crash folder; public reports use
-//! only a fixed status and a count.
+//! Best-effort OS GPU-reset records collected for a stopped session, and on
+//! Linux the kernel's out-of-memory kill of the viewer. Raw kernel lines
+//! remain in the private crash folder; public reports use only a fixed
+//! status, a count and a fixed end of session.
 
 #[cfg(any(target_os = "linux", windows, test))]
 use std::io::Read;
@@ -14,6 +15,10 @@ use std::time::{Duration, Instant};
 const COLLECTION_BUDGET: Duration = Duration::from_secs(2);
 #[cfg(any(target_os = "linux", windows, test))]
 const MAX_COMMAND_OUTPUT: u64 = 4 * 1024 * 1024;
+
+/// The kernel's line for the out-of-memory kill of the session's process,
+/// found among the same records (Linux only; private, like them).
+pub const OOM_KILL: &str = "os-oom-kill.txt";
 
 /// Keep one look-ahead record so an exactly full result differs from a
 /// truncated one. The public status must disclose discarded evidence.
@@ -98,56 +103,87 @@ fn wait_until(child: &mut Child, deadline: Instant) -> std::io::Result<std::proc
 }
 
 #[cfg(target_os = "linux")]
-pub fn collect(dir: &Path, unix: Option<u64>) {
+pub fn collect(dir: &Path, unix: Option<u64>, pid: u32) {
     let Some(unix) = unix else {
         let _ = std::fs::write(dir.join("os-gpu-events.status"), "not collected: crash time unavailable");
         return;
     };
     let since = unix.saturating_sub(120);
-    let until = unix.saturating_add(300);
+    // A system started after the last sign of life: the session ran in an
+    // earlier boot, and its lines end there. Read past it, the query's newest
+    // 1,000 lines would be a later boot's start-up alone.
+    let boot = sysinfo::System::boot_time();
+    let restarted = (boot > unix).then_some(boot);
+    let until = query_until(unix, restarted);
     let since_arg = format!("@{since}");
-    let until_arg = format!("@{until}");
     let deadline = Instant::now() + COLLECTION_BUDGET;
-    let result = output_before(
-        std::process::Command::new("journalctl").args([
-            // The kernel's messages of every boot in the window: `-k` would
-            // keep the current boot only, and a GPU hang often needed a reboot.
-            "_TRANSPORT=kernel",
-            "--lines=1000",
-            "--since",
-            &since_arg,
-            "--until",
-            &until_arg,
-            "--output=short-unix",
-            "--no-pager",
-        ]),
-        deadline,
-    );
-    let Ok(output) = result else {
+    // The system may have started more than once since: the session's own
+    // boot, by its id, keeps a boot in between out of the query too.
+    let session_boot = restarted.and_then(|_| session_boot_id(unix, deadline));
+    let query = |boot: Option<&str>, until: u64| {
+        output_before(
+            std::process::Command::new("journalctl")
+                // The kernel's messages of the window, from the session's
+                // boot when it is known: `-k` would keep the current boot
+                // only, and a GPU hang often needed a reboot.
+                .arg("_TRANSPORT=kernel")
+                .args(boot.map(|id| format!("_BOOT_ID={id}")))
+                .args([
+                    "--lines=1000",
+                    "--since",
+                    &since_arg,
+                    "--until",
+                    &format!("@{until}"),
+                    "--output=short-unix",
+                    "--no-pager",
+                ]),
+            deadline,
+        )
+        .ok()
+        .filter(|output| output.status.success())
+    };
+    let dated = |journal: &Option<std::process::Output>| {
+        journal
+            .as_ref()
+            .is_some_and(|output| has_dated_line(&String::from_utf8_lossy(&output.stdout)))
+    };
+    let mut journal = query(session_boot.as_ref().map(|boot| boot.id.as_str()), until);
+    // The kill search ends where the session's lines do.
+    let mut kill_until = restarted;
+    if let Some(end) = session_boot
+        .as_ref()
+        .filter(|_| !dated(&journal))
+        .and_then(|boot| fallback_until(boot, since, until))
+    {
+        // A second query that fails keeps the first one's answer.
+        if let Some(output) = query(None, end) {
+            journal = Some(output);
+            kill_until = Some(end);
+        }
+    }
+    // dmesg too when the journal gave no kernel line: journalctl cannot start
+    // (a system without systemd), or the user may not read the system's
+    // journal, where it prints "-- No entries --" and exits 0. Never after a
+    // restart: dmesg holds the current boot only, and its first second falls
+    // inside a window that ends at that boot's start.
+    let dmesg = (!dated(&journal) && restarted.is_none())
+        .then(|| output_before(std::process::Command::new("dmesg").args(["--time-format=raw"]), deadline).ok())
+        .flatten()
+        .filter(|output| output.status.success());
+    let capped;
+    let (lines, records_capped) = if let Some(output) = dmesg {
+        capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
+        let text = String::from_utf8_lossy(&output.stdout);
+        note_oom_kill(dir, dmesg_in_window(&text, boot, since, until), pid);
+        parse_dmesg(&text, boot, since, until)
+    } else if let Some(output) = journal {
+        capped = output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
+        let text = String::from_utf8_lossy(&output.stdout);
+        note_oom_kill(dir, before_boot(&text, kill_until), pid);
+        parse_journal(&text)
+    } else {
         let _ = std::fs::write(dir.join("os-gpu-events.status"), public_status(None));
         return;
-    };
-    let mut capped =
-        output.stdout.len() >= MAX_COMMAND_OUTPUT as usize || output.stdout.iter().filter(|&&byte| byte == b'\n').count() >= 1000;
-    let (lines, records_capped) = if output.status.success() {
-        parse_journal(&String::from_utf8_lossy(&output.stdout))
-    } else {
-        let fallback = output_before(std::process::Command::new("dmesg").args(["--time-format=raw"]), deadline);
-        let Ok(fallback) = fallback else {
-            let _ = std::fs::write(dir.join("os-gpu-events.status"), public_status(None));
-            return;
-        };
-        if !fallback.status.success() {
-            let _ = std::fs::write(dir.join("os-gpu-events.status"), public_status(None));
-            return;
-        }
-        capped |= fallback.stdout.len() >= MAX_COMMAND_OUTPUT as usize;
-        parse_dmesg(
-            &String::from_utf8_lossy(&fallback.stdout),
-            sysinfo::System::boot_time(),
-            since,
-            until,
-        )
     };
     let status = kernel_status(&lines, capped || records_capped);
     if lines.is_empty() {
@@ -183,10 +219,12 @@ fn kernel_status(records: &[String], capped: bool) -> String {
 }
 
 #[cfg(not(any(target_os = "linux", windows)))]
-pub fn collect(_dir: &Path, _unix: Option<u64>) {}
+pub fn collect(_dir: &Path, _unix: Option<u64>, _pid: u32) {}
 
+/// Windows' own records are read without the process: its watcher saw how
+/// the viewer ended.
 #[cfg(windows)]
-pub fn collect(dir: &Path, unix: Option<u64>) {
+pub fn collect(dir: &Path, unix: Option<u64>, _pid: u32) {
     let Some(unix) = unix else {
         let _ = std::fs::write(dir.join("os-gpu-events.status"), "not collected: crash time unavailable");
         return;
@@ -427,13 +465,163 @@ fn parse_journal(text: &str) -> (Vec<String>, bool) {
 
 #[cfg(target_os = "linux")]
 fn parse_dmesg(text: &str, boot: u64, since: u64, until: u64) -> (Vec<String>, bool) {
-    bounded_records(text.lines().filter_map(|line| {
-        let rest = line.strip_prefix('[')?.trim_start();
-        let (seconds, message) = rest.split_once(']')?;
-        let time = seconds.trim().parse::<f64>().ok()?;
+    bounded_records(
+        dmesg_in_window(text, boot, since, until)
+            .filter(|line| line.split_once(']').is_some_and(|(_, message)| gpu_kernel_line(message)))
+            .map(|line| line.chars().take(2048).collect()),
+    )
+}
+
+/// The time of a `journalctl --output=short-unix` line, in whole seconds.
+#[cfg(target_os = "linux")]
+fn journal_unix(line: &str) -> Option<u64> {
+    line.split(['.', ' ']).next()?.parse().ok()
+}
+
+/// The end of the kernel query: 300 s after the last sign of life, or the
+/// start of the next boot when the system started again before that.
+#[cfg(target_os = "linux")]
+fn query_until(unix: u64, restarted: Option<u64>) -> u64 {
+    let until = unix.saturating_add(300);
+    restarted.map_or(until, |boot| until.min(boot))
+}
+
+/// Whether journalctl's output holds a kernel line, not only its
+/// "-- No entries --".
+#[cfg(target_os = "linux")]
+fn has_dated_line(text: &str) -> bool {
+    text.lines().any(|line| journal_unix(line).is_some())
+}
+
+/// The boot the session ran in, from the journal's list of boots
+/// (`journalctl --list-boots --output=json`, systemd 251 and later). None
+/// when the list or the current boot's id cannot be read: the query then
+/// ends at the current boot.
+#[cfg(target_os = "linux")]
+fn session_boot_id(unix: u64, deadline: Instant) -> Option<SessionBoot> {
+    let current = std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok()?;
+    // Half a second at most: the kernel query needs the rest of the budget.
+    let deadline = deadline.min(Instant::now() + Duration::from_millis(500));
+    let output = output_before(
+        std::process::Command::new("journalctl").args(["--list-boots", "--output=json", "--no-pager"]),
+        deadline,
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    session_boot(&String::from_utf8_lossy(&output.stdout), unix, &current)
+}
+
+/// A boot of the journal's list, picked as the session's.
+#[cfg(target_os = "linux")]
+#[derive(Debug, PartialEq)]
+struct SessionBoot {
+    /// Its id: 32 hexadecimal digits.
+    id: String,
+    /// Its last entry, in Unix seconds, when the list gives one.
+    last: Option<u64>,
+    /// The start of the first other boot dated after the last sign of
+    /// life, in Unix seconds: the session's lines end there.
+    next: Option<u64>,
+}
+
+/// The last boot of the list that started at or before the last sign of
+/// life (`first_entry` in microseconds), never the current one (`current`,
+/// the kernel's `boot_id`, with dashes): a clock set right only after the
+/// journal started can date the current boot's first entry before the
+/// session's end. Its id is 32 hexadecimal digits; anything else is not
+/// passed to the query.
+#[cfg(target_os = "linux")]
+fn session_boot(list: &str, unix: u64, current: &str) -> Option<SessionBoot> {
+    let current: String = current.trim().chars().filter(|c| *c != '-').collect();
+    let boots: Vec<serde_json::Value> = serde_json::from_str(list).ok()?;
+    let boots: Vec<(u64, Option<u64>, &str)> = boots
+        .iter()
+        .filter_map(|boot| {
+            let first = boot.get("first_entry")?.as_u64()? / 1_000_000;
+            let last = boot
+                .get("last_entry")
+                .and_then(serde_json::Value::as_u64)
+                .map(|last| last / 1_000_000);
+            Some((first, last, boot.get("boot_id")?.as_str()?))
+        })
+        .filter(|(_, _, id)| !id.eq_ignore_ascii_case(&current))
+        .collect();
+    let (_, last, id) = boots
+        .iter()
+        .filter(|(first, _, _)| *first <= unix)
+        .max_by_key(|(first, _, _)| *first)?;
+    (id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| SessionBoot {
+        id: (*id).to_owned(),
+        last: *last,
+        next: boots.iter().map(|(first, _, _)| *first).filter(|first| *first > unix).min(),
+    })
+}
+
+/// When the session's boot gave no kernel line in the window, the end of
+/// a query of every boot, or None to keep its own (empty) answer. A boot
+/// whose journal ended before the window may be an older one: a clock
+/// ahead at boot and set back during the session dates the session's boot
+/// after its end. It may also be the session's own, quiet for its last two
+/// minutes. Every boot then, ending where the next boot after the session
+/// starts, so that a boot in between adds no line, and the session's quiet
+/// boot gets none either; a quiet boot whose journal ran into the window
+/// keeps its answer.
+#[cfg(target_os = "linux")]
+fn fallback_until(boot: &SessionBoot, since: u64, until: u64) -> Option<u64> {
+    boot.last
+        .is_none_or(|last| last < since)
+        .then(|| boot.next.map_or(until, |next| until.min(next)))
+}
+
+/// The journal lines of the session's boot: a kill line dated in the next
+/// boot (the query ends on its whole second) is another process's.
+#[cfg(target_os = "linux")]
+fn before_boot(text: &str, restarted: Option<u64>) -> impl Iterator<Item = &str> {
+    text.lines()
+        .filter(move |line| journal_unix(line).is_some_and(|time| restarted.is_none_or(|boot| time < boot)))
+}
+
+/// The `dmesg --time-format=raw` lines dated inside the window.
+#[cfg(target_os = "linux")]
+fn dmesg_in_window(text: &str, boot: u64, since: u64, until: u64) -> impl Iterator<Item = &str> {
+    text.lines().filter(move |line| {
+        let Some((seconds, _)) = line.strip_prefix('[').and_then(|rest| rest.split_once(']')) else {
+            return false;
+        };
+        let Ok(time) = seconds.trim().parse::<f64>() else {
+            return false;
+        };
         let unix = boot.saturating_add(time as u64);
-        (unix >= since && unix <= until && gpu_kernel_line(message)).then(|| line.chars().take(2048).collect())
-    }))
+        unix >= since && unix <= until
+    })
+}
+
+/// Keeps the kernel's out-of-memory kill of the session's process, when one
+/// is among the records. None found says nothing: the journal may be
+/// unreadable, or its line beyond the query's limit.
+#[cfg(target_os = "linux")]
+fn note_oom_kill<'a>(dir: &Path, lines: impl IntoIterator<Item = &'a str>, pid: u32) {
+    if let Some(line) = oom_kill_of(lines, pid) {
+        let _ = std::fs::write(dir.join(OOM_KILL), line.chars().take(2048).collect::<String>());
+    }
+}
+
+/// The kernel's report of the out-of-memory kill of process `pid`
+/// (mm/oom_kill.c: "<reason>: Killed process <pid> (<name>) total-vm:…",
+/// the reason "Out of memory", "Out of memory (oom_kill_allocating_task)" or
+/// "Memory cgroup out of memory"). The pid, not the name: another viewer, or
+/// another program, may be the one killed. The kernel names the process by
+/// its first thread with memory, the main thread while the viewer runs.
+#[cfg(target_os = "linux")]
+fn oom_kill_of<'a>(lines: impl IntoIterator<Item = &'a str>, pid: u32) -> Option<&'a str> {
+    lines.into_iter().find(|line| {
+        line.split_once(": Killed process ").is_some_and(|(reason, rest)| {
+            reason.to_ascii_lowercase().contains("out of memory")
+                && rest.split(' ').next().and_then(|number| number.parse::<u32>().ok()) == Some(pid)
+        })
+    })
 }
 
 /// A kernel line of a GPU driver's: one that names it. "timeout", "reset"
@@ -451,6 +639,126 @@ fn gpu_kernel_line(line: &str) -> bool {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn out_of_memory_kill_is_the_sessions_own_process_only() {
+        let kill = |reason: &str, pid: u32| {
+            format!(
+                "1765480000.123456 host kernel: {reason}: Killed process {pid} (aurora-viewer) total-vm:40000000kB, anon-rss:30000000kB, file-rss:0kB, shmem-rss:0kB, UID:1000 pgtables:90000kB oom_score_adj:0"
+            )
+        };
+        let global = kill("Out of memory", 4242);
+        let journal = format!("noise\n{}\n{global}\n", kill("Out of memory", 42));
+        assert_eq!(oom_kill_of(journal.lines(), 4242), Some(global.as_str()));
+        // Another process killed in the window, its pid a prefix of ours or not.
+        assert_eq!(oom_kill_of(journal.lines(), 424), None);
+        assert_eq!(oom_kill_of(journal.lines(), 7), None);
+        let cgroup = kill("Memory cgroup out of memory", 4242);
+        assert_eq!(oom_kill_of([cgroup.as_str()], 4242), Some(cgroup.as_str()));
+        let allocating = kill("Out of memory (oom_kill_allocating_task)", 4242);
+        assert_eq!(oom_kill_of([allocating.as_str()], 4242), Some(allocating.as_str()));
+        // Not a kill: a victim already exiting, a line of another subsystem.
+        assert_eq!(
+            oom_kill_of(
+                ["kernel: Out of memory: OOM victim 4242 (aurora-viewer) is already exiting. Skip killing the task"],
+                4242
+            ),
+            None
+        );
+        assert_eq!(oom_kill_of(["kernel: watchdog: Killed process 4242 (aurora-viewer)"], 4242), None);
+        // The journal's time, which keeps a later boot's kill out.
+        assert_eq!(journal_unix(&global), Some(1_765_480_000));
+        assert_eq!(journal_unix("noise"), None);
+    }
+
+    #[test]
+    fn a_restart_ends_the_query_and_keeps_the_next_boot_out() {
+        assert_eq!(query_until(1_000, None), 1_300);
+        assert_eq!(query_until(1_000, Some(1_060)), 1_060);
+        assert_eq!(query_until(1_000, Some(5_000)), 1_300);
+        let text = "1059.9 host kernel: Out of memory: Killed process 9 (x)\n\
+                    1060.2 host kernel: Out of memory: Killed process 9 (y)\n\
+                    not dated";
+        assert_eq!(
+            before_boot(text, Some(1_060)).collect::<Vec<_>>(),
+            ["1059.9 host kernel: Out of memory: Killed process 9 (x)"]
+        );
+        assert_eq!(before_boot(text, None).count(), 2);
+    }
+
+    #[test]
+    fn every_boot_only_when_the_picked_one_ended_before_the_window() {
+        let boot = |last, next| SessionBoot {
+            id: "a".repeat(32),
+            last,
+            next,
+        };
+        // The session's boot, quiet in the window: its own empty answer stands.
+        assert_eq!(fallback_until(&boot(Some(1_200), Some(1_250)), 1_000, 1_300), None);
+        assert_eq!(fallback_until(&boot(Some(1_000), None), 1_000, 1_300), None);
+        // An older boot picked: every boot, up to the next one's start
+        // (the session's own, dated late by its clock), never past the query's end.
+        assert_eq!(fallback_until(&boot(Some(900), Some(1_250)), 1_000, 1_300), Some(1_250));
+        assert_eq!(fallback_until(&boot(Some(900), Some(2_000)), 1_000, 1_300), Some(1_300));
+        assert_eq!(fallback_until(&boot(None, None), 1_000, 1_300), Some(1_300));
+    }
+
+    #[test]
+    fn the_session_boot_is_the_last_one_started_before_its_end() {
+        let a = "a".repeat(32);
+        let b = "b".repeat(32);
+        let list = format!(
+            r#"[{{"index":-2,"boot_id":"{a}","first_entry":500000000,"last_entry":1000500000}},
+                {{"index":-1,"boot_id":"{b}","first_entry":1060000000,"last_entry":1100000000}},
+                {{"index":0,"boot_id":"{c}","first_entry":90000000000,"last_entry":90000000001}}]"#,
+            c = "c".repeat(32)
+        );
+        let current = "cccccccc-cccc-cccc-cccc-cccccccccccc\n";
+        let id = |boot: Option<SessionBoot>| boot.map(|boot| boot.id);
+        // Two restarts since the last sign of life: the first boot is the session's.
+        assert_eq!(
+            session_boot(&list, 1_000, current),
+            Some(SessionBoot {
+                id: a.clone(),
+                last: Some(1_000),
+                next: Some(1_060)
+            })
+        );
+        assert_eq!(
+            session_boot(&list, 1_060, current),
+            Some(SessionBoot {
+                id: b.clone(),
+                last: Some(1_100),
+                next: None
+            })
+        );
+        assert_eq!(session_boot(&list, 100, current), None);
+        // The current boot dated before the end by a clock set late is never the session's.
+        assert_eq!(id(session_boot(&list, 90_000_000, current)), Some(b));
+        assert_eq!(id(session_boot(&list, 90_000_000, "dddd")), Some("c".repeat(32)));
+        // systemd before 251 prints a table, not JSON; an id that is not one stays out.
+        assert_eq!(
+            session_boot("IDX BOOT ID FIRST ENTRY LAST ENTRY\n  0 5c2c Thu", 1_000, current),
+            None
+        );
+        assert_eq!(session_boot(r#"[{"boot_id":"-n","first_entry":0}]"#, 1_000, current), None);
+    }
+
+    #[test]
+    fn an_empty_journal_is_not_a_read_one() {
+        assert!(!has_dated_line("-- No entries --\n"));
+        assert!(!has_dated_line(""));
+        assert!(has_dated_line("-- No entries --\n1059.9 host kernel: x"));
+    }
+
+    #[test]
+    fn dmesg_window_keeps_dated_lines_inside_it() {
+        let text = "[  10.0] early\n[ 100.0] Out of memory: Killed process 9 (x)\n[ 900.0] late\nnot dated";
+        assert_eq!(
+            dmesg_in_window(text, 1_000, 1_090, 1_150).collect::<Vec<_>>(),
+            ["[ 100.0] Out of memory: Killed process 9 (x)"]
+        );
+    }
 
     #[test]
     fn kernel_filter_takes_short_terms_as_whole_words_only() {
