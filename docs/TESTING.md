@@ -12592,8 +12592,10 @@ Human grid validation: remember MFA for account A and B, restart the viewer, the
     lines do not come back as history: its undated and dated files
     (`…-YYYY-MM.txt`) are removed, only from the demo account's own folder
     above, never from a folder picked in Preferences (a warning is logged
-    and the files kept). Capture at frame 800: the first
-    message shows once, the repeated sentence twice, and the log has one
+    and the files kept). Capture at frame 800 with `AURORA_FPS_LIMIT=60`:
+    the four steps take about two seconds of social polls, and uncapped,
+    frame 800 can come before the last one. The first message shows once,
+    the repeated sentence twice, and the log has one
     `dropped the invitation copy` line. Before the fix the first message
     showed twice.
   - `shared`: sharing the Legacy Viewer's folder (Preferences › Chat ›
