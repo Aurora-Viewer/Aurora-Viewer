@@ -7884,6 +7884,28 @@ mod tests {
         assert!(newer.is_some());
     }
 
+    /// HDR screen output is saved only while on: turned off over a newer
+    /// build's file, it must not come back from that file.
+    #[test]
+    fn hdr_screen_output_turned_off_over_a_newer_builds_file_stays_off() {
+        let path = scratch_settings_file();
+        let mut file = file_from_a_newer_build();
+        file["edr_output"] = serde_json::json!(true);
+        std::fs::write(&path, serde_json::to_vec(&file).expect("serialize")).expect("write");
+        let (s, newer) = Settings::read_document(file, &path).expect("readable settings");
+        let mut s = s.finished(newer);
+        assert!(s.edr_output);
+        s.save_to(&path);
+        assert_eq!(read_back(&path)["edr_output"], true, "left on: still saved");
+        s.edr_output = false;
+        s.save_to(&path);
+        let written = read_back(&path);
+        assert_eq!(written.get("edr_output"), None);
+        assert_eq!(written["future_option"], serde_json::json!({ "x": 1 }));
+        let (again, _) = Settings::read_document(written, &path).expect("readable settings");
+        assert!(!again.edr_output);
+    }
+
     #[test]
     fn an_unreadable_value_in_a_current_file_costs_only_that_value() {
         let path = scratch_settings_file();

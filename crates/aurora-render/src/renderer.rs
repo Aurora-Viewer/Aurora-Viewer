@@ -10899,19 +10899,27 @@ impl Backend {
     /// first, under the video memory's check: refused, the window stays
     /// standard until the extras are tried again. Off, its pass and images
     /// are let go. Without "HDR and Emissive" nothing is tone mapped, so
-    /// there is no light to show: off as well, at no cost.
+    /// there is no light to show: off as well, at no cost. A pass the
+    /// device refuses is not tried again: the window stays standard.
     fn sync_edr(&mut self, screen: Option<crate::edr::ScreenHeadroom>) {
         let mut on = self.edr_capable
             && crate::edr::wanted(self.settings.edr_output)
             && self.settings.hdr
             && crate::edr::screen_capable(screen)
             && !self.vr.state().engaged();
-        if on {
+        if on && self.edr.is_none() {
+            match crate::edr::Edr::checked(&self.device, [&self.post_layout, &self.bloom.post_layout]) {
+                Ok(edr) => self.edr = Some(edr),
+                Err(error) => {
+                    log::warn!("HDR screen output: the GPU refused its pass, the window stays standard: {error}");
+                    self.edr_capable = false;
+                    on = false;
+                }
+            }
+        }
+        if let (true, Some(edr)) = (on, self.edr.as_mut()) {
             let size = (self.config.width, self.config.height);
             let format = self.config.format;
-            let edr = self
-                .edr
-                .get_or_insert_with(|| crate::edr::Edr::new(&self.device, [&self.post_layout, &self.bloom.post_layout]));
             if !edr.has_targets(size, format) {
                 let refused = if self.oom.extras_ready(Instant::now()) {
                     let device = &self.device;

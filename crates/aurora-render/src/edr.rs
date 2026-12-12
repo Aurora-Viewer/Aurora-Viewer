@@ -82,9 +82,9 @@ const HEADROOM_MAX: f32 = 32.0;
 /// Under this headroom the frame is shown as it is: nothing to add that an
 /// eye would see, and the cheaper pass.
 const HEADROOM_SHOWN: f32 = 1.02;
-/// How fast the headroom drawn with follows the screen's (seconds to cover
-/// about two thirds of a step): the system ramps it by itself when the
-/// brightness moves, a window dragged to another screen is a step.
+/// How fast the headroom drawn with rises to the screen's (seconds to
+/// cover about two thirds of a step): the system ramps it by itself when
+/// the brightness moves, a window dragged to another screen is a step.
 const FOLLOW_SECONDS: f32 = 0.2;
 /// How many steps of the frame's 8 bits a pixel may differ from the
 /// world's image before its highlight is hidden entirely (`kept`).
@@ -189,9 +189,11 @@ pub(crate) fn output_headroom(screen: ScreenHeadroom) -> f32 {
 }
 
 /// The headroom drawn with, `dt` seconds after it was `shown`, on its way
-/// to `target` ([`FOLLOW_SECONDS`]).
+/// up to `target` ([`FOLLOW_SECONDS`]). Down, it is the screen's at once:
+/// the screen cuts what is drawn past what it offers now, each channel on
+/// its own, so a shoulder still ending higher would show flat and off hue.
 pub(crate) fn follow(shown: f32, target: f32, dt: f32) -> f32 {
-    if !shown.is_finite() || dt < 0.0 {
+    if !shown.is_finite() || dt < 0.0 || target <= shown {
         return target;
     }
     let share = 1.0 - (-dt / FOLLOW_SECONDS).exp();
@@ -326,8 +328,22 @@ pub(crate) struct Edr {
 }
 
 impl Edr {
+    /// The pass on `device`, or what the device said against it: a
+    /// pipeline its compiler gave up on comes back invalid, and a frame
+    /// that draws it is rejected whole (`gpu_alloc::scoped_error`).
     /// `post_layouts`: the post pass's groups (scene image, bloom).
-    pub(crate) fn new(device: &wgpu::Device, post_layouts: [&wgpu::BindGroupLayout; 2]) -> Edr {
+    pub(crate) fn checked(device: &wgpu::Device, post_layouts: [&wgpu::BindGroupLayout; 2]) -> Result<Edr, String> {
+        Self::checked_from(device, post_layouts, include_str!("shaders/post.wgsl"))
+    }
+
+    fn checked_from(device: &wgpu::Device, post_layouts: [&wgpu::BindGroupLayout; 2], source: &str) -> Result<Edr, String> {
+        match crate::gpu_alloc::scoped_error(device, || Self::new(device, post_layouts, source)) {
+            (edr, None) => Ok(edr),
+            (_, Some(error)) => Err(error),
+        }
+    }
+
+    fn new(device: &wgpu::Device, post_layouts: [&wgpu::BindGroupLayout; 2], source: &str) -> Edr {
         let tex = |binding: u32| wgpu::BindGroupLayoutEntry {
             binding,
             visibility: wgpu::ShaderStages::FRAGMENT,
@@ -363,7 +379,7 @@ impl Edr {
         });
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("HDR screen output"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("shaders/post.wgsl").into()),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
         });
         let pipe = |label: &str, fs: &str, groups: &[Option<&wgpu::BindGroupLayout>]| {
             let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -676,8 +692,10 @@ mod tests {
         // one frame of it at 120 Hz is a small share
         let first = follow(1.0, 4.0, 1.0 / 120.0);
         assert!(first > 1.0 && first < 1.2, "{first}");
-        // down as up
-        assert!(follow(4.0, 1.0, 0.05) < 4.0);
+        // down at once: the screen cuts what is drawn past what it offers
+        // now, channel by channel
+        assert_eq!(follow(4.0, 1.0, 0.05), 1.0);
+        assert_eq!(follow(4.0, 3.9, 1.0 / 120.0), 3.9);
         // a long pause, or nothing shown yet: the screen's at once
         assert_eq!(follow(1.0, 4.0, 10.0), 4.0);
         assert_eq!(follow(f32::NAN, 4.0, 0.01), 4.0);
@@ -883,6 +901,24 @@ mod tests {
         if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
     }
 
+    /// A pass the device refuses (here a shader it cannot read, as a
+    /// driver's compiler that gives up on a pipeline) is not handed over:
+    /// drawn, it would have every frame rejected.
+    #[test]
+    #[ignore = "requires a GPU"]
+    fn gpu_a_pass_the_device_refuses_is_not_kept() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())).expect("GPU adapter");
+        let (device, _queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        let post_layout = crate::renderer::post_layout(&device);
+        let bloom = crate::bloom::Bloom::new(&device, &post_layout);
+        let layouts = [&post_layout, &bloom.post_layout];
+        let refused = Edr::checked_from(&device, layouts, "fn vs_post() -> f32 { return nothing; }");
+        assert!(refused.is_err(), "a refused pass is said so");
+        assert!(Edr::checked(&device, layouts).is_ok());
+    }
+
     /// The pass on a device: a frame of four pixels over a scene whose
     /// light is 8 times white, on a screen with 4 times white.
     #[test]
@@ -894,7 +930,7 @@ mod tests {
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
         let post_layout = crate::renderer::post_layout(&device);
         let bloom = crate::bloom::Bloom::new(&device, &post_layout);
-        let mut edr = Edr::new(&device, [&post_layout, &bloom.post_layout]);
+        let mut edr = Edr::checked(&device, [&post_layout, &bloom.post_layout]).expect("the pass");
         let format = wgpu::TextureFormat::Bgra8Unorm;
         edr.ensure_targets(&device, (4, 1), format);
         let t = edr.targets.as_ref().expect("targets");
