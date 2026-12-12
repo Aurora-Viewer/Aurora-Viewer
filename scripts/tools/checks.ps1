@@ -271,6 +271,19 @@ function Test-XcodeTools {
     $LASTEXITCODE -eq 0 -and $dir -and (Test-Path -LiteralPath "$dir".Trim())
 }
 
+# Asks Apple for the installer of the command line tools, and stops the
+# repair either way: the installer is a window of its own, which this script
+# cannot wait for. Refused, xcode-select says why itself (the tools are
+# installed, and the folder it names is not there): its words are passed on,
+# where "the installer is open" sent the user round again.
+function Request-XcodeTools {
+    $said = (xcode-select --install 2>&1 | Out-String).Trim()
+    if ($LASTEXITCODE -ne 0) {
+        throw "Apple's installer of the command line tools did not open ($said). Check the folder 'xcode-select -p' names, then run the repair again."
+    }
+    throw "Apple's installer of the command line tools is open: finish it, then run the repair again."
+}
+
 # rustup from rustup.rs, for the user's account (Linux without a package, and
 # macOS). Its installer is downloaded to a file first: piped into sh, a
 # download that fails is an empty script that succeeds, and the repair then
@@ -531,10 +544,7 @@ function Invoke-Repair($P) {
     # script cannot wait for.
     if ($IsMacOS) {
         Add-BrewPath
-        if (-not (Test-XcodeTools)) {
-            xcode-select --install 2>$null
-            throw "Apple's installer of the command line tools is open: finish it, then run the repair again."
-        }
+        if (-not (Test-XcodeTools)) { Request-XcodeTools }
     }
     if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Install-Tool 'Git.Git' 'Git' @('--scope', 'machine') }
     if (-not (Get-Command gh -ErrorAction SilentlyContinue)) { Install-Tool 'GitHub.cli' 'GitHub CLI' @('--scope', 'machine') }

@@ -237,7 +237,7 @@ param([string]$Action, [switch]$DryRun)
 
     # The helpers of the installation, their native commands replaced by
     # functions: nothing is downloaded, installed or opened.
-    foreach ($source in @(, @('tools/aurora-tools.ps1', 'Expand-HomePath'); , @('tools/actions.ps1', 'Start-MacTerminal'); , @('tools/checks.ps1', 'Install-Rustup'))) {
+    foreach ($source in @(, @('tools/aurora-tools.ps1', 'Expand-HomePath'); , @('tools/actions.ps1', 'Start-MacTerminal'); , @('tools/checks.ps1', 'Install-Rustup'); , @('tools/checks.ps1', 'Request-XcodeTools'))) {
         $ast = [Management.Automation.Language.Parser]::ParseFile((Join-Path $PSScriptRoot $source[0]), [ref]$tokens, [ref]$errors)
         $definition = $ast.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $source[1] }, $true)
         Assert-ToolsTest ($null -ne $definition) "$($source[1]) must be defined in $($source[0])."
@@ -286,6 +286,16 @@ param([string]$Action, [switch]$DryRun)
         Assert-ToolsTest (($script:said -match 'Created') -and (Test-Path -LiteralPath (Join-Path $fakeHome 'Desktop/Aurora Tools.command'))) 'The shortcuts must be written and announced.'
         function Write-Color { }
 
+        # Apple's installer of the command line tools: asked for, or refused in xcode-select's own words
+        function xcode-select { $global:LASTEXITCODE = 1; 'xcode-select: note: Command line tools are already installed.' }
+        $message = ''
+        try { Request-XcodeTools } catch { $message = $_.Exception.Message }
+        Assert-ToolsTest ($message -match 'did not open' -and $message -match 'already installed') "An installer that did not open must be reported with what xcode-select said: '$message'."
+        function xcode-select { $global:LASTEXITCODE = 0; 'xcode-select: note: install requested for command line developer tools' }
+        $message = ''
+        try { Request-XcodeTools } catch { $message = $_.Exception.Message }
+        Assert-ToolsTest ($message -match 'is open' -and $message -notmatch 'did not open') "An installer that opened must be waited for: '$message'."
+
         $installers = { @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Filter 'rustup-init-*.sh' -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName }) }
         $before = & $installers
         $script:ran = @()
@@ -305,7 +315,7 @@ param([string]$Action, [switch]$DryRun)
         Assert-ToolsTest (($script:ran -join ',') -eq 'curl,sh -y') 'The downloaded installer must be run for the account, without questions.'
         Assert-ToolsTest (-not (Compare-Object @($before) @(& $installers))) 'The downloaded installer must not be left behind.'
     }
-    Write-Output 'Installation helpers: typed home paths, Terminal launch failure and rustup download failure passed.'
+    Write-Output 'Installation helpers: typed home paths, Terminal launch failure, shortcuts, the command line tools'' installer and rustup download failure passed.'
 } finally {
     $resolved = [IO.Path]::GetFullPath($fixture)
     if ((Split-Path $resolved -Parent) -ne [IO.Path]::GetFullPath($scratch) -or (Split-Path $resolved -Leaf) -notlike 'tools-test-*') { throw 'Cleanup outside fixture refused.' }
