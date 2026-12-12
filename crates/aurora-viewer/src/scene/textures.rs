@@ -2040,13 +2040,14 @@ impl TextureStreamer {
                     slot,
                     made.alpha,
                 );
-                if let Some(mask) = made.pick_mask.take() {
-                    self.pick_masks.insert(id, mask);
-                }
                 if short {
+                    // (its pick mask waits with it: clicks hit the solid
+                    // placeholder, not holes it does not show)
                     self.local_refused.push(slot);
                     self.local_waiting.insert(slot);
                     self.local_pending.insert(slot, made);
+                } else if let Some(mask) = made.pick_mask.take() {
+                    self.pick_masks.insert(id, mask);
                 }
                 self.local_slots.insert(id, slot);
                 self.local_procedural.insert(slot);
@@ -2304,8 +2305,14 @@ impl TextureStreamer {
                     }
                 } else {
                     // (texels of its own still there: a lost-write list
-                    // named its slot after it was made)
+                    // named its slot after it was made; drawn, so its pick
+                    // mask is back)
                     log::warn!("texture {id}: the demo's own, refused for good when made again, keeps the texels it has");
+                    if let Some(mask) = made.pick_mask
+                        && let Some(old) = self.pick_masks.insert(id, mask)
+                    {
+                        self.trash.push(old.bits);
+                    }
                 }
             }
             false
@@ -2325,12 +2332,25 @@ impl TextureStreamer {
     /// makes it again, so it waits, as after a refused page. (The list may
     /// name a slot given to this texture since the lost write, made at
     /// once: it then waits for the next turn, 2 to 30 s, for nothing.)
+    /// Its pick mask goes until it is made again: clicks hit the placeholder.
     pub fn note_lost_local(&mut self, slots: &[u32]) {
+        if slots.is_empty() {
+            return;
+        }
         // (a local file or a media texture is its owner's to send again; one
         // refused for good stays missing)
-        for &slot in slots {
-            if self.local_procedural.contains(&slot) && !self.local_missing.contains(&slot) {
+        let lost: Vec<Uuid> = self
+            .local_slots
+            .iter()
+            .filter(|(_, s)| slots.contains(s) && self.local_procedural.contains(s) && !self.local_missing.contains(s))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in lost {
+            if let Some(&slot) = self.local_slots.get(&id) {
                 self.local_waiting.insert(slot);
+            }
+            if let Some(mask) = self.pick_masks.remove(&id) {
+                self.trash.push(mask.bits);
             }
         }
     }
@@ -4644,10 +4664,6 @@ fn mips_alpha_weighted() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_MIP_FILTER").is_ok_and(|v| v.trim() == "weighted"))
 }
 
-/// The mip chain of a decoded texture, with its alpha coverage kept when
-/// its alpha is a mask. The texture does not know the cutoff of the faces
-/// that will use it: the default one (0.5) is taken. The adjustment may
-/// never lower alpha, preserving what plain mips draw at every cutoff.
 /// A procedural demo texture made, ready to send (`acquire`, `send_again`).
 struct LocalMade {
     levels: Vec<(u32, u32, Vec<u8>)>,
@@ -4677,6 +4693,10 @@ impl LocalMade {
     }
 }
 
+/// The mip chain of a decoded texture, with its alpha coverage kept when
+/// its alpha is a mask. The texture does not know the cutoff of the faces
+/// that will use it: the default one (0.5) is taken. The adjustment may
+/// never lower alpha, preserving what plain mips draw at every cutoff.
 fn mips_for(width: u32, height: u32, rgba: Vec<u8>, levels: u32, alpha: AlphaKind) -> Vec<(u32, u32, Vec<u8>)> {
     let mut mips = if mips_alpha_weighted() {
         aurora_render::build_mips_alpha_weighted(width, height, rgba, levels)
@@ -6451,6 +6471,10 @@ mod tests {
         replaced: Vec<u32>,
         /// Slots holding texels of their own: `show_missing` refuses them.
         own_texels: Vec<u32>,
+        /// `create` takes the texels, into a slot of `left`.
+        create_takes: bool,
+        /// The widths of the top level `replace` was given, by slot.
+        sent_widths: Vec<(u32, u32)>,
     }
 
     impl SlotTable for Slots {
@@ -6472,10 +6496,13 @@ mod tests {
         }
 
         fn create(&mut self, _mips: &[MipLevel]) -> Option<u32> {
-            None
+            if self.create_takes { self.left.pop() } else { None }
         }
 
-        fn replace(&mut self, slot: u32, _mips: &[MipLevel]) -> bool {
+        fn replace(&mut self, slot: u32, mips: &[MipLevel]) -> bool {
+            if let Some(top) = mips.first() {
+                self.sent_widths.push((slot, top.width));
+            }
             if self.replace_takes {
                 self.replaced.push(slot);
             }
@@ -6530,10 +6557,15 @@ mod tests {
         assert_eq!(refused, [30]);
         assert!(!s.is_local(&id));
         assert!(s.local_pending.contains_key(&30));
-        // once memory frees: made into its slot, drawn and settled
+        // once memory frees: made into its slot, drawn and settled; the mip
+        // chain sent is the one kept (made smaller here to tell them apart)
+        if let Some(kept) = s.local_pending.get_mut(&30) {
+            kept.levels = vec![(1, 1, vec![255; 4])];
+        }
         table.replace_takes = true;
         refused.clear();
         assert_eq!(s.send_again_local(&mut vec![30], &mut table, &mut refused), 1);
+        assert_eq!(table.sent_widths.last(), Some(&(30, 1)));
         assert!(refused.is_empty());
         assert!(s.local_pending.is_empty());
         assert_eq!(table.replaced, [30]);
@@ -6569,7 +6601,9 @@ mod tests {
         let mut for_good = Slots::default();
         let see_through = s.alpha_by_slot[31];
         assert_ne!(see_through, AlphaKind::Opaque);
-        assert!(s.pick_masks.contains_key(&other));
+        // waiting, its pick mask waits too: clicks hit the solid placeholder
+        assert!(!s.pick_masks.contains_key(&other));
+        assert!(s.local_pending.get(&31).is_some_and(|m| m.pick_mask.is_some()));
         assert_eq!(s.send_again_local(&mut vec![31], &mut for_good, &mut refused), 0);
         assert!(refused.is_empty());
         assert_eq!(for_good.missing, [31]);
@@ -6595,18 +6629,27 @@ mod tests {
         assert_eq!(first, [31]);
         assert_eq!(s.alpha_by_slot[31], see_through);
         assert!(s.pick_masks.contains_key(&other));
+        // a lost write: the placeholder again, its pick mask gone until it
+        // is made again
+        s.note_lost_local(&[31]);
+        assert!(!s.pick_masks.contains_key(&other));
+        s.send_again_local(&mut vec![31], &mut table, &mut refused);
+        assert!(s.pick_masks.contains_key(&other));
         // a lost-write list naming a slot made since sets it waiting; refused
-        // for good then, with its texels still there: drawn, not missing
-        s.note_lost_local(&[30]);
+        // for good then, with its texels still there: drawn, not missing,
+        // see-through and its pick mask back
+        s.note_lost_local(&[31]);
         let mut kept = Slots {
-            own_texels: vec![30],
+            own_texels: vec![31],
             ..Default::default()
         };
-        s.send_again_local(&mut vec![30], &mut kept, &mut refused);
+        s.send_again_local(&mut vec![31], &mut kept, &mut refused);
         assert!(kept.missing.is_empty());
-        assert!(s.is_local(&id));
-        assert!(!s.is_unavailable(&id));
-        assert!(!s.is_wanted(&id));
+        assert!(s.is_local(&other));
+        assert!(!s.is_unavailable(&other));
+        assert!(!s.is_wanted(&other));
+        assert_eq!(s.alpha_by_slot[31], see_through);
+        assert!(s.pick_masks.contains_key(&other));
         // a device loss forgets them with the old renderer's slots: one
         // waiting with its mips kept, one missing
         let third = crate::demo::TEX_BUMPS;
@@ -6622,6 +6665,40 @@ mod tests {
         assert!(s.local_missing.is_empty());
         assert!(s.local_procedural.is_empty());
         assert!(s.local_slots.is_empty());
+    }
+
+    #[test]
+    fn a_demo_texture_made_at_once_waits_again_after_a_lost_write() {
+        // the panel with holes, its page given at once: drawn, settled, its
+        // pick mask in place
+        let id = crate::demo::TEX_HOLES;
+        let mut s = TextureStreamer::new(PathBuf::new());
+        let mut table = Slots {
+            left: vec![30],
+            create_takes: true,
+            replace_takes: true,
+            ..Default::default()
+        };
+        assert_eq!(s.acquire_in(&mut table, id, TexSource::Asset), 30);
+        assert!(s.take_refused_local().is_empty());
+        assert!(s.local_pending.is_empty());
+        assert!(s.is_local(&id));
+        assert!(s.is_settled(&id));
+        assert!(s.pick_masks.contains_key(&id));
+        // its write's staging buffer refused: the placeholder, waiting and
+        // wanted, clicks on it all
+        s.note_lost_local(&[30]);
+        assert!(!s.is_local(&id));
+        assert!(s.is_wanted(&id));
+        assert!(!s.pick_masks.contains_key(&id));
+        // sent again (app/lost_textures.rs): made again, faded in, its mask back
+        let mut refused = Vec::new();
+        assert_eq!(s.send_again_local(&mut vec![30], &mut table, &mut refused), 1);
+        assert!(s.is_local(&id));
+        assert!(s.pick_masks.contains_key(&id));
+        let mut first = Vec::new();
+        s.take_first_texels(&mut first);
+        assert_eq!(first, [30]);
     }
 
     #[test]
