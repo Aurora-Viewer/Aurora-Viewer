@@ -474,12 +474,18 @@ mod imp {
                 }
                 self.working = None;
             }
+            // (before the scaler kept: what the viewer refused to make with
+            // it, its textures among them, would be made and refused again
+            // at every frame)
+            if self.refused == Some(sizes) {
+                return None;
+            }
             if let Some((at, scaler)) = &self.made
                 && *at == sizes
             {
                 return Some(scaler.share());
             }
-            if self.refused != Some(sizes) && super::support() != crate::MetalFxSupport::NoDevice {
+            if super::support() != crate::MetalFxSupport::NoDevice {
                 self.start(device, sizes);
             }
             None
@@ -1171,6 +1177,64 @@ mod imp {
             pass.set_pipeline(&self.alpha.0);
             pass.set_bind_group(0, &self.alpha.1, &[]);
             pass.draw(0..3, 0..1);
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        /// The flags are the process's: one test reads and writes them at a
+        /// time.
+        static FLAGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        fn flags() -> std::sync::MutexGuard<'static, ()> {
+            FLAGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+        }
+
+        const RENDER: (u32, u32) = (640, 360);
+        const DISPLAY: (u32, u32) = (1280, 720);
+
+        fn gpu() -> Option<wgpu::Device> {
+            let instance = wgpu::Instance::default();
+            let Ok(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+                eprintln!("no GPU adapter: skipped");
+                return None;
+            };
+            let (device, _) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+            Some(device)
+        }
+
+        /// A scaler kept serves again at its sizes, until the viewer refuses
+        /// what it made with it: then it is not handed out at every frame
+        /// for the same setup to fail again. Needs a GPU:
+        /// `cargo test --workspace refused_scaler -- --ignored`.
+        #[test]
+        #[ignore = "requires a GPU"]
+        fn gpu_a_refused_scaler_is_not_handed_out_again() {
+            let _gpu = crate::test_gpu::lock();
+            let _flags = flags();
+            let Some(device) = gpu() else {
+                return;
+            };
+            if support_on(&device) != crate::MetalFxSupport::Ready {
+                eprintln!("no MetalFX on this device: skipped");
+                return;
+            }
+            // SAFETY: the hal device is borrowed to retain the MTLDevice
+            let raw = unsafe { device.as_hal::<Metal>().map(|hal| Retained::from(hal.raw_device())) }.expect("a Metal device");
+            let scaler = make_plain(&raw, RENDER, DISPLAY, false).expect("a plain scaler");
+            let mut maker = Maker {
+                made: Some(((RENDER, DISPLAY, false, false), scaler)),
+                ..Default::default()
+            };
+            assert!(
+                maker.scaler(&device, RENDER, DISPLAY, false, false).is_some(),
+                "kept: it serves again"
+            );
+            maker.refuse(RENDER, DISPLAY, false, false);
+            assert!(maker.scaler(&device, RENDER, DISPLAY, false, false).is_none(), "refused: FSR draws");
+            assert!(maker.working.is_none(), "and none is made for these sizes again");
         }
     }
 }
