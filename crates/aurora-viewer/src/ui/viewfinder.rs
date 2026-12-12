@@ -187,6 +187,9 @@ pub struct Keys<'a> {
     pub menu: &'a str,
     pub af_mode: &'a str,
     pub first_person: Option<&'a str>,
+    /// The photo mode's toggles that have a key (`Action::Photo*`): the
+    /// key and the switch it flips, e.g. ("Alt+Shift+L", "Look at camera").
+    pub toggles: &'a [(String, &'static str)],
 }
 
 /// What the viewfinder asks of the app.
@@ -1012,6 +1015,22 @@ impl Viewfinder {
                 );
                 y += 20.0;
             }
+
+            // the toggles' keys, as Preferences › Shortcuts set them
+            for (key, text) in f.keys.toggles {
+                let r = shadow_text(back, p, Pos2::new(x, y), Align2::LEFT_CENTER, key, bold(ctx, 12.0), p.ink);
+                shadow_text(
+                    back,
+                    p,
+                    Pos2::new(r.right() + 7.0, y),
+                    Align2::LEFT_CENTER,
+                    text,
+                    regular(12.0),
+                    p.muted,
+                );
+                y += 20.0;
+            }
+
             let keys = aurora_i18n::tr!("photo-vf-cheat-keys", menu = f.keys.menu, af = f.keys.af_mode);
             shadow_text(back, p, Pos2::new(x, y), Align2::LEFT_CENTER, &keys, regular(12.0), p.muted);
             // put away from where it is read (the quick menu brings it back)

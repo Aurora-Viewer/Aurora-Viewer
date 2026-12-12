@@ -962,6 +962,25 @@ impl App {
         ("N".to_owned(), menu, first)
     }
 
+    /// The photo mode's toggles and their keys, for the controls list: the
+    /// ones the user left without a key are not named.
+    fn vf_toggle_keys(&self) -> Vec<(String, &'static str)> {
+        let kb = &self.settings.keybinds;
+
+        [
+            (Bind::PhotoLookAtCamera, aurora_i18n::tr!("photo-look-at-camera")),
+            (Bind::PhotoPoser, aurora_i18n::tr!("poser-title")),
+            (Bind::PhotoFreeze, aurora_i18n::tr!("photo-freeze")),
+            (Bind::PhotoFilters, aurora_i18n::tr!("photo-looks")),
+        ]
+        .into_iter()
+        .filter_map(|(action, switch)| {
+            let key = kb.get(action).into_iter().flatten().next()?;
+            Some((key.label(), switch))
+        })
+        .collect()
+    }
+
     /// The viewfinder over the world (the interface hidden): the overlay,
     /// the AF point on the face it holds, and what it asks.
     pub(super) fn viewfinder_ui(
@@ -1070,6 +1089,7 @@ impl App {
         let pitch = dir.z.clamp(-1.0, 1.0).asin().to_degrees();
         let review = self.photo_reel_card();
         let (af_key, menu_key, first_key) = self.vf_keys();
+        let toggles = self.vf_toggle_keys();
         let (isolate_rows, isolate_hover) = self.photo_isolate_rows();
         // an object anchor holds the object the camera is on, until one is
         // chosen in the scene
@@ -1108,6 +1128,7 @@ impl App {
                 menu: &menu_key,
                 af_mode: &af_key,
                 first_person: first_key.as_deref().filter(|_| first_allowed),
+                toggles: &toggles,
             },
             isolation: &self.world.photo_isolation,
             isolate_rows: &isolate_rows,
