@@ -752,6 +752,33 @@ fn a_photo_is_posted_to_the_web_profile() {
     assert!(post.cookies.iter().any(|c| c.contains("_my_session=demo-auth")));
 }
 
+/// The OpenID cookie goes to the profile's host and the sign-in's (the
+/// Second Life viewer's libcurl keeps it across hosts), never to a third
+/// host nor over plain HTTP from an HTTPS profile.
+#[test]
+fn the_openid_cookie_stays_on_the_grids_sites() {
+    let web = profile::Web {
+        profile: "https://my.secondlife.com/".into(),
+        openid: "session=1".into(),
+        openid_host: "id.secondlife.com".into(),
+        user_agent: "test".into(),
+    };
+    let sends = |url: &str| web.sends_openid_to(&reqwest::Url::parse(url).expect("url"));
+    assert!(sends("https://my.secondlife.com/"));
+    assert!(sends("https://ID.secondlife.com/openid/checklogin"));
+    assert!(!sends("https://example.com/"));
+    assert!(!sends("https://secondlife.com.example.com/"));
+    assert!(!sends("http://id.secondlife.com/openid/checklogin"));
+    assert!(!sends("http://my.secondlife.com/"));
+    // a plain HTTP profile (the demo's) keeps HTTP
+    let demo = profile::Web {
+        profile: "http://127.0.0.1:1/".into(),
+        openid_host: "localhost".into(),
+        ..web.clone()
+    };
+    assert!(demo.sends_openid_to(&reqwest::Url::parse("http://localhost:1/openid/check").expect("url")));
+}
+
 #[test]
 fn a_refused_configuration_stops_the_post() {
     let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");

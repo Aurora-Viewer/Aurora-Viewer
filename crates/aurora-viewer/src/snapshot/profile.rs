@@ -138,12 +138,16 @@ impl Web {
     /// stripping came with 7.83): the sign-in host, which needs it to
     /// recognise the login, gets it (#5142). Deliberately stricter: only
     /// the profile's host and the sign-in's, the two hosts of that chain,
-    /// so that the session cookie never leaves the grid's sites.
-    fn sends_openid_to(&self, url: &Url) -> bool {
+    /// so that the session cookie never leaves the grid's sites, and never
+    /// over plain HTTP when the profile is HTTPS (a downgrading redirect).
+    pub(super) fn sends_openid_to(&self, url: &Url) -> bool {
         let Some(host) = url.host_str() else {
             return false;
         };
         let profile = Url::parse(&self.profile).ok();
+        if url.scheme() != "https" && profile.as_ref().is_none_or(|p| p.scheme() == "https") {
+            return false;
+        }
         host.eq_ignore_ascii_case(&self.openid_host)
             || profile
                 .as_ref()
