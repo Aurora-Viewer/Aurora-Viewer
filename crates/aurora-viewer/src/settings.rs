@@ -2175,6 +2175,14 @@ pub struct Settings {
     /// Gaming mode (app/gaming_mode.rs) ends by itself when the window
     /// comes back in front. On by default; not in the Legacy Viewer.
     pub gaming_mode_leave_on_focus: bool,
+    /// Lower cap while the system is in Low Power Mode (on by default),
+    /// and while the computer runs hot (experimental, off by default), each
+    /// at 30 frames per second (power_saving.rs). Read where the system
+    /// reports them (macOS); not in the Legacy Viewer.
+    pub low_power_fps_cap: bool,
+    pub low_power_fps_limit: u32,
+    pub heat_fps_cap: bool,
+    pub heat_fps_limit: u32,
     /// Maximum live particles (0 = particles off).
     pub max_particles: u32,
     /// RenderAttachedParticles: the particles of what avatars wear (on;
@@ -3370,6 +3378,10 @@ impl Default for Settings {
             background_gpu_pause: true,
             gpu_recovery: true,
             gaming_mode_leave_on_focus: true,
+            low_power_fps_cap: true,
+            low_power_fps_limit: 30,
+            heat_fps_cap: false,
+            heat_fps_limit: 30,
             max_particles: 4096,
             attached_particles: true,
             tracker_beacon: true,
@@ -3935,6 +3947,9 @@ impl Settings {
         }
         self.fps_limit = self.fps_limit.clamp(10, 500);
         self.background_fps_limit = self.background_fps_limit.clamp(1, 120);
+        for limit in [&mut self.low_power_fps_limit, &mut self.heat_fps_limit] {
+            *limit = (*limit).clamp(crate::power_saving::LIMIT_MIN, crate::power_saving::LIMIT_MAX);
+        }
         // the Legacy Viewer's sliders: 0 to 10 s
         for (secs, default) in [(&mut self.audio.music_fade_in, 3.0), (&mut self.audio.music_fade_out, 2.0)] {
             *secs = if secs.is_finite() { secs.clamp(0.0, 10.0) } else { default };

@@ -226,6 +226,7 @@ mod object_export;
 mod particle_editor;
 mod portals;
 mod poser;
+mod power_saving;
 mod sound_explorer;
 // Bug report form (disabled, see main.rs):
 // mod bug_report;
@@ -1363,6 +1364,9 @@ pub struct App {
     busy_pause: busy_pause::BusyPause,
     /// The viewer stepped back for a game (app/gaming_mode.rs).
     gaming_mode: gaming_mode::GamingMode,
+    /// The frame rate held in Low Power Mode or on a hot computer
+    /// (app/power_saving.rs).
+    power_saving: power_saving::PowerSaving,
     /// The other viewers on this PC (instances.rs).
     instances: crate::instances::Instances,
     /// The Down key's latch (FSCrouchToggle).
@@ -2774,6 +2778,7 @@ impl App {
             gpu_stall: Default::default(),
             busy_pause: Default::default(),
             gaming_mode: Default::default(),
+            power_saving: Default::default(),
             instances: crate::instances::Instances::new(),
             crouch_toggle: Default::default(),
             key_to_name: Vec::new(),
@@ -15815,6 +15820,9 @@ impl App {
             timed,
             crate::cli::get().fps_limit,
         );
+        // Low Power Mode, or a computer that runs hot: a lower cap
+        // (app/power_saving.rs)
+        let cap = self.power_saving_cap(cap, timed, gfx.renderer.vr_engaged());
         // another viewer in front on this card: a window behind draws slowly
         // (instances.rs)
         let cap = crate::instances::throttle(
