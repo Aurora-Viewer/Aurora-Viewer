@@ -2782,12 +2782,43 @@ fn a_refused_game_control_link_keeps_the_editor() {
     };
     let mut result = OptionsResult::default();
     st.open_setting("game_control.flycam.no_such_binding".into());
+    // (still waiting before the link is checked: the controller's input
+    // stays away from the world)
+    assert_eq!(st.game_control_capture, Some(capture));
     run_ui(&ctx, egui::RawInput::default(), |ui| {
         count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
     });
     assert!(result.setting_unavailable);
     assert_eq!(st.game_control_mode, Some(Gc::Captive));
     assert_eq!(st.game_control_capture, Some(capture));
+}
+
+/// An accepted link to another mode drops the binding of the mode left
+/// waiting for input, as choosing the mode does.
+#[test]
+fn an_accepted_game_control_link_drops_another_modes_capture() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let mut st = OptionsUi {
+        game_control_mode: Some(Gc::Captive),
+        game_control_capture: Some(pages::game_controls::Capture {
+            mode: Gc::Captive,
+            axis: false,
+            action: crate::game_control::mappings::button_choices(Gc::Captive)[0],
+        }),
+        ..Default::default()
+    };
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(!result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Flycam));
+    assert_eq!(st.game_control_capture, None);
 }
 
 #[test]
