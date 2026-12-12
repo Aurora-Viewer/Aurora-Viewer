@@ -257,6 +257,30 @@ impl App {
         }
     }
 
+    /// Under the pointer, the plate or tag of an avatar shown without its
+    /// look (`Scene::look_missing`): what the note means and what fixes it.
+    pub(super) fn look_missing_tip(&self, ctx: &egui::Context) {
+        let Some(idx) = self.plate_hover.and_then(|id| self.world.objects.index_of_uuid(&id)) else {
+            return;
+        };
+        if !self.scene.look_missing(&self.world, idx) {
+            return;
+        }
+        let Some(pointer) = self.plate_pointer(ctx) else {
+            return;
+        };
+        egui::Tooltip::always_open(
+            ctx.clone(),
+            egui::LayerId::background(),
+            egui::Id::unique("look-missing-tip"),
+            egui::PopupAnchor::Position(pointer + egui::vec2(16.0, 14.0)),
+        )
+        .show(|ui| {
+            ui.set_max_width(320.0);
+            ui.label(aurora_i18n::tr!("nameplate-look-missing-tooltip"));
+        });
+    }
+
     /// The click combo is on: the setting, or the demo's.
     fn combo_on(&self) -> bool {
         self.settings.plates_click_combo || (self.demo && demo_combo().is_some())

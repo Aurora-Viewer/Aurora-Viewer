@@ -284,6 +284,11 @@ pub(super) fn face(env: &Env<'_>, level: Level, c: &Content, t: f32) -> Face {
             }
             SubLine::Title(title) => (line(env, title, small(p.teal), m.max_text), None),
             SubLine::Detail(d) => (line(env, &d.full, small(detail_color(d)), m.max_text), None),
+            SubLine::LookMissing => {
+                let mut format = small(p.muted);
+                format.italics = true;
+                (line(env, aurora_i18n::tr!("nameplate-look-missing"), format, m.max_text), None)
+            }
         })
     });
     let size = |l: &Line| {
@@ -627,6 +632,7 @@ fn badge_icon(p: &Palette, badge: Badge) -> Option<(&'static str, Color32)> {
         Badge::TooComplex => ("alert-triangle-filled", p.amber),
         Badge::RenderNever => ("eye-off", p.amber),
         Badge::Blocked => ("ban", p.danger),
+        Badge::LookMissing => ("help-circle-filled", p.muted),
         Badge::Typing => return None,
     })
 }
