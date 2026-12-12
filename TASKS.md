@@ -4070,8 +4070,7 @@ What makes the frame rate unsteady, **the most rewarding first** (task `loading-
     - the one long wait left (17 ms) came as the gate turned on in the store, after a change of focus: the first wait was not bounded, as the bound was set after the waits were turned on. Fixed: the main thread sets it first (`GpuFrames::bound`).
   - Fifth reading, 2026-12-12, with both fixes and a few changes of focus in the store:
     - no `gpu wait` line in the whole reading (40 on the third);
-    - the gate turned on once, in the store after the arrival, with the queue full: the frames came 6 to 10 ms apart, the longest wait 7.2 ms (16.9 to 27 ms before);
-    - the changes of focus no longer turned it off;
+    - the gate turned on once, in the store after the arrival, with the queue full: the frames came 6 to 12 ms apart, the longest wait 7.2 ms (16.9 to 27 ms before). It then stayed on until the teleport (the log does not record the changes of focus);
     - no frame over 12 ms standing at KB or with the Preferences open (1 and 4 over 20 ms on the third reading). At KB the gate stayed off again (GPU 7.0 ms a frame), at 140 frames per second.
   - The frames still over 20 ms at KB come from loading (point 4).
 - ⬜ **2. Preferences window**: 40 ms on the frame that opens it (`u_options` 39.9; 36 ms on 2026-11-14), 24 ms on 2026-12-12, and 42 ms on the frame that closes it. The 13.6 ms GPU wait about every second while it stays open was point 1.
