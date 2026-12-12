@@ -125,6 +125,22 @@ if ($s.state -eq 'OPEN' -and $s.autoMergeRequest -and -not $s.mergeQueueEntry) {
         Write-Host "PR #$Pr not queued after $TimeoutMinutes min, and turning its auto-merge off failed: turn it off yourself on the PR page (Disable auto-merge)." -ForegroundColor Red
         exit 1
     }
+    # It may have entered the queue meanwhile: report what GitHub holds now,
+    # the queue and the auto-merge apart.
+    $after = Get-PrState
+    if (-not $after) {
+        Write-Host "PR #$Pr not merged after $TimeoutMinutes min; auto-merge turned off, but its state could not be read again: look at the PR page, it may have entered the merge queue." -ForegroundColor Red
+        exit 1
+    }
+    if ($after.state -eq 'MERGED') { Exit-Merged $after }
+    if ($after.mergeQueueEntry) {
+        Write-Host "PR #$Pr entered the merge queue just before its auto-merge was turned off: it stays in the queue. Follow it on GitHub." -ForegroundColor Yellow
+        exit 1
+    }
+    if ($after.autoMergeRequest) {
+        Write-Host "PR #$Pr not queued after $TimeoutMinutes min, and its auto-merge is still on: turn it off yourself on the PR page (Disable auto-merge)." -ForegroundColor Red
+        exit 1
+    }
     throw "PR #$Pr not queued after $TimeoutMinutes min: auto-merge turned off. Look at its checks on GitHub, then run this again."
 }
 throw "PR #$Pr not merged after $TimeoutMinutes min: check the queue on GitHub."
