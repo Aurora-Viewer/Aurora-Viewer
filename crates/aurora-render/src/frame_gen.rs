@@ -113,6 +113,12 @@ fn frame_range() -> Option<(u64, u64)> {
     Some((a.trim().parse().ok()?, b.trim().parse().ok()?))
 }
 
+/// Whether frame `n`'s time is written beside the pictures of `frames`: the
+/// frames asked for, and two each side to place them.
+fn time_kept((a, b): (u64, u64), n: u64) -> bool {
+    (a.saturating_sub(2)..=b.saturating_add(2)).contains(&n)
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
 struct FgU {
@@ -1116,7 +1122,7 @@ impl FrameGen {
             self.before_last = None;
         }
         if let Some(csv) = &mut self.csv
-            && self.frames_wanted.is_some_and(|(a, b)| (a.saturating_sub(2)..=b + 2).contains(&n))
+            && self.frames_wanted.is_some_and(|frames| time_kept(frames, n))
         {
             let _ = writeln!(csv, "{n},{:.6}", f.time);
         }
@@ -1676,6 +1682,14 @@ impl FrameGen {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_times_kept_are_the_frames_asked_and_two_each_side_to_the_last_number() {
+        assert!(!time_kept((10, 12), 7) && time_kept((10, 12), 8) && time_kept((10, 12), 14) && !time_kept((10, 12), 15));
+        assert!(time_kept((0, 3), 0) && time_kept((0, 3), 5));
+        // (`AURORA_FG_PROTO_FRAMES=0-18446744073709551615`: every frame)
+        assert!(time_kept((0, u64::MAX), 2) && time_kept((0, u64::MAX), u64::MAX));
+    }
 
     /// The shaders validate with no optional capability, and write to
     /// SPIR-V and MSL one entry point at a time, as wgpu writes them; the
