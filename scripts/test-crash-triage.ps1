@@ -290,6 +290,9 @@ try {
     $killedFrozenSig = Get-ReportSignature $killedFrozen (Get-SymbolizedFrames $killedFrozen $symFile)
     Assert-Triage ((@($killedFrozenSig.Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|out-of-memory kill|window not answering|Windows') "A frozen window the killer ended keys: $(@($killedFrozenSig.Frames) -join '|')"
     Assert-Triage ((Get-TriageTitle $killedFrozen $killedFrozenSig) -eq 'Crash: unexpected shutdown, NVIDIA RTX 40, out-of-memory kill, window not answering (Windows)') 'A frozen window the killer ended has the kills'' title.'
+    $killedStalled = Read-CrashReport (New-Report 'GPU not responding' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') "| End of session | seen in the kernel log: the out-of-memory killer ended the viewer |`n| Window | not answering for about 30 s at the end |")
+    $killedStalledSig = Get-ReportSignature $killedStalled (Get-SymbolizedFrames $killedStalled $symFile)
+    Assert-Triage ((@($killedStalledSig.Frames) -join '|') -eq 'unexpected shutdown|NVIDIA RTX 40|out-of-memory kill|window not answering|Windows') "A GPU stall the killer ended keys: $(@($killedStalledSig.Frames) -join '|')"
     # A freeze the killer did not end keeps its stack.
     $frozen = Read-CrashReport (New-Report 'Freeze' @('00 aurora_viewer+0x3005', '01 aurora_viewer+0x2011') '| Window | not answering for about 30 s at the end |')
     Assert-Triage (-not (Get-ReportSignature $frozen (Get-SymbolizedFrames $frozen $symFile)).Grouped) 'A freeze without a kill is signed by its stack.'
