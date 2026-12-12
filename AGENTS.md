@@ -997,8 +997,9 @@ with it in its threads until it has resolved them all.
 
 Its review shows as the `CodeRabbit` check of the PR, pending until its
 review of the last push is posted. `gh pr checks <n> --watch` (section 8,
-step 8) waits for it with the rest. An empty thread list means nothing
-while that check is pending: the review is still to come.
+step 8) waits for it with the rest, but may finish before the check even
+appears: look for it in the list. An empty thread list means nothing
+until that check of the last push has passed.
 
 - `./scripts/review-threads.ps1 -Pr <n>` lists its open threads, `-Show
   <id>` reads one whole.
@@ -1017,8 +1018,11 @@ while that check is pending: the review is still to come.
 - Each push starts a new review and can open new threads: after your last
   push, wait for the checks again, then list the threads. The ruleset only
   holds a merge while a thread is open, not while CodeRabbit is still
-  reviewing, so run `merge-pr.ps1` only once the `CodeRabbit` check of
-  the last push has passed and the list says none is open.
+  reviewing, so `merge-pr.ps1` checks it: it queues the PR only once the
+  `CodeRabbit` check of its head has passed and no thread is open, ties
+  the merge to that head, and turns the auto-merge off if a push comes
+  while it waits. A PR opened before CodeRabbit was installed has no such
+  check: comment `@coderabbitai review` on it first.
 - Your review's Findings say what you fixed and what you left, and why.
 - On an outside contributor's PR, its author cannot talk to it (only the
   organisation's members can): you hold the conversation, as the

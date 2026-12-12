@@ -4,6 +4,11 @@
     out of the queue (red CI on the code combined with the latest main,
     conflict…). Run it only when AGENTS.md allows it (section 8, step 9).
 
+    First it checks what the ruleset does not: CodeRabbit has finished its
+    review of the PR's head (its CodeRabbit check passed) and left no thread
+    open (AGENTS.md section 11). The merge is tied to that head; a new push
+    while it waits turns the auto-merge off.
+
 .EXAMPLE
     ./scripts/merge-pr.ps1 -Pr 42
 #>
@@ -13,6 +18,7 @@ param(
     [int]$GraceSeconds = 60
 )
 . "$PSScriptRoot\common.ps1"
+. "$PSScriptRoot\tools\review-threads.ps1"
 
 # The main repository on GitHub (Get-MainRepo: origin, or upstream in a
 # clone of a personal fork): every gh call names it, so the script never
@@ -23,7 +29,7 @@ if (-not $repo) { throw 'No GitHub remote for the main repository (origin, upstr
 $owner, $name = $repo -split '/', 2
 # queue entry and auto-merge request: once both are gone while the PR is
 # still open, the queue has let it go
-$query = 'query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){state mergedAt mergeQueueEntry{state} autoMergeRequest{enabledAt}}}}'
+$query = 'query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){state mergedAt headRefOid mergeQueueEntry{state} autoMergeRequest{enabledAt}}}}'
 function Get-PrState {
     $j = gh api graphql -f query=$query -F o=$owner -F r=$name -F n=$Pr | ConvertFrom-Json
     $j.data.repository.pullRequest
@@ -53,8 +59,23 @@ function Wait-LeftQueue {
     $last
 }
 
+# CodeRabbit's review of the head: the ruleset holds a merge only while one
+# of its threads is open, not while it is still reviewing a new push.
+$headQuery = 'query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){headRefOid commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100){nodes{__typename ... on CheckRun{name status conclusion} ... on StatusContext{context state}}}}}}}}}}'
+$headPr = (gh api graphql -f query=$headQuery -F o=$owner -F r=$name -F n=$Pr | ConvertFrom-Json).data.repository.pullRequest
+if (-not $headPr) { throw "Could not read PR #$Pr." }
+$head = [string]$headPr.headRefOid
+$rollup = $headPr.commits.nodes[0].commit.statusCheckRollup
+$contexts = @()
+if ($rollup) { $contexts = ConvertTo-CheckContext @($rollup.contexts.nodes) }
+$openJson = (& "$PSScriptRoot\review-threads.ps1" -Pr $Pr -Json | Out-String).Trim()
+$open = 0
+if ($openJson) { $parsed = $openJson | ConvertFrom-Json; $open = @($parsed).Count }
+$refusal = Get-MergeGateRefusal $contexts $open $head
+if ($refusal) { Write-Host "PR #$Pr not queued: $refusal" -ForegroundColor Yellow; exit 1 }
+
 # never --admin: the protection of main applies to everyone
-Invoke-Checked 'gh pr merge' { gh pr merge $Pr --squash --auto -R "$owner/$name" }
+Invoke-Checked 'gh pr merge' { gh pr merge $Pr --squash --auto --match-head-commit $head -R "$owner/$name" }
 Write-Host "PR #$Pr waiting to merge (CI of the PR, then merge queue)…"
 
 $deadline = (Get-Date).AddMinutes($TimeoutMinutes)
@@ -63,6 +84,11 @@ while ((Get-Date) -lt $deadline) {
     Start-Sleep -Seconds 30
     $s = Get-PrState
     if (-not $s) { continue }
+    if ($s.state -eq 'OPEN' -and $s.headRefOid -and $s.headRefOid -ne $head) {
+        gh pr merge $Pr --disable-auto -R "$owner/$name" 2>$null | Out-Null
+        Write-Host "PR #$Pr got a new push while waiting: auto-merge turned off. Wait for CodeRabbit's review of the new head, then run this again." -ForegroundColor Yellow
+        exit 1
+    }
     if ($s.mergeQueueEntry -and -not $waiting) {
         Write-Host "In the queue: tests on the code combined with the latest main…"
         $waiting = $true

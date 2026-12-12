@@ -176,7 +176,10 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   fix or the reason to leave it, and talk with it until CodeRabbit
   resolves the thread itself (`./scripts/review-threads.ps1 -Pr <n>` lists
   the open ones, `-Reply` answers one). They never close its threads
-  themselves; if it holds to a finding they think wrong, they ask you. On
+  themselves; if it holds to a finding they think wrong, they ask you.
+  `merge-pr.ps1` queues a PR only once CodeRabbit has reviewed its last
+  push and no thread is open; a PR opened before CodeRabbit came needs a
+  comment `@coderabbitai review` first. On
   an outside contributor's PR, the reviewer talks with it: only the
   organisation's members can. What they write in its threads teaches it
   for the next PRs, and so does what you write there ("not here,
