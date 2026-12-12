@@ -738,7 +738,18 @@ impl Editor {
                     .get(&self.poser.subject)
                     .filter(|_| self.poser.transform == 1)
                     .map(|s| s.base.matrices(rig, frame.model)[bone].w_axis.truncate());
-                if self.axis_sliders(ui, p, &mut value, base_point, &rig.canonical_names[bone]) {
+                // a joint switched off (in the full window, or by a pose
+                // file) keeps its values shown, not editable, as there
+                let posed = self.joint_posed(bone);
+                if !posed {
+                    ui.label(egui::RichText::new(aurora_i18n::tr!("poser-joint-off")).size(11.5).color(p.muted));
+                }
+                let edited = ui
+                    .add_enabled_ui(posed, |ui| {
+                        self.axis_sliders(ui, p, &mut value, base_point, &rig.canonical_names[bone])
+                    })
+                    .inner;
+                if edited {
                     self.apply_joint_value(rig, frame, bone, value);
                 }
                 // the full window's Position switch: the joint alone, or its

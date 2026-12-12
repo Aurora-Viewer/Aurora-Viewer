@@ -51,13 +51,50 @@ fn spine(name: &str) -> bool {
 /// spine here: a head position drag bends the neck, as a shoulder bends its
 /// collar, and the neck itself still moves directly. Runtime IK keeps its
 /// independent `default_root` policy in scene::ik.
-fn poser_root(rig: &Rig, bone: usize) -> usize {
+///
+/// Nor does a chain reach a joint switched off (`enabled`): that joint
+/// follows the animation, and a solve through it would rewrite the pose the
+/// user keeps for it, unseen until it is switched back on. The chain starts
+/// below it, and the joint right under it moves alone, as Firestorm never
+/// changes a joint it is not posing (`currentlyPosingJoint`,
+/// indra/newview/fsfloaterposer.cpp).
+fn poser_root(rig: &Rig, bone: usize, enabled: &[bool]) -> usize {
     let parent = rig.parent[bone].unwrap_or(bone);
     if spine(&rig.canonical_names[parent]) {
         return bone;
     }
     let root = ik::default_root(rig, bone);
-    if spine(&rig.canonical_names[root]) { parent } else { root }
+    let root = if spine(&rig.canonical_names[root]) { parent } else { root };
+    let mut start = bone;
+    let mut at = rig.parent[bone];
+    while start != root
+        && let Some(joint) = at
+    {
+        if !enabled.get(joint).copied().unwrap_or(true) {
+            break;
+        }
+        start = joint;
+        at = rig.parent[joint];
+    }
+    start
+}
+/// The rotation of a joint matrix whose scale is known, signs included
+/// (`Rig::world_with` builds it as translation × rotation × scale). A
+/// shape slider can leave a joint a negative scale on one axis, and a
+/// matrix alone does not tell which: glam's decomposition puts the sign on
+/// X and turns the rotation half a turn when another axis is the mirrored
+/// one.
+pub(super) fn signed_rotation(m: Mat4, scale: Vec3) -> Option<Quat> {
+    if !scale.is_finite() || scale.abs().min_element() < 1e-5 {
+        return None;
+    }
+    let axes = glam::Mat3::from_cols(
+        m.x_axis.truncate() / scale.x,
+        m.y_axis.truncate() / scale.y,
+        m.z_axis.truncate() / scale.z,
+    );
+    let q = Quat::from_mat3(&axes).normalize();
+    q.is_finite().then_some(q)
 }
 impl SubjectPose {
     pub(super) fn resolved(&self, rig: &Rig, model: Mat4) -> LocalPose {
@@ -82,7 +119,82 @@ impl SubjectPose {
         }
         pose
     }
+    /// The pose as it is drawn (`Pose::matrices_with_animation`): resolved,
+    /// with the joints switched off in the channels the animation gave them,
+    /// read back from the drawn skeleton (`live_channels`). An edit of a
+    /// joint below one of them starts from this pose, so that it lands where
+    /// the joint shows and is drawn there again.
+    pub(super) fn drawn(&self, rig: &Rig, frame: &Frame) -> LocalPose {
+        let mut pose = self.resolved(rig, frame.model);
+        if self.enabled.iter().all(|on| *on) {
+            return pose;
+        }
+        if let Some(live) = self.live_channels(rig, frame) {
+            for bone in (0..rig.len()).filter(|b| !self.enabled[*b]) {
+                pose.rotations[bone] = live.rotations[bone];
+                pose.positions[bone] = live.positions[bone];
+            }
+        }
+        pose
+    }
+    /// The local channels the drawn skeleton (`frame.joints`) was built
+    /// with: the inverse of `Rig::world_with` with this pose's own scales,
+    /// whose signs are known. A shape slider can leave a joint a negative
+    /// scale, and a matrix alone does not say which axis is mirrored
+    /// (`authoring::local_pose` guesses the reading nearest the rest pose,
+    /// which an animated joint far from rest can defeat).
+    fn live_channels(&self, rig: &Rig, frame: &Frame) -> Option<LocalPose> {
+        let n = rig.len();
+        if frame.joints.len() != n || self.scales.len() != n {
+            return None;
+        }
+        let inverse = frame.model.inverse();
+        let mut world = Vec::with_capacity(n);
+        for (joint, scale) in frame.joints.iter().zip(&self.scales) {
+            let m = inverse * *joint;
+            let q = signed_rotation(m, *scale)?;
+            let p = m.w_axis.truncate();
+            if !p.is_finite() {
+                return None;
+            }
+            world.push((q, p));
+        }
+        let mut pose = LocalPose {
+            rotations: vec![Quat::IDENTITY; n],
+            positions: vec![Vec3::ZERO; n],
+        };
+        for bone in 0..n {
+            let (q, p) = world[bone];
+            let (parent_q, parent_p, parent_scale) = match rig.parent[bone] {
+                Some(parent) => (world[parent].0, world[parent].1, self.scales[parent]),
+                None => (Quat::IDENTITY, Vec3::ZERO, rig.parent_scale[bone]),
+            };
+            if parent_scale.abs().min_element() < 1e-5 {
+                return None;
+            }
+            pose.rotations[bone] = (parent_q.inverse() * q).normalize();
+            pose.positions[bone] = parent_q.inverse() * (p - parent_p) / parent_scale;
+        }
+        Some(pose)
+    }
+    /// The joints' places as drawn (`drawn`), without the avatar's model.
+    pub(super) fn drawn_matrices(&self, rig: &Rig, frame: &Frame) -> Vec<Mat4> {
+        let pose = self.drawn(rig, frame);
+        rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &self.scales)
+    }
+    /// Put back the stored channels of the joints switched off, after an
+    /// edit worked on the drawn pose (`drawn`): an edit never changes them.
+    pub(super) fn keep_switched_off(&mut self, stored: &Self) {
+        for bone in (0..self.enabled.len()).filter(|b| !self.enabled[*b]) {
+            self.rotations[bone] = stored.rotations[bone];
+            self.positions[bone] = stored.positions[bone];
+        }
+    }
     pub(super) fn move_joint(&mut self, rig: &Rig, bone: usize, position: Vec3, only: bool) -> bool {
+        // a joint left to the animation is not moved (see `poser_root`)
+        if !self.enabled.get(bone).copied().unwrap_or(true) {
+            return false;
+        }
         let mut pose = LocalPose {
             rotations: self.rotations.clone(),
             positions: self.positions.clone(),
@@ -93,7 +205,7 @@ impl SubjectPose {
             // this joint directly, without solving an IK chain.
             (bone, Mode::Direct)
         } else {
-            let root = poser_root(rig, bone);
+            let root = poser_root(rig, bone, &self.enabled);
             let mode = if rig.parent[bone].is_none() || root == bone {
                 Mode::Direct
             } else {
@@ -101,18 +213,50 @@ impl SubjectPose {
             };
             (root, mode)
         };
-        if !solve(rig, &mut pose, &self.scales, bone, position, None, root, mode) {
+        if mode == Mode::Direct {
+            // a direct move only translates, in its parent's frame composed
+            // from the local rotations as `Rig::world_with` builds it: the
+            // solver reads the frame back from a matrix, which rounds (Mirror
+            // would take that for a turn) and turns a parent a shape slider
+            // mirrors on Y or Z half a turn (the decomposition puts the sign
+            // on X)
+            let Some(local) = self.direct_position(rig, bone, position) else {
+                return false;
+            };
+            pose.positions[bone] = local;
+        } else if !solve(rig, &mut pose, &self.scales, bone, position, None, root, mode) {
             return false;
         }
-        if mode == Mode::Direct {
-            // a direct move only translates: the solver rebuilds the local
-            // rotation from world matrices, which rounds, and Mirror would
-            // take that rounding for a turn of this joint
-            pose.rotations[bone] = self.rotations[bone];
+        // the chain stops below a switched-off joint; the body assistance of
+        // a long limb must not reach one either
+        for joint in (0..self.enabled.len()).filter(|b| !self.enabled[*b]) {
+            pose.rotations[joint] = self.rotations[joint];
+            pose.positions[joint] = self.positions[joint];
         }
         self.rotations = pose.rotations;
         self.positions = pose.positions;
         true
+    }
+    /// The local position that puts `bone` at `position` (avatar frame)
+    /// without changing its parent: the inverse of `Rig::world_with` for
+    /// one joint.
+    fn direct_position(&self, rig: &Rig, bone: usize, position: Vec3) -> Option<Vec3> {
+        let (parent_q, parent_p, parent_scale) = match rig.parent[bone] {
+            Some(parent) => {
+                let q = std::iter::successors(Some(parent), |j| rig.parent[*j])
+                    .fold(Quat::IDENTITY, |below, j| (self.rotations[j] * below).normalize());
+                let p = rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales)[parent]
+                    .w_axis
+                    .truncate();
+                (q, p, self.scales[parent])
+            }
+            None => (Quat::IDENTITY, Vec3::ZERO, rig.parent_scale[bone]),
+        };
+        if parent_scale.abs().min_element() < 1e-5 || !position.is_finite() {
+            return None;
+        }
+        let local = parent_q.inverse() * (position - parent_p) / parent_scale;
+        local.is_finite().then_some(local)
     }
     fn move_joint_for_import(&mut self, rig: &Rig, bone: usize, position: Vec3) -> bool {
         let mut pose = LocalPose {

@@ -14636,6 +14636,10 @@ poser-flip = Inverser
 poser-symmetry-lr = Gauche → droite
 poser-symmetry-rl = Droite → gauche
 poser-world-lock = Bloquer / libérer dans le monde
+poser-joint-pose = Poser cette articulation
+poser-joint-pose-tip = Désactivez pour laisser l’animation actuelle déplacer cette articulation.
+poser-joint-off = Suit l’animation
+poser-world-lock-animation-tip = Une articulation épinglée sous une articulation animée peut se déplacer avec l’animation.
 poser-together = { $count ->
     [one] + { $count } articulation suit celle-ci
    *[other] + { $count } articulations suivent celle-ci

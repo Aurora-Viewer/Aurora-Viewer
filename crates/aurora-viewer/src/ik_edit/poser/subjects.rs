@@ -247,7 +247,7 @@ impl Editor {
     }
     pub(in crate::ik_edit) fn commit_poser_manipulation(&mut self, rig: &Rig, frame: &Frame, rotate: bool) -> bool {
         let Some(bone) = self.selected else { return false };
-        let followers = self.followers();
+        let followers = self.posed_followers();
         let selected = self.selected;
         let rotation = Quat::from_euler(
             EulerRot::ZYX,
@@ -262,17 +262,27 @@ impl Editor {
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
             return false;
         };
-        if !session.enabled {
+        // a joint switched off follows the animation and takes no edit, from
+        // either window or the world (Firestorm skips a joint it is not
+        // posing: `currentlyPosingJoint`, indra/newview/fsfloaterposer.cpp)
+        if !session.enabled || !session.pose.enabled[bone] {
             return true;
         }
-        let before = session.pose.resolved(rig, frame.model);
+        // the gizmo starts from the joint as drawn: under a switched-off
+        // parent that is the animation's, so the edit is turned back into
+        // local values in that same frame (`SubjectPose::drawn`)
+        let before = session.pose.drawn(rig, frame);
         let mut edited = (*session.pose).clone();
         edited.rotations.clone_from(&before.rotations);
         edited.positions.clone_from(&before.positions);
         edited.locks.remove(&bone);
         if rotate {
-            let matrices = rig.world_with(&before.rotations, Vec3::ZERO, &before.positions, &edited.scales);
-            let parent_q = rig.parent[bone].map_or(Quat::IDENTITY, |p| matrices[p].to_scale_rotation_translation().1);
+            // the parent's world rotation composed from the local ones, as
+            // `Rig::world_with` builds it: read back from its matrix, a
+            // parent a shape slider mirrors on Y or Z would come out half a
+            // turn off (the decomposition puts the sign on X)
+            let parent_q = std::iter::successors(rig.parent[bone], |j| rig.parent[*j])
+                .fold(Quat::IDENTITY, |below, j| (before.rotations[j] * below).normalize());
             edited.rotations[bone] = (parent_q.inverse() * rotation).normalize();
         } else if !edited.move_joint(rig, bone, self.position, move_joint_only) {
             return true;
@@ -305,9 +315,11 @@ impl Editor {
             let positions = edited.positions.clone();
             for (changed, position) in positions.into_iter().enumerate() {
                 if position != before.positions[changed]
+                    && edited.enabled[changed]
                     && let Some(other) = self.mirrors.counterpart(changed)
                     && Some(other) != selected
                     && !dragged[other]
+                    && edited.enabled[other]
                 {
                     edited.positions[other] =
                         session.base.positions[other] + crate::ik_edit::rig_controls::reflect(position - session.base.positions[changed]);
@@ -318,9 +330,11 @@ impl Editor {
             for (changed, rotation) in rotations.into_iter().enumerate() {
                 // a joint selected with the others takes their change, not a reflection
                 if rotation != before.rotations[changed]
+                    && edited.enabled[changed]
                     && let Some(other) = self.mirrors.counterpart(changed)
                     && Some(other) != selected
                     && !dragged[other]
+                    && edited.enabled[other]
                 {
                     edited.rotations[other] = data::mirrored(rig, rotation, changed, other);
                     edited.origin[other] = data::mirrored(rig, edited.origin[changed], changed, other);
@@ -329,6 +343,7 @@ impl Editor {
                 }
             }
         }
+        edited.keep_switched_off(&session.pose);
         if !self.poser.drag_checkpoint {
             session.checkpoint();
             self.poser.drag_checkpoint = true;

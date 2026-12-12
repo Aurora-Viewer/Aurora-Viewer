@@ -14631,6 +14631,10 @@ poser-flip = Flip
 poser-symmetry-lr = Left → right
 poser-symmetry-rl = Right → left
 poser-world-lock = Lock / unlock in-world
+poser-joint-pose = Pose this joint
+poser-joint-pose-tip = Turn off to let the current animation move this joint.
+poser-joint-off = Following animation
+poser-world-lock-animation-tip = A pin below a joint following animation can move with that animation.
 poser-together = { $count ->
     [one] + { $count } joint moves with it
    *[other] + { $count } joints move with it
