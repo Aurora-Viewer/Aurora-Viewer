@@ -137,9 +137,8 @@ pub enum Tiles {
 #[derive(Default)]
 pub struct PlainTree {
     open: HashSet<Uuid>,
-    restored: bool,
+    keep: OpenKeep,
     revision: u64,
-    saved: u64,
     key: Option<(u64, Uuid, bool, bool, u64, Tiles)>,
     tiles_mode: Tiles,
     /// The first rows, drawn as tiles; the list draws the rows after them.
@@ -495,18 +494,44 @@ impl PlainTree {
     /// The main window's open folders, kept with the layout like egui's
     /// collapsing states were: read once, written when they change.
     pub fn persist(&mut self, ctx: &egui::Context, id: egui::Id) {
-        if !self.restored {
-            self.restored = true;
-            if let Some(open) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
-                self.open.extend(open);
-                self.revision = self.revision.wrapping_add(1);
+        self.keep.sync(ctx, id, &mut self.open, &mut self.revision);
+    }
+}
+
+/// The open folders of the main window, shared by its two trees (this plain
+/// one and the Aurora style's folder column): each writes its changes to the
+/// layout under one id and picks up the other's, so a folder opened in one
+/// view is open in the other and after a restart (#6180). The Second Life
+/// viewer has one tree, so one state.
+#[derive(Default)]
+pub struct OpenKeep {
+    restored: bool,
+    saved: u64,
+    seen: u64,
+}
+
+impl OpenKeep {
+    pub fn sync(&mut self, ctx: &egui::Context, id: egui::Id, open: &mut HashSet<Uuid>, revision: &mut u64) {
+        let turn = id.with("turn");
+        let now = ctx.data_mut(|d| d.get_temp::<u64>(turn)).unwrap_or(0);
+        if !self.restored || (self.saved == *revision && now != self.seen) {
+            // first read, or the other tree wrote since: take its folders
+            if let Some(shared) = ctx.data_mut(|d| d.get_persisted::<HashSet<Uuid>>(id)) {
+                *open = shared;
+                *revision = revision.wrapping_add(1);
             }
-            self.saved = self.revision;
+            self.restored = true;
+            self.saved = *revision;
+            self.seen = now;
         }
-        if self.saved != self.revision {
-            self.saved = self.revision;
-            let open = self.open.clone();
-            ctx.data_mut(|d| d.insert_persisted(id, open));
+        if self.saved != *revision {
+            self.saved = *revision;
+            let shared = open.clone();
+            ctx.data_mut(|d| {
+                d.insert_persisted(id, shared);
+                d.insert_temp(turn, now.wrapping_add(1));
+            });
+            self.seen = now.wrapping_add(1);
         }
     }
 }

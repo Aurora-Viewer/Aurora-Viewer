@@ -6,6 +6,9 @@
 //   newview/llmoveview.h
 //     Copyright (C) 2010-2020, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   [Second Life viewer] newview/lltoolmgr.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -23,6 +26,11 @@ use aurora_net::{NetCommand, control};
 
 impl App {
     pub(super) fn controls_window(&mut self, ctx: &egui::Context, p: &Palette) {
+        let build = build_state(&self.build);
+        if object_view_ends(self.object_view_build, build) {
+            self.object_view = false;
+        }
+        self.object_view_build = build;
         self.joystick_status(ctx, p);
         self.controls_demo();
         let flight = self.snapshots.ui.free;
@@ -391,6 +399,30 @@ impl App {
     }
 }
 
+/// What of the build tools ends the object view: whether they are open,
+/// their tool, and the Edit tool's Move / Rotate / Stretch / Select face /
+/// Align radio. The Ctrl and Ctrl+Shift overrides are left out: they are
+/// LLToolMgr::getOverrideTool in the Second Life viewer, which does not go
+/// through setCurrentTool, so holding Ctrl keeps the object view.
+pub(super) type BuildState = (bool, crate::build::Tool, crate::build::EditMode);
+
+pub(super) fn build_state(build: &crate::build::BuildTool) -> BuildState {
+    (build.open, build.tool, build.edit_mode)
+}
+
+/// Opening the build tools, choosing another of their tools or another
+/// Edit radio, or closing them ends the object view: LLToolMgr::setCurrentTool
+/// drops the transient LLToolCamera that the Object view button set
+/// (indra/newview/lltoolmgr.cpp, llfloatercamera.cpp). The Edit radio gets
+/// there through LLFloaterTools::setEditTool and LLToolset::selectTool, and
+/// closing through LLFloaterTools::onClose, which sets the basic toolset (the
+/// Second Life viewer, Firestorm and Alchemy alike; llfloatertools.cpp). So
+/// the handles take the drag again (#6225). The object view turned on with
+/// the tools already open keeps the camera, as in the viewers.
+fn object_view_ends(last: BuildState, now: BuildState) -> bool {
+    (last.0 || now.0) && last != now
+}
+
 /// AURORA_DEMO_CONTROLS=compact | compact-move | compact-move-back |
 /// compact-close | classic-compact | movement-compact: the run keeps its own compact forms
 /// (`DemoCompact`), whatever the saved choices; `Some(true)` when the camera
@@ -511,6 +543,41 @@ mod tests {
                 movement: true
             },
             "the title button again"
+        );
+    }
+
+    #[test]
+    fn the_object_view_ends_when_the_build_tools_open_or_change_tool() {
+        use super::object_view_ends;
+        use crate::build::{EditMode::*, Tool};
+        assert!(
+            object_view_ends((false, Tool::Edit, Move), (true, Tool::Edit, Move)),
+            "the tools open"
+        );
+        assert!(
+            object_view_ends((true, Tool::Edit, Move), (true, Tool::Focus, Move)),
+            "another tool"
+        );
+        assert!(
+            object_view_ends((true, Tool::Edit, Move), (true, Tool::Edit, Rotate)),
+            "Move to Rotate"
+        );
+        assert!(
+            object_view_ends((true, Tool::Edit, Stretch), (true, Tool::Edit, Face)),
+            "Stretch to Select face"
+        );
+        assert!(
+            !object_view_ends((true, Tool::Edit, Move), (true, Tool::Edit, Move)),
+            "nothing changed"
+        );
+        assert!(
+            object_view_ends((true, Tool::Edit, Move), (false, Tool::Edit, Move)),
+            "the tools close"
+        );
+        assert!(!object_view_ends((false, Tool::Edit, Move), (false, Tool::Edit, Move)), "closed");
+        assert!(
+            !object_view_ends((false, Tool::Edit, Move), (false, Tool::Focus, Move)),
+            "closed, its tool changed"
         );
     }
 }
