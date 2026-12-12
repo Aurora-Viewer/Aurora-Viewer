@@ -621,6 +621,10 @@ pub struct Land {
     /// "Buy Land" asked for the selection (LLViewerParcelMgr::startBuyLand),
     /// true for the active group; the app opens the window.
     pub buy_request: Option<bool>,
+    /// The Aurora About Land's staged changes, lent while its Manage page
+    /// draws: `update` and the experience lists go there instead of out
+    /// (`land_stage.rs`).
+    pub capture: Option<super::land_stage::Stage>,
     out: Vec<NetCommand>,
 }
 
@@ -1113,8 +1117,25 @@ impl Land {
         let Some(p) = sel.parcel.as_mut() else {
             return;
         };
+        if let Some(stage) = self.capture.as_mut() {
+            stage.follow(Some((sel.handle, p.local_id)));
+            stage.update(p, f);
+            return;
+        }
         let mut u = ParcelUpdate::from_parcel(p);
         f(&mut u);
+        self.send_update(u);
+    }
+
+    /// Send `u` for the selected parcel and show it until the simulator
+    /// answers.
+    fn send_update(&mut self, u: ParcelUpdate) {
+        let Some(sel) = self.sel.as_mut() else {
+            return;
+        };
+        let Some(p) = sel.parcel.as_mut() else {
+            return;
+        };
         apply_update(Arc::make_mut(p), &u);
         sel.revision += 1;
         // a refresh on its way was asked before this change, and the next
@@ -1133,6 +1154,20 @@ impl Land {
         let Some(sel) = self.sel.as_ref() else {
             return;
         };
+        // the experience lists wait for "Review and save" with the rest
+        // (the access and ban lists go at once, with their own undo)
+        let xp = which & (land::AL_ALLOW_EXPERIENCE | land::AL_BLOCK_EXPERIENCE);
+        if xp != 0
+            && let Some(stage) = self.capture.as_mut()
+        {
+            stage.follow(sel.parcel.as_ref().map(|p| (sel.handle, p.local_id)));
+            stage.lists |= xp;
+            let which = which & !xp;
+            if which != 0 {
+                self.send_lists(which);
+            }
+            return;
+        }
         let Some(local_id) = sel.local_id() else {
             return;
         };
@@ -1153,6 +1188,80 @@ impl Land {
                     entries,
                 });
             }
+        }
+    }
+
+    /// Send the staged changes of `stage` ("Review and save"): one
+    /// ParcelPropertiesUpdate built from the parcel as it is now with the
+    /// staged fields and bits, then auto return, the day and the experience
+    /// lists. The undo of what was sent, or None when the selection is
+    /// another parcel.
+    pub fn save_stage(&mut self, stage: &super::land_stage::Stage) -> Option<super::land_stage::Stage> {
+        let sel = self.sel.as_ref()?;
+        let real = sel.parcel.clone()?;
+        if stage.target != Some((sel.handle, real.local_id)) {
+            return None;
+        }
+        let undo = stage.inverse(&real);
+        if stage.fields != 0 || stage.bits != 0 {
+            self.send_update(stage.apply(&ParcelUpdate::from_parcel(&real)));
+        }
+        if let Some((_, minutes)) = stage.clean_time {
+            self.parcel_command(|handle, local_id| LandCommand::SetOtherCleanTime { handle, local_id, minutes });
+            if let Some(p) = self.sel.as_mut().and_then(|s| s.parcel.as_mut()) {
+                Arc::make_mut(p).other_clean_time = minutes;
+            }
+        }
+        if let Some((_, (length_h, offset_h))) = stage.day {
+            // commitDayLenOffsetChanges
+            let length = (length_h * 3600.0) as i32;
+            let mut offset = (offset_h * 3600.0) as i32;
+            if offset <= 0 {
+                offset += 24 * 3600;
+            }
+            self.environment(|local_id| LandCommand::EnvironmentUpdate {
+                local_id,
+                day_length: length,
+                day_offset: offset,
+            });
+        }
+        if stage.lists != 0 {
+            if stage.restore_lists
+                && let Some((allowed, blocked)) = stage.experiences.clone()
+                && let Some(sel) = self.sel.as_mut()
+            {
+                sel.allowed_experiences = allowed;
+                sel.blocked_experiences = blocked;
+                sel.revision += 1;
+            }
+            self.send_lists(stage.lists);
+        }
+        Some(undo)
+    }
+
+    /// Lend the Aurora About Land's stage while its Manage page draws
+    /// (`capture`). The stage follows the selection, and keeps the
+    /// experience lists as they are until one of them changes, to put them
+    /// back on "Discard".
+    pub fn lend_stage(&mut self, mut stage: super::land_stage::Stage) {
+        let sel = self.sel.as_ref();
+        stage.follow(sel.and_then(|s| s.parcel.as_ref().map(|p| (s.handle, p.local_id))));
+        if stage.lists == 0 {
+            stage.experiences = sel.map(|s| (s.allowed_experiences.clone(), s.blocked_experiences.clone()));
+        }
+        self.capture = Some(stage);
+    }
+
+    /// Drop the staged changes: the experience lists go back to what they
+    /// were (the other changes never left the stage).
+    pub fn discard_stage(&mut self, stage: &super::land_stage::Stage) {
+        if let Some((allowed, blocked)) = stage.experiences.clone()
+            && let Some(sel) = self.sel.as_mut()
+            && sel.parcel.as_ref().map(|p| (sel.handle, p.local_id)) == stage.target
+        {
+            sel.allowed_experiences = allowed;
+            sel.blocked_experiences = blocked;
+            sel.revision += 1;
         }
     }
 

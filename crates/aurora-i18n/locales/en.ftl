@@ -12294,7 +12294,6 @@ ui-land-mod-objects-over-capacity = { $count ->
     }
 ui-land-overview-tab = Overview
 ui-land-overview-manage-tab = Manage
-ui-land-overview-people-tab = People and objects
 ui-land-overview-change-picture = Change image
 ui-land-overview-public-land = Public land
 ui-land-overview-group-owner = Owned by the group
@@ -12346,7 +12345,6 @@ ui-land-overview-info = Info
 ui-land-overview-estate = Estate
 ui-land-overview-in-search = In search
 ui-land-overview-traffic = Traffic
-ui-land-overview-sale = Sale
 ui-land-overview-land-id = Parcel UUID
 ui-land-overview-media = Media
 ui-land-overview-none = None
@@ -12416,6 +12414,291 @@ ui-land-foot-buy-land = Buy Land
 ui-land-foot-manage = Manage this land
 ui-land-overview-read-more = More
 ui-land-read-description = Description
+ui-land-m-a-picture = A picture is set
+ui-land-m-no-picture = No picture
+ui-land-m-access-all = Everyone
+ui-land-m-access-all-sub = Anyone can come in, except banned residents.
+ui-land-m-access-group = Members of { $group }
+ui-land-m-access-group-none = Group members (no group set)
+ui-land-m-access-group-sub = { $n ->
+    [one] Plus { $n } person on the allowed list
+   *[other] Plus { $n } people on the allowed list
+    }
+ui-land-m-access-list = Only the allowed list
+ui-land-m-people = { $n ->
+    [one] { $n } person
+   *[other] { $n } people
+    }
+ui-land-m-av-sounds-all = Everyone’s gestures and attachments can play sounds here.
+ui-land-m-av-sounds-group = Only group members’ gestures and attachments can play sounds here.
+ui-land-m-av-sounds-none = Gestures and attachments play no sounds here.
+ui-land-m-available = { $n } available
+ui-land-m-build-all = Anyone can rez objects here.
+ui-land-m-build-group = Only group members can rez objects here.
+ui-land-m-build-you = Only you can rez objects here.
+ui-land-m-entry-all = Objects from other parcels can enter.
+ui-land-m-entry-group = Only group members’ objects can enter from other parcels.
+ui-land-m-entry-you = Objects from other parcels can’t enter.
+ui-land-m-scripts-all = Anyone’s scripts run here.
+ui-land-m-scripts-group = Only group members’ scripts run here.
+ui-land-m-scripts-here = Scripts on this land
+ui-land-m-scripts-here-says = See which scripts use the most memory and time.
+ui-land-m-scripts-you = Only your scripts run here.
+ui-land-m-buy-group-says = Buy this parcel for one of your groups.
+ui-land-m-cap-allow = Who can
+ui-land-m-cap-auto-return = Auto return
+ui-land-m-cap-border = At the border
+ui-land-m-cap-cannot-undo = Can’t be undone
+ui-land-m-cap-damage = Safety
+ui-land-m-cap-day = Day cycle
+ui-land-m-cap-impact = Land impact
+ui-land-m-cap-lists = Lists
+ui-land-m-cap-media = Media
+ui-land-m-cap-music = Music
+ui-land-m-cap-on-land = On this land
+ui-land-m-cap-owner = Owner · { $owner } · since { $date }
+ui-land-m-cap-owner-only = Owner · { $owner }
+ui-land-m-cap-owners = Object owners
+ui-land-m-cap-search = Search
+ui-land-m-cap-sell = Sale
+ui-land-m-cap-who-may = Visitors must
+ui-land-m-cap-xp-allowed = Allowed experiences
+ui-land-m-cap-xp-blocked = Blocked experiences
+ui-land-m-category = Category
+ui-land-m-category-says = Where the parcel is listed in Search.
+ui-land-m-count-of = { $n } of { $max } characters
+ui-land-m-day-cycle = Day cycle
+ui-land-m-day-words = { $length } h day, offset { $offset } h
+ui-land-m-days = { $n ->
+    [one] { $n } day
+   *[other] { $n } days
+    }
+ui-land-m-hours = { $n ->
+    [one] { $n } hour
+   *[other] { $n } hours
+    }
+ui-land-m-minutes = { $n ->
+    [one] { $n } minute
+   *[other] { $n } minutes
+    }
+ui-land-m-deed-abandon = Deed or abandon
+ui-land-m-deed-abandon-says = Give the parcel to its group, or back to the region. Neither can be undone.
+ui-land-m-discard = Discard
+ui-land-m-discard-close = Discard and close
+ui-land-m-edit-sale = Edit sale
+ui-land-m-empty = Empty
+ui-land-m-env-custom-sub = A day of its own, edited here.
+ui-land-m-env-info = Environment changes are sent when you save.
+ui-land-m-env-inventory-sub = A day cycle from your inventory.
+ui-land-m-env-region-sub = The region’s sky and water.
+ui-land-m-find-access = access entry allow ban age payment visitors
+ui-land-m-find-passes = pass passes ticket price hours
+ui-land-m-find-teleport = teleport tp landing arrival routing
+ui-land-m-find-objects = rez objects prims build return autoreturn litter
+ui-land-m-find-damage = damage safe push combat health
+ui-land-m-find-search = search directory listing find category rating maturity
+ui-land-m-find-sound = sound audio music stream voice gestures
+ui-land-m-find-media = media video web url texture moap
+ui-land-m-find-sale = sale sell buy price deed
+ui-land-m-find-hint = Find a setting (Ctrl+F)
+ui-land-m-find-none = No setting matches.
+ui-land-m-fix-auto-return = Return after { $time }
+ui-land-m-fix-terrain = Only you
+ui-land-m-fly-on = Everyone can fly here.
+ui-land-m-fly-off = Only you can fly here.
+ui-land-m-foot-changes = { $n ->
+    [one] { $n } unsaved change
+   *[other] { $n } unsaved changes
+    }
+ui-land-m-foot-locked = Nothing can be changed here.
+ui-land-m-foot-quiet = Nothing changes on the land until you press Review and save.
+ui-land-m-foot-saved = Saved
+ui-land-m-for-sale = For sale
+ui-land-m-forget-stream = Forget
+ui-land-m-group-says = Its members get the group choices below.
+ui-land-m-impact-n = { $n } land impact
+ui-land-m-in-search = Show in Search
+ui-land-m-keep-editing = Keep editing
+ui-land-m-keep-old = Keep old
+ui-land-m-lede-access-all = Anyone can come in, except banned residents.
+ui-land-m-lede-access-group = Members of { $group } can come in, plus { $n ->
+    [one] { $n } person
+   *[other] { $n } people
+    } on the allowed list.
+ui-land-m-lede-access-list = { $n ->
+    [one] Only the { $n } person on the allowed list can come in.
+   *[other] Only the { $n } people on the allowed list can come in.
+    }
+ui-land-m-lede-arrive-point = Visitors arrive at the landing point.
+ui-land-m-lede-arrive-anywhere = Visitors can arrive anywhere.
+ui-land-m-lede-arrive-blocked = Teleports here are blocked.
+ui-land-m-lede-damage = Avatars can be hurt and pushed.
+ui-land-m-lede-damage-no-push = Avatars can be hurt, but not pushed.
+ui-land-m-lede-safe = It’s safe, but avatars can be pushed.
+ui-land-m-lede-safe-no-push = It’s safe and no one can push.
+ui-land-m-lede-env-own = { $name } has its own day cycle.
+ui-land-m-lede-env-region = { $name } follows the region’s sky.
+ui-land-m-lede-everyone-can = Everyone can { $list }.
+ui-land-m-lede-group-can = Members of { $group } can { $list }.
+ui-land-m-lede-only-you-can = Only you can { $list }.
+ui-land-m-lede-experiences = Allowed: { $allowed }. Blocked: { $blocked }.
+ui-land-m-lede-general = { $name } is listed in Search under { $category }, rated { $rating }.
+ui-land-m-lede-general-hidden = { $name } isn’t listed in Search.
+ui-land-m-lede-impact = { $used } of { $capacity } land impact used.
+ui-land-m-lede-music = Music plays from a stream.
+ui-land-m-lede-no-music = No music stream is set.
+ui-land-m-lede-not-for-sale = The parcel isn’t for sale.
+ui-land-m-lede-return-after = Other residents’ objects go home after { $time }.
+ui-land-m-lede-return-never = Other residents’ objects stay until they are returned by hand.
+ui-land-m-lede-voice-on = Voice is on.
+ui-land-m-lede-voice-parcel = Voice stays on this parcel.
+ui-land-m-lede-voice-off = Voice is off.
+ui-land-m-list-allow = Allowed
+ui-land-m-list-allow-sub = Can always come in.
+ui-land-m-list-ban = Banned
+ui-land-m-list-ban-sub = Can never come in.
+ui-land-m-list-sep = { ", " }
+ui-land-m-list-and = { " and " }
+ui-land-m-manage = Manage
+ui-land-m-media-desc = Media description
+ui-land-m-media-none = No media is set.
+ui-land-m-media-url = Media URL
+ui-land-m-music-says = Plays for everyone on the parcel.
+ui-land-m-music-url = Music stream
+ui-land-m-name = Name
+ui-land-m-no-group-choice = This setting has no group choice.
+ui-land-m-no-group-set = The parcel has no group.
+ui-land-m-no-one = No one
+ui-land-m-of-max = of { $max }
+ui-land-m-only-you = Only you
+ui-land-m-out-of = of { $max }
+ui-land-m-owned-by-owner = Owner
+ui-land-m-set-to-group = Group
+ui-land-m-owned-by-others = Others
+ui-land-m-selected = Selected
+ui-land-m-parcel-only = Parcel only
+ui-land-m-pass-price = Price
+ui-land-m-pass-for = for
+ui-land-m-pass-to = Sold to
+ui-land-m-pass-words = L${ $price } for { $hours } h
+ui-land-m-passes-on = Visitors not on the list can buy a pass to come in.
+ui-land-m-passes-off = Visitors not on the list can’t buy a pass.
+ui-land-m-payment-says = Only residents with payment info on file can come in.
+ui-land-m-put-back = Put back
+ui-land-m-put-back-all = Put back all
+ui-land-m-rating = Rating
+ui-land-m-rating-says = Mark the parcel as Moderate in Search.
+ui-land-m-rating-region = Set by the region’s rating.
+ui-land-m-reclaim-says = Take the parcel back for the region owner.
+ui-land-m-recommended = { $value } (recommended)
+ui-land-m-remove = Remove
+ui-land-m-return = Return
+ui-land-m-return-after = Return after
+ui-land-m-return-on = Other residents’ objects go home after { $time }.
+ui-land-m-return-off = Other residents’ objects stay until you return them.
+ui-land-m-review-and-save = Review and save
+ui-land-m-review-caption = Review changes
+ui-land-m-review-tip = See every change before it is sent.
+ui-land-m-review-title = { $n ->
+    [one] { $n } change to { $name }
+   *[other] { $n } changes to { $name }
+    }
+ui-land-m-review-was = Was: { $value }
+ui-land-m-risk-access = Anyone who isn’t banned can now come in.
+ui-land-m-risk-auto-return = Under 15 minutes, visitors’ objects can be returned while they still use them.
+ui-land-m-risk-build = Anyone can now rez objects here.
+ui-land-m-risk-damage = Avatars can now be hurt here.
+ui-land-m-risk-sale-anyone = Anyone can buy this parcel for L${ $price }.
+ui-land-m-risk-sale-buyer = { $who } can buy this parcel for L${ $price }.
+ui-land-m-risk-sale-objects = The objects on it are sold with it.
+ui-land-m-risk-scripts = Anyone’s scripts can now run here.
+ui-land-m-risk-search = Listing in Search costs L${ $fee } a week.
+ui-land-m-risk-terrain = Anyone can now reshape the terrain.
+ui-land-m-routing-point = Visitors always arrive at the landing point.
+ui-land-m-routing-anywhere = Visitors arrive where they teleport to.
+ui-land-m-routing-blocked = Visitors can’t teleport in.
+ui-land-m-safe-on = No one can be hurt here.
+ui-land-m-safe-off = Avatars can be hurt here.
+ui-land-m-sale-words = L${ $price } to { $who }
+ui-land-m-save-n = { $n ->
+    [one] Save { $n } change
+   *[other] Save { $n } changes
+    }
+ui-land-m-save-stream = Save stream
+ui-land-m-saved-streams = Saved:
+ui-land-m-search-preview = In Search
+ui-land-m-sec-general = General
+ui-land-m-sec-access = Access
+ui-land-m-sec-options = Options
+ui-land-m-sec-objects = Objects
+ui-land-m-sec-media = Sound and media
+ui-land-m-sec-environment = Environment
+ui-land-m-sec-ownership = Ownership
+ui-land-m-see-says = Avatars on other parcels can see and chat with avatars here.
+ui-land-m-sell-passes = Sell passes
+ui-land-m-set = Set
+ui-land-m-sound-local-on = Gesture and object sounds stay on this parcel.
+ui-land-m-sound-local-off = Gesture and object sounds carry beyond this parcel.
+ui-land-m-state-auto-return = Return after { $time }
+ui-land-m-state-auto-return-off = No auto return
+ui-land-m-state-for-sale = For sale, L${ $price }
+ui-land-m-state-in-search = In Search · { $category }
+ui-land-m-state-not-in-search = Not in Search
+ui-land-m-state-music = Music
+ui-land-m-state-options = { $n ->
+    [0] Nothing open to everyone
+   *[other] { $n } of 5 open to everyone
+    }
+ui-land-m-state-own-day = Own day cycle
+ui-land-m-state-voice-on = Voice on
+ui-land-m-state-voice-off = Voice off
+ui-land-m-teleport = Go there
+ui-land-m-terrain-on = Anyone can edit the terrain.
+ui-land-m-terrain-off = Only you can edit the terrain.
+ui-land-m-type-name = Type “{ $name }” to confirm.
+ui-land-m-undo = Undo
+ui-land-m-unit-minutes = minutes
+ui-land-m-unit-hours = hours
+ui-land-m-verb-fly = fly
+ui-land-m-verb-build = build
+ui-land-m-verb-entry = bring objects in
+ui-land-m-verb-scripts = run scripts
+ui-land-m-verb-terrain = edit terrain
+ui-land-m-voice = Voice
+ui-land-m-voice-on = Avatars can talk in voice here.
+ui-land-m-voice-parcel = Voice is heard only on this parcel.
+ui-land-m-voice-off = Voice is off here.
+ui-land-m-was = was { $value }
+ui-land-m-who-comes-in = Who comes in
+ui-land-m-worth-a-look = Worth a look
+ui-land-m-worth-a-look-short = Worth a look
+ui-land-m-worth-build = Anyone can build and nothing is returned, so litter can pile up.
+ui-land-m-worth-terrain = Anyone can reshape the terrain.
+ui-land-m-xp-allow = Allow
+ui-land-m-xp-block = Block
+ui-land-m-xp-info = Experience changes are sent when you save.
+ui-land-manage-impact-region = Region: { $used } of { $max }
+ui-land-p-sent = Bans and list changes are sent right away. Each one can be undone.
+ui-land-people-tab = People
+ui-land-p-did-ban = { $name } is banned.
+ui-land-p-did-allow = { $name } is always allowed.
+ui-land-p-did-remove = { $count ->
+    [one] { $count } resident taken off the list.
+   *[other] { $count } residents taken off the list.
+    }
+ui-land-p-ban-hint = Name to ban, then Enter
+ui-land-p-allow-hint = Name to allow, then Enter
+ui-land-p-dur-hour = 1 hour
+ui-land-p-dur-day = 1 day
+ui-land-p-dur-week = 1 week
+ui-land-p-change-duration = Change duration
+ui-land-p-resident = Resident
+ui-land-p-expires = Lasts
+ui-land-p-remove-tip = Take off the list
+ui-land-p-duration-tip = Change how long the ban lasts
+ui-land-p-searching = Searching…
+ui-land-p-type-more = Type 3 letters or more to search by name.
+ui-land-p-nobody = No resident by that name.
 region-title = Region / Estate
 region-help = The region you are in and its estate: rules, simulator health, covenant.
 region-people-tab = People
@@ -12892,24 +13175,14 @@ region-grid-position = Position
 region-server = Server
 region-experiences-value = { $trusted } trusted · { $allowed } allowed
 ui-land-manage-access = Who can come
-ui-land-manage-rules = What visitors can do
-ui-land-manage-objects = Objects and prims
-ui-land-manage-visibility = Visibility and search
-ui-land-manage-media = Media and sound
-ui-land-manage-environment = Environment
 ui-land-manage-experiences = Experiences
-ui-land-manage-sale = Sale and ownership
 ui-land-manage-build = Build
 ui-land-manage-group = Group
 ui-land-manage-apparent-time = Apparent time of day
-ui-land-manage-home-page = Home page
 ui-land-manage-replace-texture = Replaced texture
 ui-land-manage-avatar-sounds = Avatar sounds
 ui-land-manage-size = Size
 ui-land-manage-type = Type
-ui-land-manage-xp-allowed = Allowed experiences
-ui-land-manage-xp-blocked = Blocked experiences
-ui-land-manage-sold-to = to { $who }
 ui-land-scripts-parcel-tab = This land
 ui-land-scripts-mine-tab = My attachments
 ui-land-scripts-waiting = Loading script information…
@@ -12935,7 +13208,6 @@ ui-land-scripts-attachments-search = Object name…
 ui-land-scripts-results = Objects: { $shown } / { $total }
 ui-land-scripts-sort-tip = Click to sort, then click again to reverse the order.
 ui-land-manage-choose = Choose…
-ui-land-manage-env-custom-tip = Choose “From inventory” to open the settings picker or “Custom” to open the day cycle editor for the parcel’s day cycle.
 ui-land-picker-experience-title = Choose an experience
 ui-land-picker-experience-hint = Experience name
 ui-land-picker-experience-rating = Up to
@@ -12963,62 +13235,30 @@ ui-land-manage-lock-public = You see the settings without being able to change t
 ui-land-manage-lock-group = You see the settings without being able to change them: only the officers of { $group } with the matching powers can.
 ui-land-manage-lock-owner = You see the settings without being able to change them: only the parcel owner can.
 ui-land-manage-missing-power = Read only: this needs the group power “{ $power }”.
-ui-land-manage-access-why = Choose who may enter. Without “Everyone”, red lines appear around the parcel for the others.
 ui-land-manage-access-estate = The estate does not let parcels restrict their access.
 ui-land-manage-set-by-estate = Required by the estate.
 ui-land-manage-see-in-region = See in Region / Estate ›
 ui-land-manage-age = Must be 18 or over
 ui-land-manage-age-desc = An estate setting too: the estate owner can require it.
 ui-land-manage-payment = Payment info on file
-ui-land-manage-group-enters = The group { $group } enters without restriction
-ui-land-manage-passes = Sell passes
-ui-land-manage-passes-desc = A pass gives temporary access to those who are not on the list.
 ui-land-manage-routing = Teleport routing
-ui-land-manage-routing-desc = Where those who teleport here arrive.
 ui-land-manage-landing-point = Landing point
-ui-land-manage-landing-point-at = ({ $position }), facing { $heading }°. You must be on the parcel to set it.
-ui-land-manage-landing-point-none = None. You must be on the parcel to set it.
 ui-land-manage-clear = Clear
-ui-land-manage-set-here = Set here
-ui-land-manage-lists-elsewhere = Access and ban lists: in “People and objects”
-ui-land-manage-rules-why = “Everyone” includes the group. The estate can impose some settings (damage, pushing).
-ui-land-manage-everyone-head = EVERYONE
-ui-land-manage-group-head = GROUP
 ui-land-manage-object-entry = Bring objects in
 ui-land-manage-run-scripts = Run scripts
-ui-land-manage-use-with-care = use with care
 ui-land-manage-safe = No damage (safe)
-ui-land-manage-safe-desc = Fights take no health here.
 ui-land-manage-push-desc = Other people’s scripts cannot push you.
 ui-land-manage-push-region = The region’s rules take precedence.
 ui-land-manage-see-avatars = See and talk from the neighboring parcels
-ui-land-manage-others = Others
-ui-land-manage-impact = Impact { $impact } / { $capacity } on the parcel · region { $used } / { $max }
-ui-land-manage-selected-sat = Selected or sat upon: { $count }
 ui-land-manage-auto-return = Auto-return other residents’ objects
-ui-land-manage-auto-return-desc = After this delay, objects left by non-members go back to their owner. 0 disables auto-return.
-ui-land-manage-return = Return objects
-ui-land-manage-return-desc = By category; one owner at a time in “People and objects”.
-ui-land-manage-return-others = Others’
-ui-land-manage-return-group = The group’s
-ui-land-manage-return-owner = The owner’s
 ui-land-manage-show-tip = Highlight these objects in the world.
 ui-land-people-show-tip = Highlight this owner’s objects in the world.
 ui-land-manage-search-desc = L${ $fee } a week. Category, rating, image and description are used for the results.
-ui-land-manage-category-rating = Category and rating
-ui-land-manage-visibility-advanced = Advanced: name, description, image (name and image also in the header)
-ui-land-manage-name = Name
 ui-land-manage-picture-desc = Shown in search and in the header.
-ui-land-manage-show = Show
-ui-land-manage-hide = Hide
-ui-land-manage-media-why = Music (URL, favorites), the parcel’s media (type, page, replaced texture, size, loop), gesture and object sounds, avatar sounds (everyone / group), voice (on, limited to the parcel), hide shared media.
-ui-land-manage-parcel-media = Parcel media
 ui-land-manage-env-region = The region’s
 ui-land-manage-env-inventory = From inventory
 ui-land-manage-env-custom = Custom
-ui-land-manage-environment-why = The sky, water and day cycle seen on the parcel.
 ui-land-manage-environment-advanced = Advanced: day length and offset, sky altitudes
-ui-land-manage-ground-water = Ground and water
 ui-land-manage-experiences-count = { $allowed ->
     [one] { $allowed } allowed
    *[other] { $allowed } allowed
@@ -13026,12 +13266,8 @@ ui-land-manage-experiences-count = { $allowed ->
     [one] { $blocked } blocked
    *[other] { $blocked } blocked
     }
-ui-land-manage-sale-why = Sell (price, to whom, with the objects), cancel a sale, choose the group, deed to the group and contribution, abandon, reclaim, script information.
-ui-land-manage-ownership = Ownership
-ui-land-manage-acquired-on = Acquired on { $date }
 ui-land-people-allowed = Always allowed
 ui-land-people-banned = Banned
-ui-land-people-ban = Ban
 ui-land-people-left = { $left } left
 ui-land-people-allowed-hint = They come in even when access is restricted.
 ui-land-people-banned-hint = Banned residents can neither enter nor fly over.
@@ -13040,7 +13276,6 @@ ui-land-people-selected = { $count ->
    *[other] { $count } selected
     }
 ui-land-people-remove = Remove
-ui-land-people-duration = Duration…
 ui-land-people-owners = Objects by owner
 ui-land-people-owners-count = { $objects ->
     [one] { $objects } object

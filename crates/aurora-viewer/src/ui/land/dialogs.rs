@@ -352,6 +352,12 @@ fn right_row<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
 }
 
 /// OK / Cancel (or Yes / No) at the bottom right; Some(true) for OK.
+/// The name typed before Deed or Abandon: the land's own, spaces and case
+/// aside. A land without a name takes none.
+fn typed_matches(typed: &str, name: &str) -> bool {
+    typed.trim().to_lowercase() == name.trim().to_lowercase()
+}
+
 fn buttons(ui: &mut egui::Ui, p: &Palette, ok: &str, cancel: &str, ok_enabled: bool) -> Option<bool> {
     let mut out = None;
     ui.add_space(6.0);
@@ -441,6 +447,43 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
                 None => open.then_some(Dialog::Confirm(c)),
             }
         }
+        // Deed and Abandon on the Aurora window: the land's name typed
+        // first, so a slip of the mouse cannot give the land away (stricter
+        // than the reference viewers' OK / Cancel)
+        Dialog::Typed { action, mut typed } => {
+            let Some(parcel) = parcel else {
+                return;
+            };
+            let text = question(&action, &parcel, world);
+            let name = parcel.name.trim().to_owned();
+            let mut answer = None;
+            let open = window(ctx, p, aurora_i18n::tr!("common-about-land"), 440.0, |ui| {
+                ui.add(egui::Label::new(RichText::new(&text).size(12.5).color(p.ink)).wrap());
+                ui.add_space(10.0);
+                ui.label(
+                    RichText::new(aurora_i18n::tr!("ui-land-m-type-name", name = name.clone()))
+                        .size(12.0)
+                        .color(p.muted),
+                );
+                ui.add_space(4.0);
+                super::super::widgets::text_field(ui, true, &mut typed, |b, _| {
+                    egui::TextEdit::singleline(b).desired_width(f32::INFINITY).hint_text(name.as_str())
+                });
+                let ok = match action {
+                    Confirm::Deed => aurora_i18n::tr!("common-deed"),
+                    _ => aurora_i18n::tr!("common-abandon-land"),
+                };
+                answer = buttons(ui, p, ok, aurora_i18n::tr!("common-cancel"), typed_matches(&typed, &name));
+            });
+            match answer {
+                Some(true) => {
+                    accept(action, &parcel, world);
+                    None
+                }
+                Some(false) => None,
+                None => open.then_some(Dialog::Typed { action, typed }),
+            }
+        }
         Dialog::GroupPicker => {
             let mut keep = true;
             let open = window(ctx, p, aurora_i18n::tr!("common-groups"), 300.0, |ui| {
@@ -500,7 +543,7 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
                             crate::ui::widgets::TextPolicy::Digits,
                         ),
                     );
-                    dim(ui, p, "heures");
+                    dim(ui, p, aurora_i18n::tr!("ui-land-m-unit-hours"));
                 });
                 answer = buttons(ui, p, aurora_i18n::tr!("common-ok"), aurora_i18n::tr!("common-cancel"), true);
             });

@@ -51,9 +51,12 @@ mod options;
 mod overview;
 mod people;
 mod scripts;
+mod sections;
+mod settings;
 mod sound;
 
 use aurora::Page;
+pub(crate) use aurora::band_image;
 pub(crate) use dialogs::{pick_row, settings_flags};
 pub(crate) use environment::day_hours;
 pub(crate) use overview::day;
@@ -283,6 +286,11 @@ enum Dialog {
     ExperiencePicker(dialogs::ExperiencePicker),
     /// LLFloaterSettingsPicker for the parcel's environment.
     EnvironmentPicker(dialogs::EnvironmentPicker),
+    /// Deed or Abandon from Manage: the land's name typed before OK.
+    Typed {
+        action: dialogs::Confirm,
+        typed: String,
+    },
 }
 
 /// Who the avatar picker is choosing for.
@@ -306,8 +314,30 @@ pub struct LandUi {
     /// The Aurora window's page; on "Manage" the section in view, the one
     /// to scroll to and the folded parts that are open.
     page: Page,
-    manage_nav: crate::ui::sheet::SectionScroll<manage::Section>,
-    manage_open: HashSet<manage::Section>,
+    /// Manage: the section shown, the search over every setting, and the
+    /// setting a search result went to (it glows for a moment).
+    manage_sec: manage::Section,
+    manage_find: String,
+    manage_flash: Option<(settings::Setting, f64)>,
+    /// Manage's changes, kept until "Review and save" (`world::land_stage`).
+    /// While Manage draws it is lent to `world.land.capture`.
+    stage: crate::world::land_stage::Stage,
+    /// "Put back" clicked on these settings this frame.
+    put_back: Vec<settings::Setting>,
+    /// "Put back" on the experiences: their lists as they were.
+    restore_experiences: bool,
+    /// The review sheet is open; it opened because the window was closing.
+    review: bool,
+    closing: bool,
+    /// The footer's and the review's decisions, carried out by `show`.
+    close_now: bool,
+    save_now: bool,
+    discard_now: bool,
+    /// The last save's undo and when it was saved; "Undo" was clicked.
+    undo: Option<(crate::world::land_stage::Stage, f64)>,
+    undo_now: bool,
+    /// Auto return typed in hours rather than minutes.
+    clean_hours: bool,
     /// The owner (or an officer) looks at the parcel as someone else would
     /// ("View as").
     view_as: Option<aurora::Preview>,
@@ -347,6 +377,15 @@ pub struct LandUi {
     owner_sort: Option<(usize, bool)>,
     access_sel: HashSet<Uuid>,
     ban_sel: HashSet<Uuid>,
+    /// People: what is typed in the ban and allow fields, the ban field's
+    /// duration (`people::DURATIONS`), the lit suggestion, when a field was
+    /// last typed in (its list, egui time) and the last change to undo.
+    ban_query: String,
+    allow_query: String,
+    ban_pick: usize,
+    people_hi: usize,
+    people_typed: (u32, f64),
+    list_undo: Option<people::ListUndo>,
     allowed_exp_sel: Option<Uuid>,
     blocked_exp_sel: Option<Uuid>,
     /// Day length / offset being dragged (hours), committed on release.
@@ -560,8 +599,7 @@ impl LandUi {
                 manage::Section::Experiences
             };
             self.page = Page::Manage;
-            self.manage_nav.go(section);
-            self.manage_open.insert(section);
+            self.manage_sec = section;
             self.dialog = Some(if env {
                 Dialog::EnvironmentPicker(dialogs::EnvironmentPicker {
                     track: None,
@@ -580,14 +618,13 @@ impl LandUi {
             "scripts" | "scripts-descending" | "scripts-name" | "scripts-owner" | "scripts-empty" | "scripts-attachments"
         ) {
             self.page = Page::Manage;
-            self.manage_nav.go(manage::Section::Sale);
-            self.manage_open.insert(manage::Section::Sale);
+            self.manage_sec = manage::Section::Objects;
             self.scripts.demo(&key);
             return;
         }
         if key == "show-objects" {
             self.page = Page::Manage;
-            self.manage_nav.go(manage::Section::Objects);
+            self.manage_sec = manage::Section::Objects;
             self.show_once = true;
             return;
         }
@@ -595,19 +632,19 @@ impl LandUi {
         // picture rows; the demo parcel then has a long description)
         if key == "visibility" {
             self.page = Page::Manage;
-            self.manage_nav.go(manage::Section::Visibility);
-            self.manage_open.insert(manage::Section::Visibility);
+            self.manage_sec = manage::Section::General;
             return;
         }
         if key == "owners" {
-            self.page = Page::People;
+            self.page = Page::Manage;
+            self.manage_sec = manage::Section::Objects;
             self.refresh_owners_once = true;
             self.scroll_to_owners = true;
             return;
         }
         if let Some(page) = Page::ALL.into_iter().find(|p| p.key() == key) {
             self.page = page;
-            self.refresh_owners_once = page == Page::People;
+            self.refresh_owners_once = page == Page::Manage;
             return;
         }
         let by_name = |t: &&Tab| {
@@ -623,8 +660,7 @@ impl LandUi {
             let (page, section) = Page::of(*t);
             self.page = page;
             if let Some(section) = section {
-                self.manage_nav.go(section);
-                self.manage_open.insert(section);
+                self.manage_sec = section;
             }
         }
     }
@@ -704,7 +740,20 @@ impl LandUi {
             world.land.show_objects(aurora_net::land::RT_OWNER, Vec::new());
         }
         self.demo = demo;
-        let view = self.view(world);
+        // Manage's changes wait in the stage: lent to `world.land` while the
+        // window and its dialogs draw, so that every `world.land.update` of
+        // the shared panes lands in it instead of going out
+        let staging = !classic && self.page == Page::Manage && self.view_as.is_none();
+        if staging {
+            world.land.lend_stage(std::mem::take(&mut self.stage));
+        }
+        let mut view = self.view(world);
+        if let Some(stage) = world.land.capture.as_ref()
+            && !stage.is_empty()
+            && let Some(real) = view.parcel.as_ref()
+        {
+            view.parcel = Some(std::sync::Arc::new(stage.shown(real)));
+        }
         // Once before either editor: committing the header must not be
         // undone by Manage syncing the same frame's older snapshot. A new
         // parcel target also discards the previous parcel's unfinished draft.
@@ -784,6 +833,14 @@ impl LandUi {
             self.texture
                 .open_copy_transfer(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
         }
+        if !*open && !classic && self.has_staged(world) {
+            // closing with changes not saved: the review asks first
+            *open = true;
+            self.page = Page::Manage;
+            self.view_as = None;
+            self.review = true;
+            self.closing = true;
+        }
         if !*open {
             // The close button clears `open` after drawing the body, so flush
             // here before the next frame takes the closed-state early return.
@@ -837,7 +894,48 @@ impl LandUi {
             }
         }
         self.wanted_images.extend(self.texture.wanted_images.drain());
+        if let Some(stage) = world.land.capture.take() {
+            self.stage = stage;
+        }
+        self.finish_stage(world, ctx.input(|i| i.time));
+        if std::mem::take(&mut self.close_now) {
+            *open = false;
+        }
         streams_changed
+    }
+
+    /// Changes staged in Manage, lent or not.
+    fn has_staged(&self, world: &World) -> bool {
+        !world.land.capture.as_ref().unwrap_or(&self.stage).is_empty()
+    }
+
+    /// What the footer and the review asked this frame, once the stage is
+    /// back: save it as one update, drop it, or send the last save's undo.
+    fn finish_stage(&mut self, world: &mut World, time: f64) {
+        if std::mem::take(&mut self.restore_experiences) {
+            world.land.discard_stage(&self.stage);
+            self.stage.lists = 0;
+            self.stage.restore_lists = false;
+            self.stage.experiences = None;
+        }
+        manage::tidy(&mut self.stage);
+        if std::mem::take(&mut self.discard_now) {
+            world.land.discard_stage(&self.stage);
+            self.stage = Default::default();
+            self.clean_time = Draft::default();
+            self.env_drag = None;
+        }
+        if std::mem::take(&mut self.save_now) {
+            let stage = std::mem::take(&mut self.stage);
+            if let Some(undo) = world.land.save_stage(&stage) {
+                self.undo = (!undo.is_empty()).then_some((undo, time));
+            }
+        }
+        if std::mem::take(&mut self.undo_now)
+            && let Some((undo, _)) = self.undo.take()
+        {
+            world.land.save_stage(&undo);
+        }
     }
 
     fn view(&self, world: &World) -> View {

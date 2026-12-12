@@ -41,7 +41,7 @@ use crate::world::World;
 use crate::world::land::{PrimRoom, PrimUsage, can_agent_buy, powers};
 use aurora_net::land::OS_LEASE_PENDING;
 use aurora_net::{ParcelInfo, parcel_flags as pf, region_flags as rf};
-use egui::{Color32, CornerRadius, Rect, RichText, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{Color32, CornerRadius, Rect, RichText, Sense, Shape, Stroke, StrokeKind, Vec2, pos2, vec2};
 use glam::Vec3;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -396,24 +396,33 @@ pub(super) fn can_change_picture(v: &View) -> bool {
 }
 
 /// Space between the cards.
-const GAP: f32 = 14.0;
+pub(super) const GAP: f32 = 14.0;
 /// Height of the bottom bar.
-const FOOT_H: f32 = 56.0;
+pub(super) const FOOT_H: f32 = 56.0;
 /// The cards' inner margin.
 const PAD: f32 = 16.0;
 
 /// A card of the page: the cards' glass and a fine edge; `amber`: the
 /// covenant's warm wash, edge and stripe.
-fn card(ui: &egui::Ui, p: &Palette, rect: Rect, amber: bool) {
+pub(super) fn card(ui: &egui::Ui, p: &Palette, rect: Rect, amber: bool) {
+    ui.painter().add(card_shape(ui, p, rect, amber));
+}
+
+/// The shapes of `card`, to set in a slot painted before what lies on it.
+pub(super) fn card_shape(ui: &egui::Ui, p: &Palette, rect: Rect, amber: bool) -> Shape {
     let radius = ui.visuals().window_corner_radius;
-    let painter = ui.painter();
-    painter.rect_filled(rect, radius, p.field.gamma_multiply(0.8));
+    let mut shapes = vec![Shape::rect_filled(rect, radius, p.field.gamma_multiply(0.8))];
     if amber {
-        painter.rect_filled(rect, radius, p.amber.gamma_multiply(0.05));
-        painter.rect_stroke(rect, radius, Stroke::new(1.0, p.amber.gamma_multiply(0.28)), StrokeKind::Inside);
+        shapes.push(Shape::rect_filled(rect, radius, p.amber.gamma_multiply(0.05)));
+        shapes.push(Shape::rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, p.amber.gamma_multiply(0.28)),
+            StrokeKind::Inside,
+        ));
         let stripe = Rect::from_min_max(rect.min, pos2(rect.left() + 3.0, rect.bottom()));
         let r = radius.nw;
-        painter.rect_filled(
+        shapes.push(Shape::rect_filled(
             stripe,
             CornerRadius {
                 nw: r,
@@ -422,14 +431,20 @@ fn card(ui: &egui::Ui, p: &Palette, rect: Rect, amber: bool) {
                 se: 0,
             },
             p.amber,
-        );
+        ));
     } else {
-        painter.rect_stroke(rect, radius, Stroke::new(1.0, p.ink.gamma_multiply(0.07)), StrokeKind::Inside);
+        shapes.push(Shape::rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.0, p.ink.gamma_multiply(0.07)),
+            StrokeKind::Inside,
+        ));
     }
+    Shape::Vec(shapes)
 }
 
 /// A child laid out in `rect`, clipped to it.
-fn inside(ui: &mut egui::Ui, rect: Rect) -> egui::Ui {
+pub(super) fn inside(ui: &mut egui::Ui, rect: Rect) -> egui::Ui {
     let mut child = ui.new_child(
         egui::UiBuilder::new()
             .max_rect(rect)
@@ -443,14 +458,14 @@ fn inside(ui: &mut egui::Ui, rect: Rect) -> egui::Ui {
 }
 
 /// A caption of the cards (small spread capitals).
-fn caption(ui: &mut egui::Ui, p: &Palette, text: &str) {
+pub(super) fn caption(ui: &mut egui::Ui, p: &Palette, text: &str) {
     let galley = caps_galley(ui, text, 10.5, p.muted);
     let (rect, _) = ui.allocate_exact_size(galley.size(), Sense::hover());
     ui.painter().galley(rect.min, galley, p.muted);
 }
 
 /// A thin line across a card.
-fn rule(ui: &mut egui::Ui, p: &Palette) {
+pub(super) fn rule(ui: &mut egui::Ui, p: &Palette) {
     let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
     ui.painter().rect_filled(rect, CornerRadius::ZERO, p.ink.gamma_multiply(0.07));
 }
@@ -965,7 +980,9 @@ fn owner_row(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, 
     let groups = world.groups.groups.clone();
     let group_name = (!parcel.group_id.is_nil())
         .then(|| world.land.group_name(&parcel.group_id, &groups))
-        .flatten();
+        .flatten()
+        // a group's name may end in spaces: none before the next words
+        .map(|g| g.trim().to_owned());
     let face = if size == Size::Full { 44.0 } else { 38.0 };
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
@@ -1294,22 +1311,8 @@ fn parcel_id(ui: &mut egui::Ui, p: &Palette, world: &World) {
 /// Height of a button of the bottom bar.
 const ACTION_H: f32 = 30.0;
 
-/// The bottom bar across the window: the map, the SLurl, a landmark and
-/// home; the passes and the purchase where they apply; "…" for the rarer
-/// actions; at the right "Manage this land" for who may.
-#[allow(clippy::too_many_arguments)]
-fn footer(
-    ui: &mut egui::Ui,
-    p: &Palette,
-    s: &mut LandUi,
-    v: &View,
-    world: &mut World,
-    parcel: &ParcelInfo,
-    foot: Rect,
-    avail: Rect,
-    size: Size,
-    manages: bool,
-) {
+/// The face of the bottom bar across the window (Overview's and Manage's).
+pub(super) fn foot_face(ui: &egui::Ui, p: &Palette, foot: Rect) {
     let radius = ui.visuals().window_corner_radius;
     let r = radius.sw;
     let painter = ui.ctx().layer_painter(ui.layer_id()).with_clip_rect(foot);
@@ -1328,6 +1331,25 @@ fn footer(
         CornerRadius::ZERO,
         p.ink.gamma_multiply(0.06),
     );
+}
+
+/// The bottom bar across the window: the map, the SLurl, a landmark and
+/// home; the passes and the purchase where they apply; "…" for the rarer
+/// actions; at the right "Manage this land" for who may.
+#[allow(clippy::too_many_arguments)]
+fn footer(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    s: &mut LandUi,
+    v: &View,
+    world: &mut World,
+    parcel: &ParcelInfo,
+    foot: Rect,
+    avail: Rect,
+    size: Size,
+    manages: bool,
+) {
+    foot_face(ui, p, foot);
     let inner = Rect::from_min_max(pos2(avail.left(), foot.top()), pos2(avail.right(), foot.bottom()));
     let mut child = ui.new_child(
         egui::UiBuilder::new()

@@ -11397,7 +11397,7 @@ impl App {
     /// the way the profile's banner is (a few pixels the filter spreads).
     fn land_band(&mut self, image: uuid::Uuid, w: u32, h: u32, rgba: &[u8]) {
         if self.land_ui.band_missing() == Some(image) {
-            let band = ui::profile::banner_image(w as usize, h as usize, rgba);
+            let band = ui::land::band_image(w as usize, h as usize, rgba);
             let band = self
                 .egui_ctx
                 .load_texture(format!("land-band-{image}"), band, egui::TextureOptions::LINEAR);

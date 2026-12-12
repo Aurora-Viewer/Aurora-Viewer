@@ -12296,7 +12296,6 @@ ui-land-mod-objects-over-capacity = { $count ->
     }
 ui-land-overview-tab = Aperçu
 ui-land-overview-manage-tab = Gérer
-ui-land-overview-people-tab = Personnes et objets
 ui-land-overview-change-picture = Changer la photo
 ui-land-overview-public-land = Terrain public
 ui-land-overview-group-owner = Propriété du groupe
@@ -12348,7 +12347,6 @@ ui-land-overview-info = Infos
 ui-land-overview-estate = Domaine
 ui-land-overview-in-search = Dans la recherche
 ui-land-overview-traffic = Trafic
-ui-land-overview-sale = Vente
 ui-land-overview-land-id = ID terrain
 ui-land-overview-media = Média
 ui-land-overview-none = Aucune
@@ -12418,6 +12416,291 @@ ui-land-foot-buy-land = Acheter le terrain
 ui-land-foot-manage = Gérer ce terrain
 ui-land-overview-read-more = Plus
 ui-land-read-description = Description
+ui-land-m-a-picture = Une photo est définie
+ui-land-m-no-picture = Aucune photo
+ui-land-m-access-all = Tout le monde
+ui-land-m-access-all-sub = Tout le monde peut entrer, sauf les résidents bannis.
+ui-land-m-access-group = Membres de { $group }
+ui-land-m-access-group-none = Membres du groupe (aucun groupe défini)
+ui-land-m-access-group-sub = { $n ->
+    [one] Plus { $n } personne de la liste d'accès
+   *[other] Plus { $n } personnes de la liste d'accès
+    }
+ui-land-m-access-list = Seulement la liste d'accès
+ui-land-m-people = { $n ->
+    [one] { $n } personne
+   *[other] { $n } personnes
+    }
+ui-land-m-av-sounds-all = Les gestes et attachements de tout le monde peuvent jouer des sons ici.
+ui-land-m-av-sounds-group = Seuls les gestes et attachements des membres du groupe peuvent jouer des sons ici.
+ui-land-m-av-sounds-none = Les gestes et attachements ne jouent aucun son ici.
+ui-land-m-available = { $n } disponibles
+ui-land-m-build-all = Tout le monde peut poser des objets ici.
+ui-land-m-build-group = Seuls les membres du groupe peuvent poser des objets ici.
+ui-land-m-build-you = Vous seul pouvez poser des objets ici.
+ui-land-m-entry-all = Les objets des autres parcelles peuvent entrer.
+ui-land-m-entry-group = Seuls les objets des membres du groupe peuvent entrer depuis d'autres parcelles.
+ui-land-m-entry-you = Les objets des autres parcelles ne peuvent pas entrer.
+ui-land-m-scripts-all = Les scripts de tout le monde s'exécutent ici.
+ui-land-m-scripts-group = Seuls les scripts des membres du groupe s'exécutent ici.
+ui-land-m-scripts-here = Scripts sur ce terrain
+ui-land-m-scripts-here-says = Voir quels scripts utilisent le plus de mémoire et de temps.
+ui-land-m-scripts-you = Seuls vos scripts s'exécutent ici.
+ui-land-m-buy-group-says = Acheter cette parcelle pour l'un de vos groupes.
+ui-land-m-cap-allow = Qui peut
+ui-land-m-cap-auto-return = Renvoi automatique
+ui-land-m-cap-border = À l'entrée
+ui-land-m-cap-cannot-undo = Irréversible
+ui-land-m-cap-damage = Sécurité
+ui-land-m-cap-day = Cycle du jour
+ui-land-m-cap-impact = Impact sur le terrain
+ui-land-m-cap-lists = Listes
+ui-land-m-cap-media = Média
+ui-land-m-cap-music = Musique
+ui-land-m-cap-on-land = Sur ce terrain
+ui-land-m-cap-owner = Propriétaire · { $owner } · depuis le { $date }
+ui-land-m-cap-owner-only = Propriétaire · { $owner }
+ui-land-m-cap-owners = Propriétaires des objets
+ui-land-m-cap-search = Recherche
+ui-land-m-cap-sell = Vente
+ui-land-m-cap-who-may = Les visiteurs doivent
+ui-land-m-cap-xp-allowed = Expériences autorisées
+ui-land-m-cap-xp-blocked = Expériences bloquées
+ui-land-m-category = Catégorie
+ui-land-m-category-says = Où la parcelle apparaît dans la recherche.
+ui-land-m-count-of = { $n } caractères sur { $max }
+ui-land-m-day-cycle = Cycle du jour
+ui-land-m-day-words = Journée de { $length } h, décalage de { $offset } h
+ui-land-m-days = { $n ->
+    [one] { $n } jour
+   *[other] { $n } jours
+    }
+ui-land-m-hours = { $n ->
+    [one] { $n } heure
+   *[other] { $n } heures
+    }
+ui-land-m-minutes = { $n ->
+    [one] { $n } minute
+   *[other] { $n } minutes
+    }
+ui-land-m-deed-abandon = Céder ou abandonner
+ui-land-m-deed-abandon-says = Céder la parcelle à son groupe, ou la rendre à la région. Aucun des deux n'est réversible.
+ui-land-m-discard = Annuler les changements
+ui-land-m-discard-close = Annuler et fermer
+ui-land-m-edit-sale = Modifier la vente
+ui-land-m-empty = Vide
+ui-land-m-env-custom-sub = Une journée à elle, modifiée ici.
+ui-land-m-env-info = Les changements d'environnement sont envoyés à l'enregistrement.
+ui-land-m-env-inventory-sub = Un cycle du jour de votre inventaire.
+ui-land-m-env-region-sub = Le ciel et l'eau de la région.
+ui-land-m-find-access = accès entrée autoriser bannir âge paiement visiteurs
+ui-land-m-find-passes = pass passes ticket prix heures
+ui-land-m-find-teleport = téléportation tp arrivée atterrissage
+ui-land-m-find-objects = poser objets prims construire renvoi déchets
+ui-land-m-find-damage = dégâts sécurisé pousser combat santé
+ui-land-m-find-search = recherche annuaire catégorie maturité classement
+ui-land-m-find-sound = son audio musique flux voix gestes
+ui-land-m-find-media = média vidéo web url texture moap
+ui-land-m-find-sale = vente vendre acheter prix céder
+ui-land-m-find-hint = Chercher un réglage (Ctrl+F)
+ui-land-m-find-none = Aucun réglage ne correspond.
+ui-land-m-fix-auto-return = Renvoyer après { $time }
+ui-land-m-fix-terrain = Vous seul
+ui-land-m-fly-on = Tout le monde peut voler ici.
+ui-land-m-fly-off = Vous seul pouvez voler ici.
+ui-land-m-foot-changes = { $n ->
+    [one] { $n } changement non enregistré
+   *[other] { $n } changements non enregistrés
+    }
+ui-land-m-foot-locked = Rien ne peut être modifié ici.
+ui-land-m-foot-quiet = Rien ne change sur le terrain avant de cliquer sur Vérifier et enregistrer.
+ui-land-m-foot-saved = Enregistré
+ui-land-m-for-sale = À vendre
+ui-land-m-forget-stream = Oublier
+ui-land-m-group-says = Ses membres ont les choix de groupe ci-dessous.
+ui-land-m-impact-n = Impact de { $n }
+ui-land-m-in-search = Afficher dans la recherche
+ui-land-m-keep-editing = Continuer à modifier
+ui-land-m-keep-old = Garder l'ancien
+ui-land-m-lede-access-all = Tout le monde peut entrer, sauf les résidents bannis.
+ui-land-m-lede-access-group = Les membres de { $group } peuvent entrer, plus { $n ->
+    [one] { $n } personne
+   *[other] { $n } personnes
+    } de la liste d'accès.
+ui-land-m-lede-access-list = { $n ->
+    [one] Seule la personne de la liste d'accès peut entrer.
+   *[other] Seules les { $n } personnes de la liste d'accès peuvent entrer.
+    }
+ui-land-m-lede-arrive-point = Les visiteurs arrivent au point d'arrivée.
+ui-land-m-lede-arrive-anywhere = Les visiteurs peuvent arriver n'importe où.
+ui-land-m-lede-arrive-blocked = Les téléportations ici sont bloquées.
+ui-land-m-lede-damage = Les avatars peuvent être blessés et poussés.
+ui-land-m-lede-damage-no-push = Les avatars peuvent être blessés, mais pas poussés.
+ui-land-m-lede-safe = C'est sans dégâts, mais les avatars peuvent être poussés.
+ui-land-m-lede-safe-no-push = C'est sans dégâts et personne ne peut pousser.
+ui-land-m-lede-env-own = { $name } a son propre cycle du jour.
+ui-land-m-lede-env-region = { $name } suit le ciel de la région.
+ui-land-m-lede-everyone-can = Tout le monde peut { $list }.
+ui-land-m-lede-group-can = Les membres de { $group } peuvent { $list }.
+ui-land-m-lede-only-you-can = Vous seul pouvez { $list }.
+ui-land-m-lede-experiences = Autorisées : { $allowed }. Bloquées : { $blocked }.
+ui-land-m-lede-general = { $name } apparaît dans la recherche, catégorie { $category }, maturité { $rating }.
+ui-land-m-lede-general-hidden = { $name } n'apparaît pas dans la recherche.
+ui-land-m-lede-impact = { $used } sur { $capacity } d'impact utilisés.
+ui-land-m-lede-music = La musique vient d'un flux.
+ui-land-m-lede-no-music = Aucun flux musical n'est défini.
+ui-land-m-lede-not-for-sale = La parcelle n'est pas à vendre.
+ui-land-m-lede-return-after = Les objets des autres résidents sont renvoyés après { $time }.
+ui-land-m-lede-return-never = Les objets des autres résidents restent jusqu'à un renvoi manuel.
+ui-land-m-lede-voice-on = La voix est activée.
+ui-land-m-lede-voice-parcel = La voix reste sur cette parcelle.
+ui-land-m-lede-voice-off = La voix est désactivée.
+ui-land-m-list-allow = Autorisés
+ui-land-m-list-allow-sub = Peuvent toujours entrer.
+ui-land-m-list-ban = Bannis
+ui-land-m-list-ban-sub = Ne peuvent jamais entrer.
+ui-land-m-list-sep = { ", " }
+ui-land-m-list-and = { " et " }
+ui-land-m-manage = Gérer
+ui-land-m-media-desc = Description du média
+ui-land-m-media-none = Aucun média n'est défini.
+ui-land-m-media-url = URL du média
+ui-land-m-music-says = Joue pour tout le monde sur la parcelle.
+ui-land-m-music-url = Flux musical
+ui-land-m-name = Nom
+ui-land-m-no-group-choice = Ce réglage n'a pas de choix de groupe.
+ui-land-m-no-group-set = La parcelle n'a pas de groupe.
+ui-land-m-no-one = Personne
+ui-land-m-of-max = sur { $max }
+ui-land-m-only-you = Vous seul
+ui-land-m-out-of = sur { $max }
+ui-land-m-owned-by-owner = Propriétaire
+ui-land-m-set-to-group = Groupe
+ui-land-m-owned-by-others = Autres
+ui-land-m-selected = Sélectionnés
+ui-land-m-parcel-only = Parcelle seulement
+ui-land-m-pass-price = Prix
+ui-land-m-pass-for = pour
+ui-land-m-pass-to = Vendu à
+ui-land-m-pass-words = { $price } L$ pour { $hours } h
+ui-land-m-passes-on = Les visiteurs hors liste peuvent acheter un pass pour entrer.
+ui-land-m-passes-off = Les visiteurs hors liste ne peuvent pas acheter de pass.
+ui-land-m-payment-says = Seuls les résidents avec des infos de paiement enregistrées peuvent entrer.
+ui-land-m-put-back = Remettre
+ui-land-m-put-back-all = Tout remettre
+ui-land-m-rating = Maturité
+ui-land-m-rating-says = Marquer la parcelle comme Modérée dans la recherche.
+ui-land-m-rating-region = Défini par la maturité de la région.
+ui-land-m-reclaim-says = Reprendre la parcelle pour le propriétaire de la région.
+ui-land-m-recommended = { $value } (conseillé)
+ui-land-m-remove = Retirer
+ui-land-m-return = Renvoyer
+ui-land-m-return-after = Renvoyer après
+ui-land-m-return-on = Les objets des autres résidents sont renvoyés après { $time }.
+ui-land-m-return-off = Les objets des autres résidents restent jusqu'à ce que vous les renvoyiez.
+ui-land-m-review-and-save = Vérifier et enregistrer
+ui-land-m-review-caption = Vérifier les changements
+ui-land-m-review-tip = Voir chaque changement avant son envoi.
+ui-land-m-review-title = { $n ->
+    [one] { $n } changement pour { $name }
+   *[other] { $n } changements pour { $name }
+    }
+ui-land-m-review-was = Avant : { $value }
+ui-land-m-risk-access = Toute personne non bannie pourra désormais entrer.
+ui-land-m-risk-auto-return = Sous 15 minutes, les objets des visiteurs peuvent être renvoyés pendant qu'ils s'en servent.
+ui-land-m-risk-build = Tout le monde pourra désormais poser des objets ici.
+ui-land-m-risk-damage = Les avatars pourront désormais être blessés ici.
+ui-land-m-risk-sale-anyone = Tout le monde pourra acheter cette parcelle pour { $price } L$.
+ui-land-m-risk-sale-buyer = { $who } pourra acheter cette parcelle pour { $price } L$.
+ui-land-m-risk-sale-objects = Les objets qui s'y trouvent sont vendus avec.
+ui-land-m-risk-scripts = Les scripts de tout le monde pourront désormais s'exécuter ici.
+ui-land-m-risk-search = L'affichage dans la recherche coûte { $fee } L$ par semaine.
+ui-land-m-risk-terrain = Tout le monde pourra désormais modifier le terrain.
+ui-land-m-routing-point = Les visiteurs arrivent toujours au point d'arrivée.
+ui-land-m-routing-anywhere = Les visiteurs arrivent là où ils se téléportent.
+ui-land-m-routing-blocked = Les visiteurs ne peuvent pas se téléporter ici.
+ui-land-m-safe-on = Personne ne peut être blessé ici.
+ui-land-m-safe-off = Les avatars peuvent être blessés ici.
+ui-land-m-sale-words = { $price } L$ à { $who }
+ui-land-m-save-n = { $n ->
+    [one] Enregistrer { $n } changement
+   *[other] Enregistrer { $n } changements
+    }
+ui-land-m-save-stream = Garder le flux
+ui-land-m-saved-streams = Enregistrés :
+ui-land-m-search-preview = Dans la recherche
+ui-land-m-sec-general = Général
+ui-land-m-sec-access = Accès
+ui-land-m-sec-options = Options
+ui-land-m-sec-objects = Objets
+ui-land-m-sec-media = Son et média
+ui-land-m-sec-environment = Environnement
+ui-land-m-sec-ownership = Propriété
+ui-land-m-see-says = Les avatars des autres parcelles peuvent voir les avatars d'ici et leur parler.
+ui-land-m-sell-passes = Vendre des pass
+ui-land-m-set = Définir
+ui-land-m-sound-local-on = Les sons des gestes et objets restent sur cette parcelle.
+ui-land-m-sound-local-off = Les sons des gestes et objets s'entendent au-delà de cette parcelle.
+ui-land-m-state-auto-return = Renvoi après { $time }
+ui-land-m-state-auto-return-off = Pas de renvoi automatique
+ui-land-m-state-for-sale = À vendre, { $price } L$
+ui-land-m-state-in-search = Dans la recherche · { $category }
+ui-land-m-state-not-in-search = Absent de la recherche
+ui-land-m-state-music = Musique
+ui-land-m-state-options = { $n ->
+    [0] Rien d'ouvert à tous
+   *[other] { $n } sur 5 ouverts à tous
+    }
+ui-land-m-state-own-day = Cycle du jour propre
+ui-land-m-state-voice-on = Voix activée
+ui-land-m-state-voice-off = Voix désactivée
+ui-land-m-teleport = Y aller
+ui-land-m-terrain-on = Tout le monde peut modifier le terrain.
+ui-land-m-terrain-off = Vous seul pouvez modifier le terrain.
+ui-land-m-type-name = Saisissez « { $name } » pour confirmer.
+ui-land-m-undo = Annuler
+ui-land-m-unit-minutes = minutes
+ui-land-m-unit-hours = heures
+ui-land-m-verb-fly = voler
+ui-land-m-verb-build = construire
+ui-land-m-verb-entry = faire entrer des objets
+ui-land-m-verb-scripts = exécuter des scripts
+ui-land-m-verb-terrain = modifier le terrain
+ui-land-m-voice = Voix
+ui-land-m-voice-on = Les avatars peuvent parler en voix ici.
+ui-land-m-voice-parcel = La voix ne s'entend que sur cette parcelle.
+ui-land-m-voice-off = La voix est désactivée ici.
+ui-land-m-was = avant : { $value }
+ui-land-m-who-comes-in = Qui peut entrer
+ui-land-m-worth-a-look = À vérifier
+ui-land-m-worth-a-look-short = À vérifier
+ui-land-m-worth-build = Tout le monde peut construire et rien n'est renvoyé : les déchets peuvent s'accumuler.
+ui-land-m-worth-terrain = Tout le monde peut modifier le terrain.
+ui-land-m-xp-allow = Autoriser
+ui-land-m-xp-block = Bloquer
+ui-land-m-xp-info = Les changements d'expériences sont envoyés à l'enregistrement.
+ui-land-manage-impact-region = Région : { $used } sur { $max }
+ui-land-p-sent = Les bannissements et les changements de liste partent tout de suite. Chacun peut être annulé.
+ui-land-people-tab = Personnes
+ui-land-p-did-ban = { $name } est banni.
+ui-land-p-did-allow = { $name } est toujours autorisé.
+ui-land-p-did-remove = { $count ->
+    [one] { $count } résident retiré de la liste.
+   *[other] { $count } résidents retirés de la liste.
+    }
+ui-land-p-ban-hint = Nom à bannir, puis Entrée
+ui-land-p-allow-hint = Nom à autoriser, puis Entrée
+ui-land-p-dur-hour = 1 heure
+ui-land-p-dur-day = 1 jour
+ui-land-p-dur-week = 1 semaine
+ui-land-p-change-duration = Changer la durée
+ui-land-p-resident = Résident
+ui-land-p-expires = Durée
+ui-land-p-remove-tip = Retirer de la liste
+ui-land-p-duration-tip = Changer la durée du bannissement
+ui-land-p-searching = Recherche…
+ui-land-p-type-more = Saisissez au moins 3 lettres pour chercher par nom.
+ui-land-p-nobody = Aucun résident de ce nom.
 region-title = Région / Domaine
 region-help = La région où vous êtes et son domaine : règles, santé du simulateur, règlement
 region-people-tab = Personnes
@@ -12897,24 +13180,14 @@ region-experiences-value = { $trusted } de confiance · { $allowed ->
    *[other] { $allowed } autorisées
     }
 ui-land-manage-access = Qui peut venir
-ui-land-manage-rules = Ce que les visiteurs peuvent faire
-ui-land-manage-objects = Objets et prims
-ui-land-manage-visibility = Visibilité et recherche
-ui-land-manage-media = Médias et son
-ui-land-manage-environment = Environnement
 ui-land-manage-experiences = Expériences
-ui-land-manage-sale = Vente et propriété
 ui-land-manage-build = Construire
 ui-land-manage-group = Groupe
 ui-land-manage-apparent-time = Heure apparente
-ui-land-manage-home-page = Page d'accueil
 ui-land-manage-replace-texture = Texture remplacée
 ui-land-manage-avatar-sounds = Sons d'avatar
 ui-land-manage-size = Taille
 ui-land-manage-type = Type
-ui-land-manage-xp-allowed = Expériences autorisées
-ui-land-manage-xp-blocked = Expériences bloquées
-ui-land-manage-sold-to = pour { $who }
 ui-land-scripts-parcel-tab = Ce terrain
 ui-land-scripts-mine-tab = Mes attachements
 ui-land-scripts-waiting = Demande des informations…
@@ -12940,7 +13213,6 @@ ui-land-scripts-attachments-search = Nom d’objet…
 ui-land-scripts-results = Objets : { $shown } / { $total }
 ui-land-scripts-sort-tip = Cliquer pour trier, puis cliquer à nouveau pour inverser l’ordre.
 ui-land-manage-choose = Choisir…
-ui-land-manage-env-custom-tip = « De l'inventaire » ouvre le choix des réglages, « Personnalisé » l'éditeur de cycle du jour sur le jour de la parcelle.
 ui-land-picker-experience-title = Choisir une expérience
 ui-land-picker-experience-hint = Nom de l'expérience
 ui-land-picker-experience-rating = Jusqu'à
@@ -12968,62 +13240,30 @@ ui-land-manage-lock-public = Vous voyez les réglages sans pouvoir les modifier 
 ui-land-manage-lock-group = Vous voyez les réglages sans pouvoir les modifier : seuls les officiers de { $group } ayant les droits correspondants le peuvent.
 ui-land-manage-lock-owner = Vous voyez les réglages sans pouvoir les modifier : seul le propriétaire de la parcelle le peut.
 ui-land-manage-missing-power = Lecture seule : il faut le droit de groupe « { $power } ».
-ui-land-manage-access-why = Choisissez qui peut entrer. Sans « Tout le monde », des lignes rouges apparaissent autour de la parcelle pour les autres.
 ui-land-manage-access-estate = Le domaine ne laisse pas les parcelles restreindre leur accès.
 ui-land-manage-set-by-estate = Imposé par le domaine.
 ui-land-manage-see-in-region = Voir dans Région / Domaine ›
 ui-land-manage-age = Doit avoir 18 ans ou plus
 ui-land-manage-age-desc = Réglage de domaine possible : le propriétaire du domaine peut l'imposer.
 ui-land-manage-payment = Infos de paiement enregistrées
-ui-land-manage-group-enters = Le groupe { $group } entre sans restriction
-ui-land-manage-passes = Vendre des pass
-ui-land-manage-passes-desc = Un pass donne un accès temporaire à ceux qui ne sont pas sur la liste.
 ui-land-manage-routing = Arrivée par téléportation
-ui-land-manage-routing-desc = Où arrivent ceux qui se téléportent ici.
 ui-land-manage-landing-point = Point d'arrivée
-ui-land-manage-landing-point-at = ({ $position }), regard { $heading }°. Il faut être sur la parcelle pour le définir.
-ui-land-manage-landing-point-none = Aucun. Il faut être sur la parcelle pour le définir.
 ui-land-manage-clear = Effacer
-ui-land-manage-set-here = Définir ici
-ui-land-manage-lists-elsewhere = Listes d'accès et d'interdits : dans « Personnes et objets »
-ui-land-manage-rules-why = « Tout le monde » inclut le groupe. Le domaine peut imposer certains réglages (dégâts, bousculades).
-ui-land-manage-everyone-head = TOUT LE MONDE
-ui-land-manage-group-head = GROUPE
 ui-land-manage-object-entry = Faire entrer des objets
 ui-land-manage-run-scripts = Exécuter des scripts
-ui-land-manage-use-with-care = à utiliser prudemment
 ui-land-manage-safe = Sans dégâts (sécurisé)
-ui-land-manage-safe-desc = Les combats n'enlèvent pas de santé ici.
 ui-land-manage-push-desc = Les scripts des autres ne peuvent pas vous pousser.
 ui-land-manage-push-region = Les règles de la région priment.
 ui-land-manage-see-avatars = Voir et parler depuis les parcelles voisines
-ui-land-manage-others = Autres
-ui-land-manage-impact = Impact { $impact } / { $capacity } sur la parcelle · région { $used } / { $max }
-ui-land-manage-selected-sat = Sélectionnés ou assis : { $count }
 ui-land-manage-auto-return = Renvoi automatique des objets des autres
-ui-land-manage-auto-return-desc = Après ce délai, les objets posés par des non-membres retournent à leur propriétaire. 0 = jamais.
-ui-land-manage-return = Rendre des objets
-ui-land-manage-return-desc = Par catégorie ; un propriétaire à la fois dans « Personnes et objets ».
-ui-land-manage-return-others = Ceux des autres
-ui-land-manage-return-group = Ceux du groupe
-ui-land-manage-return-owner = Ceux du propriétaire
 ui-land-manage-show-tip = Mettre ces objets en évidence dans le monde
 ui-land-people-show-tip = Mettre en évidence les objets de ce propriétaire dans le monde
 ui-land-manage-search-desc = { $fee } L$ par semaine. Catégorie, maturité, photo et description servent aux résultats.
-ui-land-manage-category-rating = Catégorie et maturité
-ui-land-manage-visibility-advanced = Avancé : nom, description, photo (nom et photo aussi dans l'en-tête)
-ui-land-manage-name = Nom
 ui-land-manage-picture-desc = Montrée dans la recherche et dans l'en-tête.
-ui-land-manage-show = Afficher
-ui-land-manage-hide = Masquer
-ui-land-manage-media-why = Musique (URL, favoris), média de la parcelle (type, page, texture remplacée, taille, boucle), sons des gestes et objets, sons d'avatar (tous / groupe), voix (activée, limitée à la parcelle), masquer les MOAP.
-ui-land-manage-parcel-media = Média de la parcelle
 ui-land-manage-env-region = Celui de la région
 ui-land-manage-env-inventory = De l'inventaire
 ui-land-manage-env-custom = Personnalisé
-ui-land-manage-environment-why = Le ciel, l'eau et le cycle du jour vus sur la parcelle.
 ui-land-manage-environment-advanced = Avancé : durée et décalage de la journée, altitudes des ciels
-ui-land-manage-ground-water = Sol et eau
 ui-land-manage-experiences-count = { $allowed ->
     [one] { $allowed } autorisée
    *[other] { $allowed } autorisées
@@ -13031,12 +13271,8 @@ ui-land-manage-experiences-count = { $allowed ->
     [one] { $blocked } bloquée
    *[other] { $blocked } bloquées
     }
-ui-land-manage-sale-why = Vendre (prix, à qui, avec les objets), annuler une vente, choisir le groupe, céder au groupe et contribution, abandonner, récupérer, infos des scripts.
-ui-land-manage-ownership = Propriété
-ui-land-manage-acquired-on = Acquis le { $date }
 ui-land-people-allowed = Toujours autorisés
 ui-land-people-banned = Interdits
-ui-land-people-ban = Interdire
 ui-land-people-left = { $left } restantes
 ui-land-people-allowed-hint = Ils entrent même quand l'accès est restreint.
 ui-land-people-banned-hint = Les interdits ne peuvent ni entrer ni voler au-dessus.
@@ -13045,7 +13281,6 @@ ui-land-people-selected = { $count ->
    *[other] { $count } sélectionnés
     }
 ui-land-people-remove = Retirer
-ui-land-people-duration = Durée…
 ui-land-people-owners = Objets par propriétaire
 ui-land-people-owners-count = { $objects ->
     [one] { $objects } objet

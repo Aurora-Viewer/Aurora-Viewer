@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use uuid::Uuid;
 
 /// The pieces the pages share with the other redesigned windows.
-pub(super) use crate::ui::sheet::{cards, cover_uv, semibold};
+pub(super) use crate::ui::sheet::{cover_uv, semibold};
 
 /// The three pages of the window.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -61,7 +61,7 @@ impl Page {
         match self {
             Page::Overview => aurora_i18n::tr!("ui-land-overview-tab"),
             Page::Manage => aurora_i18n::tr!("ui-land-overview-manage-tab"),
-            Page::People => aurora_i18n::tr!("ui-land-overview-people-tab"),
+            Page::People => aurora_i18n::tr!("ui-land-people-tab"),
         }
     }
 
@@ -70,9 +70,9 @@ impl Page {
     pub(super) fn of(tab: Tab) -> (Page, Option<Section>) {
         match tab {
             Tab::Covenant => (Page::Overview, None),
-            Tab::General => (Page::Manage, Some(Section::Sale)),
+            Tab::General => (Page::Manage, Some(Section::General)),
             Tab::Objects => (Page::Manage, Some(Section::Objects)),
-            Tab::Options => (Page::Manage, Some(Section::Rules)),
+            Tab::Options => (Page::Manage, Some(Section::Options)),
             Tab::Media | Tab::Sound => (Page::Manage, Some(Section::Media)),
             Tab::Access => (Page::Manage, Some(Section::Access)),
             Tab::Experiences => (Page::Manage, Some(Section::Experiences)),
@@ -257,6 +257,79 @@ pub(super) fn shade_alpha(x: f32) -> f32 {
     }
 }
 
+/// Width of the band's blurred picture: enough for a smooth blur across
+/// the window, small enough to make at once when the picture arrives.
+const BAND_SIDE: usize = 96;
+
+/// The parcel's picture made into the band: shrunk to `BAND_SIDE` pixels
+/// across (an average of the pixels each one covers), blurred by three
+/// box passes (close to a Gaussian of 2.5 px, the mockup's blur at the
+/// window's width) and saturated by 1.2 as the mockup's filter.
+pub(crate) fn band_image(w: usize, h: usize, rgba: &[u8]) -> egui::ColorImage {
+    let (w, h) = (w.max(1), h.max(1));
+    let bw = BAND_SIDE;
+    let bh = ((BAND_SIDE * h) as f32 / w as f32).round().clamp(1.0, BAND_SIDE as f32 * 2.0) as usize;
+    let mut px = vec![[0.0_f32; 3]; bw * bh];
+    for by in 0..bh {
+        for bx in 0..bw {
+            let (x0, x1) = (bx * w / bw, ((bx + 1) * w / bw).max(bx * w / bw + 1).min(w));
+            let (y0, y1) = (by * h / bh, ((by + 1) * h / bh).max(by * h / bh + 1).min(h));
+            let mut sum = [0.0_f32; 3];
+            let mut n = 0.0_f32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = (y * w + x) * 4;
+                    if let Some(c) = rgba.get(i..i + 3) {
+                        for k in 0..3 {
+                            sum[k] += f32::from(c[k]);
+                        }
+                        n += 1.0;
+                    }
+                }
+            }
+            px[by * bw + bx] = sum.map(|v| v / n.max(1.0));
+        }
+    }
+    for _ in 0..3 {
+        px = box_pass(&px, bw, bh, 2, true);
+        px = box_pass(&px, bw, bh, 2, false);
+    }
+    let mut out = Vec::with_capacity(bw * bh * 4);
+    for c in px {
+        let luma = 0.299 * c[0] + 0.587 * c[1] + 0.114 * c[2];
+        for v in c {
+            out.push((luma + (v - luma) * 1.2).round().clamp(0.0, 255.0) as u8);
+        }
+        out.push(255);
+    }
+    egui::ColorImage::from_rgba_unmultiplied([bw, bh], &out)
+}
+
+/// One box blur of `radius` along the rows (`across`) or the columns, the
+/// edges repeated.
+fn box_pass(px: &[[f32; 3]], w: usize, h: usize, radius: i64, across: bool) -> Vec<[f32; 3]> {
+    let mut out = vec![[0.0_f32; 3]; px.len()];
+    let n = (2 * radius + 1) as f32;
+    for y in 0..h {
+        for x in 0..w {
+            let mut sum = [0.0_f32; 3];
+            for d in -radius..=radius {
+                let (sx, sy) = if across {
+                    ((x as i64 + d).clamp(0, w as i64 - 1) as usize, y)
+                } else {
+                    (x, (y as i64 + d).clamp(0, h as i64 - 1) as usize)
+                };
+                let c = px[sy * w + sx];
+                for k in 0..3 {
+                    sum[k] += c[k];
+                }
+            }
+            out[y * w + x] = sum.map(|v| v / n);
+        }
+    }
+    out
+}
+
 /// The band's two meshes over `rect`: the blurred picture (`tex`, cut to
 /// cover the band) and the shade over its left, both fading downwards. The
 /// top corners are cut by the window's `radius`.
@@ -431,10 +504,25 @@ fn switch_width(ui: &egui::Ui, choices: &[Choice], labels: bool, pad: f32) -> f3
 /// A line of text over the band, with a dark copy under it so that it
 /// reads on any picture (the mockup's text shadow).
 fn shadowed(ui: &egui::Ui, p: &Palette, galley: std::sync::Arc<egui::Galley>, pos: Pos2, ink: Color32) {
-    ui.painter()
-        .galley(pos + vec2(0.0, 1.0), galley.clone(), p.navy.gamma_multiply(0.7));
+    // a soft shadow: faint copies around a point under the text, which
+    // add up to a glow rather than a second hard edge
+    for (dx, dy) in SHADOW_TAPS {
+        ui.painter().galley(pos + vec2(dx, dy), galley.clone(), p.navy.gamma_multiply(0.09));
+    }
     ui.painter().galley(pos, galley, ink);
 }
+
+/// Where the shadow's copies go, around 1 px under the text.
+const SHADOW_TAPS: [(f32, f32); 8] = [
+    (0.0, 1.0),
+    (0.0, 2.0),
+    (-1.0, 1.0),
+    (1.0, 1.0),
+    (-1.0, 2.0),
+    (1.0, 2.0),
+    (0.0, 3.0),
+    (0.0, 0.0),
+];
 
 /// What the agent is to the parcel, in words (the line under the name).
 fn acting_line(v: &View, world: &mut World, parcel: &ParcelInfo, role: Role, preview: Option<Preview>, group: &str) -> String {
@@ -814,6 +902,8 @@ pub(super) fn show(
     let group = (!parcel.group_id.is_nil())
         .then(|| world.land.group_name(&parcel.group_id, &groups))
         .flatten()
+        // a group's name may end in spaces: none before the next words
+        .map(|g| g.trim().to_owned())
         .unwrap_or_default();
 
     let before = (s.page, s.view_as);
@@ -839,11 +929,11 @@ pub(super) fn show(
         Page::Overview => overview::show(ui, p, s, &shown, world, pics, size, manages),
         Page::Manage => {
             let preview = s.view_as;
-            streams_changed = manage::show(ui, p, s, &shown, world, pics.images, streams, preview, has_xp);
+            streams_changed = manage::show(ui, p, s, &shown, world, pics, streams, preview, has_xp, size);
         }
         Page::People => {
             let preview = s.view_as.is_some();
-            people::show(ui, p, s, &shown, world, pics, preview);
+            people::show(ui, p, s, &shown, world, pics, preview, size);
         }
     }
     streams_changed
@@ -865,7 +955,7 @@ mod tests {
                 assert!(section.is_some(), "{tab:?} has its section");
             }
         }
-        assert_eq!(Page::of(Tab::Options).1, Some(Section::Rules));
+        assert_eq!(Page::of(Tab::Options).1, Some(Section::Options));
         assert_eq!(Page::of(Tab::Sound).1, Some(Section::Media));
     }
 
@@ -1007,6 +1097,27 @@ mod tests {
         let last = picture.vertices.last().map(|v| v.pos);
         assert_eq!(last, Some(pos2(410.0, 220.0)));
         assert_eq!(picture.vertices.last().map(|v| v.color.a()), Some(0), "nothing at the bottom");
+    }
+
+    #[test]
+    fn the_band_picture_is_smooth_and_keeps_a_flat_colour() {
+        // a flat picture stays flat (the edges repeat, nothing darkens)
+        let flat = [200_u8, 100, 50, 255].repeat(64 * 32);
+        let img = band_image(64, 32, &flat);
+        assert_eq!(img.size, [BAND_SIDE, BAND_SIDE / 2]);
+        let first = img.pixels[0];
+        assert!(img.pixels.iter().all(|c| *c == first));
+        // a hard edge becomes a ramp a few pixels wide
+        let mut split = Vec::new();
+        for _y in 0..96 {
+            for x in 0..96 {
+                split.extend_from_slice(if x < 48 { &[0, 0, 0, 255] } else { &[255, 255, 255, 255] });
+            }
+        }
+        let img = band_image(96, 96, &split);
+        let row: Vec<u8> = (40..56).map(|x| img.pixels[48 * BAND_SIDE + x].r()).collect();
+        assert!(row.windows(2).all(|w| w[0] <= w[1]), "{row:?}");
+        assert!(row.iter().filter(|v| **v > 10 && **v < 245).count() >= 6, "{row:?}");
     }
 
     #[test]
