@@ -20032,6 +20032,7 @@ impl App {
             }
         }
         self.options_ui.maturity = self.world.login.is_some().then(|| self.world.agent_access());
+        self.options_ui.adult_chat_media_allowed = self.world.adult_chat_media_allowed();
         // the account settings the grid keeps, asked at each opening
         // (AURORA_DEMO_USERINFO=opensim: another grid's)
         let second_life = self.second_life();
@@ -22280,7 +22281,9 @@ impl App {
                 }
                 // the cards under links, their videos played by the media
                 // plugins' browser
-                self.chat_ui.previews.settings.clone_from(&self.settings.link_previews);
+                self.chat_ui
+                    .previews
+                    .configure(&self.settings.link_previews, self.world.adult_chat_media_allowed());
                 self.chat_ui.previews.demo = self.demo && crate::demo::previews_offline();
                 // the GIF picker of the fields (#932): made here in the demo's
                 // GIF scenarios, the real settings and keys otherwise
@@ -22564,6 +22567,10 @@ impl App {
                     && !self.settings.link_previews.hidden_sites.contains(&site)
                 {
                     self.settings.link_previews.hidden_sites.push(site);
+                    self.settings.save();
+                }
+                if let Some(autoplay) = self.chat_ui.previews.autoplay_change.take() {
+                    self.settings.link_previews.autoplay_video = autoplay;
                     self.settings.save();
                 }
                 // the player's own volume slider moved: the next video

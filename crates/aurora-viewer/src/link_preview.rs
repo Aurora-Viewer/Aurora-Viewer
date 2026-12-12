@@ -18,8 +18,8 @@
 //!   more; the decoding runs on a blocking thread, within pixel limits;
 //! * pictures are kept at the size they are drawn at, the frames of an
 //!   animated GIF or WebP within a memory budget;
-//! * a video file plays only from a trusted site (`Clip`, #983), and nothing
-//!   of it is fetched before its play button is clicked.
+//! * a video preview can check the file size after the preview is allowed;
+//!   that metadata request does not read the video body.
 //!
 //! The page of an image service (Gyazo, Flickr, Imgur, Lightshot, Reddit) or
 //! a Bluesky or X post leads to its picture first (`services.rs`, #923,
@@ -30,11 +30,14 @@ use crate::link_trust::Trust;
 use serde::{Deserialize, Serialize};
 use std::time::{Duration, Instant};
 
+mod hosted;
 mod services;
+pub mod video_save;
 pub use services::{Service, blurred_until_clicked};
 
 /// Largest download.
 pub const MAX_BYTES: u64 = 8 * 1024 * 1024;
+pub const MAX_VIDEO_PREVIEW_BYTES: u64 = 512 * 1024 * 1024;
 /// Longest side kept of a picture: twice the largest card, for dense screens.
 const MAX_SIDE: u32 = 800;
 /// Longest side kept of the frames of an animated GIF.
@@ -103,8 +106,12 @@ pub struct Settings {
     /// The pictures of group chats and conferences are blurred until
     /// clicked.
     pub blur_groups: bool,
+    /// Show opt-in, click-to-play cards for recognized adult media sites.
+    pub adult_previews: bool,
     pub load: Load,
     pub player: Player,
+    /// Play eligible video cards as they come into view.
+    pub autoplay_video: bool,
     pub size: Size,
     /// Sites whose links get no preview (a link's menu adds them).
     pub hidden_sites: Vec<String>,
@@ -128,8 +135,10 @@ impl Default for Settings {
             groups: true,
             nearby: false,
             blur_groups: true,
+            adult_previews: false,
             load: Load::default(),
             player: Player::default(),
+            autoplay_video: true,
             size: Size::default(),
             hidden_sites: Vec::new(),
             picture_sites: Vec::new(),
@@ -206,52 +215,194 @@ pub enum Target {
     Page(Service),
 }
 
-/// A video file the media plugins' browser plays in a video card (#983):
-/// an `.mp4` or `.webm` link, an Imgur `.gifv` (its `.mp4`), a Gyazo video
-/// capture. Only from the trusted sites of `link_trust.rs`: the browser,
-/// unlike the preview downloads, sends a site whatever it sends.
+/// A direct file or an official hosted player the media plugins' browser
+/// plays in a video card. The chat's load policy decides when to contact it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct Clip {
-    /// The file's https address.
-    pub file: String,
+pub struct Clip(ClipSource);
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum ClipSource {
+    File(String),
+    Reddit(String),
+    Hosted(hosted::Hosted),
 }
 
 impl Clip {
-    /// The clip a link names: an https video file on a trusted site, without
-    /// credentials or port; an Imgur `.gifv` page leads to its `.mp4`.
+    /// Recognize an official HTTPS player or a permitted video file, without
+    /// credentials or a non-default port. Imgur GIFV links use their MP4 rendition.
     pub fn of(url: &str) -> Option<Clip> {
         let mut parsed = reqwest::Url::parse(url).ok()?;
         if parsed.scheme() != "https" || !parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some() {
             return None;
         }
+        if let Some(video) = hosted::Hosted::of(&parsed) {
+            // Recognize providers by their official URLs even when they need
+            // consent. `decide` still gates loading, and unknown sites cannot
+            // autoplay in chat.
+            let blocked = [url, &video.page()]
+                .into_iter()
+                .any(|url| matches!(crate::link_trust::classify(url), Trust::Dangerous(_)));
+            return (!blocked).then_some(Self(ClipSource::Hosted(video)));
+        }
+        if parsed.host_str() == Some("v.redd.it") {
+            let mut segments = parsed.path().trim_matches('/').split('/');
+            let id = segments.next()?;
+            let rendition = segments.next();
+            let valid_rendition = rendition.is_none_or(|name| {
+                matches!(name, "HLSPlaylist.m3u8" | "DASHPlaylist.mpd")
+                    || name
+                        .strip_prefix("DASH_")
+                        .and_then(|name| name.strip_suffix(".mp4"))
+                        .is_some_and(|height| (2..=4).contains(&height.len()) && height.bytes().all(|b| b.is_ascii_digit()))
+            });
+            return ((6..=20).contains(&id.len())
+                && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                && valid_rendition
+                && segments.next().is_none()
+                && crate::link_trust::classify(url) == Trust::Trusted)
+                .then(|| Self(ClipSource::Reddit(id.to_owned())));
+        }
         let path = parsed.path().to_lowercase();
-        if path.ends_with(".gifv") && host(url).as_deref() == Some("i.imgur.com") {
+        let published = services::snapchat_video_source(&parsed) || services::public_post_video_source(&parsed);
+        if path.ends_with(".gifv") && matches!(parsed.host_str(), Some("imgur.com" | "www.imgur.com" | "i.imgur.com")) {
             let mp4 = format!("{}.mp4", &parsed.path()[..parsed.path().len() - ".gifv".len()]);
+            let id = &mp4[1..mp4.len() - ".mp4".len()];
+            if !(5..=8).contains(&id.len()) || !id.bytes().all(|b| b.is_ascii_alphanumeric()) {
+                return None;
+            }
+            parsed.set_host(Some("i.imgur.com")).ok()?;
             parsed.set_path(&mp4);
             parsed.set_query(None);
-        } else if !(path.ends_with(".mp4") || path.ends_with(".webm")) {
+        } else if !(path.ends_with(".mp4") || path.ends_with(".webm") || published || services::reddit_gif_video_source(&parsed)) {
             return None;
         }
         parsed.set_fragment(None);
         let file = String::from(parsed);
-        (crate::link_trust::classify(&file) == Trust::Trusted).then_some(Clip { file })
+        match crate::link_trust::classify(&file) {
+            Trust::Trusted => Some(Self(ClipSource::File(file))),
+            Trust::Unknown if published => Some(Self(ClipSource::File(file))),
+            _ => None,
+        }
+    }
+
+    /// The media response of a configured site can supply the file type.
+    fn configured_file(url: &str) -> Option<Self> {
+        let parsed = reqwest::Url::parse(url).ok()?;
+        let (_, services::Step::Head(source)) = services::site_page(&parsed)? else {
+            return None;
+        };
+        (parsed.password().is_none() && !waits_for_click(&source) && crate::link_trust::classify(&source) == Trust::Trusted)
+            .then_some(Self(ClipSource::File(source)))
+    }
+
+    fn source(&self) -> std::borrow::Cow<'_, str> {
+        match &self.0 {
+            ClipSource::File(file) => std::borrow::Cow::Borrowed(file),
+            ClipSource::Reddit(id) => std::borrow::Cow::Owned(format!("https://v.redd.it/{id}")),
+            ClipSource::Hosted(video) if video.regional() => std::borrow::Cow::Owned(video.player()),
+            ClipSource::Hosted(video) => std::borrow::Cow::Owned(video.page()),
+        }
+    }
+
+    pub fn fallback_title(&self) -> String {
+        if let ClipSource::Hosted(hosted::Hosted::TwitchVideo(id)) = &self.0 {
+            return aurora_i18n::tr!("ui-chat-preview-twitch-vod", id = id.clone());
+        }
+        let source = match &self.0 {
+            ClipSource::Hosted(video) => std::borrow::Cow::Owned(video.page()),
+            _ => self.source(),
+        };
+        reqwest::Url::parse(&source)
+            .ok()
+            .and_then(|url| {
+                let segment = url.path_segments()?.rfind(|segment| !segment.is_empty())?;
+                let segment = match &self.0 {
+                    ClipSource::Hosted(_) => segment.strip_suffix(".html").unwrap_or(segment),
+                    _ => segment,
+                };
+                Some(segment.chars().take(100).collect())
+            })
+            .filter(|title: &String| !title.is_empty())
+            .unwrap_or_else(|| aurora_i18n::tr!("ui-chat-preview-video").to_owned())
+    }
+
+    /// The directly playable file, available for a resident-requested save.
+    pub fn download_url(&self) -> Option<&str> {
+        match &self.0 {
+            ClipSource::File(url) => Some(url),
+            _ => None,
+        }
+    }
+
+    pub fn native_video(&self) -> bool {
+        matches!(self.0, ClipSource::Reddit(_))
+    }
+
+    pub fn requires_player_click(&self) -> bool {
+        matches!(&self.0, ClipSource::Hosted(video) if video.requires_player_click())
+    }
+
+    pub fn is_tiktok(&self) -> bool {
+        matches!(&self.0, ClipSource::Hosted(hosted::Hosted::TikTok { .. }))
+    }
+
+    pub fn tiktok_post(&self) -> Option<String> {
+        match &self.0 {
+            ClipSource::Hosted(video @ hosted::Hosted::TikTok { .. }) => Some(video.page()),
+            _ => None,
+        }
+    }
+
+    pub fn minimum_width(&self) -> f32 {
+        match &self.0 {
+            ClipSource::Hosted(video) => video.minimum_width(),
+            ClipSource::File(_) | ClipSource::Reddit(_) => 0.0,
+        }
+    }
+
+    pub fn hosted(&self) -> bool {
+        matches!(self.0, ClipSource::Hosted(_))
     }
 
     /// The page the browser opens to play it, a page of our own served on
     /// this machine (`clip_page`), which reports the clip's shape under
     /// `key`; the file alone when that page cannot be served.
     pub fn player_page(&self, options: &PlayerOptions, key: u64) -> String {
+        if self.native_video() {
+            return self.player();
+        }
         match player_server() {
             Some(port) => {
                 let base = format!("http://127.0.0.1:{port}/clip");
                 let volume = options.volume.min(100).to_string();
                 let key = key.to_string();
-                reqwest::Url::parse_with_params(&base, [("k", key.as_str()), ("vol", volume.as_str()), ("src", self.file.as_str())])
-                    .map(String::from)
-                    .unwrap_or_else(|_| self.file.clone())
+                reqwest::Url::parse_with_params(
+                    &base,
+                    [("k", key.as_str()), ("vol", volume.as_str()), ("src", self.source().as_ref())],
+                )
+                .map(String::from)
+                .unwrap_or_else(|_| self.player())
             }
-            None => self.file.clone(),
+            None => self.player(),
         }
+    }
+
+    fn player(&self) -> String {
+        match &self.0 {
+            ClipSource::File(file) => file.clone(),
+            ClipSource::Reddit(id) => format!("https://v.redd.it/{id}/HLSPlaylist.m3u8"),
+            ClipSource::Hosted(video) => video.player(),
+        }
+    }
+}
+
+#[test]
+fn publisher_embed_fallback_title_identifies_the_video() {
+    for url in [
+        "https://v.qq.com/x/page/f3323m4pu8q.html",
+        "https://v.qq.com/iframe/player.html?vid=f3323m4pu8q&auto=0",
+    ] {
+        assert_eq!(Clip::of(url).unwrap().fallback_title(), "f3323m4pu8q");
     }
 }
 
@@ -264,29 +415,114 @@ fn attribute_text(s: &str) -> String {
         .replace('>', "&gt;")
 }
 
+const TIKTOK_PLAYBACK_ERROR: &str = "tiktok-playback-error";
+const TIKTOK_RATE_LIMIT: &str = "tiktok-rate-limit";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TikTokFailure {
+    Playback,
+    RateLimited,
+}
+
+/// Only the local player wrapper can report a TikTok failure.
+pub fn tiktok_failure(location: &str) -> Option<TikTokFailure> {
+    let failure = if location.ends_with(TIKTOK_PLAYBACK_ERROR) {
+        TikTokFailure::Playback
+    } else if location.ends_with(TIKTOK_RATE_LIMIT) {
+        TikTokFailure::RateLimited
+    } else {
+        return None;
+    };
+    let port = player_server()?;
+    let url = reqwest::Url::parse(location).ok()?;
+    (url.scheme() == "http"
+        && url.host_str() == Some("127.0.0.1")
+        && url.port() == Some(port)
+        && url.path() == "/clip"
+        && matches!(url.fragment(), Some(TIKTOK_PLAYBACK_ERROR | TIKTOK_RATE_LIMIT)))
+    .then_some(failure)
+}
+
 /// The page holding a clip (checked), looping as a GIF does, with the
-/// browser's own controls. It sends no referrer, starts at the volume kept
+/// compact playback controls. It sends no referrer, starts at the volume kept
 /// and reports the changes made with its slider (`/volume`, as YouTube's
 /// player does, #848), and reports the clip's shape once known
-/// (`/aspect`): a link names no size. A browser that refuses to start a
-/// clip with sound starts it muted.
+/// (`/aspect`): a link names no size.
 fn clip_page(clip: &Clip, volume: u8, key: u64) -> String {
-    let src = attribute_text(&clip.file);
-    let volume = volume.min(100);
-    format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\">\
-         <meta name=\"referrer\" content=\"no-referrer\">\
-         <style>html,body{{margin:0;height:100%;background:#000;overflow:hidden}}\
-         video{{display:block;width:100%;height:100%;object-fit:contain}}</style></head><body>\
-         <video src=\"{src}\" autoplay loop controls playsinline></video>\
-         <script>(function(){{var v=document.querySelector('video'),l={volume};v.volume=l/100;\
-         v.addEventListener('loadedmetadata',function(){{if(v.videoWidth&&v.videoHeight)\
-         new Image().src='/aspect?k={key}&w='+v.videoWidth+'&h='+v.videoHeight;}});\
-         v.addEventListener('volumechange',function(){{var n=Math.round(v.volume*100);\
-         if(n!==l){{l=n;new Image().src='/volume?v='+n;}}}});\
-         var p=v.play();if(p&&p.catch)p.catch(function(){{v.muted=true;v.play();}});}})();</script>\
-         </body></html>"
-    )
+    let src = attribute_text(&clip.player());
+    if clip.hosted() {
+        // The viewer controls the final audio level through its media plugin.
+        // Some embeds mute themselves independently when playback starts.
+        let audio = match &clip.0 {
+            ClipSource::Hosted(hosted::Hosted::Streamable(_)) => {
+                r#"<script>(function(){
+                var origin='https://streamable.com', ready=false, played=false;
+                window.addEventListener('message',function(e){
+                    var frame=document.querySelector('iframe'), data;
+                    if(!frame||e.origin!==origin||e.source!==frame.contentWindow)return;
+                    try{data=JSON.parse(e.data);}catch(_){return;}
+                    if(!data||data.context!=='player.js')return;
+                    function send(method,value){
+                        frame.contentWindow.postMessage(JSON.stringify({
+                            context:'player.js',version:'0.1.0',method:method,value:value,listener:'aurora-first-play'
+                        }),origin);
+                    }
+                    if(data.event==='ready'&&!ready&&data.value&&Array.isArray(data.value.methods)&&data.value.methods.includes('unmute')){
+                        ready=true;
+                        send('addEventListener','play');
+                        send('unmute');
+                    }else if(ready&&!played&&data.event==='play'&&data.listener==='aurora-first-play'){
+                        played=true;
+                        send('removeEventListener','play');
+                        send('unmute');
+                    }
+                });
+            })();</script>"#
+            }
+            ClipSource::Hosted(hosted::Hosted::TikTok { .. }) => {
+                r#"<script>(function(){
+                const playbackError = '#tiktok-playback-error';
+                const rateLimit = '#tiktok-rate-limit';
+                window.addEventListener('message', function(event) {
+                    const frame = document.querySelector('iframe');
+                    const data = event.data;
+                    if (event.origin !== 'https://www.tiktok.com' || !frame ||
+                        event.source !== frame.contentWindow || data?.['x-tiktok-player'] !== true) return;
+                    if (data.type === 'onPlayerError') {
+                        const code = data.value?.errorCode;
+                        if (code === 2005 || data.value?.errorType === 'TOO_MANY_REQUESTS') {
+                            if (location.hash !== rateLimit) location.replace(rateLimit);
+                        } else if ([1001, 2001, 3001].includes(code) && !location.hash) {
+                            location.replace(playbackError);
+                        }
+                    } else if (data.type === 'onCurrentTime' && data.value?.currentTime > 0 &&
+                               (location.hash === playbackError || location.hash === rateLimit)) {
+                        location.replace(location.pathname + location.search + '#');
+                    }
+                });
+            })();</script>"#
+            }
+            _ => "",
+        };
+        return format!(
+            "<!doctype html><html><head><meta charset=\"utf-8\">\
+             <meta name=\"referrer\" content=\"strict-origin-when-cross-origin\">\
+             <style>html,body{{margin:0;height:100%;background:#000;overflow:hidden}}\
+             iframe{{display:block;border:0;width:100%;height:100%}}</style></head><body>\
+             {audio}<iframe src=\"{src}\" allow=\"autoplay; fullscreen; encrypted-media\" allowfullscreen></iframe></body></html>"
+        );
+    }
+    use aurora_i18n::tr;
+    include_str!("link_preview/direct_player.html")
+        .replace("@KEY@", &key.to_string())
+        .replace("@VOLUME@", &volume.min(100).to_string())
+        .replace("@PLAY@", &attribute_text(tr!("ui-chat-preview-play")))
+        .replace("@PAUSE@", &attribute_text(tr!("ui-chat-preview-pause")))
+        .replace("@MUTE@", &attribute_text(tr!("ui-chat-preview-mute")))
+        .replace("@UNMUTE@", &attribute_text(tr!("ui-chat-preview-unmute")))
+        .replace("@SPEED@", &attribute_text(tr!("ui-chat-preview-playback-speed")))
+        .replace("@SEEK@", &attribute_text(tr!("ui-chat-preview-seek")))
+        .replace("@SOURCE@", &src)
 }
 
 /// The page of a clip for a request line of the player server
@@ -300,7 +536,9 @@ fn clip_answer(request: &str) -> Option<String> {
     let parsed = reqwest::Url::parse(&format!("http://127.0.0.1{path}")).ok()?;
     let param = |name: &str| parsed.query_pairs().find(|(k, _)| k == name).map(|(_, v)| v.into_owned());
     let src = param("src")?;
-    let clip = Clip::of(&src).filter(|c| c.file == src)?;
+    let clip = Clip::of(&src)
+        .or_else(|| Clip::configured_file(&src))
+        .filter(|c| !c.native_video() && c.source() == src.as_str())?;
     let key = param("k").and_then(|v| v.parse::<u64>().ok())?;
     let volume = param("vol").and_then(|v| v.parse::<u8>().ok()).unwrap_or(100);
     Some(clip_page(&clip, volume, key))
@@ -709,7 +947,8 @@ pub fn decide(s: &Settings, place: Place, from: Sender, url: &str) -> Option<(Ta
     }
     let target = target(url)?;
     let host = host(url)?;
-    if s.hidden_sites.iter().any(|d| in_domain(&host, d)) {
+    let adult = services::adult_media_site(&host);
+    if (adult && !s.adult_previews) || s.hidden_sites.iter().any(|d| in_domain(&host, d)) {
         return None;
     }
     let start = match crate::link_trust::classify(url) {
@@ -719,8 +958,101 @@ pub fn decide(s: &Settings, place: Place, from: Sender, url: &str) -> Option<(Ta
         _ => Start::Ask,
     };
     // only a preview about to load by itself is looked at further
-    let by_itself = start == Start::Load && from == Sender::Resident && !waits_for_click(url);
+    let by_itself = start == Start::Load && from == Sender::Resident && !waits_for_click(url) && !adult;
     Some((target, if by_itself { Start::Load } else { Start::Ask }))
+}
+
+#[test]
+fn adult_site_media_waits_for_an_explicit_preview_click() {
+    let settings = Settings {
+        load: Load::All,
+        adult_previews: true,
+        ..Settings::default()
+    };
+    for url in [
+        "https://www.redgifs.com/watch/example",
+        "https://media.redgifs.com/example.gif",
+        "https://cdn.phncdn.com/example.jpg",
+        "https://www.redgifs.com/ifr/example",
+        "https://www.pornhub.com/embed/phabcdef",
+        "https://www.xvideos.com/embedframe/123456",
+        "https://www.pornhub.com/view_video.php?viewkey=phabcdef",
+        "https://www.xvideos.com/video.example/title",
+        "https://onlyfans.com/123456789/example",
+    ] {
+        assert!(decide(&Settings::default(), Place::Im, Sender::Resident, url).is_none(), "{url}");
+        assert!(blurred_until_clicked(url));
+        assert!(
+            matches!(decide(&settings, Place::Im, Sender::Resident, url), Some((_, Start::Ask))),
+            "{url}"
+        );
+    }
+}
+
+#[test]
+fn new_video_providers_wait_for_consent_under_known_sites() {
+    let known = Settings::default();
+    let all = Settings {
+        load: Load::All,
+        ..known.clone()
+    };
+    for url in [
+        "https://streamable.com/hn8hq",
+        "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+        "https://kick.com/chessbrah",
+        "https://geo.dailymotion.com/player/x8lr5.html?video=x84sh87",
+    ] {
+        assert!(
+            matches!(decide(&known, Place::Im, Sender::Resident, url), Some((_, Start::Ask))),
+            "{url}"
+        );
+        assert!(
+            matches!(decide(&all, Place::Im, Sender::Resident, url), Some((_, Start::Load))),
+            "{url}"
+        );
+        assert!(
+            matches!(decide(&all, Place::Im, Sender::Object, url), Some((_, Start::Ask))),
+            "{url}"
+        );
+        let mut hidden = known.clone();
+        hidden.hidden_sites.push(host(url).unwrap());
+        assert!(decide(&hidden, Place::Im, Sender::Resident, url).is_none(), "{url}");
+    }
+}
+
+#[test]
+fn tiktok_opens_the_provider_controls_without_asking_it_to_autoplay() {
+    let url = "https://www.tiktok.com/@scout2015/video/6718335390845095173";
+    let clip = Clip::of(&format!("{url}?tracking=keep-out")).unwrap();
+    assert_eq!(clip.tiktok_post().as_deref(), Some(url));
+    assert!(clip.requires_player_click());
+    assert!(clip.player().contains("autoplay=0"));
+    let page = clip_page(&clip, 100, 1);
+    assert!(!page.contains("postMessage"));
+    assert!(page.contains(TIKTOK_PLAYBACK_ERROR));
+    assert!(page.contains("code === 2005"));
+    assert!(page.contains("[1001, 2001, 3001].includes(code)"));
+    assert!(page.contains("event.source !== frame.contentWindow"));
+    assert!(page.contains("event.origin !== 'https://www.tiktok.com'"));
+}
+
+#[test]
+fn tiktok_failure_is_read_only_from_the_local_clip_page() {
+    let clip = Clip::of("https://www.tiktok.com/@scout2015/video/6718335390845095173").unwrap();
+    let page = clip.player_page(&PlayerOptions::default(), 1);
+    assert_eq!(tiktok_failure(&page), None);
+    for (marker, reason) in [
+        (TIKTOK_PLAYBACK_ERROR, TikTokFailure::Playback),
+        (TIKTOK_RATE_LIMIT, TikTokFailure::RateLimited),
+    ] {
+        assert_eq!(tiktok_failure(&format!("{page}#{marker}")), Some(reason));
+        assert_eq!(tiktok_failure(&format!("https://www.tiktok.com/clip#{marker}")), None);
+        assert_eq!(tiktok_failure(&format!("{page}#{marker}-other")), None);
+    }
+}
+
+pub fn adult_link(url: &str) -> bool {
+    host(url).is_some_and(|host| services::adult_media_site(&host))
 }
 
 /// A picture decoded for its card.
@@ -746,16 +1078,29 @@ pub struct VideoInfo {
 /// What a clip's card shows before it plays.
 pub struct ClipInfo {
     pub clip: Clip,
+    pub title: String,
+    pub channel: String,
     /// The picture its service gives (Gyazo); a file alone has none.
     pub thumbnail: Option<Picture>,
     /// Width over height, when known before it plays.
     pub aspect: Option<f32>,
 }
 
+pub struct PostInfo {
+    pub title: String,
+    pub channel: String,
+    pub summary: String,
+}
+
 pub enum Content {
+    Post(PostInfo, Option<(Picture, String)>),
     Picture(Picture),
     Video(VideoInfo),
     Clip(ClipInfo),
+    OversizedVideo {
+        clip: Clip,
+        size: u64,
+    },
     /// The picture of a service's page, with the address it came from (the
     /// enlargement asks it again in more detail).
     Page {
@@ -795,12 +1140,20 @@ pub fn client(trusted_only: bool) -> Option<reqwest::Client> {
 }
 
 fn configure(trusted_only: bool, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
+    configure_requests(trusted_only, false, builder).timeout(Duration::from_secs(20))
+}
+
+fn configure_requests(trusted_only: bool, https_only: bool, builder: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     let policy = reqwest::redirect::Policy::custom(move |attempt| {
         let to = attempt.url().as_str();
         let off_trusted = trusted_only && crate::link_trust::classify(to) != Trust::Trusted;
         // a redirect never leads a preview to a region (`waits_for_click`):
         // only a link the user clicked may name one
-        if attempt.previous().len() >= MAX_REDIRECTS || off_trusted || waits_for_click(to) || crate::link_trust::leads_to_local_network(to)
+        if attempt.previous().len() >= MAX_REDIRECTS
+            || off_trusted
+            || (https_only && attempt.url().scheme() != "https")
+            || waits_for_click(to)
+            || crate::link_trust::leads_to_local_network(to)
         {
             attempt.stop()
         } else {
@@ -811,10 +1164,32 @@ fn configure(trusted_only: bool, builder: reqwest::ClientBuilder) -> reqwest::Cl
         builder
             .user_agent(format!("{} (link preview)", aurora_version::user_agent()))
             .connect_timeout(Duration::from_secs(10))
-            .timeout(Duration::from_secs(20))
             .retry(reqwest::retry::never())
             .redirect(policy),
     )
+}
+
+/// Check known lengths without downloading media or changing link consent.
+/// Hosts without a useful HEAD response keep the normal streaming preview.
+pub async fn check_video_preview_size(client: &reqwest::Client, content: Content) -> Content {
+    if let Content::Clip(info) = &content
+        && let Some(source) = info.clip.download_url()
+        && let Ok(response) = client.head(source).timeout(Duration::from_secs(5)).send().await
+        && response.status() == reqwest::StatusCode::OK
+        && video_save::is_video(&response)
+        && let Some(size) = response
+            .headers()
+            .get(reqwest::header::CONTENT_LENGTH)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse::<u64>().ok())
+        && size > MAX_VIDEO_PREVIEW_BYTES
+    {
+        return Content::OversizedVideo {
+            clip: info.clip.clone(),
+            size,
+        };
+    }
+    content
 }
 
 /// The `PublicOnly` resolver, when the names are resolved here: behind a
@@ -904,6 +1279,9 @@ async fn fetch_picture_sized(client: &reqwest::Client, url: &str, side: u32) -> 
     if !(kind.starts_with("image/") || kind.is_empty() || kind.starts_with("application/octet-stream")) {
         return Err(Failure::NotPicture);
     }
+    if url.starts_with("https://share.redd.it/preview/post/") && reddit_default_share_image(&body) {
+        return Err(Failure::Unavailable);
+    }
     tokio::task::spawn_blocking(move || {
         if side == MAX_SIDE {
             decode(&body)
@@ -913,6 +1291,18 @@ async fn fetch_picture_sized(client: &reqwest::Client, url: &str, side: u32) -> 
     })
     .await
     .unwrap_or(Err(Failure::NotPicture))
+}
+
+/// Reddit currently returns this exact branding image when no post-specific
+/// poster is available. Other sharing images still go through the decoder.
+fn reddit_default_share_image(bytes: &[u8]) -> bool {
+    use sha2::{Digest, Sha256};
+    bytes.len() == 54_014
+        && Sha256::digest(bytes)[..]
+            == [
+                0x70, 0xcf, 0xf6, 0x67, 0x8c, 0xc4, 0x6e, 0x8c, 0xe8, 0x95, 0x2f, 0x45, 0x87, 0x12, 0x85, 0xdf, 0xf8, 0xad, 0xbd, 0x10,
+                0x7c, 0x0f, 0xc1, 0xca, 0x77, 0x2e, 0x83, 0xec, 0xbc, 0x0a, 0x85, 0x17,
+            ]
 }
 
 /// The most of a page or a feed read for the picture it names: the tags
@@ -974,7 +1364,16 @@ async fn text_head(client: &reqwest::Client, url: &str, accept: &str, end: &str)
 /// sites.
 pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool) -> Result<Content, Failure> {
     use services::Step;
-    let (service, step) = services::recognize(url).ok_or(Failure::NotPicture)?;
+    let (mut service, mut step) = services::recognize(url).ok_or(Failure::NotPicture)?;
+    if let Step::PublisherLink(url) = &step {
+        match resolve_publisher_link(url, trusted_only).await {
+            Some(resolved) => (service, step) = resolved,
+            None if matches!(host(url).as_deref(), Some("xhslink.com" | "xhslink.cn")) => {
+                return Ok(publisher_link_card(aurora_i18n::tr!("ui-chat-preview-rednote-post")));
+            }
+            None => return Err(Failure::Unavailable),
+        }
+    }
     let mut sensitive = false;
     let source = match step {
         Step::Direct(source) => Some(source),
@@ -985,33 +1384,197 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
                 .map(|(body, _)| body);
             // a Gyazo video capture plays in a video card (#983)
             if let Some(found) = body.as_deref().and_then(|body| services::clip_from_oembed(service, url, body)) {
-                return Ok(Content::Clip(fetch_clip(client, found).await));
+                return Ok(Content::Clip(fetch_found_clip(client, found).await));
             }
             body.and_then(|body| services::from_oembed(service, &body))
         }
-        Step::Head(page) => text_head(client, &page, "text/html", "</head>")
-            .await
-            .0
-            .ok()
-            .and_then(|html| services::from_head(service, &html)),
-        Step::Post(endpoint) => download(client, &endpoint, "application/json", HEAD_BYTES as u64)
-            .await
-            .ok()
-            .and_then(|(body, _)| services::from_post(service, &body))
-            .map(|(source, marked)| {
+        Step::Head(page) => {
+            if service == Service::Site
+                && let Some(media) = configured_direct_media(client, &page).await
+            {
+                return Ok(media);
+            }
+            let html = text_head(client, &page, "text/html", "</head>").await.0?;
+            if let Some(found) = services::clip_from_head(service, &page, &html) {
+                return Ok(Content::Clip(fetch_found_clip(client, found).await));
+            }
+            if service == Service::Site
+                && let Some((post, poster)) = services::configured_page_card(&page, &html)
+            {
+                let picture = match poster.filter(|source| {
+                    !waits_for_click(source)
+                        && match crate::link_trust::classify(source) {
+                            Trust::Dangerous(_) => false,
+                            Trust::Unknown => !trusted_only,
+                            Trust::Trusted => true,
+                        }
+                }) {
+                    Some(source) => post_picture(client, source).await,
+                    None => None,
+                };
+                return Ok(Content::Post(post, picture));
+            }
+            services::from_head(service, &html)
+        }
+        Step::PublisherLink(_) => return Err(Failure::Unavailable),
+        Step::Publisher(page) => {
+            let owner = host(&page);
+            if owner.as_deref() == Some("mgtv.com") {
+                let html = text_head(client, &page, "text/html", "</html>").await.0?;
+                let post = services::mango_episode(&page, &html).ok_or(Failure::Unavailable)?;
+                let picture = match services::publisher_poster(&page, &html) {
+                    Some(source) => post_picture(client, source).await,
+                    None => None,
+                };
+                return Ok(Content::Post(post, picture));
+            }
+            if matches!(owner.as_deref(), Some("t.me" | "xiaohongshu.com")) {
+                let rednote = owner.as_deref() == Some("xiaohongshu.com");
+                let html = text_head(client, &page, "text/html", "</html>").await.0.ok();
+                let found = html.as_deref().and_then(|html| {
+                    if rednote {
+                        services::rednote_post(&page, html)
+                    } else {
+                        services::telegram_post(&page, html)
+                    }
+                });
+                let Some(found) = found else {
+                    return if rednote {
+                        Ok(publisher_link_card(aurora_i18n::tr!("ui-chat-preview-rednote-post")))
+                    } else {
+                        Err(Failure::Unavailable)
+                    };
+                };
+                if let Some(clip) = found.clip {
+                    let video = services::FoundClip {
+                        clip,
+                        title: found.post.title,
+                        channel: found.post.channel,
+                        posters: found.poster.into_iter().collect(),
+                        size: None,
+                    };
+                    return Ok(Content::Clip(fetch_found_clip(client, video).await));
+                }
+                let picture = match found.poster {
+                    Some(source) => post_picture(client, source).await,
+                    None => None,
+                };
+                return Ok(Content::Post(found.post, picture));
+            }
+            if let Some(endpoint) = services::douyin_embed_endpoint(&page)
+                && let Ok((body, _)) = download(client, endpoint.as_str(), "application/json", 64 * 1024).await
+                && let Some(found) = services::douyin_embed(&page, &body)
+            {
+                return Ok(Content::Clip(fetch_found_clip(client, found).await));
+            }
+            if let Some(endpoint) = services::dailymotion_oembed(&page)
+                && let Ok((body, _)) = download(client, endpoint.as_str(), "application/json", 64 * 1024).await
+                && let Some((post, poster)) = services::from_dailymotion_oembed(&page, &body)
+            {
+                let picture = match poster {
+                    Some(source) => post_picture(client, source).await,
+                    None => None,
+                };
+                return Ok(Content::Post(post, picture));
+            }
+            let answer = text_head(client, &page, "text/html", "</head>").await.0;
+            if owner.as_deref() == Some("onlyfans.com")
+                && !answer
+                    .as_ref()
+                    .is_ok_and(|html| reqwest::Url::parse(&page).is_ok_and(|url| services::published_post_matches(&url, html)))
+            {
+                return Ok(publisher_link_card(aurora_i18n::tr!("ui-chat-preview-onlyfans-post")));
+            }
+            let html = answer?;
+            if let Some(found) = services::arte_clip(&page, &html)
+                .or_else(|| services::naver_tv_clip(&page, &html))
+                .or_else(|| services::soop_clip(&page, &html))
+                .or_else(|| services::snapchat_clip(&page, &html))
+                .or_else(|| services::adult_clip(&page, &html))
+                .or_else(|| services::chinese_post_clip(&page, &html))
+            {
+                return Ok(Content::Clip(fetch_found_clip(client, found).await));
+            }
+            let title = services::metadata(&html, &["og:title", "twitter:title"]).ok_or(Failure::Unavailable)?;
+            let channel = services::metadata(&html, &["author", "og:site_name"])
+                .or_else(|| host(&page))
+                .unwrap_or_default();
+            let summary = services::metadata(&html, &["og:description", "twitter:description"])
+                .or_else(|| {
+                    (owner.as_deref() == Some("xiaohongshu.com"))
+                        .then(|| services::metadata(&html, &["description"]))
+                        .flatten()
+                })
+                .unwrap_or_default();
+            let picture = match services::publisher_poster(&page, &html) {
+                Some(source) => post_picture(client, source).await,
+                None => None,
+            };
+            return Ok(Content::Post(PostInfo { title, channel, summary }, picture));
+        }
+        Step::Post(endpoint) => {
+            let body = download(client, &endpoint, "application/json", HEAD_BYTES as u64)
+                .await
+                .ok()
+                .map(|(body, _)| body);
+            if let Some(found) = body.as_deref().and_then(|body| services::clip_from_post(service, body)) {
+                return Ok(Content::Clip(fetch_found_clip(client, found).await));
+            }
+            body.and_then(|body| services::from_post(service, &body)).map(|(source, marked)| {
                 sensitive = marked;
                 source
-            }),
-        Step::Feed(feed) => {
+            })
+        }
+        Step::Feed { feed, page, share_image } => {
+            let embed_card = match reddit_embed_preview(client, &page).await {
+                Some(Content::Post(post, None)) => Some(post),
+                Some(preview) => return Ok(preview),
+                None => None,
+            };
             let now = std::time::Instant::now();
-            if REDDIT_PAUSE.lock().ok().and_then(|p| *p).is_some_and(|until| now < until) {
-                return Err(Failure::Unavailable);
+            let paused = REDDIT_PAUSE.lock().ok().and_then(|p| *p).is_some_and(|until| now < until);
+            if !paused {
+                let (answer, pause) = text_head(client, &feed, "application/atom+xml", "</entry>").await;
+                if let (Some(pause), Ok(mut until)) = (pause, REDDIT_PAUSE.lock()) {
+                    *until = Some(now + pause);
+                }
+                if let Ok(xml) = answer {
+                    if let Some(found) = services::clip_from_feed(&xml)
+                        && let Ok(aspect) = stream_info(client, &found.clip).await
+                    {
+                        let mut info = fetch_found_clip(client, found).await;
+                        info.aspect = aspect.or(info.aspect);
+                        return Ok(Content::Clip(info));
+                    }
+                    if let Some(post) = services::reddit_feed(&xml) {
+                        let picture = reddit_post_picture(client, &page, &share_image, Some(&xml)).await;
+                        return Ok(Content::Post(post, picture));
+                    }
+                }
             }
-            let (answer, pause) = text_head(client, &feed, "application/atom+xml", "</entry>").await;
-            if let (Some(pause), Ok(mut until)) = (pause, REDDIT_PAUSE.lock()) {
-                *until = Some(now + pause);
+            {
+                let endpoint = reqwest::Url::parse_with_params("https://www.reddit.com/oembed", [("url", page.as_str())])
+                    .map_err(|_| Failure::Unavailable)?;
+                if let Some(data) = download(client, endpoint.as_str(), "application/json", 64 * 1024)
+                    .await
+                    .ok()
+                    .and_then(|(body, _)| serde_json::from_slice::<serde_json::Value>(&body).ok())
+                    && let Some(title) = data["title"].as_str().filter(|title| !title.trim().is_empty())
+                {
+                    return Ok(Content::Post(
+                        PostInfo {
+                            title: title.chars().take(200).collect(),
+                            channel: reddit_permalink_channel(&page, data["author_name"].as_str()),
+                            summary: String::new(),
+                        },
+                        reddit_post_picture(client, &page, &share_image, None).await,
+                    ));
+                }
             }
-            answer.ok().and_then(|xml| services::from_feed(&xml))
+            if let Some(post) = embed_card {
+                return Ok(Content::Post(post, reddit_post_picture(client, &page, &share_image, None).await));
+            }
+            None
         }
     };
     let Some(source) = source else {
@@ -1032,10 +1595,208 @@ pub async fn fetch_page(client: &reqwest::Client, url: &str, trusted_only: bool)
     })
 }
 
+fn publisher_link_card(title: &str) -> Content {
+    Content::Post(
+        PostInfo {
+            title: title.to_owned(),
+            channel: String::new(),
+            summary: String::new(),
+        },
+        None,
+    )
+}
+
+async fn resolve_publisher_link(url: &str, trusted_only: bool) -> Option<(Service, services::Step)> {
+    let original = reqwest::Url::parse(url).ok()?;
+    let client = aurora_proxy::http_client(|builder| {
+        configure_requests(trusted_only, true, builder)
+            .timeout(Duration::from_secs(20))
+            .redirect(reqwest::redirect::Policy::none())
+    })
+    .ok()?;
+    let answer = client.get(url).send().await.ok()?;
+    if !answer.status().is_redirection() {
+        return None;
+    }
+    let location = answer.headers().get(reqwest::header::LOCATION)?.to_str().ok()?;
+    services::publisher_short_destination(&original, original.join(location).ok()?)
+}
+
+async fn configured_direct_media(client: &reqwest::Client, page: &str) -> Option<Content> {
+    let original = reqwest::Url::parse(page).ok()?;
+    let answer = client.head(page).send().await.ok()?.error_for_status().ok()?;
+    if answer.url().origin() != original.origin() {
+        return None;
+    }
+    let kind = answer.headers().get(reqwest::header::CONTENT_TYPE)?.to_str().ok()?;
+    match kind.split(';').next()?.trim().to_ascii_lowercase().as_str() {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/bmp" => {
+            let picture = fetch_picture(client, page).await.ok()?;
+            Some(Content::Page {
+                picture,
+                source: page.to_owned(),
+                sensitive: false,
+            })
+        }
+        "video/mp4" | "video/webm" => {
+            let clip = Clip::configured_file(page)?;
+            fetch_clip(client, &clip).await.ok().map(Content::Clip)
+        }
+        _ => None,
+    }
+}
+
+async fn reddit_embed_entry(client: &reqwest::Client, page: &str) -> Option<services::RedditEmbed> {
+    let embed = page.replacen("https://www.reddit.com/", "https://embed.reddit.com/", 1);
+    let (body, _) = download(client, &embed, "text/html", 768 * 1024).await.ok()?;
+    services::reddit_embed(page, std::str::from_utf8(&body).ok()?)
+}
+
+async fn reddit_progressive_clip(client: &reqwest::Client, entry: &services::RedditEmbed) -> Option<ClipInfo> {
+    let (clip, (width, height)) = entry.video.as_ref()?;
+    let response = client.head(clip.player()).send().await.ok()?;
+    let content_type = response.headers().get(reqwest::header::CONTENT_TYPE)?.to_str().ok()?;
+    if !response.status().is_success() || content_type.split(';').next() != Some("video/mp4") {
+        return None;
+    }
+    let thumbnail = match &entry.poster {
+        Some(source) => post_picture(client, source.clone()).await.map(|(picture, _)| picture),
+        None => None,
+    };
+    Some(ClipInfo {
+        clip: clip.clone(),
+        title: entry.post.title.clone(),
+        channel: entry.post.channel.clone(),
+        thumbnail,
+        aspect: aspect(*width, *height),
+    })
+}
+
+async fn reddit_direct_progressive(client: &reqwest::Client, id: &str) -> Option<ClipInfo> {
+    let route = format!("https://www.reddit.com/video/{id}");
+    let response = client.get(route).send().await.ok()?;
+    let (_, services::Step::Feed { page, .. }) = services::recognize(response.url().as_str())? else {
+        return None;
+    };
+    let entry = reddit_embed_entry(client, &page).await?;
+    if !matches!(&entry.clip, Some(Clip(ClipSource::Reddit(source))) if source == id) {
+        return None;
+    }
+    reddit_progressive_clip(client, &entry).await
+}
+
+async fn reddit_embed_preview(client: &reqwest::Client, page: &str) -> Option<Content> {
+    let entry = reddit_embed_entry(client, page).await?;
+    if let Some(source) = &entry.media
+        && let Some(picture) = post_picture(client, source.clone()).await
+    {
+        return Some(Content::Post(entry.post, Some(picture)));
+    }
+    if let Some(info) = reddit_progressive_clip(client, &entry).await {
+        return Some(Content::Clip(info));
+    }
+    let picture = match entry.poster {
+        Some(source) => post_picture(client, source).await,
+        None => None,
+    };
+    if let Some(clip) = entry.clip {
+        let stream = if clip.native_video() {
+            stream_info(client, &clip).await
+        } else {
+            Ok(None)
+        };
+        if let Ok(aspect_from_stream) = stream {
+            let aspect = aspect_from_stream.or_else(|| {
+                picture
+                    .as_ref()
+                    .and_then(|(p, _)| aspect(f64::from(p.size[0]), f64::from(p.size[1])))
+            });
+            return Some(Content::Clip(ClipInfo {
+                clip,
+                title: entry.post.title,
+                channel: entry.post.channel,
+                thumbnail: picture.map(|(picture, _)| picture),
+                aspect,
+            }));
+        }
+    }
+    Some(Content::Post(entry.post, picture))
+}
+
+async fn reddit_post_picture(client: &reqwest::Client, page: &str, share_image: &str, feed: Option<&str>) -> Option<(Picture, String)> {
+    // Prefer the original Reddit animation, then the official share card.
+    let sources = feed
+        .and_then(services::reddit_animation)
+        .into_iter()
+        .chain([share_image.to_owned()])
+        .chain(feed.and_then(services::from_feed));
+    for source in sources {
+        if let Some(picture) = post_picture(client, source).await {
+            return Some(picture);
+        }
+    }
+
+    // Some posts only publish a real poster on their public permalink.
+    let head = text_head(client, page, "text/html", "</head>").await.0.ok()?;
+    post_picture(client, services::from_head(Service::Reddit, &head)?).await
+}
+
+async fn post_picture(client: &reqwest::Client, source: String) -> Option<(Picture, String)> {
+    Some((fetch_picture(client, &source).await.ok()?, source))
+}
+
+fn reddit_permalink_channel(page: &str, author: Option<&str>) -> String {
+    if let Ok(page) = reqwest::Url::parse(page)
+        && let Some(mut parts) = page.path_segments()
+        && parts.next() == Some("r")
+        && let Some(community) = parts.next()
+        && !community.is_empty()
+        && community.len() <= 80
+        && community.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    {
+        return format!("r/{community}");
+    }
+    author.unwrap_or_default().chars().take(80).collect()
+}
+
+#[test]
+fn youku_requires_the_application_id_supplied_by_the_publisher() {
+    let url = "https://player.youku.com/embed/XNjMzNzY4MjYxNg%3D%3D?client_id=example123&extra=1";
+    let clip = Clip::of(url).unwrap();
+    assert!(clip.requires_player_click());
+    assert_eq!(
+        clip.player(),
+        "https://player.youku.com/embed/XNjMzNzY4MjYxNg==?client_id=example123"
+    );
+    assert!(Clip::of(url.split('?').next().unwrap()).is_none());
+    assert!(Clip::of(&url.replace("player.youku.com", "player.youku.com.example.org")).is_none());
+}
+
+#[test]
+fn dailymotion_needs_explicit_player_and_video_ids_for_inline_playback() {
+    let embed = "https://geo.dailymotion.com/player/x8lr5.html?video=x84sh87";
+    assert!(matches!(target(embed), Some(Target::Clip(clip)) if clip.player() == embed && clip.requires_player_click()));
+    assert!(matches!(target("https://www.dailymotion.com/video/x84sh87"), Some(Target::Page(_))));
+    assert!(target("https://geo.dailymotion.com/player.html?video=x84sh87").is_none());
+    assert!(target("https://geo.dailymotion.com.invalid.example/player/x8lr5.html?video=x84sh87").is_none());
+}
+
+#[test]
+fn reddit_preview_byline_uses_the_community_of_the_permalink() {
+    assert_eq!(
+        reddit_permalink_channel("https://www.reddit.com/r/funnyvideos/comments/15byye8/example/", Some("example")),
+        "r/funnyvideos"
+    );
+    assert_eq!(
+        reddit_permalink_channel("https://www.reddit.com/comments/15byye8/", Some("example")),
+        "example"
+    );
+}
+
 /// A clip a service's page leads to, with its thumbnail: the first of its
 /// addresses that gives a picture. Its shape comes from the service, else
 /// from the thumbnail.
-async fn fetch_clip(client: &reqwest::Client, found: services::FoundClip) -> ClipInfo {
+async fn fetch_found_clip(client: &reqwest::Client, found: services::FoundClip) -> ClipInfo {
     let mut thumbnail = None;
     for poster in &found.posters {
         if let Ok(picture) = fetch_picture(client, poster).await {
@@ -1049,9 +1810,111 @@ async fn fetch_clip(client: &reqwest::Client, found: services::FoundClip) -> Cli
         .or_else(|| thumbnail.as_ref().and_then(|t| aspect(f64::from(t.size[0]), f64::from(t.size[1]))));
     ClipInfo {
         clip: found.clip,
+        title: found.title,
+        channel: found.channel,
         thumbnail,
         aspect,
     }
+}
+
+async fn stream_info(client: &reqwest::Client, clip: &Clip) -> Result<Option<f32>, Failure> {
+    let (body, _) = download(client, &clip.player(), "application/vnd.apple.mpegurl", 64 * 1024)
+        .await
+        .map_err(|_| Failure::Unavailable)?;
+    parse_stream_manifest(std::str::from_utf8(&body).map_err(|_| Failure::Unavailable)?)
+}
+
+/// A media playlist need not declare dimensions. Require a rendition or segment
+/// before showing Play, even when a server answers with HTTP 200.
+fn parse_stream_manifest(text: &str) -> Result<Option<f32>, Failure> {
+    let mut lines = text.lines().map(str::trim).filter(|line| !line.is_empty());
+    if lines.next() != Some("#EXTM3U") {
+        return Err(Failure::Unavailable);
+    }
+    let mut playable = false;
+    let mut tag = None;
+    for line in lines {
+        if line.starts_with('#') {
+            if line.starts_with("#EXT-X-STREAM-INF:") || line.starts_with("#EXTINF:") {
+                tag = Some(line);
+            }
+        } else if let Some(tag) = tag.take() {
+            playable = true;
+            let dimensions = tag
+                .strip_prefix("#EXT-X-STREAM-INF:")
+                .and_then(|attrs| attrs.split(',').find_map(|part| part.strip_prefix("RESOLUTION=")));
+            if let Some((width, height)) = dimensions.and_then(|dimensions| dimensions.split_once('x'))
+                && let (Ok(width), Ok(height)) = (width.parse(), height.parse())
+                && let Some(aspect) = aspect(width, height)
+            {
+                return Ok(Some(aspect));
+            }
+        }
+    }
+    if playable { Ok(None) } else { Err(Failure::Unavailable) }
+}
+
+#[test]
+fn reddit_stream_requires_media_without_requiring_dimensions() {
+    assert_eq!(
+        parse_stream_manifest("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=360x640\nvideo.m3u8").unwrap(),
+        Some(360.0 / 640.0)
+    );
+    assert_eq!(parse_stream_manifest("#EXTM3U\n#EXTINF:2.0,\nsegment.ts").unwrap(), None);
+    assert!(parse_stream_manifest("#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=360x640").is_err());
+    assert!(parse_stream_manifest("<html>Video unavailable</html>").is_err());
+}
+
+pub async fn fetch_clip(client: &reqwest::Client, clip: &Clip) -> Result<ClipInfo, Failure> {
+    let mut info = ClipInfo {
+        clip: clip.clone(),
+        title: String::new(),
+        channel: String::new(),
+        thumbnail: None,
+        aspect: None,
+    };
+    if let ClipSource::Reddit(id) = &clip.0 {
+        info.aspect = stream_info(client, clip).await?;
+        // Reddit shares can publish a combined MP4 for the same clip. Using it
+        // keeps picture and sound together on native players with HLS issues.
+        if let Ok(Some(progressive)) = tokio::time::timeout(Duration::from_secs(8), reddit_direct_progressive(client, id)).await {
+            return Ok(progressive);
+        }
+        return Ok(info);
+    }
+    let ClipSource::Hosted(video) = &clip.0 else {
+        return Ok(info);
+    };
+    info.aspect = video.aspect();
+    let Some(endpoint) = video.oembed() else {
+        let page = video.page();
+        if let Ok(html) = text_head(client, &page, "text/html", "</head>").await.0 {
+            info.title = services::metadata(&html, &["og:title", "twitter:title"])
+                .filter(|title| !matches!(video, hosted::Hosted::TwitchVideo(_)) || !title.eq_ignore_ascii_case("Twitch"))
+                .unwrap_or_default();
+            info.channel = services::metadata(&html, &["author", "video:actor"]).unwrap_or_default();
+            if let Some(poster) = services::metadata(&html, &["og:image", "twitter:image"]).and_then(|url| video.poster(&url)) {
+                info.thumbnail = fetch_picture(client, &poster).await.ok();
+            }
+        }
+        return Ok(info);
+    };
+    if let Some(data) = download(client, &endpoint, "application/json", 64 * 1024)
+        .await
+        .ok()
+        .and_then(|(bytes, _)| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .filter(|data| data["type"].as_str() == Some("video"))
+    {
+        info.title = data["title"].as_str().unwrap_or_default().chars().take(200).collect();
+        info.channel = data["author_name"].as_str().unwrap_or_default().chars().take(80).collect();
+        info.aspect = info
+            .aspect
+            .or_else(|| data["width"].as_f64().zip(data["height"].as_f64()).and_then(|(w, h)| aspect(w, h)));
+        if let Some(poster) = data["thumbnail_url"].as_str().and_then(|url| video.poster(url)) {
+            info.thumbnail = fetch_picture(client, &poster).await.ok();
+        }
+    }
+    Ok(info)
 }
 
 /// Title, channel and picture of a video.
@@ -1235,6 +2098,8 @@ pub fn demo(target: &Target, url: &str) -> Result<Content, Failure> {
         // a file names no shape; its page reports it once it plays
         Target::Clip(clip) => Ok(Content::Clip(ClipInfo {
             clip: clip.clone(),
+            title: String::new(),
+            channel: String::new(),
             thumbnail: None,
             aspect: None,
         })),
@@ -1244,9 +2109,14 @@ pub fn demo(target: &Target, url: &str) -> Result<Content, Failure> {
         // Gyazo's video capture to its clip
         Target::Page(_) if let Some(found) = services::demo_clip(url) => Ok(Content::Clip(ClipInfo {
             clip: found.clip,
+            title: found.title,
+            channel: found.channel,
             thumbnail: Some(demo_still(640, 360, 1)),
             aspect: Some(16.0 / 9.0),
         })),
+        Target::Page(Service::Reddit) if let Some((post, source)) = services::demo_reddit_post(url) => {
+            Ok(Content::Post(post, source.map(|url| (demo_still(640, 480, 0), url))))
+        }
         Target::Page(service) => {
             let (source, sensitive) = services::demo_source(url).ok_or(Failure::Unavailable)?;
             let picture = match service {
@@ -1254,6 +2124,7 @@ pub fn demo(target: &Target, url: &str) -> Result<Content, Failure> {
                 Service::Imgur => demo_still(480, 600, 1),
                 Service::Lightshot | Service::X => demo_still(640, 400, 1),
                 Service::Flickr | Service::Reddit | Service::Site => demo_still(640, 480, 0),
+                Service::Giphy | Service::Tenor => demo_gif(),
             };
             Ok(Content::Page {
                 picture,
@@ -1362,7 +2233,97 @@ mod tests {
     }
 
     fn clip(file: &str) -> Option<Target> {
-        Some(Target::Clip(Clip { file: file.into() }))
+        Some(Target::Clip(Clip(ClipSource::File(file.into()))))
+    }
+
+    #[test]
+    fn reddit_video_uses_the_combined_stream_instead_of_a_silent_rendition() {
+        let url = "https://v.redd.it/5o5cu4n0upeb1";
+        let clip = Clip::of(url).expect("Reddit video");
+        assert_eq!(Clip::of(&format!("{url}/DASH_1080.mp4?source=fallback")), Some(clip.clone()));
+        assert_eq!(clip.player_page(&PlayerOptions::default(), 0), format!("{url}/HLSPlaylist.m3u8"));
+        assert!(blurred_until_clicked(url));
+        assert!(Clip::of(&format!("{url}/DASH_AUDIO_128.mp4")).is_none());
+        assert!(Clip::of("https://v.redd.it.evil.example/5o5cu4n0upeb1").is_none());
+    }
+
+    #[test]
+    fn regional_video_players_use_provider_owned_urls() {
+        let cases = [
+            (
+                "https://www.tiktok.com/@scout2015/video/6718335390845095173?tracking=keep-out",
+                "https://www.tiktok.com/player/v1/6718335390845095173?autoplay=0&force_muted=0&rel=0",
+            ),
+            (
+                "https://www.bilibili.com/video/BV1B7411m7LV/?p=2&tracking=keep-out",
+                "https://player.bilibili.com/player.html?bvid=BV1B7411m7LV&p=2&autoplay=1&muted=0",
+            ),
+            (
+                "https://www.twitch.tv/example/clip/IncredulousAbstemiousFennelImGlitch",
+                "https://clips.twitch.tv/embed?clip=IncredulousAbstemiousFennelImGlitch&parent=127.0.0.1&autoplay=true&muted=false",
+            ),
+            (
+                "https://framatube.org/w/9c9de5e8-0a1e-484a-b099-e80766180a6d",
+                "https://framatube.org/videos/embed/9c9de5e8-0a1e-484a-b099-e80766180a6d?autoplay=1&muted=0&p2p=0",
+            ),
+            (
+                "https://instagram.com/reel/DfF3eqGSKKc/?igsh=tracking",
+                "https://www.instagram.com/reel/DfF3eqGSKKc/embed/",
+            ),
+            (
+                "https://m.facebook.com/reel/1557618349384047/",
+                "https://www.facebook.com/plugins/video.php?href=https%3A%2F%2Fwww.facebook.com%2Freel%2F1557618349384047%2F&autoplay=false",
+            ),
+            (
+                "https://www.twitch.tv/videos/123456",
+                "https://player.twitch.tv/?video=v123456&parent=127.0.0.1&autoplay=true&muted=false",
+            ),
+        ];
+        for (url, player) in cases {
+            let Some(Target::Clip(clip)) = target(url) else {
+                panic!("expected a playable video for {url}");
+            };
+            assert_eq!(clip.player(), player);
+            assert_eq!(Clip::of(clip.source().as_ref()), Some(clip));
+        }
+        for url in [
+            "http://www.tiktok.com/@scout2015/video/6718335390845095173",
+            "https://www.tiktok.com/@name/photo/6718335390845095173",
+            "https://www.tiktok.com.evil.example/@name/video/6718335390845095173",
+            "https://www.bilibili.com/video/not-a-video",
+            "https://www.twitch.tv/directory",
+            "https://clips.twitch.tv/IncredulousAbstemiousFennelImGlitch%26parent=example.com",
+        ] {
+            assert!(Clip::of(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn hosted_clip_uses_provider_player_and_keeps_vimeo_privacy_hash() {
+        let streamable = Clip::of("https://streamable.com/e/Demo42?loop=0").unwrap();
+        assert_eq!(streamable.source(), "https://streamable.com/Demo42");
+        assert_eq!(streamable.player(), "https://streamable.com/e/Demo42?autoplay=1");
+        let streamable_page = clip_page(&streamable, 100, 42);
+        assert!(streamable_page.contains("send('unmute')"));
+        assert!(streamable_page.contains("e.origin!==origin||e.source!==frame.contentWindow"));
+
+        let vimeo = Clip::of("https://vimeo.com/123456789/deadbeef42").unwrap();
+        assert_eq!(
+            Clip::of("https://player.vimeo.com/video/123456789?h=deadbeef42"),
+            Some(vimeo.clone())
+        );
+        let page = clip_answer("GET /clip?k=42&src=https%3A%2F%2Fvimeo.com%2F123456789%2Fdeadbeef42 HTTP/1.1").unwrap();
+        assert!(page.contains("https://player.vimeo.com/video/123456789?h=deadbeef42&amp;autoplay=1&amp;muted=0"));
+        assert!(page.contains("allow=\"autoplay; fullscreen; encrypted-media\""));
+        for url in [
+            "https://streamable.com/pricing",
+            "https://streamable.com:444/Demo42",
+            "https://streamable.com@elsewhere.example/Demo42",
+            "https://notvimeo.com/123456789",
+            "https://vimeo.com/123456789/%22%3E",
+        ] {
+            assert_eq!(target(url), None, "{url}");
+        }
     }
 
     /// A video file is a clip on a trusted site only, over https, without
@@ -1407,7 +2368,7 @@ mod tests {
     fn a_gyazo_video_capture_leads_to_its_clip() {
         let page = "https://gyazo.com/9F8E7D6C5B4A39281706F5E4D3C2B1A0";
         let found = services::clip_from_oembed(Service::Gyazo, page, include_bytes!("link_preview/fixtures/gyazo_video.json")).unwrap();
-        assert_eq!(found.clip.file, "https://i.gyazo.com/9f8e7d6c5b4a39281706f5e4d3c2b1a0.mp4");
+        assert_eq!(found.clip.source(), "https://i.gyazo.com/9f8e7d6c5b4a39281706f5e4d3c2b1a0.mp4");
         assert_eq!(found.posters.len(), 2);
         assert!(found.posters[0].starts_with("https://thumb.gyazo.com/thumb/640_w/"));
         assert!(found.posters[1].starts_with("https://thumb.gyazo.com/thumb/116_w/"));
@@ -1424,7 +2385,7 @@ mod tests {
         assert_eq!(found.size, Some((640.0, 360.0)));
         assert!(matches!(
             demo(&Target::Page(Service::Gyazo), page),
-            Ok(Content::Clip(c)) if c.clip.file.ends_with("9f8e7d6c5b4a39281706f5e4d3c2b1a0.mp4") && c.thumbnail.is_some()
+            Ok(Content::Clip(c)) if c.clip.source().ends_with("9f8e7d6c5b4a39281706f5e4d3c2b1a0.mp4") && c.thumbnail.is_some()
         ));
     }
 
@@ -1804,8 +2765,10 @@ mod tests {
         let page = clip_answer("GET /clip?k=42&vol=30&src=https%3A%2F%2Fi.imgur.com%2FDemoClp.mp4%3Fa%3D1%26b%3D2 HTTP/1.1").unwrap();
         assert!(page.contains("src=\"https://i.imgur.com/DemoClp.mp4?a=1&amp;b=2\""));
         assert!(page.contains("<meta name=\"referrer\" content=\"no-referrer\">"));
-        assert!(page.contains("l=30;") && page.contains("/aspect?k=42&w="));
-        assert!(page.contains("autoplay loop controls"));
+        assert!(page.contains("let volume = 30;") && page.contains("/aspect?k=42&w="));
+        assert!(page.contains("autoplay loop playsinline disablepictureinpicture"));
+        assert!(!page.contains("autoplay loop controls"));
+        assert!(page.contains("id=\"speed\"") && page.contains("id=\"seek\""));
         let untrusted = "GET /clip?k=1&src=https%3A%2F%2Fvideos.example.net%2Fclip.mp4 HTTP/1.1";
         assert!(clip_answer(untrusted).is_none());
         // a .gifv names its .mp4 in a link, never in the page
@@ -1817,10 +2780,10 @@ mod tests {
         assert!(
             clip_answer("GET /clip?k=1&vol=900&src=https%3A%2F%2Fi.imgur.com%2FDemoClp.mp4 HTTP/1.1")
                 .unwrap()
-                .contains("l=100;")
+                .contains("let volume = 100;")
         );
         // the address the card opens leads to the same page
-        let clip = Clip { file: file.into() };
+        let clip = Clip(ClipSource::File(file.into()));
         let opened = clip.player_page(&PlayerOptions::default(), 7);
         let path = opened
             .split_once("127.0.0.1:")

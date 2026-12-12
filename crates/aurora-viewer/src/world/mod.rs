@@ -2085,6 +2085,15 @@ impl World {
         access
     }
 
+    pub fn adult_chat_media_allowed(&self) -> bool {
+        self.login.as_ref().is_some_and(|login| {
+            self.maturity.allows_adult_chat_media(
+                &login.raw["agent_access_max"].to_string_value(),
+                &login.raw["agent_region_access"].to_string_value(),
+            )
+        })
+    }
+
     /// Change the content rating the agent wants (the Preferences' choice,
     /// LLAgent::handleMaturity): sent to the server, which may keep another.
     pub fn set_maturity_preference(&mut self, maturity: u8) {
