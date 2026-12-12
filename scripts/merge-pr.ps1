@@ -115,7 +115,11 @@ while ((Get-Date) -lt $deadline) {
 # without anyone watching its head, so it is turned off; a PR already in the
 # merge queue is left there.
 $s = Get-PrState
-if ($s -and $s.state -eq 'OPEN' -and $s.autoMergeRequest -and -not $s.mergeQueueEntry) {
+if (-not $s) {
+    Write-Host "PR #$Pr not merged after $TimeoutMinutes min, and its state could not be read: its auto-merge may still be on. Look at the PR page; if it is not in the merge queue, turn the auto-merge off yourself (Disable auto-merge)." -ForegroundColor Red
+    exit 1
+}
+if ($s.state -eq 'OPEN' -and $s.autoMergeRequest -and -not $s.mergeQueueEntry) {
     try { Invoke-Checked 'gh pr merge --disable-auto' { gh pr merge $Pr --disable-auto -R "$owner/$name" } }
     catch {
         Write-Host "PR #$Pr not queued after $TimeoutMinutes min, and turning its auto-merge off failed: turn it off yourself on the PR page (Disable auto-merge)." -ForegroundColor Red
