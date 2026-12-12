@@ -1272,9 +1272,9 @@ fn sample_probes_pair(pos: vec3<f32>, frag: vec2<f32>, a: ProbeLookup, b: ProbeL
     out.b = vec4<f32>(0.0);
     let outside = default_probe_outside(frag);
     if (in_blend_shade) {
-        out.a = vec4<f32>(probe_tap(0u, a.dir, a, amblit, outside), 1.0);
+        out.a = vec4<f32>(default_probe_tap(a.dir, a, amblit, outside), 1.0);
         if (want_b) {
-            out.b = vec4<f32>(probe_tap(0u, b.dir, b, amblit, outside), 1.0);
+            out.b = vec4<f32>(default_probe_tap(b.dir, b, amblit, outside), 1.0);
         }
         return out;
     }
@@ -3305,7 +3305,7 @@ fn shade_pbr(base: vec3<f32>, metallic: f32, roughness_in: f32, env_roughness_in
     let v_h = hv3(v);
     let nv_h = hf(nv);
     let a_h = hf(a);
-    let fast_matte = a > 0.45;
+    let fast_matte = a > 0.45 || in_blend_shade;
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
     let share = local_share(frag);
@@ -4251,6 +4251,8 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
     let f0 = mix(vec3<f32>(0.04), base, metallic);
     let diffuse_color = ll_pbr_diffuse_color(base, metallic);
     let nv = max(dot(n, v), 1e-4);
+    let fast_matte = ra > 0.45 || in_blend_shade;
+    let diff_pi = diffuse_color / PI;
     var col = vec3<f32>(0.0);
     var lights = light_walk(world_pos, frag);
     var spots = projector_walk(lights);
@@ -4266,12 +4268,16 @@ fn ll_classic_pbr_local(base: vec3<f32>, metallic: f32, roughness_in: f32, n: ve
             if (lnl > 0.0) {
                 let atten = ll_light_atten(dist / radius, lt.color_falloff.w);
                 if (atten < 0.04) { continue; }
-                let h = normalize(ll + v);
-                let f = f_schlick(f0, max(dot(v, h), 0.0));
-                let spec = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
-                let diff = (vec3<f32>(1.0) - f) * diffuse_color / PI;
                 let intensity = atten * lt.color_falloff.rgb;
-                col += intensity * clamp(lnl * (diff + spec), vec3<f32>(0.0), vec3<f32>(10.0));
+                if (fast_matte) {
+                    col += intensity * clamp(lnl * (diff_pi + f0 * 0.12), vec3<f32>(0.0), vec3<f32>(10.0));
+                } else {
+                    let h = normalize(ll + v);
+                    let f = f_schlick(f0, max(dot(v, h), 0.0));
+                    let spec = d_ggx(max(dot(n, h), 0.0), ra) * v_smith(nv, lnl, ra) * f;
+                    let diff = (vec3<f32>(1.0) - f) * diff_pi;
+                    col += intensity * clamp(lnl * (diff + spec), vec3<f32>(0.0), vec3<f32>(10.0));
+                }
             }
         }
     }

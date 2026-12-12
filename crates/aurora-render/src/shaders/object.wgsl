@@ -2317,9 +2317,10 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     // draw's: the four fragments that share their derivatives take the same
     // branches, here and around `perturb_normal`.
     let lean = read_skip();
-    let skip_maps = (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (((rec.flags.x & FLAG_SKINNED) == 0u) || in.view_depth > 6.0)) || in.view_depth > 48.0;
+    let transparent_empty = ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (base_s.a * rec.base_color.a < 0.005) && (rec.emissive.w <= 0.0);
+    let skip_maps = transparent_empty || (((rec.flags.x & FLAG_ALPHA_BLEND) != 0u) && (((rec.flags.x & FLAG_SKINNED) == 0u) || in.view_depth > 6.0)) || in.view_depth > 48.0;
     var nrm_s = vec4<f32>(128.0 / 255.0, 128.0 / 255.0, 1.0, 1.0);
-    var mr_s = vec4<f32>(1.0, 1.0, 0.0, 1.0);
+    var mr_s = select(vec4<f32>(1.0, 1.0, 0.0, 1.0), vec4<f32>(0.0, 0.0, 0.0, 0.0), (rec.flags.x & FLAG_LEGACY_MAT) != 0u);
     var em_s = vec4<f32>(1.0);
     if (!skip_maps && (!lean || rec.tex.y != 1u)) {
         nrm_s = sample_tex(rec.tex.y, in.uv_n);
@@ -2327,7 +2328,7 @@ fn eval_material_base(in: VsOut, front: bool) -> Material {
     if (!skip_maps && (!lean || rec.tex.z != 0u)) {
         mr_s = sample_tex(rec.tex.z, in.uv_s);
     }
-    if (!lean || rec.tex.w != 0u) {
+    if (!transparent_empty && (!lean || rec.tex.w != 0u)) {
         em_s = sample_tex(rec.tex.w, in.uv_e);
     }
     var n = normalize(in.normal);
@@ -4106,7 +4107,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
             light = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos) * surface.alpha;
-        } else {
+        } else if (m.color.a >= 0.005 || glare_possible(rec)) {
             in_blend_shade = true;
             let c = shade_material(in, m).color;
             in_blend_shade = false;
