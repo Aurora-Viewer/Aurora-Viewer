@@ -1786,6 +1786,26 @@ fn image(cx: &mut Cx) {
             }
         });
     });
+    // MetalFX's frame interpolation (aurora_render metalfx_fg.rs), an
+    // Aurora addition, experimental, off by default: on a Mac, with any
+    // anti-aliasing; greyed where MetalFX has none (before macOS 26)
+    if cx.st.metalfx_fg != aurora_render::MetalFxSupport::NotMacOs {
+        cx.group(tr!("ui-options-frame-generation"), |cx| {
+            let usable = cx.st.metalfx_fg != aurora_render::MetalFxSupport::NoDevice;
+            cx.greyed(!usable);
+            cx.experimental().keywords("MetalFX frame generation").toggle(
+                tr!("ui-options-metalfx-fg"),
+                tr!("ui-options-metalfx-fg-help"),
+                &field!(metalfx_fg),
+            );
+            cx.greyed(false);
+            if !usable {
+                cx.note(tr!("ui-options-metalfx-fg-needs"));
+            } else if cx.st.metalfx_fg == aurora_render::MetalFxSupport::Failed && aurora_render::metalfx_fg_wanted(cx.s.metalfx_fg) {
+                cx.note(tr!("ui-options-metalfx-fg-failed"));
+            }
+        });
+    }
     cx.group(tr!("ui-options-color-and-sharpness"), |cx| {
         // "HDR and Emissive" (RenderDisableVintageMode): off, the tone
         // mapping, its mix and the sharpening are greyed, as in

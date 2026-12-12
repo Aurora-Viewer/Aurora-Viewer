@@ -32,6 +32,11 @@
 //! write the frames of that range as PPM files there (`real_<n>.ppm`,
 //! `gen_<n>.ppm` in `mid`, `live_<n>.ppm` between frames n - 1 and n), and
 //! `frames.csv` gives each frame's animation time.
+//!
+//! On macOS, Apple MetalFX's frame interpolator makes the generated frame
+//! instead (Preferences › Graphics › Image › Frame generation,
+//! metalfx_fg.rs): the frames are taken, kept and shown the same way, and
+//! none of AMD's passes or buffers is made.
 
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
@@ -160,6 +165,11 @@ pub(crate) struct FrameInputs<'a> {
     pub view: Mat4,
     /// The frame's animation time (s).
     pub time: f32,
+    /// The camera's planes and its vertical field of view (radians), for
+    /// MetalFX.
+    pub near: f32,
+    pub far: f32,
+    pub fov_y: f32,
 }
 
 struct Pipelines {
@@ -181,6 +191,9 @@ struct Pipelines {
     search: wgpu::ComputePipeline,
     median: wgpu::ComputePipeline,
     upscale: wgpu::ComputePipeline,
+    sampler: wgpu::Sampler,
+    uniform: wgpu::Buffer,
+    empty_motion: wgpu::TextureView,
 }
 
 /// A pyramid: its texture, one view a level, the whole, and each level's
@@ -282,12 +295,65 @@ fn write_ppm(dir: &std::path::Path, p: Picture) {
 }
 
 /// The resources of one render and display size.
-struct Sized {
+/// The frames kept and the generated one, whoever interpolates.
+struct Frames {
     render: (u32, u32),
     display: (u32, u32),
     scene_format: wgpu::TextureFormat,
     /// The last three frames (`index % 3`), the window's values as they are.
     scene: [(wgpu::Texture, wgpu::TextureView); 3],
+    /// The generated frame: a storage texture AMD's last pass writes, or a
+    /// render target in the scenes' format for MetalFX.
+    result: (wgpu::Texture, wgpu::TextureView),
+    /// MetalFX alone writes `result`, in commands wgpu does not see: wgpu
+    /// would count it unwritten and clear it before the pass that reads it,
+    /// after MetalFX drew into it. A clear wgpu tracks, once, marks it
+    /// written (metalfx.rs does the same); still to do while true.
+    unwritten: bool,
+}
+
+/// What the frames kept are read and copied with: by wgpu's copies, AMD's
+/// passes, MetalFX and the pass that composes the interface.
+const SCENE_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::COPY_DST
+    .union(wgpu::TextureUsages::COPY_SRC)
+    .union(wgpu::TextureUsages::TEXTURE_BINDING);
+
+/// The generated frame as MetalFX writes it.
+const METALFX_RESULT_USAGE: wgpu::TextureUsages = wgpu::TextureUsages::RENDER_ATTACHMENT
+    .union(wgpu::TextureUsages::COPY_SRC)
+    .union(wgpu::TextureUsages::TEXTURE_BINDING);
+
+impl Frames {
+    fn new(device: &wgpu::Device, render: (u32, u32), display: (u32, u32), scene_format: wgpu::TextureFormat, metalfx: bool) -> Frames {
+        let scene = std::array::from_fn(|_| {
+            crate::renderer::make_view(device, "frame gen scene", display.0, display.1, scene_format, 1, SCENE_USAGE)
+        });
+        let result = if metalfx {
+            crate::renderer::make_view(
+                device,
+                "frame gen result",
+                display.0,
+                display.1,
+                scene_format,
+                1,
+                METALFX_RESULT_USAGE,
+            )
+        } else {
+            storage_view(device, "frame gen result", display, FINAL_FORMAT, true)
+        };
+        Frames {
+            render,
+            display,
+            scene_format,
+            scene,
+            result,
+            unwritten: metalfx,
+        }
+    }
+}
+
+/// AMD's interpolation's buffers and textures, at the frames' sizes.
+struct Sized {
     dilated_depth: wgpu::Buffer,
     /// Each frame's dilated motion to the frame before (`index % 2`).
     motion: [wgpu::TextureView; 2],
@@ -301,7 +367,6 @@ struct Sized {
     disocclusion: wgpu::TextureView,
     output: wgpu::TextureView,
     color_pyramid: Pyramid,
-    result: (wgpu::Texture, wgpu::TextureView),
     flow: Flow,
 }
 
@@ -412,23 +477,8 @@ fn pixel_buffer(device: &wgpu::Device, label: &str, size: (u32, u32)) -> wgpu::B
 }
 
 impl Sized {
-    fn new(device: &wgpu::Device, render: (u32, u32), display: (u32, u32), scene_format: wgpu::TextureFormat) -> Sized {
-        let scene = std::array::from_fn(|_| {
-            crate::renderer::make_view(
-                device,
-                "frame gen scene",
-                display.0,
-                display.1,
-                scene_format,
-                1,
-                wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
-            )
-        });
+    fn new(device: &wgpu::Device, render: (u32, u32), display: (u32, u32)) -> Sized {
         Sized {
-            render,
-            display,
-            scene_format,
-            scene,
             dilated_depth: pixel_buffer(device, "frame gen dilated depth", render),
             motion: std::array::from_fn(|_| storage_view(device, "frame gen motion", render, MOTION_FORMAT, false).1),
             pair: storage_view(device, "frame gen pair motion", render, MOTION_FORMAT, false).1,
@@ -440,7 +490,6 @@ impl Sized {
             disocclusion: storage_view(device, "frame gen disocclusion", render, wgpu::TextureFormat::Rgba8Unorm, false).1,
             output: storage_view(device, "frame gen output", display, OUTPUT_FORMAT, false).1,
             color_pyramid: Pyramid::new(device, "frame gen colour pyramid", (display.0 / 2, display.1 / 2), COLOR_LEVELS),
-            result: storage_view(device, "frame gen result", display, FINAL_FORMAT, true),
             flow: Flow::new(device, display),
         }
     }
@@ -537,12 +586,24 @@ pub(crate) fn memory_settled(full: Option<std::time::Instant>, now: std::time::I
     full.is_none_or(|t| now.saturating_duration_since(t) >= MEMORY_HOLD)
 }
 
+/// Apple's interpolation in AMD's place (metalfx_fg.rs).
+#[derive(Default)]
+struct MetalFxGen {
+    maker: crate::metalfx_fg::Maker,
+    interpolation: Option<crate::metalfx_fg::Interpolation>,
+    /// MetalFX's command buffer of the frame being encoded, for the
+    /// renderer to submit after the frame's own (`take_commands`).
+    commands: Option<wgpu::CommandBuffer>,
+    /// The time of the frame before (s).
+    time: Option<f32>,
+}
+
 pub(crate) struct FrameGen {
     mode: Mode,
-    pipelines: Pipelines,
-    sampler: wgpu::Sampler,
-    uniform: wgpu::Buffer,
-    empty_motion: wgpu::TextureView,
+    /// AMD's interpolation; None while MetalFX interpolates.
+    pipelines: Option<Pipelines>,
+    metalfx: Option<MetalFxGen>,
+    frames: Option<Frames>,
     sized: Option<Sized>,
     /// The frame before's index, and the one before it, when they follow.
     last: Option<u64>,
@@ -554,7 +615,8 @@ pub(crate) struct FrameGen {
     /// The first frame of the `mid` pairs.
     mid_start: Option<u64>,
     dir: Option<PathBuf>,
-    frames: Option<(u64, u64)>,
+    /// The frames written to files (`AURORA_FG_PROTO_FRAMES`).
+    frames_wanted: Option<(u64, u64)>,
     readbacks: Vec<Readback>,
     writer: Option<std::sync::mpsc::Sender<Picture>>,
     csv: Option<std::fs::File>,
@@ -612,8 +674,41 @@ fn dispatch(pass: &mut wgpu::ComputePass, pipeline: &wgpu::ComputePipeline, grou
 
 impl FrameGen {
     /// Frame generation as Preferences › Graphics turns it on: presented,
-    /// with no files and no GPU timing; `None` but on Vulkan (not macOS).
-    pub(crate) fn for_setting(device: &wgpu::Device, queue: &wgpu::Queue) -> Option<FrameGen> {
+    /// with no files and no GPU timing. With `metalfx`, Apple's
+    /// interpolation (macOS): `None` where MetalFX has none. Without, AMD's:
+    /// `None` but on Vulkan (not macOS).
+    pub(crate) fn for_setting(device: &wgpu::Device, queue: &wgpu::Queue, metalfx: bool) -> Option<FrameGen> {
+        if metalfx {
+            if crate::metalfx_fg::support() != crate::MetalFxSupport::Ready {
+                log::info!("frame generation: no MetalFX frame interpolation on this Mac, not used");
+                return None;
+            }
+            log::info!("frame generation: on (MetalFX)");
+            return Some(FrameGen {
+                mode: Mode::Live,
+                pipelines: None,
+                metalfx: Some(MetalFxGen::default()),
+                frames: None,
+                sized: None,
+                last: None,
+                before_last: None,
+                since_reset: 0,
+                camera: None,
+                mid_start: None,
+                dir: None,
+                frames_wanted: None,
+                readbacks: Vec::new(),
+                writer: None,
+                csv: None,
+                timer: None,
+                logged_inputs: false,
+                had_motion: None,
+                generated: None,
+                presenter: None,
+                present: true,
+                enabled: true,
+            });
+        }
         #[cfg(not(target_os = "macos"))]
         // SAFETY: only whether the device is Vulkan is read.
         let vulkan = unsafe { device.as_hal::<wgpu::hal::api::Vulkan>() }.is_some();
@@ -642,26 +737,6 @@ impl FrameGen {
             label: Some("frame gen flow"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/frame_gen_flow.wgsl").into()),
         });
-        let pipelines = Pipelines {
-            prepare: compute(device, &module, "prepare"),
-            compose: compute(device, &module, "compose"),
-            reconstruct_prev: compute(device, &module, "reconstruct_prev"),
-            reconstruct_interp: compute(device, &module, "reconstruct_interp"),
-            game_field: compute(device, &module, "game_field"),
-            mv_pyramid0: compute(device, &module, "mv_pyramid0"),
-            mv_pyramid: compute(device, &module, "mv_pyramid"),
-            disocclusion: compute(device, &module, "disocclusion"),
-            interpolate: compute(device, &module, "interpolate"),
-            color_pyramid0: compute(device, &module, "color_pyramid0"),
-            color_pyramid: compute(device, &module, "color_pyramid"),
-            inpaint: compute(device, &module, "inpaint"),
-            of_field: compute(device, &module, "of_field"),
-            prepare_luma: compute(device, &flow, "prepare_luma"),
-            luma_pyramid: compute(device, &flow, "luma_pyramid"),
-            search: compute(device, &flow, "search"),
-            median: compute(device, &flow, "median"),
-            upscale: compute(device, &flow, "upscale"),
-        };
         let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("frame gen"),
             mag_filter: wgpu::FilterMode::Linear,
@@ -684,8 +759,32 @@ impl FrameGen {
             wgpu::TextureUsages::TEXTURE_BINDING,
         )
         .1;
+        let pipelines = Pipelines {
+            prepare: compute(device, &module, "prepare"),
+            compose: compute(device, &module, "compose"),
+            reconstruct_prev: compute(device, &module, "reconstruct_prev"),
+            reconstruct_interp: compute(device, &module, "reconstruct_interp"),
+            game_field: compute(device, &module, "game_field"),
+            mv_pyramid0: compute(device, &module, "mv_pyramid0"),
+            mv_pyramid: compute(device, &module, "mv_pyramid"),
+            disocclusion: compute(device, &module, "disocclusion"),
+            interpolate: compute(device, &module, "interpolate"),
+            color_pyramid0: compute(device, &module, "color_pyramid0"),
+            color_pyramid: compute(device, &module, "color_pyramid"),
+            inpaint: compute(device, &module, "inpaint"),
+            of_field: compute(device, &module, "of_field"),
+            prepare_luma: compute(device, &flow, "prepare_luma"),
+            luma_pyramid: compute(device, &flow, "luma_pyramid"),
+            search: compute(device, &flow, "search"),
+            median: compute(device, &flow, "median"),
+            upscale: compute(device, &flow, "upscale"),
+            sampler,
+            uniform,
+            empty_motion,
+        };
+
         let dir = std::env::var_os("AURORA_FG_PROTO_DIR").map(PathBuf::from);
-        let frames = frame_range();
+        let frames_wanted = frame_range();
         let writer = dir.as_ref().and_then(|dir| {
             if let Err(e) = std::fs::create_dir_all(dir) {
                 log::warn!("frame gen: {} not made: {e}", dir.display());
@@ -737,16 +836,15 @@ impl FrameGen {
             interpolate_ms: Vec::new(),
         });
         log::info!(
-            "frame gen: {mode:?}, files {}, frames {frames:?}, GPU timing {}",
+            "frame gen: {mode:?}, files {}, frames {frames_wanted:?}, GPU timing {}",
             dir.as_ref().map_or("none".into(), |d| d.display().to_string()),
             if timer.is_some() { "on" } else { "off" }
         );
         FrameGen {
             mode,
-            pipelines,
-            sampler,
-            uniform,
-            empty_motion,
+            pipelines: Some(pipelines),
+            metalfx: None,
+            frames: None,
             sized: None,
             last: None,
             before_last: None,
@@ -754,7 +852,7 @@ impl FrameGen {
             camera: None,
             mid_start: None,
             dir,
-            frames,
+            frames_wanted,
             readbacks: Vec::new(),
             writer,
             csv,
@@ -775,7 +873,13 @@ impl FrameGen {
         if self.enabled && !on {
             // its images and buffers go too: off, its memory is the world's
             self.presenter = None;
+            self.frames = None;
             self.sized = None;
+            if let Some(m) = &mut self.metalfx {
+                m.interpolation = None;
+                m.commands = None;
+                m.time = None;
+            }
             self.generated = None;
             self.camera = None;
             self.last = None;
@@ -854,12 +958,12 @@ impl FrameGen {
         let Some(pr) = self.presenter.as_mut() else {
             return;
         };
-        let picture = generated.and_then(|slot| self.sized.as_ref().map(|s| (&s.result.1, &s.scene[slot].1)));
+        let picture = generated.and_then(|slot| self.frames.as_ref().map(|s| (&s.result.1, &s.scene[slot].1)));
         pr.present(device, queue, frame, picture);
     }
 
     fn wanted(&self, frame: u64) -> bool {
-        self.dir.is_some() && self.frames.is_some_and(|(a, b)| (a..=b).contains(&frame))
+        self.dir.is_some() && self.frames_wanted.is_some_and(|(a, b)| (a..=b).contains(&frame))
     }
 
     fn read_back(&mut self, device: &wgpu::Device, encoder: &mut wgpu::CommandEncoder, name: String, texture: &wgpu::Texture) {
@@ -940,19 +1044,30 @@ impl FrameGen {
             self.had_motion = Some(f.motion.is_some());
         }
         if self
-            .sized
+            .frames
             .as_ref()
             .is_none_or(|s| s.render != render || s.display != display || s.scene_format != scene_format)
         {
+            self.frames = None;
             self.sized = None;
-            let (sized, refused) = crate::gpu_alloc::scoped(device, || Sized::new(device, render, display, scene_format));
+            if let Some(m) = &mut self.metalfx {
+                m.interpolation = None;
+            }
+            let metalfx = self.metalfx.is_some();
+            let ((frames, sized), refused) = crate::gpu_alloc::scoped(device, || {
+                (
+                    Frames::new(device, render, display, scene_format, metalfx),
+                    (!metalfx).then(|| Sized::new(device, render, display)),
+                )
+            });
             self.last = None;
             self.before_last = None;
             if refused {
                 log::warn!("frame gen: out of video memory for its buffers");
                 return;
             }
-            self.sized = Some(sized);
+            self.frames = Some(frames);
+            self.sized = sized;
         }
         let n = f.index;
         let follows = |prev: Option<u64>, by: u64| prev.is_some_and(|p| p + by == n);
@@ -968,22 +1083,37 @@ impl FrameGen {
             self.before_last = None;
         }
         if let Some(csv) = &mut self.csv
-            && self.frames.is_some_and(|(a, b)| (a.saturating_sub(2)..=b + 2).contains(&n))
+            && self.frames_wanted.is_some_and(|(a, b)| (a.saturating_sub(2)..=b + 2).contains(&n))
         {
             let _ = writeln!(csv, "{n},{:.6}", f.time);
         }
 
-        let s = self.sized.as_ref().expect("made above");
+        let fr = self.frames.as_mut().expect("made above");
         let slot = (n % 3) as usize;
         encoder.copy_texture_to_texture(
             f.scene.as_image_copy(),
-            s.scene[slot].0.as_image_copy(),
+            fr.scene[slot].0.as_image_copy(),
             wgpu::Extent3d {
                 width: display.0,
                 height: display.1,
                 depth_or_array_layers: 1,
             },
         );
+        if std::mem::take(&mut fr.unwritten) {
+            encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("frame gen result clear"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &fr.result.1,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+        }
 
         // which interpolation this frame makes
         let pair = match self.mode {
@@ -993,6 +1123,132 @@ impl FrameGen {
                 (follows(self.last, 1) && follows(self.before_last, 2) && (n - start).is_multiple_of(2)).then_some(2)
             }
         };
+        if self.metalfx.is_some() {
+            self.encode_metalfx(device, queue, encoder, &f, slot, pair.is_some());
+        } else {
+            self.encode_amd(device, queue, encoder, &f, slot, pair);
+        }
+
+        // the files
+        let real_wanted = self.wanted(n);
+        let gen_name = match pair {
+            Some(2) => Some(format!("gen_{}", n - 1)),
+            Some(_) => Some(format!("live_{n}")),
+            None => None,
+        };
+        let gen_wanted = match pair {
+            Some(2) => self.wanted(n - 1),
+            Some(_) => self.wanted(n),
+            None => false,
+        };
+        let frames = self.frames.take().expect("made above");
+        if real_wanted {
+            self.read_back(device, encoder, format!("real_{n}"), &frames.scene[slot].0);
+        }
+        if let (true, Some(name)) = (gen_wanted, gen_name) {
+            self.read_back(device, encoder, name, &frames.result.0);
+        }
+        self.frames = Some(frames);
+
+        self.before_last = self.last;
+        self.last = Some(n);
+    }
+
+    /// MetalFX's interpolation between this frame and the one before
+    /// (`follows`: there is one), into a command buffer the renderer submits
+    /// after the frame's own (`take_commands`). No frame is generated while
+    /// the interpolator is being made, or where MetalFX refuses.
+    fn encode_metalfx(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        f: &FrameInputs,
+        slot: usize,
+        follows: bool,
+    ) {
+        let fr = self.frames.as_ref().expect("made by encode");
+        let m = self.metalfx.as_mut().expect("asked by encode");
+        m.commands = None;
+        let delta = m.time.replace(f.time).map_or(0.0, |before| f.time - before);
+        if !follows {
+            return;
+        }
+        if m.interpolation.is_none() {
+            let Some(interpolator) = m.maker.interpolator(device, fr.render, fr.display, fr.scene_format) else {
+                return;
+            };
+            let usages = (SCENE_USAGE, METALFX_RESULT_USAGE);
+            m.interpolation = crate::metalfx_fg::Interpolation::new(device, queue, interpolator, fr.render, fr.display, usages);
+            if m.interpolation.is_none() {
+                m.maker.refuse(fr.render, fr.display, fr.scene_format);
+                return;
+            }
+            // (frames went by while it was made: its first is a new start)
+            self.since_reset = 0;
+        }
+        let Some(interpolation) = m.interpolation.as_mut() else {
+            return;
+        };
+        let frame = crate::metalfx_fg::Frame {
+            color: &fr.scene[slot].0,
+            prev_color: &fr.scene[(slot + 2) % 3].0,
+            output: &fr.result.0,
+            depth: f.depth,
+            motion: f.motion,
+            reproj: f.reproj,
+            jitter: f.jitter,
+            near: f.near,
+            far: f.far,
+            fov_y: f.fov_y,
+            delta,
+            reset: self.since_reset == 0,
+        };
+        match interpolation.encode(device, encoder, &frame) {
+            Some(commands) => {
+                m.commands = Some(commands);
+                // (MetalFX's first frames after a reset are the newer
+                // scene as it is: not shown)
+                if self.since_reset >= crate::metalfx_fg::WARM_UP {
+                    self.generated = Some(slot);
+                }
+                self.since_reset += 1;
+            }
+            None => {
+                m.interpolation = None;
+                m.maker.refuse(fr.render, fr.display, fr.scene_format);
+            }
+        }
+    }
+
+    /// MetalFX's command buffer of the frame just encoded, to submit after
+    /// the frame's encoders and before `present`.
+    pub(crate) fn take_commands(&mut self) -> Option<wgpu::CommandBuffer> {
+        self.metalfx.as_mut()?.commands.take()
+    }
+
+    /// MetalFX interpolates: the prepass writes the motion vectors for it
+    /// while frames are generated, whatever the anti-aliasing.
+    pub(crate) fn wants_motion(&self) -> bool {
+        self.enabled && self.metalfx.is_some()
+    }
+
+    /// AMD's interpolation with this frame: its inputs every frame, and the
+    /// frame between this one and the one `pair` frames before.
+    fn encode_amd(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        f: &FrameInputs,
+        slot: usize,
+        pair: Option<u64>,
+    ) {
+        let n = f.index;
+        let fr = self.frames.as_ref().expect("made by encode");
+        let s = self.sized.as_ref().expect("made by encode");
+        let p = self.pipelines.as_ref().expect("AMD's interpolation");
+        let (render, display) = (fr.render, fr.display);
         let fov_x = 1.0 / f.proj.x_axis.x;
         let fov_y = 1.0 / f.proj.y_axis.y;
         let [x, y] = crate::fsr::device_to_view(f.proj);
@@ -1013,15 +1269,14 @@ impl FrameGen {
             debug: debug_view(),
             pad: [0; 3],
         };
-        queue.write_buffer(&self.uniform, 0, bytemuck::bytes_of(&u));
+        queue.write_buffer(&p.uniform, 0, bytemuck::bytes_of(&u));
 
-        let p = &self.pipelines;
         let cur_motion = &s.motion[(n % 2) as usize];
         let old_motion = &s.motion[((n + 1) % 2) as usize];
-        let ub = || buf(0, &self.uniform);
+        let ub = || buf(0, &p.uniform);
         let sampler = || wgpu::BindGroupEntry {
             binding: 1,
-            resource: wgpu::BindingResource::Sampler(&self.sampler),
+            resource: wgpu::BindingResource::Sampler(&p.sampler),
         };
         let timer = self.timer.as_ref();
         // ---- the motion's input, every frame
@@ -1032,7 +1287,7 @@ impl FrameGen {
                 &[
                     ub(),
                     tex(2, f.depth),
-                    tex(3, f.motion.unwrap_or(&self.empty_motion)),
+                    tex(3, f.motion.unwrap_or(&p.empty_motion)),
                     buf(10, &s.dilated_depth),
                     tex(11, cur_motion),
                 ],
@@ -1052,7 +1307,7 @@ impl FrameGen {
                 let g = group(
                     device,
                     &p.prepare_luma,
-                    &[buf(0, &fl.uniforms[0]), tex(1, &s.scene[slot].1), buf(2, &luma[0])],
+                    &[buf(0, &fl.uniforms[0]), tex(1, &fr.scene[slot].1), buf(2, &luma[0])],
                 );
                 dispatch(&mut pass, &p.prepare_luma, &g, display);
                 for l in 1..FLOW_LEVELS {
@@ -1067,8 +1322,8 @@ impl FrameGen {
         }
         let mut interpolated = false;
         if let Some(span) = pair {
-            let prev_scene = &s.scene[((n + 3 - span) % 3) as usize].1;
-            let cur_scene = &s.scene[slot].1;
+            let prev_scene = &fr.scene[((n + 3 - span) % 3) as usize].1;
+            let cur_scene = &fr.scene[slot].1;
             for b in [&s.rec_prev, &s.rec_interp, &s.field_x, &s.field_y, &s.flow.field_x, &s.flow.field_y] {
                 encoder.clear_buffer(b, 0, None);
             }
@@ -1216,7 +1471,7 @@ impl FrameGen {
             let g_inpaint = group(
                 device,
                 &p.inpaint,
-                &[ub(), tex(36, &s.output), tex(37, &s.color_pyramid.whole), tex(38, &s.result.1)],
+                &[ub(), tex(36, &s.output), tex(37, &s.color_pyramid.whole), tex(38, &fr.result.1)],
             );
 
             let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
@@ -1280,30 +1535,6 @@ impl FrameGen {
                 t.next = (i + 1) % t.ring.len();
             }
         }
-
-        // the files
-        let real_wanted = self.wanted(n);
-        let gen_name = match pair {
-            Some(2) => Some(format!("gen_{}", n - 1)),
-            Some(_) => Some(format!("live_{n}")),
-            None => None,
-        };
-        let gen_wanted = match pair {
-            Some(2) => self.wanted(n - 1),
-            Some(_) => self.wanted(n),
-            None => false,
-        };
-        let sized = self.sized.take().expect("made above");
-        if real_wanted {
-            self.read_back(device, encoder, format!("real_{n}"), &sized.scene[slot].0);
-        }
-        if let (true, Some(name)) = (gen_wanted, gen_name) {
-            self.read_back(device, encoder, name, &sized.result.0);
-        }
-        self.sized = Some(sized);
-
-        self.before_last = self.last;
-        self.last = Some(n);
     }
 
     /// After the frame's submit: the mappings of what it read back begin.

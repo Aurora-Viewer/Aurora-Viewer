@@ -14168,6 +14168,13 @@ impl App {
         ) {
             self.options_ui.metalfx = aurora_render::metalfx_support();
         }
+        // and its frame interpolation: no frame is generated meanwhile
+        if matches!(
+            self.options_ui.metalfx_fg,
+            aurora_render::MetalFxSupport::Ready | aurora_render::MetalFxSupport::Failed
+        ) {
+            self.options_ui.metalfx_fg = aurora_render::metalfx_fg_support();
+        }
         if in_world {
             // what the sky source is: region, day cycle, altitude track, preset
             let key = {

@@ -14094,17 +14094,22 @@ impl Backend {
                 crate::present::configure_main(&self.surface, &self.device, &self.config);
             }
             if crate::frame_gen::mode().is_none() {
-                // (with TAA or FSR: DLSS has its own frame generation)
-                let wanted = self.settings.fsr_fg
+                // (AMD's with TAA or FSR: DLSS has its own frame
+                // generation. MetalFX's, on a Mac, with any anti-aliasing:
+                // the prepass writes the motion vectors for it,
+                // `FrameGen::wants_motion`)
+                let metalfx = crate::metalfx_fg::wanted(self.settings.metalfx_fg);
+                let setting = metalfx || self.settings.fsr_fg;
+                let wanted = setting
                     && self.fg_allowed
-                    && self.taa.as_ref().is_some_and(|t| t.dlss.is_none())
+                    && (metalfx || self.taa.as_ref().is_some_and(|t| t.dlss.is_none()))
                     && !external_output
                     && !self.external
                     && !self.vr.state().engaged()
                     && crate::frame_gen::resize_settled(self.frame_gen_resized, std::time::Instant::now());
                 // and not while video memory is full: it gives its own back
                 let memory = crate::frame_gen::memory_settled(crate::gpu_alloc::full_since(), std::time::Instant::now());
-                if self.settings.fsr_fg && memory == self.frame_gen_memory_full {
+                if setting && memory == self.frame_gen_memory_full {
                     self.frame_gen_memory_full = !memory;
                     if memory {
                         log::info!("frame generation: video memory refused nothing for a while, on again");
@@ -14114,7 +14119,7 @@ impl Backend {
                 }
                 let wanted = wanted && memory;
                 if wanted && self.frame_gen.is_none() && !self.frame_gen_refused {
-                    self.frame_gen = crate::frame_gen::FrameGen::for_setting(&self.device, &self.queue);
+                    self.frame_gen = crate::frame_gen::FrameGen::for_setting(&self.device, &self.queue, metalfx);
                     self.frame_gen_refused = self.frame_gen.is_none();
                 }
                 if let Some(fg) = &mut self.frame_gen {
@@ -14582,7 +14587,8 @@ impl Backend {
         self.gtao_normals_now = self.targets.gtao_shown && gtao_mesh_normals_now();
         self.blur_now = motion_blur_wanted(f, snapshot.is_some());
         let rt_normals = self.rt_now && self.rt.as_ref().is_some_and(|rt| rt.lights_indirectly() || rt.traces_lights());
-        self.motion_now = self.gtao_normals_now || self.taa.is_some() || self.blur_now || rt_normals;
+        let fg_motion = self.frame_gen.as_ref().is_some_and(|fg| fg.wants_motion());
+        self.motion_now = self.gtao_normals_now || self.taa.is_some() || self.blur_now || rt_normals || fg_motion;
         self.ensure_prepass_motion();
         // nothing kept the matrices while nothing read the motion: the
         // first frame that reads it again starts the history again
@@ -20282,6 +20288,9 @@ impl Backend {
                     camera_pos: f.camera_pos,
                     view: f.view,
                     time: f.time,
+                    near: f.near,
+                    far: f.far,
+                    fov_y: f.fov_y,
                 },
             );
         }
@@ -20975,6 +20984,9 @@ impl Backend {
                 }
                 extra_cmds.push(post);
                 extra_cmds.extend(fg_cmds);
+                // MetalFX's frame between this one and the last, after
+                // every pass of the frame (metalfx_fg.rs)
+                extra_cmds.extend(self.frame_gen.as_mut().and_then(|fg| fg.take_commands()));
                 if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
                     && let Some(span) = &t.span
                     && span_begin.is_some()

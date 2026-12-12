@@ -346,6 +346,7 @@ pub fn demo(st: &mut OptionsUi, value: &str) {
         "bloom" => row(Page::Graphics, 1, tr!("ui-options-bloom")),
         "reflex" => row(Page::Graphics, 4, tr!("ui-options-dlss-reflex")),
         "metalfx-reactive" => row(Page::Graphics, 4, tr!("ui-options-metalfx-reactive")),
+        "metalfx-fg" => row(Page::Graphics, 4, tr!("ui-options-metalfx-fg")),
         // the software renderer's note above the choice (#3740)
         "graphics-card" => row(Page::Graphics, 5, tr!("ui-options-graphics-card-choice")),
         "name-tags" => row(Page::Avatars, 0, tr!("ui-options-show-own-tag")),
@@ -587,6 +588,9 @@ pub struct OptionsUi {
     pub dlss_folder: Option<String>,
     /// Whether Apple MetalFX can draw (a Mac); set by the app with the GPUs.
     pub metalfx: aurora_render::MetalFxSupport,
+    /// Whether Apple MetalFX can interpolate frames (a Mac with macOS 26 or
+    /// later); set by the app with the GPUs.
+    pub metalfx_fg: aurora_render::MetalFxSupport,
     /// NVIDIA DLSS installed from Preferences (dlss_install).
     #[cfg(any(windows, target_os = "linux"))]
     pub dlss_install: crate::dlss_install::Installer,
@@ -705,6 +709,7 @@ impl OptionsUi {
         self.dlss = from.dlss;
         self.dlss_folder.clone_from(&from.dlss_folder);
         self.metalfx = from.metalfx;
+        self.metalfx_fg = from.metalfx_fg;
     }
 
     pub fn set_chat_log_status(&mut self, text: impl Into<String>, warn: bool) {

@@ -138,6 +138,7 @@ impl App {
         self.options_ui.dlss = renderer.info.dlss;
         self.options_ui.dlss_folder = renderer.info.dlss_folder.clone();
         self.options_ui.metalfx = renderer.info.metalfx;
+        self.options_ui.metalfx_fg = renderer.info.metalfx_fg;
     }
 
     pub(super) fn egui_state_for(&self, window: &Window, renderer: &Renderer) -> egui_winit::State {

@@ -106,6 +106,9 @@ pub struct GpuInfo {
     /// Whether Apple MetalFX can draw (Preferences › Graphics ›
     /// Anti-aliasing), on a Mac.
     pub metalfx: crate::MetalFxSupport,
+    /// Whether Apple MetalFX can interpolate frames (Preferences ›
+    /// Graphics › Image), on a Mac.
+    pub metalfx_fg: crate::MetalFxSupport,
 }
 
 impl GpuInfo {
@@ -837,6 +840,7 @@ impl Renderer {
             dlss: crate::dlss::support_on(&device),
             dlss_folder: crate::dlss::folder_named(),
             metalfx: crate::metalfx::support_on(&device),
+            metalfx_fg: crate::metalfx_fg::support_on(&device),
         };
 
         // ---- the scene's stores; what they write at creation is replayed

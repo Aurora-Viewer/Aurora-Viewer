@@ -298,6 +298,7 @@ pub const OPTION_WORDS: &[&str] = &[
     "reflex",
     "fsr-sharpness",
     "fsr-fg",
+    "metalfx-fg",
     "hdr",
     "tonemapper",
     "tonemap-mix",
