@@ -157,7 +157,7 @@ fn environment(cx: &mut Cx) {
             );
         });
         let p = cx.p;
-        cx.row_with(
+        cx.link_as("graphics.saved_regions").row_with(
             tr!("ui-options-far-regions"),
             tr!("ui-options-far-regions-help"),
             &Nothing,

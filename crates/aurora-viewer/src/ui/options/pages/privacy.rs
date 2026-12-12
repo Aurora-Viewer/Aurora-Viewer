@@ -301,7 +301,7 @@ pub(super) fn page(cx: &mut Cx) {
     // The project's privacy policy, on the website.
     cx.group(tr!("ui-options-your-data"), |cx| {
         let p = cx.p;
-        cx.row(
+        cx.link_as("privacy.policy").row(
             tr!("ui-options-privacy-policy"),
             tr!("ui-options-privacy-policy-hint"),
             &Nothing,

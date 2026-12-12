@@ -339,6 +339,9 @@ struct Next {
     unfolded: bool,
     /// Not greyed behind a cog that is off: another setting uses it too.
     live: bool,
+    /// Only opens another page or row (`link`, `link_setting`): a pointer,
+    /// not a row a link has to reach.
+    jump: bool,
     keywords: String,
 }
 
@@ -421,6 +424,10 @@ pub(super) struct Cx<'a> {
     /// `Mode::Collect`: each row's link ids, with its label and whether the
     /// row links to that one destination only.
     pub linked: Vec<(String, String, bool)>,
+    /// `Mode::Collect`: each row that shows its label, with the links it
+    /// can take (`linked`'s, empty: none), for the test that every row has
+    /// one.
+    pub link_rows: Vec<(Page, String, Vec<(String, bool)>)>,
     /// A setting changed (the app saves and applies them).
     pub changed: bool,
 }
@@ -498,6 +505,7 @@ impl<'a> Cx<'a> {
             collected: Vec::new(),
             described: Vec::new(),
             linked: Vec::new(),
+            link_rows: Vec::new(),
             changed: false,
         }
     }
@@ -808,6 +816,7 @@ impl<'a> Cx<'a> {
                 t.paths(&mut paths);
                 self.described
                     .extend(paths.iter().map(|path| (*path, label.to_owned(), hint.to_owned())));
+                let first = self.linked.len();
                 if self.current_link.is_empty() {
                     let sole = paths.len() == 1;
                     for path in &paths {
@@ -817,6 +826,12 @@ impl<'a> Cx<'a> {
                     }
                 } else {
                     self.linked.push((self.current_link.clone(), label.to_owned(), true));
+                }
+                // (a section's body has no label of its own to copy from; a
+                // jump only points at another row)
+                if !next.section_body && !next.jump {
+                    let links = self.linked[first..].iter().map(|(id, _, sole)| (id.clone(), *sole)).collect();
+                    self.link_rows.push((self.page, label.to_owned(), links));
                 }
                 self.collected.extend(paths.into_iter().map(|p| (self.page, p)));
                 return false;
@@ -1015,6 +1030,7 @@ impl<'a> Cx<'a> {
     /// A row that opens another page (`button` on its link).
     pub fn link(&mut self, label: &str, hint: &str, button: &str, page: Page, tab: usize) {
         let p = self.p;
+        self.next.jump = true;
         self.row_with(label, hint, &Nothing, |ui, _, st, _| {
             if crate::ui::widgets::action_button(ui, &p, "arrow-right", button, crate::ui::widgets::ActionKind::Flat, vec2(0.0, 26.0))
                 .clicked()
@@ -1030,6 +1046,7 @@ impl<'a> Cx<'a> {
     /// setting that lives elsewhere but is looked for here (#4942).
     pub fn link_setting(&mut self, label: &str, hint: &str, button: &str, path: &'static str) {
         let p = self.p;
+        self.next.jump = true;
         self.row_with(label, hint, &Nothing, |ui, _, st, _| {
             if crate::ui::widgets::action_button(ui, &p, "arrow-right", button, crate::ui::widgets::ActionKind::Flat, vec2(0.0, 26.0))
                 .clicked()

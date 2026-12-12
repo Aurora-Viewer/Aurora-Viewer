@@ -1639,11 +1639,22 @@ type SettingLabels = HashMap<String, Option<LinkDest>>;
 /// out and in: the account rows of Privacy show only while logged in, and
 /// their links must lead there then. A row seen in both counts once.
 fn collect_links() -> Vec<(String, String, bool)> {
+    collect_link_rows().0
+}
+
+/// A row and the links it can take (see [`Cx::link_rows`]).
+type LinkRow = (Page, String, Vec<(String, bool)>);
+
+/// The catalogue's passes: every link with its row, and every row that
+/// shows its label with the links it can take.
+fn collect_link_rows() -> (Vec<(String, String, bool)>, Vec<LinkRow>) {
     let ctx = egui::Context::default();
     let p = crate::theme::Theme::default().palette();
     let d = Settings::default();
     let mut out: Vec<(String, String, bool)> = Vec::new();
     let mut seen = HashSet::new();
+    let mut rows: Vec<LinkRow> = Vec::new();
+    let mut seen_rows = HashSet::new();
     // logged out, then once per game-control mode with every conditional
     // row drawn (logged in with a maturity, a controller, SOCKS with a user
     // name): a row a resident can reach has a link even when the default
@@ -1673,9 +1684,14 @@ fn collect_links() -> Vec<(String, String, bool)> {
                     out.push(link);
                 }
             }
+            for row in std::mem::take(&mut cx.link_rows) {
+                if seen_rows.insert(row.clone()) {
+                    rows.push(row);
+                }
+            }
         });
     }
-    out
+    (out, rows)
 }
 
 fn with_setting_labels<R>(read: impl FnOnce(&SettingLabels) -> R) -> R {

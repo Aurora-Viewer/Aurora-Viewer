@@ -91,7 +91,7 @@ pub fn page(cx: &mut Cx) {
                 .changed()
             },
         );
-        cx.row_with(
+        cx.link_as("network.cache_usage").row_with(
             tr!("ui-options-usage"),
             tr!("ui-options-least-recently-used-files-are-removed-when-the-limit"),
             &Nothing,

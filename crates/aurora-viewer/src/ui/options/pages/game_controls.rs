@@ -686,7 +686,7 @@ fn device_mappings_tab(cx: &mut Cx) {
     cx.group(tr!("game-control-axes"), |cx| {
         for phys in 0..NUM_AXES {
             let (id, devices) = (id.clone(), devices.clone());
-            cx.row(
+            cx.link_as(format_args!("game_controls.device_axis_map.{phys}")).row(
                 axis_input_name(phys),
                 tr!("game-control-device-axis-hint"),
                 &Nothing,
@@ -715,7 +715,7 @@ fn device_mappings_tab(cx: &mut Cx) {
     cx.group(tr!("game-control-buttons"), |cx| {
         for phys in 0..NUM_BUTTONS {
             let (id, devices) = (id.clone(), devices.clone());
-            cx.row(
+            cx.link_as(format_args!("game_controls.device_button_map.{phys}")).row(
                 &button_input_name(phys),
                 tr!("game-control-device-button-hint"),
                 &Nothing,
@@ -792,7 +792,7 @@ fn device_options_tab(cx: &mut Cx) {
         for axis in 0..NUM_AXES {
             let (id, devices) = (id.clone(), devices.clone());
             let (raw, fixed) = (live.raw[axis], live.fixed[axis]);
-            cx.wide().row(
+            cx.link_as(format_args!("game_controls.device_axis_options.{axis}")).wide().row(
                 axis_input_name(axis),
                 tr!("game-control-axis-options-hint"),
                 &Nothing,
@@ -835,7 +835,7 @@ fn device_options_tab(cx: &mut Cx) {
             );
         }
     });
-    cx.below().row(
+    cx.link_as("game_controls.device_buttons_live").below().row(
         tr!("game-control-buttons"),
         tr!("game-control-buttons-live-hint"),
         &Nothing,
@@ -862,54 +862,56 @@ fn server_tab(cx: &mut Cx) {
     );
     cx.note(tr!("game-control-data-note"));
     let sent = cx.st.game_control.sent;
-    cx.below().row(tr!("game-control-data"), "", &Nothing, move |ui, _| {
-        let Some(state) = sent else {
-            ui.label(tr!("game-control-nothing-sent"));
-            return false;
-        };
-        let mode = match state.mode {
-            0 => Mode::Avatar,
-            1 => Mode::Mouselook,
-            2 => Mode::Flycam,
-            3 => Mode::Captive,
-            4 => Mode::Cursor,
-            _ => Mode::None,
-        };
-        let line = |ui: &mut egui::Ui, index: usize, name: &str, value: String| {
-            ui.horizontal(|ui| {
-                let cell = |ui: &mut egui::Ui, width: f32, text: egui::RichText| {
-                    ui.allocate_ui_with_layout(egui::vec2(width, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        ui.set_min_width(width);
-                        ui.label(text);
-                    });
-                };
-                cell(ui, 28.0, egui::RichText::new(index.to_string()).color(p.muted));
-                cell(ui, 220.0, egui::RichText::new(name));
-                ui.label(value);
+    cx.link_as("game_controls.data_sent")
+        .below()
+        .row(tr!("game-control-data"), "", &Nothing, move |ui, _| {
+            let Some(state) = sent else {
+                ui.label(tr!("game-control-nothing-sent"));
+                return false;
+            };
+            let mode = match state.mode {
+                0 => Mode::Avatar,
+                1 => Mode::Mouselook,
+                2 => Mode::Flycam,
+                3 => Mode::Captive,
+                4 => Mode::Cursor,
+                _ => Mode::None,
+            };
+            let line = |ui: &mut egui::Ui, index: usize, name: &str, value: String| {
+                ui.horizontal(|ui| {
+                    let cell = |ui: &mut egui::Ui, width: f32, text: egui::RichText| {
+                        ui.allocate_ui_with_layout(egui::vec2(width, 18.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                            ui.set_min_width(width);
+                            ui.label(text);
+                        });
+                    };
+                    cell(ui, 28.0, egui::RichText::new(index.to_string()).color(p.muted));
+                    cell(ui, 220.0, egui::RichText::new(name));
+                    ui.label(value);
+                });
+            };
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                for (i, name) in AXIS_NAMES.iter().enumerate() {
+                    line(ui, i, name, state.axes[i].to_string());
+                }
+                for i in 0..NUM_BUTTONS {
+                    line(ui, i, &gc::button_name(i), u8::from(state.buttons & (1 << i) != 0).to_string());
+                }
+                for (i, value) in state.semantic_axes.iter().enumerate().take(mode.semantic_axes()) {
+                    line(ui, i, mappings::semantic_axis_name(mode, i), value.to_string());
+                }
+                for i in 0..mappings::semantic_buttons(mode) {
+                    line(
+                        ui,
+                        i,
+                        &mappings::semantic_button_name(mode, i),
+                        u8::from(state.semantic_buttons & (1 << i) != 0).to_string(),
+                    );
+                }
             });
-        };
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for (i, name) in AXIS_NAMES.iter().enumerate() {
-                line(ui, i, name, state.axes[i].to_string());
-            }
-            for i in 0..NUM_BUTTONS {
-                line(ui, i, &gc::button_name(i), u8::from(state.buttons & (1 << i) != 0).to_string());
-            }
-            for (i, value) in state.semantic_axes.iter().enumerate().take(mode.semantic_axes()) {
-                line(ui, i, mappings::semantic_axis_name(mode, i), value.to_string());
-            }
-            for i in 0..mappings::semantic_buttons(mode) {
-                line(
-                    ui,
-                    i,
-                    &mappings::semantic_button_name(mode, i),
-                    u8::from(state.semantic_buttons & (1 << i) != 0).to_string(),
-                );
-            }
+            false
         });
-        false
-    });
 }
 
 #[cfg(test)]

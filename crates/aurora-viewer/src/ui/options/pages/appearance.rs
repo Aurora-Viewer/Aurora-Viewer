@@ -451,17 +451,19 @@ fn font(cx: &mut Cx) {
         cx.row_with(tr!("ui-options-text-size"), "", &field!(font_scale), |ui, s, st, _| {
             st.text_scale.show_text(ui, &mut s.font_scale)
         });
-        cx.below().row(tr!("ui-options-preview"), "", &Nothing, |ui, _| {
-            ui.vertical(|ui| {
-                ui.label(
-                    RichText::new(tr!("ui-options-the-violet-wolf-howls-under-the-northern-lights"))
-                        .size(15.0)
-                        .color(p.ink),
-                );
-                ui.label(RichText::new(tr!("font-sample")).size(12.0).color(p.muted));
+        cx.link_as("appearance.font_preview")
+            .below()
+            .row(tr!("ui-options-preview"), "", &Nothing, |ui, _| {
+                ui.vertical(|ui| {
+                    ui.label(
+                        RichText::new(tr!("ui-options-the-violet-wolf-howls-under-the-northern-lights"))
+                            .size(15.0)
+                            .color(p.ink),
+                    );
+                    ui.label(RichText::new(tr!("font-sample")).size(12.0).color(p.muted));
+                });
+                false
             });
-            false
-        });
     });
 }
 

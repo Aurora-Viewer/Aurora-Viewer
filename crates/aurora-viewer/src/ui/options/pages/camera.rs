@@ -359,12 +359,14 @@ fn crosshair(cx: &mut Cx) {
                     (Shape::Image, tr!("common-image"), false),
                 ],
             );
-            cx.wide().row(tr!("ui-options-crosshair-preview"), "", &Nothing, |ui, s| {
-                // AURORA_DEMO_CROSSHAIR's shape in the demo's captures too
-                let shown = crosshair::demo(&s.crosshair);
-                crosshair::preview(ui, &p, shown.as_ref().unwrap_or(&s.crosshair));
-                false
-            });
+            cx.link_as("camera.crosshair_preview")
+                .wide()
+                .row(tr!("ui-options-crosshair-preview"), "", &Nothing, |ui, s| {
+                    // AURORA_DEMO_CROSSHAIR's shape in the demo's captures too
+                    let shown = crosshair::demo(&s.crosshair);
+                    crosshair::preview(ui, &p, shown.as_ref().unwrap_or(&s.crosshair));
+                    false
+                });
             cx.greyed(shape == Shape::Dot);
             cx.slider_whole(
                 tr!("ui-options-crosshair-size"),

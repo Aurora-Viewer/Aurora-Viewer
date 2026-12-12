@@ -580,7 +580,7 @@ fn voice(cx: &mut Cx) {
             },
         );
         cx.slider(tr!("ui-options-microphone-gain"), "", &field!(audio.mic_gain), 0.0..=2.0, "×");
-        cx.row_with(
+        cx.link_as("sound.microphone_level").row_with(
             tr!("ui-options-microphone-level"),
             tr!("ui-options-speak-to-test"),
             &Nothing,

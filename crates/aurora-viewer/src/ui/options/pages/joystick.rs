@@ -482,42 +482,43 @@ pub fn page(cx: &mut Cx) {
     cx.group(tr!("joystick-title"), |cx| {
         cx.toggle(tr!("joystick-enabled"), tr!("joystick-enable-hint"), &field!(joystick.enabled));
         device_dropdown(cx, false);
-        cx.row_with(tr!("joystick-monitor"), tr!("joystick-center-hint"), &Nothing, |ui, s, st, _| {
-            ui.vertical(|ui| {
-                ui.set_width(210.0);
-                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-                if let Some(d) = st.joystick.selected_joystick(&s.joystick) {
-                    for (row, pair) in d.axes[..d.axis_count].chunks(2).enumerate() {
-                        let values = pair
-                            .iter()
-                            .enumerate()
-                            .map(|(n, v)| format!("{}: {v:+.2}", row * 2 + n))
-                            .collect::<Vec<_>>()
-                            .join("   ");
-                        ui.label(values);
-                    }
-                    let buttons = (0..32)
-                        .filter(|n| d.buttons & (1 << n) != 0)
-                        .map(|n| n.to_string())
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    ui.label(tr!(
-                        "joystick-buttons-live",
-                        buttons = if buttons.is_empty() {
-                            tr!("common-none").to_owned()
-                        } else {
-                            buttons
+        cx.link_as("joystick.live_input")
+            .row_with(tr!("joystick-monitor"), tr!("joystick-center-hint"), &Nothing, |ui, s, st, _| {
+                ui.vertical(|ui| {
+                    ui.set_width(210.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+                    if let Some(d) = st.joystick.selected_joystick(&s.joystick) {
+                        for (row, pair) in d.axes[..d.axis_count].chunks(2).enumerate() {
+                            let values = pair
+                                .iter()
+                                .enumerate()
+                                .map(|(n, v)| format!("{}: {v:+.2}", row * 2 + n))
+                                .collect::<Vec<_>>()
+                                .join("   ");
+                            ui.label(values);
                         }
-                    ));
-                } else {
-                    ui.label(tr!("joystick-disconnected"));
-                }
-                if !st.joystick.error.is_empty() {
-                    ui.label(tr!("joystick-backend-error")).on_hover_text(&st.joystick.error);
-                }
+                        let buttons = (0..32)
+                            .filter(|n| d.buttons & (1 << n) != 0)
+                            .map(|n| n.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", ");
+                        ui.label(tr!(
+                            "joystick-buttons-live",
+                            buttons = if buttons.is_empty() {
+                                tr!("common-none").to_owned()
+                            } else {
+                                buttons
+                            }
+                        ));
+                    } else {
+                        ui.label(tr!("joystick-disconnected"));
+                    }
+                    if !st.joystick.error.is_empty() {
+                        ui.label(tr!("joystick-backend-error")).on_hover_text(&st.joystick.error);
+                    }
+                });
+                false
             });
-            false
-        });
         cx.row(
             tr!("joystick-preset"),
             tr!("joystick-preset-hint"),

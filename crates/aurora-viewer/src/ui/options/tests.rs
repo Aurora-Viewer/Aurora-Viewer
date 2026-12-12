@@ -2618,6 +2618,45 @@ fn every_preference_link_is_valid_and_leads_to_one_row() {
     }
 }
 
+/// Every Preferences row that shows its label can copy a link to itself,
+/// so a row added later is shareable without a follow-up (#5146). A row
+/// failing here needs `cx.link_as("<page>.<row>")` before its `row`/
+/// `row_with`: an id of its own, letters, digits, `_` and `.`, unique.
+#[test]
+fn every_preference_row_has_a_link() {
+    let (links, rows) = collect_link_rows();
+    let mut ids: HashMap<String, Vec<(String, bool)>> = HashMap::new();
+    for (id, label, sole) in links {
+        ids.entry(id).or_default().push((label, sole));
+    }
+    let dests: HashMap<String, Option<LinkDest>> = ids
+        .into_iter()
+        .map(|(id, rows)| {
+            let dest = LinkDest::choose(&rows);
+            (id, dest)
+        })
+        .collect();
+    let mut missing: Vec<String> = rows
+        .iter()
+        .filter(|(_, label, links)| {
+            !links.iter().any(|(id, sole)| {
+                dests
+                    .get(id)
+                    .and_then(Option::as_ref)
+                    .is_some_and(|dest| !dest.shared || (dest.label == *label && dest.sole == *sole))
+            })
+        })
+        .map(|(page, label, links)| format!("{page:?} › {label} {links:?}"))
+        .collect();
+    missing.sort();
+    missing.dedup();
+    assert!(
+        missing.is_empty(),
+        "these rows cannot copy a link; give each its own id with cx.link_as(…):\n{}",
+        missing.join("\n")
+    );
+}
+
 #[test]
 fn link_ids_take_indexes_and_stable_keys() {
     let mut out = String::new();
