@@ -1981,7 +1981,7 @@ impl ChestSurface {
     /// Detect whether a hair vertex/link belongs on the front side of the chest/breasts
     /// rather than hanging down the back of the torso.
     ///
-    /// Front-anchored locks (`front_rest > 0.015`, from neutral rest or `head_front`) retain
+    /// Front-anchored locks (`front_rest > 0.012`, from neutral rest or `head_front`) retain
     /// deep front recovery across head turns and downward nods, while back hair (`front_anchor == 0`)
     /// is STRICTLY excluded anywhere behind or inside the chest (`depth <= +0.105 m`) so back hair
     /// can NEVER be grabbed inside the torso and warped forward through the body!
@@ -1990,7 +1990,7 @@ impl ChestSurface {
         let depth = (point - self.origin).dot(forward).max((before - self.origin).dot(forward));
         let rest_depth = (rest - self.origin).dot(forward);
         let front_rest = rest_depth.max(-0.06 + 0.115 * head_front.clamp(0.0, 1.0));
-        let front_anchor = smoothstep(0.015, 0.065, front_rest);
+        let front_anchor = smoothstep(0.012, 0.053, front_rest);
         let recovery = 0.085 * smoothstep(0.020, 0.095, front_rest);
         let front_gate = front_anchor * smoothstep(-0.075, -0.025, depth + recovery);
         let stray_front = smoothstep(0.105, 0.155, depth);
@@ -2011,7 +2011,7 @@ impl ChestSurface {
         let depth = (before - self.origin).dot(forward);
         let rest_depth = (rest - self.origin).dot(forward);
         let front_rest = rest_depth.max(-0.05 + 0.105 * head_front.clamp(0.0, 1.0));
-        let front_anchor = smoothstep(0.015, 0.065, front_rest);
+        let front_anchor = smoothstep(0.012, 0.053, front_rest);
         let recovery = 0.080 * smoothstep(0.025, 0.095, front_rest);
         front_anchor * smoothstep(-0.065, -0.015, depth + recovery)
     }
@@ -2028,6 +2028,10 @@ impl ChestSurface {
         let mut best = 0.0_f32;
         let mut tangent = Vec3::ZERO;
         let mut tangent_weight = 0.0;
+        // A front lock that crosses the spine must clear the whole chest,
+        // not just one dome. Limit recovery at a common rear plane so all
+        // three patches share the same signed distance to the strand.
+        let behind = (-(point - self.origin).dot(forward) - self.radii[0].x.max(0.10)).max(0.0);
         for (center, radii) in self.center.into_iter().zip(self.radii) {
             if radii.min_element() <= 1e-4 {
                 continue;
@@ -2036,38 +2040,22 @@ impl ChestSurface {
             let dx = delta.dot(forward);
             let y = delta.dot(left) / radii.y;
             let z = delta.dot(up) / radii.z;
-            let radial2 = y * y + z * z;
-            // A guide has fixed-length links that already carry its neighbors.
-            // On cards extend the release along the lock at the top and bottom
-            // only. A wider side footprint catches the edge of a turning card.
-            let axial = if contact.follow_slope {
-                0.0
+            // Bound the physical slope, including *outside* the silhouette.
+            // The tangent of rx*sqrt(1-t*t) at slope -k is
+            // hypot(rx,k) - k*t. It stays outside the ellipse, so a strip
+            // can bridge the rim without a steep drop or a hole at its edge.
+            let t = y.hypot(z);
+            let k = 1.25 * radii.y.min(radii.z);
+            let span = radii.x.hypot(k);
+            let height = if t * span > k {
+                span - k * t
             } else {
-                smoothstep(0.30, 0.88, z.abs())
+                radii.x * (1.0 - t * t).max(0.0).sqrt()
             };
-            let back_scale = (radii.x * 2.8).max(0.26);
-            let back_q = (dx / back_scale).min(0.0) * (1.0 - axial);
-            let eff_r2 = radial2 + back_q * back_q;
-            if eff_r2 >= 1.16 + 0.84 * axial {
-                continue;
-            }
-            // Continue sqrt(h2) along its tangent below height 0.4.
-            let height = |h2: f32| if h2 > 0.16 { h2.sqrt() } else { (h2 + 0.16) / 0.80 };
-            let front_height = height(1.0 - radial2);
-            let shell_height = height(1.0 - eff_r2);
-            let recovery = smoothstep(-0.16, 0.13 + 0.15 * smoothstep(0.025, 0.065, -dx), 1.0 - eff_r2);
-            let back_blend = recovery + (1.0 - recovery) * axial;
-            let eff_height = if dx >= 0.0 {
-                front_height
-            } else {
-                shell_height + (front_height - shell_height) * back_blend
-            };
-            let margin = contact.margin * smoothstep(0.0, 0.14, 1.0 - eff_r2);
-            let raw = radii.x * eff_height + margin - dx.max(0.0) - dx.min(0.0) * back_blend;
-            let hit = soft_ramp(raw, 0.003) * smoothstep(-0.16 - 0.84 * axial, -0.12 - 0.33 * axial, 1.0 - eff_r2);
-            best = soft_max0(best, hit, 0.005);
+            let hit = soft_ramp(height + contact.margin - dx - behind, 0.006);
+            best = soft_max0(best, hit, 0.007);
             let z_glide = if contact.follow_slope { z.min(0.0) * 0.45 } else { 0.0 };
-            let slope = (left * y + up * z_glide) / eff_height.max(0.45);
+            let slope = (left * y + up * z_glide) / (height / radii.x).max(0.55);
             let w = hit * hit;
             tangent += slope.clamp_length_max(1.0) * w;
             tangent_weight += w;
@@ -2075,7 +2063,14 @@ impl ChestSurface {
         if best <= 1e-5 {
             return Vec3::ZERO;
         }
-        let glide = tangent * ((0.24 * best).min(0.012) / tangent_weight.max(1e-7));
+        // The guide carries lateral motion. Per-vertex glide is deliberately
+        // small to avoid splitting a wide ribbon across the center valley.
+        let lateral = if contact.follow_slope {
+            (0.24 * best).min(0.012)
+        } else {
+            (0.075 * best).min(0.0025)
+        };
+        let glide = tangent * (lateral / tangent_weight.max(1e-7));
         (forward * best.min(0.28) + glide) * (side * weight)
     }
 

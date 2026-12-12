@@ -180,7 +180,75 @@ pub(super) struct Surface {
 }
 
 impl Surface {
+    // One ray can see the top of a fold and the next ray its underside.
+    // A strip has to bridge that step. Sweep a supporting slope outward
+    // from each high sample instead of smoothing through the visible skin.
+    // Carry distance to missing data in the same passes, so a hidden cut
+    // hands contact back to the cached surface over several rows.
+    fn support(depths: &[[f32; 2]]) -> (Vec<[f32; 2]>, Vec<[u8; 2]>) {
+        let mut surface = depths.to_vec();
+        for y in 1..HEIGHT - 1 {
+            for x in 1..WIDTH - 1 {
+                let i = y * WIDTH + x;
+                for side in 0..2 {
+                    let d = depths[i][side];
+                    if d > 0.0 {
+                        // Hair spans the last fraction of a cell above a
+                        // steep ledge. Extend only the measured lip, never
+                        // a previous extension, so it cannot grow each pass.
+                        let top = depths[i - WIDTH][side].max(depths[i + WIDTH][side]);
+                        let extra = (top - d - 0.008).clamp(0.0, 0.007);
+                        surface[i][side] = d.max(top - 0.008 + extra);
+                        continue;
+                    }
+                    // Bridge a narrow horizontal seam between adjoining
+                    // panels only where both rims agree in depth.
+                    if (2..HEIGHT - 2).contains(&y) {
+                        let lower = if depths[i - WIDTH][side] > 0.0 { 1 } else { 2 };
+                        let upper = if depths[i + WIDTH][side] > 0.0 { 1 } else { 2 };
+                        let a = depths[i - lower * WIDTH][side];
+                        let b = depths[i + upper * WIDTH][side];
+                        if lower + upper <= 3 && a > 0.0 && b > 0.0 && (a - b).abs() <= 0.016 {
+                            surface[i][side] = a + (b - a) * (lower as f32 / (lower + upper) as f32);
+                        }
+                    }
+                }
+            }
+        }
+        let mut fade: Vec<_> = surface.iter().map(|p| p.map(|d| if d > 0.0 { 0u8 } else { 15 })).collect();
+        let mut relax = |i: usize, j: usize, limit: f32| {
+            for side in 0..2 {
+                if surface[i][side] > 0.0 {
+                    surface[i][side] = surface[i][side].max(surface[j][side] - limit);
+                }
+                fade[i][side] = fade[i][side].max(fade[j][side].saturating_sub(3));
+            }
+        };
+        // A centimetre between samples. Allow more curvature across the
+        // chest than along the length of the hair.
+        for y in 0..HEIGHT {
+            let start = y * WIDTH;
+            for i in start + 1..start + WIDTH {
+                relax(i, i - 1, 0.0115);
+            }
+            for i in (start..start + WIDTH - 1).rev() {
+                relax(i, i + 1, 0.0115);
+            }
+        }
+        for i in WIDTH..WIDTH * HEIGHT {
+            relax(i, i - WIDTH, 0.008);
+        }
+        for i in (0..WIDTH * (HEIGHT - 1)).rev() {
+            relax(i, i + WIDTH, 0.008);
+        }
+        (surface, fade)
+    }
+
     fn from_depths(depths: &[[f32; 2]]) -> Option<Self> {
+        if depths.len() != WIDTH * HEIGHT || depths.iter().filter(|p| p[0] > 0.0 || p[1] > 0.0).take(48).count() < 48 {
+            return None;
+        }
+        let (depths, fade) = Self::support(depths);
         let mut packed = vec![
             SkinBind {
                 inverse_bind: [[0.0; 4]; 4],
@@ -188,15 +256,15 @@ impl Surface {
             };
             BLOCKS
         ];
-        let mut count = 0;
         for (i, depths) in depths.iter().enumerate() {
             let [back, front] = depths.map(|d| (d / STEP).round() as u32);
-            if back | front != 0 {
-                count += 1;
-            }
-            packed[i / 16].inverse_bind[(i / 4) % 4][i % 4] = (back | (front << 12)) as f32;
+            let block = &mut packed[i / 16];
+            block.inverse_bind[(i / 4) % 4][i % 4] = (back | (front << 12)) as f32;
+            // Two four-bit fades per ray fit in the existing joint words.
+            let [b, f] = fade[i].map(u32::from);
+            block.joint[(i / 4) % 4] |= (b | (f << 4)) << (8 * (i % 4));
         }
-        (count >= 48).then(|| Self {
+        Some(Self {
             packed: packed.into_boxed_slice(),
         })
     }
@@ -222,14 +290,17 @@ impl Surface {
             let bits = self.packed[i / 16].inverse_bind[(i / 4) % 4][i % 4] as u32;
             let q = (bits >> if front { 12 } else { 0 }) & 4095;
             if q > 0 {
-                sum += w * q as f32;
-                total += w;
+                let fades = self.packed[i / 16].joint[(i / 4) % 4];
+                let fade = (fades >> (8 * (i % 4) + 4 * usize::from(front))) & 15;
+                let weight = w * (1.0 - fade as f32 / 15.0);
+                sum += weight * q as f32;
+                total += weight;
             }
         }
         let edge = uv.min(Vec2::new((WIDTH - 1) as f32, (HEIGHT - 1) as f32) - uv).min_element();
         (
             STEP * sum / total.max(1e-5),
-            smoothstep(0.2, 1.0, total) * smoothstep(0.0, 3.0, edge),
+            smoothstep(0.0, 1.0, total) * smoothstep(0.0, 4.0, edge),
         )
     }
 
@@ -258,6 +329,64 @@ mod tests {
     use super::*;
     use crate::scene::avatar::AvatarLibrary;
     use aurora_assets::MeshFace;
+
+    #[test]
+    fn live_hair_bridges_steps_in_both_directions_without_shaving_off_the_surface() {
+        let mut grid = vec![[0.10, 0.105]; WIDTH * HEIGHT];
+        let mid = 37 * WIDTH + 23;
+        grid[mid] = [0.148, 0.185];
+        grid[mid + 1] = [0.0; 2];
+        for y in 0..HEIGHT {
+            grid[y * WIDTH + 6][1] = 0.0;
+        }
+        let surface = Surface::from_depths(&grid).unwrap();
+        for side in [false, true] {
+            let sample = |i: usize| {
+                let uv = (Vec2::new((i % WIDTH) as f32, (i / WIDTH) as f32) - ORIGIN) * 0.01;
+                surface.sample(Vec3::new(0.0, uv.x, uv.y), side)
+            };
+            let (peak, coverage) = sample(mid);
+            assert!((peak - grid[mid][usize::from(side)]).abs() < STEP && coverage > 0.999);
+            for (j, raw) in grid.iter().enumerate().take(mid + 9).skip(mid - 9) {
+                let (d, _) = sample(j);
+                assert!(d + STEP >= raw[usize::from(side)]);
+                assert!((d - sample(j + 1).0).abs() < 0.0117);
+                assert!((d - sample(j + WIDTH).0).abs() < 0.0082);
+            }
+        }
+        let coverage = |x: f32| surface.sample(Vec3::new(0.0, (x - ORIGIN.x) * 0.01, 0.0), true).1;
+        assert!(coverage(6.0) < 0.001 && coverage(11.0) > 0.999);
+        for x in 6..11 {
+            let delta = coverage(x as f32 + 1.0) - coverage(x as f32);
+            assert!(delta > 0.0 && delta < 0.31);
+        }
+    }
+
+    #[test]
+    fn hair_live_support_catches_the_lip_and_spans_only_short_aligned_seams() {
+        let mut grid = vec![[0.110, 0.105]; WIDTH * HEIGHT];
+        let mid = 37 * WIDTH + 23;
+        grid[mid][0] += 0.034;
+        for x in 1..WIDTH - 1 {
+            for y in [15, 16, 25, 26, 27] {
+                grid[y * WIDTH + x] = [0.0; 2];
+            }
+            grid[17 * WIDTH + x][1] += 0.050;
+        }
+        let (support, fade) = Surface::support(&grid);
+        // The edge can be anywhere between two samples. The lip should
+        // stay within the two millimetre contact margin on either side.
+        for i in [mid - WIDTH, mid + WIDTH] {
+            assert!((support[i][0] - grid[mid][0]).abs() < 0.002);
+        }
+        for y in [15, 16] {
+            let i = y * WIDTH + 23;
+            assert!((support[i][0] - 0.110).abs() < 0.0001);
+            assert_eq!(fade[i][0], 0);
+            assert_eq!(support[i][1], 0.0);
+        }
+        assert_eq!(support[26 * WIDTH + 23], [0.0; 2]);
+    }
 
     fn wall(x: f32) -> MeshFace {
         MeshFace {

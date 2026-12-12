@@ -184,6 +184,8 @@ pub struct Object {
     pub name_values: String,
     /// Name from the latest object properties, reduced to the hair-physics opt-in.
     pub named_hair: Option<bool>,
+    /// Worn root whose links reuse Bento joints for their own animation.
+    pub named_pelvic: bool,
     pub text: String,
     pub text_color: [u8; 4],
     pub tex_anim: Option<TextureAnim>,
@@ -208,6 +210,19 @@ pub struct Object {
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
+}
+
+/// A few products reuse the ear rig across several separately named
+/// links. Match the specific root name, never a creator or an avatar.
+pub(crate) fn is_pelvic_attachment_name(name: &str) -> bool {
+    let mut previous = ["", ""];
+    for word in name.split(|c: char| !c.is_ascii_alphanumeric()).filter(|s| !s.is_empty()) {
+        if word.eq_ignore_ascii_case("bits") && previous[1].eq_ignore_ascii_case("dragon") && previous[0].eq_ignore_ascii_case("obsidian") {
+            return true;
+        }
+        previous = [previous[1], word];
+    }
+    false
 }
 
 pub(crate) fn is_hair_attachment_name(name: &str) -> bool {
@@ -378,6 +393,7 @@ impl Object {
             extra: u.extra,
             name_values: u.name_values,
             named_hair: None,
+            named_pelvic: false,
             text: u.text,
             text_color: u.text_color,
             tex_anim: u.texture_anim,
@@ -442,6 +458,7 @@ impl Object {
         }
         if !u.full_id.is_nil() && self.full_id != u.full_id {
             self.named_hair = None;
+            self.named_pelvic = false;
             self.name_values.clear();
             self.render.local_volume = None;
             self.render.local_scale = None;

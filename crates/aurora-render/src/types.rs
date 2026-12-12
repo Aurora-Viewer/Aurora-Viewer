@@ -366,10 +366,10 @@ pub const AVATAR_HAIR_MATRICES: u32 = 65;
 /// Sentinel written into `palettes[base + AVATAR_HAIR_PHYSICS][3][3]` when
 /// hair physics is active on that skeleton.
 pub const AVATAR_HAIR_MARK: f32 = -4.0;
-/// Authored pose of the tail and three fitted pelvic joints, before secondary movement.
+/// Authored Bento ear, tail and fitted volume transforms for pelvic accessories.
 /// Separate from the 206 body/attachment joints and their identity entry.
 pub const AVATAR_PELVIC_POSE: u32 = AVATAR_HAIR_PHYSICS + AVATAR_HAIR_MATRICES;
-pub const AVATAR_PELVIC_MATRICES: u32 = 9;
+pub const AVATAR_PELVIC_MATRICES: u32 = 15;
 /// Palette entries per skeleton.
 pub const PALETTE_STRIDE: u32 = AVATAR_PELVIC_POSE + AVATAR_PELVIC_MATRICES;
 

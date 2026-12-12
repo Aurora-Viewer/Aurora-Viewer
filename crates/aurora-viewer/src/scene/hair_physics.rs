@@ -2518,7 +2518,23 @@ impl HairPhysics {
 
 /// One response per connected sheet, including duplicated vertices along UV/material seams.
 /// Positions are in mesh rest space and are shared by all instances of this LOD.
-pub(super) fn hair_card_responses(faces: &[Option<super::picking::PickFace>]) -> Vec<Vec<u8>> {
+#[derive(Clone, Copy, Default)]
+pub(super) struct HairCardVertex {
+    pub response: u8,
+    // Two 10-bit offsets to the shared guide in bind space, then two
+    // 6-bit distances from the inner edge (back and front contact).
+    pub anchor: u32,
+}
+
+#[cfg(test)]
+fn hair_card_responses(faces: &[Option<PickFace>]) -> Vec<Vec<u8>> {
+    hair_card_vertices(faces)
+        .into_iter()
+        .map(|face| face.into_iter().map(|v| v.response).collect())
+        .collect()
+}
+
+pub(super) fn hair_card_vertices(faces: &[Option<PickFace>]) -> Vec<Vec<HairCardVertex>> {
     use crate::fast_hash::FastMap;
     fn root(parents: &mut [usize], mut i: usize) -> usize {
         while parents[i] != i {
@@ -2599,11 +2615,32 @@ pub(super) fn hair_card_responses(faces: &[Option<super::picking::PickFace>]) ->
             *hi = hi.max(points[v]);
         }
     }
-    if bounds.len() < 2 {
-        return Vec::new();
+    // Guide choice must vary between hanging strips, not across a single
+    // strip as it crosses the shoulder. Average the hanging part, excluding
+    // its scalp exit. A broad welded cap still uses the spatial field.
+    let mut axes = vec![Vec3::ZERO; triangles.len()];
+    for (i, tri) in triangles.iter().enumerate() {
+        let id = root(&mut parents, i);
+        let (lo, hi) = bounds[&id];
+        let h = (hi.z - lo.z).max(0.001);
+        let [a, b, c] = tri.map(|j| points[j]);
+        let center = (a + b + c) / 3.0;
+        let w = (b - a).cross(c - a).length() * smoothstep(0.05, 0.42, (hi.z - center.z) / h);
+        axes[id] += center.truncate().extend(1.0) * w;
     }
+    let single = bounds.len() == 1;
     let mut responses = vec![0u8; triangles.len()];
-    for (id, (lo, hi)) in bounds {
+    for (&id, &(lo, hi)) in &bounds {
+        let size = hi - lo;
+        let gain = smoothstep(0.09, 0.22, size.z) * (1.0 - smoothstep(0.11, 0.24, size.y)) * (1.0 - smoothstep(0.18, 0.33, size.x));
+        let axis = axes[id];
+        axes[id] = if gain > 0.0 && axis.z > 1e-10 && axis.is_finite() {
+            (axis.truncate() / axis.z).extend(gain)
+        } else if single {
+            return Vec::new();
+        } else {
+            Vec3::ZERO
+        };
         let center = ((lo + hi) * 512.0).round().as_ivec3();
         let hash = center
             .to_array()
@@ -2611,14 +2648,54 @@ pub(super) fn hair_card_responses(faces: &[Option<super::picking::PickFace>]) ->
             .fold(2166136261u32, |h, x| (h ^ x as u32).wrapping_mul(16777619));
         responses[id] = ((hash ^ (hash >> 16)).wrapping_mul(0x85ebca6b) >> 24) as u8;
     }
+    // Measure the actual width in the contact direction at successive
+    // heights. A single bounding box would mistake curls for thickness.
+    // Store x and -x so both extrema can use the same max/lerp operations.
+    const SECTIONS: usize = 16;
+    let mut profiles = FastMap::default();
+    for (i, tri) in triangles.iter().enumerate() {
+        let id = root(&mut parents, i);
+        if axes[id].z <= 0.0 {
+            continue;
+        }
+        let (lo, hi) = bounds[&id];
+        let section = profiles
+            .entry(id)
+            .or_insert_with(|| [glam::Vec2::splat(f32::NEG_INFINITY); SECTIONS + 1]);
+        let row = |v: usize| (points[v].z - lo.z) / (hi.z - lo.z) * SECTIONS as f32;
+        for k in 0..3 {
+            let (a, b) = (tri[k], tri[(k + 1) % 3]);
+            let (u, v) = (row(a), row(b));
+            if u == v {
+                continue;
+            }
+            let first = u.min(v).ceil() as usize;
+            let end = u.max(v).floor().min(SECTIONS as f32) as usize + 1;
+            for (r, edge) in section.iter_mut().enumerate().take(end).skip(first) {
+                let x = points[a].x + (points[b].x - points[a].x) * ((r as f32 - u) / (v - u));
+                *edge = edge.max(glam::Vec2::new(x, -x));
+            }
+        }
+    }
     // Coincident seam and junction vertices must still land at exactly the same
     // position. Average only here; each sheet retains its own response beyond it.
-    let mut weights = vec![(0u64, 0u64); points.len()];
+    let mut weights = vec![(0u64, 0u64, Vec3::ZERO, glam::Vec2::ZERO); points.len()];
     for (i, tri) in triangles.iter().enumerate() {
-        let response = u64::from(responses[root(&mut parents, i)]);
+        let id = root(&mut parents, i);
         for &v in tri {
-            weights[v].0 += response;
+            weights[v].0 += u64::from(responses[id]);
             weights[v].1 += 1;
+            weights[v].2 += axes[id];
+            if let Some(profile) = profiles.get(&id) {
+                let (lo, hi) = bounds[&id];
+                let p = points[v];
+                let row = (p.z - lo.z) / (hi.z - lo.z) * SECTIONS as f32;
+                let r = (row as usize).min(SECTIONS - 1);
+                let edge = profile[r].lerp(profile[r + 1], row - r as f32);
+                if edge.is_finite() {
+                    weights[v].3 += (edge - glam::Vec2::new(p.x, -p.x)).max(glam::Vec2::ZERO) * axes[id].z;
+                }
+            }
         }
     }
     face_ids
@@ -2626,8 +2703,20 @@ pub(super) fn hair_card_responses(faces: &[Option<super::picking::PickFace>]) ->
         .map(|ids| {
             ids.into_iter()
                 .map(|i| {
-                    let (sum, count) = weights[i];
-                    (sum / count.max(1)) as u8
+                    let (sum, count, axes, width) = weights[i];
+                    let response = (sum / count.max(1)) as u8;
+                    let axis = axes / count.max(1) as f32;
+                    let anchor = if axis.z > 0.0 {
+                        let delta = ((axis.truncate() - points[i].truncate()) * axis.z).clamp_length_max(0.127);
+                        let [x, y] = delta.to_array().map(|v| (v * 4000.0 + 512.0).round() as u32);
+                        // Allow compression on contact but retain about half the
+                        // original depth of a folded strip, capped at 15.75 mm.
+                        let [back, front] = width.to_array().map(|d| (d * 2000.0 / count as f32).round().min(63.0) as u32);
+                        x | (y << 10) | (back << 20) | (front << 26)
+                    } else {
+                        0
+                    };
+                    HairCardVertex { response, anchor }
                 })
                 .collect()
         })
@@ -3051,7 +3140,7 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
         let chest_fwd = if forward.length_squared() > 0.5 { forward } else { Vec3::X };
         let front = ChestSurface::from_palette(palette[h_base + 63], palette[h_base + 64], chest_fwd);
         let rear_rest = 1.0 - smootherstep(-0.025 * hs, 0.025 * hs, rel.x);
-        let head_front = smootherstep(0.005 * hs, 0.060 * hs, rel.x);
+        let head_front = smootherstep(0.003 * hs, 0.045 * hs, rel.x);
         let fallback_origin = if use_body_map {
             Vec4::from_array(palette[h_base + 25][2]).truncate()
         } else {
@@ -3121,6 +3210,12 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
                     back_lock,
                     rest_pose,
                     BodyContact::CARD,
+                );
+                let axial = bm.dot(chest_fwd);
+                let amount = axial / bm.length().max(1e-5);
+                let bm = bm.lerp(
+                    chest_fwd * (axial / (amount * amount).max(0.45)),
+                    0.58 * front_side_pre * smoothstep(0.15, 1.0, amount),
                 );
                 push += bm;
                 max_pen = max_pen.max(bm.length());
@@ -3214,10 +3309,10 @@ pub(super) fn eval_hair_rigged_vertex_with_body_map_ref(
             let correction = surface.push(p_skel, front_side, col_w);
             p_skel += correction;
             if correction.length_squared() > 1e-8 {
-                let slid = hair_slide_ref(p_skel, chest_fwd, tether, hair_axis, long_w);
+                let slid = hair_slide_ref(p_skel, chest_fwd, tether, hair_axis, long_w * 0.38);
                 if slid.distance_squared(p_skel) > 1e-8 {
                     let residual = surface.push(slid, front_side, col_w);
-                    p_skel = slid + chest_fwd * residual.dot(chest_fwd).min(2.0 * slid.distance(p_skel));
+                    p_skel = slid + chest_fwd * (residual.dot(chest_fwd) - 0.0015).clamp(0.0, 1.30 * slid.distance(p_skel));
                 }
             }
         }
@@ -4198,6 +4293,16 @@ mod tests {
             for (knot, fraction) in pal[h + 13].iter_mut().zip([0.25, 0.60, 1.0, 1.0]) {
                 knot[0] = -offset * fraction;
             }
+            // Do not fan consecutive columns apart on the inner chest.
+            for z in [-0.31, -0.36, -0.39] {
+                let column = |y: i32| hair_point(&pal, Some(&map), Vec3::new(0.11, y as f32 * 0.002, z));
+                let mut left = column(-45);
+                for y in -44..=45 {
+                    let right = column(y);
+                    assert!(right.distance(left) < 0.0045, "chest spread {left:?} -> {right:?}");
+                    left = right;
+                }
+            }
             // Keep rows ordered through the lower rim even after a deep
             // front crossing. Clearing a dome alone can hide a folded card.
             for y in [-0.10, -0.08, 0.08, 0.10] {
@@ -4205,7 +4310,7 @@ mod tests {
                 let mut prev = point(190);
                 for row in 191..=240 {
                     let p = point(row);
-                    assert!(prev.z - p.z > 0.0012 && prev.distance(p) < 0.009, "lower rim {prev:?} -> {p:?}");
+                    assert!(prev.z - p.z > 0.0012 && prev.distance(p) < 0.0038, "lower rim {prev:?} -> {p:?}");
                     prev = p;
                 }
             }

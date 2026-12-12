@@ -532,6 +532,8 @@ pub struct ObjGpu {
     pub rigged: bool,
     /// GPU hair physics classification stamped into `DrawRecord::identity[1]`.
     pub hair_kind: hair_physics::HairKind,
+    /// Root-name exception used for the current set of skin bindings.
+    pub named_pelvic: bool,
     /// Skeleton bound to the face records (changes on attachment / flag updates).
     pub skeleton_owner: Option<Uuid>,
     /// Rigged: where its blended faces come among those of its skeleton
@@ -1175,6 +1177,8 @@ pub struct Scene {
     /// Objects whose GPU hair-physics tag (`DrawRecord::identity[1]`) changed
     /// once mesh bounds or alpha textures finished streaming.
     hair_record_sync: Vec<(usize, hair_physics::HairKind)>,
+    /// Late inventory or root names may change the palette of every link.
+    pelvic_rebind: Vec<(usize, Uuid)>,
     /// Earliest retry for worn mesh roots whose name has not arrived.
     hair_name_requests: FastMap<Uuid, Instant>,
     next_hair_name_batch: Instant,
@@ -2354,6 +2358,7 @@ impl Scene {
             joint_boxes: Default::default(),
             posed_slots: Vec::new(),
             hair_record_sync: Vec::new(),
+            pelvic_rebind: Vec::new(),
             hair_name_requests: Default::default(),
             next_hair_name_batch: Instant::now(),
             hair_wind_exposure: Default::default(),
@@ -3233,6 +3238,7 @@ impl Scene {
         self.give_marks = Default::default();
         self.posed_slots.clear();
         self.hair_record_sync.clear();
+        self.pelvic_rebind.clear();
         self.hair_name_requests.clear();
         self.hair_wind_exposure.clear();
         self.palette_slots.clear();
@@ -3875,6 +3881,13 @@ impl Scene {
                     object.render.needs_records = true;
                     self.sets.dirty.insert(idx);
                 }
+            }
+        }
+        for (idx, id) in self.pelvic_rebind.drain(..) {
+            if let Some(o) = world.objects.get_mut_untracked(idx).filter(|o| o.full_id == id) {
+                o.render.needs_records = true;
+                o.material_dirty = true;
+                self.sets.dirty.insert(idx);
             }
         }
         let rlva_state = (
@@ -5127,12 +5140,14 @@ impl Scene {
         let wearer = Self::wearer_avatar(world, idx);
         let ignored = !g.hud && o.click_action == crate::interaction::code::IGNORE;
         let bake_wearer = Self::bake_wearer(world, idx, g.hud);
+        g.named_pelvic = false;
         let rigged_owner = match g.geom {
             Some(GeomKey::Mesh { id, .. }) => match self.meshes.meta(&id).and_then(|m| m.skin).filter(|s| !s.joint_names.is_empty()) {
                 Some(skin) => Self::skeleton_owner(world, idx).map(|(owner, i)| {
                     let rig = &self.avatar_lib.rig;
-                    let protected =
-                        !g.hud && wearer.is_some_and(|(id, _)| id == owner) && skin_binds::pelvic_accessory(rig, &skin, &geom.joint_bounds);
+                    let worn = !g.hud && wearer.is_some_and(|(id, _)| id == owner);
+                    g.named_pelvic = worn && Self::named_pelvic(world, idx);
+                    let protected = g.named_pelvic || (worn && skin_binds::pelvic_accessory(rig, &skin, &geom.joint_bounds));
                     let binds = if protected {
                         self.skin_binds.pelvic_mesh(id, &skin, rig)
                     } else {
@@ -5500,10 +5515,17 @@ impl Scene {
                 Some(&geom.joint_bounds),
                 to_head.is_some(),
             );
-            if named_hair.is_none() && candidate != hair_physics::HairKind::None {
+            // Reuse the existing bounded name lookup for weighted ear
+            // links. A linked piece may be nowhere near the main mesh.
+            if named_hair.is_none()
+                && (candidate != hair_physics::HairKind::None
+                    || skin
+                        .as_deref()
+                        .is_some_and(|s| skin_binds::uses_ear_bones(&self.avatar_lib.rig, s, &geom.joint_bounds)))
+            {
                 self.queue_hair_name(world, idx, Instant::now());
             }
-            if named_hair == Some(true) {
+            if named_hair == Some(true) && !g.named_pelvic {
                 candidate
             } else {
                 hair_physics::HairKind::None
@@ -8021,9 +8043,18 @@ impl Scene {
             if let Some(o) = world.objects.get(i) {
                 (o.full_id, o.pcode, o.parent_id, o.extra.extended_mesh_flags).hash(&mut signature);
                 if let Some(s) = o.visual_volume().sculpt {
-                    Self::hair_attachment_root(world, i)
-                        .and_then(|(_, _, name)| name)
-                        .hash(&mut signature);
+                    let root = Self::hair_attachment_root(world, i);
+                    let named_pelvic = root.is_some_and(|(_, _, _, pelvic)| pelvic);
+                    (root.and_then(|(_, _, name, _)| name), named_pelvic).hash(&mut signature);
+                    if let Some(g) = self.gpu.get(i)
+                        && g.rigged
+                        && !g.hud
+                        && g.skeleton_owner == Some(owner)
+                        && g.named_pelvic != named_pelvic
+                        && Self::wearer_avatar(world, i).is_some_and(|(id, _)| id == owner)
+                    {
+                        self.pelvic_rebind.push((i, o.full_id));
+                    }
                     s.texture.hash(&mut signature);
                     if let Some(view) = self.meshes.view(&s.texture) {
                         view.bytes.held().hash(&mut signature);
@@ -8152,9 +8183,10 @@ impl Scene {
                             && let Some(skin) = self.meshes.meta(&mesh.texture).and_then(|m| m.skin)
                         {
                             let geom = g_opt.and_then(|g| g.geom).and_then(|k| self.geom_ready(&k));
-                            if !geom
-                                .as_deref()
-                                .is_some_and(|g| skin_binds::pelvic_accessory(&rig, &skin, &g.joint_bounds))
+                            if !Self::named_pelvic(world, i)
+                                && !geom
+                                    .as_deref()
+                                    .is_some_and(|g| skin_binds::pelvic_accessory(&rig, &skin, &g.joint_bounds))
                             {
                                 entries.push((skin, geom));
                             }
@@ -8231,6 +8263,10 @@ impl Scene {
                     .and_then(|id| self.meshes.meta(&id).and_then(|meta| meta.skin))
                     .filter(|s| !s.joint_names.is_empty());
                 let (named_hair, unrigged_to_head) = self.attachment_hair_context(world, i, None);
+                if Self::named_pelvic(world, i) {
+                    needs_hair_rebuild |= g_opt.is_some_and(|g| g.hair_kind != hair_physics::HairKind::None);
+                    continue;
+                }
                 if named_hair == Some(true) {
                     let hair_lod = g_opt.and_then(|g| g.geom).and_then(|k| {
                         self.geom_ready(&k).map(|_| match k {
@@ -8372,6 +8408,12 @@ impl Scene {
                         .filter(|s| !s.joint_names.is_empty());
                     let geom = g_opt.and_then(|g| g.geom).and_then(|k| self.geom_ready(&k));
                     let (named_hair, unrigged_to_head) = self.attachment_hair_context(world, i, None);
+                    if Self::named_pelvic(world, i) {
+                        if g_opt.is_some_and(|g| g.hair_kind != hair_physics::HairKind::None) {
+                            self.hair_record_sync.push((i, hair_physics::HairKind::None));
+                        }
+                        continue;
+                    }
                     let candidate = hair_physics::classify_hair_attachment(
                         true,
                         is_system_skin,
@@ -8554,7 +8596,7 @@ impl Scene {
         self.next_hair_name_batch = now + std::time::Duration::from_secs(1);
         let mut ready = Vec::new();
         self.hair_name_requests.retain(|id, retry| {
-            let Some((_, root, None)) = world
+            let Some((_, root, None, _)) = world
                 .objects
                 .index_of_uuid(id)
                 .and_then(|idx| Self::hair_attachment_root(world, idx))
@@ -8578,7 +8620,7 @@ impl Scene {
     }
 
     fn queue_hair_name(&mut self, world: &World, idx: usize, now: Instant) {
-        if let Some((_, root, None)) = Self::hair_attachment_root(world, idx)
+        if let Some((_, root, None, _)) = Self::hair_attachment_root(world, idx)
             && !root.is_client_preview()
         {
             self.hair_name_requests.entry(root.full_id).or_insert(now);
@@ -8594,7 +8636,7 @@ impl Scene {
             let Some(idx) = world.objects.index_of_uuid(&property.object_id) else {
                 continue;
             };
-            let Some((root_idx, root, _)) = Self::hair_attachment_root(world, idx) else {
+            let Some((root_idx, root, _, _)) = Self::hair_attachment_root(world, idx) else {
                 continue;
             };
             if root_idx != idx {
@@ -8602,11 +8644,13 @@ impl Scene {
             }
             let named = Some(crate::world::objects::is_hair_attachment_name(&property.name));
             self.hair_name_requests.remove(&property.object_id);
-            if root.named_hair == named {
+            let pelvic = crate::world::objects::is_pelvic_attachment_name(&property.name);
+            if root.named_hair == named && root.named_pelvic == pelvic {
                 continue;
             }
             if let Some(root) = world.objects.get_mut_untracked(idx) {
                 root.named_hair = named;
+                root.named_pelvic = pelvic;
             }
             if let Some((wearer, _)) = Self::wearer_avatar(world, idx)
                 && let Some(cache) = self.skeletons.get_mut(&wearer)
@@ -8617,7 +8661,11 @@ impl Scene {
         }
     }
 
-    fn hair_attachment_root(world: &World, idx: usize) -> Option<(usize, &Object, Option<bool>)> {
+    fn named_pelvic(world: &World, idx: usize) -> bool {
+        Self::hair_attachment_root(world, idx).is_some_and(|(_, _, _, named)| named)
+    }
+
+    fn hair_attachment_root(world: &World, idx: usize) -> Option<(usize, &Object, Option<bool>, bool)> {
         let root_idx = world.objects.linkset_root(idx);
         let root = world.objects.get(root_idx)?;
         let wearer = world.objects.get(world.objects.parent_of(root)?)?;
@@ -8637,11 +8685,12 @@ impl Scene {
             inventory_name
                 .map(crate::world::objects::is_hair_attachment_name)
                 .or(root.named_hair),
+            root.named_pelvic || inventory_name.is_some_and(crate::world::objects::is_pelvic_attachment_name),
         ))
     }
 
     fn attachment_hair_context(&self, world: &World, idx: usize, anchor_model: Option<Mat4>) -> (Option<bool>, Option<Mat4>) {
-        let Some((root_idx, cur, named)) = Self::hair_attachment_root(world, idx) else {
+        let Some((root_idx, cur, named, _)) = Self::hair_attachment_root(world, idx) else {
             return (Some(false), None);
         };
         let Some(o) = world.objects.get(idx) else {
@@ -10554,9 +10603,58 @@ mod tests {
     }
 
     #[test]
+    fn pelvic_root_name_tracks_remote_links_renames_and_the_wearers_inventory() {
+        use aurora_net::build::ObjectProps;
+        use aurora_prim::params::{LL_SCULPT_TYPE_MESH, SculptParams};
+        let (mut world, [avatar, root, child]) = posed_attachment();
+        let mut scene = Scene::new(std::path::PathBuf::new(), Arc::new(AvatarLibrary::load()));
+        let wearer = world.objects.get(avatar).unwrap().full_id;
+        let object_id = world.objects.get(root).unwrap().full_id;
+        let child_id = world.objects.get(child).unwrap().full_id;
+        world.objects.get_mut(child).unwrap().volume.sculpt = Some(SculptParams {
+            texture: Uuid::from_u128(901),
+            sculpt_type: LL_SCULPT_TYPE_MESH,
+        });
+        scene.gpu.resize_with(child + 1, ObjGpu::default);
+        scene.gpu[child].rigged = true;
+        scene.gpu[child].skeleton_owner = Some(wearer);
+        let update = |name: &str| ObjectProps {
+            object_id,
+            full: true,
+            name: name.into(),
+            ..Default::default()
+        };
+        let now = Instant::now();
+        scene.skeleton_of(&world, wearer, avatar, now);
+        scene.on_hair_object_properties(&mut world, &[update("ZAF_Obsidian Dragon Bits v2")]);
+        assert!(Scene::named_pelvic(&world, root) && Scene::named_pelvic(&world, child));
+        assert!(!Scene::named_pelvic(&world, avatar));
+        scene.skeleton_of(&world, wearer, avatar, now);
+        assert!(scene.pelvic_rebind.contains(&(child, child_id)));
+        scene.pelvic_rebind.clear();
+        scene.gpu[child].named_pelvic = true;
+        scene.on_hair_object_properties(&mut world, &[update("ZAF_Obsidian Dragon Ears")]);
+        assert!(!Scene::named_pelvic(&world, child));
+        scene.skeleton_of(&world, wearer, avatar, now);
+        assert!(scene.pelvic_rebind.contains(&(child, child_id)));
+        world.agent_id = wearer;
+        let id = Uuid::from_u128(120);
+        world.objects.get_mut(root).unwrap().name_values = format!("AttachItemID STRING RW SV {id}");
+        world.inventory.items.insert(
+            id,
+            aurora_net::inventory::InvItem {
+                id,
+                name: "[ZAF] OBSIDIAN_DRAGON-bits".into(),
+                ..Default::default()
+            },
+        );
+        assert!(Scene::named_pelvic(&world, child));
+    }
+
+    #[test]
     fn hair_physics_uses_the_worn_linkset_name_and_tracks_renames() {
         let (mut world, [avatar, root, child]) = posed_attachment();
-        let flag = |world: &World, idx| Scene::hair_attachment_root(world, idx).and_then(|(_, _, named)| named);
+        let flag = |world: &World, idx| Scene::hair_attachment_root(world, idx).and_then(|(_, _, named, _)| named);
         assert_eq!(flag(&world, child), None);
         world.objects.get_mut(child).unwrap().named_hair = Some(true);
         world.objects.get_mut(root).unwrap().named_hair = Some(false);
