@@ -180,16 +180,21 @@ struct Updating {
     key: Option<Key>,
     face: u32,
     pass: CapturePass,
+    /// The variant of `AURORA_PROBE_SPLIT` it started under, which its
+    /// frames are measured in: the clock's, even when it draws both
+    /// passes (a first capture, the default probe).
+    variant: bool,
 }
 
 impl Updating {
     /// `split`: one pass a frame (`AURORA_PROBE_SPLIT`, chosen when it
     /// starts).
-    fn start(key: Option<Key>, split: bool) -> Self {
+    fn start(key: Option<Key>, variant: bool, split: bool) -> Self {
         Updating {
             key,
             face: 0,
             pass: if split { CapturePass::Irradiance } else { CapturePass::Both },
+            variant,
         }
     }
 
@@ -513,14 +518,16 @@ impl ProbeManager {
         let full = (keep > 0 && live.len() > keep).then(|| self.probes[live[keep - 1]].distance);
         let edge = eased_edge(self.edge, full.map_or(self.range, |f| f.min(self.range)), dt);
         self.edge = Some(edge);
+        // (a frame's variant is the one its probe's refresh started under,
+        // a refresh that finishes on it or that the pace leaves without a
+        // capture on it included; without one, the clock's)
+        let before = self.updating.map(|u| u.variant);
         let capture = self.next_capture(&order, eye, now, dt);
-        // (a frame's variant is its capture's, its last one included; then,
-        // on a frame the pace leaves without one, the refresh's under way;
-        // then the clock's)
-        let split = capture
-            .map(|c| c.pass)
-            .or(self.updating.map(|u| u.pass))
-            .map_or_else(|| self.split_now(std::time::SystemTime::now()), |pass| pass != CapturePass::Both);
+        let split = self
+            .updating
+            .map(|u| u.variant)
+            .or(before)
+            .unwrap_or_else(|| self.split_now(std::time::SystemTime::now()));
         // probe list for the shaders, closest first (refSphere order)
         let mut list = Vec::with_capacity(self.slots as usize);
         list.push(ProbeGpu {
@@ -624,10 +631,11 @@ impl ProbeManager {
                 .copied();
             let first_pass = candidate.is_some_and(|k| self.probes.get(&k).is_some_and(|p| !p.complete));
             let clock = std::time::SystemTime::now();
+            let variant = self.split_now(clock);
             self.updating = if default_due && !(self.default_complete && first_pass) {
-                Some(Updating::start(None, false))
+                Some(Updating::start(None, variant, false))
             } else {
-                candidate.map(|k| Updating::start(Some(k), self.split_for(Some(k), clock)))
+                candidate.map(|k| Updating::start(Some(k), variant, self.split_for(Some(k), clock)))
             };
         }
         let u = self.updating?;
@@ -1093,6 +1101,10 @@ mod tests {
             let c = m.next_capture(&[], Vec3::ZERO, start, 1.0 / 240.0).expect("the default probe");
             assert_eq!((c.slot, c.face, c.pass, c.sky_only), (0, f, CapturePass::Both, true));
             assert_eq!((c.first, c.finish), (f == 0, f == 5));
+            // its frames are measured in the variant it started under
+            if f < 5 {
+                assert_eq!(m.updating.map(|u| u.variant), Some(true));
+            }
         }
         assert!(m.default_complete);
     }
