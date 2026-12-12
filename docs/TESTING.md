@@ -2678,7 +2678,7 @@ same colour, intensity, range and falloff, and its projector controls become
 disabled. Cancel instead restores its texture and projector settings. Use
 `features` without the suffix to inspect the light before or after editing.
 
-`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|photo-touch[-ctrl]|photo-hud[-ctrl]`:
+`AURORA_DEMO_WORLD_CLICKS=camera-zero|camera-te|camera-glass|panel-texture|panel-te|panel-mask|panel-linked-texture|panel-linked-te|panel-linked-mask|worn-other-mask|worn-other-mask-mesh|worn-mesh-mask|plate-hidden|plate-wall|worn-prim|worn-mesh|worn-own|worn-own-mesh[-drag]|worn-own-animesh|worn-other|worn-other-link|worn-other-covered|worn-other-under|worn-other-mesh|worn-other-hidden|worn-other-hidden-under|worn-other-hidden-mesh|worn-other-hidden-mesh-under|worn-other-hidden-inside|worn-other-clear[-mesh]|worn-other-moving|mouselook-gun|mouselook-touch|ground|hud-plain[-object-view]|photo-touch[-ctrl]|photo-hud[-ctrl]`:
 install the fixture at frame 600, issue a real left press at 700 and release
 at 701, with the asynchronous GPU pick and input queue. Capture at frame 780
 or later. Add `-seated` to a `worn-*` mode (before any `-moving` / `-held`
@@ -2804,7 +2804,17 @@ clicker worn partly inside a mesh body (#1241): the press must touch it too
 enters mouselook with nothing taken and puts a touchable panel under the
 crosshair: `click bits 0x10000000`, `ObjectGrab 975`, `click bits
 0x20000000`. `ground` presses the floor beside the avatar: `click bits
-0x10000000` then `0x20000000` (a click nothing takes). All scenarios
+0x10000000` then `0x20000000` (a click nothing takes). `hud-plain` wears
+the demo HUDs without their touch scripts and set to the Disabled click
+action, makes a script take the left button and presses the top-left HUD
+(#6228): `demo hud-plain press: hud=Some(8240)`, the card linked in front
+of it (the press lands on the HUD, not on the ground, which sends the same
+bits), `demo world click UI: over_ui=false`, then `click bits 0x10000000`
+and `0x20000000`, and no `ObjectGrab`. The HUDs follow the saved Show HUDs
+setting, which the scenario leaves as it is: hidden HUDs give `hud=None`.
+`hud-plain-object-view` presses it in Object View (turned off again at the
+release): the same `hud=Some(8240)` and `over_ui=false`, and no `click
+bits`. All scenarios
 write `demo world click` / `demo world click result`; the camera's final
 focus can be compared with the visible cube/pane. Use the usual `blend-zero`,
 `mask-zero`, invisible build/menu and HUD scenarios for neighbouring behavior.
