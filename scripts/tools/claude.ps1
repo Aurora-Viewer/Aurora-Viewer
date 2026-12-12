@@ -39,9 +39,9 @@ $ClaudeAllowRules = @(
     'PowerShell(./scripts/review-claim.ps1 *)'
     'PowerShell(./scripts/review-queue.ps1 *)'
 )
-# On Linux the agents have no PowerShell tool: the same commands go through the
-# Bash tool, the scripts of the repository through pwsh.
-if ($IsLinux) {
+# On Linux and macOS the agents have no PowerShell tool: the same commands go
+# through the Bash tool, the scripts of the repository through pwsh.
+if (-not $OnWindows) {
     $ClaudeAllowRules = @($ClaudeAllowRules | ForEach-Object {
         $_ -replace '^PowerShell\(\./scripts/', 'Bash(pwsh ./scripts/' -replace '^PowerShell\(', 'Bash('
     })
@@ -61,7 +61,7 @@ $ClaudeAutoModeRules = @(
     'In the Aurora-Viewer repository, listing the pull requests to review next and what waits on the human with scripts/review-queue.ps1 is allowed: the script only reads GitHub and never claims, assigns or comments (AGENTS.md, section 11).'
 )
 
-if ($IsLinux) { $ClaudeAutoModeRules = @($ClaudeAutoModeRules | ForEach-Object { $_ -replace 'in PowerShell', 'in the shell' }) }
+if (-not $OnWindows) { $ClaudeAutoModeRules = @($ClaudeAutoModeRules | ForEach-Object { $_ -replace 'in PowerShell', 'in the shell' }) }
 
 function Get-ClaudeSettingsFile {
     $dir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $HOME '.claude' }

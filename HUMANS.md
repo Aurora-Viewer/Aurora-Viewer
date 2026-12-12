@@ -471,7 +471,7 @@ action; a repair that does not change the tools keeps the current session.
 
 To check these behaviours without installing or publishing anything:
 `powershell -NoProfile -File scripts/test-tools.ps1` tests the menus in
-hidden Windows consoles (a pseudo-terminal on Linux) and the restart on isolated temporary scripts.
+hidden Windows consoles (a pseudo-terminal on Linux and macOS) and the restart on isolated temporary scripts.
 
 **On Linux**, `aurora-tools.sh` is the same tool: same menus, arguments and
 installation in an empty folder; double-clicked, it opens a terminal. It needs
@@ -484,6 +484,22 @@ logs; `wl-clipboard`, `xclip` or `xsel` for the clipboard. Repair installs these
 desktop tools like the others. Claude permissions writes the same rules for the
 Bash tool. `scripts/test-tools.ps1` runs its console tests on a pseudo-terminal
 there (`scripts/test-tools-console.py`, Python 3).
+
+**On macOS**, `aurora-tools.sh` is the same tool too, run from Terminal
+(`./aurora-tools.sh`), with PowerShell 7 (`brew install powershell`). What
+stands for a Windows part: Apple's command line tools (`xcode-select
+--install`, whose installer window the repair opens) for the Visual Studio C++
+tools; Homebrew for `winget`, which you install yourself from brew.sh (the
+repair stops and says so when a tool needs it), with rustup.rs for Rust; a Terminal
+window for the Debug viewer's console; `RELEASE/build-release.command` for the
+`.bat`, which Finder opens in Terminal; Notification Centre for the
+notifications; `.command` files on the Desktop for the shortcuts (they can be
+kept in the Dock, right of its line);
+`~/Library/Application Support/org.Aurora.AuroraViewer/logs` for the logs;
+Finder and `pbcopy` for the folder and the clipboard. The Release viewer is
+built like the macOS release (no OpenXR loader, debug info stripped), as a
+folder like Linux's, not an application bundle. Claude permissions writes the
+rules for the Bash tool, as on Linux.
 
 | Choice | What it does |
 |---|---|

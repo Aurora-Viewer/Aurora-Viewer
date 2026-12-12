@@ -5,7 +5,7 @@
     release / dev / debug viewers, demo, agent tasks, disk, logs,
     live PR tracking (bottom bar, notifications), release
     management, shortcuts, Claude Code permissions, repository reset. Started by aurora-tools.cmd
-    (aurora-tools.sh on Linux), at the repository root.
+    (aurora-tools.sh on Linux and macOS), at the repository root.
 
 .DESCRIPTION
     Without a repository (first installation: the one-line command runs
@@ -100,7 +100,7 @@ function Start-Install {
         Show-Checks (Get-Checks (Get-Paths $root)) "Proposed project folder: $root"
         if (-not $Yes -and -not (Read-YesNo "Install everything in ${root}?")) {
             do {
-                $answer = Read-Text "Path of the Aurora-Viewer folder (created if missing), for example $(if ($IsLinux) { '~/Dev/Aurora-Viewer' } else { 'D:\Dev\Aurora-Viewer' }); empty: cancel"
+                $answer = Read-Text "Path of the Aurora-Viewer folder (created if missing), for example $(if ($IsMacOS) { '~/Developer/Aurora-Viewer' } elseif ($IsLinux) { '~/Dev/Aurora-Viewer' } else { 'D:\Dev\Aurora-Viewer' }); empty: cancel"
                 if (-not $answer) { Write-Color '  Nothing was installed.' muted; exit 0 }
                 $root = [IO.Path]::GetFullPath($answer)
                 if (Test-Path -LiteralPath $root -PathType Leaf) { Write-Color "  $root is a file, not a folder." warn; $root = $null }
@@ -164,7 +164,7 @@ function Show-Main {
             @{ Key = '7'; Label = 'Viewer logs'; Hint = 'open, read the end, copy the path' }
             @{ Key = 'p'; Label = 'PR tracking'; Hint = 'live, to keep in a corner of the screen' }
             @{ Key = 'm'; Label = 'Manage releases'; Hint = 'create or delete a release' }
-            @{ Key = '8'; Label = 'Shortcuts'; Hint = $(if ($IsLinux) { 'Desktop and applications menu' } else { 'Desktop and Start menu' }) }
+            @{ Key = '8'; Label = 'Shortcuts'; Hint = $(if ($IsMacOS) { 'Desktop' } elseif ($IsLinux) { 'Desktop and applications menu' } else { 'Desktop and Start menu' }) }
             @{ Key = 'c'; Label = 'Claude permissions'; Hint = 'let the agents follow and merge their PRs, handle the issues' }
             @{ Key = 'v'; Label = 'Check again'; Hint = 'the full table of the environment' }
             @{ Key = 'x'; Label = 'Reset the repository'; Hint = 'fresh clone from GitHub, erases everything local (inventory first)' }

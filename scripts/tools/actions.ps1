@@ -3,7 +3,7 @@
 
 # The viewer's executable in a build folder.
 function Get-ViewerExe([string]$Dir) {
-    Join-Path $Dir $(if ($IsLinux) { 'aurora-viewer' } else { 'aurora-viewer.exe' })
+    Join-Path $Dir $(if ($OnWindows) { 'aurora-viewer.exe' } else { 'aurora-viewer' })
 }
 
 # A script of scripts/, from the checkout these tools run from: a worktree's
@@ -25,15 +25,40 @@ function Get-TerminalCommand {
     }
 }
 
+# macOS: runs a command in a new Terminal window, through a .command file
+# (Terminal opens those itself; no permission to drive Terminal is asked).
+# The file deletes itself once read.
+function Start-MacTerminal([string]$Dir, [hashtable]$Env, [string[]]$Command) {
+    $quote = { param($v) "'" + ($v -replace "'", "'\''") + "'" }
+    $file = Join-Path ([IO.Path]::GetTempPath()) "aurora-tools-$([guid]::NewGuid().ToString('N')).command"
+    $lines = @(
+        '#!/bin/sh'
+        'rm -f -- "$0"'
+        "cd $(& $quote $Dir) || exit 1"
+        foreach ($k in $Env.Keys) { "export $k=$(& $quote $Env[$k])" }
+        'exec ' + (($Command | ForEach-Object { & $quote $_ }) -join ' ')
+    )
+    [IO.File]::WriteAllText($file, ($lines -join "`n") + "`n", (New-Object Text.UTF8Encoding $false))
+    chmod +x $file
+    open -a Terminal $file
+}
+
 # Starts a viewer in its own window; the console stays on the tools. -Console:
-# on Linux the viewer gets a terminal window of its own, as the Debug viewer
-# has a console on Windows; with no terminal known, it runs in this one.
+# on Linux and macOS the viewer gets a terminal window of its own, as the
+# Debug viewer has a console on Windows; with no terminal known (Linux), it
+# runs in this one.
 function Start-Viewer([string]$Exe, [string]$Title, [hashtable]$Env = @{}, [switch]$Console) {
     if (-not (Test-Path $Exe)) { Write-Color "  Not found: $Exe" danger; return }
     $saved = @{}
     foreach ($k in $Env.Keys) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); Set-Item "env:$k" $Env[$k] }
     try {
-        if ($IsLinux) {
+        if ($IsMacOS) {
+            if ($Console) { Start-MacTerminal (Split-Path $Exe -Parent) $Env @($Exe, '--title', $Title) }
+            else {
+                Push-Location (Split-Path $Exe -Parent)
+                try { Start-Detached $Exe @('--title', $Title) } finally { Pop-Location }
+            }
+        } elseif ($IsLinux) {
             Push-Location (Split-Path $Exe -Parent)
             try {
                 $terminal = if ($Console) { Get-TerminalCommand }
@@ -205,7 +230,10 @@ function Invoke-Disk {
 }
 
 function Invoke-Logs {
-    $dir = if ($IsLinux) {
+    $dir = if ($IsMacOS) {
+        # same rule as the viewer (logging.rs, directories' data_local_dir)
+        Join-Path $HOME 'Library/Application Support/org.Aurora.AuroraViewer/logs'
+    } elseif ($IsLinux) {
         # same rule as the viewer (logging.rs, directories' data_local_dir)
         Join-Path $(if ($env:XDG_DATA_HOME) { $env:XDG_DATA_HOME } else { Join-Path $HOME '.local/share' }) 'auroraviewer/logs'
     } else {
@@ -221,12 +249,12 @@ function Invoke-Logs {
     }
     $last = $logs[0]
     $pick = Show-Menu 'What to do?' @(
-        @{ Key = '1'; Label = 'Open the logs folder'; Hint = $(if ($IsLinux) { 'file manager' } else { 'Explorer' }) }
+        @{ Key = '1'; Label = 'Open the logs folder'; Hint = $(if ($IsMacOS) { 'Finder' } elseif ($IsLinux) { 'file manager' } else { 'Explorer' }) }
         @{ Key = '2'; Label = "Show the end of $($last.Name)"; Hint = 'last 40 lines' }
         @{ Key = '3'; Label = "Copy the path of $($last.Name)"; Hint = 'to send it to an agent' }
     )
     switch ($pick.Key) {
-        '1' { if ($IsLinux) { Open-External $dir } else { Start-Process explorer.exe $dir } }
+        '1' { if ($OnWindows) { Start-Process explorer.exe $dir } else { Open-External $dir } }
         '2' { Write-Host ''; Get-Content -LiteralPath $last.FullName -Tail 40 -Encoding UTF8 | ForEach-Object { Write-Color "  $_" muted }; Wait-Back }
         '3' {
             if (Copy-ToClipboard $last.FullName) { Write-Color "  Copied: $($last.FullName)" success }
@@ -251,6 +279,27 @@ function Get-DesktopEntry([string]$Name, [string]$Description, [string]$Launcher
         'Categories=Development;'
         ''
     ) -join "`n"
+}
+
+# macOS: .command files on the Desktop instead of .lnk files: Finder opens
+# them in Terminal, and they can be kept in the Dock (right of its line).
+function Invoke-MacShortcut {
+    $repo = Split-Path (Split-Path $PSScriptRoot -Parent) -Parent
+    $launcher = Join-Path $repo 'aurora-tools.sh'
+    $desktop = Join-Path $HOME 'Desktop'
+    if (-not (Read-YesNo 'Create "Aurora Tools" and "Aurora PR" on the Desktop?')) { return }
+    $links = @(
+        @{ Name = 'Aurora Tools'; Arguments = '' }
+        @{ Name = 'Aurora PR'; Arguments = ' -Action prs' }
+    )
+    foreach ($l in $links) {
+        $file = Join-Path $desktop "$($l.Name).command"
+        $text = "#!/bin/sh`nexec '$($launcher -replace "'", "'\''")'$($l.Arguments)`n"
+        [IO.File]::WriteAllText($file, $text, (New-Object Text.UTF8Encoding $false))
+        chmod +x $file
+    }
+    Write-Color "  Created: Desktop ($desktop)" success
+    Wait-Back
 }
 
 # Linux: desktop entries instead of .lnk files, in the applications menu and
@@ -286,6 +335,7 @@ function Invoke-LinuxShortcut {
 
 function Invoke-Shortcut {
     Write-Title 'Shortcuts to the Aurora tools'
+    if ($IsMacOS) { Invoke-MacShortcut; return }
     if ($IsLinux) { Invoke-LinuxShortcut; return }
     $target = Join-Path $Paths.Repo 'aurora-tools.cmd'
     $icon = Join-Path $Paths.Repo 'assets\branding\aurora.ico'
