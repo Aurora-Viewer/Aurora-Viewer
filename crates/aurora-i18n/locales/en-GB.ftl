@@ -962,3 +962,12 @@ ui-options-prompts-friends-hint = Friend requests from anyone appear in the cent
 object-export-materials-gltf-only = Only the glTF format saves PBR materials; the others keep each face's texture, or its colour when the texture is not saved.
 
 menu-keywords-ui-bars-reset-camera-esc = camera stuck, recentre camera, camera behind avatar
+menu-keywords-world-land-owners = land owner colours, owned land overlay, who owns this land
+prefs-keywords-ui-options-accent-color = theme, ui colour, colour theme
+prefs-keywords-ui-options-color-vision = colour blind, colourblind, deuteranopia, protanopia, tritanopia
+menu-keywords-common-places = landmarks, favourites, favourites
+menu-keywords-avatar-health-menu = stuck avatar, bent avatar, broken avatar, fix avatar, cloud, ruth, grey avatar, grey avatar
+menu-keywords-ui-context-rebake = rebake, bake textures, blurry avatar, grey avatar, grey avatar, cloud
+prefs-keywords-ui-options-maximum-avatar-complexity = jelly dolls, jellydoll, arc, avatar render cost, complexity limit, grey avatars, grey avatars
+prefs-keywords-ui-options-mute-when-minimized = mute in background, sound when minimised
+prefs-keywords-ui-options-clear-cache = delete cache, reset cache, textures not loading, grey textures, grey textures
