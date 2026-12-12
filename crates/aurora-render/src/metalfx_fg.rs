@@ -224,8 +224,8 @@ mod imp {
     pub(crate) struct Maker {
         working: Option<(Sizes, std::sync::mpsc::Receiver<Option<Interpolator>>)>,
         made: Option<(Sizes, Interpolator)>,
-        /// sizes MetalFX or the viewer refused: not asked again until the
-        /// sizes change
+        /// sizes MetalFX or the viewer refused: not asked again until
+        /// other sizes are
         refused: Option<Sizes>,
     }
 
@@ -251,9 +251,16 @@ mod imp {
                 }
                 self.working = None;
             }
+            // a refusal lasts while its sizes are the ones asked: others
+            // end it (one that comes late, for sizes left since, too), so
+            // that coming back to them asks again; what refused them, the
+            // video memory or a thread, can be gone
+            if self.refused.is_some_and(|refused| refused != sizes) {
+                self.refused = None;
+            }
             // (before the one kept: the viewer refuses sizes MetalFX made an
             // interpolator for, which is still the one kept)
-            if self.refused == Some(sizes) {
+            if self.refused.is_some() {
                 return None;
             }
             if let Some((at, made)) = &self.made
@@ -770,6 +777,34 @@ mod tests {
                 .interpolator(&device, (256, 256), (256, 256), wgpu::TextureFormat::Bgra8Unorm)
                 .is_none(),
             "the sizes are refused, and their interpolator given all the same"
+        );
+    }
+
+    /// A refusal lasts while its sizes are the ones asked: once others were,
+    /// coming back to them asks MetalFX again, since what refused them (the
+    /// video memory, a thread that did not start) can be gone.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_refusal_ends_once_other_sizes_are_asked_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, _queue)) = metalfx_device() else {
+            return;
+        };
+        let mut maker = Maker::default();
+        maker.refuse((256, 256), (256, 256), wgpu::TextureFormat::Bgra8Unorm);
+        assert!(
+            maker
+                .interpolator(&device, (256, 256), (256, 256), wgpu::TextureFormat::Bgra8Unorm)
+                .is_none(),
+            "refused sizes are not asked again while they are the ones wanted"
+        );
+        assert!(
+            made(&mut maker, &device, 128).is_some(),
+            "no interpolator at other sizes after 10 s"
+        );
+        assert!(
+            made(&mut maker, &device, 256).is_some(),
+            "the sizes refused before are still refused after others were asked"
         );
     }
 
