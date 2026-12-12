@@ -61,9 +61,11 @@ fn pick(new: Uuid, shown: Option<Uuid>, new_ready: bool, shown_ready: bool) -> U
 }
 
 /// Whether a held bake's avatar is to be built again now: once, when the
-/// bake has pixels. One that waits again before that build swaps it in (a
-/// demo bake whose write video memory dropped, `note_lost_local`) asks
-/// again once it is ready again, or the avatar would keep the old bake.
+/// bake is ready (it has pixels, or none are coming). One that waits again
+/// before that build swaps it in, because video memory dropped its write
+/// (a streamed bake loads again, `send_again_entries`; a demo bake is made
+/// again, `note_lost_local`), asks again once it is ready again, or the
+/// avatar would keep the old bake.
 fn ask_refresh(ready: bool, asked: &mut bool) -> bool {
     if ready {
         !std::mem::replace(asked, true)
