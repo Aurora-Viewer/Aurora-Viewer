@@ -6872,8 +6872,12 @@ both open states and the selection count. Capture at frame 620.
   the uploads that waited for it`. Before, they stayed grey for the rest
   of the session. (The demo's stress textures hold no data to decode
   again: their texels come again, as a download would bring them. Its
-  own procedural textures, the plaza's, refused while full stay grey: the
-  grid has none.)
+  own procedural textures, the plaza's, refused while full show the
+  placeholder and are made again after a wait of their own, 2 s doubling
+  to 30 s: with `AURORA_DEMO=1 AURORA_GPU_OOM=0,15,1` on a first start,
+  the three panels come back once memory frees, the last line `textures:
+  3 of the demo's own sent again after video memory refused their page: 3
+  made, 0 refused again, 0 refused for good`.)
   World labels that cannot fit are omitted for that frame; a smaller frame
   resumes from the retained valid buffers. Excess particles wait while the
   portion that fits is uploaded and drawn. Hardware-limit regressions use

@@ -3168,7 +3168,7 @@ impl Scene {
     /// the slots none of them holds; the streamer's and the snow detail's
     /// sent again that video memory refused a layer for go to `refused`.
     pub fn send_lost_textures(&mut self, slots: &[u32], renderer: &mut Renderer, refused: &mut Vec<u32>) -> Vec<u32> {
-        let mut left = self.textures.send_again(slots, renderer, refused);
+        let mut left = self.textures.send_again(slots, renderer, refused, &mut 0);
         // (each of these holds two slots, lost together or not)
         self.banlines.texture_lost(&mut left, renderer);
         self.snow_detail.texture_lost(&mut left, renderer, refused);
