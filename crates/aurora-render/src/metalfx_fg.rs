@@ -699,31 +699,58 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_square_that_moves_is_drawn_half_way_gpu() {
-        let _gpu = crate::test_gpu::lock();
+        a_square_moves(256);
+    }
+
+    /// The same with the world drawn at half the window's size, as under an
+    /// upscaler: the depth and the motion are the world's, the scenes the
+    /// window's.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_square_that_moves_is_drawn_half_way_in_a_denser_window_gpu() {
+        a_square_moves(128);
+    }
+
+    /// A device MetalFX interpolates frames on; None, said, where there is
+    /// none.
+    #[cfg(target_os = "macos")]
+    fn metalfx_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
             backends: crate::BACKENDS,
             ..wgpu::InstanceDescriptor::new_without_display_handle()
         });
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             eprintln!("skipped: no GPU adapter");
-            return;
+            return None;
         };
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
         if support_on(&device) != crate::MetalFxSupport::Ready {
             eprintln!("skipped: no MetalFX frame interpolation on this system");
-            return;
+            return None;
         }
+        Some((device, queue))
+    }
+
+    /// The square of the tests above, its depth and motion `render` pixels
+    /// wide and high under scenes of 256.
+    #[cfg(target_os = "macos")]
+    fn a_square_moves(render: u32) {
+        let _gpu = crate::test_gpu::lock();
+        let Some((device, queue)) = metalfx_device() else {
+            return;
+        };
         const SIZE: u32 = 256;
         const SQUARE: u32 = 48;
         const TOP: u32 = 104;
         const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Bgra8Unorm;
         let size = (SIZE, SIZE);
-        let texture = |label, format, usage| {
+        let world = (render, render);
+        let texture = |label, side: u32, format, usage| {
             device.create_texture(&wgpu::TextureDescriptor {
                 label: Some(label),
                 size: wgpu::Extent3d {
-                    width: SIZE,
-                    height: SIZE,
+                    width: side,
+                    height: side,
                     depth_or_array_layers: 1,
                 },
                 mip_level_count: 1,
@@ -740,7 +767,7 @@ mod tests {
                 bytes,
                 wgpu::TexelCopyBufferLayout {
                     offset: 0,
-                    bytes_per_row: Some(SIZE * texel),
+                    bytes_per_row: Some(t.width() * texel),
                     rows_per_image: None,
                 },
                 t.size(),
@@ -776,15 +803,16 @@ mod tests {
         let scene_usage = wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
         let output_usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING;
         // the scenes in turn, as frame generation keeps them
-        let scenes: [wgpu::Texture; 3] = std::array::from_fn(|_| texture("scene", FORMAT, scene_usage));
-        let output = texture("output", FORMAT, output_usage);
+        let scenes: [wgpu::Texture; 3] = std::array::from_fn(|_| texture("scene", SIZE, FORMAT, scene_usage));
+        let output = texture("output", SIZE, FORMAT, output_usage);
         // the prepass's texture: xy the normal (never 0 where it drew), zw
         // the motion since the last frame in uv
         let moved = STEP as f32 / SIZE as f32;
         let motion_texels = |left: u32| -> Vec<u8> {
-            (0..SIZE * SIZE)
+            (0..render * render)
                 .flat_map(|i| {
-                    let (x, y) = (i % SIZE, i / SIZE);
+                    // (the scene's pixel under the world's)
+                    let (x, y) = (i % render * SIZE / render, i / render * SIZE / render);
                     let m = if in_square(x, y, left) { moved } else { 0.0 };
                     [0.5f32, 0.5, m, 0.0].map(half)
                 })
@@ -793,6 +821,7 @@ mod tests {
         };
         let motion = texture(
             "prepass motion",
+            render,
             crate::gtao::NORMAL_FORMAT,
             wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
         );
@@ -801,6 +830,7 @@ mod tests {
         // one depth for the ground and the square: a clear
         let depth = texture(
             "depth",
+            render,
             wgpu::TextureFormat::Depth32Float,
             wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
         );
@@ -840,7 +870,7 @@ mod tests {
         let mut maker = Maker::default();
         let started = std::time::Instant::now();
         let interpolator = loop {
-            if let Some(made) = maker.interpolator(&device, size, size, FORMAT) {
+            if let Some(made) = maker.interpolator(&device, world, size, FORMAT) {
                 break made;
             }
             assert_eq!(support(), crate::MetalFxSupport::Ready, "MetalFX refused the interpolator");
@@ -848,7 +878,7 @@ mod tests {
             std::thread::sleep(std::time::Duration::from_millis(5));
         };
         let mut interpolation =
-            Interpolation::new(&device, &queue, interpolator, size, size, (scene_usage, output_usage)).expect("the interpolation");
+            Interpolation::new(&device, &queue, interpolator, world, size, (scene_usage, output_usage)).expect("the interpolation");
         let row = (SIZE * 4).div_ceil(256) * 256;
         let y = TOP + SQUARE / 2;
         // the frame made with scene `frame` and the one before: its middle
@@ -918,7 +948,11 @@ mod tests {
         }
         let half_way = (left(WARM_UP) + left(WARM_UP + 1)) / 2;
         let (from, to) = seen(&shown);
-        assert!(within(from, half_way) && within(to, half_way + SQUARE - 1), "half way: {shown:?}");
+        assert!(
+            within(from, half_way) && within(to, half_way + SQUARE - 1),
+            "half way ({half_way} to {}): seen {from:?} to {to:?}, {shown:?}",
+            half_way + SQUARE - 1
+        );
         assert!(shown[32] < 160 && shown[240] < 160, "the ground: {shown:?}");
     }
 }
