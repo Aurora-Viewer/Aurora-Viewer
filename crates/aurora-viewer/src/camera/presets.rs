@@ -1,3 +1,16 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatersavecamerapreset.cpp,
+//   newview/llfloatersavecamerapreset.h, newview/llpresetsmanager.cpp,
+//   newview/llpresetsmanager.h
+//     Copyright (C) 2010-2020, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Camera presets (issue #1164): a saved camera position grown into a
 //! whole shot. The Legacy Viewer's camera presets (LLFloaterSaveCameraPreset,
 //! LLPresetsManager::getControlNames, indra/newview, originally LGPL 2.1)

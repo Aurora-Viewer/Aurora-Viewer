@@ -1,3 +1,36 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   llui/llchatentry.cpp, llui/llchatentry.h, llui/llmenugl.cpp,
+//   llwindow/llkeyboard.cpp, llwindow/llkeyboard.h,
+//   llwindow/llkeyboardmacosx.cpp, llwindow/llkeyboardmacosx.h,
+//   llwindow/llkeyboardwin32.cpp, llwindow/llkeyboardwin32.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/llfloaterimcontainer.cpp, newview/llfloaterimcontainer.h,
+//   newview/llviewerinput.cpp, newview/llviewerinput.h,
+//   newview/llviewerjoystick.cpp, newview/llviewerjoystick.h,
+//   newview/llviewermenu.cpp, newview/llviewerwindow.cpp,
+//   newview/llviewerwindow.h
+//     Copyright (C) 2010-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
+//   newview/fsnearbychathub.cpp, newview/fsnearbychathub.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/app_settings/key_bindings.xml,
+//   newview/skins/default/xui/en/menu_edit.xml,
+//   newview/skins/default/xui/en/menu_viewer.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Rebindable controls (Firestorm "Controls > Shortcuts"): each action
 //! has up to two bindings, a keyboard key or a mouse button (middle, back,
 //! forward, others) with optional modifiers. Keys are stored by their winit
@@ -2227,20 +2260,6 @@ impl KeyBindings {
             })
     }
 
-    /// Explicit passage bindings, or Ctrl plus unmodified jump bindings.
-    pub fn pass_wall_bindings(&self) -> [Option<Binding>; 2] {
-        let explicit = self.get(Action::PassWall);
-        if explicit.iter().any(Option::is_some) {
-            return explicit;
-        }
-        self.get(Action::Up).map(|binding| {
-            binding.filter(|b| !b.ctrl && !b.alt && !b.shift).map(|mut b| {
-                b.ctrl = true;
-                b
-            })
-        })
-    }
-
     /// The held actions an input belongs to (double-tap running).
     pub fn held_actions_of(&self, input: &Input) -> Vec<Action> {
         self.map
@@ -3556,27 +3575,6 @@ mod tests {
 #[cfg(test)]
 mod passage_tests {
     use super::*;
-    #[test]
-    fn passage_keycaps_keep_custom_secondary_mouse_and_unassigned_bindings() {
-        let mut keys = KeyBindings::default();
-        keys.set(Action::Up, 0, k(KeyCode::F10));
-        keys.set(Action::Up, 1, kalt(KeyCode::F11, false, false));
-        assert_eq!(keys.pass_wall_bindings(), [kmod(KeyCode::F10, true, false), None]);
-        let mouse = Binding::captured(
-            Input::Mouse("Other9".into()),
-            Mods {
-                shift: true,
-                ..Default::default()
-            },
-        );
-        keys.set(Action::PassWall, 0, None);
-        keys.set(Action::PassWall, 1, Some(mouse.clone()));
-        assert_eq!(keys.pass_wall_bindings(), [None, Some(mouse)]);
-        keys.set(Action::PassWall, 1, None);
-        keys.set(Action::Up, 0, None);
-        assert_eq!(keys.pass_wall_bindings(), [None, None]);
-    }
-
     #[test]
     fn passage_follows_jump_rebindings_without_overriding_another_shortcut() {
         let mut keys = KeyBindings::default();

@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloaterimsession.cpp, newview/llfloaterimsession.h,
+//   llui/llfolderview.cpp, llui/llfolderview.h, llui/llfolderviewitem.cpp,
+//   llui/llfolderviewitem.h, newview/llgiveinventory.cpp,
+//   newview/llgiveinventory.h, llui/llui.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! LLFolderView::startDrag / LLFolderBridge::{dragOrDrop,dragItemIntoFolder}
 //! (Firestorm indra/{llui,newview}, originally LGPL 2.1). Snapshot the selected
 //! inventory IDs; use the existing move mutation and validate the whole batch.
@@ -55,11 +69,79 @@ pub(super) fn over_threshold(press: egui::Pos2, pointer: egui::Pos2) -> bool {
 #[derive(Default)]
 struct PressLatch {
     dragged: bool,
+    inventory_press: Option<egui::Pos2>,
+    deferred_release: Option<Vec<egui::Event>>,
+    later_input: Vec<egui::Event>,
 }
 
 impl egui::Plugin for PressLatch {
     fn debug_name(&self) -> &'static str {
         "InventoryDragPress"
+    }
+
+    fn input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if input.viewport_id != egui::ViewportId::ROOT {
+            return;
+        }
+        if let Some(release) = self.deferred_release.take() {
+            self.later_input.append(&mut input.events);
+            input.events = release;
+            if !self.later_input.is_empty() {
+                ctx.request_repaint();
+            }
+            return;
+        }
+        if !self.later_input.is_empty() {
+            self.later_input.append(&mut input.events);
+            input.events = std::mem::take(&mut self.later_input);
+        }
+        let Some(origin) = self.inventory_press else {
+            return;
+        };
+        if !input.focused
+            || input.events.iter().any(|event| {
+                matches!(
+                    event,
+                    egui::Event::PointerGone
+                        | egui::Event::WindowFocused(false)
+                        | egui::Event::Key {
+                            key: egui::Key::Escape,
+                            pressed: true,
+                            ..
+                        }
+                )
+            })
+        {
+            self.inventory_press = None;
+            return;
+        }
+        let Some((release, pressed, modifiers)) = input.events.iter().enumerate().find_map(|(index, event)| match event {
+            egui::Event::PointerButton {
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers,
+                ..
+            } => Some((index, *pressed, *modifiers)),
+            _ => None,
+        }) else {
+            return;
+        };
+        self.inventory_press = None;
+        if let Some(motion) = (!pressed).then(|| &input.events[..release]).and_then(|events| {
+            events
+                .iter()
+                .position(|event| matches!(event, egui::Event::PointerMoved(pos) if over_threshold(origin, *pos)))
+        }) {
+            // Give the source one pass with the button still held. Deliver
+            // the actual release position and modifiers before newer input
+            // can change the target or turn a copy into a move.
+            self.later_input = input.events.split_off(release + 1);
+            let mut events = input.events.split_off(motion + 1);
+            events.insert(events.len() - 1, egui::Event::ModifiersChanged(modifiers));
+            self.deferred_release = Some(events);
+            log::debug!("inventory drag: process batched motion before primary release");
+            ctx.request_repaint();
+        }
     }
 
     fn on_begin_pass(&mut self, ui: &mut egui::Ui) {
@@ -90,10 +172,17 @@ pub(super) fn begins(ui: &egui::Ui, r: &egui::Response) -> bool {
 /// [`begins`] for a drag held with `button`: the inventory's own rows also
 /// start one with the right button, whose drop asks what to do
 /// ([`DropMenu`]), under the same threshold.
+///
+/// Only a widget that takes drags starts one. egui also counts a press on a
+/// click-only widget as "down on" it, until the pointer passes its click
+/// distance (6 points): a band started beside an explorer row's name, whose
+/// row took clicks only, picked the row up at the drag threshold (3 points)
+/// and dropped it into the folder the band ended on.
 fn begins_by(ui: &egui::Ui, r: &egui::Response, button: egui::PointerButton) -> bool {
     let latch = latch(ui.ctx());
     let dragged = latch.lock().dragged;
     let begins = !dragged
+        && r.sense.senses_drag()
         && r.is_pointer_button_down_on()
         && !egui::DragAndDrop::has_any_payload(ui.ctx())
         && ui.input(|i| {
@@ -105,7 +194,9 @@ fn begins_by(ui: &egui::Ui, r: &egui::Response, button: egui::PointerButton) -> 
                     .is_some_and(|(press, pointer)| over_threshold(press, pointer))
         });
     if begins {
-        latch.lock().dragged = true;
+        let mut latch = latch.lock();
+        latch.dragged = true;
+        latch.inventory_press = None;
     }
     begins
 }
@@ -118,8 +209,25 @@ pub(super) fn dragged_this_press(ctx: &egui::Context) -> bool {
     latch(ctx).lock().dragged
 }
 
+/// Whether `r` may pick its entry up: it takes drags (`begins_by` checks
+/// it too; here it also keeps the press latch to drag sources), no rubber
+/// band is out (`aurora::marquee::active`, which ends with the frame its
+/// list is no longer drawn) and no other widget's drag holds the press.
+fn may_pick_up(ctx: &egui::Context, r: &egui::Response) -> bool {
+    r.sense.senses_drag() && !super::aurora::marquee::active(ctx) && ctx.dragged_id().is_none_or(|dragged| dragged == r.id)
+}
+
 pub(super) fn source(ui: &egui::Ui, r: &egui::Response, id: Uuid, folder: bool, st: &mut InventoryUi) {
     record_row(ui.ctx(), st.ui_id, id, r.rect);
+    if !may_pick_up(ui.ctx(), r) {
+        return;
+    }
+    if ui.ctx().viewport_id() == egui::ViewportId::ROOT
+        && r.is_pointer_button_down_on()
+        && let Some(origin) = ui.input(|i| i.pointer.primary_pressed().then(|| i.pointer.press_origin()).flatten())
+    {
+        latch(ui.ctx()).lock().inventory_press = Some(origin);
+    }
     let right = if begins(ui, r) {
         false
     } else if begins_by(ui, r, egui::PointerButton::Secondary) {
@@ -228,7 +336,7 @@ fn right_drag_id() -> egui::Id {
 /// the pickers, the profile…): it holds only while the right button is
 /// down or is being released, and is forgotten otherwise, so a later left
 /// drag from anywhere is never taken for a right one.
-pub(super) fn right_drag(ctx: &egui::Context) -> bool {
+pub(crate) fn right_drag(ctx: &egui::Context) -> bool {
     if !ctx.data(|d| d.get_temp::<bool>(right_drag_id())).unwrap_or(false) {
         return false;
     }
@@ -542,6 +650,8 @@ pub(super) fn target(
                 at,
                 allowed,
             });
+        } else if rules::in_type(inv, to, 50) && cargo.ids() != [to] {
+            st.message = aurora_i18n::tr!("received-inbox-destination-blocked").into();
         }
         return;
     }
@@ -561,9 +671,8 @@ pub(super) fn target(
         if st.pending.is_some() {
             st.message = aurora_i18n::tr!("ui-inventory-wait-for-the-current-change-to-finish").into();
         } else {
-            // what the cursor showed is what happens: a copy or links the
-            // place refuses (the Current Outfit) do nothing
-            if allowed || mode == DropMode::Move {
+            // Received Items explains a refused drop even for copy and links.
+            if allowed || mode == DropMode::Move || rules::in_type(inv, to, 50) && cargo.ids() != [to] {
                 drop_cargo(inv, cargo.ids(), to, mode, st, prefs, facts, actions);
             }
         }
@@ -700,6 +809,193 @@ pub(super) fn record_row(ctx: &egui::Context, editor: Uuid, id: Uuid, rect: egui
 pub(crate) mod demo;
 #[path = "drag_navigation.rs"]
 pub(crate) mod navigation;
+
+#[cfg(test)]
+mod fast_drag_tests {
+    use super::*;
+    use egui::{Event, PointerButton, RawInput};
+
+    #[test]
+    fn inventory_drag_delivers_batched_motion_and_release_to_an_earlier_target() {
+        let ctx = egui::Context::default();
+        let item = Uuid::from_u128(1);
+        let mut st = InventoryUi::default();
+        let row = egui::Rect::from_min_max(egui::pos2(20.0, 20.0), egui::pos2(200.0, 80.0));
+        let target = egui::Rect::from_min_max(egui::pos2(250.0, 20.0), egui::pos2(440.0, 80.0));
+        let start = row.center();
+        let end = target.center();
+        let button = |pos, pressed, modifiers| Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers,
+        };
+        let mut dropped = Vec::new();
+        let mut clicks = 0;
+        for events in [
+            vec![],
+            vec![Event::PointerMoved(start), button(start, true, egui::Modifiers::NONE)],
+            vec![
+                Event::PointerMoved(end),
+                button(end, false, egui::Modifiers::CTRL),
+                Event::PointerMoved(start),
+            ],
+            vec![Event::PointerMoved(end + egui::vec2(0.0, 150.0))],
+            vec![],
+            vec![Event::PointerMoved(start), button(start, true, egui::Modifiers::NONE)],
+            vec![
+                Event::PointerMoved(start + egui::vec2(1.0, 0.0)),
+                button(start, false, egui::Modifiers::NONE),
+            ],
+            vec![],
+        ] {
+            ctx.run_ui(
+                RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    // Conversations can process the release before Inventory
+                    // draws its source row during the same UI pass.
+                    if ui.rect_contains_pointer(target)
+                        && ui.input(|i| i.pointer.primary_released())
+                        && let Some(cargo) = Cargo::carried(ui.ctx())
+                    {
+                        dropped.extend_from_slice(cargo.ids());
+                        assert!(ui.input(|i| i.modifiers.ctrl), "the drop keeps its release modifiers");
+                        egui::DragAndDrop::clear_payload(ui.ctx());
+                    }
+                    let response = ui.interact(row, egui::Id::unique("inventory test row"), egui::Sense::click_and_drag());
+                    source(ui, &response, item, false, &mut st);
+                    clicks += usize::from(response.clicked());
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        assert_eq!(dropped, [item]);
+        assert_eq!(clicks, 1, "a below-threshold release still clicks normally");
+    }
+}
+
+#[cfg(test)]
+mod pick_up_tests {
+    use super::*;
+
+    /// Press on a widget sensing `sense` and move the pointer 4 points:
+    /// past the drag threshold, within egui's click distance. Whether the
+    /// press picked the entry up.
+    fn picked_up(sense: egui::Sense, banding: bool) -> bool {
+        let ctx = egui::Context::default();
+        let mut st = InventoryUi::default();
+        let row = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(300.0, 24.0));
+        let at = row.center();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(at + egui::vec2(0.0, 4.0))],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if banding {
+                        super::super::aurora::marquee::hold_for_test(ui.ctx());
+                    }
+                    let response = ui.interact(row, egui::Id::unique("inventory pick-up row"), sense);
+                    source(ui, &response, Uuid::from_u128(1), false, &mut st);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        egui::DragAndDrop::has_any_payload(&ctx)
+    }
+
+    /// The cause of the moves by rubber band: egui counts a press on a
+    /// click-only row as "down on" it until the pointer passes its click
+    /// distance, and the row picked itself up at 3 points.
+    #[test]
+    fn a_click_only_row_never_picks_itself_up() {
+        assert!(!picked_up(egui::Sense::click(), false));
+        assert!(picked_up(egui::Sense::click_and_drag(), false), "a draggable row does");
+    }
+
+    /// The same at the gate every inventory drag source goes through
+    /// (object contents, notecard items, the texture preview).
+    #[test]
+    fn the_drag_gate_ignores_a_click_only_widget() {
+        let ctx = egui::Context::default();
+        let row = egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(300.0, 24.0));
+        let at = row.center();
+        let mut began = [false; 2];
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(at + egui::vec2(0.0, 4.0))],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let click = ui.interact(row, egui::Id::unique("gate click row"), egui::Sense::click());
+                    began[0] |= begins(ui, &click);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        let ctx = egui::Context::default();
+        for events in [
+            vec![egui::Event::PointerMoved(at)],
+            vec![egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: egui::Modifiers::NONE,
+            }],
+            vec![egui::Event::PointerMoved(at + egui::vec2(0.0, 4.0))],
+        ] {
+            ctx.run_ui(
+                egui::RawInput {
+                    focused: true,
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let drag = ui.interact(row, egui::Id::unique("gate drag row"), egui::Sense::click_and_drag());
+                    began[1] |= begins(ui, &drag);
+                },
+            )
+            .textures_delta
+            .clear();
+        }
+        assert_eq!(began, [false, true]);
+    }
+
+    /// Nothing is picked up while a rubber band is out.
+    #[test]
+    fn nothing_is_picked_up_while_a_band_is_drawn() {
+        assert!(!picked_up(egui::Sense::click_and_drag(), true));
+    }
+}
 
 #[cfg(test)]
 mod right_button_tests {

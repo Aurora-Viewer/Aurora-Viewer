@@ -5,7 +5,9 @@
 //! One device, one queue and one egui renderer draw every window: the
 //! textures the interface loaded (the fonts, the pictures) are the main
 //! window's, and nothing is made twice. The main thread opens a surface on
-//! the native window (`Renderer::open_outside`) and hands the window's
+//! the native window (`Renderer::open_outside`; on Windows it reads the
+//! window's handles, and the render thread makes the surface from them,
+//! [`NewSurface`]) and hands the window's
 //! shapes over when what it shows changed (`Renderer::draw_outside`); the
 //! render thread owns the surface from then on. It draws the windows
 //! outside once the viewer's own frame is submitted and presented, each in
@@ -59,11 +61,51 @@ pub enum OutsideEvent {
     Failed(u64, String),
 }
 
+/// The surface of a window outside, as the main thread hands it over: made
+/// there, or on Windows made by the render thread, which destroys it too
+/// (at the renderer's end, the thread that drops the renderer, once the
+/// render thread is joined): Streamline's interposer notes each Win32
+/// surface in a list it does not lock (its `vkCreateWin32SurfaceKHR` and
+/// `vkDestroySurfaceKHR`). There the surface is also set to make its
+/// swapchains past Streamline (dlss.rs `swapchains_past_streamline`,
+/// #5344): true when it was.
+#[cfg(not(windows))]
+pub(crate) type NewSurface = wgpu::Surface<'static>;
+#[cfg(windows)]
+pub(crate) type NewSurface = Box<dyn FnOnce() -> Result<(wgpu::Surface<'static>, bool), String> + Send>;
+
+/// Windows: a native window's handles, read on the event loop's thread
+/// (winit gives a Win32 window's handle to no other, `HandleError::Unavailable`)
+/// for the render thread to make its surface from.
+#[cfg(windows)]
+pub(crate) struct Handles(pub(crate) wgpu::SurfaceTargetUnsafe);
+
+// SAFETY: a Win32 window's handle and its module's are numbers valid on
+// every thread of the process (`vkCreateWin32SurfaceKHR` takes them on
+// any); the change's `keep` holds the window until its surface is gone.
+#[cfg(windows)]
+unsafe impl Send for Handles {}
+
+#[cfg(windows)]
+impl Handles {
+    /// The surface on the window, its swapchains made past Streamline when
+    /// the instance is its interposer's (true then).
+    ///
+    /// # Safety
+    /// The window must outlive the surface.
+    pub(crate) unsafe fn surface(self, instance: &wgpu::Instance) -> Result<(wgpu::Surface<'static>, bool), String> {
+        // SAFETY: the caller's promise, and the handles are the window's own
+        let surface = unsafe { instance.create_surface_unsafe(self.0) }.map_err(|e| e.to_string())?;
+        let past = crate::dlss::swapchains_past_streamline(instance, &surface)?;
+        Ok((surface, past))
+    }
+}
+
 pub(crate) enum Change {
     Open {
         key: u64,
         // dropped before `keep` (field order): the window outlives its surface
-        surface: wgpu::Surface<'static>,
+        surface: NewSurface,
         keep: KeepAlive,
         width: u32,
         height: u32,
@@ -100,6 +142,69 @@ struct Entry {
     rest_until: Option<Instant>,
     #[allow(dead_code)] // only held, to drop after the surface
     keep: KeepAlive,
+}
+
+/// Windows, and Linux with DLSS: a window outside had a swapchain made in
+/// this process, even one closed since, or on a device a GPU recovery
+/// replaced ([`device_kept_at_exit`]).
+#[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+static SWAPCHAIN_MADE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Why the viewer's device is left to the process at its exit, never
+/// destroyed, or None to destroy it. On Windows, once Streamline loaded
+/// frame generation and a window outside had a swapchain on the same device,
+/// destroying the device faults in the driver after Streamline's shutdown,
+/// even with that swapchain made past Streamline and destroyed before it
+/// (#5344). On Linux, once sl-ngx's presenter ran (frame generation, or
+/// Reflex alone) and a window outside had a swapchain on the same device,
+/// the teardown that follows (destroying the device, or unloading the driver
+/// with the instance) faults in a thread of the NVIDIA driver, after
+/// sl-ngx's shutdown or without it. A render thread left behind in the GPU
+/// keeps it whatever the flags say: its last frame may still start frame
+/// generation or the presenter, or make the swapchain, after this is read,
+/// then drop the device's last reference as it ends. The flags are for the
+/// process, not the device: after a GPU recovery the device kept may be one
+/// they never ran on, which costs nothing more. The process ends right
+/// after, and the system frees what it held.
+pub(crate) fn device_kept_at_exit() -> Option<&'static str> {
+    #[cfg(windows)]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
+            crate::dlss::fg_ever_loaded(),
+        )
+    }
+    #[cfg(all(feature = "dlss", target_os = "linux"))]
+    {
+        kept_at_exit(
+            SWAPCHAIN_MADE.load(std::sync::atomic::Ordering::Relaxed),
+            crate::render_thread::ever_left_behind(),
+            crate::dlss::presenter_ever_started(),
+        )
+    }
+    #[cfg(not(any(windows, all(feature = "dlss", target_os = "linux"))))]
+    {
+        None
+    }
+}
+
+/// [`device_kept_at_exit`]'s rule, with the reason: a render thread left
+/// behind, by itself (it may still start frame generation or the presenter
+/// and make a swapchain); otherwise frame generation or the presenter ran
+/// (`presenter_ran`) and a swapchain outside was made.
+#[cfg_attr(
+    not(any(windows, all(feature = "dlss", target_os = "linux"))),
+    allow(dead_code, reason = "Windows' frame generation and Linux's DLSS presenter only, tested everywhere")
+)]
+fn kept_at_exit(swapchain_made: bool, thread_left_behind: bool, presenter_ran: bool) -> Option<&'static str> {
+    if thread_left_behind {
+        Some("a render thread left behind in the GPU may still use it")
+    } else if swapchain_made && presenter_ran {
+        Some("frame generation or Reflex ran and a window outside had a swapchain on it")
+    } else {
+        None
+    }
 }
 
 /// The render thread's side: the surfaces of the windows outside.
@@ -170,8 +275,24 @@ fn rest_after(took: Duration, now: Instant) -> Option<Instant> {
 
 impl Surfaces {
     /// The openings and closings a packet carries, then its frames.
-    pub fn take(&mut self, device: &wgpu::Device, adapter: &wgpu::Adapter, format: wgpu::TextureFormat, packet: Packet) {
+    pub fn take(
+        &mut self,
+        device: &wgpu::Device,
+        adapter: &wgpu::Adapter,
+        format: wgpu::TextureFormat,
+        lost: &crate::device_lost::DeviceLost,
+        packet: Packet,
+    ) {
         for change in packet.changes {
+            // a device lost by a change of this packet (a window whose
+            // swapchain lost it): the rest goes as a packet after a loss
+            // does (`draw_outside`), and the windows kept, the one that lost
+            // it too, wait for the recovery to leave their surfaces to the
+            // process (`leak`): a close here would destroy one under a
+            // swapchain the loss may have left
+            if lost.get() {
+                return;
+            }
             match change {
                 Change::Open {
                     key,
@@ -181,20 +302,44 @@ impl Surfaces {
                     height,
                     sync,
                 } => {
+                    #[cfg(windows)]
+                    let (surface, past) = match surface() {
+                        Ok(made) => made,
+                        Err(why) => {
+                            log::warn!("window outside {key:x}: {why}");
+                            drop(keep);
+                            self.events.push(OutsideEvent::Failed(key, why));
+                            continue;
+                        }
+                    };
+                    #[cfg(not(windows))]
+                    let past = false;
                     let made = if adapter.is_surface_supported(&surface) {
                         configuration(&surface.get_capabilities(adapter), format, width, height, sync)
                     } else {
                         Err("the viewer's graphics card does not draw to it".into())
                     };
+                    // (kept only once configured: a surface wgpu refused
+                    // panics at its first draw, `present::try_configure`)
+                    let made = made.and_then(|config| crate::present::try_configure(&surface, device, lost, &config).map(|()| config));
                     match made {
                         Ok(config) => {
-                            crate::present::configure(&surface, device, &config);
-                            log::info!(
-                                "window outside {key:x}: {} x {}, presentation {:?}",
-                                config.width,
-                                config.height,
-                                config.present_mode
-                            );
+                            // (a lost device gives `Ok` with no
+                            // configuration: the window waits for the
+                            // recovery and is never drawn)
+                            if lost.get() {
+                                log::warn!("window outside {key:x}: kept for the recovery, the device is lost");
+                            } else {
+                                #[cfg(any(windows, all(feature = "dlss", target_os = "linux")))]
+                                SWAPCHAIN_MADE.store(true, std::sync::atomic::Ordering::Relaxed);
+                                log::info!(
+                                    "window outside {key:x}: {} x {}, presentation {:?}{}",
+                                    config.width,
+                                    config.height,
+                                    config.present_mode,
+                                    if past { ", its swapchain made past Streamline" } else { "" }
+                                );
+                            }
                             self.entries.insert(
                                 key,
                                 Entry {
@@ -217,7 +362,11 @@ impl Surfaces {
                     }
                 }
                 Change::Close(key) => {
-                    // (the entry's surface, then its window's keep-alive)
+                    // (the entry's surface, then its window's keep-alive;
+                    // sl-ngx's presenter paused while wgpu waits for the
+                    // device to let the swapchain go)
+                    #[cfg(all(feature = "dlss", target_os = "linux"))]
+                    let _paused = crate::dlss::pause_presenter();
                     self.entries.remove(&key);
                     self.events.push(OutsideEvent::Closed(key));
                 }
@@ -255,6 +404,11 @@ impl Surfaces {
         // (the previews of a window that closed go with it)
         previews.keep_outside(|key| self.entries.contains_key(&key), egui);
         for (key, entry) in &mut self.entries {
+            // a loss while the windows draw: their frames wait for the new
+            // renderer (egui-wgpu's buffer upload would panic, #3844)
+            if lost.get() {
+                break;
+            }
             let now = Instant::now();
             if entry.pending.is_none() || entry.rest_until.is_some_and(|until| now < until) {
                 continue;
@@ -351,7 +505,17 @@ impl Entry {
             second_view,
             look_thumbs,
         );
-        let mut cmds = egui.update_buffers(device, queue, &mut encoder, &ui.primitives, &sd);
+        // after the acquire and the previews, right before the upload, which
+        // is guarded too: a device lost meanwhile leaves this window's frame
+        // to the new renderer (#3844)
+        if lost.get() {
+            return false;
+        }
+        let Some(mut cmds) =
+            crate::device_lost::ui_upload_guarded(lost, || egui.update_buffers(device, queue, &mut encoder, &ui.primitives, &sd))
+        else {
+            return false;
+        };
         {
             let mut pass = encoder
                 .begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -466,6 +630,23 @@ mod tests {
             usages: wgpu::TextureUsages::RENDER_ATTACHMENT,
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn the_device_stays_at_exit_for_a_thread_left_behind_or_frame_generation_with_a_swapchain_outside() {
+        let left_behind = Some("a render thread left behind in the GPU may still use it");
+        let ran = Some("frame generation or Reflex ran and a window outside had a swapchain on it");
+        for swapchain_made in [false, true] {
+            for presenter_ran in [false, true] {
+                // a render thread left behind may still make the first
+                // swapchain, or start the presenter, after the exit looked
+                assert_eq!(kept_at_exit(swapchain_made, true, presenter_ran), left_behind);
+            }
+        }
+        assert_eq!(kept_at_exit(true, false, true), ran);
+        assert_eq!(kept_at_exit(true, false, false), None);
+        assert_eq!(kept_at_exit(false, false, true), None);
+        assert_eq!(kept_at_exit(false, false, false), None);
     }
 
     #[test]

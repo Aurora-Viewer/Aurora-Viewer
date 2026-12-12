@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/lllocationinputctrl.cpp, newview/lllocationinputctrl.h,
+//   newview/llnavigationbar.cpp, newview/llnavigationbar.h,
+//   newview/llslurl.cpp, newview/llslurl.h, newview/llstatusbar.cpp,
+//   newview/llstatusbar.h, llui/llurlregistry.cpp, llui/llurlregistry.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The place island of the Aurora bars: back, forward, home, favourites,
 //! then the place (rating, parcel, region and position, the parcel's
 //! rights) and the landmark star. A click on the place opens its menu
@@ -236,6 +250,14 @@ pub fn layout(ui: &egui::Ui, st: &StatusInfo, span: Rect) -> (Rect, Detail) {
 
 pub(super) fn minimum_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
     measure(ui, st).fixed + 40.0
+}
+
+/// What the place island needs to show everything it can (the richest
+/// level the settings allow, the parcel's name whole): the width the
+/// navigation block grows to before stretch spaces share the rest (#5338).
+pub(super) fn natural_width(ui: &egui::Ui, st: &StatusInfo) -> f32 {
+    let widths = measure(ui, st);
+    widths.natural(choose(&widths, f32::INFINITY, st.islands.rights_text))
 }
 
 /// The place island at `rect`. Returns the action of a click.

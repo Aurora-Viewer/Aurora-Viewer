@@ -1,3 +1,20 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsareasearch.cpp, newview/fsareasearch.h
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   newview/fsareasearchmenu.cpp, newview/fsareasearchmenu.h
+//     Copyright (c) 2014 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/rlvactions.cpp, newview/rlvactions.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Area Search: rezzed objects received by the viewer, following
 //! FSAreaSearch::isSearchableObject / matchObject (indra/newview/fsareasearch.cpp).
 //! Avatars are excluded; attachments and linked prims are optional.
@@ -382,7 +399,19 @@ impl AreaSearchUi {
         let mut ui = Self::default();
         ui.table.filters = saved.filters;
         ui.visible_columns = Some(saved.columns);
+        ui.table.sort = Column::ALL[usize::from(saved.sort)];
+        ui.table.descending = saved.descending;
         ui
+    }
+
+    /// What "Save as default" writes: the filters, the columns and the order.
+    pub(crate) fn defaults(&self) -> AreaSearch {
+        AreaSearch {
+            filters: self.table.filters.for_defaults(),
+            columns: self.saved_columns(),
+            sort: u8::try_from(self.table.sort.index()).unwrap_or(0),
+            descending: self.table.descending,
+        }
     }
 
     pub(crate) fn saved_columns(&self) -> [bool; 10] {
@@ -408,6 +437,10 @@ impl AreaSearchUi {
             Section::All => {
                 *f = defaults;
                 self.table.owner = None;
+                // the order too: "Save as default" keeps it (#6095)
+                self.table.sort = Column::default();
+                self.table.descending = false;
+                self.table.dirty = true;
             }
             Section::Search => *f = f.without_search(),
             // everything but the search texts and the ranges

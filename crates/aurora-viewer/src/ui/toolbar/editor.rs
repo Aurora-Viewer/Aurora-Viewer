@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llfloatertoybox.cpp, newview/llfloatertoybox.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The "Toolbar buttons" window (LLFloaterToybox, floater_toybox.xml), in
 //! the layout of the bars mockup: the commands in a grid of tiles with a
 //! filter, categories, Locked, Clear all and
@@ -160,9 +171,15 @@ impl ToolbarUi {
         let screen = ctx.content_rect();
         let w = width(screen);
         let islands = self.islands;
-        super::blocks::show(ctx, p, settings);
-        let dragged = egui::DragAndDrop::payload::<Drag>(ctx);
+        // what is drawn over the bars, at their scale (`bar_scale`)
+        crate::ui::bar_scale::scope(ctx, || super::blocks::show(ctx, p, settings));
+        let dragged = Self::carried(ctx);
+        // an inventory item on its way to a bar (`items`): the bars draw
+        // where it lands, and the inventory's own drag follows the pointer
+        let from_inventory = dragged.is_some() && !egui::DragAndDrop::has_payload_of_type::<Drag>(ctx);
         let mut open = self.open;
+        // undo and redo as the poser's title arrows (`history`)
+        let (mut undo, mut redo) = (false, false);
         let mut window = widgets::Floater::new(
             WINDOW,
             aurora_i18n::tr!("toolbar-title"),
@@ -170,9 +187,17 @@ impl ToolbarUi {
             Vec2::new(w, default_height(screen)),
         )
         .help(aurora_i18n::tr!("toolbar-help-modes"))
+        .action("arrow-forward-up", aurora_i18n::tr!("toolbar-redo"), &mut redo)
+        .action("arrow-back-up", aurora_i18n::tr!("toolbar-undo"), &mut undo)
         .steady_size();
         window.min_size = Vec2::new(560.0, 360.0);
+        let mut outside_key = None;
+        // a dialog in the viewer's window (an interface's Save or Delete)
+        let viewer_modal = ctx.memory(|m| m.top_modal_layer()).is_some();
         window.show(ctx, p, &mut open, |ui| {
+            if crate::outside::native(ui.ctx(), egui::Id::unique(WINDOW)) {
+                outside_key = self.outside_key(ui.ctx(), viewer_modal);
+            }
             ui.spacing_mut().item_spacing.y = 8.0;
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
             ui.horizontal(|ui| {
@@ -183,20 +208,24 @@ impl ToolbarUi {
                 let personal = matches!(source.as_ref(), Some(super::selection::Source::Personal { .. }));
                 let spacing = ui.spacing().item_spacing.x;
                 let actions_width = if dirty { 150.0 + spacing } else { 0.0 } + if personal { 130.0 + spacing } else { 0.0 };
-                let name_width = (ui.available_width() - actions_width).max(0.0);
-                let (name_rect, name_response) = ui.allocate_exact_size(Vec2::new(name_width, 30.0), egui::Sense::hover());
                 let font = egui::TextStyle::Body.resolve(ui.style());
                 let badge = dirty.then(|| {
                     ui.painter()
                         .layout_no_wrap(aurora_i18n::tr!("toolbar-preset-unsaved").to_owned(), font.clone(), p.violet_light)
                 });
-                let caption_limit = (name_rect.width() - badge.as_ref().map_or(0.0, |badge| badge.size().x + spacing)).max(0.0);
-                let caption_width = ui
-                    .painter()
-                    .layout_no_wrap(caption.clone(), font.clone(), p.ink)
-                    .size()
-                    .x
-                    .min(caption_limit);
+                let badge_width = badge.as_ref().map_or(0.0, |badge| badge.size().x + spacing);
+                let caption_full = ui.painter().layout_no_wrap(caption.clone(), font.clone(), p.ink).size().x;
+                // "Import from notecard" and "Export to notecard" end the row
+                // (human request, 2026-12-03), named in full where the
+                // interface's name stays whole, else shortened, else as icons
+                let room = ui.available_width() - actions_width;
+                let transfers = super::notecards::Transfers::ALL
+                    .into_iter()
+                    .find(|form| room - form.width(ui) - spacing >= caption_full + badge_width)
+                    .unwrap_or(super::notecards::Transfers::Icons);
+                let name_width = (room - transfers.width(ui) - spacing).max(0.0);
+                let (name_rect, name_response) = ui.allocate_exact_size(Vec2::new(name_width, 30.0), egui::Sense::hover());
+                let caption_width = caption_full.min((name_rect.width() - badge_width).max(0.0));
                 widgets::paint_elided(
                     ui,
                     caption.as_str(),
@@ -251,6 +280,7 @@ impl ToolbarUi {
                         self.notecards.remove(source);
                     }
                 }
+                self.notecards.transfers(ui, p, source.as_ref(), transfers);
             });
             ui.add_space(4.0);
             // Keep the command controls and one catalogue row reachable on
@@ -293,6 +323,23 @@ impl ToolbarUi {
                                     self.pending = Some(Edit::InterfaceShown(key.into(), shown));
                                 }
                             }
+                            // the bars the notice's offer replaced (`notice`)
+                            if self.notice.previous {
+                                let tip = aurora_i18n::tr!("toolbar-previous-interface-tip", interface = super::notice::OFFERED.label());
+                                if widgets::action_button(
+                                    ui,
+                                    p,
+                                    super::notice::PREVIOUS_ICON,
+                                    aurora_i18n::tr!("toolbar-previous-interface"),
+                                    widgets::ActionKind::Flat,
+                                    Vec2::new(190.0, 30.0),
+                                )
+                                .on_hover_text(tip)
+                                .clicked()
+                                {
+                                    self.notice.restore = true;
+                                }
+                            }
                         });
                     });
                     if let Some((key, shown)) = self
@@ -302,6 +349,11 @@ impl ToolbarUi {
                         self.pending = Some(Edit::InterfaceShown(key, shown));
                     }
                 });
+            // an eye opened or closed: its interface comes or goes in the
+            // Interfaces block, opened to show it
+            if matches!(self.pending, Some(Edit::InterfaceShown(..))) {
+                super::drawers::reveal_interfaces(ctx, settings, layout);
+            }
             ui.add_space(8.0);
             super::edit_mode::header(ui, p, settings);
             let all = super::catalogue_view::entries(layout, settings, &super::commands::catalogue(ctx));
@@ -508,16 +560,34 @@ impl ToolbarUi {
         if !self.open {
             self.selected = None;
         }
+        if undo || redo {
+            self.history_request = Some(if undo {
+                crate::keybinds::EditHistory::Undo
+            } else {
+                crate::keybinds::EditHistory::Redo
+            });
+        } else if outside_key.is_some() {
+            self.history_request = outside_key;
+        }
         self.show_appearance(ctx, p, settings, layout);
         self.show_menu_row_context(ctx, p, settings);
         super::block_window::show(ctx, p, self, settings, layout);
         self.show_shortcut_editor(ctx, p, settings, layout);
-        super::surface_drop::show(ctx, p, self, settings, layout);
-        super::drop_preview::show(ctx, p, self, settings, layout);
+        crate::ui::bar_scale::scope(ctx, || {
+            super::surface_drop::show(ctx, p, self, settings, layout);
+            super::drop_preview::show(ctx, p, self, settings, layout);
+        });
+        if from_inventory && super::drop_preview::taking(ctx) {
+            super::items::claim(ctx);
+        }
+        // (an inventory item let go elsewhere is the world's, or nobody's:
+        // its button, if it has one, stays)
         let removing = self.pending.is_none()
             && dragged
                 .as_ref()
-                .is_some_and(|drag| super::drop_preview::removal(ctx, drag, settings));
+                .filter(|_| !from_inventory)
+                // (the bars' drop zones, in their points: `bar_scale`)
+                .is_some_and(|drag| crate::ui::bar_scale::scope(ctx, || super::drop_preview::removal(ctx, drag, settings)));
         ctx.data_mut(|data| data.insert_temp(egui::Id::unique("toolbar_drag_remove"), removing));
         if removing
             && ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
@@ -534,7 +604,10 @@ impl ToolbarUi {
         if self.pending.is_none()
             && ctx.input(|input| input.pointer.button_released(egui::PointerButton::Primary))
             && let Some(drag) = &dragged
-            && let Some(pos) = super::drop_preview::floating_spot(ctx, drag, settings)
+            // found in the bars' points, the block a window on the screen
+            && let Some(pos) = crate::ui::bar_scale::scope(ctx, || {
+                super::drop_preview::floating_spot(ctx, drag, settings).map(|pos| crate::ui::bar_scale::to_screen_pos(ctx, pos))
+            })
         {
             self.pending = Some(Edit::FloatingNew(pos - Vec2::splat(22.0)));
             egui::DragAndDrop::clear_payload(ctx);
@@ -560,9 +633,9 @@ impl ToolbarUi {
                 });
                 ui.label(
                     egui::RichText::new(if restore {
-                        aurora_i18n::tr!("toolbar-confirm-restore")
+                        aurora_i18n::tr!("toolbar-confirm-restore-undoable")
                     } else {
-                        aurora_i18n::tr!("toolbar-confirm-clear")
+                        aurora_i18n::tr!("toolbar-confirm-clear-undoable")
                     })
                     .size(13.0)
                     .color(p.muted),
@@ -588,7 +661,7 @@ impl ToolbarUi {
                 self.confirm = None;
             }
         }
-        if let Some(drag) = dragged
+        if let Some(drag) = dragged.filter(|_| !from_inventory)
             && let Some(pointer) = ctx.pointer_interact_pos()
         {
             ghost(ctx, p, &drag, pointer, self.islands);
@@ -843,7 +916,8 @@ pub(super) fn interface_eye(ui: &mut egui::Ui, p: &Palette, button: Rect, key: &
 /// bar's labels. Never saved.
 pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
     let Some(mode) = demo_mode() else { return };
-    if mode.starts_with("notecard-") {
+    // `notice` shows the saved bars: its answer has to be seen on them
+    if mode.starts_with("notecard-") || mode.starts_with("notice") {
         return;
     }
     if let Some(preset) = super::presets::demo_mode(mode) {
@@ -856,6 +930,8 @@ pub fn demo_settings(settings: &mut ToolbarSettings, layout: &Layout) {
         *settings = ToolbarSettings::default();
         settings.compose_top();
         settings.compose_chat(layout);
+        // the same right click with the interface locked
+        settings.locked = mode.starts_with("contexts-locked-");
         if mode.contains("microphone") {
             settings.buttons = Some(vec![crate::ui::bars::top::button("speak", "microphone-filled")]);
             settings.bottom_style = super::BarStyle {
@@ -1533,6 +1609,12 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
     if mode.starts_with("notecard-") {
         return Vec::new();
     }
+    if mode.starts_with("notice") {
+        if frame == 300 {
+            state.open = super::notice::demo() == Some(super::notice::Demo::Previous);
+        }
+        return Vec::new();
+    }
     if super::presets::demo_mode(mode).is_some() {
         if frame == 300 {
             state.open = mode.ends_with("-edit") || mode.ends_with("-advanced");
@@ -1544,8 +1626,27 @@ pub fn demo_events(ctx: &egui::Context, frame: u64, state: &mut ToolbarUi) -> Ve
         return Vec::new();
     }
     if let Some(target) = mode.strip_prefix("contexts-") {
+        let target = target.trim_start_matches("locked-");
         let repeated = target.starts_with("repeat-");
         let target = target.trim_start_matches("repeat-");
+        // "Customize interface" clicked in the right click opened at 400
+        let customize = target.starts_with("customize-");
+        let target = target.trim_start_matches("customize-");
+        if customize
+            && matches!(frame, 450 | 451)
+            && let Some(rect) = ctx.data(|data| data.get_temp::<Rect>(egui::Id::unique("toolbar_context_customize_row")))
+        {
+            let pos = rect.center();
+            return vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed: frame == 450,
+                    modifiers: Default::default(),
+                },
+            ];
+        }
         let icons = target.starts_with("icons-");
         let target = target.trim_start_matches("icons-");
         let editing = target.starts_with("edit-");

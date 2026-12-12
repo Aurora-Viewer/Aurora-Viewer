@@ -47,7 +47,7 @@ pub(crate) enum Capture {
     /// A film's frame, read back without waiting (film_readback.rs): the 3D
     /// view of the window's frame, or (`Some`) the frame drawn offscreen at
     /// the film's size, as a photo is.
-    Film(u64, Option<crate::SnapshotSpec>),
+    Film(u64, Option<crate::SnapshotSpec>, Option<crate::Shutter>),
 }
 
 /// Which capture a frame carries: the scene alone wins over the whole
@@ -68,6 +68,9 @@ pub(crate) struct SurfaceState {
     pub width: u32,
     pub height: u32,
     pub vsync: bool,
+    /// DLSS frame generation may run: the window is in front, or a timed
+    /// run (`MainThread::set_frame_generation_allowed`).
+    pub fg_allowed: bool,
     /// The window is minimised (0 x 0): no image is asked of the swapchain,
     /// which cannot be created at that size (Vulkan: `imageExtent` must be
     /// the window's current extent, (0, 0) once minimised).
@@ -86,6 +89,9 @@ pub(crate) struct SceneGpu {
     /// frame was drawn (motion vectors; `motion_history.rs` keeps them).
     pub prev_models: wgpu::Buffer,
     pub prev_palettes: wgpu::Buffer,
+    /// The avatars' wet memory (types.rs `AVATAR_WET_BLOCKS`): made once,
+    /// never reallocated.
+    pub avatar_wet: wgpu::Buffer,
     /// Changes when one of the five buffers above was reallocated.
     pub records_key: (u64, u64),
     /// Face table (one entry per draw record) and object table of the GPU
@@ -194,6 +200,9 @@ pub(crate) struct FrameResult {
     pub histogram: Option<Box<[u32; crate::HISTOGRAM_BINS]>>,
     /// The small pictures made since the last result (`FramePacket::thumbnail`).
     pub thumbnails: Vec<crate::Thumbnail>,
+    /// The sea grid's shore maps made since the last result
+    /// (`DrawLists::water_shore`).
+    pub shore_maps: Vec<crate::water_shore::ShoreMap>,
     /// What became of the windows outside since the last result.
     pub outside: Vec<crate::OutsideEvent>,
     /// The film frames read back since the last result, in their order.
@@ -201,6 +210,10 @@ pub(crate) struct FrameResult {
     /// The ray tracer that drew this frame (`RtShadows::made`), 0 without
     /// one: turned off, or still being made.
     pub rt: u32,
+    /// The texture table's slots whose texture writes could not be made
+    /// (no staging buffer for them, write_staging.rs): their textures are
+    /// to be sent again.
+    pub lost_textures: Vec<u32>,
     pub spent: Spent,
 }
 

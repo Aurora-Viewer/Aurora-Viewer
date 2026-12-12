@@ -15,7 +15,8 @@ off releases all restrictions and discards queued commands.
 The preference persists; object locks never do. The native next-login flag
 persists separately by avatar UUID after tploc or a locked sitting session,
 forcing the last position while RLVa remains enabled. It initially defaults
-to the last position, as in the reference. A start with RLVa off ignores it.
+to the last position, as in the reference. A start with RLVa off ignores it
+and keeps it: only a running RLVa changes it.
 Its ordered, coalesced writes run off the frame thread and flush at shutdown;
 offline demos never read or write this catalogue.
 
@@ -142,6 +143,15 @@ Viewer.)
   A worn removal-locked HUD cannot be hidden through the HUD switch and
   prevents wireframe rendering. Add-only locks do not impose that condition.
   Transparency highlighting also obeys edit and showloc.
+  Under showloc, About Land shows only the agent's own parcel or a group's
+  parcel when the agent holds one of the group's return powers, and Region /
+  Estate only for the region's owner and the estate managers
+  (RlvUIEnabler::canViewParcelProperties and canViewRegionProperties). The
+  question is asked again for what the window shows, and a parcel that has
+  not arrived yet keeps the window hidden instead of closing it
+  (`world/rlva/land_gate.rs`); an open window keeps drawing while its next
+  parcel loads only in the same region. A refused or closed About Land leaves the
+  selection to the Buy access question and the Buy Land window.
 - Inventory: detach, addattach/remattach, addoutfit/remoutfit,
   sharedwear/unwear, unsharedwear/unwear. COF changes are checked as deltas;
   native detach and attach messages are checked too. Scripted removal honors
@@ -248,11 +258,11 @@ Viewer.)
   radar use privacy projections while canonical identities and transcript
   filenames stay intact. Hidden-name avatar menus expose the reference's
   limited actions. The right-click menu of an avatar in the world (and of what
-  they wear) greys View profile, Become friends, Add to contact set, Send IM,
-  Give my calling card, Voice call, Invite to group, Ignore and Offer teleport
+  they wear) greys View profile, Add friend, Add to contact set, Send IM,
+  Give calling card, Voice call, Invite to group, Block and Offer teleport
   while `@shownames` hides that resident (`RLV.CanShowName`,
   `Avatar.EnableAddFriend`, `Avatar.EnableCall` and `Object.EnableMute`,
-  menu_avatar_other.xml); Block voice follows Ignore and a name-plate click
+  menu_avatar_other.xml); Block voice follows Block and a name-plate click
   that would run one of them does nothing (both stricter than the Legacy
   Viewer, which has neither). A conversation (an IM, a group chat, its
   members and header), the notices about them (an IM, a friendship offer),
@@ -414,7 +424,8 @@ Before live scripts, inspect the offline viewer in both languages:
    demo controller active: its restrictions must remain after closing.
 4. Disable RLVa with active restrictions. Camera, visuals, movement, chat and
    inventory return to ordinary behaviour, the active list clears, and the
-   next-login override is cancelled. Re-enabling restores no old object locks.
+   next-login override no longer applies. Re-enabling restores no old object
+   locks.
 
 For live validation the human logs in, using a disposable controller and a
 test outfit. Compare the same commands and preferences in the reference and
@@ -439,7 +450,8 @@ one of two issuers, then global disable while a response is pending.
   silhouettes and camera focus, including native camera controls.
 - Real controller handshakes, compatibility entries, source disappearance/
   reattachment across crossings, and relogin from a locked session. Verify
-  disabling releases every restriction and cancels the next-login override.
+  a start with RLVa off releases every restriction and ignores the next-login
+  override.
 
 Keep these checks open in TASKS.md and #687 after integration. No grid
 connection or credentials are needed for offline tests.

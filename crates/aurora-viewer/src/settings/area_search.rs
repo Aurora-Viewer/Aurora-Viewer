@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Firestorm sources (indra/):
+//   [Firestorm] newview/fsareasearch.cpp, newview/fsareasearch.h
+//     Copyright (c) 2012 Techwolf Lupindo
+//     originally LGPL 2.1 only
+//   [Firestorm] llui/llscrolllistctrl.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Saved Area Search defaults and column visibility. Filter and link semantics
 //! follow FSAreaSearch::matchObject / applySlappParams / buildSlappLink
 //! (indra/newview/fsareasearch.cpp; originally LGPL 2.1), with Aurora's precise
@@ -152,7 +166,7 @@ impl Filters {
         };
     }
 
-    /// Save filter rules, never the current search text (Legacy Save as Default).
+    /// Every search text cleared ("Reset the search texts").
     pub fn without_search(&self) -> Self {
         let mut f = self.clone();
         f.query.clear();
@@ -166,6 +180,20 @@ impl Filters {
         f.normalize();
         f
     }
+
+    /// What "Save as default" keeps (issue #6095): every filter, the texts of
+    /// "Search in one field" and their regular expression switch included, but
+    /// not the quick search, which is the search itself and not a filter.
+    /// FSPanelAreaSearchFilter::onButtonClickedSaveAsDefault keeps only the
+    /// checkboxes and the ranges (its Find tab's fields start empty): Aurora
+    /// keeps the field texts too, as the user asked, since "Reset the search
+    /// texts" clears them in one click before saving again.
+    pub fn for_defaults(&self) -> Self {
+        let mut f = self.clone();
+        f.query.clear();
+        f.normalize();
+        f
+    }
 }
 
 /// Distance, name, land impact, owner (in the order of `Column::ALL`).
@@ -176,12 +204,20 @@ pub const DEFAULT_COLUMNS: [bool; 10] = [true, true, false, false, true, false, 
 pub struct AreaSearch {
     pub filters: Filters,
     pub columns: [bool; 10],
+    /// The column the results are sorted on, an index of `columns`, kept by
+    /// "Save as default" (issue #6095). Firestorm opens its list sorted by name
+    /// every time (FSPanelAreaSearchList::postBuild); Aurora keeps the order
+    /// the user saved, as Firestorm's lists with persist_sort_order do.
+    pub sort: u8,
+    pub descending: bool,
 }
 impl Default for AreaSearch {
     fn default() -> Self {
         Self {
             filters: Filters::default(),
             columns: DEFAULT_COLUMNS,
+            sort: 0,
+            descending: false,
         }
     }
 }
@@ -190,6 +226,10 @@ impl AreaSearch {
         self.filters.normalize();
         if !self.columns.iter().any(|on| *on) {
             self.columns[1] = true;
+        }
+        if usize::from(self.sort) >= self.columns.len() {
+            self.sort = 0;
+            self.descending = false;
         }
     }
 }
@@ -429,6 +469,8 @@ mod tests {
         );
         let mut saved = AreaSearch {
             columns: [false; 10],
+            sort: 4,
+            descending: true,
             filters: Filters {
                 query: "private search".into(),
                 name: "chair".into(),
@@ -443,10 +485,23 @@ mod tests {
         saved.normalize();
         assert!(saved.columns[1]);
         assert!(!saved.filters.physical && !saved.filters.only_attachments);
-        saved.filters = saved.filters.without_search();
-        assert!(saved.filters.name.is_empty() && saved.filters.query.is_empty() && !saved.filters.regex);
+        saved.filters = saved.filters.for_defaults();
+        assert!(saved.filters.query.is_empty(), "the quick search is not a filter");
+        assert_eq!(saved.filters.name, "chair", "the one-field texts are kept (#6095)");
+        assert!(saved.filters.regex);
         let encoded = serde_json::to_string(&saved).unwrap();
         assert!(!encoded.contains("private"));
-        assert_eq!(serde_json::from_str::<AreaSearch>(&encoded).unwrap(), saved);
+        let restored = serde_json::from_str::<AreaSearch>(&encoded).unwrap();
+        assert_eq!(restored, saved);
+        assert_eq!((restored.sort, restored.descending), (4, true));
+        let cleared = saved.filters.without_search();
+        assert!(cleared.name.is_empty() && cleared.query.is_empty() && !cleared.regex);
+        let mut bad = AreaSearch {
+            sort: 200,
+            descending: true,
+            ..Default::default()
+        };
+        bad.normalize();
+        assert_eq!((bad.sort, bad.descending), (0, false));
     }
 }

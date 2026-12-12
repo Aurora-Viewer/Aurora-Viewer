@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
+//     Copyright (c) 2011 Arrehn Oberlander
+//     Copyright (c) 2015 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_fs_money_tracker.xml,
+//   newview/skins/default/xui/en/menu_fs_moneytracker_list.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Legacy Viewer's look of the money tracker (floater_fs_money_tracker.xml,
 //! menu_fs_moneytracker_list.xml): the Time / Name / Amount list, oldest
 //! first and sorted by time, the summary line, "Track when closed" and

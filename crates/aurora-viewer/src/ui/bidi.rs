@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llrender/llfontgl.cpp, llrender/llfontgl.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Right-to-left text (Arabic, Hebrew…) in the order it is read: the Unicode
 //! Bidirectional Algorithm (UAX #9, `unicode-bidi`) on top of egui's layout.
 //!
@@ -759,9 +770,18 @@ fn boxes(fonts: &mut FontsView<'_>, job: &LayoutJob, rows: &[VisualRow], pieces:
         let rect = placed.rect();
         let (top, bottom) = (rect.min.y, rect.max.y);
         let mut x = placed.pos.x;
-        for (seg, range) in row.segments.iter().zip(&pieces[r]) {
+        // a row aligned on the right or the middle starts at its first
+        // glyph: egui leaves the lead before it out of the row
+        // (`halign_and_justify_row`, epaint 0.37), the first row's
+        // indentation after the widgets of a wrapping row included
+        let aligned = galley.job.halign != egui::Align::LEFT;
+        for (i, (seg, range)) in row.segments.iter().zip(&pieces[r]).enumerate() {
             let section = &galley.job.sections.iter().find(|s| s.byte_range.start.0 == range.start);
-            let lead = section.map_or(0.0, |s| s.leading_space);
+            let lead = if aligned && i == 0 {
+                0.0
+            } else {
+                section.map_or(0.0, |s| s.leading_space)
+            };
             let source = &job.sections[seg.section];
             let p = piece(fonts, &seg.text, source);
             x += lead;
@@ -1077,6 +1097,52 @@ mod tests {
         assert_eq!(colored(&visual.galley), 0, "the shared galley is left alone");
         // the six letters of "Aurora", four vertices each, nothing more
         assert_eq!(colored(&galley), 6 * 4);
+    }
+
+    /// A right-to-left paragraph after the widgets of a wrapping row (a
+    /// compact chat row's name, #3137), its rows aligned on the right edge:
+    /// the first row is only shortened by the room those widgets take, the
+    /// next ones use the whole width, and each character's box is where its
+    /// glyph is (egui leaves the first row's lead out of an aligned row).
+    #[test]
+    fn a_right_aligned_paragraph_keeps_its_first_row_clear_of_its_indentation() {
+        let ctx = fonts_ctx();
+        let text = "שלום לכולם כאן היום אני כותב הודעה ארוכה מאוד שעוברת כמה שורות בשיחה";
+        let (width, indent) = (220.0, 90.0);
+        let mut j = job(text);
+        j.wrap.max_width = width;
+        j.halign = egui::Align::RIGHT;
+        j.sections[0].leading_space = indent;
+        let visual = ctx.fonts_mut(|f| layout(f, j, Base::Auto));
+        let rows = &visual.galley.rows;
+        assert!(rows.len() >= 3, "{} rows", rows.len());
+        for (r, row) in rows.iter().enumerate() {
+            let rect = row.rect();
+            assert!(rect.right().abs() < 1.0, "row {r} ends at the right edge: {rect:?}");
+            let room = if r == 0 { width - indent } else { width };
+            assert!(rect.width() <= room + 0.5, "row {r} is {} wide in {room}", rect.width());
+        }
+        assert!(
+            rows[1..].iter().any(|row| row.rect().width() > width - indent),
+            "a row under the first one uses the room of the indentation"
+        );
+        // the character read first is at the right end of the first row,
+        // and every box of that row is inside it
+        let map = visual.map.as_ref().expect("reordered");
+        let first = rows[0].rect();
+        let read_first = map.boxes[0].rect;
+        assert!((read_first.right() - first.right()).abs() < 1.0, "{read_first:?} in {first:?}");
+        for b in map
+            .boxes
+            .iter()
+            .filter(|b| b.rect.is_positive() && b.rect.center().y < first.bottom())
+        {
+            assert!(
+                b.rect.left() >= first.left() - 0.5 && b.rect.right() <= first.right() + 0.5,
+                "{:?} in {first:?}",
+                b.rect
+            );
+        }
     }
 
     #[test]

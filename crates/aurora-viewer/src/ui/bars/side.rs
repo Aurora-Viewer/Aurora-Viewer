@@ -1,3 +1,15 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llui/lltoolbar.cpp, llui/lltoolbar.h, newview/lltoolbarview.cpp,
+//   newview/lltoolbarview.h
+//     Copyright (C) 2011, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The left and right toolbars (LLToolBarView's TOOLBAR_LEFT and
 //! TOOLBAR_RIGHT, indra/newview/lltoolbarview.cpp, originally LGPL 2.1).
 //! With the islands, a column of the dock's buttons in a glass island 8 px
@@ -123,7 +135,7 @@ pub(crate) fn bars(
 ) -> (Rect, BarAction) {
     let mut room = room;
     let mut action = BarAction::None;
-    let screen = ui.ctx().content_rect();
+    let screen = crate::ui::bar_scale::screen(ui.ctx());
     let mut edges = [screen.left(), screen.right()];
     let dragging = ToolbarUi::dragging(ui.ctx()) && !settings.locked;
     for (bar, shown) in [(Bar::Left, shown[0]), (Bar::Right, shown[1])] {
@@ -138,7 +150,24 @@ pub(crate) fn bars(
         // contents change. An empty Legacy bar must already use its panel;
         // switching from an Area during hover invalidates the snapped target.
         if islands {
-            let island = column(ui, p, icons, buttons, toolbar, panels, mic, &row, room, &mut action, &display);
+            // the chat island raised over the dock's row takes its room
+            // from the windows, not from a bar that does not reach it
+            let (own, raised) = super::chrome::side_room(ui.ctx(), room);
+            let raised = raised.map(|raised| (raised, room));
+            let island = column(
+                ui,
+                p,
+                icons,
+                buttons,
+                toolbar,
+                panels,
+                mic,
+                &row,
+                own,
+                raised,
+                &mut action,
+                &display,
+            );
             if !buttons.is_empty() {
                 room = room_beside(room, bar, island);
                 edges[usize::from(bar == Bar::Right)] = if bar == Bar::Left { island.right() } else { island.left() };
@@ -151,6 +180,8 @@ pub(crate) fn bars(
             }
         }
     }
+    // on the screen, for the hidden interface's edges
+    let edges = edges.map(|edge| crate::ui::bar_scale::to_screen_coord(ui.ctx(), edge));
     ui.ctx().data_mut(|d| d.insert_temp(Id::unique("toolbar_side_edges"), edges));
     (room, action)
 }
@@ -158,7 +189,7 @@ pub(crate) fn bars(
 /// The inner sides of the left and right toolbars last frame (the screen's
 /// edges without them), for the hidden interface's edges.
 pub fn edges(ctx: &egui::Context) -> [f32; 2] {
-    let screen = ctx.content_rect();
+    let screen = crate::ui::bar_scale::screen(ctx);
     ctx.data(|d| d.get_temp::<[f32; 2]>(Id::unique("toolbar_side_edges")))
         .unwrap_or([screen.left(), screen.right()])
 }
@@ -173,7 +204,11 @@ fn opens(bar: Bar) -> egui::RectAlign {
 }
 
 /// A side toolbar in a glass island (the islands' look, and the drop zone
-/// of an empty one in both looks). Returns the island.
+/// of an empty one in both looks). Returns the island. `raised` is the
+/// place the bottom dock's raised chat island takes in `room`, and the room
+/// that keeps clear of it: the bar takes that one only when it would stand
+/// over the island, so that a bar that does not reach it stays where it is
+/// when the island rises and comes down.
 #[allow(clippy::too_many_arguments)]
 fn column(
     ui: &mut egui::Ui,
@@ -185,11 +220,12 @@ fn column(
     mic: &mut MicButton,
     row: &Row,
     room: Rect,
+    raised: Option<(Rect, Rect)>,
     action: &mut BarAction,
     display: &crate::ui::toolbar::structure::Display,
 ) -> Rect {
     let ctx = ui.ctx().clone();
-    let screen = ctx.content_rect();
+    let screen = crate::ui::bar_scale::screen(&ctx);
     let style = row.style;
     let natural = |square: f32| -> Vec<f32> {
         buttons
@@ -216,19 +252,24 @@ fn column(
         })
         .collect();
     let scopes = sizing::block_styles(&ctx, buttons, style.sizing, style.mode != ButtonMode::IconsOnly);
-    let (mut island, button, width, heights) = geometry_fixed(
-        screen,
-        room,
-        row.bar,
-        style,
-        natural,
-        &blocks,
-        &crate::ui::toolbar::structure::stretch(&ctx, buttons),
-        &scopes,
-    );
+    let stretch = crate::ui::toolbar::structure::stretch(&ctx, buttons);
+    let place = |room: Rect| geometry_fixed(screen, room, row.bar, style, natural, &blocks, &stretch, &scopes);
+    let editing = ToolbarUi::editing(&ctx);
+    let mut room = room;
+    let mut placed = place(room);
+    // (being edited, the bar takes its whole room)
+    if let Some((raised, clear)) = raised
+        && raised.left() < placed.0.right()
+        && placed.0.left() < raised.right()
+        && (editing || placed.0.bottom() > raised.top())
+    {
+        room = clear;
+        placed = place(room);
+    }
+    let (mut island, button, width, heights) = placed;
     let contents = island;
     let widths = sizing::block_widths(buttons, &natural(button), button, &scopes);
-    if ToolbarUi::editing(&ctx) {
+    if editing {
         island.min.y = room.top();
         island.max.y = room.bottom();
     }

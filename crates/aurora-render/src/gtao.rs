@@ -1,3 +1,7 @@
+// Constants and settings of Intel's XeGTAO, ported here.
+// Copyright (C) 2016-2021, Intel Corporation. MIT License: its text is at the
+// top of shaders/gtao.wgsl.
+
 //! Ground-truth ambient occlusion (GTAO), the option beside the Legacy
 //! Viewer's screen-space occlusion (shaders/ssao.wgsl): Intel's XeGTAO
 //! (MIT licence, see NOTICE.md) in compute steps from the depth prepass —
@@ -32,7 +36,9 @@
 //! (`scene_copy`, reprojected) gathered on a visibility bitmask with a
 //! thickness per sample (Therrien et al. 2023), blurred like the occlusion
 //! into `Targets::indirect`, which the shading adds to the diffuse light
-//! (`screen_indirect` in common.wgsl). The occlusion stays the main pass's:
+//! (`screen_indirect` in common.wgsl). A photo, drawn into targets of its
+//! own, reads the view's last frame, kept for it (`Gtao::keep_screen`). The
+//! occlusion stays the main pass's:
 //! the same image with the light on or off. `AURORA_SSIL=0|1|alt`
 //! overrides the setting (`alt`: on every other second).
 
@@ -135,7 +141,8 @@ pub(crate) fn quality(level: u8) -> Quality {
 
 /// From this many pixels the occlusion is computed at half the scene's
 /// resolution at every level: a 1080p screen, also maximised short of its
-/// title and task bars (1920 x 1009, 1.9 MP), and anything larger. At
+/// title and task bars (1920 x 1009, 1.9 MP; on macOS short of the menu
+/// bar and the Dock, 1920 x 928, 1.78 MP), and anything larger. At
 /// 1920 x 1080, High took 0.46 ms at full resolution and 0.17 ms at half,
 /// the whole GPU frame 1.67 -> 1.38 ms, and Ultra 1.37 -> 0.44 ms, 2.73 ->
 /// 1.88 ms (demo plaza, RTX 4090, 2026-11-14): a third of what High adds
@@ -149,8 +156,12 @@ pub(crate) fn quality(level: u8) -> Quality {
 /// 1080p pixel, the accumulation spreads the samples over frames, and the
 /// depth-aware upsample (`upsample` in gtao.wgsl) keeps the occlusion from
 /// crossing silhouettes; the frames showed no difference but along them,
-/// where the bilinear stretch of low quality left a thin line.
-const HALF_RES_PIXELS: u64 = 1_800_000;
+/// where the bilinear stretch of low quality left a thin line. The
+/// threshold was 1.8 MP, which the macOS window missed: on an M6 Mac at
+/// 1920 x 928, High drew in 10.28 ms (97 fps) at full resolution and
+/// 8.15 ms (123 fps) at half (demo, 2026-12-02). A 1680 x 1050 screen's
+/// window (1680 x 1009, 1.695 MP) stays at full resolution.
+const HALF_RES_PIXELS: u64 = 1_700_000;
 
 /// The quality of `level` for a scene of `width` x `height`.
 pub(crate) fn quality_for(level: u8, width: u32, height: u32) -> Quality {
@@ -526,6 +537,48 @@ pub(crate) fn mip_count(w: u32, h: u32) -> u32 {
     (32 - w.max(h).max(1).leading_zeros()).min(MIP_LEVELS)
 }
 
+/// The view's last lit frame, kept through a photo (`Gtao::keep_screen`).
+struct KeptScreen {
+    view: wgpu::TextureView,
+    clip_from_world: Mat4,
+}
+
+/// Where a frame's indirect light reads the lit colour it bounces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Lit {
+    /// The frame before, in the targets' own scene copy.
+    Previous,
+    /// The view's last frame, drawn with this camera, kept for new targets.
+    Kept(Mat4),
+    /// Nowhere: no bounce light.
+    None,
+}
+
+impl Lit {
+    /// `drawn`: the targets have had a frame, so that their scene copy holds
+    /// it; `cube_face`: a face of a 360° capture, where that frame is the
+    /// face before and the kept one shows a part of the round view only.
+    fn choose(drawn: bool, cube_face: bool, kept: Option<Mat4>) -> Self {
+        match kept {
+            _ if cube_face => Lit::None,
+            _ if drawn => Lit::Previous,
+            Some(clip_from_world) => Lit::Kept(clip_from_world),
+            None => Lit::None,
+        }
+    }
+
+    /// The matrix that takes the pass's view space, seen through `view`, to
+    /// the frame read; `previous` is the frame before's camera.
+    pub(crate) fn reprojection(self, view: Mat4, previous: Mat4) -> Mat4 {
+        match self {
+            Lit::Previous => reprojection(view, previous),
+            Lit::Kept(clip_from_world) => reprojection(view, clip_from_world),
+            // (no point lands in it: gtao.wgsl `previous_radiance`)
+            Lit::None => Mat4::ZERO,
+        }
+    }
+}
+
 /// Pipelines and the constants buffer, made once.
 pub(crate) struct Gtao {
     prefilter0: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
@@ -548,6 +601,9 @@ pub(crate) struct Gtao {
     /// During a photo frame, the whole photo's size: the targets' half
     /// resolution follows it, the same in every tile.
     pub(crate) photo: Option<(u32, u32)>,
+    /// What the indirect light of a photo, and of the view's first frame
+    /// after one, bounces.
+    kept: Option<KeptScreen>,
 }
 
 /// One turn of the occlusion's blur.
@@ -564,6 +620,8 @@ enum Blur {
 /// The screen-space indirect light's targets and bind groups.
 pub(crate) struct IndirectTargets {
     main: wgpu::BindGroup,
+    /// `main` reading the kept screen, for the targets' first frame.
+    main_kept: Option<wgpu::BindGroup>,
     /// In order; the last one writes `result` (at half resolution the
     /// half-resolution light, which `upsample` takes to `result`).
     denoise: Vec<(wgpu::BindGroup, bool)>,
@@ -599,6 +657,8 @@ pub(crate) struct Targets {
     history: History,
     /// This frame's history target, when it accumulates (set by `write`).
     accumulate: Option<usize>,
+    /// A frame has been drawn with them (set by `lit`).
+    drawn: bool,
     /// The visibility in `.r` and the view-space bent normal in `.gba`
     /// (0..1), sampled by the shading.
     pub result: wgpu::TextureView,
@@ -810,6 +870,7 @@ impl Gtao {
             }),
             context: None,
             photo: None,
+            kept: None,
             no_context: device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("gtao no photo context"),
@@ -969,7 +1030,9 @@ impl Gtao {
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: NORMAL_FORMAT,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            // (copied for DLSS Ray Reconstruction before the blended faces
+            // are drawn in, renderer.rs `RrInputs`)
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
         }));
         let group = |layout: &wgpu::BindGroupLayout, entries: &[(u32, &wgpu::TextureView)]| {
@@ -1043,10 +1106,14 @@ impl Gtao {
             let result = full_texture("gtao light", LIGHT_FORMAT);
             let low = q.half_res.then(|| view(texture("gtao light half", LIGHT_FORMAT, 1)));
             let blurred = low.as_ref().unwrap_or(&result);
-            let main = group(
-                &self.main_bitmask.1,
-                &[(4, &all_mips), (11, &normals), (13, scene), (14, &light[0]), (21, context)],
-            );
+            let main_reading = |scene| {
+                group(
+                    &self.main_bitmask.1,
+                    &[(4, &all_mips), (11, &normals), (13, scene), (14, &light[0]), (21, context)],
+                )
+            };
+            let main = main_reading(scene);
+            let main_kept = self.kept.as_ref().map(|k| main_reading(&k.view));
             // four turns more than the occlusion's blur: one bounce from a few
             // samples is grainy, and the light has no sharp detail to keep
             let il_passes = passes + INDIRECT_EXTRA_BLUR;
@@ -1065,6 +1132,7 @@ impl Gtao {
                 .map(|low| group(&self.upsample_il.1, &[(1, depth), (4, &all_mips), (10, low), (20, &result)]));
             IndirectTargets {
                 main,
+                main_kept,
                 denoise,
                 upsample,
                 result,
@@ -1090,14 +1158,48 @@ impl Gtao {
             full,
             history: History::default(),
             accumulate: None,
+            drawn: false,
             result,
             normals,
             indirect,
         }
     }
 
+    /// Before a photo's targets are made: keeps `scene_copy`, the view's last
+    /// lit frame, and the camera it was drawn with, for the photo's indirect
+    /// light (its own scene copy holds nothing yet). The first call of a
+    /// photo counts (its tiles follow one another with no frame of the view
+    /// between them); nothing is kept unless the view's frame, drawn with
+    /// `t`, had the indirect light's targets.
+    pub(crate) fn keep_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, clip_from_world: Mat4) {
+        if self.kept.is_none() && t.drawn && t.indirect.is_some() {
+            self.kept = Some(KeptScreen {
+                view: scene_copy.clone(),
+                clip_from_world,
+            });
+        }
+    }
+
+    /// After a frame of the view: the screen kept for a photo is let go.
+    pub(crate) fn release_screen(&mut self) {
+        self.kept = None;
+    }
+
+    /// Where this frame's indirect light reads the lit colour, once a frame
+    /// before [`Gtao::write`].
+    pub(crate) fn lit(&self, t: &mut Targets, cube_face: bool) -> Lit {
+        let drawn = std::mem::replace(&mut t.drawn, true);
+        let kept = t.indirect.as_mut().and_then(|il| {
+            if drawn {
+                il.main_kept = None;
+            }
+            il.main_kept.as_ref().and(self.kept.as_ref())
+        });
+        Lit::choose(drawn, cube_face, kept.map(|k| k.clip_from_world))
+    }
+
     /// The constants of this frame (before the encoder runs): `proj` its
-    /// projection, `reproj` from [`reprojection`], `intensity` the indirect
+    /// projection, `reproj` from [`Lit::reprojection`], `intensity` the indirect
     /// light's strength, `frame` what it knows of the frames before,
     /// `normals` the view when the depth prepass draws the mesh normals,
     /// `photo` a photo tile's part of the photo (`photo_part`), `context`
@@ -1154,7 +1256,7 @@ impl Gtao {
         let il = t.indirect.as_ref().filter(|_| indirect);
         if let Some(il) = il {
             pass.set_pipeline(&self.main_bitmask.0);
-            pass.set_bind_group(0, &il.main, &[]);
+            pass.set_bind_group(0, il.main_kept.as_ref().unwrap_or(&il.main), &[]);
             dispatch(&mut pass, groups(t.size));
         }
         let denoise = match t.accumulate {
@@ -1225,6 +1327,8 @@ mod tests {
             for (w, h) in [
                 (1920, 1080),
                 (1920, 1009),
+                // maximised on a 1080p Mac, short of its menu bar and Dock
+                (1920, 928),
                 (2560, 1080),
                 (2560, 1369),
                 (2560, 1440),
@@ -1360,6 +1464,25 @@ mod tests {
         assert_eq!(h.next(frame(0, true, true)), Some((1, true)));
     }
 
+    /// #3451: a photo is drawn into new targets, whose scene copy holds
+    /// nothing yet: its bounce light is read from the view's last frame.
+    #[test]
+    fn new_targets_take_their_bounce_light_from_the_kept_frame() {
+        let view = Mat4::from_translation(glam::Vec3::X);
+        assert_eq!(Lit::choose(true, false, Some(view)), Lit::Previous, "the view, frame after frame");
+        assert_eq!(Lit::choose(true, false, None), Lit::Previous);
+        assert_eq!(
+            Lit::choose(false, false, Some(view)),
+            Lit::Kept(view),
+            "a photo, or the view's first frame after one"
+        );
+        assert_eq!(Lit::choose(false, false, None), Lit::None, "nothing drawn yet");
+        // a 360° capture's faces share their targets: the scene copy of the
+        // second holds the first, which looked elsewhere
+        assert_eq!(Lit::choose(false, true, Some(view)), Lit::None);
+        assert_eq!(Lit::choose(true, true, Some(view)), Lit::None);
+    }
+
     #[test]
     fn noise_moves_only_while_accumulating_and_history_is_read_only_when_there() {
         let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
@@ -1489,10 +1612,7 @@ mod tests {
         let cos_s = (-std::f32::consts::LOG2_10 * a * a).exp2().min(0.9);
         let cos_b = bent.dot(r);
         let open = caps(0.0, cos_s, cos_b);
-        if open <= 1e-6 {
-            return 1.0;
-        }
-        let so = caps(cos_v, cos_s, cos_b) / open;
+        let so = if open > 1e-6 { caps(cos_v, cos_s, cos_b) / open } else { 0.0 };
         1.0 + (so.clamp(0.0, 1.0).max(visibility) - 1.0) * smooth(0.01, 0.09, a)
     }
 
@@ -1528,6 +1648,32 @@ mod tests {
                 assert!((0.0..=1.0).contains(&so), "{vis} {rough} {so}");
             }
         }
+    }
+
+    /// Under something that hovers low over a floor seen along it, the bent
+    /// normal leans to the camera and the mirrored ray leaves the other
+    /// way, the whole lobe behind the bent normal's hemisphere: the
+    /// reflection is as hidden there as just before the lobe left, where it
+    /// was shown whole (a pale patch in the middle of the shade).
+    #[test]
+    fn specular_occlusion_does_not_jump_behind_the_bent_normal() {
+        let bent = glam::Vec3::Z;
+        let ray = |degrees: f32| {
+            let a = degrees.to_radians();
+            glam::Vec3::new(a.sin(), 0.0, a.cos())
+        };
+        // (at a roughness of 0.6 the lobe is 42 degrees wide: it leaves the
+        // hemisphere at 132 degrees from the bent normal)
+        for vis in [0.1, 0.35, 0.8] {
+            let before = cone_specular_occlusion(bent, vis, ray(125.0), 0.6);
+            let behind = cone_specular_occlusion(bent, vis, ray(140.0), 0.6);
+            assert!((before - vis).abs() < 1e-5, "{vis} {before}");
+            assert!((behind - vis).abs() < 1e-5, "{vis} {behind}");
+        }
+        // open surroundings keep their reflection whole, behind too
+        assert!((cone_specular_occlusion(bent, 1.0, ray(140.0), 0.6) - 1.0).abs() < 1e-5);
+        // and a mirror is left alone
+        assert!((cone_specular_occlusion(bent, 0.2, ray(140.0), 0.1) - 1.0).abs() < 1e-6);
     }
 
     /// The view depth the shader rebuilds from the projection's terms is the

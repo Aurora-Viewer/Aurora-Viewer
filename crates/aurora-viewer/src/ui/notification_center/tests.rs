@@ -456,7 +456,7 @@ fn every_scripted_window_stays_out_until_answered() {
     list.read_all();
     update(&list, &mut c, at(100.1), 30.0);
     assert_eq!(pinned(&c), windows);
-    // mouselook, then back
+    // the photo's full frame, then back
     update(&list, &mut c, Moment { hidden: true, ..at(101.0) }, 30.0);
     assert!(c.peek.is_empty());
     update(&list, &mut c, at(101.1), 30.0);
@@ -473,8 +473,8 @@ fn every_scripted_window_stays_out_until_answered() {
     assert_eq!(pinned(&c), vec![windows[0], windows[2], windows[3]]);
 }
 
-/// A scripted window that arrives while the list is open or in mouselook
-/// comes out once they end.
+/// A scripted window that arrives while the list is open or in the photo's
+/// full frame comes out once they end.
 #[test]
 fn a_scripted_window_kept_in_comes_out_afterwards() {
     for kept in [Moment { open: true, ..at(0.0) }, Moment { hidden: true, ..at(0.0) }] {
@@ -497,4 +497,123 @@ fn notification_list_closes_only_after_becoming_empty() {
     assert!(!list_emptied(false, false, Tab::ToDo));
     assert!(!list_emptied(false, true, Tab::ToDo));
     assert!(!list_emptied(true, false, Tab::History));
+}
+
+/// #4363: in mouselook what a scripted object waits an answer to stays
+/// rolled out, the permission question included, and one arriving then
+/// unrolls there and then (Alt frees the mouse to answer it); the
+/// information cards go, new ones wait under the bell.
+#[test]
+fn mouselook_keeps_only_the_scripted_windows_out() {
+    let mouselook = |now| Moment {
+        hidden: true,
+        scripts_in_view: true,
+        ..at(now)
+    };
+    let mut list = Notifications::default();
+    let mut c = CenterUi::default();
+    let early = info(&mut list, "Lune paid you L$50");
+    update(&list, &mut c, at(0.0), 30.0);
+    assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![early]);
+    // entering mouselook: the information goes, the windows arriving come
+    // out
+    let windows = scripted_windows(&mut list);
+    let later = info(&mut list, "Orion paid you L$10");
+    update(&list, &mut c, mouselook(1.0), 30.0);
+    assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), windows);
+    assert!(c.peek.iter().all(|p| p.pinned));
+    // long after: still out, the information never unrolled
+    update(&list, &mut c, mouselook(SHOW_ANSWER * 5.0), 30.0);
+    assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), windows);
+    assert!(!c.peek.iter().any(|p| p.id == later));
+    // do not disturb on top: only the script menu (the text box) stays
+    update(
+        &list,
+        &mut c,
+        Moment {
+            dnd: true,
+            ..mouselook(SHOW_ANSWER * 5.0 + 1.0)
+        },
+        30.0,
+    );
+    assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), vec![windows[0]]);
+    // the photo's full frame: nothing
+    update(
+        &list,
+        &mut c,
+        Moment {
+            hidden: true,
+            ..at(SHOW_ANSWER * 6.0)
+        },
+        30.0,
+    );
+    assert!(c.peek.is_empty());
+    // back in mouselook: all of them out again
+    update(&list, &mut c, mouselook(SHOW_ANSWER * 6.0 + 0.1), 30.0);
+    assert_eq!(c.peek.iter().map(|p| p.id).collect::<Vec<_>>(), windows);
+}
+
+/// #4363: the cards unroll under the bell the bars drew, or under the top
+/// right corner while none was drawn (a session started in mouselook).
+#[test]
+fn the_cards_have_an_anchor_before_the_bell_is_drawn() {
+    use egui::{Pos2, Rect, Vec2};
+    let screen = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let bell = Rect::from_min_size(Pos2::new(900.0, 10.0), Vec2::splat(28.0));
+    assert_eq!(bell_anchor(Some(bell), screen), bell);
+    let corner = bell_anchor(None, screen);
+    assert!(screen.contains_rect(corner));
+    assert_eq!(corner.right(), 1272.0);
+    assert_eq!(corner.top(), 8.0);
+    assert!(corner.bottom() < 60.0, "{corner:?}");
+}
+
+#[test]
+fn the_center_widens_to_the_left_up_to_the_screen_and_never_narrows() {
+    let screen = Rangef::new(0.0, 1920.0);
+    let base = Rangef::new(1500.0, 1860.0);
+    // the default (0), a narrower or a non-finite wish: the column itself
+    for wanted in [0.0, -5.0, 200.0, 360.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+        assert_eq!(widened(base, wanted, screen, 6.0), base, "{wanted}");
+    }
+    // wider: its right edge stays under the bell
+    assert_eq!(widened(base, 520.0, screen, 6.0), Rangef::new(1340.0, 1860.0));
+    // wider than the screen: the screen less its insets
+    assert_eq!(widened(base, 5000.0, screen, 6.0), Rangef::new(6.0, 1914.0));
+    // the bell near the left side: out of room there, it grows to the right
+    let left = Rangef::new(10.0, 370.0);
+    assert_eq!(widened(left, 500.0, screen, 6.0), Rangef::new(6.0, 506.0));
+    // a window narrower than the column keeps the column
+    assert_eq!(widened(base, 900.0, Rangef::new(1400.0, 1700.0), 6.0), base);
+}
+
+#[test]
+fn a_drag_of_the_grip_widens_and_back_to_the_default_saves_zero() {
+    // to the left widens, to the right narrows
+    assert_eq!(dragged_width(360.0, -40.0, 360.0), 400.0);
+    assert_eq!(dragged_width(500.0, 60.0, 360.0), 440.0);
+    // back to the default width or past it: the default again (0), which
+    // follows the islands if they change
+    assert_eq!(dragged_width(400.0, 40.0, 360.0), 0.0);
+    assert_eq!(dragged_width(400.0, 90.0, 360.0), 0.0);
+    assert_eq!(dragged_width(400.0, f32::NAN, 360.0), 0.0);
+    assert_eq!(dragged_width(f32::INFINITY, -1.0, 360.0), 0.0);
+}
+
+#[test]
+fn a_broken_saved_center_width_comes_back_to_the_default() {
+    for bad in [f32::NAN, f32::INFINITY, -20.0] {
+        let s = crate::settings::Settings {
+            notification_width: bad,
+            ..Default::default()
+        }
+        .sanitized();
+        assert_eq!(s.notification_width, 0.0, "{bad}");
+    }
+    let s = crate::settings::Settings {
+        notification_width: 540.0,
+        ..Default::default()
+    }
+    .sanitized();
+    assert_eq!(s.notification_width, 540.0);
 }

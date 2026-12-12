@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llpanelmaininventory.cpp, newview/llpanelmaininventory.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Firestorm inventory view menu and finder options, presented with Aurora widgets.
 use super::view::{Age, Creator, Filters, InventoryPreferences, Links, SearchField, types};
 use super::{Inventory, InventoryUi, Palette};
@@ -191,7 +202,7 @@ pub fn toolbar(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, prefs: &mut
 /// Each tab starts with its own saved finder defaults.
 pub fn init_filters(st: &mut InventoryUi, prefs: &InventoryPreferences) {
     if !st.filters_initialized {
-        st.filters.clone_from(prefs.filters_for(st.tab));
+        st.filters = prefs.start_filters(st.tab);
         st.advanced = st.filters.smart.is_some();
         st.filters_initialized = true;
     }
@@ -202,7 +213,7 @@ fn filter_actions(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
         ui,
         p,
         aurora_i18n::tr!("ui-inventory-controls-filters"),
-        st.filters_open || st.filters.active(),
+        st.filters_open || st.filters.active_in(st.tab),
     )
     .clicked()
     {
@@ -325,12 +336,14 @@ fn advanced_search(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi) {
     });
 }
 
-/// The filter field and its clear action: a search, the filters, or the
-/// mode listing an item's links. Returns the field.
+/// The filter field and its clear action: the text typed, the mode listing
+/// an item's links, or the filters when nothing is typed. Returns the field.
 pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: &str, width: f32) -> egui::Response {
-    let clear_shown = !st.search.is_empty() || st.filters.active() || st.links_filter.is_some();
+    let clear_shown = !st.search.is_empty() || st.filters.active_in(st.tab) || st.links_filter.is_some();
     let tip = if st.links_filter.is_some() {
         aurora_i18n::tr!("ui-inventory-controls-exit-linked-mode")
+    } else if st.search.is_empty() {
+        aurora_i18n::tr!("ui-inventory-controls-clear-filters")
     } else {
         aurora_i18n::tr!("common-clear")
     };
@@ -341,19 +354,7 @@ pub fn search_input(ui: &mut egui::Ui, p: &Palette, st: &mut InventoryUi, hint: 
     }
     super::clipboard::demo_search(&field, st);
     if cleared {
-        if st.links_filter.take().is_some() {
-            st.restore_saved_filters();
-        } else {
-            st.search.clear();
-            st.filters = Filters::default();
-            st.saved_filters = None;
-            if st.advanced {
-                // Clearing empties the rules; the window stays in advanced mode.
-                st.filters.smart = Some(Default::default());
-                st.active_smart = None;
-                st.similar = false;
-            }
-        }
+        st.clear_search_field();
     }
     field
 }
@@ -553,7 +554,8 @@ pub fn dialogs(ctx: &egui::Context, p: &Palette, st: &mut InventoryUi, prefs: &m
                 ui.add_space(7.0);
                 ui.horizontal(|ui| {
                     if flat_button(ui, p, aurora_i18n::tr!("common-reset")).clicked() {
-                        *f = Filters::default();
+                        // this tab's own defaults (the Worn tab leaves links out)
+                        *f = Filters::for_tab(st.tab);
                     }
                     // Recent keeps its filters on its own (`remember_recent_filters`).
                     if st.tab != super::RECENT_TAB

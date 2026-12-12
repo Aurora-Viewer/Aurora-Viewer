@@ -1,3 +1,51 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fschathistory.cpp, newview/fschathistory.h,
+//   newview/fsfloaterim.cpp, newview/fsfloaterim.h,
+//   newview/fsfloaterimcontainer.cpp, newview/fsfloaterimcontainer.h,
+//   llcharacter/llanimationstates.cpp, newview/llavataractions.cpp,
+//   newview/llavataractions.h, newview/llchathistory.cpp,
+//   newview/llchathistory.h, llui/llconsole.cpp, llui/llconsole.h,
+//   llui/llfloater.cpp, llui/llfloater.h, newview/llfloaterimnearbychat.cpp,
+//   newview/llfloaterimnearbychat.h, newview/llfloaterimnearbychathandler.cpp,
+//   newview/llfloaterimnearbychathandler.h, llui/llfloaterreg.cpp,
+//   llui/llfloaterreg.h, newview/llgesturemgr.cpp, newview/llgesturemgr.h,
+//   newview/llimprocessing.cpp, llui/llmultifloater.cpp,
+//   llui/llmultifloater.h, llui/lltabcontainer.cpp, llui/lltabcontainer.h,
+//   llui/lltextbase.cpp, llui/lltextbase.h, llui/lltexteditor.cpp,
+//   llui/lltexteditor.h, newview/lltoastnotifypanel.cpp,
+//   newview/lltoastnotifypanel.h, llui/llurlentry.cpp, llui/llurlregistry.cpp,
+//   llui/llurlregistry.h, newview/llviewerchat.cpp, newview/llviewerchat.h,
+//   newview/llviewerinput.cpp, newview/llviewermessage.cpp,
+//   newview/llviewerwindow.cpp, newview/llviewerwindow.h
+//     Copyright (C) 2009-2018, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/fscommon.cpp, newview/fscommon.h,
+//   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
+//     Copyright (c) 2012 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/fsfloaternearbychat.cpp, newview/fsfloaternearbychat.h,
+//   newview/fsnearbychatcontrol.cpp, newview/fsnearbychatcontrol.h,
+//   newview/fsnearbychathub.cpp
+//     Copyright (C) 2010, Linden Research, Inc.
+//     Copyright (C) 2012, Zi Ree @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsmoneytracker.cpp, newview/fsmoneytracker.h
+//     Copyright (c) 2011 Arrehn Oberlander
+//     Copyright (c) 2015 Ansariel Hiller
+//     originally LGPL 2.1 only
+//   newview/rlvcommon.cpp, newview/rlvcommon.h
+//     Copyright (c) 2009-2020, Kitty Barnett
+//     originally LGPL 2.1
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Local chat window (nearby chat + instant messages).
 
 mod action_marker;
@@ -261,6 +309,10 @@ pub struct ChatUi {
     /// Emotes join their sender's group in the Aurora style
     /// (Preferences › Chat, off), given every frame by the app.
     pub group_emotes: bool,
+    /// The message lines leave out the username beside the display name
+    /// (Preferences › Chat's switch turned off), given every frame by the
+    /// app; a conversation's top bar does not read it.
+    pub hide_usernames: bool,
     /// The nearby chat's field shows its channel selector (Preferences ›
     /// Chat, off by default), given every frame by the app.
     pub show_channel: bool,
@@ -277,6 +329,9 @@ pub struct ChatUi {
     /// The entries of conversations with news flash (Preferences › Chat),
     /// given every frame by the app; and where each flash stands.
     pub flash_unread: bool,
+    /// How the column marks an unread conversation (Preferences › Chat),
+    /// given every frame by the app.
+    pub unread_mark: crate::settings::UnreadMark,
     flashes: flash::Flashes,
     /// The Conversations button's flash and the minimized bar's pulse,
     /// started by the app (Preferences › Chat).
@@ -1118,6 +1173,48 @@ pub fn parse_channel(text: &str) -> (i32, String) {
     (0, text.to_owned())
 }
 
+/// The nearby chat's chat-type triggers (sChatTypeTriggers), in the
+/// Second Life viewer's and Firestorm's order.
+const CHAT_TYPE_TRIGGERS: [(&str, ChatType); 2] = [("/whisper", ChatType::Whisper), ("/shout", ChatType::Shout)];
+
+/// "/whisper" or "/shout" at the start of a nearby chat line: the trigger
+/// (and one space after it) leaves the line, and the line takes its volume
+/// when it was going out at normal volume; a whisper or a shout chosen
+/// otherwise (the volume menu, a send key) keeps its volume. Matched without
+/// case and as a plain prefix, like the source: "/SHOUT hi" shouts "hi".
+/// Port of FSNearbyChat::processChatTypeTriggers (Firestorm,
+/// indra/newview/fsnearbychathub.cpp, originally LGPL 2.1); Firestorm's
+/// copy of LLFloaterIMNearbyChat::processChatTypeTriggers
+/// (indra/newview/llfloaterimnearbychat.cpp, from the Second Life viewer)
+/// has the same rule.
+pub fn chat_type_trigger(text: &mut String, chat_type: ChatType) -> ChatType {
+    let start = text.len() - text.trim_start().len();
+    for (trigger, volume) in CHAT_TYPE_TRIGGERS {
+        let end = start + trigger.len();
+        if !text.get(start..end).is_some_and(|head| head.eq_ignore_ascii_case(trigger)) {
+            continue;
+        }
+        let cut = end + usize::from(text[end..].starts_with(' '));
+        text.replace_range(..cut, "");
+        return if chat_type == ChatType::Normal { volume } else { chat_type };
+    }
+    chat_type
+}
+
+/// The chat-type trigger a "/" line typed in the nearby chat completes to,
+/// when no gesture completes it: the whole trigger and a space, the caret
+/// after it (FSNearbyChat::handleChatBarKeystroke and
+/// LLFloaterIMNearbyChat::onChatBoxKeystroke, matchChatTypeTrigger).
+pub fn complete_chat_type_trigger(prefix: &str) -> Option<&'static str> {
+    if prefix.len() < 2 {
+        return None;
+    }
+    CHAT_TYPE_TRIGGERS
+        .iter()
+        .map(|(trigger, _)| *trigger)
+        .find(|trigger| trigger.get(..prefix.len()).is_some_and(|head| head.eq_ignore_ascii_case(prefix)))
+}
+
 /// A MU* pose as an emote, when ":" stands for "/me" (AllowMUpose):
 /// ":waves" becomes "/me waves" and ":'s here" "/me's here". A line of three
 /// bytes or less, or a colon followed by a digit, a punctuation mark or a
@@ -1179,19 +1276,30 @@ impl LineRewrite {
 /// llgesturemgr.cpp), then the channel is read from the text really sent
 /// (FSNearbyChat::sendChatFromViewer → stripChannelNumber, fsnearbychathub.cpp,
 /// llfloaterimnearbychat.cpp). A replacement opening with "/1" therefore speaks
-/// on channel 1 (#1916). The gesture id is returned to be played, as
-/// triggerAndReviseString does.
-pub fn prepare_local_line(manager: &mut crate::gestures::Manager, text: &str, rewrite: LineRewrite) -> (i32, String, Option<uuid::Uuid>) {
+/// on channel 1 (#1916). The "/whisper" and "/shout" triggers are read
+/// between the two ([`chat_type_trigger`], FSNearbyChat::sendChat), so a
+/// gesture may say them and "/shout /5 hi" shouts on channel 5. The gesture
+/// id is returned to be played, as triggerAndReviseString does.
+pub fn prepare_local_line(
+    manager: &mut crate::gestures::Manager,
+    text: &str,
+    rewrite: LineRewrite,
+    chat_type: ChatType,
+) -> (i32, String, ChatType, Option<uuid::Uuid>) {
     let mut text = text.to_owned();
     rewrite.apply(&mut text);
-    let (revised, gesture) = manager.revise(&text);
+    let (mut revised, gesture) = manager.revise(&text);
+    let chat_type = chat_type_trigger(&mut revised, chat_type);
     let (channel, message) = parse_channel(&revised);
-    (channel, message, gesture)
+    (channel, message, chat_type, gesture)
 }
 
 fn color_for(kind: ChatKind, p: &Palette) -> Color32 {
     match kind {
-        ChatKind::Own(_) => p.violet_pale,
+        // Preferences › Messages › My messages, as in the Classic style
+        // (`colors::chat_color`; Firestorm's UserChatColor), not the
+        // interface accent, which a red one turned into an error's (#6124)
+        ChatKind::Own(_) => super::colors::own_chat_color(),
         ChatKind::Local(_) => p.ink,
         // a script error in red in the cards and the islands too (#1263)
         ChatKind::Object(ChatType::Debug) => super::colors::script_error_color(),
@@ -1214,12 +1322,12 @@ fn message_emphasis(kind: ChatKind, italics: bool) -> super::fonts::TextEmphasis
 /// An emote takes the colour of its sender's other lines, keyword included:
 /// LLViewerChat::getChatColor (indra/newview/llviewerchat.cpp) has no colour
 /// of its own for `/me`, only the italics (`message_emphasis`).
+/// A keyword wins over a contact set's colour (`keyword_or_contact_color`);
+/// a history line keeps its tone unless its contact set colours it.
 fn message_color(line: &crate::world::ChatLine, p: &Palette, world: &World) -> Color32 {
-    if let Some(color) = super::colors::contact_chat_color(line, world) {
-        return color;
-    }
-    history_tone(p, line.origin)
-        .or_else(|| super::colors::keyword_color(line))
+    let tone = history_tone(p, line.origin);
+    super::colors::keyword_or_contact_color_toned(line, world, tone.is_some())
+        .or(tone)
         .unwrap_or_else(|| match line.kind.volume() {
             Some(ChatType::Whisper) => p.muted,
             Some(ChatType::Shout) => p.ink,
@@ -1461,12 +1569,32 @@ pub(crate) fn text_with_links(
     size: f32,
     color: Color32,
 ) {
+    text_with_links_emoji(ui, p, world, scope, text, names, size, color, None);
+}
+
+/// The same link dispatch, with color emoji in the script's ordinary text.
+pub(crate) fn text_with_links_emoji(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    world: &World,
+    scope: TextScope,
+    text: &str,
+    names: &[crate::world::notifications::NameLink],
+    size: f32,
+    color: Color32,
+    mut emoji: Option<&mut super::emoji::Emoji>,
+) {
     // the names of its links, and what is rewritten of its labels
     let (scope, wording) = (scope.names, scope);
     let segs = segments(text);
-    let plain = |ui: &mut egui::Ui, t: &str| {
+    let color_emoji = emoji.is_some();
+    let mut plain = |ui: &mut egui::Ui, t: &str| {
         if !t.is_empty() {
-            super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
+            if let Some(emoji) = emoji.as_deref_mut() {
+                super::notifications::text::show_emoji(ui, p, emoji, t, names, size, color, scope);
+            } else {
+                super::notifications::text::show(ui, p, t, names, size, color, false, true, scope);
+            }
         }
     };
     if segs.iter().all(|s| matches!(s, Seg::Text(_))) {
@@ -1475,7 +1603,7 @@ pub(crate) fn text_with_links(
     }
     let k = super::colors::get();
     let mut wanted = HashSet::new();
-    super::emoji::text_rows(ui, size, |ui| {
+    let draw = |ui: &mut egui::Ui| {
         for s in segs {
             match s {
                 Seg::Text(t) => plain(ui, t),
@@ -1554,7 +1682,12 @@ pub(crate) fn text_with_links(
                 }
             }
         }
-    });
+    };
+    if color_emoji {
+        super::emoji::text_rows_continued(ui, size, draw);
+    } else {
+        super::emoji::text_rows(ui, size, draw);
+    }
     app_links::want_agents(wanted);
 }
 
@@ -1661,21 +1794,20 @@ fn line_job(
     };
     let body_only = matches!(look, JobLook::Body);
     let compact = matches!(look, JobLook::Compact);
-    // a line that holds a keyword takes its colour, name included
+    // a line that holds a keyword takes its colour, name included unless
+    // its contact set colours names (`contact_sender_color` below)
     let col = if body_only {
         message_color(line, p, world)
     } else {
-        super::colors::contact_chat_color(line, world)
-            .or_else(|| super::colors::keyword_color(line))
-            .unwrap_or_else(|| {
-                if compact {
-                    object_row::text_color(line, p)
-                } else if line.kind.volume() == Some(ChatType::Whisper) {
-                    p.muted
-                } else {
-                    color_for(line.kind, p)
-                }
-            })
+        super::colors::keyword_or_contact_color(line, world).unwrap_or_else(|| {
+            if compact {
+                object_row::text_color(line, p)
+            } else if line.kind.volume() == Some(ChatType::Whisper) {
+                p.muted
+            } else {
+                color_for(line.kind, p)
+            }
+        })
     };
     let mut job = egui::text::LayoutJob::default();
     let small = egui::TextFormat {
@@ -1747,9 +1879,10 @@ fn line_job(
         let who = who.filter(|_| pill.is_none() && !body_only);
         let lead = if who.is_some() { pic_side(size) + 4.0 } else { 0.0 };
         sender = who.map(|w| (job.text.chars().count(), w));
+        let from = overlay_name(world, line);
         let start = job.text.chars().count();
-        name = Some(start..start + line.from.chars().count());
-        job.append(&line.from, lead, name_fmt.clone());
+        name = Some(start..start + from.chars().count());
+        job.append(&from, lead, name_fmt.clone());
         job.append(after, 0.0, name_fmt);
     }
     let mut links = Vec::new();
@@ -2901,13 +3034,25 @@ fn web_link(ui: &mut egui::Ui, p: &Palette, url: &str, text: &str, size: f32, em
     let k = super::colors::get();
     link_badge(ui, p, url, size);
     let behind = select::atom_begin(ui);
-    let r = ui.add(egui::Link::new(emphasis.rich_text(
-        ui.ctx(),
-        text,
-        size,
-        super::colors::text(k.chat_urls),
-    )));
-    select::atom_end(ui, behind, text, r.rect);
+    // `egui::Link` (widgets/hyperlink.rs, egui 0.37), laid out by
+    // `select::wrapping_label`: a link that wraps is known row by row, for
+    // its selection and for the clicks of what stands before it on its
+    // first row (a compact row's name, #3137)
+    let label = emphasis.rich_text(ui.ctx(), text, size, super::colors::text(k.chat_urls));
+    let (origin, galley, r) = select::wrapping_label(ui, label.into(), ui.wrap_mode(), egui::Sense::click());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), text));
+    if ui.is_rect_visible(r.rect) {
+        let color = ui.visuals().hyperlink_color;
+        let underline = if r.hovered() || r.has_focus() {
+            egui::Stroke::new(ui.style().interact(&r).fg_stroke.width, color)
+        } else {
+            egui::Stroke::NONE
+        };
+        ui.painter()
+            .add(egui::epaint::TextShape::new(origin, galley.clone(), color).with_underline(underline));
+    }
+    select::atom_end_rows(ui, behind, text, select::row_rects(&galley, origin));
+    let r = r.on_hover_cursor(egui::CursorIcon::PointingHand);
     if r.on_hover_text(url).clicked() {
         open_web_link(ui.ctx(), url);
     }
@@ -3151,13 +3296,44 @@ fn cached_chat_sender<'a>(world: &'a World, line: &crate::world::ChatLine) -> Op
     cached_line_sender(world, line)
 }
 
+/// The sender's name a line over the world shows: a resident's complete
+/// name without the username while Preferences › Chat hides it
+/// (`World::chat_name`); an object's name as it came.
+pub(super) fn overlay_name<'a>(world: &World, line: &'a crate::world::ChatLine) -> std::borrow::Cow<'a, str> {
+    match line.kind {
+        ChatKind::Object(_) | ChatKind::ObjectIm => std::borrow::Cow::Borrowed(&line.from),
+        _ => world.chat_name(if line.kind.is_own() { &world.agent_id } else { &line.source }, &line.from),
+    }
+}
+
+/// `AURORA_CHAT_USERNAMES=0|1`: Preferences › Chat's username switch for
+/// this launch only, for captures; the settings file is never changed.
+pub(crate) fn usernames_override() -> Option<bool> {
+    static OVERRIDE: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
+    *OVERRIDE.get_or_init(|| match std::env::var("AURORA_CHAT_USERNAMES").ok()?.trim() {
+        "0" => Some(false),
+        "1" => Some(true),
+        _ => None,
+    })
+}
+
+/// Whether the message headers leave the username out
+/// (`ChatUi::hide_usernames`), from Preferences › Chat's switch and the
+/// launch's `AURORA_CHAT_USERNAMES`.
+pub(crate) fn hides_usernames(show_setting: bool) -> bool {
+    !usernames_override().unwrap_or(show_setting)
+}
+
 /// Visible header label in Aurora, Compact and Bubbles. Preserve the text
-/// of emotes, saved transcripts and names frozen under RLVa.
-fn chat_header_name(world: &World, line: &crate::world::ChatLine, name: &str) -> String {
+/// of emotes, saved transcripts and names frozen under RLVa. `usernames`
+/// is Preferences › Chat's switch: off, the display name stands alone.
+fn chat_header_name(world: &World, line: &crate::world::ChatLine, name: &str, usernames: bool) -> String {
     if let Some(alias) = conversation_options::you(&conversation_options::current(), line) {
         return alias.to_owned();
     }
-    if let Some(username) = cached_chat_sender(world, line).and_then(|n| n.chat_username(&world.social.avatar_names.options))
+    if let Some(username) = cached_chat_sender(world, line)
+        .filter(|_| usernames)
+        .and_then(|n| n.chat_username(&world.social.avatar_names.options))
         && !username.is_empty()
         && !username.eq_ignore_ascii_case(name)
     {
@@ -3207,9 +3383,10 @@ fn shown_text(world: &World, scope: NameScope, line: &crate::world::ChatLine, na
         .collect()
 }
 
-/// What a copied line starts with when it is taken from its start, as
-/// Firestorm's transcript lines: "[12:34] Name: " ("[12:34] " for an emote
-/// or a notice, whose text says who).
+/// What a line starts with in a transcript copy (Ctrl+A, or "Copy the
+/// message" with nothing selected), as Firestorm's transcript lines:
+/// "[12:34] Name: " ("[12:34] " for an emote or a notice, whose text says
+/// who). A drag never takes it (#5416).
 fn copy_prefix(line: &crate::world::ChatLine, name: &str) -> String {
     let time = if line.time == std::time::UNIX_EPOCH {
         String::new()
@@ -3420,7 +3597,7 @@ fn select_lines(
     // triple-click block of LLTextBase::handleMouseDown
     // (indra/llui/lltextbase.cpp) selects the logical line in the Legacy
     // Viewer's transcript (FSChatHistory, an LLTextEditor); it is copied as a
-    // drag over it, the first paragraph with the "[time] Name: " prefix
+    // drag over it: its text alone, never the "[time] Name: " prefix (#5416)
     if content.triple_clicked()
         && let Some(pos) = content.interact_pointer_pos().filter(|p| area.contains(*p))
         && let Some((seq, range, text)) = select::paragraph_at(drawn, pos)
@@ -3586,6 +3763,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         plain_history: false,
         compact_automated: st.compact_automated,
         compact_notices: object_row::compact_notices(st.compact_automated, st.compact_im_notices, st.selected.is_none()),
+        usernames: !st.hide_usernames,
         menu: Some(menu),
         bubbles: match rows {
             Rows::Classic(style) => style,
@@ -3601,6 +3779,8 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
     // the lines' id, once they are drawn (`keep_lines_focus`)
     let mut lines_id = None;
     let area = super::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), ("conv", st.selected));
+    // our own live line brings the end back; others stay put (#5590)
+    let mut follow_own = false;
     let out = area
         .stick_to_bottom(!paused)
         // the view moves the offset before this frame's wheel (`View::show`)
@@ -3612,6 +3792,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
             let Some(lines) = lines else {
                 return;
             };
+            follow_own = view.note_own_send(lines, clock, !ui.is_sizing_pass());
             let width = (ui.available_width() * 2.0).round() / 2.0;
             let clearing_filter = view.is_filtered() && filter.is_empty();
             view.set_group_emotes(st.group_emotes);
@@ -3742,7 +3923,7 @@ fn conversation_lines(ui: &mut egui::Ui, p: &Palette, l: Lines, st: &mut ChatUi,
         })
     });
     let latest_id = ui.scope_id().with(("latest", st.selected));
-    if resume || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
+    if resume || follow_own || (!st.hide_latest && !ui.is_sizing_pass() && latest::show(ui, p, latest_id, out.inner_rect, arrived)) {
         // past the end: the scroll area stops there and sticks to it again
         offset.y = out.content_size.y;
         store = true;
@@ -3783,6 +3964,9 @@ pub(crate) struct LineEnv<'a> {
     /// The viewer's notices on that row too, with their topic's icon
     /// (`object_row::compact_notices`).
     pub compact_notices: bool,
+    /// The username beside the display name in the message headers
+    /// (`chat_header_name`, Preferences › Chat).
+    pub usernames: bool,
     /// A transcript-owned popup; None for nearby-chat toasts and fixtures.
     pub menu: Option<egui::Id>,
     /// The lines as bubbles (`bubbles.rs`), with the sender's name opening
@@ -3888,7 +4072,10 @@ pub(crate) fn draw_line(ui: &mut egui::Ui, env: &mut LineEnv, line: &crate::worl
         // Legacy Viewer's history header shows no user name either
         // (FSChatHistoryHeader::setup cuts " (username)" from a
         // CHAT_STYLE_HISTORY line's name, fschathistory.cpp).
-        let username = cached.filter(|_| !logged).and_then(|n| n.chat_username(&names.options));
+        // Preferences › Chat can leave the username out of live headers too.
+        let username = cached
+            .filter(|_| !logged && env.usernames)
+            .and_then(|n| n.chat_username(&names.options));
         egui::Frame::new()
             .fill(p.raised.gamma_multiply(0.55))
             .corner_radius(ui.visuals().window_corner_radius)
@@ -4279,7 +4466,14 @@ pub fn show(
     open: &mut bool,
 ) -> Vec<ConvAction> {
     let enlarged = st.previews.enlarged();
-    st.previews.lightbox_keys(ctx);
+    // outside, the window's own keys close the picture (in its body, below);
+    // its Ctrl+W comes back here as the window's close key, for the picture
+    // before the window
+    if super::widgets::floater_outside(ctx, egui::Id::unique("conversations")) {
+        st.previews.lightbox_close_key_outside(ctx);
+    } else {
+        st.previews.lightbox_keys(ctx);
+    }
     st.reorder.begin(ctx, world);
     // what the thumbnails' menus asked, drawn with the bars before
     let mut actions = std::mem::take(&mut st.thumbnails.actions);
@@ -4416,6 +4610,14 @@ pub fn show(
     let image_bounds = floater.show(ctx, p, open, |ui| {
         let focus_before = focus_before_body(ui);
         let bounds = ui.available_rect_before_wrap().intersect(ui.clip_rect());
+        // In its window outside the viewer's, the enlarged picture is drawn
+        // and closed there: drawn by the viewer's pass, it showed in the
+        // viewer's window (behind a game in gaming mode) while the body
+        // below stayed disabled, grey and deaf (#5034).
+        let outside = ui.ctx().viewport_id() != egui::ViewportId::ROOT;
+        if outside {
+            st.previews.lightbox_keys(ui.ctx());
+        }
         if enlarged {
             ui.disable();
         }
@@ -4438,7 +4640,10 @@ pub fn show(
             if !st.contacts && !minimized {
                 press_focuses_field(ui, focus_before, egui::Id::unique(("conv_input", st.selected)));
             }
-            return bounds;
+            if outside {
+                st.previews.lightbox(ui.ctx(), p, Some(bounds));
+            }
+            return (bounds, outside);
         }
         let h = (ui.available_height() - 6.0).max(140.0);
         ui.horizontal_top(|ui| {
@@ -4588,10 +4793,17 @@ pub fn show(
         if !st.contacts && !minimized {
             press_focuses_field(ui, focus_before, egui::Id::unique(("conv_input", st.selected)));
         }
-        bounds
+        if outside {
+            st.previews.lightbox(ui.ctx(), p, Some(bounds));
+        }
+        (bounds, outside)
     });
     docking::target(ctx, *open && !minimized && image_bounds.is_some());
-    st.previews.lightbox(ctx, p, image_bounds.filter(|_| *open));
+    // (drawn outside above; closed when the window was not drawn)
+    if !image_bounds.is_some_and(|(_, outside)| outside) {
+        st.previews
+            .lightbox(ctx, p, image_bounds.map(|(bounds, _)| bounds).filter(|_| *open));
+    }
     if tear_off {
         actions.push(ConvAction::Contacts(super::contacts::ContactsAction::ToggleTornOff));
     }
@@ -4811,11 +5023,28 @@ fn classic_pane(
         .horizontal(|ui| {
             // the edges of the lines above, half the theme's spacing between
             ui.spacing_mut().item_spacing.x *= 0.5;
+            // the recent emojis' arrow, before the emoji button
+            // (`emoji::recent`): up shows the row, down hides it; none when
+            // Preferences › Chat chooses the right click or neither
+            if st.recent_emojis.arrow_shown() {
+                let (arrow, tip) = st.recent_emojis.arrow();
+                if tool_resp(ui, p, icons, arrow, false).on_hover_text(tip).clicked() {
+                    st.recent_emojis.ask_toggle();
+                    st.conv_focus_request = true;
+                }
+            }
             let b = tool_resp(ui, p, icons, "mood-smile-filled", st.emoji_open);
             emoji_btn = Some(b.rect);
-            if b.on_hover_text(aurora_i18n::tr!("ui-chat-emoji")).clicked() {
+            let b = b.on_hover_text(st.recent_emojis.emoji_tip());
+            if b.clicked() {
                 st.emoji_open = !st.emoji_open;
                 st.gif_open = false;
+            }
+            // its right click turns the recent emojis' row when Preferences
+            // › Chat chooses it over the arrow
+            if b.secondary_clicked() && st.recent_emojis.right_click_toggles() {
+                st.recent_emojis.ask_toggle();
+                st.conv_focus_request = true;
             }
             // shown once a key is entered (Preferences › Chat › GIFs)
             if st.gifs.usable() {
@@ -4902,7 +5131,11 @@ fn classic_pane(
                         st.recent_emojis.toggle_favorite(c);
                     }
                     if let Some(c) = picked.chosen {
-                        draft.push(c);
+                        // at the caret, which follows it, as a recent
+                        // emoji's click: pushed at the end with the caret
+                        // left where it was, what was typed next went
+                        // before the emoji
+                        super::emoji::recent::place(ui.ctx(), conv_input, &mut draft, c);
                         close = !ui.input(|i| i.modifiers.shift);
                     }
                     close |= picked.escape;
@@ -4959,12 +5192,8 @@ fn classic_pane(
             st.input_history.entry(st.selected).or_default().record(conv_input, &draft);
             match st.selected {
                 None => {
-                    let (channel, message) = channel::resolve(&text, st.selector_channel());
-                    actions.push(ConvAction::Local(OutgoingChat {
-                        message,
-                        channel,
-                        chat_type: send.chat_type(ChatType::Normal),
-                    }));
+                    let chat_type = send.chat_type(ChatType::Normal);
+                    actions.push(ConvAction::Local(channel::resolve(&text, st.selector_channel(), chat_type)));
                 }
                 Some(to) => actions.push(ConvAction::Im { to, text }),
             }
@@ -5167,15 +5396,19 @@ impl Held {
     /// vertical offset of the area's anchor. The clip reaches a screen
     /// lower: in the frame a line arrives, the lines are laid out below the
     /// bar before they are moved up, and egui paints nothing of a card or a
-    /// label laid out wholly outside the clip.
-    fn new(ui: &mut egui::Ui, lift: f32) -> Self {
+    /// label laid out wholly outside the clip. It starts at `ceiling`: the
+    /// oldest lines of a stack higher than its room are cut there, and
+    /// never leave the screen nor go under the top bar.
+    fn new(ui: &mut egui::Ui, lift: f32, ceiling: f32) -> Self {
         let clip = ui.clip_rect();
-        ui.set_clip_rect(clip.with_max_y(clip.bottom() + ui.ctx().content_rect().height()));
-        let layer = ui.layer_id();
+        ui.set_clip_rect(
+            clip.with_min_y(clip.top().max(ceiling))
+                .with_max_y(clip.bottom() + ui.ctx().content_rect().height()),
+        );
         Self {
             room: ui.ctx().content_rect().bottom(),
             lift,
-            start: ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0)),
+            start: painted(ui),
         }
     }
 
@@ -5190,19 +5423,9 @@ impl Held {
             .round_to_pixels(ui.pixels_per_point())
             .round_ui();
         let shift = egui::vec2(0.0, top - ui.max_rect().top());
-        if shift.y != 0.0 {
-            let moved = egui::emath::TSTransform::from_translation(shift);
-            let layer = ui.layer_id();
-            ui.ctx().graphics_mut(|g| {
-                let list = g.entry(layer);
-                for i in self.start..list.next_idx().0 {
-                    // the shapes alone: the clip stays the area's, the
-                    // screen's (moved too, it could cut off a line that just
-                    // arrived)
-                    list.mutate_shape(egui::layers::ShapeIdx(i), |s| s.shape.transform(moved));
-                }
-            });
-        }
+        // the shapes alone: the clip stays the area's, the screen's (moved
+        // too, it could cut off a line that just arrived)
+        move_painted(ui, self.start, shift);
         shift
     }
 
@@ -5222,6 +5445,236 @@ impl Held {
     }
 }
 
+/// The lines hung under the chat bar: their top stays under it, and when
+/// they reach `limit` (the bottom bar) the oldest go under the chat bar's
+/// edge, cut there, so that the newest stay in sight. No frame to make up
+/// for as `Held` does: an area placed by its top lays its lines out from
+/// there in the frame it draws them.
+struct Hung {
+    limit: f32,
+    start: usize,
+}
+
+impl Hung {
+    /// Before the lines; `top` is where they start. The clip starts there
+    /// and reaches lower than the screen: the lines over `limit` are laid
+    /// out there before they are moved up.
+    fn new(ui: &mut egui::Ui, top: f32, limit: f32) -> Self {
+        let clip = ui.clip_rect();
+        let lower = clip.bottom() + ui.ctx().content_rect().height() * 2.0;
+        ui.set_clip_rect(egui::Rect::from_min_max(
+            egui::pos2(clip.left(), top),
+            egui::pos2(clip.right(), lower),
+        ));
+        Self { limit, start: painted(ui) }
+    }
+
+    /// After the lines: moves what they painted up by what passes `limit`,
+    /// and returns the move, for the click areas laid over them.
+    fn settle(self, ui: &egui::Ui) -> egui::Vec2 {
+        use egui::emath::GuiRounding as _;
+        let over = (ui.min_rect().bottom() - self.limit)
+            .max(0.0)
+            .round_to_pixels(ui.pixels_per_point());
+        let shift = egui::vec2(0.0, -over);
+        move_painted(ui, self.start, shift);
+        shift
+    }
+}
+
+/// Where the nearby chat lines stand over the world: by the chat bar,
+/// wherever the interface's edit mode put it, above it or hung under it.
+/// Aurora's own: the Legacy Viewer's console stays at the bottom left
+/// (`LLConsole`), where its chat bar is.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LinesPlace {
+    /// Their left edge; None, the screen's with the usual 8 px.
+    left: Option<f32>,
+    /// The edge they end on instead, each line aligned on it, when there
+    /// is no room from their left edge (a block at the right end of its
+    /// bar, or of a bar of the right side).
+    right: Option<f32>,
+    /// Their bottom, or their top when they hang `down`.
+    edge: f32,
+    down: bool,
+    /// How low lines hung down may go.
+    limit: f32,
+    /// How high lines going up may go.
+    ceiling: f32,
+}
+
+impl LinesPlace {
+    /// The room between the lines and what they stand by.
+    const GAP: f32 = 6.0;
+    /// Less room than this is no room for a line: a direction asked for
+    /// that has less gives way to the other.
+    const ROOM: f32 = 64.0;
+
+    /// At the bottom left, over `bottom` (the top of the bottom bar): where
+    /// they stand when no bar draws the chat block.
+    pub fn above(bottom: f32) -> Self {
+        Self {
+            left: None,
+            right: None,
+            edge: bottom - Self::GAP,
+            down: false,
+            limit: bottom - Self::GAP,
+            ceiling: f32::NEG_INFINITY,
+        }
+    }
+
+    /// By the chat `block`, on `screen`; `room` is the top and the bottom
+    /// of what the bars leave (`layout::bars_room`).
+    ///
+    /// - The lines are above the block or under it, on a side bar too,
+    ///   never beside it (the human's choice, 2026-11-27). They start at
+    ///   its left, or end on its right when there is no room from its left
+    ///   (`column`).
+    /// - Automatic: where there is more room, so under a bar moved to the
+    ///   upper half of the screen. A direction asked for is kept unless it
+    ///   has no room for a line and the other has more.
+    pub fn by(
+        block: crate::ui::bars::chrome::ChatPlace,
+        direction: crate::settings::ChatLinesDirection,
+        screen: egui::Rect,
+        room: (f32, f32),
+    ) -> Self {
+        use crate::settings::ChatLinesDirection as Direction;
+        use crate::ui::bars::islands::{MARGIN, PAD};
+        use crate::ui::toolbar::Bar;
+        let surface = block.rect.expand(PAD);
+        let docked = !block.floating;
+        let limit = room.1 - Self::GAP;
+        let up = if docked && block.bar == Bar::Bottom {
+            // what the bottom bar keeps free, its other rows included
+            limit
+        } else {
+            surface.top() - MARGIN - Self::GAP
+        };
+        let under = surface.bottom() + MARGIN;
+        let down = if docked && block.bar == Bar::Top {
+            under.max(room.0)
+        } else {
+            under
+        } + Self::GAP;
+        // going up, the lines stop under the top bar; those of a block
+        // that stands over it, at the top of the screen
+        let ceiling = if up > room.0 { room.0 } else { screen.top() };
+        let (above, below) = (up - ceiling, limit - down);
+        let down_wanted = match direction {
+            Direction::Auto => below > above,
+            Direction::Up => above < Self::ROOM && below > above,
+            Direction::Down => !(below < Self::ROOM && above > below),
+        };
+        Self {
+            left: Some(surface.left()),
+            right: Some(surface.right()),
+            edge: if down_wanted { down } else { up },
+            down: down_wanted,
+            limit,
+            ceiling,
+        }
+    }
+
+    /// The left of a column `width` wide for the lines, kept on the
+    /// screen, and whether they are aligned on its right.
+    fn column(&self, screen: egui::Rect, width: f32) -> (f32, bool) {
+        let least = screen.left() + 8.0;
+        let most = (screen.right() - 8.0 - width).max(least);
+        match (self.left, self.right) {
+            (Some(left), _) if left <= most => (left.max(least), false),
+            (_, Some(right)) => ((right - width).clamp(least, most), true),
+            (Some(_), None) => (most, false),
+            (None, None) => (least, false),
+        }
+    }
+}
+
+/// How many shapes `ui`'s layer holds: what is painted next starts there.
+fn painted(ui: &egui::Ui) -> usize {
+    let layer = ui.layer_id();
+    ui.ctx().graphics(|g| g.get(layer).map_or(0, |l| l.next_idx().0))
+}
+
+/// Moves what was painted on `ui`'s layer since `start` (`painted`). The
+/// shapes alone: their clip stays the area's.
+fn move_painted(ui: &egui::Ui, start: usize, by: egui::Vec2) {
+    if by == egui::Vec2::ZERO {
+        return;
+    }
+    let moved = egui::emath::TSTransform::from_translation(by);
+    let layer = ui.layer_id();
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        for i in start..list.next_idx().0 {
+            list.mutate_shape(egui::layers::ShapeIdx(i), |s| s.shape.transform(moved));
+        }
+    });
+}
+
+/// A card or a line just laid out at `rect`, in lines aligned on `right`
+/// (`LinesPlace::column`; None, on their left as laid out): moves what it
+/// painted since `start` and the click areas it added, and returns where it
+/// stands. A layout aligned on the right would align the content of the
+/// card too.
+fn align_line(
+    ui: &egui::Ui,
+    right: Option<f32>,
+    start: usize,
+    rect: egui::Rect,
+    links: &mut [(egui::Rect, Link, Color32)],
+    names: &mut [(egui::Rect, &crate::world::ChatLine)],
+) -> egui::Rect {
+    use egui::emath::GuiRounding as _;
+    let Some(right) = right else {
+        return rect;
+    };
+    let by = egui::vec2((right - rect.right()).round_to_pixels(ui.pixels_per_point()), 0.0);
+    move_painted(ui, start, by);
+    for (r, ..) in links.iter_mut() {
+        *r = r.translate(by);
+    }
+    for (r, _) in names.iter_mut() {
+        *r = r.translate(by);
+    }
+    rect.translate(by)
+}
+
+/// The area of the nearby chat lines at `place`, at most `width` wide:
+/// `lines` draws them in it, and aligns each on the edge it is given
+/// (`align_line`). Returns what they were moved by after their layout, for
+/// the click areas laid over them.
+fn lines_area(ctx: &egui::Context, place: LinesPlace, width: f32, lines: impl FnOnce(&mut egui::Ui, Option<f32>)) -> egui::Vec2 {
+    let screen = ctx.content_rect();
+    let (left, aligned) = place.column(screen, width);
+    let right = aligned.then_some(left + width);
+    let mut shift = egui::Vec2::ZERO;
+    let area = egui::Area::new(egui::Id::unique("chat_toasts"))
+        .interactable(false)
+        .order(egui::Order::Background);
+    if place.down {
+        area.fixed_pos(egui::pos2(left, place.edge)).constrain(false).show(ctx, |ui| {
+            let hung = Hung::new(ui, place.edge, place.limit);
+            ui.set_max_width(width);
+            lines(ui, right);
+            shift = hung.settle(ui);
+        });
+    } else {
+        let lift = place.edge - screen.bottom();
+        area.anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(left - screen.left(), lift))
+            .show(ctx, |ui| {
+                // a line that leaves or arrives moves the others in this
+                // frame only (#2544)
+                let held = Held::new(ui, lift, place.ceiling);
+                ui.set_max_width(width);
+                lines(ui, right);
+                shift = held.settle(ui);
+            });
+    }
+    Held::publish(ctx, shift);
+    shift
+}
+
 /// Recent chat lines floating above the chat bar (fade out after 20 s);
 /// names of linked avatars and pictures of the senders are asked through
 /// `want_names` / `wanted_pics`. `cards`: Aurora's cards grouped by sender
@@ -5236,7 +5689,7 @@ pub fn toasts(
     pics: &HashMap<uuid::Uuid, egui::TextureHandle>,
     want_names: &mut HashSet<uuid::Uuid>,
     wanted_pics: &mut HashSet<uuid::Uuid>,
-    bottom: f32,
+    place: LinesPlace,
     seconds: f32,
     max_lines: u32,
     times: bool,
@@ -5254,7 +5707,7 @@ pub fn toasts(
             pics,
             want_names,
             wanted_pics,
-            bottom,
+            place,
             seconds,
             max_lines,
             times,
@@ -5288,106 +5741,93 @@ pub fn toasts(
     }
     let mut links: Vec<(egui::Rect, Link, Color32)> = Vec::new();
     let mut names: Vec<(egui::Rect, &crate::world::ChatLine)> = Vec::new();
-    let mut shift = egui::Vec2::ZERO;
-    let lift = -(ctx.content_rect().bottom() - bottom) - 6.0;
-    egui::Area::new(egui::Id::unique("chat_toasts"))
-        .anchor(egui::Align2::LEFT_BOTTOM, egui::vec2(8.0, lift))
-        .interactable(false)
-        .order(egui::Order::Background)
-        .show(ctx, |ui| {
-            // a line that leaves or arrives moves the others in this frame
-            // only (#2544)
-            let held = Held::new(ui, lift);
-            ui.set_max_width(560.0);
-            // the islands' pills: the mockup's 12 px text, 9 × 4 margins and
-            // 4 px between two lines
-            let (size, margin, gap) = if pills {
-                (super::fonts::chat_size(ui.ctx(), 12.0), egui::Margin::symmetric(9, 4), 4.0)
-            } else {
-                (super::fonts::chat_size(ui.ctx(), 13.0), egui::Margin::symmetric(6, 2), 2.0)
-            };
-            let family = pills.then(|| super::fonts::semibold(ui.ctx()));
-            if pills {
-                ui.spacing_mut().item_spacing.y = 0.0;
-            }
-            for line in recent {
-                let age = now.duration_since(line.time).map(|d| d.as_secs_f32()).unwrap_or(0.0);
-                let alpha = ((seconds - age) / 3.0).clamp(0.0, 1.0);
-                // the line's own, dimmed from beyond the say range: its
-                // text and picture, never its glass
-                let shown = alpha * super::colors::beyond_range_alpha(line);
-                let (console_tint, console_blur) =
-                    crate::ui::surface_opacity::relative(crate::ui::surface_opacity::console(), crate::ui::surface_opacity::CONSOLE);
-                let tint =
-                    Color32::from_rgba_unmultiplied(p.bar.r(), p.bar.g(), p.bar.b(), (190.0 * console_tint * alpha).min(255.0) as u8);
-                let radius = ui.visuals().window_corner_radius;
-                let glass = p.panel_alpha < 255;
-                let mut slot = None;
-                let bubble = egui::Frame::new()
-                    .fill(if glass { Color32::TRANSPARENT } else { tint })
-                    .corner_radius(radius)
-                    .inner_margin(margin)
-                    .show(ui, |ui| {
-                        slot = Some(ui.painter().add(egui::Shape::Noop));
-                        let BubbleJob {
-                            mut job,
-                            links: line_links,
-                            badges,
-                            sender,
-                            name,
-                        } = line_job(
-                            ui.ctx(),
-                            line,
-                            p,
-                            world,
-                            want_names,
-                            540.0,
-                            size,
-                            times,
-                            family.as_ref().map_or(JobLook::Line, JobLook::Pill),
-                        );
-                        for s in job.sections.iter_mut() {
-                            s.format.color = s.format.color.gamma_multiply(shown);
-                        }
-                        let base = bidi_base(&name, &line.from);
-                        let visual = ui.ctx().fonts_mut(|f| super::bidi::layout(f, job, base));
-                        let galley = visual.galley.clone();
-                        let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
-                        let painter = ui.painter();
-                        emoji.paint_galley(painter, rect.min, galley.clone(), size, p.ink, shown);
-                        // the sender's picture (or the object cube) in the room
-                        // left before its name
-                        if let Some((at, who)) = sender {
-                            let side = pic_side(size);
-                            // at the left of the name, whatever its direction
-                            let c = visual.left_edge(name.clone().unwrap_or(at..at)).translate(rect.min.to_vec2());
-                            let r =
-                                egui::Rect::from_center_size(egui::pos2(c.min.x - 2.0 - side * 0.5, c.center().y), egui::vec2(side, side));
-                            bubble_sender(painter, p, pics, wanted_pics, r, &who, line, shown);
-                        }
-                        // the islands' pills: the sender's name acts like the
-                        // conversations' (Firestorm's toast links it)
-                        if pills
-                            && let Some(range) = name
-                            && let Some(r) = visual.range_rects(rect.min, range).first().copied()
-                        {
-                            names.push((r, line));
-                        }
-                        let col = color_for(line.kind, p).gamma_multiply(shown);
-                        line_extras(ui, p, world, &visual, rect.min, size, shown, badges, line_links, col, &mut links);
-                    });
-                if glass && let Some(slot) = slot {
-                    let rect = bubble.response.rect;
-                    ui.painter().set(
-                        slot,
-                        aurora_render::glass_panel_faded(rect, f32::from(radius.nw), tint, alpha * console_blur),
+    let shift = lines_area(ctx, place, 560.0, |ui, right| {
+        // the islands' pills: the mockup's 12 px text, 9 × 4 margins and
+        // 4 px between two lines
+        let (size, margin, gap) = if pills {
+            (super::fonts::chat_size(ui.ctx(), 12.0), egui::Margin::symmetric(9, 4), 4.0)
+        } else {
+            (super::fonts::chat_size(ui.ctx(), 13.0), egui::Margin::symmetric(6, 2), 2.0)
+        };
+        let family = pills.then(|| super::fonts::semibold(ui.ctx()));
+        if pills {
+            ui.spacing_mut().item_spacing.y = 0.0;
+        }
+        for line in recent {
+            let age = now.duration_since(line.time).map(|d| d.as_secs_f32()).unwrap_or(0.0);
+            let alpha = ((seconds - age) / 3.0).clamp(0.0, 1.0);
+            // the line's own, dimmed from beyond the say range: its
+            // text and picture, never its glass
+            let shown = alpha * super::colors::beyond_range_alpha(line);
+            let (console_tint, console_blur) =
+                crate::ui::surface_opacity::relative(crate::ui::surface_opacity::console(), crate::ui::surface_opacity::CONSOLE);
+            let tint = Color32::from_rgba_unmultiplied(p.bar.r(), p.bar.g(), p.bar.b(), (190.0 * console_tint * alpha).min(255.0) as u8);
+            let radius = ui.visuals().window_corner_radius;
+            let glass = p.panel_alpha < 255;
+            let mut slot = None;
+            let (start, link0, name0) = (painted(ui), links.len(), names.len());
+            let bubble = egui::Frame::new()
+                .fill(if glass { Color32::TRANSPARENT } else { tint })
+                .corner_radius(radius)
+                .inner_margin(margin)
+                .show(ui, |ui| {
+                    slot = Some(ui.painter().add(egui::Shape::Noop));
+                    let BubbleJob {
+                        mut job,
+                        links: line_links,
+                        badges,
+                        sender,
+                        name,
+                    } = line_job(
+                        ui.ctx(),
+                        line,
+                        p,
+                        world,
+                        want_names,
+                        540.0,
+                        size,
+                        times,
+                        family.as_ref().map_or(JobLook::Line, JobLook::Pill),
                     );
-                }
-                ui.add_space(gap);
+                    for s in job.sections.iter_mut() {
+                        s.format.color = s.format.color.gamma_multiply(shown);
+                    }
+                    let base = bidi_base(&name, &line.from);
+                    let visual = ui.ctx().fonts_mut(|f| super::bidi::layout(f, job, base));
+                    let galley = visual.galley.clone();
+                    let (rect, _) = ui.allocate_exact_size(galley.size(), egui::Sense::hover());
+                    let painter = ui.painter();
+                    emoji.paint_galley(painter, rect.min, galley.clone(), size, p.ink, shown);
+                    // the sender's picture (or the object cube) in the room
+                    // left before its name
+                    if let Some((at, who)) = sender {
+                        let side = pic_side(size);
+                        // at the left of the name, whatever its direction
+                        let c = visual.left_edge(name.clone().unwrap_or(at..at)).translate(rect.min.to_vec2());
+                        let r = egui::Rect::from_center_size(egui::pos2(c.min.x - 2.0 - side * 0.5, c.center().y), egui::vec2(side, side));
+                        bubble_sender(painter, p, pics, wanted_pics, r, &who, line, shown);
+                    }
+                    // the islands' pills: the sender's name acts like the
+                    // conversations' (the Legacy Viewer's toast links it)
+                    if pills
+                        && let Some(range) = name
+                        && let Some(r) = visual.range_rects(rect.min, range).first().copied()
+                    {
+                        names.push((r, line));
+                    }
+                    let col = color_for(line.kind, p).gamma_multiply(shown);
+                    line_extras(ui, p, world, &visual, rect.min, size, shown, badges, line_links, col, &mut links);
+                });
+            let rect = align_line(ui, right, start, bubble.response.rect, &mut links[link0..], &mut names[name0..]);
+            if glass && let Some(slot) = slot {
+                ui.painter().set(
+                    slot,
+                    aurora_render::glass_panel_faded(rect, f32::from(radius.nw), tint, alpha * console_blur),
+                );
             }
-            shift = held.settle(ui);
-        });
-    Held::publish(ctx, shift);
+            ui.add_space(gap);
+        }
+    });
     for (k, (rect, link, col)) in links.iter().enumerate() {
         bubble_link(ctx, p, world, k, rect.translate(shift), link, *col);
     }
@@ -5602,9 +6042,9 @@ fn object_menu(ui: &mut egui::Ui, p: &Palette, world: &World, line: &crate::worl
         super::context::request(ui.ctx(), object_inspect(world, line));
     }
     let (icon, label) = if world.object_block_entry(&id).is_some() {
-        ("circle-check-filled", aurora_i18n::tr!("common-stop-ignoring"))
+        ("circle-check-filled", aurora_i18n::tr!("common-unblock"))
     } else {
-        ("ban", aurora_i18n::tr!("common-ignore"))
+        ("ban", aurora_i18n::tr!("common-block"))
     };
     if super::menu::item(ui, p, icon, label) {
         super::context::request(
@@ -5882,12 +6322,7 @@ pub(crate) fn bar_input(
             if key == SendKey::Ooc {
                 text = ooc(&text);
             }
-            let (channel, message) = channel::resolve(&text, st.selector_channel());
-            out = Some(OutgoingChat {
-                message,
-                channel,
-                chat_type: key.chat_type(ChatType::Normal),
-            });
+            out = Some(channel::resolve(&text, st.selector_channel(), key.chat_type(ChatType::Normal)));
             // CloseChatOnReturn off keeps the keyboard. A second Enter in
             // this pass is start-chat even when that preference is off
             // (the bar was let go by the first Enter).
@@ -7130,6 +7565,24 @@ mod tests {
         assert!(!job(&online, None).sections.iter().any(|s| s.format.italics));
     }
 
+    /// #6124: our own lines took the interface accent, a red one making them
+    /// look like script errors; they take "My messages", as the Classic style.
+    #[test]
+    fn our_lines_keep_my_messages_whatever_the_accent() {
+        let skin = crate::theme::Theme::default().skin_palette();
+        let (red, _) = crate::interface_colors::derive(
+            skin,
+            &crate::interface_colors::InterfaceColors {
+                accent: Some([255, 6, 6, 255]),
+                ..Default::default()
+            },
+        );
+        assert_ne!(red.violet_pale, skin.violet_pale, "the accent family moved");
+        let mine = crate::ui::colors::text(crate::ui::colors::get().chat_mine);
+        assert_eq!(color_for(ChatKind::OWN, &red), mine);
+        assert_eq!(color_for(ChatKind::OWN, &skin), mine);
+    }
+
     /// An emote is in its sender's message colour, ours ("My messages") and
     /// another resident's ("Others") alike, as LLViewerChat::getChatColor.
     #[test]
@@ -7165,6 +7618,29 @@ mod tests {
             line.text = text.into();
             assert_eq!(message_color(&line, &p, &world), theirs);
         }
+    }
+
+    /// The thread's and the nearby cards' body colour of a contact set's
+    /// member: a live keyword line takes the keyword colour, the same line
+    /// without the keyword the set's, and the keyword line from the history
+    /// the set's, not the keyword's (#3879).
+    #[test]
+    fn a_keyword_wins_over_a_set_in_the_thread_but_not_on_a_history_line() {
+        use crate::ui::colors::{self, tests as fixture};
+        let p = crate::theme::Theme::default().palette();
+        let world = fixture::world();
+        let keyword = colors::text(fixture::keyword_fixture());
+        let mut line = fixture::rlva_line(ChatKind::Local(ChatType::Normal));
+        let set = colors::contact_chat_color(&line, &world).expect("the set colours chat");
+        assert_eq!(message_color(&line, &p, &world), set, "no keyword: the set's colour");
+        line.text = "meet at the Zephyr3879 stage".into();
+        assert_eq!(message_color(&line, &p, &world), keyword, "a live keyword line");
+        line.origin = Origin::Log;
+        assert_eq!(
+            message_color(&line, &p, &world),
+            set,
+            "a history line: the set's, not the keyword's"
+        );
     }
 
     /// The pills' sender names: a resident's profile (ours for our own
@@ -7246,7 +7722,7 @@ mod tests {
                         &HashMap::new(),
                         &mut HashSet::new(),
                         &mut HashSet::new(),
-                        800.0,
+                        crate::ui::chat::LinesPlace::above(800.0),
                         20.0,
                         40,
                         false,
@@ -7325,7 +7801,7 @@ mod tests {
             },
         );
         manager.active.insert(id);
-        let (channel, message, gesture) = prepare_local_line(&mut manager, "/wave", LineRewrite::default());
+        let (channel, message, _, gesture) = prepare_local_line(&mut manager, "/wave", LineRewrite::default(), ChatType::Normal);
         assert_eq!((channel, message.as_str(), gesture), (0, "", Some(id)));
         assert!(!sends_local_line(channel, &message));
     }
@@ -7372,28 +7848,28 @@ mod tests {
         );
         manager.active.insert(id);
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (1, "capture".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (1, "capture".into(), ChatType::Normal, Some(id))
         );
         // only a leading channel is read: further in the line it stays text
         assert_eq!(
-            prepare_local_line(&mut manager, "say /cap", LineRewrite::default()),
-            (0, "say /1capture".into(), Some(id))
+            prepare_local_line(&mut manager, "say /cap", LineRewrite::default(), ChatType::Normal),
+            (0, "say /1capture".into(), ChatType::Normal, Some(id))
         );
         // the same channel forms as parse_channel
         if let Some(entry) = manager.entries.get_mut(&id) {
             entry.definition.replacement = "/-4242 ping".into();
         }
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (-4242, "ping".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (-4242, "ping".into(), ChatType::Normal, Some(id))
         );
         if let Some(entry) = manager.entries.get_mut(&id) {
             entry.definition.replacement = "/5 test".into();
         }
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (5, "test".into(), Some(id))
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (5, "test".into(), ChatType::Normal, Some(id))
         );
         // no gesture: the MU* pose alone, and only when asked for
         assert_eq!(
@@ -7403,20 +7879,87 @@ mod tests {
                 LineRewrite {
                     colon_emote: true,
                     ..Default::default()
-                }
+                },
+                ChatType::Normal
             ),
-            (0, "/me waves".into(), None)
+            (0, "/me waves".into(), ChatType::Normal, None)
         );
         assert_eq!(
-            prepare_local_line(&mut manager, ":waves", LineRewrite::default()),
-            (0, ":waves".into(), None)
+            prepare_local_line(&mut manager, ":waves", LineRewrite::default(), ChatType::Normal),
+            (0, ":waves".into(), ChatType::Normal, None)
         );
         // disabled gestures leave the line untouched
         manager.enabled = false;
         assert_eq!(
-            prepare_local_line(&mut manager, "/cap", LineRewrite::default()),
-            (0, "/cap".into(), None)
+            prepare_local_line(&mut manager, "/cap", LineRewrite::default(), ChatType::Normal),
+            (0, "/cap".into(), ChatType::Normal, None)
         );
+    }
+
+    /// processChatTypeTriggers (Second Life viewer and Firestorm): the
+    /// trigger and one space leave the line, which takes the trigger's
+    /// volume only when it was going out at normal volume.
+    #[test]
+    fn whisper_and_shout_triggers_set_the_volume_of_a_normal_line() {
+        let trigger = |text: &str, volume: ChatType| {
+            let mut text = text.to_owned();
+            let volume = chat_type_trigger(&mut text, volume);
+            (text, volume)
+        };
+        assert_eq!(trigger("/shout hello", ChatType::Normal), ("hello".into(), ChatType::Shout));
+        assert_eq!(trigger("/whisper psst", ChatType::Normal), ("psst".into(), ChatType::Whisper));
+        // without case, one space taken, the trigger alone leaves nothing
+        assert_eq!(trigger("/SHOUT hi", ChatType::Normal), ("hi".into(), ChatType::Shout));
+        assert_eq!(trigger("/shout  two", ChatType::Normal), (" two".into(), ChatType::Shout));
+        assert_eq!(trigger("/whisper", ChatType::Normal), (String::new(), ChatType::Whisper));
+        // a plain prefix, as in the source
+        assert_eq!(trigger("/shouted", ChatType::Normal), ("ed".into(), ChatType::Shout));
+        // a volume chosen otherwise is kept, the trigger still leaves
+        assert_eq!(trigger("/shout hi", ChatType::Whisper), ("hi".into(), ChatType::Whisper));
+        assert_eq!(trigger("/whisper hi", ChatType::Shout), ("hi".into(), ChatType::Shout));
+        // only at the start of the line
+        assert_eq!(trigger("say /shout", ChatType::Normal), ("say /shout".into(), ChatType::Normal));
+        assert_eq!(trigger("/sho", ChatType::Normal), ("/sho".into(), ChatType::Normal));
+        assert_eq!(trigger("/é", ChatType::Normal), ("/é".into(), ChatType::Normal));
+
+        // in the nearby chat line: after the gesture, before the channel
+        let mut manager = crate::gestures::Manager::default();
+        assert_eq!(
+            prepare_local_line(&mut manager, "/shout /5 open", LineRewrite::default(), ChatType::Normal),
+            (5, "open".into(), ChatType::Shout, None)
+        );
+        assert_eq!(
+            prepare_local_line(&mut manager, "/5 /shout open", LineRewrite::default(), ChatType::Normal),
+            (5, "/shout open".into(), ChatType::Normal, None)
+        );
+        let id = uuid::Uuid::from_u128(3);
+        manager.entries.insert(
+            id,
+            crate::gestures::Entry {
+                asset: uuid::Uuid::nil(),
+                definition: aurora_assets::gesture::Gesture {
+                    trigger: "/yell".into(),
+                    replacement: "/shout HEY".into(),
+                    ..Default::default()
+                },
+            },
+        );
+        manager.active.insert(id);
+        assert_eq!(
+            prepare_local_line(&mut manager, "/yell", LineRewrite::default(), ChatType::Normal),
+            (0, "HEY".into(), ChatType::Shout, Some(id))
+        );
+    }
+
+    #[test]
+    fn chat_type_triggers_complete_from_two_letters() {
+        assert_eq!(complete_chat_type_trigger("/s"), Some("/shout"));
+        assert_eq!(complete_chat_type_trigger("/WH"), Some("/whisper"));
+        assert_eq!(complete_chat_type_trigger("/shout"), Some("/shout"));
+        assert_eq!(complete_chat_type_trigger("/"), None);
+        assert_eq!(complete_chat_type_trigger("/shout "), None);
+        assert_eq!(complete_chat_type_trigger("/x"), None);
+        assert_eq!(complete_chat_type_trigger("/é"), None);
     }
 
     /// ":" as "/me" (FSCommon::applyMuPose): poses and possessives become
@@ -8082,9 +8625,9 @@ mod tests {
         let text = copied(&out).expect("the selection is copied");
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 2, "{text:?}");
-        assert!(lines[0].starts_with('[') && lines[0].ends_with("] Jane: hello there"), "{text:?}");
-        assert!(lines[1].ends_with("] Bob: hi Jane"), "{text:?}");
-        // Ctrl+A: the whole conversation
+        // a drag copies the texts, never the times and names (#5416)
+        assert_eq!(lines, ["hello there", "hi Jane"], "{text:?}");
+        // Ctrl+A: the whole conversation, as a transcript
         let ctrl_a = egui::Event::Key {
             key: egui::Key::A,
             physical_key: None,
@@ -8584,6 +9127,7 @@ mod tests {
                         plain_history: false,
                         compact_automated: renderer == 4,
                         compact_notices: false,
+                        usernames: true,
                         menu: None,
                         bubbles: (renderer == 2).then_some(true),
                         previews: None,

@@ -1,3 +1,21 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   llcharacter/llanimationstates.cpp, llcharacter/llanimationstates.h,
+//   llcharacter/llhandmotion.cpp, llcharacter/llhandmotion.h,
+//   llcharacter/llkeyframemotion.cpp, llcharacter/llkeyframemotion.h,
+//   llmath/llquaternion.cpp, newview/llemote.cpp, newview/llemote.h,
+//   newview/llvoavatar.cpp, newview/llvoavatar.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   newview/character/avatar_lad.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! What the system avatar plays besides its animations: the facial
 //! expressions and hand poses animations ask for, and the body noise and
 //! breathing of every avatar.

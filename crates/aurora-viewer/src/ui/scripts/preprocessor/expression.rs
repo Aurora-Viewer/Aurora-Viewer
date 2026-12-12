@@ -1,3 +1,14 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fslslpreproc.cpp, newview/fslslpreproc.h
+//     Copyright (c) 2010, Modular Systems
+//     3-clause BSD
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! C preprocessor integer expressions, as evaluated by Firestorm Boost.Wave.
 //! Parse inactive operands too, but short-circuit their arithmetic errors.
 

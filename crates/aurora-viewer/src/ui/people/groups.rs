@@ -1,3 +1,19 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/fsfloatercontacts.cpp, newview/fsfloatercontacts.h
+//     Copyright (C) 2013, The Phoenix Firestorm Project, Inc.
+//     originally LGPL 2.1 only
+//   newview/llgrouplist.cpp, newview/llgrouplist.h, newview/llgroupmgr.cpp,
+//   newview/llgroupmgr.h, newview/llpanelpeople.cpp, newview/llpanelpeople.h,
+//   newview/roles_constants.h
+//     Copyright (C) 2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! People › Groups in Aurora's look (the People mock-up v2): our groups as
 //! the contact list shows them (FSFloaterContacts' groups tab,
 //! panel_fs_contacts_groups.xml: "none" on top, the active group, the
@@ -44,34 +60,14 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, _data: &super::RadarData, st: &mut Peopl
         ui.set_max_width(ui.max_rect().width() - 10.0);
     }
     ui.spacing_mut().item_spacing.y = 0.0;
-    let line = Vec2::new(ui.available_width(), rows::TOOLBAR_H);
-    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        ui.spacing_mut().item_spacing.x = 6.0;
-        let size = Vec2::new(0.0, rows::TOOLBAR_H);
-        if widgets::action_button(
-            ui,
-            p,
-            "world-search",
-            aurora_i18n::tr!("people-groups-join"),
-            ActionKind::Flat,
-            size,
-        )
-        .on_hover_text(aurora_i18n::tr!("people-groups-join-tip"))
-        .clicked()
-        {
-            c.actions.push(PeopleAction::SearchGroups);
-        }
-        // LLPanelPeople's "+" › New group: the window, or
-        // JoinedTooManyGroups at the limit (onGroupPlusButtonValidate)
-        if widgets::action_button(ui, p, "plus", aurora_i18n::tr!("ui-contacts-create"), ActionKind::Flat, size)
-            .on_hover_text(aurora_i18n::tr!("ui-group-create-create-tip"))
-            .clicked()
-        {
-            crate::ui::group_profile::request_create(ui.ctx());
-        }
-        let w = ui.available_width();
-        widgets::clearable_search_box(ui, p, &mut st.filter, aurora_i18n::tr!("people-groups-filter"), w);
-    });
+    // the search field's id, kept here: the head of Conversations › Contacts
+    // lays the field out in one row or in another with the list's width
+    let search = ui.make_persistent_id("people-groups-search");
+    if c.embedded_contacts {
+        pane_header(ui, c, st, search);
+    } else {
+        toolbar(ui, c, st, search);
+    }
     ui.add_space(6.0);
     count_line(ui, c);
     ui.add_space(5.0);
@@ -101,6 +97,99 @@ fn list(ui: &mut egui::Ui, c: &mut Ctx, _data: &super::RadarData, st: &mut Peopl
                 row(ui, c, st, g);
             }
         });
+}
+
+/// The head of the list in Conversations › Contacts, as the friends' one
+/// (`friends::pane_header`): the Friends and Groups pills, the search,
+/// "Create", "Join…" and the sheet's button on one line when the list is
+/// wide enough, the two buttons as their icons alone when their names do not
+/// fit. A narrower list has the search and the two buttons on a second
+/// line. The sheet's button always ends the first one, while the sheet is
+/// collapsed or has no room (`friends::sheet_toggle`; the sheet's head has
+/// the one that collapses it, on the same spot).
+fn pane_header(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, search: egui::Id) {
+    let width = ui.available_width();
+    let toggle = c.embedded_contacts && !c.contact_sheet_on_click;
+    let toggle_w = if toggle { rows::TOOLBAR_H + 6.0 } else { 0.0 };
+    // what the single line holds beside the two buttons: the pills, the
+    // least search field and the sheet's button, with their gaps
+    let fixed = super::pane_pills_width(ui, c.world, true) + 6.0 + super::PANE_SEARCH_MIN + 6.0 + toggle_w;
+    let named = [true, false]
+        .into_iter()
+        .find(|named| fixed + toolbar_buttons_width(ui, *named) <= width);
+    let line = Vec2::new(width, rows::TOOLBAR_H);
+    ui.allocate_ui_with_layout(line, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        super::pane_pills(ui, c.p, c.world, st);
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let slot = super::friends::sheet_toggle_slot(ui, toggle);
+            if let Some(named) = named {
+                toolbar_buttons(ui, c, named);
+                search_box(ui, c, &mut st.filter, search);
+            }
+            if let Some(slot) = slot {
+                ui.scope_builder(egui::UiBuilder::new().max_rect(slot), |ui| {
+                    super::friends::sheet_toggle(ui, c, true)
+                });
+            }
+        });
+    });
+    if named.is_none() {
+        ui.add_space(super::PANE_PILLS_BELOW);
+        toolbar(ui, c, st, search);
+    }
+}
+
+/// The toolbar on a line of its own: the search, "Create" and "Join…".
+fn toolbar(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, search: egui::Id) {
+    let line = Vec2::new(ui.available_width(), rows::TOOLBAR_H);
+    ui.allocate_ui_with_layout(line, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        toolbar_buttons(ui, c, true);
+        search_box(ui, c, &mut st.filter, search);
+    });
+}
+
+/// The search in what is left of a row, under the id `list` keeps for it.
+fn search_box(ui: &mut egui::Ui, c: &Ctx, filter: &mut String, id: egui::Id) {
+    let w = ui.available_width();
+    widgets::clearable_search_box_with_id(ui, c.p, filter, aurora_i18n::tr!("people-groups-filter"), w, id);
+}
+
+/// The width `toolbar_buttons` takes.
+fn toolbar_buttons_width(ui: &egui::Ui, named: bool) -> f32 {
+    let fit = |icon: &str, name: &str| widgets::action_button_fit(ui, icon, if named { name } else { "" });
+    fit("plus", aurora_i18n::tr!("ui-contacts-create")) + 6.0 + fit("world-search", aurora_i18n::tr!("people-groups-join"))
+}
+
+/// "Join…" and "Create" in a row laid out from the right (`named`: with
+/// their names, else their icons alone).
+fn toolbar_buttons(ui: &mut egui::Ui, c: &mut Ctx, named: bool) {
+    let p = c.p;
+    let size = Vec2::new(0.0, rows::TOOLBAR_H);
+    let shown = |name: &'static str| if named { name } else { "" };
+    if widgets::action_button(
+        ui,
+        p,
+        "world-search",
+        shown(aurora_i18n::tr!("people-groups-join")),
+        ActionKind::Flat,
+        size,
+    )
+    .on_hover_text(aurora_i18n::tr!("people-groups-join-tip"))
+    .clicked()
+    {
+        c.actions.push(PeopleAction::SearchGroups);
+    }
+    // LLPanelPeople's "+" › New group: the window, or
+    // JoinedTooManyGroups at the limit (onGroupPlusButtonValidate)
+    if widgets::action_button(ui, p, "plus", shown(aurora_i18n::tr!("ui-contacts-create")), ActionKind::Flat, size)
+        .on_hover_text(aurora_i18n::tr!("ui-group-create-create-tip"))
+        .clicked()
+    {
+        crate::ui::group_profile::request_create(ui.ctx());
+    }
 }
 
 /// "You belong to 3 groups out of 42", the count in the ink.
@@ -287,6 +376,11 @@ fn row(ui: &mut egui::Ui, c: &mut Ctx, st: &mut PeopleUi, g: &GroupMembership) {
         let slot = rows::actions_slot(rect, left, names_right, 1, rows::BUTTON);
         let tip = aurora_i18n::tr!("people-show-group-sheet");
         if rows::actions(ui, p, slot, &[("info-circle-filled", tip)], ("people-group-act", g.id))[0].clicked() {
+            // a sheet the button collapsed is expanded again where there is
+            // room, as a friend's (`friends::show_sheet`)
+            if c.contact_sheet_room && c.friends.sheet_collapsed {
+                c.friends.sheet_collapsed = false;
+            }
             st.sel = vec![g.id];
             st.anchor = Some(g.id);
             open_group_sheet(c, st, g.id);
@@ -749,6 +843,7 @@ mod tests {
                     actions: &mut actions,
                     embedded_contacts: false,
                     contact_sheet_on_click: false,
+                    contact_sheet_room: false,
                 };
                 group_sheet(ui, &mut c, &data, &mut st, group);
             });
@@ -847,6 +942,7 @@ mod tests {
                         actions: &mut actions,
                         embedded_contacts: false,
                         contact_sheet_on_click: false,
+                        contact_sheet_room: false,
                     };
                     row_rect = Rect::from_min_size(child.cursor().min, Vec2::new(child.available_width(), RICH_H));
                     row(&mut child, &mut c, &mut st, &g);

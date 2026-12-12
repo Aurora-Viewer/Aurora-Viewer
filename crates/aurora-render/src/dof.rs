@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/deferred/cofF.glsl,
+//   newview/app_settings/shaders/class1/deferred/dofCombineF.glsl,
+//   newview/pipeline.cpp,
+//   newview/app_settings/shaders/class1/deferred/postDeferredF.glsl
+//     Copyright (C) 2007-2010, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! Depth of field (LLPipeline::renderDoF, newview/pipeline.cpp, and its
 //! shaders cofF.glsl / postDeferredF.glsl / dofCombineF.glsl, originally
 //! LGPL 2.1): the circle of confusion of Firestorm's thin lens, the blur
@@ -233,7 +247,9 @@ impl Dof {
     }
 
     /// The effect over `input` (the scene, after TAA) with the depth of the
-    /// frame; returns the post pass's bind group reading the result.
+    /// frame; returns the post pass's bind group reading the result, and the
+    /// result itself for the pass that follows (the motion blur, which read
+    /// `input` again and so drew the image without this effect, #5762).
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn encode(
         &mut self,
@@ -248,7 +264,7 @@ impl Dof {
         hdr: wgpu::TextureFormat,
         post: &PostInputs,
         cutout: bool,
-    ) -> &wgpu::BindGroup {
+    ) -> (&wgpu::BindGroup, &wgpu::TextureView) {
         let (hw, hh) = (size.0.div_ceil(2), size.1.div_ceil(2));
         let u = DofU {
             inv_proj: proj.inverse().to_cols_array_2d(),
@@ -344,6 +360,7 @@ impl Dof {
         run(encoder, "dof dilate", &[&t.dilated], dilate, &bg(&t.tiles, &t.half, &t.half));
         run(encoder, "dof blur", &[&t.far, &t.near], blur, &bg(&t.half, &t.dilated, &t.tiles));
         run(encoder, "dof composite", &[&t.out], composite, &bg(input, &t.far, &t.near));
-        &t.post_bg
+
+        (&t.post_bg, &t.out)
     }
 }

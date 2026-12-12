@@ -1,3 +1,17 @@
+// Original copyright notices of the code this file ports or follows, from the
+// Second Life viewer and Firestorm sources (indra/):
+//   newview/llchatservicehistory.cpp, newview/llchatservicehistory.h,
+//   newview/llchatservicehistorycore.cpp, llfilesystem/lldiriterator.cpp,
+//   llfilesystem/lldiriterator.h, llcommon/llfile.cpp, llcommon/llfile.h,
+//   llcommon/llsdserialize.cpp, llcommon/llsdserialize.h
+//     Copyright (C) 2010-2026, Linden Research, Inc.
+//     originally LGPL 2.1 only
+// Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
+// Project, Inc. Translated to Rust and modified by the Aurora Viewer
+// contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
+// is distributed here under GPL-3.0-or-later.
+// See NOTICE.md.
+
 //! The Chat Service's files: one CSV archive per resident, the index and
 //! the deletion state, in the account's own folder. Port of the storage
 //! half of LLChatServiceHistory (indra/newview/llchatservicehistory.cpp and
@@ -15,6 +29,7 @@
 //! compare before they touch a file, are kept here, per resident, from the
 //! last scan or write.
 
+use super::masks::MASKS_NAME;
 use super::{IndexEntry, PreparedArchive, StateLoad};
 use crate::world::chat_log::service::csv::{self, ArchiveScan, ArchiveState};
 use aurora_llsd::{Llsd, Map};
@@ -259,9 +274,11 @@ pub fn canonical_archive_name(name: &str) -> Option<Uuid> {
     parse_canonical_uuid(id)
 }
 
-/// ownedArtifactName: the names this feature writes, and nothing else.
+/// ownedArtifactName: the names this feature writes, and nothing else;
+/// Aurora's `@recvim` masks too (masks.rs), so that Delete Transcripts
+/// erases them with the archives.
 pub fn owned_artifact_name(name: &str) -> bool {
-    if is_index_or_state(name) {
+    if is_index_or_state(name) || name == MASKS_NAME || name.strip_suffix(".tmp") == Some(MASKS_NAME) {
         return true;
     }
     let Some(rest) = name.strip_prefix(PREFIX) else {
@@ -392,6 +409,23 @@ impl Storage {
             };
         }
         StateLoad::Unsafe
+    }
+
+    /// The `@recvim` masks' file (masks.rs): its contents, empty when it
+    /// is missing, `None` when it cannot be read (it is then never written
+    /// over during this login).
+    pub fn load_masks(&self) -> Option<String> {
+        let path = self.dir.join(MASKS_NAME);
+        if !inspect_regular(&path)? {
+            return Some(String::new());
+        }
+        let bytes = std::fs::read(&path).ok()?;
+        Some(String::from_utf8_lossy(&bytes).into_owned())
+    }
+
+    /// Replace the `@recvim` masks' file.
+    pub fn write_masks(&self, contents: &str) -> bool {
+        self.ensure_dir() && write_replace(&self.dir.join(MASKS_NAME), contents.as_bytes(), false)
     }
 
     /// enumerateArchives: the residents with a canonical archive, and

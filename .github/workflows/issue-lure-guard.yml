@@ -1,0 +1,104 @@
+name: Issue lure guard
+
+# Malware passed off as a fix (HUMANS.md "Issue lure guard",
+# docs/BUG_REPORTING.md "Fake fixes in the comments"): on 2026-11-29 two
+# accounts made minutes earlier posted a "fix.zip" to download in the
+# comments of two new crash reports. A comment on someone else's issue, from
+# an account outside the team that is a few days old at most, with a link to
+# a file host, an archive or an executable, is hidden as spam; the reporter
+# gets a warning on the issue and the team a message on Discord (the
+# LURE_GUARD_DISCORD_WEBHOOK secret). It never blocks an account: that stays
+# an admin's decision.
+#
+# The comment is hostile text. Nothing of the event is written into a
+# command: the script reads the event file as data, matches the text, never
+# runs it and never opens a link. The job checks out main's scripts (an
+# issue_comment event always runs main's workflow) and nothing else, with a
+# token that may write issues only. Changes made with this token start no
+# workflow, so the guard's own warning never comes back here as an event.
+#
+# Run by hand: with a comment's number (the end of its link), it prints what
+# the rule says of that comment and writes nothing; with "test alert"
+# ticked, it sends a test message to the Discord channel. The rule's table
+# of comments is scripts/test-issue-lure-guard.ps1, run by check.ps1 and CI.
+on:
+  issue_comment:
+    types: [created, edited]
+  workflow_dispatch:
+    inputs:
+      comment:
+        description: Comment number, to print what the rule says of it (writes nothing)
+        required: false
+        type: string
+      test_alert:
+        description: Send a test alert to the team's Discord channel
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+# one run at a time per comment: an edit right after the comment waits, then
+# finds it already handled
+concurrency:
+  group: issue-lure-guard-${{ github.event.comment.id || github.run_id }}
+  cancel-in-progress: false
+
+jobs:
+  guard:
+    # A first filter on what GitHub itself sets, before a runner starts:
+    # issues only (not pull requests), authors outside the team only. The
+    # script checks both again, with the rest of the rule.
+    if: >-
+      github.event_name == 'issue_comment' && !github.event.issue.pull_request &&
+      contains(fromJSON('["NONE", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR"]'), github.event.comment.author_association)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      # main's scripts, and only them
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: Guard
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          LURE_GUARD_DISCORD_WEBHOOK: ${{ secrets.LURE_GUARD_DISCORD_WEBHOOK }}
+        run: ./scripts/issue-lure-guard.ps1 -EventPath $env:GITHUB_EVENT_PATH
+
+  # by hand: reads only (the test alert writes to Discord, never to GitHub)
+  manual:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      issues: read
+    steps:
+      # main's scripts here too, whatever branch the run was started from:
+      # the test alert reads the secret
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+          sparse-checkout: scripts
+      - name: What the rule says of a comment
+        if: inputs.comment
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          COMMENT: ${{ inputs.comment }}
+        run: |
+          if ($env:COMMENT -notmatch '^\d{1,18}\z') { throw 'The comment number is digits only: the end of the link of the comment.' }
+          ./scripts/issue-lure-guard.ps1 -Comment ([long]$env:COMMENT)
+      - name: Test alert
+        if: inputs.test_alert
+        shell: pwsh
+        env:
+          LURE_GUARD_DISCORD_WEBHOOK: ${{ secrets.LURE_GUARD_DISCORD_WEBHOOK }}
+        run: ./scripts/issue-lure-guard.ps1 -TestAlert
