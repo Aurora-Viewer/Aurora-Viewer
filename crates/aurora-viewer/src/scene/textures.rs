@@ -1220,7 +1220,8 @@ pub struct TextureStreamer {
     /// not yet handed on (`take_refused_local`).
     local_refused: Vec<u32>,
     /// The slots of `local_slots` still showing the placeholder (their
-    /// page refused): not drawn yet, so not `is_local` nor settled.
+    /// page refused, or their write's staging buffer: `note_lost_local`):
+    /// not drawn yet, so not `is_local` nor settled, and wanted.
     local_waiting: HashSet<u32>,
     /// Worker-prepared local pixels, shared with avatar baking and UI previews.
     local_images: HashMap<Uuid, Arc<aurora_render::preview::Image>>,
@@ -2247,9 +2248,15 @@ impl TextureStreamer {
                 })
                 .collect();
             if table.replace(slot, &mips) {
-                self.local_waiting.remove(&slot);
+                // (drawn from now on: the rez effect fades it in, as a
+                // streamed texture's first texels)
+                if self.local_waiting.remove(&slot) {
+                    self.first_texels.push(slot);
+                }
             } else if table.refused_for_memory() {
                 refused.push(slot);
+            } else {
+                log::warn!("texture {id}: the demo's own, refused for good when made again, stays grey");
             }
             false
         });
@@ -2260,6 +2267,23 @@ impl TextureStreamer {
     /// makes them, after a wait of their own (app/lost_textures.rs).
     pub fn take_refused_local(&mut self) -> Vec<u32> {
         std::mem::take(&mut self.local_refused)
+    }
+
+    /// The renderer's lost writes (`take_lost_textures`): a procedural demo
+    /// texture among them shows the placeholder again until `send_again`
+    /// makes it again, so it waits, as after a refused page.
+    pub fn note_lost_local(&mut self, slots: &[u32]) {
+        for (id, &slot) in &self.local_slots {
+            // (a local file or a media texture is its owner's to send again)
+            if slots.contains(&slot) && crate::demo::local_texture(id).is_some() {
+                self.local_waiting.insert(slot);
+            }
+        }
+    }
+
+    /// A procedural demo texture still showing the placeholder.
+    fn is_waiting_local(&self, id: &Uuid) -> bool {
+        self.local_slots.get(id).is_some_and(|slot| self.local_waiting.contains(slot))
     }
 
     /// The entries part of `send_again`: those holding one of `slots` are
@@ -2813,8 +2837,10 @@ impl TextureStreamer {
 
     /// Something uses this texture (it is streamed). An entry nothing
     /// references any more only waits for its eviction: it is not fetched.
+    /// A procedural demo texture still showing the placeholder is wanted too
+    /// (an avatar's bake counts as loading until it is made).
     pub fn is_wanted(&self, id: &Uuid) -> bool {
-        self.entries.get(id).is_some_and(|e| e.refs > 0)
+        self.entries.get(id).is_some_and(|e| e.refs > 0) || self.is_waiting_local(id)
     }
 
     /// Never loaded and not coming for now: missing on the asset server
@@ -6383,6 +6409,8 @@ mod tests {
         // counted as loaded (the sky's halo, the loading bar, the rez effect)
         assert!(!s.is_local(&id));
         assert!(!s.is_settled(&id));
+        // still to come: an avatar's bake counts as loading (scene/loading.rs)
+        assert!(s.is_wanted(&id));
         // listed once, to be made again into its slot (app/lost_textures.rs)
         assert_eq!(s.take_refused_local(), [30]);
         assert!(s.take_refused_local().is_empty());
@@ -6406,6 +6434,27 @@ mod tests {
         assert_eq!(table.replaced, [30]);
         assert!(s.is_local(&id));
         assert!(s.is_settled(&id));
+        assert!(!s.is_wanted(&id));
+        // its first texels: the rez effect fades its faces in
+        let mut first = Vec::new();
+        s.take_first_texels(&mut first);
+        assert_eq!(first, [30]);
+        // its write's staging buffer refused (the renderer's lost writes):
+        // the placeholder again, waiting until made again
+        s.note_lost_local(&[30, 99]);
+        assert!(!s.is_local(&id));
+        assert!(s.is_wanted(&id));
+        s.send_again_local(&mut vec![30], &mut table, &mut refused);
+        assert!(s.is_local(&id));
+        first.clear();
+        s.take_first_texels(&mut first);
+        assert_eq!(first, [30]);
+        // a lost write of a texture already made again, not waiting: no
+        // second fade
+        s.send_again_local(&mut vec![30], &mut table, &mut refused);
+        first.clear();
+        s.take_first_texels(&mut first);
+        assert!(first.is_empty());
         // refused for good when made again (a stale memory flag gave it its
         // slot): it waits no more turns
         let other = crate::demo::TEX_HOLES;

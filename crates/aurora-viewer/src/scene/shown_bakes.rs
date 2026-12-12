@@ -147,8 +147,10 @@ impl Scene {
             let current = world.objects.index_of_uuid(&avatar).and_then(|i| world.bake_texture(i, te));
             if current != Some(*id) {
                 gone.push((avatar, te));
-            } else if self.textures.is_loaded(id) || self.textures.is_unavailable(id) {
-                // (once: the sync that builds the avatar swaps it in)
+            } else if self.textures.is_settled(id) {
+                // (loaded, not coming, or a demo bake made after its page
+                // was refused; once: the sync that builds the avatar swaps
+                // it in)
                 if !std::mem::replace(asked, true) {
                     refresh.push(avatar);
                 }

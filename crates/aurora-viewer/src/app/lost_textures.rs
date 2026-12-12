@@ -89,8 +89,10 @@ impl App {
     pub(super) fn send_lost_textures(&mut self, renderer: &mut Renderer) {
         let now = Instant::now();
         self.send_demo_pages(renderer, now);
+        let lost_now = renderer.take_lost_textures();
+        self.scene.textures.note_lost_local(&lost_now);
         let lost = &mut self.lost_textures.staging;
-        lost.note(renderer.take_lost_textures(), now);
+        lost.note(lost_now, now);
         let due = lost.take_due(now);
         if due.is_empty() {
             return;
