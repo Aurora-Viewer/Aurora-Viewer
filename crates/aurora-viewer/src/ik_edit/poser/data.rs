@@ -1,8 +1,12 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
-//   newview/fsfloaterposer.cpp, newview/fsjointpose.h,
-//   newview/fsposeranimator.cpp, newview/fsposeranimator.h
+//   newview/fsfloaterposer.cpp, newview/fsjointpose.cpp,
+//   newview/fsjointpose.h, newview/fsposeranimator.cpp,
+//   newview/fsposeranimator.h
 //     Copyright (c) 2024 Angeldark Raymaker @ Second Life
+//     originally LGPL 2.1 only
+//   newview/fsmaniprotatejoint.cpp
+//     Copyright (c) 2025 Beq Janus @ Second Life
 //     originally LGPL 2.1 only
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
@@ -15,7 +19,7 @@ use super::*;
 use crate::scene::anim::SkeletonBase;
 use std::collections::HashMap;
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct Pose {
     pub rotations: Vec<Quat>,
     pub positions: Vec<Vec3>,
@@ -78,6 +82,127 @@ impl Pose {
     pub(super) fn authored_rotation(&self, rig: &Rig, bone: usize) -> Quat {
         (rig.local_rot[bone] * self.origin[bone].inverse() * self.rotations[bone]).normalize()
     }
+    /// Whether an export writes `bone`'s rotation in full: the joint counts
+    /// from the rest rotation (after T-pose, a hand preset, a loaded file,
+    /// or once shown as exported), and no longer from the captured one.
+    pub(super) fn exports_in_full(&self, rig: &Rig, bone: usize) -> bool {
+        !apart(self.origin[bone], rig.local_rot[bone])
+    }
+    /// Whether `bone` carries a change of the user on a rotation it took
+    /// from the capture: what `release_changed` releases. The measure is the
+    /// export's own (`storage::native` writes a track from the same distance).
+    fn holds_captured(&self, rig: &Rig, bone: usize) -> bool {
+        !self.exports_in_full(rig, bone) && apart(self.rotations[bone], self.origin[bone])
+    }
+    /// A lock on a chain that still counts from the capture is part of it:
+    /// its solve bends that chain on screen, and the export would write the
+    /// bend on the rest skeleton (`locks_on_captured`).
+    pub(super) fn shows_more_than_export(&self, rig: &Rig) -> bool {
+        (0..rig.len()).any(|bone| self.holds_captured(rig, bone)) || self.locks_on_captured(rig)
+    }
+    /// The joints the lock of `bone` bends: `kinematics`'s `resolved` solves
+    /// them from `ik::default_root`.
+    fn lock_chain(rig: &Rig, bone: usize) -> impl Iterator<Item = usize> + '_ {
+        let root = ik::default_root(rig, bone);
+        std::iter::successors(Some(bone), move |&b| if b == root { None } else { rig.parent[b] }).take(12)
+    }
+    /// Whether a lock bends a joint that still counts from its captured
+    /// rotation.
+    fn locks_on_captured(&self, rig: &Rig) -> bool {
+        self.locks
+            .keys()
+            .any(|&bone| Self::lock_chain(rig, bone).any(|b| !self.exports_in_full(rig, b)))
+    }
+    /// While the pose shows what an export writes, a lock holds only a chain
+    /// that exports in full: the others go. Port of the rule of
+    /// FSPoserAnimator::pullPinnedJointToPin (indra/newview/
+    /// fsposeranimator.cpp, originally LGPL 2.1): with "Also save BVH"
+    /// ticked, a pin whose joint, parent or grandparent still has a base
+    /// rotation is cleared at its first solve, so that no captured rotation
+    /// is rewritten by a pin. True when a lock went.
+    fn keep_exported_locks(&mut self, rig: &Rig) -> bool {
+        let before = self.locks.len();
+        let origin = &self.origin;
+        self.locks
+            .retain(|&bone, _| Self::lock_chain(rig, bone).all(|b| !apart(origin[b], rig.local_rot[b])));
+        self.locks.len() != before
+    }
+    /// `forget_locks` for whatever made a joint count from the rest rotation
+    /// since `before` (a counterpart given the origin of a joint that
+    /// exports in full, by Mirror or a mirrored edit): the lock of a chain
+    /// was read on the pose shown before, which that joint no longer holds.
+    pub(super) fn forget_locks_since(&mut self, rig: &Rig, before: &Self) {
+        if self.locks.is_empty() {
+            return;
+        }
+        let released: Vec<bool> = (0..rig.len())
+            .map(|bone| self.exports_in_full(rig, bone) && !before.exports_in_full(rig, bone))
+            .collect();
+        self.forget_locks(rig, &released);
+    }
+    /// `bone` as an export writes it: the change it holds, on the rest
+    /// skeleton. False when it already was.
+    fn release(&mut self, rig: &Rig, bone: usize) -> bool {
+        if self.exports_in_full(rig, bone) {
+            return false;
+        }
+        self.rotations[bone] = self.authored_rotation(rig, bone);
+        self.origin[bone] = rig.local_rot[bone];
+        true
+    }
+    /// A world lock holds its joint on the place it had when it was locked,
+    /// by bending the joint's chain. That place was read on the pose shown
+    /// then: once a joint of the chain counts from the rest rotation
+    /// (`released`), the lock goes, so that the chain is not bent back to
+    /// it. Firestorm releases a pin the same way when the limb it would
+    /// solve still holds captured rotations while "Also save BVH" is
+    /// ticked (FSPoserAnimator::pullPinnedJointToPin,
+    /// indra/newview/fsposeranimator.cpp, originally LGPL 2.1); T-pose
+    /// already clears every lock.
+    pub(super) fn forget_locks(&mut self, rig: &Rig, released: &[bool]) {
+        self.locks.retain(|&bone, _| !Self::lock_chain(rig, bone).any(|b| released[b]));
+    }
+    /// Put on screen what an export writes: every joint the user changed
+    /// drops the rotation the captured animation gave it and keeps the
+    /// change, on the rest skeleton (`authored_rotation`). A joint left as
+    /// captured, or put back by a reset, keeps following the capture: an
+    /// export writes nothing of it. True when a joint changed.
+    ///
+    /// Firestorm does it joint by joint as each is edited while its "Also
+    /// save BVH" is ticked: FSFloaterPoser hands getSavingToBvh() to
+    /// FSPoserAnimator::setJointRotation and updateJointRotationFromManip as
+    /// resetBaseRotationToZero, and FSJointPose::setPublicRotation then calls
+    /// zeroBaseRotation (indra/newview/fsfloaterposer.cpp,
+    /// fsposeranimator.cpp, fsjointpose.cpp, originally LGPL 2.1; Alchemy
+    /// ships the same poser with the same rule). Aurora
+    /// also does it for the joints changed before the option was ticked and
+    /// when Upload as animation is asked (#5275): its exports write those
+    /// joints' changes, where Firestorm's leave them out, so the screen has
+    /// to show them the same way.
+    pub(super) fn release_changed(&mut self, rig: &Rig) -> bool {
+        let released: Vec<bool> = (0..rig.len())
+            .map(|bone| self.holds_captured(rig, bone) && self.release(rig, bone))
+            .collect();
+        self.forget_locks(rig, &released);
+        let unlocked = self.keep_exported_locks(rig);
+        released.contains(&true) || unlocked
+    }
+    /// Show `joints` as an export writes them, changed or not: a joint left
+    /// as captured goes to its rest rotation. A move does it to the chain it
+    /// is about to bend, before it bends it, so that the move starts from
+    /// the exported pose. Port of FSPoserAnimator::saveDragStartPose
+    /// (indra/newview/fsposeranimator.cpp, originally LGPL 2.1), which
+    /// zeroes the base rotation of the moved joint, its parent and its
+    /// grandparent before it saves the pose the drag starts from. True when
+    /// a joint changed.
+    pub(super) fn release_joints(&mut self, rig: &Rig, joints: &[usize]) -> bool {
+        let mut released = vec![false; rig.len()];
+        for &bone in joints {
+            released[bone] = self.release(rig, bone);
+        }
+        self.forget_locks(rig, &released);
+        released.contains(&true)
+    }
     pub fn matrices(&self, rig: &Rig, model: Mat4) -> Vec<Mat4> {
         if self.locks.is_empty() {
             return rig.world_with(&self.rotations, Vec3::ZERO, &self.positions, &self.scales);
@@ -85,6 +210,29 @@ impl Pose {
         let pose = self.resolved(rig, model);
         rig.world_with(&pose.rotations, Vec3::ZERO, &pose.positions, &self.scales)
     }
+}
+
+/// Two rotations that differ, whichever sign their quaternions carry.
+fn apart(a: Quat, b: Quat) -> bool {
+    (a - b).length_squared().min((a + b).length_squared()) > 1e-10
+}
+/// The pose the values of Rotation and Position count from: every joint on
+/// the rotation its changes are authored from (`Pose::origin`: the captured
+/// one while the joint still follows the animation, the rest rotation once
+/// its export is written in full), on the captured places and sizes. A value
+/// is thus the change the export writes for that joint, and zero the pose
+/// with nothing to export. Firestorm's sliders and fields show the same: the
+/// joint's own rotation and offset, never the base the animation gave it
+/// (FSPoserAnimator::getJointRotation and getJointPosition read
+/// FSJointPose::getPublicRotation and getPublicPosition,
+/// indra/newview/fsposeranimator.cpp and fsjointpose.h, originally LGPL
+/// 2.1). Aurora had a "Total" reading of the whole angle and place, the
+/// animation's included, which Firestorm never shows: it is gone for these
+/// two transforms.
+pub(super) fn reference(base: &Pose, pose: &Pose) -> Pose {
+    let mut reference = base.clone();
+    reference.rotations.clone_from(&pose.origin);
+    reference
 }
 
 /// A joint scale the poser keeps. Its sign is the shape's: some sliders
@@ -98,6 +246,56 @@ pub(super) fn scale_valid(scale: Vec3) -> bool {
 /// An edited scale held within the poser's bounds, keeping each axis's sign.
 pub(super) fn bounded_scale(scale: Vec3) -> Vec3 {
     scale.signum() * scale.abs().clamp(Vec3::splat(0.001), Vec3::splat(10.0))
+}
+
+/// A drag in progress (a handle, a marker, a field): the pose it began on
+/// (`start`) and the pose its last step left in the session (`shown`).
+///
+/// What a drag aims at was read on the pose it began on: the rotation its
+/// handle turns, the place its pointer holds. So a drag only goes on while
+/// the session still shows what it left there (`continues`): once another
+/// pose took its place (an undo, a loaded file), the drag's next step would
+/// carry what it read on the earlier pose onto that one.
+///
+/// With Also .bvh on, a turn is counted from `start` at every step
+/// (`Editor::commit_poser_edit`): the joint first shows what an export
+/// writes, and the turn is given to that. Firestorm does the same in the
+/// order of its calls: FSJointPose::setPublicRotation zeroes the base
+/// rotation, then keeps the turn, which FSManipRotateJoint::drag hands over
+/// in the joint's own frame (indra/newview/fsjointpose.cpp,
+/// fsmaniprotatejoint.cpp, originally LGPL 2.1).
+pub(super) struct Gesture {
+    subject: Uuid,
+    shown: Arc<Pose>,
+    start: Arc<Pose>,
+}
+/// Whether `gesture` is the drag that left the session's pose.
+fn current(gesture: &Gesture, subject: Uuid, session: &Session) -> bool {
+    gesture.subject == subject && (Arc::ptr_eq(&gesture.shown, &session.pose) || *gesture.shown == *session.pose)
+}
+/// Whether the drag in progress may take another step: the session still
+/// shows the pose its last step left.
+pub(super) fn continues(gesture: &Option<Gesture>, subject: Uuid, session: &Session) -> bool {
+    gesture.as_ref().is_some_and(|gesture| current(gesture, subject, session))
+}
+/// The pose the drag in progress began on; the session's when none is.
+pub(super) fn drag_start(gesture: &Option<Gesture>, subject: Uuid, session: &Session) -> Arc<Pose> {
+    match gesture {
+        Some(gesture) if current(gesture, subject, session) => gesture.start.clone(),
+        _ => session.pose.clone(),
+    }
+}
+/// Store an edit of the session's pose. `drag` says that it is a step of a
+/// drag, which the next step continues (`Gesture`).
+pub(super) fn store(gesture: &mut Option<Gesture>, subject: Uuid, session: &mut Session, rig: &Rig, mut edited: Pose, drag: bool) {
+    edited.forget_locks_since(rig, &session.pose);
+    let start = drag_start(gesture, subject, session);
+    session.pose = Arc::new(edited);
+    *gesture = drag.then(|| Gesture {
+        subject,
+        shown: session.pose.clone(),
+        start,
+    });
 }
 
 #[derive(Clone)]

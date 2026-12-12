@@ -49,8 +49,8 @@ this one; Reset acts on all of them, as in the full window.
   depth of field switch, then Left / Right / Mirror.
 - **Selected joint**: a disclosure row with its name (a violet dot when it
   is edited) and its values (X · Y · Z). Opened, it shows Fine-tune:
-  Handles Show / Hide, Values Total / Change, and an X, Y and Z slider,
-  the full window's.
+  Handles Show / Hide, an X, Y and Z slider, the full window's, and for
+  Scale Values Total / Change.
 - **Last row**, three groups of one kind each: picking (markers Always or
   On hover, Ctrl + click body parts, Ctrl + click avatars), going back
   (undo, redo, reset) and files (Save, Load, Upload). The reset greys out
@@ -248,6 +248,61 @@ which apply to the destination's own pose (the Legacy Viewer's "Save Diff").
 Files saved before this are read as complete. BVH and uploads write the same
 changes on the rest skeleton: an untouched capture exports a T-pose.
 
+The screen shows what such an export writes (#5275). While **Also .bvh** is
+ticked, a joint drops the rotation the captured animation gave it as soon
+as you change it and keeps your change on the rest skeleton, as in Firestorm
+(`FSJointPose::setPublicRotation` with its base zeroed while "Also save BVH"
+is on). A turn is given to the joint as the export writes it, from the
+drag's first step: the joint jumps once to the exported pose, then turns. A
+ring of the joint's own axes turns it about that axis, and the export holds
+that turn alone, as Firestorm's bone frame does (`FSManipRotateJoint::drag`
+hands the turn over in the joint's own frame); a ring of the world's axes,
+the outer ring, a free rotation and the window's ball give the world's turn
+to the exported joint, and Mirror reflects what is shown. A slider keeps the
+value you give it, which is what the export writes. A position move starts from the exported pose: at its
+first step the joint and the chain it bends show what the export writes,
+changed or not, and the joint then moves as far from there as you drag it.
+It jumps once to the exported pose, as in Firestorm
+(`FSPoserAnimator::saveDragStartPose`, `moveJointFromDragStart`), and is not
+brought back to the place the animation gave it; "Move this joint only"
+bends no joint and releases none. A world lock holds only a chain that shows
+what the export writes, as in Firestorm (`pullPinnedJointToPin` clears a pin
+whose joint, parent or grandparent still has its captured rotation while
+"Also save BVH" is ticked): a joint whose chain still follows the animation
+cannot be locked while the option is on (the window says so; move or change
+its joints first), and such a lock goes when the option is ticked or at
+**Upload as animation…**. With the option on or off, a lock also goes when a
+joint of the chain it bends starts to count from the rest rotation (shown as
+exported, a hand preset, a loaded file, a counterpart given by Mirror or a
+mirrored edit): it was read on a pose that joint no longer holds, and the
+chain is not bent back to it. Lock the joint again on the pose shown then.
+A drag ends once another pose took the place of its own under it (Ctrl+Z
+while you drag, a file that finishes loading), with the option on or off:
+what a drag aims at was read on the pose it began on. Start a new drag.
+The joints you leave
+alone keep following the animation and are not exported; Reset joint gives a
+joint back to the animation. Ticking the option shows the joints you had
+already changed the same way, at once. With the option off, posing over an
+animation looks as before, and **Upload as animation…** makes the same
+change at the click, so that the pose on screen is the one the preview and
+the uploaded animation show. Each is one undo step, and the window says what
+happened. Save names the `.bvh` it wrote next to the pose file.
+
+The Rotation and Position values (sliders, fields, the compact window's
+readout) show your change alone, as Firestorm's do
+(`FSPoserAnimator::getJointRotation` and `getJointPosition` read the joint's
+own rotation and offset, never the base the animation gave it): a joint you
+have not touched reads zero, whatever the animation makes of it. A joint
+still on its captured rotation counts from the captured pose: zero is where
+the animation holds it, and the export writes the change. A joint whose
+rotation is exported in full (after T-pose, a hand preset, a loaded file, or
+once it shows what the export writes) counts from its rest rotation: right
+after T-pose every value reads zero, and zero is the T-pose. Aurora used to
+offer a "Total" reading of the whole angle and place, the animation's
+included; it is gone for these two transforms. Scale keeps the choice
+(Values Total / Change, "Sliders show only my change" in the full window): a
+size holds nothing of the animation.
+
 BVH export writes the actual skeleton hierarchy in inches and Y-up, with
 a reference frame and two identical posed frames. The pelvis-unlock setting
 controls root rotation and translation. Native animations and BVH have no
@@ -331,7 +386,7 @@ runtime errors.
 This does not validate real two-client LSL delivery.
 
 Offline demos use `AURORA_DEMO=1` and `AURORA_DEMO_POSER=` with `self`, `frame`,
-`connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `animesh`,
+`connected`, `camera`, `scale`, `hands`, `face`, `misc`, `physics`, `library`, `settings`, `arm`, `bvh`, `bvh-move`, `animesh`,
 `consent-accept`, `consent-refuse`, `consent-timeout` or `consent-withdraw`.
 Capture frame 620. The synthetic answers exercise the real consent state
 machine; they are not a substitute for the real dialog between two

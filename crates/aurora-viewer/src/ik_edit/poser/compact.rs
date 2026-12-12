@@ -710,35 +710,36 @@ impl Editor {
                 ) {
                     self.poser.gizmo = i == 0;
                 }
-                let values = [
-                    (aurora_i18n::text("poser-values-total"), aurora_i18n::text("poser-tip-values-total")),
-                    (
-                        aurora_i18n::text("poser-values-change"),
-                        aurora_i18n::text("poser-tip-values-change"),
-                    ),
-                ];
-                if let Some(i) = widgets::labelled_choice(
-                    ui,
-                    p,
-                    "values",
-                    aurora_i18n::text("poser-values"),
-                    usize::from(self.poser.delta),
-                    &values,
-                ) {
-                    self.poser.delta = i == 1;
+                // Rotation and Position always show the change
+                // (`data::reference`); a size holds nothing of the animation
+                if self.poser.transform == 2 {
+                    let values = [
+                        (
+                            aurora_i18n::text("poser-values-total"),
+                            aurora_i18n::text("poser-tip-values-total-scale"),
+                        ),
+                        (
+                            aurora_i18n::text("poser-values-change"),
+                            aurora_i18n::text("poser-tip-values-change-scale"),
+                        ),
+                    ];
+                    if let Some(i) = widgets::labelled_choice(
+                        ui,
+                        p,
+                        "values",
+                        aurora_i18n::text("poser-values"),
+                        usize::from(self.poser.delta),
+                        &values,
+                    ) {
+                        self.poser.delta = i == 1;
+                    }
                 }
                 ui.add_space(4.0);
                 // read after the header: Change counts another way
                 let Some(mut value) = self.joint_value(rig, frame, bone) else {
                     return;
                 };
-                let base_point = self
-                    .poser
-                    .sessions
-                    .get(&self.poser.subject)
-                    .filter(|_| self.poser.transform == 1)
-                    .map(|s| s.base.matrices(rig, frame.model)[bone].w_axis.truncate());
-                if self.axis_sliders(ui, p, &mut value, base_point, &rig.canonical_names[bone]) {
+                if self.axis_sliders(ui, p, &mut value, &rig.canonical_names[bone]) {
                     self.apply_joint_value(rig, frame, bone, value);
                 }
                 // the full window's Position switch: the joint alone, or its
