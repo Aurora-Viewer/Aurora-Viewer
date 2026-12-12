@@ -13877,7 +13877,6 @@ poser-bone-toe = Palce stóp
 poser-mode-rotation = Obrót
 poser-mode-position = Pozycja
 poser-mode-scale = Skala
-poser-delta = Suwaki pokazują tylko moją zmianę (nieruszone = 0)
 poser-mirror = Odbij na drugą stronę
 poser-flip = Odwróć
 poser-symmetry-lr = Lewo → prawo
@@ -14001,8 +14000,6 @@ poser-options-overwrite = Pytaj przed zastąpieniem pozy
 poser-show-gizmo = Pokazuj uchwyty na zaznaczonym stawie
 poser-handles = Uchwyty
 poser-values-total = Całość
-poser-tip-values-total = Każdy suwak pokazuje cały kąt stawu, łącznie z jego początkowym zgięciem.
-poser-tip-values-change = Każdy suwak pokazuje tylko zmiany od rozpoczęcia pozowania. Nieruszony pokazuje 0.
 poser-values-change = Zmiana
 poser-handles-show = Pokaż
 poser-handles-hide = Ukryj

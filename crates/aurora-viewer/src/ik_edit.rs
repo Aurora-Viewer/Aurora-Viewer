@@ -754,6 +754,11 @@ impl Editor {
         // pointer through (a drag already begun keeps them)
         let picking_parts = self.poser_ctrl_picks(modifiers) && !self.gizmo.dragging();
         self.gizmo.shift_fine = self.poser.active || self.clip.active;
+        self.gizmo.visual_shift = if self.poser.active {
+            frame.model.transform_vector3(self.poser_move_shift())
+        } else {
+            Vec3::ZERO
+        };
         let (owns, change) = self
             .gizmo
             .show(ctx, palette, geometry, pose, !point_hit && !picking_parts, self.gizmo_sensitivity());

@@ -102,13 +102,13 @@ fn poser_face_position_press_keeps_the_value_and_drag_moves_in_tenths_of_a_milli
     let mut editor = Editor::default();
     editor.poser.transform = 1;
     let p = crate::theme::Theme::default().palette();
-    for (delta, initial) in [(false, 1.637), (true, -0.016)] {
-        editor.poser.delta = delta;
+    // a Position value is a change: it counts from zero
+    for initial in [1.637, -0.016] {
         let mut frames = Frames::new();
         let mut value = Vec3::splat(initial);
         let draw = |ui: &mut egui::Ui, value: &mut Vec3| {
             ui.set_width(320.0);
-            editor.axis_sliders(ui, &p, value, Some(Vec3::splat(1.63)), "mFaceLipCornerLeft");
+            editor.axis_sliders(ui, &p, value, "mFaceLipCornerLeft");
         };
         let rows = frames.run(Vec::new(), |ui| draw(ui, &mut value));
         let at = painted(&rows, "X").rect.right_center() + egui::vec2(60.0, 0.0);
@@ -1662,6 +1662,9 @@ fn poser_bone_rows_and_xyz_controls_are_painted_inside_their_scroll_clips() {
             let frame = Frame::new(&world).unwrap();
             let rig = &world.avatar_lib.rig;
             editor.select(rig.names["mHandIndex1Right"], rig, &frame);
+            // Scale alone keeps the choice between the whole value and the
+            // change: Rotation and Position always show the change
+            editor.poser.transform = 2;
         }
         let ctx = egui::Context::default();
         let theme = crate::theme::Theme::default();
@@ -1683,11 +1686,15 @@ fn poser_bone_rows_and_xyz_controls_are_painted_inside_their_scroll_clips() {
             output.textures_delta.clear();
             shapes = output.shapes;
         }
-        let mut labels = if font == 1.0 {
-            vec!["X", "Y", "Z", aurora_i18n::text("poser-delta")]
-        } else {
-            Vec::new()
-        };
+        let mut labels = if font == 1.0 { vec!["X", "Y", "Z"] } else { Vec::new() };
+        if font == 1.0 {
+            let switch = aurora_i18n::text("poser-scale-change");
+            assert_eq!(
+                shapes.iter().any(|s| visible(&s.shape, s.clip_rect, switch)),
+                hands,
+                "library {library}, hands {hands}: the change switch is there for Scale only"
+            );
+        }
         if library {
             labels.push(aurora_i18n::text("poser-library"));
         } else if hands {
@@ -2091,6 +2098,10 @@ fn poser_upload_keeps_both_subjects_and_prepares_the_next_without_restarting() {
 /// The fixture on a pose it did not make: an animation plays on the avatar
 /// when the poser captures it.
 fn captured_animation() -> (World, Editor, usize, usize, Quat) {
+    captured_with(&[])
+}
+/// `captured_animation`, the animation also holding `more` joints turned.
+fn captured_with(more: &[(&str, Quat)]) -> (World, Editor, usize, usize, Quat) {
     let (mut world, mut editor) = fixture();
     let rig = world.avatar_lib.rig.clone();
     let (left, right) = (rig.names["mElbowLeft"], rig.names["mElbowRight"]);
@@ -2098,6 +2109,9 @@ fn captured_animation() -> (World, Editor, usize, usize, Quat) {
     let mut rotations = rig.local_rot.clone();
     rotations[left] = played;
     rotations[rig.names["mHead"]] = Quat::from_rotation_x(0.8);
+    for (name, rotation) in more {
+        rotations[rig.names[*name]] = *rotation;
+    }
     let mut positions = rig.local_pos.clone();
     positions[rig.pelvis] += Vec3::new(0.1, -0.2, 0.3);
     world.avatar_poses.insert(
@@ -2255,9 +2269,28 @@ fn drag_rotation(editor: &mut Editor, world: &World, bone: usize, targets: &[Qua
     for target in targets {
         editor.poser_transform(&rig, &frame, at, *target, true);
     }
-    // the button is up: what `poser_ui` does on the next frame
+    end_drag(editor);
+}
+/// The button is up: what `poser_ui` does on the next frame.
+fn end_drag(editor: &mut Editor) {
     editor.poser.drag_checkpoint = false;
     editor.poser.gesture = None;
+    editor.poser.move_shift = None;
+}
+/// Where `bone` stands in `pose` (avatar frame).
+fn place(rig: &Rig, pose: &SubjectPose, bone: usize) -> Vec3 {
+    pose.matrices(rig, Mat4::IDENTITY)[bone].w_axis.truncate()
+}
+/// Where `bone` stands on the rest skeleton an export is written on, with
+/// `turned` joints off their rest rotation.
+fn exported_place(rig: &Rig, turned: &[(usize, Quat)], bone: usize) -> Vec3 {
+    let mut rotations = rig.local_rot.clone();
+    for (joint, rotation) in turned {
+        rotations[*joint] = *rotation;
+    }
+    rig.world_with(&rotations, Vec3::ZERO, &rig.local_pos, &rig.scale)[bone]
+        .w_axis
+        .truncate()
 }
 #[test]
 fn poser_with_also_bvh_an_edited_joint_shows_what_the_export_writes() {
@@ -2326,19 +2359,20 @@ fn poser_with_also_bvh_sliders_moves_and_operations_show_the_export_too() {
     editor.select(left, &rig, &frame);
     editor.set_pose_side(Side::Left, &rig, &frame);
     editor.poser.transform = 0;
-    // a slider dragged over three frames: its value stays where the pointer
-    // put it while the joint already shows the export
+    // a slider dragged over three frames: the joint shows the export from
+    // the first one, and its value stays what was set
     let start = editor.joint_value(&rig, &frame, left).unwrap();
     let mut set = start;
     for _ in 0..3 {
         set.x += 4.0;
         editor.apply_joint_value(&rig, &frame, left, set);
         let read = editor.joint_value(&rig, &frame, left).unwrap();
-        assert!((read - set).length() < 1e-3, "the slider keeps its value during the drag: {read:?}");
+        assert!((read - set).length() < 1e-3, "the slider keeps its value: {read:?}");
         assert!(!editor.poser.sessions[&world.agent_id].pose.shows_more_than_export(&rig));
     }
+    // the value is the change alone: the export writes it on the rest pose
     let dragged = Quat::from_euler(EulerRot::ZYX, set.z.to_radians(), set.y.to_radians(), set.x.to_radians());
-    let shown = dragged * played.inverse() * rig.local_rot[left];
+    let shown = rig.local_rot[left] * dragged;
     editor.poser.drag_checkpoint = false;
     editor.poser.gesture = None;
     let session = &editor.poser.sessions[&world.agent_id];
@@ -2374,35 +2408,58 @@ fn poser_with_also_bvh_sliders_moves_and_operations_show_the_export_too() {
     ));
 }
 #[test]
-fn poser_with_also_bvh_a_moved_joint_stays_where_the_pointer_put_it() {
+fn poser_with_also_bvh_a_moved_joint_starts_from_the_exported_pose() {
     let (world, mut editor, left, _, played) = captured_animation();
     let rig = world.avatar_lib.rig.clone();
     let frame = Frame::new(&world).unwrap();
     editor.poser.also_bvh = true;
-    let wrist = rig.names["mWristLeft"];
+    let (wrist, shoulder) = (rig.names["mWristLeft"], rig.names["mShoulderLeft"]);
     editor.select(wrist, &rig, &frame);
     editor.set_pose_side(Side::Left, &rig, &frame);
     let session = &editor.poser.sessions[&world.agent_id];
-    let matrices = session.pose.matrices(&rig, frame.model);
-    let (at, shoulder) = (
-        matrices[wrist].w_axis.truncate(),
-        matrices[rig.names["mShoulderLeft"]].w_axis.truncate(),
-    );
-    // dragged toward the shoulder, within reach: the solve bends the elbow,
-    // which drops the animation's rotation at the first frame
+    // the wrist on the animation, and with its arm as an export starts
+    // from: at rest
+    let captured = place(&rig, &session.pose, wrist);
+    let mut rest = (*session.base).clone();
+    rest.rotations[left] = rig.local_rot[left];
+    let (released, toward) = (place(&rig, &rest, wrist), place(&rig, &rest, shoulder));
+    assert!(captured.distance(released) > 0.1, "the animation holds the wrist away from there");
+    let exported_rest = exported_place(&rig, &[], wrist);
+    let exported_captured = exported_place(&rig, &[(left, played)], wrist);
+    // dragged toward the shoulder, within reach, over three frames
+    let along = (toward - released).normalize() * 0.03;
     for step in 1..=3 {
-        let target = at.lerp(shoulder, 0.1 * step as f32);
-        editor.position = target;
+        let offset = along * step as f32;
+        // a handle gives its place from where the joint stood when the
+        // drag began
+        editor.position = captured + offset;
         assert!(editor.commit_poser_manipulation(&rig, &frame, false));
         let session = &editor.poser.sessions[&world.agent_id];
         assert!(!session.pose.shows_more_than_export(&rig), "step {step}");
-        assert!(!near(session.pose.rotations[left], played), "the elbow left the animation");
-        let reached = session.pose.matrices(&rig, frame.model)[wrist].w_axis.truncate();
+        for joint in [shoulder, left, wrist] {
+            assert!(
+                session.pose.exports_in_full(&rig, joint),
+                "step {step}: {} shows what the export writes",
+                rig.canonical_names[joint]
+            );
+        }
+        let reached = place(&rig, &session.pose, wrist);
         assert!(
-            reached.distance(target) < 0.005,
-            "step {step}: the wrist is {reached:?}, aimed at {target:?}"
+            reached.distance(released + offset) < 0.005,
+            "step {step}: the wrist is {reached:?}, the drag's offset from the exported pose is {:?}",
+            released + offset
         );
         let authored = session.authored(&rig, frame.model).unwrap();
+        let exported = place(&rig, &authored, wrist);
+        assert!(
+            exported.distance(exported_rest + offset) < 0.005,
+            "step {step}: the export holds the same move"
+        );
+        assert!(
+            exported.distance(exported_captured + offset) > 0.1,
+            "step {step}: and not a move from where the animation held the wrist"
+        );
+        assert!(!near(authored.rotations[left], played));
         for bone in 0..rig.len() {
             if session.edited(bone) {
                 assert!(
@@ -2414,6 +2471,261 @@ fn poser_with_also_bvh_a_moved_joint_stays_where_the_pointer_put_it() {
         }
     }
     assert_eq!(editor.poser.sessions[&world.agent_id].undo.len(), 1, "one drag, one undo step");
+    end_drag(&mut editor);
+    // the next drag starts on what is shown: the chain has nothing left to
+    // jump from, and the joint follows the pointer
+    let at = place(&rig, &editor.poser.sessions[&world.agent_id].pose, wrist);
+    let target = at + (toward - at).normalize() * 0.02;
+    editor.position = target;
+    assert!(editor.commit_poser_manipulation(&rig, &frame, false));
+    end_drag(&mut editor);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(place(&rig, &session.pose, wrist).distance(target) < 0.005);
+    // the Position values count from the exported pose too: zero is the
+    // wrist's place with the arm at rest
+    editor.poser.transform = 1;
+    editor.apply_joint_value(&rig, &frame, wrist, Vec3::ZERO);
+    end_drag(&mut editor);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(place(&rig, &session.pose, wrist).distance(released) < 0.005);
+    let exported = place(&rig, &session.authored(&rig, frame.model).unwrap(), wrist);
+    assert!(exported.distance(exported_rest) < 0.005);
+    assert!(exported.distance(exported_captured) > 0.1);
+    assert!(editor.joint_value(&rig, &frame, wrist).unwrap().length() < 0.005);
+}
+#[test]
+fn poser_with_also_bvh_a_joint_moved_alone_releases_nothing() {
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.also_bvh = true;
+    editor.poser.move_joint_only = true;
+    let wrist = rig.names["mWristLeft"];
+    editor.select(wrist, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    let captured = place(&rig, &editor.poser.sessions[&world.agent_id].pose, wrist);
+    let target = captured + Vec3::new(0.0, 0.02, 0.03);
+    editor.position = target;
+    assert!(editor.commit_poser_manipulation(&rig, &frame, false));
+    end_drag(&mut editor);
+    let session = &editor.poser.sessions[&world.agent_id];
+    // it bends no joint: the arm keeps following the animation, and the
+    // export holds the wrist's own offset only
+    assert!(near(session.pose.rotations[left], played) && near(session.pose.origin[left], played));
+    assert!(place(&rig, &session.pose, wrist).distance(target) < 1e-4);
+    let authored = session.authored(&rig, frame.model).unwrap();
+    assert!(near(authored.rotations[left], rig.local_rot[left]));
+}
+#[test]
+fn poser_values_of_a_joint_exported_in_full_count_from_the_rest_pose() {
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let wrist = rig.names["mWristLeft"];
+    let exported_captured = exported_place(&rig, &[(left, played)], wrist);
+    assert!(exported_captured.distance(exported_place(&rig, &[], wrist)) > 0.1);
+    // a joint still on the animation counts its change from it
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    editor.poser.transform = 0;
+    assert!(editor.joint_value(&rig, &frame, left).unwrap().length() < 0.01);
+    editor.apply_joint_value(&rig, &frame, left, Vec3::new(0.0, 0.0, 20.0));
+    end_drag(&mut editor);
+    let session = &editor.poser.sessions[&world.agent_id];
+    let change = Quat::from_rotation_z(20f32.to_radians());
+    assert!(near(session.pose.rotations[left], played * change));
+    assert!(near(
+        session.authored(&rig, frame.model).unwrap().rotations[left],
+        rig.local_rot[left] * change
+    ));
+    // T-pose: the whole pose exports in full, and nothing has changed yet
+    editor.pose_operation(&rig, &frame, controls::Operation::TPose);
+    for (transform, bone, small) in [(0, left, 0.01), (1, wrist, 1e-4)] {
+        editor.select(bone, &rig, &frame);
+        editor.poser.transform = transform;
+        let read = editor.joint_value(&rig, &frame, bone).unwrap();
+        assert!(read.length() < small, "{}: {read:?}", rig.canonical_names[bone]);
+        // zero leaves the joint where T-pose put it
+        editor.apply_joint_value(&rig, &frame, bone, Vec3::ZERO);
+        end_drag(&mut editor);
+        let session = &editor.poser.sessions[&world.agent_id];
+        assert!(near(session.pose.rotations[left], rig.local_rot[left]));
+        let authored = session.authored(&rig, frame.model).unwrap();
+        assert!(near(authored.rotations[left], rig.local_rot[left]));
+        assert!(place(&rig, &authored, wrist).distance(exported_captured) > 0.1);
+    }
+}
+#[test]
+fn poser_rotation_and_position_values_show_nothing_of_the_animation() {
+    let (world, mut editor, left, _, played) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let wrist = rig.names["mWristLeft"];
+    assert!(played.angle_between(rig.local_rot[left]) > 0.3, "the animation bends the joint");
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    // an untouched joint reads zero whatever the animation gives it, with
+    // the Values choice (kept for Scale) on either side
+    for delta in [false, true] {
+        editor.poser.delta = delta;
+        for (transform, bone) in [(0, left), (1, wrist)] {
+            editor.select(bone, &rig, &frame);
+            editor.poser.transform = transform;
+            let read = editor.joint_value(&rig, &frame, bone).unwrap();
+            assert!(read.length() < 1e-3, "{}: {read:?}", rig.canonical_names[bone]);
+        }
+    }
+    // a value set is the change alone, on the pose and in the export
+    editor.poser.delta = false;
+    editor.select(left, &rig, &frame);
+    editor.poser.transform = 0;
+    let set = Vec3::new(0.0, 0.0, 20.0);
+    editor.apply_joint_value(&rig, &frame, left, set);
+    end_drag(&mut editor);
+    let read = editor.joint_value(&rig, &frame, left).unwrap();
+    assert!((read - set).length() < 1e-2, "{read:?}");
+    let change = Quat::from_rotation_z(20f32.to_radians());
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(near(session.pose.rotations[left], played * change));
+    assert!(near(
+        session.authored(&rig, frame.model).unwrap().rotations[left],
+        rig.local_rot[left] * change
+    ));
+}
+#[test]
+fn poser_values_after_a_hand_preset_count_from_the_straight_finger() {
+    let bent = Quat::from_euler(EulerRot::ZYX, 0.5, 0.6, 0.4);
+    let (world, mut editor, ..) = captured_with(&[("mHandIndex1Left", bent), ("mHandIndex2Left", bent)]);
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (first, second, tip) = (
+        rig.names["mHandIndex1Left"],
+        rig.names["mHandIndex2Left"],
+        rig.names["mHandIndex3Left"],
+    );
+    let exported_straight = exported_place(&rig, &[], tip);
+    let exported_captured = exported_place(&rig, &[(first, bent), (second, bent)], tip);
+    assert!(exported_captured.distance(exported_straight) > 0.01);
+    editor.hand_preset(&rig, Some(true));
+    assert!(editor.poser.sessions[&world.agent_id].pose.exports_in_full(&rig, first));
+    editor.select(tip, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    editor.poser.transform = 1;
+    editor.apply_joint_value(&rig, &frame, tip, Vec3::ZERO);
+    end_drag(&mut editor);
+    let session = &editor.poser.sessions[&world.agent_id];
+    let exported = place(&rig, &session.authored(&rig, frame.model).unwrap(), tip);
+    assert!(
+        exported.distance(exported_straight) < 0.003,
+        "zero is the fingertip of the straight finger: {exported:?}"
+    );
+    assert!(exported.distance(exported_captured) > 0.01);
+}
+#[test]
+fn poser_a_world_lock_holds_only_a_chain_that_shows_the_export() {
+    // Also .bvh on: a joint whose chain still follows the animation cannot
+    // be locked, and the window says why
+    let (world, mut editor, left, _, _) = captured_animation();
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    editor.poser.also_bvh = true;
+    let wrist = rig.names["mWristLeft"];
+    editor.select(wrist, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.is_empty());
+    assert_eq!(
+        editor.poser.storage.message.as_deref(),
+        Some(aurora_i18n::text("poser-lock-needs-export"))
+    );
+    // once the whole pose exports in full the lock takes, and an edit of
+    // its chain keeps it
+    editor.poser.storage.message = None;
+    editor.pose_operation(&rig, &frame, controls::Operation::TPose);
+    editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.poser.storage.message.is_none());
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    drag_rotation(&mut editor, &world, left, &[rig.local_rot[left] * Quat::from_rotation_z(0.2)]);
+    editor.pose_layers(&world);
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&wrist));
+
+    // Also .bvh off: both wrists locked where the animation holds them, and
+    // an edit keeps them, as before
+    let bent = Quat::from_rotation_z(-0.7);
+    let (world, mut editor, left, _, played) = captured_with(&[("mElbowRight", bent)]);
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    let (wrist, other) = (rig.names["mWristLeft"], rig.names["mWristRight"]);
+    for bone in [wrist, other] {
+        editor.select(bone, &rig, &frame);
+        editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    }
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    drag_rotation(&mut editor, &world, left, &[played * Quat::from_rotation_z(0.2)]);
+    editor.pose_layers(&world);
+    let locks = &editor.poser.sessions[&world.agent_id].pose.locks;
+    assert!(locks.contains_key(&wrist) && locks.contains_key(&other));
+    // Upload as animation shows the export in one step: the locks go, the
+    // one of the arm left on the animation too, and the export does not
+    // hold the wrist where it was locked
+    assert!(editor.show_export(&rig));
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.locks.is_empty());
+    let authored = session.authored(&rig, frame.model).unwrap();
+    assert!(near(authored.rotations[left], session.pose.rotations[left]));
+    assert!(place(&rig, &authored, wrist).distance(exported_place(&rig, &[(left, played)], wrist)) > 0.1);
+    // a lock alone on a chain that follows the animation is shown as
+    // exported too: it goes at the click
+    let (world, mut editor, ..) = captured_animation();
+    let frame = Frame::new(&world).unwrap();
+    editor.select(wrist, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.show_export(&rig));
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.is_empty());
+}
+#[test]
+fn poser_a_world_lock_goes_when_mirror_makes_its_chain_export_in_full() {
+    let (world, mut editor, left, right, played) = captured_with(&[("mElbowRight", Quat::from_rotation_z(-0.7))]);
+    let rig = world.avatar_lib.rig.clone();
+    let frame = Frame::new(&world).unwrap();
+    // the left joint shown as exported, then the option off again
+    editor.poser.also_bvh = true;
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Left, &rig, &frame);
+    drag_rotation(&mut editor, &world, left, &[played * Quat::from_rotation_z(0.2)]);
+    editor.pose_layers(&world);
+    editor.poser.also_bvh = false;
+    editor.pose_layers(&world);
+    let pose = &editor.poser.sessions[&world.agent_id].pose;
+    assert!(pose.exports_in_full(&rig, left) && !pose.exports_in_full(&rig, right));
+    // the other wrist locked where the animation holds it
+    let other = rig.names["mWristRight"];
+    editor.select(other, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&other));
+    // Mirror hands the left joint over: its counterpart exports in full
+    // from here on, and its chain is not bent back to the locked place
+    editor.select(left, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::Mirror);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.exports_in_full(&rig, right));
+    assert!(!session.pose.locks.contains_key(&other));
+    // a mirrored edit does the same
+    editor.select(other, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetJoint);
+    editor.select(right, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::ResetJoint);
+    editor.select(other, &rig, &frame);
+    editor.pose_operation(&rig, &frame, controls::Operation::WorldLock);
+    assert!(editor.poser.sessions[&world.agent_id].pose.locks.contains_key(&other));
+    editor.select(left, &rig, &frame);
+    editor.set_pose_side(Side::Mirror, &rig, &frame);
+    editor.poser.transform = 0;
+    editor.apply_joint_value(&rig, &frame, left, Vec3::new(0.0, 0.0, 25.0));
+    end_drag(&mut editor);
+    let session = &editor.poser.sessions[&world.agent_id];
+    assert!(session.pose.exports_in_full(&rig, right));
+    assert!(!session.pose.locks.contains_key(&other));
 }
 #[test]
 fn poser_turning_also_bvh_on_shows_the_joints_already_changed_as_exported() {

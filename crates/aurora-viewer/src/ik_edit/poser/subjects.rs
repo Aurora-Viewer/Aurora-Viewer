@@ -289,6 +289,7 @@ impl Editor {
             }
         }
         self.poser.gesture = None;
+        self.poser.move_shift = None;
         self.refresh = true;
     }
     /// Upload as animation with Also .bvh off: the joints changed on the
@@ -304,10 +305,40 @@ impl Editor {
         session.checkpoint();
         Arc::make_mut(&mut session.pose).release_changed(rig);
         self.poser.gesture = None;
+        self.poser.move_shift = None;
         self.refresh = true;
         true
     }
+    /// The selected joint turned to the editor's rotation or moved to its
+    /// position, both read where the joint stood when the drag began: a
+    /// handle, a marker, a field.
     pub(in crate::ik_edit) fn commit_poser_manipulation(&mut self, rig: &Rig, frame: &Frame, rotate: bool) -> bool {
+        self.commit_poser_edit(rig, frame, rotate, None)
+    }
+    /// How far the handles of the move in progress stand from the place its
+    /// drag began on (avatar frame): the joint went that far when its chain
+    /// was shown as exported, and the handles are drawn on it.
+    pub(in crate::ik_edit) fn poser_move_shift(&self) -> Vec3 {
+        self.poser.move_shift.map_or(Vec3::ZERO, |(_, shift)| shift)
+    }
+    /// `commit_poser_manipulation`; with `change`, a move that far from
+    /// where the Position values count (`data::reference`), whatever the
+    /// editor's position.
+    ///
+    /// With Also .bvh on, a move starts from the pose an export writes: the
+    /// chain it is about to bend is shown as exported first, changed or not
+    /// (`Pose::release_joints`), and the joint then goes as far from there
+    /// as the drag went from where it began. The chain jumps once, as a
+    /// rotated joint does, and is never solved back to the place the joint
+    /// had on the animation that plays. Port of FSPoserAnimator::
+    /// updateJointPositionFromManip, saveDragStartPose and
+    /// moveJointFromDragStart (indra/newview/fsposeranimator.cpp,
+    /// originally LGPL 2.1): with "Also save BVH" ticked, the base
+    /// rotations of the moved joint, its parent and its grandparent are
+    /// zeroed before the drag's start pose is saved, and the joint moves by
+    /// the manipulator's offset from there. A joint that moves by itself
+    /// (jointShouldMoveByItself) bends nothing and releases nothing.
+    pub(super) fn commit_poser_edit(&mut self, rig: &Rig, frame: &Frame, rotate: bool, change: Option<Vec3>) -> bool {
         let Some(bone) = self.selected else { return false };
         let rotation = Quat::from_euler(
             EulerRot::ZYX,
@@ -327,24 +358,43 @@ impl Editor {
         let release = self.poser.export_on_screen();
         let base = session.base.clone();
         // a rotation was read from the joint as it stood when the drag
-        // began: it goes on the pose that drag builds (`data::Gesture`). A
-        // move aims at a place, which holds on whatever pose is shown.
-        let raw = if rotate {
+        // began: it goes on the pose that drag builds (`data::Gesture`)
+        let mut raw = if rotate {
             data::editing(&self.poser.gesture, self.poser.subject, session)
         } else {
             session.pose.clone()
         };
-        let Some(mut edited) = self.manipulated(rig, frame, &raw, &base, rotation, rotate) else {
+        let moved = (self.poser.subject, bone);
+        let mut shift = self
+            .poser
+            .move_shift
+            .filter(|(of, _)| *of == moved)
+            .map_or(Vec3::ZERO, |(_, shift)| shift);
+        let mut target = self.position;
+        if !rotate {
+            if release {
+                let at = |pose: &SubjectPose| pose.matrices(rig, frame.model)[bone].w_axis.truncate();
+                let mut shown = (*raw).clone();
+                if shown.release_joints(rig, &self.move_bends(rig, bone)) {
+                    shift += at(&shown) - at(&raw);
+                    raw = Arc::new(shown);
+                }
+            }
+            target = match change {
+                Some(change) => change + data::reference(&base, &raw).matrices(rig, frame.model)[bone].w_axis.truncate(),
+                None => target + shift,
+            };
+            if !target.is_finite() || target.abs().max_element() > 100.0 {
+                return true;
+            }
+        }
+        let Some(mut edited) = self.manipulated(rig, frame, &raw, &base, rotation, (!rotate).then_some(target)) else {
             return true;
         };
-        if !rotate && release && edited.release_changed(rig) {
-            // the joints the move turned dropped their captured rotations,
-            // and the moved joint left its target with them: solve once more
-            // from what is shown, so that it stays under the pointer
-            if let Some(mut again) = self.manipulated(rig, frame, &edited, &base, rotation, false) {
-                again.release_changed(rig);
-                edited = again;
-            }
+        if !rotate && release {
+            // what the move changed beside the chains shown as exported
+            // above is shown the same way, and stays where that puts it
+            edited.release_changed(rig);
         }
         let Some(session) = self.poser.sessions.get_mut(&self.poser.subject) else {
             return false;
@@ -354,6 +404,9 @@ impl Editor {
             self.poser.drag_checkpoint = true;
         }
         data::store(&mut self.poser.gesture, self.poser.subject, session, rig, edited, release);
+        if !rotate {
+            self.poser.move_shift = Some((moved, shift));
+        }
         if self.clip.active && self.clip.document.as_ref().is_some_and(|document| document.auto_keyframe) {
             self.clip.modified.insert(bone);
             if !rotate {
@@ -363,9 +416,22 @@ impl Editor {
         }
         true
     }
+    /// The joints a move of `bone` bends: its chain, and the chains of the
+    /// joints selected with it. None with "Move this joint only", nor for a
+    /// joint that moves directly.
+    fn move_bends(&self, rig: &Rig, bone: usize) -> Vec<usize> {
+        if self.poser.move_joint_only {
+            return Vec::new();
+        }
+        std::iter::once(bone)
+            .chain(self.followers())
+            .flat_map(|joint| kinematics::bent_by_move(rig, joint))
+            .collect()
+    }
     /// `raw` with the selected joint turned to `rotation` (avatar frame) or
-    /// moved to the editor's position, the joints selected with it following
-    /// and, in Mirror, their counterparts. None when the move cannot be made.
+    /// moved to `place` (a move when given), the joints selected with it
+    /// following and, in Mirror, their counterparts. None when the move
+    /// cannot be made.
     fn manipulated(
         &self,
         rig: &Rig,
@@ -373,8 +439,9 @@ impl Editor {
         raw: &SubjectPose,
         base: &SubjectPose,
         rotation: Quat,
-        rotate: bool,
+        place: Option<Vec3>,
     ) -> Option<SubjectPose> {
+        let rotate = place.is_none();
         let bone = self.selected?;
         let followers = self.followers();
         let selected = self.selected;
@@ -384,12 +451,14 @@ impl Editor {
         edited.rotations.clone_from(&before.rotations);
         edited.positions.clone_from(&before.positions);
         edited.locks.remove(&bone);
-        if rotate {
+        if let Some(place) = place {
+            if !edited.move_joint(rig, bone, place, move_joint_only) {
+                return None;
+            }
+        } else {
             let matrices = rig.world_with(&before.rotations, Vec3::ZERO, &before.positions, &edited.scales);
             let parent_q = rig.parent[bone].map_or(Quat::IDENTITY, |p| matrices[p].to_scale_rotation_translation().1);
             edited.rotations[bone] = (parent_q.inverse() * rotation).normalize();
-        } else if !edited.move_joint(rig, bone, self.position, move_joint_only) {
-            return None;
         }
         // the joints this drag changed itself (the leader, the followers and
         // the chains their moves bend): Mirror reflects them onto their

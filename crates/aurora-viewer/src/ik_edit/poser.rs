@@ -170,6 +170,12 @@ pub(super) struct State {
     /// The drag whose joints are shown as the export writes them while it
     /// still builds the pose it began on (`data::Gesture`).
     gesture: Option<data::Gesture>,
+    /// The move in progress with Also .bvh on, by its subject and joint: how
+    /// far the joint went when its chain was shown as exported, at the
+    /// drag's first step. The drag's places were read where the joint stood
+    /// before that, so each one is taken that far too
+    /// (`commit_poser_edit`). It ends with the drag.
+    move_shift: Option<((Uuid, usize), Vec3)>,
     /// Also .bvh was on at the last look: turning it on releases the joints
     /// already changed, as one undo step (`keep_export_shown`).
     export_shown: bool,
@@ -282,7 +288,6 @@ pub(super) struct State {
 pub(super) struct Angles {
     subject: Uuid,
     bone: usize,
-    delta: bool,
     rotation: Quat,
     degrees: Vec3,
 }
@@ -707,12 +712,14 @@ impl Editor {
                     let edited: Vec<_> = (0..world.avatar_lib.rig.len()).map(|b| session.edited(b)).collect();
                     session.checkpoint();
                     let current = Arc::make_mut(&mut session.pose);
+                    let mut released = vec![false; edited.len()];
                     for (bone, edited) in edited.iter().enumerate() {
                         if selective && *edited {
                             continue;
                         }
                         // a joint the file drives is the file's, not the capture's
                         if current.rotations[bone].dot(pose.rotations[bone]).abs() < 0.9999999 {
+                            released[bone] = !current.exports_in_full(&world.avatar_lib.rig, bone);
                             current.origin[bone] = world.avatar_lib.rig.local_rot[bone];
                         }
                         current.rotations[bone] = pose.rotations[bone];
@@ -721,6 +728,9 @@ impl Editor {
                         }
                         current.locks.remove(&bone);
                     }
+                    // a joint kept in a selective load keeps its lock, unless
+                    // the file now drives its chain (`Pose::forget_locks`)
+                    current.forget_locks(&world.avatar_lib.rig, &released);
                     current.keep_offsets(&world.avatar_lib.rig, &session.base);
                 }
             }
@@ -749,7 +759,7 @@ impl Editor {
             self.poser.joint_open = mode == "poser-compact-sliders";
             // compact-options: the gear's popover open
             self.poser.options_open = mode == "poser-compact-options";
-            self.poser.demo_bvh = mode == "poser-bvh";
+            self.poser.demo_bvh = mode == "poser-bvh" || mode == "poser-bvh-move";
             self.pose_layers(world);
         }
         // arm / bvh: the left shoulder turned over the animation that plays;
@@ -763,11 +773,32 @@ impl Editor {
             // the head's drag is over
             self.poser.drag_checkpoint = false;
             self.poser.gesture = None;
+            self.poser.move_shift = None;
             self.select(shoulder, rig, &pose);
             if let Some((local, _)) = authoring::local_pose(rig, &pose) {
                 let turned = local.rotations[shoulder] * Quat::from_rotation_y(-0.5);
                 self.poser_transform(rig, &pose, local.positions[shoulder], turned, true);
             }
+        }
+        // bvh-move: the left wrist moved a little with Also .bvh on. The
+        // arm it bends shows what an export writes first, and the wrist goes
+        // that far from there (`commit_poser_edit`)
+        if frame == 470
+            && mode == "poser-bvh-move"
+            && let Some(pose) = self.editor_frame(world)
+            && let Some(session) = self.poser.sessions.get(&self.poser.subject)
+        {
+            let rig = &world.avatar_lib.rig;
+            let wrist = rig.names["mWristLeft"];
+            let from = session.pose.matrices(rig, pose.model)[wrist].w_axis.truncate();
+            // the head's drag is over
+            self.poser.drag_checkpoint = false;
+            self.poser.gesture = None;
+            self.poser.move_shift = None;
+            self.select(wrist, rig, &pose);
+            self.poser.transform = 1;
+            self.position = from + Vec3::new(0.06, 0.0, 0.08);
+            self.commit_poser_manipulation(rig, &pose, false);
         }
         // compact-save: a name typed for Save's form (opened by the app)
         if mode == "poser-compact-save" && frame == 480 {

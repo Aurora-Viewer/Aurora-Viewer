@@ -13699,7 +13699,6 @@ poser-bone-toe = Zehen
 poser-mode-rotation = Rotation
 poser-mode-position = Position
 poser-mode-scale = Skalierung
-poser-delta = Schieberegler zeigen nur meine Änderung (unverändert = 0)
 poser-mirror = Auf die andere Seite spiegeln
 poser-flip = Umdrehen
 poser-symmetry-lr = Links → rechts
@@ -13819,8 +13818,6 @@ poser-options-overwrite = Nachfragen, bevor eine Pose ersetzt wird
 poser-show-gizmo = Griffe am ausgewählten Gelenk anzeigen
 poser-handles = Anfasser
 poser-values-total = Insgesamt
-poser-tip-values-total = Jeder Schieberegler zeigt den gesamten Winkel des Gelenks, einschließlich seiner Anfangsbiegung.
-poser-tip-values-change = Jeder Schieberegler zeigt nur, was Sie seit Beginn des Posierens geändert haben. Unverändert steht er auf 0.
 poser-values-change = Veränderung
 poser-handles-show = Anzeigen
 poser-handles-hide = Ausblenden

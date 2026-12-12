@@ -412,6 +412,10 @@ pub(crate) struct Gizmo {
     /// Poser's and the animation editor's. In IK Edit and on the virtual
     /// bones a handle follows the pointer one to one, Shift or not.
     pub shift_fine: bool,
+    /// How far from the place its drag began on a move's handles are drawn
+    /// (world frame): the Poser's joint may leave that place when the drag
+    /// begins (`Editor::poser_move_shift`), and the handles stay on it.
+    pub visual_shift: Vec3,
 }
 
 impl Gizmo {
@@ -476,7 +480,7 @@ impl Gizmo {
             }
             let mut visual = drag.geometry;
             if let Some((pose, Tool::Move)) = change {
-                visual.pivot += pose.position - drag.pose.position;
+                visual.pivot += pose.position - drag.pose.position + self.visual_shift;
             }
             visual.draw(ctx, palette, Some(drag.part));
             if released || !down {
