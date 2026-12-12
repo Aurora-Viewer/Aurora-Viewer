@@ -571,6 +571,8 @@ const SPELLINGS: &[(&str, &str)] = &[
     ("favourites", "favorites"),
     ("grey", "gray"),
     ("greyed", "grayed"),
+    ("harbour", "harbor"),
+    ("harbours", "harbors"),
     ("initialise", "initialize"),
     ("initialising", "initializing"),
     ("kilometres", "kilometers"),
