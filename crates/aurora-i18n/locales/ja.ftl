@@ -13478,6 +13478,7 @@ gesture-demo-animation-name = デモポーズ
 gesture-demo-sound-name = デモチャイム
 gesture-demo-clap-name = デモ拍手
 gesture-demo-hug-name = デモハグ
+gesture-demo-voice-level = 声のレベル{ $level }
 gesture-demo-channel-name = デモチャンネルコマンド
 gesture-demo-channel-replace-name = デモチャンネル置換
 demo-channel-listener-name = デモリスナー
