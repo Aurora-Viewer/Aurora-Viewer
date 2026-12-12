@@ -89,12 +89,12 @@ pub(super) fn lede(sec: Section, e: &Env, world: &World) -> String {
             if flag(pf::SHOW_DIRECTORY) {
                 aurora_i18n::tr!(
                     "ui-land-m-lede-general",
-                    name = p.name.clone(),
+                    name = p.name.trim().to_owned(),
                     category = Setting::Category.words(p, &e.now),
                     rating = Setting::Rating.words(p, &e.now)
                 )
             } else {
-                aurora_i18n::tr!("ui-land-m-lede-general-hidden", name = p.name.clone())
+                aurora_i18n::tr!("ui-land-m-lede-general-hidden", name = p.name.trim().to_owned())
             }
         }
         Section::Access => {
@@ -212,9 +212,9 @@ pub(super) fn lede(sec: Section, e: &Env, world: &World) -> String {
                 .as_ref()
                 .is_some_and(|s| matches!(&s.env, EnvState::Ready(env) if env.has_day));
             if own {
-                aurora_i18n::tr!("ui-land-m-lede-env-own", name = p.name.clone())
+                aurora_i18n::tr!("ui-land-m-lede-env-own", name = p.name.trim().to_owned())
             } else {
-                aurora_i18n::tr!("ui-land-m-lede-env-region", name = p.name.clone())
+                aurora_i18n::tr!("ui-land-m-lede-env-region", name = p.name.trim().to_owned())
             }
         }
         Section::Ownership => {
@@ -432,11 +432,11 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     ];
     let width = ui.available_width();
     let stacked = e.compact();
-    let (tile_w, tile_h) = if stacked {
-        (width, 62.0)
-    } else {
-        ((width - 2.0 * 10.0) / 3.0, 86.0)
-    };
+    let tile_w = if stacked { width } else { (width - 2.0 * 10.0) / 3.0 };
+    let tile_h = tiles
+        .iter()
+        .map(|(_, title, sub, _)| super::manage::tile_height(ui, p, tile_w, title, sub, stacked))
+        .fold(0.0, f32::max);
     let top = ui.cursor().min;
     for (i, (icon, title, sub, ok)) in tiles.iter().enumerate() {
         let rect = if stacked {
@@ -444,7 +444,18 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         } else {
             Rect::from_min_size(top + vec2(i as f32 * (tile_w + 10.0), 0.0), vec2(tile_w, tile_h))
         };
-        if tile(ui, p, rect, icon, title, sub, current == i, can && *ok, changed && current == i) {
+        if tile(
+            ui,
+            p,
+            rect,
+            icon,
+            title,
+            sub,
+            current == i,
+            can && *ok,
+            changed && current == i,
+            stacked,
+        ) {
             now = super::manage::with_access_choice(now, i, group_known);
         }
     }
@@ -515,21 +526,12 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         ui.painter()
             .rect_filled(tile, ui.visuals().window_corner_radius, tint.gamma_multiply(0.18));
         icon_at(ui, icon, tile.center(), 17.0, tint);
-        let t = ui.painter().layout_job(semibold(ui, name, 14.0, p.ink));
-        let th = t.size().y;
-        ui.painter().galley(pos2(tile.right() + 12.0, rect.center().y - th - 1.0), t, p.ink);
-        ui.painter().galley(
-            pos2(tile.right() + 12.0, rect.center().y + 1.0),
-            ui.painter()
-                .layout_no_wrap(sub.to_owned(), egui::FontId::proportional(12.0), p.muted),
-            p.muted,
-        );
+        // Manage at the right, then the words in the room left
         let mut child = ui.new_child(
             egui::UiBuilder::new()
                 .max_rect(rect.shrink2(vec2(14.0, 0.0)))
                 .layout(egui::Layout::right_to_left(egui::Align::Center)),
         );
-        child.spacing_mut().item_spacing.x = 10.0;
         if widgets::action_button(
             &mut child,
             p,
@@ -542,15 +544,22 @@ fn access(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         {
             s.page = super::Page::People;
         }
-        child.label(
-            RichText::new(aurora_i18n::tr!(
-                "ui-land-m-of-max",
-                max = aurora_net::land::PARCEL_MAX_ACCESS_LIST as i64
-            ))
-            .size(12.0)
-            .color(p.muted),
-        );
-        child.label(semibold(&child, &n.to_string(), 20.0, p.ink));
+        let text_left = tile.right() + 12.0;
+        let room = (child.min_rect().left() - 12.0 - text_left).max(20.0);
+        let count = format!("{n} / {}", aurora_net::land::PARCEL_MAX_ACCESS_LIST);
+        let c = ui.painter().layout_no_wrap(count, egui::FontId::proportional(12.5), p.muted);
+        let mut job = semibold(ui, name, 14.0, p.ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((room - c.size().x - 8.0).max(20.0));
+        let t = ui.painter().layout_job(job);
+        let mut job = egui::text::LayoutJob::simple_singleline(sub.to_owned(), egui::FontId::proportional(12.0), p.muted);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+        let sg = ui.painter().layout_job(job);
+        let (th, tw) = (t.size().y, t.size().x);
+        let top_y = rect.center().y - (th + 2.0 + sg.size().y) / 2.0;
+        ui.painter().galley(pos2(text_left, top_y), t, p.ink);
+        ui.painter()
+            .galley(pos2(text_left + tw + 8.0, top_y + th - c.size().y - 1.0), c, p.muted);
+        ui.painter().galley(pos2(text_left, top_y + th + 2.0), sg, p.muted);
     }
     let h = if stacked { card_h * 2.0 + 8.0 } else { card_h };
     ui.allocate_rect(Rect::from_min_size(top, vec2(width, h)), Sense::hover());
@@ -1014,9 +1023,6 @@ fn objects(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World, pics: 
         // ParcelSetOtherCleanTime, sent with the rest on "Save"
         stage.set_clean_time(real, m.max(0));
         s.clean_time = Default::default();
-    }
-    if !e.lock && !any {
-        lock_line(ui, p, &missing_power(v, powers::LAND_RETURN_NON_GROUP).unwrap_or_default());
     }
 
     // the objects on the land by who owns them: show, return
@@ -1547,7 +1553,11 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     ];
     let width = ui.available_width();
     let stacked = e.compact();
-    let (tile_w, tile_h) = if stacked { (width, 62.0) } else { ((width - 20.0) / 3.0, 86.0) };
+    let tile_w = if stacked { width } else { (width - 20.0) / 3.0 };
+    let tile_h = tiles
+        .iter()
+        .map(|(_, title, sub)| super::manage::tile_height(ui, p, tile_w, title, sub, stacked))
+        .fold(0.0, f32::max);
     let top = ui.cursor().min;
     for (i, (icon, title, sub)) in tiles.iter().enumerate() {
         let rect = if stacked {
@@ -1555,7 +1565,18 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
         } else {
             Rect::from_min_size(top + vec2(i as f32 * (tile_w + 10.0), 0.0), vec2(tile_w, tile_h))
         };
-        if tile(ui, p, rect, icon, title, sub, current == i && i < 2, can_edit && !loading, false) {
+        if tile(
+            ui,
+            p,
+            rect,
+            icon,
+            title,
+            sub,
+            current == i && i < 2,
+            can_edit && !loading,
+            false,
+            stacked,
+        ) {
             match i {
                 // onBtnDefault: "Use region settings" = resetParcel, confirmed
                 0 if current != 0 && can_enable => s.dialog = Some(Dialog::Confirm(Confirm::ResetEnvironment)),
@@ -1588,13 +1609,6 @@ fn environment(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
     ui.add_space(super::overview::GAP);
     if unavailable.is_some() {
         return;
-    }
-    if !e.lock
-        && let Some(m) = (!v.owns(powers::LAND_ALLOW_ENVIRONMENT))
-            .then(|| missing_power(v, powers::LAND_ALLOW_ENVIRONMENT))
-            .flatten()
-    {
-        lock_line(ui, p, &m);
     }
     let Some(summary) = summary.filter(|s| s.has_day) else {
         return;
@@ -1854,9 +1868,6 @@ fn ownership(ui: &mut egui::Ui, e: &Env, s: &mut LandUi, world: &mut World) {
             );
         }
     });
-    if !e.lock && !can_be_sold && !for_sale && !is_public {
-        lock_line(ui, p, &missing_power(v, powers::LAND_SET_SALE_INFO).unwrap_or_default());
-    }
 
     // what cannot be undone: deed and abandon, the land's name typed first
     let can_deed = !e.lock

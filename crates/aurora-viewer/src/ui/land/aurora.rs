@@ -501,28 +501,72 @@ fn switch_width(ui: &egui::Ui, choices: &[Choice], labels: bool, pad: f32) -> f3
     widest * choices.len() as f32 + 4.0
 }
 
-/// A line of text over the band, with a dark copy under it so that it
-/// reads on any picture (the mockup's text shadow).
+/// A line of text over the band, drawn once and crisp, on a soft dark
+/// halo that keeps it readable on any picture: the mockup's text shadow
+/// without copies of the glyphs (copies thicken and blur small text).
 fn shadowed(ui: &egui::Ui, p: &Palette, galley: std::sync::Arc<egui::Galley>, pos: Pos2, ink: Color32) {
-    // a soft shadow: faint copies around a point under the text, which
-    // add up to a glow rather than a second hard edge
-    for (dx, dy) in SHADOW_TAPS {
-        ui.painter().galley(pos + vec2(dx, dy), galley.clone(), p.navy.gamma_multiply(0.09));
-    }
+    let ink_rect = galley.mesh_bounds.translate(pos.to_vec2());
+    let size = galley.size().y;
+    scrim(ui, p, ink_rect, size);
     ui.painter().galley(pos, galley, ink);
 }
 
-/// Where the shadow's copies go, around 1 px under the text.
-const SHADOW_TAPS: [(f32, f32); 8] = [
-    (0.0, 1.0),
-    (0.0, 2.0),
-    (-1.0, 1.0),
-    (1.0, 1.0),
-    (-1.0, 2.0),
-    (1.0, 2.0),
-    (0.0, 3.0),
-    (0.0, 0.0),
-];
+/// The halo under text of `size` px covering `rect`: dark at its middle,
+/// fading to nothing over about its height around it, with an eased edge
+/// (two rings) so that no border shows.
+fn scrim(ui: &egui::Ui, p: &Palette, rect: Rect, size: f32) {
+    if !rect.is_finite() || rect.width() <= 0.0 {
+        return;
+    }
+    let reach = (size * 1.2).clamp(10.0, 36.0);
+    // eased: the alpha falls as (1 - s)² over five rings, so the halo has
+    // no edge to see
+    let rings: Vec<(Rect, f32)> = (0..=5)
+        .map(|i| {
+            let s = i as f32 / 5.0;
+            (
+                rect.expand2(vec2(reach * s.max(0.08), reach * s * 0.8)),
+                SCRIM_ALPHA * (1.0 - s).powi(2),
+            )
+        })
+        .collect();
+    ui.painter().add(Shape::mesh(scrim_mesh(p.navy, &rings)));
+}
+
+/// How dark the halo is at its middle.
+const SCRIM_ALPHA: f32 = 0.3;
+
+/// Nested rectangles, each with its alpha, as one mesh: a filled core and a
+/// band between each ring and the next, the alpha blending across it.
+pub(super) fn scrim_mesh(color: Color32, rings: &[(Rect, f32)]) -> Mesh {
+    let mut mesh = Mesh::default();
+    let corners = |r: Rect| [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()];
+    for (rect, a) in rings {
+        for c in corners(*rect) {
+            mesh.vertices.push(Vertex {
+                pos: c,
+                uv: WHITE_UV,
+                color: color.gamma_multiply(*a),
+            });
+        }
+    }
+    if rings.is_empty() {
+        return mesh;
+    }
+    // the core
+    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+    // each band: four quads from ring i to ring i + 1
+    for ring in 0..rings.len() as u32 - 1 {
+        let i = ring * 4;
+        let o = i + 4;
+        for side in 0..4u32 {
+            let (a, b) = (i + side, i + (side + 1) % 4);
+            let (c, d) = (o + (side + 1) % 4, o + side);
+            mesh.indices.extend_from_slice(&[a, b, c, a, c, d]);
+        }
+    }
+    mesh
+}
 
 /// What the agent is to the parcel, in words (the line under the name).
 fn acting_line(v: &View, world: &mut World, parcel: &ParcelInfo, role: Role, preview: Option<Preview>, group: &str) -> String {
@@ -745,6 +789,17 @@ fn name(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, world: &mut World, parce
                 .layout(egui::Layout::left_to_right(egui::Align::Center)),
         );
         let font = egui::FontId::new(size, family);
+        // the halo of the read-only name, under the field's text
+        let text_w = ui
+            .painter()
+            .layout_no_wrap(s.name.text.clone(), font.clone(), p.ink)
+            .size()
+            .x
+            .min(rect.width());
+        if text_w > 0.0 {
+            let ink = Rect::from_center_size(pos2(rect.left() + text_w / 2.0, rect.center().y), vec2(text_w, size * 0.72));
+            scrim(ui, p, ink, size);
+        }
         let r = widgets::restricted_text_field(&mut child, true, &mut s.name.text, widgets::TextPolicy::PrintableNoPipe, |b, _| {
             egui::TextEdit::singleline(b)
                 .desired_width(rect.width())
@@ -1072,6 +1127,19 @@ mod tests {
             "the most powers after the owners"
         );
         assert_eq!(officers_of([(Uuid::nil(), "Everyone", 3_u64)].into_iter()), None);
+    }
+
+    #[test]
+    fn the_halo_is_a_core_and_two_eased_bands() {
+        let r = Rect::from_min_size(pos2(10.0, 10.0), vec2(100.0, 20.0));
+        let rings = [(r, 0.34), (r.expand(6.0), 0.15), (r.expand(14.0), 0.0)];
+        let m = scrim_mesh(Color32::BLACK, &rings);
+        assert_eq!(m.vertices.len(), 12);
+        // a core (2 triangles) and two bands of four quads
+        assert_eq!(m.indices.len(), 6 + 2 * 4 * 6);
+        assert!(m.indices.iter().all(|&i| (i as usize) < m.vertices.len()));
+        // nothing at its outer edge, so no border shows
+        assert!(m.vertices[8..].iter().all(|v| v.color.a() == 0));
     }
 
     #[test]

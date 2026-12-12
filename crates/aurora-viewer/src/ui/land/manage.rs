@@ -699,8 +699,44 @@ pub(super) fn choice(
     out
 }
 
+/// The room a tile's words take: the title and its line wrapped to the
+/// tile's width, beside the icon in a `stacked` (compact) tile, under it in
+/// a row of three.
+fn tile_text(
+    ui: &egui::Ui,
+    p: &Palette,
+    w: f32,
+    title: &str,
+    sub: &str,
+    stacked: bool,
+) -> (std::sync::Arc<egui::Galley>, std::sync::Arc<egui::Galley>) {
+    let text_w = if stacked { w - TILE_TEXT_X - 44.0 } else { w - 28.0 }.max(40.0);
+    let mut job = semibold(ui, title, 14.0, p.ink);
+    job.wrap.max_width = text_w;
+    let t = ui.painter().layout_job(job);
+    let s = ui
+        .painter()
+        .layout(sub.to_owned(), egui::FontId::proportional(12.5), p.muted, text_w);
+    (t, s)
+}
+
+/// Where a compact tile's words start.
+const TILE_TEXT_X: f32 = 46.0;
+
+/// The height a tile needs for its words; a row of tiles takes the tallest.
+pub(super) fn tile_height(ui: &egui::Ui, p: &Palette, w: f32, title: &str, sub: &str, stacked: bool) -> f32 {
+    let (t, s) = tile_text(ui, p, w, title, sub, stacked);
+    let words = t.size().y + 2.0 + s.size().y;
+    if stacked {
+        (words + 28.0).max(62.0)
+    } else {
+        (40.0 + words + 14.0).max(86.0)
+    }
+}
+
 /// A choice tile (Access, Environment): icon, title, a line, and a round
-/// mark lit with a check. True when clicked.
+/// mark lit with a check; in a `stacked` (compact) tile the words sit
+/// beside the icon. True when clicked.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn tile(
     ui: &mut egui::Ui,
@@ -712,6 +748,7 @@ pub(super) fn tile(
     on: bool,
     enabled: bool,
     changed: bool,
+    stacked: bool,
 ) -> bool {
     let id = ui.scope_id().with(("tile", title));
     let sense = if enabled { Sense::click() } else { Sense::hover() };
@@ -734,24 +771,31 @@ pub(super) fn tile(
     };
     ui.painter().rect_stroke(rect, radius, edge, StrokeKind::Inside);
     let ink = if enabled { p.ink } else { p.muted };
-    icon_at(ui, icon, rect.min + vec2(22.0, 22.0), 16.0, p.violet_light);
-    // the round mark at the top right
-    let mark = rect.right_top() + vec2(-22.0, 22.0);
+    // the round mark: top right, or centred at the right of a compact tile
+    let mark = if stacked {
+        pos2(rect.right() - 22.0, rect.center().y)
+    } else {
+        rect.right_top() + vec2(-22.0, 22.0)
+    };
     if on {
         ui.painter().circle_filled(mark, 9.0, p.ink);
         icon_at(ui, "check", mark, 12.0, p.navy);
     } else {
         ui.painter().circle_stroke(mark, 8.5, Stroke::new(1.2, p.muted));
     }
-    let t = ui.painter().layout_job(semibold(ui, title, 14.0, ink));
-    let s = ui
-        .painter()
-        .layout(sub.to_owned(), egui::FontId::proportional(12.5), p.muted, rect.width() - 28.0);
-    let sub_h = s.size().y;
-    ui.painter()
-        .galley(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - sub_h - 2.0 - t.size().y), t, ink);
-    ui.painter()
-        .galley(pos2(rect.left() + 14.0, rect.bottom() - 14.0 - sub_h), s, p.muted);
+    let (t, s) = tile_text(ui, p, rect.width(), title, sub, stacked);
+    let th = t.size().y;
+    if stacked {
+        icon_at(ui, icon, pos2(rect.left() + 23.0, rect.center().y), 16.0, p.violet_light);
+        let top = rect.center().y - (th + 2.0 + s.size().y) / 2.0;
+        ui.painter().galley(pos2(rect.left() + TILE_TEXT_X, top), t, ink);
+        ui.painter().galley(pos2(rect.left() + TILE_TEXT_X, top + th + 2.0), s, p.muted);
+    } else {
+        icon_at(ui, icon, rect.min + vec2(22.0, 22.0), 16.0, p.violet_light);
+        ui.painter().galley(pos2(rect.left() + 14.0, rect.top() + 40.0), t, ink);
+        ui.painter()
+            .galley(pos2(rect.left() + 14.0, rect.top() + 40.0 + th + 2.0), s, p.muted);
+    }
     r.clicked()
 }
 
