@@ -476,7 +476,9 @@ not remembered for the next launch. The actual size is at the start of the
 
 `AURORA_FPS_LIMIT`: user cap for tests (0 disables the user cap; positive
 values are brought back into 10–500 fps, an invalid value is ignored). The lower cap in
-the background still applies outside screenshots.
+the background still applies outside screenshots, and so does power saving's
+on a Mac in Low Power Mode (`AURORA_LOW_POWER_MODE=0` leaves it out, "Forced
+settings and diagnostics").
 
 ## Screenshots
 
@@ -15430,6 +15432,9 @@ What the inventory must show with these scenarios:
 | `AURORA_DLSS_JITTER=x`, `y` or `xy`, `AURORA_DLSS_ALPHA=1` or `0`, `AURORA_DLSS_AUTOEXP=0`, `AURORA_DLSS_FAIL=<n>[,<n>]`, `AURORA_DLSS_SETTLE=0` | DLSS debugging (`dlss` feature): the jitter's sign flipped on the axes named; the scene's alpha upscaled by DLSS, or left as DLSS wrote it; no automatic exposure; those evaluates failed (counted from the first), to see DLSS made again and then given up; a feature made at every size of a resize, as before, to time it (the log times each feature's release after it was retired) |
 | `AURORA_METALFX=<1/0>` | macOS: Apple MetalFX draws in FSR's place for this launch (with `AURORA_AA=7`), or not, whatever the setting |
 | `AURORA_METALFX_JITTER=x`, `y` or `xy` | MetalFX debugging: the jitter's sign flipped on the axes named |
+| `AURORA_LOW_POWER_MODE=1` or `0` | Low Power Mode counts as on, or off, for this launch, whatever the system says: the frame rate limit of power saving |
+| `AURORA_THERMAL_STATE=nominal`, `fair`, `serious` or `critical` | The computer's thermal state for this launch, whatever the system says: the frame rate limit of power saving |
+| `AURORA_HEAT_LIMIT=0` or `1` | The "Limit when the computer runs hot" switch (Graphics › Frame rate, off by default) counts as off or on for this launch; the setting is not changed |
 | `AURORA_METALFX_REACTIVE=<1/0>` | macOS: MetalFX reads FSR's reactive mask for this launch, or not, whatever the experimental setting |
 | `AURORA_FSR_SHARPNESS=<0-1>` or `off` | FSR's RCAS sharpening for this launch, or none |
 | `AURORA_FSR_REACTIVE=0` | FSR without the reactive mask it generates from the blended faces |
@@ -15522,6 +15527,42 @@ What the inventory must show with these scenarios:
 
 ### Details
 
+- **`AURORA_LOW_POWER_MODE=1|0`**,
+  **`AURORA_THERMAL_STATE=nominal|fair|serious|critical`** and
+  **`AURORA_HEAT_LIMIT=0|1`** (`power_state.rs`, `power_saving.rs`,
+  `app/power_saving.rs`): the two signals macOS gives the viewer, set for
+  one launch on every system, to see the power saving without draining a
+  battery or heating a computer, and the heat limit's switch, which is off
+  by default. Each state variable sets its own signal and leaves the other
+  to the system; nothing is saved. With `AURORA_LOW_POWER_MODE=1` in demo:
+  the top bar's frame rate settles at 30, the log says `power state: Low
+  Power Mode on, thermal state nominal` then `power saving: the frame rate
+  is held to 30 fps (LowPower)`, a notification "Frame rate limited" says
+  why and where to change it (once a session for each reason), and
+  Preferences › Graphics › Frame rate shows "Limit in Low Power Mode" and
+  "Limit when the computer runs hot" (experimental), each with its rate,
+  and under them the line "Low Power Mode is on: the frame rate is limited
+  to 30 FPS." (`AURORA_DEMO_OPTIONS=graphics:power-saving` opens
+  Preferences on them). Turning the switch off frees the rate at once
+  (`the frame rate is no longer held`). With `AURORA_HEAT_LIMIT=1`,
+  `AURORA_THERMAL_STATE=serious` holds the heat's rate (30) and `critical`
+  15 at most (the variable is read by the limiter and never written to the
+  settings: the switch in Preferences keeps showing the saved choice); `fair` and `nominal` hold nothing (the two minutes a warm
+  computer stays held after running hot need a state that changes: the
+  unit tests of `power_saving.rs` cover them). Without
+  `AURORA_HEAT_LIMIT=1` and with the switch off, a hot state holds
+  nothing. On macOS the two rows always show and follow the system: turn
+  Low Power Mode on in System Settings › Battery and the rate drops at
+  once, off and it comes back. Elsewhere the rows show only when a state
+  variable is set. A timed run (`AURORA_CAPTURE`, `AURORA_PROFILE`) leaves
+  the system's state out, so that a screenshot or a measurement is the
+  same on a hot computer or in Low Power Mode, and follows the variables
+  alone: `AURORA_LOW_POWER_MODE=1` with `AURORA_CAPTURE_FRAMES=150`
+  captures the notification (5 s in at 30 fps; later it is in the bell's
+  list), and
+  `AURORA_LOW_POWER_MODE=0` gives a test on a laptop in Low Power Mode its
+  full rate. The unfocused limit, gaming mode and a lower user limit still
+  apply: the lowest wins. A headset that presents is left alone.
 - **`AURORA_LOD_FADE=0|1`** (`scene/lod_fade.rs`, `lod_fade_hides` in
   object.wgsl): with 1, an object that changes its level of detail shows
   its old level and its new one through a complementary dither for a
