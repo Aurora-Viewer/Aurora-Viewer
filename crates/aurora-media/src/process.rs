@@ -56,8 +56,10 @@ static WEB_PAGE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// A web page plugin's process counted in [`WEB_PAGES`] while this lives:
 /// dropped once the process has ended. A process killed or left to quit (a
-/// failed or dropped plugin) goes to the exit thread with it, so Chromium is
-/// counted until it is gone, not only until the viewer let go of it.
+/// failed or dropped plugin) goes to the exit thread with it, so the plugin
+/// process that hosts Chromium is counted until it has ended, not only until
+/// the viewer let go of it. Chromium's own child processes are not followed,
+/// and a process whose exit thread could not start is no longer counted.
 struct WebPageRunning(u64);
 
 impl WebPageRunning {
@@ -585,7 +587,8 @@ impl Drop for PluginProcess {
 
 /// Ends `child` on a thread of its own: gives it `grace` to quit by itself,
 /// then closes `stream`, kills it and waits for it to end. A web page
-/// plugin's `web_page` is dropped once it has ended. Nothing here runs on the
+/// plugin's `web_page` is dropped once it has ended (at once if the thread
+/// cannot start: nothing then watches the process). Nothing here runs on the
 /// caller's thread, which is the UI thread. Returns the thread, for the tests.
 fn end_in_background(
     child: Child,
@@ -837,13 +840,39 @@ mod tests {
         let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
         process.web_page = Some(page);
         process.fail("test".into());
-        assert!(!listed(id), "a failed plugin's process is killed");
+        assert!(!listed(id), "a failed plugin with no process left is not counted");
         let page = WebPageRunning::start(Instant::now());
         let id = page.0;
         let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
         process.web_page = Some(page);
         drop(process);
-        assert!(!listed(id), "a dropped plugin is ended");
+        assert!(!listed(id), "a dropped plugin with no process left is not counted");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_closed_web_page_counts_until_its_process_quits() {
+        let listed = |id: u64| {
+            WEB_PAGES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|(i, _)| *i == id)
+        };
+        // a plugin that quits by itself within the exit grace, as CEF does
+        // once asked to shut down
+        let (mut process, _plugin) = running(Instant::now() + Duration::from_secs(60));
+        process.child = Some(Command::new("sleep").arg("1").spawn().expect("sleep"));
+        let page = WebPageRunning::start(Instant::now());
+        let id = page.0;
+        process.web_page = Some(page);
+        drop(process);
+        assert!(listed(id), "still quitting: still counted");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while listed(id) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!listed(id), "no longer counted once it has quit");
     }
 
     #[test]
