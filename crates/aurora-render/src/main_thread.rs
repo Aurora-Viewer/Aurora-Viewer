@@ -381,6 +381,16 @@ pub struct Renderer {
     /// and the gate: whether the GPU alone sets the pace (pacing.rs).
     frame_began: Option<Instant>,
     pace_gate: crate::pacing::Gate,
+    /// The bound of the wait for the GPU after the frame handed over last
+    /// (pacing.rs, `Gate::period_cap`); the render thread has it in the
+    /// packet.
+    pace_until: Option<Instant>,
+    /// When the frame before read its input: the frames' pace for the gate
+    /// while they do not wait for the GPU.
+    last_input: Option<Instant>,
+    /// The last `wait_for_gpu`, between that input and the next, waited
+    /// (the gate on).
+    paced: bool,
     spare: Vec<Spent>,
     failed: bool,
     /// The render thread has held a frame past [`STALL_AFTER`]: frames are
@@ -1025,6 +1035,9 @@ impl Renderer {
             input_at: None,
             frame_began: None,
             pace_gate,
+            pace_until: None,
+            last_input: None,
+            paced: false,
             spare: Vec::new(),
             failed: false,
             stalled: false,
@@ -2117,6 +2130,12 @@ impl Renderer {
         if output.is_none() && capture.is_none() {
             self.window_frame = Some(index);
         }
+        // the frame pacing's bound for this frame (pacing.rs): its input
+        // and a GPU frame and a quarter, on both threads
+        self.pace_until = self
+            .frame_began
+            .zip(self.pace_gate.period_cap())
+            .map(|(began, cap)| began + cap.min(GPU_WAIT));
         let packet = FramePacket {
             output,
             index,
@@ -2146,6 +2165,7 @@ impl Renderer {
             motion_cut: std::mem::take(&mut self.motion_cut),
             world_shift: std::mem::take(&mut self.world_shift),
             input_at: self.input_at.take(),
+            pace_until: self.pace_until,
             rt: rt_gather.then(|| {
                 let mut faces = crate::rt_shadows::Faces::default();
                 let free = self.video_memory.read(&self.device);
@@ -2293,7 +2313,7 @@ impl Renderer {
         if fresh && let Some(began) = self.frame_began.take() {
             let main = ms(began.elapsed().saturating_sub(waited));
             let render = stats.thread_ms - stats.cpu_phases[0];
-            let on = self.pace_gate.update(main, render, stats.gpu_ms);
+            let on = self.pace_gate.update(main, render, stats.gpu_ms, Instant::now());
             self.gpu_frames.set_active(on);
         }
         stats
@@ -2304,6 +2324,14 @@ impl Renderer {
     pub fn mark_input(&mut self, at: Instant) {
         self.input_at = Some(at);
         self.frame_began = Some(at);
+        // the frames' pace while they do not wait for the GPU: the bound of
+        // the waits once the gate turns on (pacing.rs)
+        if let Some(last) = self.last_input.replace(at)
+            && !self.paced
+        {
+            self.pace_gate
+                .unpaced_period(at.saturating_duration_since(last).as_secs_f32() * 1000.0);
+        }
     }
 
     /// Once a frame is handed over and the frame limiter has waited, last
@@ -2342,27 +2370,41 @@ impl Renderer {
 
     /// Once a frame is handed over, before the next one reads its input:
     /// wait until the GPU has finished the frame before it (pacing.rs), at
-    /// most [`GPU_WAIT`]. The time it took (nothing when the GPU is not the
+    /// most until the frame's input is `Gate::period_cap` old, and
+    /// [`GPU_WAIT`]. The time it took (nothing when the GPU is not the
     /// limit, or with AURORA_FRAME_PACING=0).
     pub fn wait_for_gpu(&mut self) -> Duration {
         self.gpu_waited = Duration::ZERO;
+        self.paced = false;
         if !self.gpu_frames.active() || self.failed || self.stalled || self.lost.get() {
             return Duration::ZERO;
         }
+        self.paced = true;
         // the frame handed over last, and the one before it
         let Some(before) = self.frames.checked_sub(2) else {
             return Duration::ZERO;
         };
         let t = Instant::now();
-        match &self.host {
+        // a queue left from the gate being off drains over several frames
+        let until = self.pace_until.map_or(t + GPU_WAIT, |u| u.min(t + GPU_WAIT));
+        if until <= t {
+            return Duration::ZERO;
+        }
+        let news = match &self.host {
             // the render thread waits on the device and sends the news; a
-            // timeout is a GPU that fell behind: the frames go on, the stall
-            // notice is the render thread's (`stalled_for`)
-            Host::Thread { .. } => {
-                self.gpu_frames.wait_finished(before, t + GPU_WAIT);
-            }
+            // timeout is a GPU that fell behind, or a queue that drains:
+            // the frames go on, the stall notice is the render thread's
+            // (`stalled_for`)
+            Host::Thread { .. } => self.gpu_frames.wait_finished(before, until),
             // alone on the device: the wait is this thread's
-            Host::Inline(backend, _) => backend.finish_frames_before(before + 1, GPU_WAIT),
+            Host::Inline(backend, _) => {
+                backend.finish_frames_before(before + 1, until);
+                Instant::now() < until
+            }
+        };
+        if news {
+            // before the bound: the queue has drained
+            self.pace_gate.drained();
         }
         self.gpu_waited = t.elapsed();
         self.note_long_wait(before);

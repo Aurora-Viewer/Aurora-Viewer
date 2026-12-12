@@ -4973,7 +4973,13 @@ What passes from one thread to the other:
   Both waits run only while the GPU alone sets the pace, its time over the
   main and render threads' together (`pacing::Gate`, fed by each frame
   result): otherwise the stages overlap as without pacing, which the wait
-  would cost up to a third of the frame rate (#1711).
+  would cost up to a third of the frame rate (#1711). The gate turns only
+  on a change that lasts half a second. Once it turns on, until a wait
+  ends on the news, both waits stop when the frame's input is the frames'
+  pace while it was off (`Gate::unpaced_period`, the GPU's or vsync's)
+  and a quarter old (`Gate::period_cap`, `FramePacket::pace_until`): the
+  frames queued meanwhile drain over several frames instead of in one
+  long wait.
   `pace`, `input` of the profile; `AURORA_FRAME_PACING=0`.
 - **GPU time outside the passes** (`gpu_outside.rs`, `AURORA_PROFILE`): the
   frame's timestamps cover its passes only. While profiling, two more,

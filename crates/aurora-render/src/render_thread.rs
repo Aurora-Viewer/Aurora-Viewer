@@ -575,7 +575,7 @@ fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
         let mut presented = None;
         let done = match job {
             Job::Frame(packet) => {
-                presented = Some(packet.index);
+                presented = Some((packet.index, packet.pace_until));
                 // the frame before already done: the main thread hears it now
                 backend.poll_finished();
                 if let Some((frame, hold)) = stall
@@ -602,9 +602,10 @@ fn run(mut backend: Backend, worker: Worker<Job, Done>) -> Backend {
         worker.complete(done);
         // frame pacing (pacing.rs): the frame is handed back; the main
         // thread reads the next input once the GPU is through the frame
-        // before it
-        if let Some(frame) = presented {
-            backend.finish_frames_before(frame, crate::main_thread::GPU_WAIT);
+        // before it, not past the frame's bound (a queue that drains)
+        if let Some((frame, until)) = presented {
+            let longest = Instant::now() + crate::main_thread::GPU_WAIT;
+            backend.finish_frames_before(frame, until.map_or(longest, |u| u.min(longest)));
         }
     }
     backend

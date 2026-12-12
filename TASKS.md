@@ -4061,7 +4061,10 @@ What makes the frame rate unsteady, **the most rewarding first** (task `loading-
     - While it is off, the frames pile up in the swapchain: the render thread waits 4 to 6 ms in `acquire` for 19 to 563 frames in a row (43 such runs), two frames more of input latency.
     - When it turns on again, the first wait drains that queue in one go: 21 to 27 ms. Every `gpu wait` line ends such a run.
     - The Preferences, a load or a busy second raise the main thread's time and make the gate turn more often, hence the hitches the earlier readings tied to them.
-  - ⬜ Fix: drain the queue over several frames when the gate turns on, and keep the gate from turning on and off so often. Then read KB again (point 6 of 2026-11-23).
+  - 🔧 Fix (`pacing.rs`):
+    - the gate turns only once a change has lasted 0.5 s (`Gate::HOLD`): the excursions at KB lasted at most 0.43 s;
+    - when it turns on, the queue drains over several frames: until a wait ends on the GPU's news, both waits, the main thread's and the render thread's, stop once the frame's input is the frames' pace while the gate was off (the GPU's or vsync's) and a quarter old (`Gate::period_cap`, `FramePacket::pace_until`). In the tests' model of the three stages at KB, the longest step between two inputs goes from 20.4 ms to 9.7 ms; the steady state is not bounded and keeps its rate and latency.
+  - ⬜ Read KB again with `AURORA_PROFILE=1`: the `gpu wait` lines should be gone (point 6 of 2026-11-23).
 - ⬜ **2. Preferences window**: 40 ms on the frame that opens it (`u_options` 39.9; 36 ms on 2026-11-14). The 13.6 ms GPU wait about every second while it stays open is point 1.
 - ⬜ **3. Interface** (CPU, `ui` 1.48 ms a frame, the first cost of the main thread): `u_bars` 0.35 to 0.75 ms in every frame, more than any window; `u_tags` 0.21 ms with our avatar alone in view (0.38 with 30 avatars); closed windows still cost `u_inventory` 0.08, `u_places` 0.03 and `u_options` 0.02 ms. Every part grows by about half while the decoders load the CPU. Point 5 of 2026-11-14 applies.
 - ⬜ **4. Arrivals**: `sync` up to 18.6 ms on one frame (`s_sync_apply` 13.1), `r_submit` up to 24 ms off the CPU (in the driver) while the geometry arena grows from 544 to 850 then 1,700 MB. Point 6 of 2026-11-14 applies.
