@@ -4197,6 +4197,7 @@ fn rlva_locked_attachment_and_restrained_seat_keep_their_contents_place_and_link
                 local_id,
                 item_id,
                 folder_id: Uuid::nil(),
+                progress: None,
             },
             BuildCmd::UpdateTaskInventory {
                 handle,
@@ -5053,4 +5054,29 @@ fn rlva_setenv_reset_is_an_unknown_command_like_the_legacy_viewer() {
     }
     assert!(!environment::command_names(true).iter().any(|name| name == "setenv_reset"));
     assert!(!command_list("setenv_;force").split(';').any(|name| name == "setenv_reset"));
+}
+
+#[test]
+fn rlva_paced_contents_copy_refusal_cancels_the_shared_ticket() {
+    use aurora_net::build::{BuildCmd, TaskMoveInterruption, TaskMoveProgress};
+    let (mut world, _, _) = build_escape_world();
+    let chest = worn_attachment(&mut world, 9101, 1);
+    let worn = world.objects.iter().find(|(_, o)| o.attachment_item_id() == Some(chest)).unwrap().1;
+    let (handle, local_id) = (worn.key.region, worn.key.local_id);
+    let progress = std::sync::Arc::new(TaskMoveProgress::new(2));
+    let mut move_item = NetCommand::Build(BuildCmd::MoveTaskInventory {
+        handle,
+        local_id,
+        item_id: Uuid::from_u128(9102),
+        folder_id: Uuid::nil(),
+        progress: Some(progress.clone()),
+    });
+    assert_eq!(world.rlva_send_boundary(&mut move_item, Uuid::nil()), super::Boundary::Send);
+    assert!(!progress.cancelled());
+    assert!(progress.dispatch(|| {}));
+    command(&mut world.rlva, A, "@remattach:chest=n");
+    assert_eq!(world.rlva_send_boundary(&mut move_item, Uuid::nil()), super::Boundary::Refused);
+    assert_eq!(progress.interruption(), Some(TaskMoveInterruption::Restricted));
+    assert!(!progress.dispatch(|| panic!("refused transfer request sent")));
+    assert_eq!(progress.dispatched(), 1);
 }

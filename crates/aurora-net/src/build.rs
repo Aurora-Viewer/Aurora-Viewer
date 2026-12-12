@@ -26,6 +26,7 @@
 use crate::types::RegionHandle;
 use aurora_prim::params::RawShape;
 use glam::{Quat, Vec3};
+use std::sync::Arc;
 use uuid::Uuid;
 
 /// MultipleObjectUpdate `Type` bits (llprimitive/llprimitive.h UPD_*).
@@ -141,6 +142,148 @@ pub struct NewPrim {
     pub scale: Vec3,
     pub rotation: Quat,
     pub state: u8,
+}
+
+/// Local dispatch progress for a paced folder copy, not an inventory receipt.
+/// Cancellation and dispatch share a lock so no queued request is started
+/// after the viewer has stopped the transfer.
+#[derive(Debug)]
+pub struct TaskMoveProgress {
+    count: usize,
+    state: parking_lot::Mutex<TaskMoveState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskMoveInterruption {
+    CircuitChanged,
+    SessionEnded,
+    Restricted,
+}
+
+#[derive(Debug, Default)]
+struct TaskMoveState {
+    dispatched: usize,
+    cancelled: bool,
+    interruption: Option<TaskMoveInterruption>,
+    first_dispatch: Option<std::time::Instant>,
+    last_dispatch: Option<std::time::Instant>,
+    submitted: usize,
+    empty_since: Option<std::time::Instant>,
+    starvation_count: usize,
+    starvation_time: std::time::Duration,
+}
+
+impl TaskMoveState {
+    fn queue_ready(&mut self, now: std::time::Instant) {
+        if let Some(since) = self.empty_since.take()
+            && now > since
+        {
+            self.starvation_count += 1;
+            self.starvation_time += now.duration_since(since);
+        }
+    }
+}
+
+impl TaskMoveProgress {
+    pub fn new(count: usize) -> Self {
+        Self {
+            count,
+            state: Default::default(),
+        }
+    }
+
+    pub(crate) fn pending(&self) -> bool {
+        let state = self.state.lock();
+        !state.cancelled && state.dispatched < self.count
+    }
+
+    /// Count work handed to the network session, before its commands are sent.
+    /// A queue waiting for the next arrival-confirmed batch is not starved.
+    pub fn submit(&self, count: usize) {
+        self.state.lock().submitted += count;
+    }
+
+    pub(crate) fn queue_empty(&self, deadline: std::time::Instant) {
+        let mut state = self.state.lock();
+        if !state.cancelled && state.dispatched < state.submitted {
+            state.empty_since.get_or_insert(deadline);
+        }
+    }
+
+    pub(crate) fn queue_ready(&self, now: std::time::Instant) {
+        self.state.lock().queue_ready(now);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn starvation(&self) -> (usize, std::time::Duration) {
+        let state = self.state.lock();
+        (state.starvation_count, state.starvation_time)
+    }
+
+    pub fn dispatched(&self) -> usize {
+        self.state.lock().dispatched
+    }
+
+    pub fn cancelled(&self) -> bool {
+        self.state.lock().cancelled
+    }
+
+    pub fn interruption(&self) -> Option<TaskMoveInterruption> {
+        self.state.lock().interruption
+    }
+
+    pub fn cancel(&self) {
+        self.stop(None);
+    }
+
+    pub fn interrupt(&self, reason: TaskMoveInterruption) {
+        self.stop(Some(reason));
+    }
+
+    fn stop(&self, reason: Option<TaskMoveInterruption>) {
+        let mut state = self.state.lock();
+        // Circuit loss or logout can stop only requests not yet dispatched.
+        // The viewer still owns receipt tracking after the last original send.
+        if state.cancelled || (reason.is_some() && state.dispatched == self.count) {
+            return;
+        }
+        state.queue_ready(std::time::Instant::now());
+        state.cancelled = true;
+        state.interruption = reason;
+        let seconds = state
+            .first_dispatch
+            .zip(state.last_dispatch)
+            .map_or(0.0, |(first, last)| last.duration_since(first).as_secs_f64());
+        let mean_ms = if state.dispatched > 1 {
+            seconds * 1000.0 / (state.dispatched - 1) as f64
+        } else {
+            0.0
+        };
+        log::info!(
+            "task move pacing: {} original dispatch attempts, {:.3} s first to last, {:.3} ms mean spacing, interruption: {:?}, queue starvation: {} gap(s), {:.3} s",
+            state.dispatched,
+            seconds,
+            mean_ms,
+            reason,
+            state.starvation_count,
+            state.starvation_time.as_secs_f64()
+        );
+    }
+
+    /// Record an original dispatch attempt, never a reliable retransmission.
+    /// The caller must still observe actual destination inventory records.
+    pub fn dispatch(&self, send: impl FnOnce()) -> bool {
+        let mut state = self.state.lock();
+        if state.cancelled || state.dispatched == self.count {
+            return false;
+        }
+        let now = std::time::Instant::now();
+        send();
+        state.first_dispatch.get_or_insert(now);
+        state.last_dispatch = Some(now);
+        state.dispatched += 1;
+        true
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -419,6 +562,9 @@ pub enum BuildCmd {
         local_id: u32,
         item_id: Uuid,
         folder_id: Uuid,
+        /// Folder copies share a local pacing and cancellation ticket. Other
+        /// task-inventory operations retain their immediate dispatch path.
+        progress: Option<Arc<TaskMoveProgress>>,
     },
     /// UpdateTaskInventory (key 0 = inventory item): put / rename an item.
     UpdateTaskInventory {

@@ -110,6 +110,7 @@ mod render_info_net;
 mod scripts;
 mod sim_requests;
 mod slm_net;
+mod task_move_pacing;
 mod task_notecard;
 mod terrain_raw;
 mod wearable_save;
@@ -825,6 +826,7 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
     let mut buf = vec![0u8; 16384];
     let mut tick = tokio::time::interval(Duration::from_millis(25));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut paced_moves = task_move_pacing::Transfers::new(Instant::now());
     while !s.finished {
         // What woke the loop is handled before anything else is read: the
         // longest of these is how long the circuits went unserved
@@ -863,9 +865,27 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
             c = cmd_rx.recv() => {
                 woke = Instant::now();
                 match c {
+                    Some(NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
+                        handle, local_id, item_id, folder_id, progress: Some(progress),
+                    })) => {
+                        paced_moves.enqueue(
+                            handle, progress, s.task_move_circuit(handle), s.logout_started.is_some(),
+                            NetCommand::Build(crate::build::BuildCmd::MoveTaskInventory {
+                                handle, local_id, item_id, folder_id, progress: None,
+                            }), woke,
+                        );
+                    }
                     Some(c) => s.on_command(c),
                     None => break,
                 }
+            }
+            _ = tokio::time::sleep_until(paced_moves.deadline().into()), if !paced_moves.is_empty() => {
+                woke = Instant::now();
+                let current = paced_moves.handle().and_then(|handle| s.task_move_circuit(handle));
+                paced_moves.dispatch_due(woke, current, s.logout_started.is_some(), |command| {
+                    s.on_command(command);
+                    Instant::now()
+                });
             }
             Some(m) = eq_rx.recv() => {
                 woke = Instant::now();
@@ -895,8 +915,11 @@ pub(crate) async fn run_session(sh: &Shared, req: LoginRequest, cmd_rx: &mut mps
                 s.on_object_cache_loaded(file);
             }
         }
+        let current = paced_moves.handle().and_then(|handle| s.task_move_circuit(handle));
+        paced_moves.validate(current, s.logout_started.is_some() || s.finished);
         sh.stats.loop_busy(woke);
     }
+    paced_moves.validate(None, true);
     s.object_cache.save();
     // Close every circuit politely.
     for (addr, sim) in s.sims.iter_mut() {
@@ -4754,6 +4777,16 @@ impl Session<'_> {
     }
 
     // --------------------------------------------------------- event queue
+
+    fn task_move_circuit(&self, handle: RegionHandle) -> Option<task_move_pacing::Circuit> {
+        let addr = self.sim_for_handle(handle)?;
+        let sim = self.sims.get(&addr)?;
+        Some(task_move_pacing::Circuit {
+            addr,
+            started: sim.ucc_sent_at,
+            main: self.main,
+        })
+    }
 
     fn sim_for_handle(&self, handle: RegionHandle) -> Option<SocketAddr> {
         self.sims.iter().find(|(_, s)| s.handle == handle).map(|(a, _)| *a)

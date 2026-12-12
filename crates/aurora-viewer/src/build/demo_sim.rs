@@ -615,7 +615,11 @@ impl DemoSim {
                 local_id,
                 item_id,
                 folder_id,
+                progress,
             } => {
+                if progress.as_ref().is_some_and(|progress| !progress.dispatch(|| {})) {
+                    return Vec::new();
+                }
                 let Some(id) = Self::uuids(world, *handle, &[*local_id]).first().copied() else {
                     return Vec::new();
                 };

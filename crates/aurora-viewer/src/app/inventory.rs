@@ -268,6 +268,7 @@ impl App {
             local_id: o.key.local_id,
             item_id: request.item.item_id,
             folder_id: request.folder,
+            progress: None,
         });
         if matches!(kind, TransferKind::Move { .. }) {
             if let Some(inv) = self.build.contents.objects.get_mut(&request.object) {

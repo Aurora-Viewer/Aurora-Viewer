@@ -11246,8 +11246,22 @@ contents-copy-complete = { $count ->
     [one] Contents copied to “{ $folder }”: { $count } item received.
    *[other] Contents copied to “{ $folder }”: { $count } items received.
     }
-contents-copy-timeout = Copy to “{ $folder }” could not be confirmed within 60 seconds. Items received: { $received }/{ $count }. Check the folder’s contents.
-contents-copy-unavailable = Could not confirm the copy to “{ $folder }”: the destination folder is missing or could not be loaded.
+contents-copy-circuit-changed = The connection to the object's region changed during the transfer.
+contents-copy-session-ended = The session ended or logout began during the transfer.
+contents-copy-restricted = A restriction prevented a transfer request from being sent.
+contents-copy-interrupted = The transfer was interrupted.
+contents-copy-incomplete = Copy to "{ $folder }" not completed. Items received: { $received }/{ $count }; requests sent: { $sent }. { $reason } Check the folder and the object's contents before trying again.
+contents-copy-timeout-missing = { $missing ->
+    [one] Copy to "{ $folder }" incomplete: { $missing } item out of { $count } did not arrive. Copying the contents again creates a new folder with every copyable item, including any already received.
+   *[other] Copy to "{ $folder }" incomplete: { $missing } items out of { $count } did not arrive. Copying the contents again creates a new folder with every copyable item, including any already received.
+    }
+contents-copy-progress = { $count ->
+    [one] Copy to "{ $folder }": { $received }/{ $count } item received.
+   *[other] Copy to "{ $folder }": { $received }/{ $count } items received.
+    }
+contents-copy-waiting = Copy to "{ $folder }": waiting for the previous copy to finish.
+contents-copy-already-pending = A copy from this object is already pending.
+contents-copy-destination-unavailable = The destination folder is missing or could not be loaded.
 contents-copy-wear-busy = Contents copied to “{ $folder }”, but your outfit could not be changed while another outfit change was pending. Wear the folder from your inventory.
 contents-copy-failed = Could not create the folder for the object’s contents: { $reason }
 contents-copy-wear-timeout = Not every item of “{ $folder }” reached your inventory: your outfit was not changed. Wear the folder from your inventory.

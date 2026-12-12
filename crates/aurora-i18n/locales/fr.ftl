@@ -11242,8 +11242,22 @@ contents-copy-complete = { $count ->
     [one] Contenu copié dans « { $folder } » : { $count } élément reçu.
    *[other] Contenu copié dans « { $folder } » : { $count } éléments reçus.
     }
-contents-copy-timeout = Copie dans « { $folder } » non confirmée après 60 secondes. Éléments reçus : { $received }/{ $count }. Vérifiez le contenu du dossier.
-contents-copy-unavailable = Copie dans « { $folder } » non confirmée : le dossier de destination est introuvable ou n’a pas pu être chargé.
+contents-copy-circuit-changed = La connexion à la région de l’objet a changé pendant le transfert.
+contents-copy-session-ended = La session s’est terminée ou la déconnexion a commencé pendant le transfert.
+contents-copy-restricted = Une restriction a empêché l’envoi d’une demande de transfert.
+contents-copy-interrupted = Le transfert a été interrompu.
+contents-copy-incomplete = Copie dans « { $folder } » inachevée. Éléments reçus : { $received }/{ $count } ; demandes envoyées : { $sent }. { $reason } Vérifiez le dossier et le contenu de l’objet avant de réessayer.
+contents-copy-timeout-missing = { $missing ->
+    [one] Copie dans « { $folder } » inachevée : { $missing } élément sur { $count } n’est pas arrivé. Copier à nouveau le contenu crée un nouveau dossier avec tous les éléments copiables, y compris ceux déjà reçus.
+   *[other] Copie dans « { $folder } » inachevée : { $missing } éléments sur { $count } ne sont pas arrivés. Copier à nouveau le contenu crée un nouveau dossier avec tous les éléments copiables, y compris ceux déjà reçus.
+    }
+contents-copy-progress = { $count ->
+    [one] Copie dans « { $folder } » : { $received }/{ $count } élément reçu.
+   *[other] Copie dans « { $folder } » : { $received }/{ $count } éléments reçus.
+    }
+contents-copy-waiting = Copie dans « { $folder } » : en attente de la fin de la copie précédente.
+contents-copy-already-pending = Une copie depuis cet objet est déjà en cours.
+contents-copy-destination-unavailable = Le dossier de destination est introuvable ou n’a pas pu être chargé.
 contents-copy-wear-busy = Le contenu a été copié dans « { $folder } », mais votre tenue n’a pas pu être changée pendant une autre modification de tenue. Portez le dossier depuis votre inventaire.
 contents-copy-failed = Le dossier du contenu de l’objet n’a pas pu être créé : { $reason }
 contents-copy-wear-timeout = Tous les éléments de « { $folder } » ne sont pas arrivés dans votre inventaire : votre tenue n’a pas changé. Portez le dossier depuis votre inventaire.

@@ -4305,6 +4305,7 @@ impl App {
         // the last account's residents and sets: a relog as another account
         // must not save them into its sets
         self.contacts_ui = Default::default();
+        self.contents_copies.end_session(&self.world.inventory, Instant::now());
         self.contents_copies = Default::default();
         self.texture_library.reset();
         self.library_drag = Default::default();
@@ -4984,13 +4985,20 @@ impl App {
             NetEvent::PayPrice { object, default, buttons } => self.interactions.on_prices(object, default, buttons),
             NetEvent::AbuseCategories(list) => self.report_abuse.set_categories(list),
             NetEvent::AbuseReportSent(result) => self.report_abuse_sent(result),
-            NetEvent::TaskInventory { object, serial, result } => {
+            NetEvent::TaskInventory {
+                object,
+                serial,
+                mut result,
+            } => {
                 if self.demo
                     && let Ok(items) = &result
                 {
                     self.build_demo.adopt_contents(object, items);
                 }
                 self.interactions.on_purchase_inventory(object, &result);
+                if let Ok(items) = &mut result {
+                    self.contents_copies.filter_confirmed_moves(object, items);
+                }
                 let items = result
                     .as_ref()
                     .map(|v| v.iter().filter_map(|i| i.to_inv_item()).collect())
@@ -12422,6 +12430,9 @@ impl App {
         if self.in_world() {
             self.sync_friends_only();
             self.step_gestures();
+            // Refill arrival-confirmed contents batches as soon as they are
+            // ready, not on the unrelated half-second social poll.
+            self.contents_copy_tick(Instant::now());
         }
         if self.in_world() && self.last_social_poll.elapsed() > Duration::from_millis(500) {
             self.last_social_poll = Instant::now();
@@ -12575,7 +12586,7 @@ impl App {
                 self.inventory_ui.show_original(&self.world.inventory, id);
                 ui::widgets::open_floater(&self.egui_ctx, "inventory", &mut self.panels.inventory);
             }
-            self.contents_copy_tick(Instant::now());
+            self.contents_copy_wear_tick(Instant::now());
             self.welcome_wear_tick(Instant::now());
             for change in self.world.take_inventory_edits() {
                 let request = uuid::Uuid::new_v4();
