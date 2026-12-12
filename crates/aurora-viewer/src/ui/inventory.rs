@@ -3437,9 +3437,9 @@ fn title_width_action<'a>(
     narrow: &'a mut bool,
 ) -> widgets::Floater<'a> {
     if layout == aurora::Layout::Compact {
-        floater.action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
+        floater.size_action("arrow-autofit-width-filled", aurora_i18n::tr!("inventory-widen"), widen)
     } else {
-        floater.action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
+        floater.size_action("arrows-minimize", aurora_i18n::tr!("common-compact-view"), narrow)
     }
 }
 
