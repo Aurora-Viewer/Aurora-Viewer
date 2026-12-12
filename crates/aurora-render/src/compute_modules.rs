@@ -394,13 +394,22 @@ mod tests {
     /// count's has no `||`, which would keep it true past the bound (an
     /// `&&` only ends the loop sooner), and hands out no pointer to `i`.
     /// The bound stays where it is: the loop writes none of the names it
-    /// reads ([`writes`]). (As far as the text shows: a field written
-    /// through another name, or a global written inside a function the
-    /// body calls, is not seen.)
+    /// reads ([`writes`]); and the walk's body does not start its query
+    /// again. (As far as the text shows: a field written through another
+    /// name, and a global written or a query started again inside a
+    /// function the body calls, are not seen.)
     fn ends_by_its_form(l: &Loop) -> bool {
         let word = |c: char| c.is_alphanumeric() || c == '_';
         if let Some(query) = l.header.strip_prefix("while (rayQueryProceed(&") {
-            return query.strip_suffix("))").is_some_and(|q| !q.is_empty() && q.chars().all(word));
+            let Some(query) = query.strip_suffix("))").filter(|q| !q.is_empty() && q.chars().all(word)) else {
+                return false;
+            };
+            // started again in its own loop, the walk has no end
+            let body: String = l.body.chars().filter(|c| !c.is_whitespace()).collect();
+            let start = format!("rayQueryInitialize(&{query}");
+            return !body
+                .match_indices(&start)
+                .any(|(at, start)| !body[at + start.len()..].starts_with(word));
         }
         let Some(inner) = l.header.strip_prefix("for (").and_then(|h| h.strip_suffix(')')) else {
             return false;
@@ -561,6 +570,20 @@ mod tests {
         // what an `&&` beside the bound reads is the body's to write: it
         // only ends the loop sooner
         assert!(ends("for (var k = 0u; k < 3u && s < 0.0; k++) { s = shade(k); }"));
+    }
+
+    /// A ray query's walk ends because the query runs out of candidates:
+    /// started again in its own loop, it never does.
+    #[test]
+    fn a_walk_started_again_in_its_body_is_not_an_ending_form() {
+        assert!(!ends("while (rayQueryProceed(&rq)) { rayQueryInitialize(&rq, scene, ray); }"));
+        assert!(!ends(
+            "while (rayQueryProceed(&rq)) {\n    if (miss) {\n        rayQueryInitialize(\n            &rq,\n            scene, ray);\n    }\n}"
+        ));
+        assert!(!ends("while (rayQueryProceed(&rq)) { rayQueryInitialize ( & rq , scene, ray); }"));
+        // another query's start, and what a walk does with its own
+        assert!(ends("while (rayQueryProceed(&rq)) { rayQueryInitialize(&rq2, scene, ray); }"));
+        assert!(ends("while (rayQueryProceed(&rq)) { rayQueryConfirmIntersection(&rq); }"));
     }
 
     /// The loops that end for a reason their form does not show: the file,
