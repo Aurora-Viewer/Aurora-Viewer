@@ -5143,17 +5143,12 @@ impl Scene {
         g.named_pelvic = false;
         let rigged_owner = match g.geom {
             Some(GeomKey::Mesh { id, .. }) => match self.meshes.meta(&id).and_then(|m| m.skin).filter(|s| !s.joint_names.is_empty()) {
-                Some(skin) => Self::skeleton_owner(world, idx).map(|(owner, i)| {
+                Some(skin) => Self::skeleton_owner(world, idx).map(|(owner, _)| {
                     let rig = &self.avatar_lib.rig;
                     let worn = !g.hud && wearer.is_some_and(|(id, _)| id == owner);
                     g.named_pelvic = worn && Self::named_pelvic(world, idx);
-                    let protected = g.named_pelvic || (worn && skin_binds::pelvic_accessory(rig, &skin, &geom.joint_bounds));
-                    let binds = if protected {
-                        self.skin_binds.pelvic_mesh(id, &skin, rig)
-                    } else {
-                        self.skin_binds.mesh(id, &skin, rig)
-                    };
-                    (owner, i, binds, protected)
+                    let binds = self.skin_binds.draw_mesh(id, &skin, rig, g.named_pelvic);
+                    (owner, binds)
                 }),
                 None => None,
             },
@@ -5418,11 +5413,13 @@ impl Scene {
                 self.textures.force_foliage(base_tex, rec.tex[0]);
             }
             let rigged = rigged_owner.is_some();
-            if let Some((owner, _, binds, protected)) = rigged_owner {
+            if let Some((owner, binds)) = rigged_owner {
                 rec.flags[0] |= flags::SKINNED;
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
-                rec.hair[3] = u32::from(protected);
+                // Keep soft deformation active for fitted seams, including
+                // pieces that also animate through repurposed Bento joints.
+                rec.hair[3] = u32::from(g.named_pelvic);
             }
             // texture animation: written once, evaluated by the vertex shaders
             let pbr = rec.flags[0] & flags::PBR != 0;

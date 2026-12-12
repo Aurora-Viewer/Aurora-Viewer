@@ -99,6 +99,8 @@ pub(super) fn uses_ear_bones(rig: &Rig, skin: &aurora_assets::SkinInfo, bounds: 
     })
 }
 
+/// Geometry filter for measuring appendages and collecting the hair collider.
+/// It cannot identify a standalone accessory for skinning or soft deformation.
 /// Test only weighted joints and bounds, in the neutral pelvis frame.
 /// Attachment point and gender alone cannot distinguish an accessory from
 /// a full body, trousers, a skirt or an actual tail.
@@ -404,7 +406,17 @@ impl SkinBinds {
         base
     }
 
-    pub(super) fn pelvic_mesh(&mut self, mesh: Uuid, skin: &aurora_assets::SkinInfo, rig: &Rig) -> u32 {
+    /// Fitted pieces and separate lower-body panels can occupy the same space
+    /// as a standalone accessory. Only a confirmed root name may opt a draw
+    /// out of body motion, even if the mesh also weights ear or tail joints.
+    pub(super) fn draw_mesh(&mut self, mesh: Uuid, skin: &aurora_assets::SkinInfo, rig: &Rig, named_pelvic: bool) -> u32 {
+        if !named_pelvic {
+            return self.mesh(mesh, skin, rig);
+        }
+        self.pelvic_mesh(mesh, skin, rig)
+    }
+
+    fn pelvic_mesh(&mut self, mesh: Uuid, skin: &aurora_assets::SkinInfo, rig: &Rig) -> u32 {
         if let Some(&(base, _)) = self.pelvic.get(&mesh) {
             return base;
         }
@@ -604,6 +616,94 @@ mod tests {
         assert_eq!(skin.pelvic_mesh(id, &asset, rig), protected);
         skin.release(&id);
         assert!(skin.pelvic.is_empty() && skin.ranges.is_empty());
+    }
+
+    #[test]
+    fn fitted_lower_belly_seams_keep_body_motion_on_shared_meshes() {
+        use crate::scene::animesh::JointBounds;
+        use crate::scene::avatar::AvatarLibrary;
+        use glam::Vec3;
+        let lib = AvatarLibrary::load();
+        let rig = &lib.rig;
+        let names = [
+            "mPelvis",
+            "PELVIS",
+            "BELLY",
+            "BUTT",
+            "mHipLeft",
+            "mGroin",
+            "mTail1",
+            "mFaceEar1Right",
+        ];
+        let mut asset = skin(&names);
+        let pelvis = rig.default_world_inv[rig.pelvis].inverse();
+        asset.inverse_bind = names.map(|name| rig.default_world_inv[rig.names[name]] * pelvis).to_vec();
+        let bounds: Vec<_> = (0..names.len() as u8)
+            .map(|joint| JointBounds {
+                joint,
+                min: Vec3::new(-0.028, -0.075, -0.15),
+                max: Vec3::new(0.14, 0.075, 0.09),
+            })
+            .collect();
+        let mut binds = SkinBinds::default();
+        let body = binds.mesh(Uuid::new_v4(), &asset, rig);
+        let used = binds.counts().0;
+        let id = Uuid::new_v4();
+        let regular = binds.mesh(id, &asset, rig);
+        // Both a body panel and an insert with Bento helper weights fit the
+        // old geometry heuristic. Neither may lose its body motion.
+        assert!(pelvic_accessory(rig, &asset, &bounds[..6]));
+        assert!(pelvic_accessory(rig, &asset, &bounds));
+        let draw = |binds: &mut SkinBinds, name| binds.draw_mesh(id, &asset, rig, crate::world::objects::is_pelvic_attachment_name(name));
+        let isolated = draw(&mut binds, "ZAF_Obsidian Dragon Bits");
+        let fitted = draw(&mut binds, "(Enfer Sombre*) Venus Delicatta {Reborn}");
+        assert_ne!(isolated, regular);
+        for name in ["", "Reborn", "Lower abdomen", "Obsidian Dragon Ears"] {
+            assert_eq!(draw(&mut binds, name), regular);
+        }
+        assert_eq!(fitted, regular);
+        assert_eq!(draw(&mut binds, "ZAF_Obsidian Dragon Bits"), isolated);
+        let entry = |base: u32, i: usize| binds.list()[(base as usize) + i];
+        for i in 0..names.len() {
+            assert_eq!(entry(fitted, i).joint, entry(body, i).joint);
+            assert_eq!(entry(fitted, i).inverse_bind, entry(body, i).inverse_bind);
+        }
+        for pressure in [0.0, 0.4, 1.0, 0.3, 0.0] {
+            let mut palette = vec![Mat4::IDENTITY.to_cols_array_2d(); super::super::anim::PALETTE_JOINTS];
+            for &name in &names {
+                let j = rig.names[name];
+                palette[j] = rig.default_world_inv[j].inverse().to_cols_array_2d();
+            }
+            save_pelvic_pose(rig, &mut palette);
+            for (name, shift) in [
+                ("PELVIS", -0.008),
+                ("BELLY", -0.035),
+                ("BUTT", 0.012),
+                ("mFaceEar1Right", 0.02),
+                ("mTail1", -0.03),
+            ] {
+                palette[rig.names[name]][3][0] += shift * pressure;
+            }
+            let seam = |base| {
+                [0.1, 0.35, 0.5, 0.05]
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, weight)| {
+                        let b = entry(base, i);
+                        let world = Mat4::from_cols_array_2d(&palette[b.joint[0] as usize]);
+                        let bind = Mat4::from_cols_array_2d(&b.inverse_bind);
+                        (world * bind).transform_point3(Vec3::new(0.11, 0.04, 0.035)) * weight
+                    })
+                    .sum::<Vec3>()
+            };
+            assert_eq!(seam(fitted), seam(body));
+            if pressure == 1.0 {
+                assert!(seam(isolated).distance(seam(body)) > 0.015);
+            }
+        }
+        binds.release(&id);
+        assert!(binds.pelvic.is_empty());
+        assert_eq!(binds.counts().0, used);
     }
 
     #[test]
