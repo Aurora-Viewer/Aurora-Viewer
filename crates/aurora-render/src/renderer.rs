@@ -17088,7 +17088,10 @@ impl Backend {
         {
             let stride = std::mem::size_of::<DrawIndexedIndirect>();
             let mut sort_range = |r: (u64, u32)| { if r.1 > 1 { let a = (r.0 as usize) / stride; let b = (a + r.1 as usize).min(self.indirect_cpu.len()); self.indirect_cpu[a..b].sort_unstable_by_key(|d| (d.first_index, d.index_count, d.base_vertex, d.first_instance)); } };
-            for r in [rg.blend, rg.blend_under, rg.glow, rg.glow_alpha, rg.water_exclusion, rg.refl_water, rg.water_air, rg.refl_mirror, rg.probe, rg.probe_shadow] { sort_range(r); }
+            let n_rigged_blend = (lists.blend_depth as u32).min(rg.blend.1);
+            sort_range((rg.blend.0, n_rigged_blend));
+            sort_range((rg.blend.0 + u64::from(n_rigged_blend) * stride as u64, rg.blend.1 - n_rigged_blend));
+            for r in [rg.blend_under, rg.glow, rg.glow_alpha, rg.water_exclusion, rg.refl_water, rg.water_air, rg.refl_mirror, rg.probe, rg.probe_shadow] { sort_range(r); }
             for &r in &rg.shadow { sort_range(r); }
             for &r in &rg.shadow_alpha { sort_range(r); }
             for &r in &rg.spot { sort_range(r); }
