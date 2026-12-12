@@ -2,8 +2,10 @@
 //! drives at most five sites from the final displayed skeleton. No collision
 //! mesh, changes to the skeleton or per-vertex CPU work are needed.
 
-use super::anim::{AVATAR_JEWELRY, Rig};
+use super::anim::{AVATAR_JEWELRY, Rig, SkeletonBase};
 use super::animesh::JointBounds;
+use super::{GeomKey, Scene, World, anchors};
+use crate::fast_hash::FastMap;
 use crate::world::objects::JewelryKind;
 use aurora_assets::SkinInfo;
 use glam::{Mat4, Quat, Vec3};
@@ -41,6 +43,146 @@ pub(super) fn draw_tag(kind: JewelryKind, point: u8, skin: Option<&SkinInfo>, bo
     kind as u32 | side
 }
 
+/// Estimate the post from the upper few millimetres of a whole worn
+/// linkset in the neutral head frame. High pierced ears and differently
+/// sized heads need not coincide with the viewer's standard ear points.
+#[derive(Default)]
+struct Post {
+    top: Option<f32>,
+    sum: Vec3,
+    weight: f32,
+}
+
+impl Post {
+    fn sample(&mut self, p: Vec3) {
+        // Exclude invisible origin helpers in the middle of the head and
+        // stray geometry far outside it.
+        if !p.is_finite() || !(0.018..=0.40).contains(&p.y.abs()) || p.x.abs() > 0.32 || p.z.abs() > 0.42 {
+            return;
+        }
+        let top = self.top.unwrap_or(p.z);
+        if p.z < top - 0.012 {
+            return;
+        }
+        if p.z > top {
+            let decay = ((top - p.z) * 500.0).exp();
+            self.sum *= decay;
+            self.weight *= decay;
+        }
+        self.top = Some(top.max(p.z));
+        let w = ((p.z - top).min(0.0) * 500.0).exp();
+        self.sum += p * w;
+        self.weight += w;
+    }
+
+    /// Signed millimetres in the head frame, relative to the standard
+    /// pivot, stored in the two unused card words of a non-hair record.
+    fn pack(&self, standard: Vec3) -> u32 {
+        if self.weight < 0.5 {
+            return 0;
+        }
+        let delta = self.sum / self.weight - standard;
+        if !delta.is_finite() || delta.abs().max_element() > 0.50 {
+            return 0;
+        }
+        let [x, y, z] = delta.to_array().map(|v| (v * 1000.0).round() as i32 + 512);
+        (x | y << 10 | z << 20) as u32
+    }
+}
+
+fn ear_site(matrices: impl Fn(&str) -> Option<Mat4>, head: Mat4, left: bool) -> Vec3 {
+    let name = if left { "Left Ear" } else { "Right Ear" };
+    let y = if left { 0.080 } else { -0.080 };
+    matrices(name).map_or_else(|| head.transform_point3(Vec3::new(0.015, y, 0.017)), |m| m.w_axis.truncate())
+}
+
+impl Scene {
+    /// Only on a skeleton cache miss. Use the same bind or attachment
+    /// frame as the draw, with no mesh scans in the per-frame spring step.
+    pub(super) fn fit_earrings(&self, world: &World, base: &SkeletonBase, links: &[(usize, usize)]) -> FastMap<usize, [u32; 2]> {
+        let rig = &self.avatar_lib.rig;
+        let mut posts: FastMap<usize, [Post; 2]> = FastMap::default();
+        if links.is_empty() || !rig.names.contains_key("mHead") {
+            return FastMap::default();
+        }
+        let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
+        let head = rest[rig.names["mHead"]];
+        let (_, orientation, origin) = head.to_scale_rotation_translation();
+        let inv = Mat4::from_rotation_translation(orientation.normalize(), origin).inverse();
+        let standard =
+            [true, false].map(|left| inv.transform_point3(ear_site(|name| rest.get(*rig.names.get(name)?).copied(), head, left)));
+        for &(i, root) in links {
+            let (Some(o), Some(g)) = (world.objects.get(i), self.gpu.get(i)) else {
+                continue;
+            };
+            let Some(key) = g.geom else { continue };
+            let Some(geom) = self.geom_ready(&key) else { continue };
+            let skin = match key {
+                GeomKey::Mesh { id, .. } => self.meshes.meta(&id).and_then(|m| m.skin),
+                _ => None,
+            };
+            let to_head = if let Some(skin) = skin.filter(|s| !s.joint_names.is_empty()) {
+                // Positions in the picking copy already include bind shape.
+                // Use a weighted ear or head joint in preference to an
+                // arbitrary unused joint included by the exporter.
+                let Some(b) = geom
+                    .joint_bounds
+                    .iter()
+                    .max_by_key(|b| match skin.joint_names.get(b.joint as usize).map(String::as_str) {
+                        Some("mHead" | "HEAD" | "mSkull" | "Left Ear" | "Right Ear") => 2,
+                        Some(n) if n.starts_with("mFaceEar") => 1,
+                        _ => 0,
+                    })
+                else {
+                    continue;
+                };
+                let j = b.joint as usize;
+                let (Some(name), Some(&ib)) = (skin.joint_names.get(j), skin.inverse_bind.get(j)) else {
+                    continue;
+                };
+                let (joint, bind) = rig.skin_bind(name, ib);
+                inv * rest[joint] * bind
+            } else {
+                let Some((anchor, pos, rot)) = anchors::anchored_or_moving(world, i, o, |_, _| Some(0), |_, _| None) else {
+                    continue;
+                };
+                let point = anchor
+                    .slot
+                    .checked_sub(1)
+                    .and_then(|s| self.avatar_lib.anchor_points.get(s as usize));
+                let attachment = point
+                    .and_then(|n| self.avatar_lib.attach_points.get(n))
+                    .map_or(Mat4::IDENTITY, |ap| {
+                        let (p, q) = ap.frame(ap.joint.and_then(|j| rest.get(j)).copied());
+                        Mat4::from_rotation_translation(q, p)
+                    });
+                inv * attachment * Mat4::from_scale_rotation_translation(o.scale, rot, pos)
+            };
+            let pair = posts.entry(root).or_default();
+            for (fi, face) in geom.pick_faces.iter().enumerate() {
+                let Some(face) = face else { continue };
+                if !g.faces.is_empty()
+                    && !g
+                        .faces
+                        .iter()
+                        .any(|f| f.te_index as usize == fi && f.pass != super::Pass::Hidden && !f.fully_transparent())
+                {
+                    continue;
+                }
+                let step = face.positions.len().div_ceil(512).max(1);
+                for v in face.positions.iter().step_by(step) {
+                    let p = to_head.transform_point3(Vec3::from_array(*v));
+                    pair[usize::from(p.y < 0.0)].sample(p);
+                }
+            }
+        }
+        posts
+            .into_iter()
+            .map(|(root, pair)| (root, [pair[0].pack(standard[0]), pair[1].pack(standard[1])]))
+            .collect()
+    }
+}
+
 #[derive(Default)]
 struct Spring {
     value: Vec3,
@@ -68,6 +210,7 @@ impl Spring {
 struct Site {
     driver: Option<Vec3>,
     velocity: Vec3,
+    cruise: Vec3,
     primary: Spring,
     secondary: Spring,
 }
@@ -76,7 +219,7 @@ impl Site {
     /// Measure a point just off the pivot so turns also supply inertia.
     /// Filter velocity before differentiation. Never turn a teleport,
     /// a skipped pose or a newly attached item into an impact.
-    fn acceleration(&mut self, driver: Vec3, dt: f32) -> Vec3 {
+    fn drive(&mut self, driver: Vec3, dt: f32) -> (Vec3, Vec3) {
         if let Some(old) = self.driver
             && (0.0001..=0.18).contains(&dt)
             && driver.distance_squared(old) < 0.36
@@ -85,14 +228,23 @@ impl Site {
             let dv = (v - self.velocity) * (1.0 - (-dt * 23.0).exp());
             self.velocity += dv;
             self.driver = Some(driver);
-            return (dv / dt).clamp_length_max(30.0);
+            // Keep the response to a gentle turn or a walking bob, while
+            // filtering out steady travel. No persistent trail at speed.
+            self.cruise += (self.velocity - self.cruise) * (1.0 - (-dt * 3.5).exp());
+            return ((dv / dt).clamp_length_max(30.0), self.velocity - self.cruise);
         }
         *self = Self {
             driver: Some(driver),
             ..Self::default()
         };
-        Vec3::ZERO
+        (Vec3::ZERO, Vec3::ZERO)
     }
+}
+
+// Compress a strong drive gradually before the spring, so fast motion
+// doesn't repeatedly bounce off the hard travel limit.
+fn limit(v: Vec3, radius: f32) -> Vec3 {
+    v / (1.0 + v.length_squared() / (radius * radius)).sqrt()
 }
 
 fn vector(v: Vec3) -> [f32; 4] {
@@ -108,40 +260,44 @@ fn frame(pivot: Vec3, axis: Vec3, a: [f32; 4], b: [f32; 4]) -> Matrix {
 }
 
 fn earring(site: &mut Site, pivot: Vec3, down: Vec3, gain: f32, dt: f32) -> Matrix {
-    let acc = site.acceleration(pivot + down * 0.065, dt);
+    let (acc, lag) = site.drive(pivot + down * 0.065, dt);
     // The lever wants to align with apparent gravity. Two pendulum
     // lengths give the bottom a longer period without an artificial delay.
-    let tilt = down.cross(-Vec3::Z - acc / 9.81).clamp_length_max(1.0);
-    let short = site.primary.step(tilt * 0.36, 16.0, 0.40, dt);
-    let long = site.secondary.step(tilt * 0.53, 10.6, 0.36, dt);
+    let tilt = limit(down.cross(-Vec3::Z - acc * 0.11 - lag * 1.4), 0.57);
+    let short = site.primary.step(tilt * 0.80, 16.0, 0.46, dt);
+    let long = site.secondary.step(tilt * 1.08, 10.6, 0.44, dt);
     frame(
         pivot,
         down,
-        rotation(short.clamp_length_max(0.40) * gain),
-        rotation(long.clamp_length_max(0.60) * gain),
+        rotation(short.clamp_length_max(0.50) * gain),
+        rotation(long.clamp_length_max(0.66) * gain),
     )
 }
 
 fn necklace(site: &mut Site, pivot: Vec3, down: Vec3, forward: Vec3, gain: f32, dt: f32) -> Matrix {
-    let acc = site.acceleration(pivot + down * 0.13 + forward * 0.09, dt);
+    let (acc, drift) = site.drive(pivot + down * 0.13 + forward * 0.09, dt);
     let side = forward.cross(down).normalize_or_zero();
     // Stay tangent to the chest. The only normal component is a tiny
     // outward lift, so inertia cannot drive a fitted chain into the body.
-    let target = Vec3::new(-acc.dot(side), -acc.dot(down), -acc.dot(forward)) * 0.0010;
-    let lag = site.primary.step(target.clamp_length_max(0.010), 16.5, 0.58, dt);
-    let slide = side * lag.x.clamp(-0.008, 0.008) + down * lag.y.clamp(-0.003, 0.003) + forward * (lag.z.max(0.0) * 0.3).min(0.0025);
+    let pull = -acc * 0.0024 - drift * 0.050;
+    let target = Vec3::new(pull.dot(side), pull.dot(down) * 0.50, pull.dot(forward) * 0.35);
+    let lag = site.primary.step(limit(target, 0.013), 15.0, 0.54, dt);
+    let slide = side * lag.x.clamp(-0.012, 0.012) + down * lag.y.clamp(-0.005, 0.005) + forward * lag.z.clamp(0.0, 0.0035);
     frame(pivot, down, vector(slide * gain), [0.0; 4])
 }
 
 fn bracelet(site: &mut Site, pivot: Vec3, axis: Vec3, radial: Vec3, gain: f32, dt: f32) -> Matrix {
-    let acc = site.acceleration(pivot + radial * 0.034, dt);
-    let along = -acc.dot(axis) * 0.00055 - axis.z * 0.0016;
-    let twist = -acc.dot(axis.cross(radial)) * 0.006;
-    let lag = site
-        .primary
-        .step(Vec3::new(along.clamp(-0.006, 0.006), twist.clamp(-0.10, 0.10), 0.0), 33.0, 0.43, dt);
-    let slide = axis * (lag.x.clamp(-0.007, 0.007) * gain);
-    let spin = axis * (lag.y.clamp(-0.12, 0.12) * gain);
+    let (acc, drift) = site.drive(pivot + radial * 0.034, dt);
+    let pull = -acc * 0.0014 - drift * 0.041;
+    let along = pull.dot(axis) - axis.z * 0.0025;
+    let twist = pull.dot(axis.cross(radial)) * 11.0;
+    // A ring can rock slightly when a forearm swings across its axis.
+    // Rotate all vertices as a unit. Even the offset is shared.
+    let target = Vec3::new(along.clamp(-0.008, 0.008), twist.clamp(-0.14, 0.14), 0.0);
+    let lag = site.primary.step(target, 29.0, 0.39, dt);
+    let rock = site.secondary.step(limit(axis.cross(pull) * 4.0, 0.042), 28.0, 0.48, dt);
+    let slide = axis * (lag.x.clamp(-0.009, 0.009) * gain);
+    let spin = (axis * lag.y.clamp(-0.16, 0.16) + rock.clamp_length_max(0.05)) * gain;
     frame(pivot, axis, vector(slide), rotation(spin))
 }
 
@@ -173,12 +329,15 @@ impl Motion {
                 if i < 2 && gain[0] > 0.0 {
                     let head = joint("mHead")?;
                     let down = -head.z_axis.truncate().try_normalize()?;
-                    // Standard Left Ear / Right Ear attachment positions from
-                    // avatar_lad.xml, transformed with the animated head.
-                    let ear = if i == 0 { "Left Ear" } else { "Right Ear" };
-                    let y = if i == 0 { 0.080 } else { -0.080 };
-                    let pivot = joint(ear).map_or_else(|| head.transform_point3(Vec3::new(0.015, y, 0.017)), |m| m.w_axis.truncate());
-                    return Some(earring(site, pivot, down, gain[0], dt));
+                    let pivot = ear_site(joint, head, i == 0);
+                    let mut m = earring(site, pivot, down, gain[0], dt);
+                    // The three unused w lanes carry the head's lateral
+                    // direction for the fitted pin in jewelry.wgsl.
+                    let lateral = head.y_axis.truncate().try_normalize()?;
+                    m[1][3] = lateral.x;
+                    m[2][3] = lateral.y;
+                    m[3][3] = lateral.z;
+                    return Some(m);
                 }
                 if i == 2 && gain[1] > 0.0 {
                     let chest = joint("mChest")?;
@@ -285,7 +444,7 @@ mod tests {
             let n = necklace(&mut neck, p, -Vec3::Z, Vec3::X, 1.0, dt);
             let b = bracelet(&mut ring, p, Vec3::Y, Vec3::X, 1.0, dt);
             let lengths = [e[3], n[2], b[2]].map(|v| Vec3::new(v[0], v[1], v[2]).length());
-            assert!(lengths[0] <= 0.30 && lengths[1] < 0.009 && lengths[2] < 0.0071);
+            assert!(lengths[0] <= 0.325 && lengths[1] < 0.0135 && lengths[2] < 0.0091);
             assert!(n[2][0] >= 0.0 && b[2][0] == 0.0 && b[2][2] == 0.0);
             for j in 0..3 {
                 peak[j] = peak[j].max(lengths[j]);

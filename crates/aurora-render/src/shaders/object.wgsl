@@ -1841,7 +1841,7 @@ fn has_jewelry(rec: DrawRecord) -> bool {
 
 fn jewelry_vertex(rec: DrawRecord, p: vec4<f32>, eye: vec3<f32>, use_prev: bool) -> JewelryPose {
     let i = jewelry_first(rec.hair.w, rec.flags.y);
-    return jewelry_pose(rec.hair.w, p, eye, soft_palette(i, use_prev), soft_palette(i + 1u, use_prev));
+    return jewelry_pose(rec.hair, p, eye, soft_palette(i, use_prev), soft_palette(i + 1u, use_prev));
 }
 
 fn eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec4<f32> {

@@ -441,6 +441,7 @@ pub struct DrawRecord {
     /// Hair kind, one-based card-response block, first vertex and accessory tag.
     /// Low nibble 1 keeps the authored pelvic pose, 2..=4 are earrings,
     /// necklaces and bracelets. Jewelry bits 4 and 5 fix a known left or right side.
+    /// Earrings use y and z for the fitted left and right pins instead of hair cards.
     pub hair: [u32; 4],
 }
 

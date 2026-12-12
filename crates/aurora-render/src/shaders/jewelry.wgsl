@@ -18,7 +18,21 @@ fn jewelry_first(tag: u32, palette_index: u32) -> u32 {
     return palette_index - palette_index % PALETTE_STRIDE + AVATAR_JEWELRY + min(3u, (kind - 2u) * 2u);
 }
 
-fn jewelry_pose(tag: u32, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32>, right: mat4x4<f32>) -> JewelryPose {
+// For a fitted earring, pins are 10-bit millimetre offsets from the
+// standard ear. Reconstruct in the current (or previous) head frame.
+fn jewelry_pin(frame_data: mat4x4<f32>, word: u32) -> vec3<f32> {
+    if (word == 0u) {
+        return vec3<f32>(0.0);
+    }
+    let mm = vec3<u32>(word, word >> 10u, word >> 20u) & vec3<u32>(1023u);
+    let local = (vec3<f32>(mm) - vec3<f32>(512.0)) * 0.001;
+    let up = -frame_data[1].xyz;
+    let side = vec3<f32>(frame_data[1].w, frame_data[2].w, frame_data[3].w);
+    return cross(side, up) * local.x + side * local.y + up * local.z;
+}
+
+fn jewelry_pose(ident: vec4<u32>, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32>, right: mat4x4<f32>) -> JewelryPose {
+    let tag = ident.w;
     let keep = JewelryPose(p, vec3<f32>(0.0));
     let kind = tag & 15u;
     var site = left;
@@ -26,7 +40,11 @@ fn jewelry_pose(tag: u32, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32>, right
     if (kind != 3u) {
         // A known side wins even when the hands cross. A single mesh can
         // include both pieces, in which case use the nearer pivot.
-        let other = p.xyz - (right[0].xyz - eye);
+        var other = p.xyz - (right[0].xyz - eye);
+        if (kind == 2u) {
+            arm -= jewelry_pin(left, ident.y);
+            other -= jewelry_pin(right, ident.z);
+        }
         if ((tag & 32u) != 0u || ((tag & 16u) == 0u && dot(other, other) < dot(arm, arm))) {
             site = right;
             arm = other;
@@ -41,11 +59,15 @@ fn jewelry_pose(tag: u32, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32>, right
         // Lock the post. Blend into the slower pendulum along the drop,
         // then rotate the lever so its length is preserved even at full swing.
         let drop = dot(arm, site[1].xyz);
-        let weight = smoothstep(0.004, 0.026, drop);
-        q = mix(site[2].xyz, site[3].xyz, smoothstep(0.025, 0.115, drop)) * weight;
+        let weight = smoothstep(0.002, 0.014, drop);
+        q = mix(site[2].xyz, site[3].xyz, smoothstep(0.015, 0.085, drop)) * weight;
     } else if (kind == 3u) {
-        // A fixed neckline and a gradual transition to a rigid pendant.
-        slide = site[2].xyz * smoothstep(0.020, 0.175, dot(arm, site[1].xyz));
+        // Keep the collar still. Short chains can drape outward as well
+        // as down. Long pendants move as a unit below the transition.
+        let drop = dot(arm, site[1].xyz);
+        let radius = length(arm - site[1].xyz * drop);
+        let radial = 0.5 * smoothstep(0.065, 0.155, radius) * smoothstep(-0.040, 0.035, drop);
+        slide = site[2].xyz * max(radial, smoothstep(0.005, 0.120, drop));
     } else {
         // One rigid transform for all links on the same wrist.
         q = site[3].xyz;
