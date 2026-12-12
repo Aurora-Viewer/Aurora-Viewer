@@ -1164,7 +1164,6 @@ import-explode-hulls = Rozsuń powłoki
 import-local-free = Darmowy lokalny podgląd
 import-local-apply = Zastosuj do zaznaczenia
 import-local-images-only = Wybierz teksturę lub materiał dla lokalnego podglądu.
-import-local-staging-busy = Przygotowanie GPU jest zajęte; spróbuj ponownie za chwilę.
 import-base-standing = Stanie
 import-base-walking = Chodzenie
 import-base-sitting = Siedzenie

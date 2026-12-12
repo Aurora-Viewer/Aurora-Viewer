@@ -1138,7 +1138,6 @@ import-explode-hulls = Explodir os cascos
 import-local-free = Pré-visualização local gratuita
 import-local-apply = Aplicar à seleção
 import-local-images-only = Escolha uma textura ou um material para a pré-visualização local.
-import-local-staging-busy = A preparação na GPU está ocupada; tente novamente daqui a pouco.
 import-base-standing = Em pé
 import-base-walking = A caminhar
 import-base-sitting = Sentado

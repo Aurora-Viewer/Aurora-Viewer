@@ -2328,8 +2328,9 @@ pub struct Settings {
     #[serde(skip)]
     pub(crate) chat_log_account: Option<String>,
     /// The most the simulators may send, all channels together, in kb/s
-    /// (Firestorm's ThrottleBandwidthKBPS; the default and the top of the
-    /// range are Aurora's, `aurora_net::throttle::DEFAULT_KBPS`).
+    /// (ThrottleBandwidthKBPS: the Second Life viewer's default,
+    /// `aurora_net::throttle::DEFAULT_KBPS`; the top of the range is
+    /// Aurora's, `MAX_SETTING_KBPS`).
     pub bandwidth_kbps: u32,
     /// How many asset downloads may be under way at once (Preferences ›
     /// Network and cache): automatic follows the link, or stays limited
@@ -2489,7 +2490,7 @@ pub(crate) fn max_texture_resolution_choice(v: u32) -> u32 {
         .unwrap_or(MAX_TEXTURE_RESOLUTIONS[0])
 }
 
-const SETTINGS_VERSION: u32 = 52;
+const SETTINGS_VERSION: u32 = 53;
 
 /// The world render percentage that draws at the display's logical
 /// resolution, as the Legacy Viewer does on a Mac with RenderHiDPI 0: 50 on
@@ -4227,6 +4228,13 @@ impl Settings {
             // is picked again
             self.colors.map_friend = ColorSettings::default().map_friend;
         }
+        if self.settings_version < 53 && self.bandwidth_kbps == 4000 {
+            // the default bandwidth went back to the Second Life viewer's
+            // 3,000 (#3249, throttle.rs): a file still on the former 4,000
+            // takes it once; another value chosen in the preferences
+            // stays, and so does 4,000 picked again since
+            self.bandwidth_kbps = aurora_net::throttle::DEFAULT_KBPS as u32;
+        }
         if !self.audio.enabled[VOICE_CHANNEL] {
             // this box used to switch a mixer channel of its own, leaving
             // voice connected and the microphone open: whoever unticked it
@@ -4288,7 +4296,7 @@ impl Settings {
         };
         self.max_texture_resolution = max_texture_resolution_choice(self.max_texture_resolution);
         self.cache_size_mb = self.cache_size_mb.clamp(512, 65536);
-        self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::DEFAULT_KBPS as u32);
+        self.bandwidth_kbps = self.bandwidth_kbps.clamp(50, aurora_net::throttle::MAX_SETTING_KBPS as u32);
         if !self.chat_bar_width.is_finite() || self.chat_bar_width < 0.0 {
             self.chat_bar_width = 0.0;
         }
@@ -6826,6 +6834,23 @@ mod tests {
         }
         let chosen = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "pay_contactless": true }));
         assert!(chosen.pay_contactless);
+    }
+
+    /// The bandwidth is the Second Life viewer's 3,000 by default since
+    /// version 53 (#3249): an earlier file still on the former 4,000 takes
+    /// it once; another value stays, as does 4,000 picked again since.
+    #[test]
+    fn the_former_default_bandwidth_goes_back_to_3000_once() {
+        let read = |file: serde_json::Value| serde_json::from_value::<Settings>(file).expect("read settings").sanitized();
+        assert_eq!(Settings::default().sanitized().bandwidth_kbps, 3000);
+        for version in [0, 51, 52] {
+            let former = read(serde_json::json!({ "settings_version": version, "bandwidth_kbps": 4000 }));
+            assert_eq!(former.bandwidth_kbps, 3000, "version {version}");
+            let own = read(serde_json::json!({ "settings_version": version, "bandwidth_kbps": 1500 }));
+            assert_eq!(own.bandwidth_kbps, 1500, "version {version}");
+        }
+        let again = read(serde_json::json!({ "settings_version": SETTINGS_VERSION, "bandwidth_kbps": 4000 }));
+        assert_eq!(again.bandwidth_kbps, 4000);
     }
 
     /// Friends are gold on the maps since version 52: an earlier file that

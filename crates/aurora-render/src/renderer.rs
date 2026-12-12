@@ -1674,6 +1674,10 @@ struct GpuTimer {
     slot_fg: [std::cell::Cell<bool>; 3],
     /// Last time of frame generation's work (ms; None in a frame without it)
     last_fg: Option<f32>,
+    /// AURORA_PROFILE: two timestamps around each frame's whole submit,
+    /// for the GPU time outside its passes (gpu_outside.rs); with the
+    /// marks, off Metal (its timestamps are read per slot, later).
+    span: Option<crate::gpu_outside::SpanTimer>,
 }
 
 /// AURORA_MSAA_PREPASS=alt: GPU times of the frames drawn with one variant,
@@ -1734,6 +1738,9 @@ impl PrepassCompare {
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
 const GPU_MARKS: u32 = 47;
+/// Where a frame's span timestamps (gpu_outside.rs) are in its readback
+/// buffer: after the frame's timestamps and frame generation's two.
+const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;
 /// Mark indices, in frame order. Those inside the scene passes split them
 /// by draw group; a timestamp there waits for the draws before it, so the
 /// split is close but not exact (the GPU overlaps neighbouring draws).
@@ -2051,7 +2058,7 @@ impl GpuTimer {
                 (
                     device.create_buffer(&wgpu::BufferDescriptor {
                         label: Some("timestamp readback"),
-                        size: crate::readback::readback_size(GPU_TIMESTAMPS as u64 * 8 + 16),
+                        size: crate::readback::readback_size(SPAN_AT + crate::gpu_outside::SPAN_BYTES),
                         usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
                         mapped_at_creation: false,
                     }),
@@ -2100,6 +2107,7 @@ impl GpuTimer {
             fg_resolve,
             slot_fg: Default::default(),
             last_fg: None,
+            span: (marks && !metal && profile()).then(|| crate::gpu_outside::SpanTimer::new(device)),
         }
     }
 
@@ -2111,6 +2119,13 @@ impl GpuTimer {
                     let mut ts = crate::readback::u64_array::<{ GPU_TIMESTAMPS as usize }>(&view[..GPU_TIMESTAMPS as usize * 8]);
                     if self.marks && !self.pass_marks {
                         fill_unwritten_marks(&mut ts, self.slot_written[slot].get());
+                    }
+                    if let Some(span) = &mut self.span
+                        && let Some(frame) = span.slot_frame[slot].get()
+                        && ts[1] > ts[0]
+                    {
+                        let at = SPAN_AT as usize;
+                        span.read(frame, &view[at..at + crate::gpu_outside::SPAN_BYTES as usize], ts[0], ts[1]);
                     }
 
                     let ms = |a: u32, b: u32| crate::readback::elapsed_gpu_ms(&ts, a, b, self.period_ns);
@@ -2190,6 +2205,9 @@ impl GpuTimer {
                 *pending = false;
                 ready.store(false, Ordering::Release);
             }
+        }
+        if let Some(span) = &mut self.span {
+            span.finish_harvest(self.period_ns, profile_frames());
         }
     }
 
@@ -2676,6 +2694,9 @@ pub(crate) struct Backend {
     water_copy_idle: Option<Instant>,
     surface_srgb: bool,
     egui: EguiSlot,
+    /// egui's textures video memory refused, kept to be made again
+    /// (ui_textures.rs); moved with `egui`.
+    ui_textures: crate::ui_textures::UiTextures,
     ui_blur: Option<crate::ui_blur::Blur>,
     /// What a full video memory refused of the frame's targets, and when to
     /// try again (gpu_alloc.rs).
@@ -6135,7 +6156,7 @@ impl Backend {
             view_formats: vec![],
         };
         if !external {
-            crate::present::configure_main(&surface, &device, &config);
+            crate::present::configure_main(&surface, &device, &lost, &config);
         }
         // egui's renderer first, while the most video memory is free: its
         // buffers come from wgpu's `create_buffer_init`, which panics on one
@@ -7036,6 +7057,7 @@ impl Backend {
             water_copy_idle: None,
             surface_srgb,
             egui,
+            ui_textures: Default::default(),
             ui_blur: None,
             oom,
             seed: None,
@@ -12058,7 +12080,7 @@ impl Backend {
             }
             return false;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         log::info!("presentation: the window's surface made again for DLSS frame generation");
         true
     }
@@ -12139,7 +12161,7 @@ impl Backend {
         if self.fg_presenter_left.is_some() {
             return;
         }
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
     }
 
     /// Linux: sl-ngx's presenter started while frame generation runs, or
@@ -12227,7 +12249,7 @@ impl Backend {
             Err(why) => {
                 log::warn!("DLSS: sl-ngx's presenter did not start ({why:?}): {fallback}");
                 self.fg_present_refused = Some(why);
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
         }
     }
@@ -12248,7 +12270,7 @@ impl Backend {
             if presenter.end() {
                 self.fg = None;
                 drop(presenter);
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             } else {
                 // Streamline's lock not had: the presenter may still read
                 // the ring, which is left to it (`Presenter::end`), and its
@@ -12272,7 +12294,7 @@ impl Backend {
             return false;
         }
         self.fg_presenter_left = None;
-        crate::present::configure_main(&self.surface, &self.device, &self.config);
+        crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
         true
     }
 
@@ -12834,6 +12856,7 @@ impl Backend {
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
             crate::ui_kept::flatten(&mut ui.primitives);
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
                 pixels_per_point: ui.pixels_per_point,
@@ -13206,17 +13229,19 @@ impl Backend {
         self.vr.started();
         // Keep the desktop egui texture atlas current, even though the headset has no UI.
         let mirror_ui = packet.ui.take().map(|mut ui| {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas.iter() {
-                    self.egui.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
-            for id in &ui.textures_delta.free {
-                self.egui.free_texture(id);
-            }
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
             ui.textures_delta.clear();
             ui.retain_vr_hint();
-            ui.tessellate()
+            let mut ui = ui.tessellate();
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
+            ui
         });
         packet.lists.strip_viewer_overlays();
         let mut other_lists = DrawLists::default();
@@ -13363,6 +13388,7 @@ impl Backend {
             &self.queue,
             &self.lost,
             &mut self.egui,
+            &self.ui_textures,
             &mut self.previews,
             &mut self.ui_kept,
             second_view,
@@ -13645,6 +13671,7 @@ impl Backend {
             Ok(mut fresh) if !fresh.remake => {
                 log::info!("renderer: made again, whole ({took} ms)");
                 fresh.egui.0 = self.egui.0.take();
+                fresh.ui_textures = std::mem::take(&mut self.ui_textures);
                 fresh.outside = std::mem::take(&mut self.outside);
                 // (a set still compiling is the new one's to wait for: the
                 // old one's drop would hold this frame for it)
@@ -13874,15 +13901,16 @@ impl Backend {
             && snapshot.is_none();
 
         // egui textures first, so they are never lost on a skipped frame
+        // (a refused one is made again later, ui_textures.rs)
         if let Some(ui) = &mut egui_frame {
-            for (id, deltas) in &ui.textures_delta.set {
-                for delta in deltas.iter() {
-                    self.egui.update_texture(&self.device, &self.queue, *id, delta);
-                }
-            }
-            for id in &ui.textures_delta.free {
-                self.egui.free_texture(id);
-            }
+            self.ui_textures.apply(
+                &mut self.egui,
+                &self.device,
+                &self.queue,
+                &ui.textures_delta,
+                Instant::now(),
+                self.lost.get(),
+            );
             // applied: egui's debug builds refuse to drop a delta that is not
             ui.textures_delta.clear();
         }
@@ -14071,7 +14099,7 @@ impl Backend {
             // frame generation is off until then)
             if !surface.minimised && crate::present::take_main_outdated() && !self.external {
                 self.quiet_fsr_fg();
-                crate::present::configure_main(&self.surface, &self.device, &self.config);
+                crate::present::configure_main(&self.surface, &self.device, &self.lost, &self.config);
             }
             if crate::frame_gen::mode().is_none() {
                 // (with TAA or FSR: DLSS has its own frame generation)
@@ -14262,6 +14290,12 @@ impl Backend {
         let present_view = surface_tex.texture().create_view(&wgpu::TextureViewDescriptor::default());
         // what the interface painted for the world comes first: it is drawn
         // before the HUD attachments, the rest after them
+        // a texture egui-wgpu does not hold: its meshes left out before the
+        // labels and the glass take theirs, not warned about at every frame
+        // (ui_textures.rs)
+        if let Some(ui) = ui.as_mut() {
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
+        }
         let labels_end = ui.as_mut().map_or(0, |ui| crate::ui_world::take_end(&mut ui.primitives));
         let blur_boundary = ui.as_mut().and_then(|ui| crate::ui_blur::take_boundary(&mut ui.primitives));
         if let Some(ui) = ui.as_ref().filter(|_| blur_boundary.is_some()) {
@@ -16083,6 +16117,15 @@ impl Backend {
         }
 
         let timer_slot = self.timer.as_mut().and_then(|t| t.slot());
+        // (AURORA_PROFILE: the GPU time before and after the passes,
+        // gpu_outside.rs; the frame's first command buffer)
+        let span_begin = match (&self.timer, timer_slot) {
+            (Some(t), Some(slot)) => t.span.as_ref().map(|span| {
+                span.slot_frame[slot].set(None);
+                span.begin(&self.device)
+            }),
+            _ => None,
+        };
         if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
             t.slot_pixels[slot].set(u64::from(world_size.0) * u64::from(world_size.1));
             let rounds = match (self.rt_now && !rt_still, &self.rt, &self.targets.rt) {
@@ -20425,6 +20468,9 @@ impl Backend {
             // the meshes kept from frame to frame: drawn from buffers of
             // their own, uploaded when they change and not every frame
             self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
+            // a kept mesh without buffers comes back a mesh of the frame,
+            // the mini-map's with the font atlas (ui_textures.rs)
+            self.ui_textures.skip_missing(&self.egui, &mut ui.primitives);
             // right before the upload, after the glass, labels and previews
             // that can find a loss first; and the upload itself guarded, as
             // its staging writes can be the call that finds it (#3844)
@@ -20943,6 +20989,13 @@ impl Backend {
                 }
                 extra_cmds.push(post);
                 extra_cmds.extend(fg_cmds);
+                if let (Some(t), Some(slot)) = (&self.timer, timer_slot)
+                    && let Some(span) = &t.span
+                    && span_begin.is_some()
+                {
+                    extra_cmds.push(span.end(&self.device, &t.readback[slot].0, SPAN_AT));
+                    span.slot_frame[slot].set(Some(index));
+                }
             }
             _ => {
                 log::error!("render: a command encoder thread panicked");
@@ -20970,7 +21023,7 @@ impl Backend {
             &self.lost,
             &self.queue,
             index,
-            upload_cmds.into_iter().chain(extra_cmds).chain(output_transition),
+            span_begin.into_iter().chain(upload_cmds).chain(extra_cmds).chain(output_transition),
         );
         self.gpu_frames.submitted(index, submission);
         #[cfg(windows)]
@@ -21195,6 +21248,7 @@ impl Backend {
         stats.gpu_soft = self.timer.as_ref().and_then(|t| t.last_soft);
         stats.gpu_bloom = self.timer.as_ref().and_then(|t| t.last_bloom);
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
+        stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
         stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
         if profile_frames && let Some(e) = stats.gpu_elements {
@@ -21301,12 +21355,13 @@ impl Backend {
         Some((buf, w, h, row))
     }
 
-    /// Frame pacing (pacing.rs), once frame `frame` is presented: wait, at
-    /// most `timeout`, until the GPU has finished the frames before it, and
-    /// tell the main thread, which then reads the input of the next frame.
-    /// Done here, on the thread that submits and presents: the wait holds
-    /// the device's locks.
-    pub fn finish_frames_before(&self, frame: u64, timeout: Duration) {
+    /// Frame pacing (pacing.rs), once frame `frame` is presented: wait, not
+    /// past `until` nor, while a queue drains, past the frame's bound
+    /// (`GpuFrames::bound`), until the GPU has finished the frames before
+    /// it, and tell the main thread, which then reads the input of the next
+    /// frame. Done here, on the thread that submits and presents: the wait
+    /// holds the device's locks.
+    pub fn finish_frames_before(&self, frame: u64, until: Instant) {
         // (the wait runs the callbacks of `on_submitted_work_done` too).
         // Not while the GPU is not the limit (pacing.rs `Gate`): this
         // thread takes the next frame at once, as without the pacing
@@ -21317,14 +21372,20 @@ impl Backend {
             return;
         };
         if let Some(index) = self.gpu_frames.before(frame) {
+            // past the bound (a queue that drains): no news
+            let until = self.gpu_frames.bound(frame).map_or(until, |bound| bound.min(until));
+            let timeout = until.saturating_duration_since(Instant::now());
+            if timeout.is_zero() {
+                return;
+            }
             let wait = wgpu::PollType::Wait {
                 submission_index: Some(index),
                 timeout: Some(timeout),
             };
             match self.lost.poll_with(&self.device, wait) {
                 Some(Ok(_)) => {}
-                // a GPU that fell behind: no news, the main thread's own
-                // bound lets it go on
+                // a GPU that fell behind, or a queue that drains: no news,
+                // the main thread's own bound lets it go on
                 Some(Err(wgpu::PollError::Timeout)) => return,
                 Some(Err(e)) => log::debug!("frame pacing: {e:?}"),
                 // lost during the wait: nothing more is waited on

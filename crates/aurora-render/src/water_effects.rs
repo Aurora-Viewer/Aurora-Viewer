@@ -1335,6 +1335,112 @@ impl WaterGpu {
         }
     }
 
+    /// What this one, just made for a new size or sea (`prepare`), takes
+    /// from the one it replaces: what neither sizes. The finer sea maps,
+    /// while the sea is on (not made again with their five pipelines; freed
+    /// when off), and the weather's textures with their sizes: the rain's
+    /// ground heights, the wetness memory, the footprints' map and deep
+    /// snow's. Made again, these were back at one texel for the rest of a
+    /// frame the renderer had planned at their size (the footprints' pass
+    /// drew into a 1x1 target, a validation error that drops the frame), and
+    /// the wet and snowy ground was forgotten. Every field is named, so that
+    /// one added later is kept or left by choice.
+    fn keep_from(&mut self, old: Self, sea_rows: bool) {
+        let Self {
+            ocean_gpu,
+            rain_ground,
+            rain_ground_view,
+            rain_ground_snapshot,
+            rain_area,
+            rain_wet_target,
+            rain_wet_target_view,
+            rain_wet,
+            rain_wet_view,
+            rain_wet_size,
+            snow_trail_target,
+            snow_trail_target_view,
+            snow_trail,
+            snow_trail_view,
+            snow_base_target,
+            snow_base_target_view,
+            snow_base,
+            snow_base_view,
+            snow_trail_size,
+            snow_base_size,
+            snow_points_target,
+            snow_points_target_view,
+            snow_points,
+            snow_points_view,
+            snow_ground_target,
+            snow_ground_target_view,
+            snow_ground,
+            snow_ground_view,
+            snow_cells_target,
+            snow_cells_target_view,
+            snow_cells,
+            snow_cells_view,
+            snow_pillow_target,
+            snow_pillow_target_view,
+            snow_pillow,
+            snow_pillow_view,
+            snow_bank_target,
+            snow_bank_target_view,
+            snow_bank,
+            snow_bank_view,
+            // sized by the resolution or the sea, or the water's own state:
+            // made again
+            view: _,
+            caustics_view: _,
+            wake: _,
+            ocean_placeholder: _,
+            event_count: _,
+            caustics_pipeline: _,
+            caustics_group: _,
+            textures: _,
+            uniform: _,
+            events: _,
+            ground: _,
+            ground_view: _,
+            ground_snapshot: _,
+            sea_snapshot: _,
+            sea_prev_snapshot: _,
+            ocean_snapshot: _,
+            group: _,
+            pipeline: _,
+            size: _,
+            sea_rows: _,
+            origin: _,
+            last_time: _,
+            region: _,
+            flags: _,
+            quality: _,
+            particles: _,
+            crest_mist: _,
+            made: _,
+        } = old;
+        self.ocean_gpu = ocean_gpu.filter(|_| sea_rows);
+        self.rain_ground = rain_ground;
+        self.rain_ground_view = rain_ground_view;
+        self.rain_ground_snapshot = rain_ground_snapshot;
+        self.rain_area = rain_area;
+        self.install_wet((rain_wet_target, rain_wet_target_view, rain_wet, rain_wet_view), rain_wet_size);
+        self.install_trail(
+            (snow_trail_target, snow_trail_target_view, snow_trail, snow_trail_view),
+            snow_trail_size,
+        );
+        self.install_base(
+            SnowBaseTextures {
+                base: (snow_base_target, snow_base_target_view, snow_base, snow_base_view),
+                points: (snow_points_target, snow_points_target_view, snow_points, snow_points_view),
+                ground: (snow_ground_target, snow_ground_target_view, snow_ground, snow_ground_view),
+                cells: (snow_cells_target, snow_cells_target_view, snow_cells, snow_cells_view),
+                pillow: (snow_pillow_target, snow_pillow_target_view, snow_pillow, snow_pillow_view),
+                bank: (snow_bank_target, snow_bank_target_view, snow_bank, snow_bank_view),
+            },
+            snow_base_size,
+        );
+    }
+
     /// Returns whether the sampled view changed (the frame groups then rebind it).
     pub fn prepare(
         &mut self,
@@ -1355,11 +1461,8 @@ impl WaterGpu {
         let sea_rows = settings.flags() != 0;
         let resized = self.size != resolution || self.sea_rows != sea_rows;
         if resized {
-            // the finer sea maps are not sized by these: kept while it is
-            // on, not made again with their five pipelines; freed when off
-            let ocean = self.ocean_gpu.take().filter(|_| sea_rows);
-            *self = Self::new(device, resolution, sea_rows);
-            self.ocean_gpu = ocean;
+            let old = std::mem::replace(self, Self::new(device, resolution, sea_rows));
+            self.keep_from(old, sea_rows);
         }
         let origin = Vec2::from_array(ground.origin);
         let extent = ground.extent.max(1.0);
@@ -1935,6 +2038,44 @@ mod tests {
             ..ground
         };
         assert_eq!(shallow.camera_level(xy, 7.3, WaterEffects::default(), &Sea::default(), 20.0), 20.0);
+    }
+
+    /// Made again for the ground's size (the first frame in a region) or
+    /// the sea, the water keeps the weather's maps at the size the renderer
+    /// made them: its frame was planned for them (`keep_from`).
+    #[test]
+    fn the_weather_maps_outlive_the_water_made_again() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        // as the renderer starts it, then the maps snow makes
+        let mut gpu = WaterGpu::new(&device, 1, false);
+        gpu.install_trail(trail_textures(&device, SNOW_TRAIL_SIZE), SNOW_TRAIL_SIZE);
+        gpu.install_base(SnowBaseTextures::new(&device, true), SNOW_BASE_SIZE);
+        let wet = RAIN_WET_SIZE * 2;
+        gpu.install_wet(wet_textures(&device, wet), wet);
+        let ground = WaterGround {
+            region: 1,
+            origin: [-80.0; 2],
+            extent: 160.0,
+            heights: vec![[0.0, 20.0]; 4096].into(),
+            ..Default::default()
+        };
+        let settings = WaterEffects::default();
+        assert_ne!(settings.resolution(), 1);
+        gpu.prepare(&device, &queue, settings, 10.0, Vec2::ZERO, &ground, &Sea::default(), 1.0, &[], &[]);
+        assert_eq!(gpu.size, settings.resolution(), "made again");
+        assert_eq!(gpu.snow_trail_size, SNOW_TRAIL_SIZE);
+        assert_eq!(gpu.snow_trail.width(), SNOW_TRAIL_SIZE);
+        assert_eq!(gpu.snow_trail_target.width(), SNOW_TRAIL_SIZE);
+        assert_eq!(gpu.snow_base_size, SNOW_BASE_SIZE);
+        assert_eq!(gpu.snow_base.width(), SNOW_BASE_SIZE);
+        assert_eq!(gpu.snow_points.width(), SNOW_POINTS_WIDE);
+        assert_eq!(gpu.rain_wet_size, wet);
+        assert_eq!(gpu.rain_wet.width(), wet);
     }
 
     #[test]
