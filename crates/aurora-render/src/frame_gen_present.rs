@@ -453,7 +453,7 @@ impl Presenter {
             let mut done = lock.lock().unwrap_or_else(|e| e.into_inner());
             // until the pacing thread is through the image, or gone: drawn
             // into sooner, a copy still queued could read it half drawn.
-            // Its own waits are bounded (`GPU_WAIT_LIMIT`, the fences', the
+            // Its own waits are bounded (`GPU_WAIT_LIMIT`, the copies', the
             // acquire's); past `TARGET_WAIT_LIMIT` the GPU is hung short of
             // a loss, and the frame goes on rather than the window freezing.
             while done.is_none_or(|d| d < wanted) && self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
@@ -1435,6 +1435,10 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
 }
 "#;
 
+    /// How long a copy is waited for (`RawPresent::wait`): the limit of
+    /// the fences' wait on Vulkan.
+    const COPY_WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
     /// A copy committed on the second queue, to check later without
     /// blocking: its number.
     #[derive(Clone, Copy)]
@@ -1477,6 +1481,24 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
     fn through(commands: &Commands) -> bool {
         let status = commands.status();
         status == MTLCommandBufferStatus::Completed || status == MTLCommandBufferStatus::Error
+    }
+
+    /// Whether `commands` are through within `limit`, their state read now
+    /// and then: Metal's own wait (`waitUntilCompleted`) has no limit, and
+    /// a copy the GPU never finishes held the pacing thread there for good,
+    /// then the render thread behind its queue of frames and whoever ended
+    /// the presenter.
+    pub(super) fn wait_through(commands: &Commands, limit: std::time::Duration) -> bool {
+        let started = std::time::Instant::now();
+        loop {
+            if through(commands) {
+                return true;
+            }
+            if started.elapsed() >= limit {
+                return false;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(50));
+        }
     }
 
     /// The pipeline that draws a frame's image into a drawable of `format`.
@@ -1663,7 +1685,7 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                 .is_none_or(|(_, commands)| through(commands))
         }
 
-        /// Until the copy is through.
+        /// Until the copy is through, or `COPY_WAIT_LIMIT` at most.
         pub(super) fn wait(&mut self, copy: &Copy) {
             let Some((_, commands)) = self.copies.iter().find(|(count, _)| *count == copy.0) else {
                 return;
@@ -1672,7 +1694,7 @@ fragment float4 copy_fragment(Corner in [[stage_in]], texture2d<float> image [[t
                 return;
             }
             let t = std::time::Instant::now();
-            commands.waitUntilCompleted();
+            wait_through(commands, COPY_WAIT_LIMIT);
             self.copy_wait_ms += t.elapsed().as_secs_f32() * 1000.0;
         }
 
@@ -1739,6 +1761,46 @@ mod tests {
                 panic!("{format:?}: {e}");
             }
         }
+    }
+
+    /// A copy the GPU never finishes is waited for a while, not for ever
+    /// (a command buffer never committed never ends): Metal's own wait has
+    /// no limit, and the pacing thread held there held the render thread
+    /// behind its queue of frames, and whoever turned frame generation off.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_copy_that_never_ends_is_not_waited_for_ever_gpu() {
+        use objc2_metal::{MTLCommandBuffer as _, MTLCommandQueue as _, MTLDevice as _};
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::BACKENDS,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let (device, _queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let (tx, rx) = std::sync::mpsc::channel();
+        // (on a thread of its own: a wait without an end fails the test
+        // instead of holding it)
+        std::thread::spawn(move || {
+            // SAFETY: the device lives to the end of the thread.
+            let hal = unsafe { device.as_hal::<wgpu::hal::api::Metal>() }.expect("a Metal device");
+            let queue = hal.raw_device().newCommandQueue().expect("a command queue");
+            let never = queue.commandBuffer().expect("a command buffer");
+            let started = Instant::now();
+            let ended = raw::wait_through(&never, Duration::from_millis(50));
+            let waited = started.elapsed();
+            let committed = queue.commandBuffer().expect("a command buffer");
+            committed.commit();
+            let _ = tx.send((ended, waited, raw::wait_through(&committed, Duration::from_secs(5))));
+        });
+        let (ended, waited, done) = rx
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the wait for a copy that never ends has no limit");
+        assert!(!ended && waited < Duration::from_secs(1), "ended {ended} after {waited:?}");
+        assert!(done, "a copy the GPU finished is seen through");
     }
 
     #[test]
