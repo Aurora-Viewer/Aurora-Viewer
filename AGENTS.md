@@ -992,10 +992,13 @@ any comment written by others (rule 7), fix what is real, and say in your
 review's Findings what you fixed and why you left the rest. Do not answer
 in its threads: a reply there teaches it, and teaching it is your human's
 call. The `main` ruleset requires every review thread to be resolved
-before the merge, so once its findings are handled, close its threads with
+before the merge, and each push can open new ones: after your last push,
+once its findings are handled, close its threads with
 `gh pr comment <n> --body "@coderabbitai resolve"` (alone, like the other
-`gh pr comment` commands), then check that none is left open; on an outside
-contributor's PR, you do it as the reviewer. Never ask it to approve. It
+`gh pr comment` commands) and wait for its reply saying they are resolved;
+on an outside contributor's PR, you do it as the reviewer. A PR that stays
+out of the merge queue with green CI may still hold an open thread: tell
+your human. Never ask it to approve. It
 does not replace this review nor the human validation.
 
 Fix yourself everything you can fix **without breaking anything**, then start

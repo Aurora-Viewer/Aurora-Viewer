@@ -119,10 +119,15 @@ reviews:
         copyright notices, NOTICE.md, THIRD-PARTY-LICENSES.md or credits,
         which name their authors on purpose.
 
-    - path: "{Cargo.lock,THIRD-PARTY-LICENSES.md}"
+    - path: "Cargo.lock"
       instructions: |
-        Generated files: do not review their contents. Only the licence
-        pre-merge check reads them.
+        Generated file: do not review its contents. Only the licence
+        pre-merge check reads it.
+
+    - path: "THIRD-PARTY-LICENSES.md"
+      instructions: |
+        Generated file: do not review its contents. Only the licence
+        pre-merge check reads it.
 
     - path: "crates/**/*.rs"
       instructions: |
@@ -147,7 +152,13 @@ reviews:
         - Interface text goes through `aurora_i18n::tr!`, never a hard-coded
           label.
 
-    - path: "crates/**/*.{rs,wgsl}"
+    - path: "crates/**/*.wgsl"
+      instructions: |
+        A shader that ports or follows the Second Life viewer, Firestorm or
+        Alchemy opens with the copyright block of AGENTS.md section 2, the
+        same rules as the Rust files below.
+
+    - path: "crates/**/*.rs"
       instructions: |
         A file that ports or follows the Second Life viewer, Firestorm or
         Alchemy (it names an `indra/` path, a C++ class or a Legacy shader)
@@ -179,8 +190,8 @@ reviews:
 
     - path: "crates/aurora-i18n/locales/*.ftl"
       instructions: |
-        Follow docs/TRANSLATING.md. A new key comes with its English, French
-        and Japanese messages in the same PR. A new or changed English
+        Follow docs/TRANSLATING.md. (Key parity between the catalogues is
+        tested.) A new or changed English
         message with a British spelling difference (colour, centre,
         licence…) gets an override in `en-GB.ftl`. `en-AU.ftl` inherits
         `en-GB.ftl` and holds only Australian differences, never a repeat of
