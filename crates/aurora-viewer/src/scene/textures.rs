@@ -2042,7 +2042,11 @@ impl TextureStreamer {
                 );
                 if short {
                     // (its pick mask waits with it: clicks hit the solid
-                    // placeholder, not holes it does not show)
+                    // placeholder, not holes it does not show; one left from
+                    // before a device loss goes too)
+                    if let Some(old) = self.pick_masks.remove(&id) {
+                        self.trash.push(old.bits);
+                    }
                     self.local_refused.push(slot);
                     self.local_waiting.insert(slot);
                     self.local_pending.insert(slot, made);
@@ -6556,6 +6560,9 @@ mod tests {
         assert_eq!(left, [99], "a slot the demo's textures do not hold is left to others");
         assert_eq!(refused, [30]);
         assert!(!s.is_local(&id));
+        // its pick mask still waits with its mips
+        assert!(!s.pick_masks.contains_key(&id));
+        assert!(s.local_pending.get(&30).is_some_and(|m| m.pick_mask.is_some()));
         assert!(s.local_pending.contains_key(&30));
         // once memory frees: made into its slot, drawn and settled; the mip
         // chain sent is the one kept (made smaller here to tell them apart)
@@ -6572,6 +6579,8 @@ mod tests {
         assert!(s.is_local(&id));
         assert!(s.is_settled(&id));
         assert!(!s.is_wanted(&id));
+        // the pick mask kept with the mips comes with the picture
+        assert!(s.pick_masks.contains_key(&id));
         // its first texels: the rez effect fades its faces in
         let mut first = Vec::new();
         s.take_first_texels(&mut first);
@@ -6604,6 +6613,11 @@ mod tests {
         // waiting, its pick mask waits too: clicks hit the solid placeholder
         assert!(!s.pick_masks.contains_key(&other));
         assert!(s.local_pending.get(&31).is_some_and(|m| m.pick_mask.is_some()));
+        // (a mask left in place all the same, as from before a device loss,
+        // goes with the missing grey)
+        let mut rgba = vec![0; 4 * 4 * 4];
+        rgba[3] = 255;
+        s.pick_masks.insert(other, PickMask::from_rgba(4, 4, &rgba).expect("a 4×4 mask"));
         assert_eq!(s.send_again_local(&mut vec![31], &mut for_good, &mut refused), 0);
         assert!(refused.is_empty());
         assert_eq!(for_good.missing, [31]);
@@ -6658,6 +6672,7 @@ mod tests {
         s.note_lost_local(&[31]);
         s.send_again_local(&mut vec![31], &mut Slots::default(), &mut refused);
         assert!(!s.local_pending.is_empty() && !s.local_missing.is_empty());
+        assert!(s.pick_masks.contains_key(&id));
         s.gpu_reset_into(&mut Slots::default());
         assert!(s.take_refused_local().is_empty());
         assert!(s.local_waiting.is_empty());
@@ -6665,6 +6680,18 @@ mod tests {
         assert!(s.local_missing.is_empty());
         assert!(s.local_procedural.is_empty());
         assert!(s.local_slots.is_empty());
+        // asked for again on the new renderer, its page refused (memory is
+        // often still short after such a loss): the placeholder, and no pick
+        // mask left from the old renderer's picture
+        let mut after = Slots {
+            left: vec![40],
+            memory_short: true,
+            ..Default::default()
+        };
+        assert_eq!(s.acquire_in(&mut after, id, TexSource::Asset), 40);
+        assert!(!s.is_local(&id));
+        assert!(!s.pick_masks.contains_key(&id));
+        assert!(s.local_pending.get(&40).is_some_and(|m| m.pick_mask.is_some()));
     }
 
     #[test]
