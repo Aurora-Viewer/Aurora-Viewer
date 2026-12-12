@@ -498,8 +498,6 @@ struct Period {
     /// g_probe in parts: the probe's shadow map, the radiance face, the
     /// irradiance face, the filtering.
     gpu_probe: [f32; 4],
-    /// Measured frames that drew a capture of a local probe.
-    probe_frames: u32,
     /// What the local probes' captures drew: draws, shadow map draws,
     /// triangles; and the captures counted.
     probe_counts: [u64; 3],
@@ -825,7 +823,6 @@ impl FrameProfile {
         }
         if let Some(t) = render.gpu_probe {
             add(&mut p.gpu_probe, &t.ms);
-            p.probe_frames += u32::from(t.tag.slot != 0);
         }
         if let Some(c) = render.probe_counts {
             p.probe_counts[0] += u64::from(c.draws);
@@ -1168,8 +1165,7 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
-    // g_probe in parts; the measured frames that drew a capture of a
-    // local probe; what a capture drew, on average
+    // g_probe in parts; what a capture pass draws, on average
     for (key, ms) in ["probe_shadow", "probe_radiance", "probe_irradiance", "probe_filter"]
         .iter()
         .zip(p.gpu_probe)
@@ -1179,8 +1175,7 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     let captures = p.probe_captures.max(1) as f32;
     let _ = write!(
         out,
-        " probe_frames={} probe_draws={:.0} probe_shadow_draws={:.0} probe_tris_k={:.1}",
-        p.probe_frames,
+        " probe_draws={:.0} probe_shadow_draws={:.0} probe_tris_k={:.1}",
         p.probe_counts[0] as f32 / captures,
         p.probe_counts[1] as f32 / captures,
         p.probe_counts[2] as f32 / captures / 1000.0

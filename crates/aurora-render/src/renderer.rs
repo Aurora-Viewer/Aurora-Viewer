@@ -2224,7 +2224,11 @@ impl GpuTimer {
                                 tag,
                                 ms: GPU_PROBE_PARTS.map(|(a, b)| ms(a, b)),
                             });
-                            self.probe_faces.add_frame(split, self.last_probe);
+                            // (the timer runs without AURORA_PROFILE too, for the
+                            // performance window)
+                            if profile() {
+                                self.probe_faces.add_frame(split, self.last_probe);
+                            }
                             self.last_weather = Some(GPU_WEATHER_PARTS.map(sum));
                             if msaa_prepass() == MsaaPrepass::Alternate {
                                 let mut times = [0.0; COMPARE_KEYS.len()];

@@ -180,18 +180,16 @@ struct Updating {
     key: Option<Key>,
     face: u32,
     pass: CapturePass,
-    /// The probe draws one pass a frame (`AURORA_PROBE_SPLIT`, chosen
-    /// when it starts).
-    split: bool,
 }
 
 impl Updating {
+    /// `split`: one pass a frame (`AURORA_PROBE_SPLIT`, chosen when it
+    /// starts).
     fn start(key: Option<Key>, split: bool) -> Self {
         Updating {
             key,
             face: 0,
             pass: if split { CapturePass::Irradiance } else { CapturePass::Both },
-            split,
         }
     }
 
@@ -516,9 +514,8 @@ impl ProbeManager {
         let edge = eased_edge(self.edge, full.map_or(self.range, |f| f.min(self.range)), dt);
         self.edge = Some(edge);
         let capture = self.next_capture(&order, eye, now, dt);
-        let split = self
-            .updating
-            .map_or_else(|| self.split_now(std::time::SystemTime::now()), |u| u.split);
+        // (a frame's variant is its capture's, its last one included)
+        let split = capture.map_or_else(|| self.split_now(std::time::SystemTime::now()), |c| c.pass != CapturePass::Both);
         // probe list for the shaders, closest first (refSphere order)
         let mut list = Vec::with_capacity(self.slots as usize);
         list.push(ProbeGpu {

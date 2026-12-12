@@ -2919,8 +2919,10 @@ pub struct ProbeFaceTimes {
     pub ms: [f32; 4],
 }
 
-/// What a probe capture drew (`AURORA_PROFILE`, the GPU culling's counts):
-/// draws of its faces, of its shadow map, triangles of its faces.
+/// What a probe capture draws (`AURORA_PROFILE`, the GPU culling's
+/// counts): the draws and triangles of each of its passes (radiance,
+/// irradiance: a capture drawing both draws them twice), the draws of its
+/// shadow map.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ProbeCounts {
     pub draws: u32,

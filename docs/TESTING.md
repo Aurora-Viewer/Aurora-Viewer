@@ -18420,11 +18420,11 @@ parts, against the scene without weather. `--scenes` picks some,
     `g_probe_filter`: `g_probe` in parts: the probe's shadow map (with
     the first capture of a probe, under a sky with a probe ambiance),
     the radiance face, the irradiance face (the same sky), the
-    filtering (after the last capture); `probe_frames`: the frames
-    measured that drew a capture of a probe other than the default
-    one; `probe_draws`, `probe_shadow_draws`, `probe_tris_k`: what such
-    a capture drew, on average (draws of the face, of the shadow map,
-    thousands of triangles of the face). Every 1,200 frames measured,
+    filtering (after the last capture); `probe_draws`, `probe_tris_k`,
+    `probe_shadow_draws`: what each pass of a capture of a probe other
+    than the default one draws, on average (draws, thousands of
+    triangles; a capture drawing both passes draws them twice), and its
+    shadow map's draws. Every 1,200 frames measured,
     a `probe captures:` line per variant of `AURORA_PROBE_SPLIT`
     (`split=1`: one pass a frame) gives its frames, the probe captures'
     GPU time per frame (`per_frame`, the default probe's included), the
