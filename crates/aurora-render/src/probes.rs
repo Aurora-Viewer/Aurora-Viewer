@@ -32,7 +32,7 @@ use glam::{Mat4, Vec3};
 
 use crate::light_tiles::{self, SLICES, TILES};
 use crate::renderer::make_view;
-use crate::types::ProbeGpu;
+use crate::types::{ProbeCounts, ProbeFaceTimes, ProbeGpu};
 
 /// RenderReflectionProbeResolution.
 pub const PROBE_RES: u32 = 128;
@@ -755,6 +755,88 @@ pub fn face_view(origin: glam::Vec3, face: u32) -> glam::Mat4 {
     )
 }
 
+/// `AURORA_PROFILE`: the local probes' faces, by variant of
+/// `AURORA_PROBE_SMALL` (both while it alternates): their GPU times and
+/// what their captures drew, logged as medians every
+/// [`FaceProfile::BATCH`] faces measured.
+#[derive(Default)]
+pub struct FaceProfile {
+    /// Per variant (1: small objects left out), in ms: the shadow maps
+    /// (first faces), the radiance faces, the irradiance faces, the
+    /// filterings (sixth faces).
+    times: [[Vec<f32>; 4]; 2],
+    /// Per variant: the captures' draws, shadow map draws and triangles.
+    counts: [Vec<[u32; 3]>; 2],
+    faces: usize,
+}
+
+impl FaceProfile {
+    /// Faces of local probes between two log lines (10 s at 60 faces a
+    /// second).
+    pub const BATCH: usize = 600;
+
+    pub fn add_face(&mut self, t: ProbeFaceTimes) {
+        // (the default probe sees the sky and the terrain only)
+        if t.tag.slot == 0 {
+            return;
+        }
+        let v = &mut self.times[usize::from(t.tag.small)];
+        if t.tag.face == 0 {
+            v[0].push(t.ms[0]);
+        }
+        v[1].push(t.ms[1]);
+        v[2].push(t.ms[2]);
+        if t.tag.face == 5 {
+            v[3].push(t.ms[3]);
+        }
+        self.faces += 1;
+        if self.faces >= Self::BATCH {
+            for line in self.lines() {
+                log::info!("probe faces: {line}");
+            }
+            *self = FaceProfile::default();
+        }
+    }
+
+    pub fn add_counts(&mut self, c: ProbeCounts) {
+        self.counts[usize::from(c.small)].push([c.draws, c.shadow_draws, c.triangles]);
+    }
+
+    /// A line per variant measured: its faces, the medians of each part,
+    /// the mean of a face (radiance and irradiance), the medians of what
+    /// a capture drew (its shadow map's, of those that drew one).
+    fn lines(&self) -> Vec<String> {
+        (0..2)
+            .filter(|&k| !self.times[k][1].is_empty())
+            .map(|k| {
+                let t = &self.times[k];
+                let faces = t[1].len();
+                let mean = t[1].iter().zip(&t[2]).map(|(r, i)| r + i).sum::<f32>() / faces as f32;
+                let counts = |i: usize| median(self.counts[k].iter().map(|c| c[i] as f32).filter(|&n| n > 0.0).collect());
+                format!(
+                    "small={k} faces={faces} shadow={:.3} radiance={:.3} irradiance={:.3} filter={:.3} face_mean={mean:.3} \
+                     draws={:.0} shadow_draws={:.0} tris_k={:.1}",
+                    median(t[0].clone()),
+                    median(t[1].clone()),
+                    median(t[2].clone()),
+                    median(t[3].clone()),
+                    counts(0),
+                    counts(1),
+                    counts(2) / 1000.0,
+                )
+            })
+            .collect()
+    }
+}
+
+fn median(mut v: Vec<f32>) -> f32 {
+    if v.is_empty() {
+        return 0.0;
+    }
+    v.sort_by(f32::total_cmp);
+    v[v.len() / 2]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,6 +1128,50 @@ mod tests {
     }
 
     /// What the filter shader repeats of the sizes above.
+    #[test]
+    fn the_face_profile_keeps_each_part_where_it_is_drawn() {
+        use crate::types::{ProbeCounts, ProbeFaceTag, ProbeFaceTimes};
+        let mut p = FaceProfile::default();
+        let face = |slot: u32, face: u32, small: bool, ms: [f32; 4]| ProbeFaceTimes {
+            tag: ProbeFaceTag { slot, face, small },
+            ms,
+        };
+        // a whole probe without the size rule, its shadow map with its first
+        // face and its filtering after its sixth; the default probe's
+        // faces are left out
+        for f in 0..6 {
+            p.add_face(face(1, f, false, [0.4, 0.5, 0.3, 0.2]));
+            p.add_face(face(0, f, false, [0.0, 9.0, 9.0, 9.0]));
+        }
+        p.add_counts(ProbeCounts {
+            draws: 900,
+            shadow_draws: 0,
+            triangles: 40_000,
+            small: false,
+        });
+        p.add_counts(ProbeCounts {
+            draws: 1100,
+            shadow_draws: 2000,
+            triangles: 60_000,
+            small: false,
+        });
+        // and one face with it
+        p.add_face(face(2, 3, true, [0.0, 0.25, 0.15, 0.0]));
+        let lines = p.lines();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(
+            lines[0],
+            "small=0 faces=6 shadow=0.400 radiance=0.500 irradiance=0.300 filter=0.200 face_mean=0.800 \
+             draws=1100 shadow_draws=2000 tris_k=60.0"
+        );
+        assert!(lines[1].starts_with("small=1 faces=1 shadow=0.000 radiance=0.250 irradiance=0.150 filter=0.000 "));
+        // a line every BATCH faces, and a fresh start
+        for _ in 0..FaceProfile::BATCH {
+            p.add_face(face(1, 1, false, [0.0, 0.5, 0.3, 0.0]));
+        }
+        assert!(p.faces < FaceProfile::BATCH);
+    }
+
     #[test]
     fn shader_constants_match() {
         let src = include_str!("shaders/probe_filter.wgsl");

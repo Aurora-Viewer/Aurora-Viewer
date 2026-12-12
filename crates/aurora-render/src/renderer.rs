@@ -1661,6 +1661,13 @@ struct GpuTimer {
     /// its marks are written every frame (empty spans when it did not run),
     /// so their timestamps alone cannot tell.
     slot_st: [std::cell::Cell<bool>; 3],
+    /// The probe face each readback slot's frame captured, if any.
+    slot_probe: [std::cell::Cell<Option<ProbeFaceTag>>; 3],
+    /// The last measured frame's probe face and its times.
+    last_probe: Option<ProbeFaceTimes>,
+    /// The probe faces' times and counts, logged by variant of
+    /// `AURORA_PROBE_SMALL`.
+    probe_faces: crate::probes::FaceProfile,
     compare: PrepassCompare,
     /// DLSS frame generation's GPU work, after the frame's last timestamp
     /// (its copies, the generation, the interface mix and the copies for
@@ -1737,7 +1744,7 @@ impl PrepassCompare {
 
 /// Timestamps of a frame: 0 first pass, 1 end of post / HUDs, then the marks.
 const GPU_TIMESTAMPS: u32 = 2 + GPU_MARKS;
-const GPU_MARKS: u32 = 47;
+const GPU_MARKS: u32 = 50;
 /// Where a frame's span timestamps (gpu_outside.rs) are in its readback
 /// buffer: after the frame's timestamps and frame generation's two.
 const SPAN_AT: u64 = GPU_TIMESTAMPS as u64 * 8 + 16;
@@ -1865,6 +1872,13 @@ const MARK_FAR_BEGIN: u32 = 46;
 /// scene pass A; written every frame.
 const MARK_SNOW_DEPTH_BEGIN: u32 = 47;
 const MARK_SNOW_END: u32 = 48;
+/// Inside the reflection probe's range (`MARK_WATER_AIR_END` to
+/// `MARK_REFL_END`): after the probe's shadow map, after the radiance
+/// face, after the irradiance face (the filtering follows); written every
+/// frame, empty spans when the frame captures no face.
+const MARK_PROBE_SHADOW_END: u32 = 49;
+const MARK_PROBE_RADIANCE_END: u32 = 50;
+const MARK_PROBE_IRRADIANCE_END: u32 = 51;
 /// The effects beyond the occlusion, the contact shadows and the soft
 /// shadows (`RenderStats::gpu_effects`): the planar reflections (water, mirror), with
 /// the refracted water light before them; the reflection probe face with its
@@ -1875,6 +1889,14 @@ const GPU_EFFECT_PARTS: [&[(u32, u32)]; 4] = [
     &[(MARK_WATER_AIR_END, MARK_REFL_END)],
     &[(MARK_SNOW_END, MARK_COPY_END)],
     &[(MARK_COPY_END, MARK_WET_BEGIN)],
+];
+/// The reflection probe's range in parts (`RenderStats::gpu_probe`): its
+/// shadow map, the radiance face, the irradiance face, the filtering.
+const GPU_PROBE_PARTS: [(u32, u32); 4] = [
+    (MARK_WATER_AIR_END, MARK_PROBE_SHADOW_END),
+    (MARK_PROBE_SHADOW_END, MARK_PROBE_RADIANCE_END),
+    (MARK_PROBE_RADIANCE_END, MARK_PROBE_IRRADIANCE_END),
+    (MARK_PROBE_IRRADIANCE_END, MARK_REFL_END),
 ];
 /// What `GpuElement::Weather` is made of (`RenderStats::gpu_weather`): the
 /// shelter map, the wetness and footprints memories, the wet ground (with
@@ -1923,6 +1945,9 @@ const MARK_ORDER: [u32; GPU_TIMESTAMPS as usize] = [
     MARK_SOFT_END,
     MARK_WATER_AIR_BEGIN,
     MARK_WATER_AIR_END,
+    MARK_PROBE_SHADOW_END,
+    MARK_PROBE_RADIANCE_END,
+    MARK_PROBE_IRRADIANCE_END,
     MARK_REFL_END,
     MARK_SCENE_BEGIN,
     MARK_WATER_INTERFACE_END,
@@ -2099,6 +2124,9 @@ impl GpuTimer {
             st_n: 0,
             last_st: None,
             slot_st: Default::default(),
+            slot_probe: Default::default(),
+            last_probe: None,
+            probe_faces: Default::default(),
             last_effects: None,
             last_weather: None,
             slot_prepass: Default::default(),
@@ -2190,6 +2218,13 @@ impl GpuTimer {
                                 }
                             }
                             self.last_effects = Some(GPU_EFFECT_PARTS.map(sum));
+                            self.last_probe = self.slot_probe[slot].get().map(|tag| ProbeFaceTimes {
+                                tag,
+                                ms: GPU_PROBE_PARTS.map(|(a, b)| ms(a, b)),
+                            });
+                            if let Some(p) = self.last_probe {
+                                self.probe_faces.add_face(p);
+                            }
                             self.last_weather = Some(GPU_WEATHER_PARTS.map(sum));
                             if msaa_prepass() == MsaaPrepass::Alternate {
                                 let mut times = [0.0; COMPARE_KEYS.len()];
@@ -2859,6 +2894,8 @@ pub(crate) struct Backend {
     /// Faces (bit per face) of the probe being captured that have their
     /// irradiance capture: all six, its irradiance comes from it.
     probe_irr_faces: u8,
+    /// `CullCounts::seq` of the last counts read for the probe's statistics.
+    probe_counts_seq: u64,
     groups: FrameGroups,
     gbuf_group: Option<wgpu::BindGroup>,
     ssao_groups: Option<(wgpu::BindGroup, wgpu::BindGroup)>,
@@ -5827,6 +5864,20 @@ fn light_skip_off_now(mode: u8, now: std::time::SystemTime) -> bool {
 /// Whether this frame uses the receiver bias of before
 /// (`AURORA_SHADOW_BIAS`: 0 the new one, 1 the old one, 2 one second in
 /// two each).
+/// `AURORA_PROBE_SMALL=on|off|alt`: whether this frame's probe capture
+/// leaves out what is too small for its pixels
+/// (`gpu_cull::probe_large`): as by default, drawn as before, or one
+/// second in two.
+fn probe_small_now(now: std::time::SystemTime) -> bool {
+    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+    let mode = *MODE.get_or_init(|| match std::env::var("AURORA_PROBE_SMALL").as_deref().map(str::trim) {
+        Ok("off" | "0") => 0,
+        Ok("alt") => 2,
+        _ => 1,
+    });
+    shadow_bias_legacy_now(mode, now)
+}
+
 fn shadow_bias_legacy_now(mode: u8, now: std::time::SystemTime) -> bool {
     match mode {
         1 => true,
@@ -7141,6 +7192,7 @@ impl Backend {
             hud_depth: None,
             probes,
             probe_irr_faces: 0,
+            probe_counts_seq: 0,
             groups,
             gbuf_group: None,
             ssao_groups: None,
@@ -15850,6 +15902,7 @@ impl Backend {
             );
             self.cull_cpu = cull;
         }
+        let probe_small = probe_small_now(std::time::SystemTime::now());
         if let Some(g) = &gpu {
             let probe = capture.filter(|c| !c.sky_only);
             let mut flags = 0;
@@ -15860,6 +15913,7 @@ impl Backend {
                 (do_water_air, frame_flags::WATER_AIR),
                 (mirror.is_some(), frame_flags::MIRROR),
                 (probe.is_some(), frame_flags::PROBE),
+                (probe.is_some() && probe_small, frame_flags::PROBE_SMALL),
                 (occl, frame_flags::OCCLUSION),
                 (profile(), frame_flags::SHADOW_STATS),
                 (!shadow_depth_only, frame_flags::SHADOW_ALPHA_ALL),
@@ -15938,7 +15992,10 @@ impl Backend {
             let reached: Vec<ShadowCaster> = lists
                 .probe
                 .iter()
-                .filter(|o| o.center.distance(c.origin) - o.radius < c.reach)
+                .filter(|o| {
+                    let d = o.center.distance(c.origin);
+                    d - o.radius < c.reach && (!probe_small || crate::gpu_cull::probe_large(o.radius, d))
+                })
                 .copied()
                 .collect();
             rg.probe = push(cpu, &cull_to_view(probe_vp, &reached));
@@ -16052,6 +16109,21 @@ impl Backend {
             stats.shadow.triangles = c.shadow_triangles;
             stats.shadow.rigged_draws = c.shadow_rigged;
             stats.shadow.rigged_triangles = c.shadow_rigged_triangles;
+            // what the probe capture of the frame counted drew, once per
+            // readback
+            if c.seq != self.probe_counts_seq && c.flags & frame_flags::PROBE != 0 {
+                let counts = ProbeCounts {
+                    draws: c.bins[BIN_PROBE],
+                    shadow_draws: c.bins[BIN_PROBE_SHADOW],
+                    triangles: c.probe_triangles,
+                    small: c.flags & frame_flags::PROBE_SMALL != 0,
+                };
+                stats.probe_counts = Some(counts);
+                if let Some(t) = &mut self.timer {
+                    t.probe_faces.add_counts(counts);
+                }
+            }
+            self.probe_counts_seq = c.seq;
             stats.triangles += c.triangles as u64;
             stats.occluded = occl.then_some(self.occlusion.last_hidden + c.hidden);
             stats.visible_objects = Some(c.visible_objects);
@@ -17657,6 +17729,13 @@ impl Backend {
 
         // ---- reflection probe: one cube face (LLReflectionMap::update ->
         // cubeSnapshot), then the radiance filtering after the sixth
+        if let (Some(t), Some(slot)) = (&self.timer, timer_slot) {
+            t.slot_probe[slot].set(capture.as_ref().map(|c| ProbeFaceTag {
+                slot: c.slot,
+                face: c.face,
+                small: probe_small && !c.sky_only,
+            }));
+        }
         if let Some(c) = &capture {
             if probe_shadow_now.is_some() {
                 let size = crate::probes::SHADOW_SIZE;
@@ -17692,6 +17771,7 @@ impl Backend {
                 draw_bin(&mut pass, None, BIN_PROBE_SHADOW, BIN_PROBE_SHADOW);
                 draw(&mut pass, &self.pipelines.shadow_terrain, rg.probe_shadow_terrain);
             }
+            mark(&mut encoder, MARK_PROBE_SHADOW_END);
             // the radiance face, then (a sky with a probe ambiance) the same
             // face of the irradiance capture
             let radiance = (
@@ -17706,7 +17786,11 @@ impl Backend {
                 &self.groups.refl[8],
                 "probe irradiance capture",
             );
-            for (target, depth, group, label) in std::iter::once(radiance).chain(irr_capture.then_some(irradiance)) {
+            let ends = [MARK_PROBE_RADIANCE_END, MARK_PROBE_IRRADIANCE_END];
+            for (end, (target, depth, group, label)) in ends
+                .into_iter()
+                .zip(std::iter::once(radiance).chain(irr_capture.then_some(irradiance)))
+            {
                 let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some(label),
                     color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -17740,10 +17824,20 @@ impl Backend {
                     draw(&mut pass, &self.pipelines.refl_obj, rg.probe);
                     draw_bin(&mut pass, Some(&self.pipelines.refl_obj), BIN_PROBE, BIN_PROBE);
                 }
+                drop(pass);
+                mark(&mut encoder, end);
+            }
+            if !irr_capture {
+                mark(&mut encoder, MARK_PROBE_IRRADIANCE_END);
             }
             if c.finish {
                 self.probes
                     .filter(&mut encoder, c.slot, self.probe_irr_faces == 0x3f, self.settings.hdr);
+            }
+        } else {
+            // (every mark is written each frame: empty spans)
+            for m in [MARK_PROBE_SHADOW_END, MARK_PROBE_RADIANCE_END, MARK_PROBE_IRRADIANCE_END] {
+                mark(&mut encoder, m);
             }
         }
 
@@ -21236,6 +21330,7 @@ impl Backend {
         stats.gpu_fg = self.timer.as_ref().and_then(|t| t.last_fg);
         stats.gpu_outside = self.timer.as_mut().and_then(|t| t.span.as_mut()).and_then(|s| s.take());
         stats.gpu_effects = self.timer.as_ref().and_then(|t| t.last_effects);
+        stats.gpu_probe = self.timer.as_ref().and_then(|t| t.last_probe);
         stats.gpu_weather = self.timer.as_ref().and_then(|t| t.last_weather);
         if profile_frames && let Some(e) = stats.gpu_elements {
             let mut out = format!("gpu={:.3} ", stats.gpu_ms.unwrap_or(0.0));
@@ -21251,6 +21346,20 @@ impl Backend {
                     st[1],
                     st[2],
                     st[3]
+                ));
+            }
+            // the probe face of the frame measured: its slot and face, and
+            // whether small objects were left out (`AURORA_PROBE_SMALL`)
+            if let Some(p) = stats.gpu_probe {
+                out.push_str(&format!(
+                    " probe={}/{} small={} p_shadow={:.3} p_radiance={:.3} p_irradiance={:.3} p_filter={:.3}",
+                    p.tag.slot,
+                    p.tag.face,
+                    u8::from(p.tag.small),
+                    p.ms[0],
+                    p.ms[1],
+                    p.ms[2],
+                    p.ms[3]
                 ));
             }
             log::info!("gpu profile: {out}");

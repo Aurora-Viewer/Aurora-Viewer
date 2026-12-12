@@ -141,6 +141,9 @@ pub const COUNT_PRE2: usize = COUNT_PRE1 + MAIN_BINS;
 const COUNT_SHADOW: usize = COUNT_PRE2 + MAIN_BINS;
 /// After the shadow statistics (`COUNT_SHADOW` .. `+ SHADOW_STATS`).
 const COUNT_CLAMPED: usize = 51;
+/// Profile (`frame_flags::SHADOW_STATS`): triangles drawn into the probe
+/// capture.
+const COUNT_PROBE_TRIS: usize = 52;
 #[cfg(test)]
 const SHADOW_STATS: usize = 9;
 const COUNTS: usize = 53;
@@ -211,6 +214,22 @@ pub mod frame_flags {
     /// moves (avatars, rigged meshes, physical objects) is left out of it,
     /// so that it leaves no dry patch following it.
     pub const SPOT_SHELTER: u32 = 16384;
+    /// The probe capture leaves out what is too small for its own pixels
+    /// ([`super::probe_large`]).
+    pub const PROBE_SMALL: u32 = 32768;
+}
+
+/// A probe face's pixel scale (`GpuCullView::pixel_scale`): its side in
+/// pixels over tan(45 degrees).
+pub const PROBE_PIXEL_SCALE: f32 = crate::probes::CAPTURE_RES as f32;
+
+/// Whether an object at `distance` from a probe is large enough for the
+/// probe's capture: the main view's small object culling (1.5 pixels
+/// across, `GpuCullView::pixel_scale`) at the resolution of a probe face.
+/// A smaller one covers less than one texel of the probe once its faces
+/// are filtered to [`crate::probes::PROBE_RES`].
+pub fn probe_large(radius: f32, distance: f32) -> bool {
+    radius * PROBE_PIXEL_SCALE / distance.max(0.1) >= 1.5
 }
 
 const CLASSIFY_GROUP: u32 = 128;
@@ -680,13 +699,16 @@ pub fn face_bins_from(
     let hidden = past || gone == EDGE_GONE;
     let shadow_reach = fl & frame_flags::SHADOWS != 0 && !hidden && d - r < frame.dist[0];
     let reflect_reach = fl & frame_flags::REFLECTIONS != 0 && !hidden && d - r < frame.dist[1];
-    // a capture measures from its probe, not from the camera
+    // a capture measures from its probe, not from the camera, and leaves
+    // out what is too small for its own pixels
+    let probe_d = (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length();
     let captured = !hidden
         && fl & frame_flags::REFLECTIONS != 0
         && fl & frame_flags::PROBE != 0
         && o.flags & object_flags::NO_PROBE == 0
-        && (c - Vec3::new(frame.probe_eye[0], frame.probe_eye[1], frame.probe_eye[2])).length() - r < frame.probe_eye[3]
-        && sphere_in(&frame.probe, c, r);
+        && probe_d - r < frame.probe_eye[3]
+        && sphere_in(&frame.probe, c, r)
+        && (fl & frame_flags::PROBE_SMALL == 0 || probe_large(r, probe_d));
     // the rain's shelter map: all of its square, blended faces too, shadows
     // or not (cull.wgsl)
     let shelter_map = (frame.groups[3] as usize).min(SPOT_SHADOWS - 1);
@@ -1107,6 +1129,14 @@ pub struct CullCounts {
     pub shadow_triangles: [u32; 3],
     pub shadow_rigged: [u32; 3],
     pub shadow_rigged_triangles: [u32; 3],
+    /// With `frame_flags::SHADOW_STATS`: triangles drawn into the probe
+    /// capture.
+    pub probe_triangles: u32,
+    /// The `frame_flags` of the frame counted.
+    pub flags: u32,
+    /// Raised at each readback: a frame that reads the same number reads
+    /// the same counts again.
+    pub seq: u64,
 }
 
 impl CullCounts {
@@ -1209,6 +1239,10 @@ pub struct GpuCull {
     faces: u32,
     groups: u32,
     readback: Vec<(wgpu::Buffer, Arc<AtomicBool>, bool)>,
+    /// The `frame_flags` of this frame (`prepare`), and of the frame each
+    /// readback slot holds.
+    frame_flags: u32,
+    slot_flags: [std::cell::Cell<u32>; 3],
     /// Readback slot of this frame's copy (set while the frame's draw
     /// closures borrow the bins).
     copied: std::cell::Cell<Option<usize>>,
@@ -1352,6 +1386,8 @@ impl GpuCull {
             faces: 0,
             groups: 0,
             readback: Vec::new(),
+            frame_flags: 0,
+            slot_flags: Default::default(),
             copied: std::cell::Cell::new(None),
             last: CullCounts::default(),
             clamped_logged: 0,
@@ -1508,6 +1544,7 @@ impl GpuCull {
         frame.sizes[2] = self.cap;
         frame.groups[0] = self.groups;
         frame.groups[2] = index_count;
+        self.frame_flags = frame.sizes[3];
         queue.write_buffer(&self.frame, 0, bytemuck::bytes_of(&frame));
     }
 
@@ -1608,6 +1645,9 @@ impl GpuCull {
     pub fn copy_counts(&self, encoder: &mut wgpu::CommandEncoder) {
         if let Some(slot) = self.readback.iter().position(|r| !r.2) {
             encoder.copy_buffer_to_buffer(&self.counts, 0, &self.readback[slot].0, 0, (COUNTS * 4) as u64);
+            if let Some(flags) = self.slot_flags.get(slot) {
+                flags.set(self.frame_flags);
+            }
             self.copied.set(Some(slot));
         }
     }
@@ -1628,7 +1668,7 @@ impl GpuCull {
 
     /// Collect the finished count readbacks (never waits).
     pub fn harvest(&mut self) {
-        for (buf, ready, pending) in self.readback.iter_mut() {
+        for (slot, (buf, ready, pending)) in self.readback.iter_mut().enumerate() {
             if *pending && ready.load(Ordering::Acquire) {
                 if let Ok(view) = buf.get_mapped_range(..) {
                     let n = crate::readback::u32_array::<COUNTS>(&view[..COUNTS * 4]);
@@ -1642,6 +1682,9 @@ impl GpuCull {
                     c.shadow_triangles = stat(0);
                     c.shadow_rigged = stat(1);
                     c.shadow_rigged_triangles = stat(2);
+                    c.probe_triangles = n[COUNT_PROBE_TRIS];
+                    c.flags = self.slot_flags.get(slot).map_or(0, std::cell::Cell::get);
+                    c.seq = self.last.seq + 1;
                     if new_clamped_max(&mut self.clamped_logged, c.clamped_faces) {
                         log::warn!(
                             "GPU culling: {} faces had an index range past the index buffer and were skipped (most this session)",
@@ -1812,6 +1855,8 @@ mod tests {
         assert!(src.contains(&format!("shadow_planes: array<vec4<f32>, {}>,", 3 * SHADOW_PLANES)));
         assert!(src.contains(&format!("counts: array<atomic<u32>, {COUNTS}>;")));
         assert!(src.contains(&format!("const COUNT_CLAMPED: u32 = {COUNT_CLAMPED}u;")));
+        assert!(src.contains(&format!("const PROBE_PIXEL_SCALE: f32 = {PROBE_PIXEL_SCALE:?};")));
+        const { assert!(COUNT_CLAMPED < COUNT_PROBE_TRIS && COUNT_PROBE_TRIS < COUNTS) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNTS && COUNT_PRE2 + MAIN_BINS <= COUNT_SHADOW) };
         const { assert!(COUNT_SHADOW + SHADOW_STATS <= COUNT_CLAMPED && COUNT_CLAMPED < COUNTS) };
     }
@@ -1906,7 +1951,7 @@ mod tests {
                 .trim_end_matches('u');
             v.parse().unwrap_or_else(|_| panic!("{name}: {v}"))
         };
-        let pairs: [(&str, u32); 53] = [
+        let pairs: [(&str, u32); 55] = [
             ("F_PROBE_SHADOW", frame_flags::PROBE_SHADOW),
             ("F_SHADOW_SIDES", frame_flags::SHADOW_SIDES),
             ("F_FIRST_PERSON", frame_flags::FIRST_PERSON),
@@ -1960,6 +2005,8 @@ mod tests {
             ("AV_TOO_COMPLEX", avatar_state::TOO_COMPLEX),
             ("AV_LOADING", avatar_state::LOADING),
             ("F_OCCLUSION", frame_flags::OCCLUSION),
+            ("F_PROBE_SMALL", frame_flags::PROBE_SMALL),
+            ("COUNT_PROBE_TRIS", COUNT_PROBE_TRIS as u32),
         ];
         for (name, v) in pairs {
             assert_eq!(value(name), v, "{name}");
@@ -2400,6 +2447,28 @@ mod tests {
         // and no capture this frame: not drawn at all
         frame.sizes[3] &= !frame_flags::PROBE;
         assert_eq!(bins(&frame, 0.01), (0, false));
+        // too small for the capture's own pixels too: 5 m from the probe,
+        // 1.5 pixels across at 3 cm of radius
+        frame.sizes[3] |= frame_flags::PROBE | frame_flags::PROBE_SMALL;
+        assert_eq!(bins(&frame, 0.01), (0, false));
+        assert_eq!(bins(&frame, 0.03), (bin, false));
+        // farther from the probe, larger ones are left out too
+        frame.probe_eye = [-50.0, 0.0, 0.0, 128.0];
+        assert_eq!(bins(&frame, 0.3).0 & bin, 0);
+        assert_ne!(bins(&frame, 0.6).0 & bin, 0);
+    }
+
+    #[test]
+    fn a_probe_capture_keeps_what_shows_in_its_pixels() {
+        // 1.5 pixels across on a face of 256: a radius of 1.5 / 256 of the
+        // distance
+        assert!(probe_large(0.03, 5.0));
+        assert!(!probe_large(0.028, 5.0));
+        assert!(probe_large(0.38, 64.0));
+        assert!(!probe_large(0.36, 64.0));
+        // what the probe stands in is never left out
+        assert!(probe_large(0.01, 0.0));
+        assert_eq!(PROBE_PIXEL_SCALE, 256.0);
     }
 
     #[test]
@@ -2905,7 +2974,8 @@ mod tests {
             | frame_flags::PROBE
             | frame_flags::OCCLUSION
             | frame_flags::SHADOW_STATS
-            | frame_flags::BLEND_CASTS;
+            | frame_flags::BLEND_CASTS
+            | frame_flags::PROBE_SMALL;
         // Exercise every projector bin, including the upper packed-counter
         // words and the highest frame-flag bit.
         for k in 0..SPOT_SHADOWS {
@@ -3053,6 +3123,12 @@ mod tests {
         }
         assert_eq!(counts[COUNT_VISIBLE], visible);
         assert_eq!(counts[COUNT_TRIANGLES], tris);
+        let probe_tris: u32 = expect[BIN_PROBE]
+            .iter()
+            .filter(|&&i| fits(i as usize))
+            .map(|&i| faces[i as usize].index_count / 3)
+            .sum();
+        assert_eq!(counts[COUNT_PROBE_TRIS], probe_tris, "probe capture triangles");
         assert!(clamped_faces > 0, "the invalid face should be drawn somewhere");
         assert_eq!(counts[COUNT_CLAMPED], clamped_faces, "each clamped face counted once");
         let cap = cull.cap() as usize;

@@ -57,6 +57,8 @@ const COUNT_HIDDEN: u32 = 33u;
 const COUNT_PRE1: u32 = 34u;
 const COUNT_PRE2: u32 = 38u;
 const COUNT_CLAMPED: u32 = 51u;
+// profile (F_SHADOW_STATS): triangles drawn into the probe capture
+const COUNT_PROBE_TRIS: u32 = 52u;
 // profile (F_SHADOW_STATS), per cascade: triangles of its casters, then its
 // rigged casters (avatars and rigged meshes), then their triangles
 const COUNT_SHADOW: u32 = 42u;
@@ -129,6 +131,12 @@ const F_SHOW_SELF: u32 = 8192u;
 // projector map groups.w is the rain's shelter map: what moves is left out
 // of it
 const F_SPOT_SHELTER: u32 = 16384u;
+// the probe capture leaves out what is too small for its own pixels
+// (probe_large)
+const F_PROBE_SMALL: u32 = 32768u;
+// a probe face's pixel scale: its side in pixels (probes::CAPTURE_RES)
+// over tan(45 degrees)
+const PROBE_PIXEL_SCALE: f32 = 256.0;
 
 struct CullFace {
     index_count: u32,
@@ -366,8 +374,15 @@ fn merged_from_finer(k: u32, c: vec3<f32>, r: f32) -> bool {
 }
 
 var<workgroup> wg_bins: array<atomic<u32>, BINS>;
-var<workgroup> wg_stats: array<atomic<u32>, 2>;
+// faces seen, their triangles, the probe capture's triangles
+var<workgroup> wg_stats: array<atomic<u32>, 3>;
 var<workgroup> wg_shadow: array<atomic<u32>, SHADOW_STATS>;
+
+// Large enough for a probe capture's own pixels: the main view's small
+// object culling (dist.z), at the resolution of a probe face.
+fn probe_large(r: f32, d: f32) -> bool {
+    return r * PROBE_PIXEL_SCALE / max(d, 0.1) >= 1.5;
+}
 
 // The face's index range fits in the index buffer (frame.groups.z). A face
 // past it is drawn with no index (write_args), counted once per frame in
@@ -472,9 +487,12 @@ fn face_mask(i: u32) -> u32 {
     let hidden = past || gone == EDGE_GONE;
     let shadow_reach = (fl & F_SHADOWS) != 0u && !hidden && d - r < frame.dist.x;
     let reflect_reach = (fl & F_REFLECTIONS) != 0u && !hidden && d - r < frame.dist.y;
-    // a capture measures from its probe, not from the camera
+    // a capture measures from its probe, not from the camera, and leaves
+    // out what is too small for its own pixels (F_PROBE_SMALL)
+    let probe_d = length(c - frame.probe_eye.xyz);
     let captured = !hidden && (fl & F_REFLECTIONS) != 0u && (fl & F_PROBE) != 0u && (o.flags & OBJ_NO_PROBE) == 0u
-        && length(c - frame.probe_eye.xyz) - r < frame.probe_eye.w && sphere_in(frame.probe, c, r);
+        && probe_d - r < frame.probe_eye.w && sphere_in(frame.probe, c, r)
+        && ((fl & F_PROBE_SMALL) == 0u || probe_large(r, probe_d));
     // the rain's shelter map takes all of its square, however far the
     // shadows reach (a roof beyond them would leave the floor under it
     // open to the rain, cut at the seams between a building's meshes)
@@ -565,6 +583,9 @@ fn face_mask(i: u32) -> u32 {
     }
     if (captured && solid) {
         m |= 1u << BIN_PROBE;
+        if ((fl & F_SHADOW_STATS) != 0u) {
+            atomicAdd(&wg_stats[2], tris);
+        }
     }
     if (in_view && solid) {
         // an opaque face that fades is drawn with the masked ones, whose
@@ -586,7 +607,7 @@ fn cs_classify(
     if (lid < BINS) {
         atomicStore(&wg_bins[lid], 0u);
     }
-    if (lid < 2u) {
+    if (lid < 3u) {
         atomicStore(&wg_stats[lid], 0u);
     }
     if (lid < SHADOW_STATS) {
@@ -614,6 +635,9 @@ fn cs_classify(
     if (lid == 0u) {
         atomicAdd(&counts[COUNT_VISIBLE], atomicLoad(&wg_stats[0]));
         atomicAdd(&counts[COUNT_TRIANGLES], atomicLoad(&wg_stats[1]));
+        if ((frame.sizes.w & F_SHADOW_STATS) != 0u) {
+            atomicAdd(&counts[COUNT_PROBE_TRIS], atomicLoad(&wg_stats[2]));
+        }
     }
     if (lid < SHADOW_STATS && (frame.sizes.w & F_SHADOW_STATS) != 0u) {
         atomicAdd(&counts[COUNT_SHADOW + lid], atomicLoad(&wg_shadow[lid]));

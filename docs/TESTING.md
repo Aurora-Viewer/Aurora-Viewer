@@ -15399,6 +15399,7 @@ What the inventory must show with these scenarios:
 | `AURORA_LIGHT_TILES=0`, `alt` or `check` | Local lights without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_WALK=list`, `0`, `alt` or `check` | Reflection probes without sorting by screen tile, or check of the sort |
 | `AURORA_PROBE_FACE=exact` or `alt` | Surfaces find their reflection probes from their own position, as before (grain on a wall lying on the face of a box probe), or one second in two |
+| `AURORA_PROBE_SMALL=off` or `alt` | The reflection probe capture draws the objects too small for its pixels, as before, or one second in two |
 | `AURORA_BLEND_EARLY_DISCARD=0` or `alt` | Invisible fragments of transparent faces lit before being discarded |
 | `AURORA_LEGACY_GLARE=0` | Transparent legacy materials without their glare (wet and shine layers invisible), as before #3259 |
 | `AURORA_BLEND_FACE_RANK=0` | Blended faces of one object lying on one another without their face order in the exact and stochastic orders, as before |
@@ -16826,6 +16827,18 @@ What the inventory must show with these scenarios:
   `AURORA_DEMO_POS="100,100"` (the box's faces on the walls, the floor's
   top and the roof's underside): the shiny room must be clean; with
   `AURORA_PROBE_FACE=exact` its walls, floor and roof show the grain.
+- **`AURORA_PROBE_SMALL=off|alt`**: by default a reflection probe's
+  capture leaves out the objects under 1.5 pixels across on its face of
+  256 pixels (`gpu_cull::probe_large`): the main view's small object
+  culling, at the capture's own resolution. Such an object covers less
+  than a texel of the probe once its faces are filtered to 128 pixels,
+  and the capture drew every one within 64 m of the probe, each face
+  twice under a sky with a probe ambiance (radiance and irradiance).
+  - `off`: drawn, as before.
+  - `alt`: `off` one second in two. With `AURORA_PROFILE=1`, the
+    `probe faces:` lines give the GPU times of each variant
+    (`small=0`: drawn, `small=1`: left out) and what their captures
+    drew (Profiling).
 - **`AURORA_LIGHT_TILES=0|alt|check`**: by default, a lit fragment only
   walks the local lights that cover at once its screen column, its row and
   its depth slice (32 of each; sets computed each frame on the render
@@ -18094,7 +18107,12 @@ What the inventory must show with these scenarios:
 - **`AURORA_PROFILE_FRAMES=1`**: in addition, one `render profile` line and
   one `gpu profile` line per frame (renderer steps and GPU time per element
   of each frame), and on a card with timestamps between passes one
-  `gpu outside` line per frame measured (see Profiling).
+  `gpu outside` line per frame measured (see Profiling). A frame that
+  captured a reflection probe face ends its `gpu profile` line with
+  `probe=<slot>/<face>` (slot 0: the default probe), `small=` (1: the
+  objects too small for its pixels left out, `AURORA_PROBE_SMALL`) and
+  the times of its parts (`p_shadow`, `p_radiance`, `p_irradiance`,
+  `p_filter`).
 - **`AURORA_OWN_MOTION_TRACE=1`**: on a grid with Aurora's movement
   (Preferences › Aurora › Movement, "Instant"), the `demo link trace` line
   of `AURORA_DEMO_LINK=…,trace` for each frame where our avatar moves, is
@@ -18395,6 +18413,20 @@ parts, against the scene without weather. `--scenes` picks some,
     reflection probe face with its filtering, the copy of the scene for
     refraction and SSR (the cut-out pass and the submerged water particles
     are counted with it), and SSR;
+  - `g_probe_shadow`, `g_probe_radiance`, `g_probe_irradiance`,
+    `g_probe_filter`: `g_probe` in parts: the probe's shadow map (with
+    the first face of a probe, under a sky with a probe ambiance), the
+    radiance face, the irradiance face (the same sky), the filtering
+    (after the sixth face); `probe_faces`: the frames measured that
+    captured a face of a probe other than the default one;
+    `probe_draws`, `probe_shadow_draws`, `probe_tris_k`: what such a
+    capture drew, on average (draws of the face, of the shadow map,
+    thousands of triangles of the face). Every 600 faces measured, a
+    `probe faces:` line gives, per variant of `AURORA_PROBE_SMALL`
+    (`small=1`: the objects too small for the capture's pixels left
+    out), the medians of each part where it is drawn, the mean of a
+    face (radiance and irradiance) and the medians of what a capture
+    drew;
   - `g_shelter`, `g_weather_memory`, `g_wet_ground`, `g_drops`,
     `g_deep_snow`: what `g_weather` is made of: the shelter map (drawn
     with the shadows while it rains or snows, or the ground is still wet),

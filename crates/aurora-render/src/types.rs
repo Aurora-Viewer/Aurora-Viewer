@@ -2891,6 +2891,36 @@ pub struct ProbeCapture {
     pub light_scale: f32,
 }
 
+/// The probe face a frame captured (`AURORA_PROFILE`): its cube slot (0:
+/// the default probe), its face, and whether the capture left out what is
+/// too small for its pixels (`AURORA_PROBE_SMALL`, `gpu_cull::probe_large`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProbeFaceTag {
+    pub slot: u32,
+    pub face: u32,
+    pub small: bool,
+}
+
+/// GPU times of a probe face (ms): the probe's shadow map (drawn with its
+/// first face), the radiance face, the irradiance face (a sky with a probe
+/// ambiance), the filtering (after its sixth face).
+#[derive(Debug, Clone, Copy)]
+pub struct ProbeFaceTimes {
+    pub tag: ProbeFaceTag,
+    pub ms: [f32; 4],
+}
+
+/// What a probe capture drew (`AURORA_PROFILE`, the GPU culling's counts):
+/// draws of its faces, of its shadow map, triangles of its faces, and
+/// whether it left out what is too small for its pixels.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ProbeCounts {
+    pub draws: u32,
+    pub shadow_draws: u32,
+    pub triangles: u32,
+    pub small: bool,
+}
+
 /// Reflection probes for one frame (LLReflectionMapManager).
 #[derive(Debug, Clone, Default)]
 pub struct ProbeFrame {
@@ -3075,6 +3105,12 @@ pub struct RenderStats {
     /// drawn, the fog's volume, the debris' canopy map and simulation, deep
     /// snow's surface (its depth in the prepass and its colour).
     pub gpu_weather: Option<[f32; 7]>,
+    /// GPU times of the probe face of the frame measured last (None in a
+    /// frame that captured none): part of the probe's effect time.
+    pub gpu_probe: Option<ProbeFaceTimes>,
+    /// What the probe capture of the frame the GPU culling's counts come
+    /// from drew (None when it drew none, or the counts are not new).
+    pub probe_counts: Option<ProbeCounts>,
     /// CPU time of each step of the renderer's frame (ms), in
     /// [`RENDER_PHASES`] order; "acquire" is the wait for the swapchain.
     /// Spent on the render thread when there is one (then they are those
