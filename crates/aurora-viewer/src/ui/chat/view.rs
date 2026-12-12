@@ -251,6 +251,10 @@ pub struct View {
     /// A live line of ours was appended since the last sync. The end is
     /// followed on the next real frame, once no menu holds the view (#5590).
     own_send: bool,
+    /// The top visible row and its offset from the viewport before jumping to latest.
+    reading_position: Option<(u64, f32)>,
+    /// End of the transcript when the reader requested a return.
+    return_to_reading: Option<u64>,
     /// Visible row positions relative to the viewport's top, for holding
     /// the selected message when an older New marker moves away.
     positions: Vec<(u64, f32)>,
@@ -499,8 +503,9 @@ impl View {
         }
     }
 
-    /// Remember a live line of ours appended since the last sync. On a real
-    /// frame, with no menu holding the conversation, follow the end again
+    /// Follow a live line of ours found before syncing, unless an explicit
+    /// return to a still-visible reading position will be applied this frame.
+    /// With no menu holding the conversation, otherwise follow the end again
     /// (#5590), as Firestorm does at the end of
     /// `FSChatHistory::appendMessage` (indra/newview/fschathistory.cpp):
     /// "automatically scroll to end when receiving chat from myself"
@@ -508,21 +513,49 @@ impl View {
     /// notice, and a line read from a log leave the reader where they
     /// scrolled. True when this frame should put the scroll offset back on
     /// the end.
-    pub(super) fn note_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock, apply: bool) -> bool {
-        self.observe_own_send(lines, clock);
-        if !apply || self.paused.is_some() {
+    pub(super) fn follow_own_send(&mut self, apply: bool) -> bool {
+        if !apply || self.paused.is_some() || !std::mem::take(&mut self.own_send) {
             return false;
         }
-        if self.own_send {
-            self.own_send = false;
-            self.resume_following = true;
-            true
-        } else {
-            false
+        if self.return_to_reading.is_some() {
+            return false;
+        }
+        self.remember_reading_position();
+        self.resume_following = true;
+        true
+    }
+
+    pub(super) fn remember_reading_position(&mut self) {
+        if self.below > 1.0 {
+            // A send can evict rows between the last frame and this sync.
+            let first = self.next - self.len as u64;
+            self.reading_position = self
+                .positions
+                .iter()
+                .copied()
+                .find(|&(seq, _)| self.row_for_seq(first, seq).is_some());
         }
     }
 
-    fn observe_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock) {
+    #[cfg(test)]
+    pub(super) fn visible_positions(&self) -> &[(u64, f32)] {
+        &self.positions
+    }
+
+    pub(super) fn can_return_to_reading(&self) -> bool {
+        self.below <= 1.0 && self.reading_position.is_some()
+    }
+
+    pub(super) fn return_to_reading(&mut self) {
+        self.return_to_reading = Some(self.next);
+    }
+
+    fn row_for_seq(&self, first: u64, seq: u64) -> Option<usize> {
+        self.rows.binary_search_by_key(&seq, |r| first + r.line as u64).ok()
+    }
+
+    /// Observe appended lines before `sync` advances the transcript clock.
+    pub(super) fn observe_own_send(&mut self, lines: &VecDeque<ChatLine>, clock: LineClock) {
         // A new list, or a view that has not synced yet: the lines already
         // there are not a send.
         if self.token == 0 || self.token != clock.token {
@@ -583,6 +616,11 @@ impl View {
         }
         if layout_changed {
             let same_lines = self.token == s.clock.token;
+            if !same_lines {
+                self.positions.clear();
+                self.reading_position = None;
+                self.return_to_reading = None;
+            }
             let old = std::mem::take(&mut self.heights);
             self.estimates = if same_lines {
                 old.into_iter().map(|(k, (h, _))| (k, h)).collect()
@@ -665,6 +703,10 @@ impl View {
             y += h;
         }
         self.total = y;
+        if self.reading_position.is_some_and(|(seq, _)| self.row_for_seq(first, seq).is_none()) {
+            self.reading_position = None;
+            self.return_to_reading = None;
+        }
         // forget the lines the bound dropped
         if self.heights.len() > self.rows.len() * 2 + 64 {
             self.heights.retain(|&seq, _| seq >= first);
@@ -750,7 +792,18 @@ impl View {
             || (self.paused.is_none()
                 && (viewport.bottom() >= self.shown_height - 1.0 || self.anchored_top.is_some_and(|t| (viewport.top() - t).abs() < 0.5)));
         let target = self.scroll_to.take().filter(|&t| t < self.rows.len());
-        let anchored = at_end && target.is_none();
+        let restored = if !ui.is_sizing_pass() && self.paused.is_none() {
+            self.return_to_reading.take().and_then(|seen_until| {
+                let (seq, offset) = self.reading_position.take()?;
+                let row = self.row_for_seq(first, seq)?;
+                // Lines arriving before this frame were never shown at the end.
+                self.left_end = Some(seen_until);
+                Some((row, offset))
+            })
+        } else {
+            None
+        };
+        let anchored = at_end && target.is_none() && restored.is_none();
 
         // ---- heights that must be exact before anything is placed: the
         // rows in sight (laid out this frame anyway) and, around a row to
@@ -785,7 +838,7 @@ impl View {
                     }
                 }
             };
-            let around = match target {
+            let around = match target.or(restored.map(|(row, _)| row)) {
                 Some(t) => {
                     let y = self.rows[t].y;
                     let reach = viewport.height();
@@ -857,7 +910,7 @@ impl View {
         // Moving the New marker or measuring an earlier row must not move
         // the menu's target. Keep a surviving visible row at its old screen
         // position; never retain the transcript itself after eviction.
-        let correction = self
+        let pause_correction = self
             .paused
             .as_ref()
             .and_then(|p| p.anchor)
@@ -868,6 +921,13 @@ impl View {
                     .map(|r| r.y + lift - y - viewport.top())
             })
             .unwrap_or(shift_above);
+        let correction = restored.map_or(pause_correction, |(row, offset)| {
+            let row = &self.rows[row];
+            // Rewrapping can make the saved clipped portion taller than the
+            // message now is. In that case return to the start of this row.
+            let offset = if -offset >= row.h { 0.0 } else { offset };
+            (row.y + lift - offset).clamp(0.0, height - viewport.height()) - viewport.top()
+        });
         // (not a window's sizing pass: it scrolls an area of its own, at its
         // top)
         if !ui.is_sizing_pass() {
@@ -1281,6 +1341,60 @@ mod tests {
     }
 
     #[test]
+    fn a_send_after_history_eviction_saves_only_a_surviving_reading_row() {
+        let sync = |view: &mut View, lines: &VecDeque<ChatLine>, clock: LineClock| {
+            view.sync(
+                &Source {
+                    lines,
+                    clock,
+                    filter: "",
+                    find: "",
+                    layout: Layout::Classic,
+                    first_unread: None,
+                    blocked: Blocked::default(),
+                },
+                300.0,
+            );
+        };
+
+        for (evicted, keep_visible_row) in [(1, true), (2, false)] {
+            let mut lines: VecDeque<_> = (0..3).map(|i| line("Jane", "older line", i)).collect();
+            let mut clock = LineClock::default();
+            let first = clock.first;
+            let mut view = View::default();
+            sync(&mut view, &lines, clock);
+            view.positions = vec![(first, -8.0), (first + 1, 12.0)];
+            view.below = 100.0;
+
+            let mut sent = line("You", "reply", 4);
+            sent.kind = ChatKind::OWN;
+            sent.origin = Origin::Live;
+            lines.push_back(sent);
+            clock.pushed_back();
+            for _ in 0..evicted {
+                lines.pop_front();
+                clock.popped_front();
+            }
+
+            view.observe_own_send(&lines, clock);
+            sync(&mut view, &lines, clock);
+            assert!(view.follow_own_send(true), "the send still jumps to latest");
+            view.below = 0.0;
+            assert_eq!(view.can_return_to_reading(), keep_visible_row);
+            assert_eq!(view.reading_position, keep_visible_row.then_some((first + 1, 12.0)));
+            if keep_visible_row {
+                clock.renumbered();
+                sync(&mut view, &lines, clock);
+                assert!(!view.can_return_to_reading());
+                assert!(
+                    view.positions.is_empty(),
+                    "a replacement cannot reuse the old visible row identities"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn rows_follow_the_conversation_and_keep_their_heights() {
         let mut lines: VecDeque<ChatLine> = (0..100).map(|i| line("Jane", &format!("line {i}"), i)).collect();
         let mut clock = LineClock::default();
@@ -1311,6 +1425,11 @@ mod tests {
         view.reflow(0);
         assert_eq!(view.unmeasured, 0);
         assert_eq!(view.total, 2000.0);
+        // The oldest row is the saved target. Even a queued return becomes
+        // unavailable if the row ages out before it can be drawn.
+        view.reading_position = Some((clock.first, 0.0));
+        assert!(view.can_return_to_reading());
+        view.return_to_reading();
         // a line arrives, one is dropped by the bound: the others keep
         // their measured heights
         lines.push_back(line("Jane", "new", 200));
@@ -1319,6 +1438,8 @@ mod tests {
         clock.popped_front();
         assert!(sync(&mut view, &lines, clock, "", ""));
         assert_eq!(view.rows.len(), 100);
+        assert!(!view.can_return_to_reading());
+        assert_eq!(view.return_to_reading, None);
         // the new first line gets a marker and a header it did not have, the
         // line before the new one is no longer the end of its group
         assert_eq!(view.unmeasured, 3);
@@ -1455,6 +1576,92 @@ mod tests {
             assert!(settled.is_some());
             assert!(tops[2..].iter().all(|t| *t == settled), "{scroll_to:?}: {tops:?}");
         }
+        measure_rows_per_frame(None);
+    }
+
+    #[test]
+    fn returning_after_rewrap_keeps_the_original_message_in_view() {
+        const NARROW: f32 = 200.0;
+        const WIDE: f32 = 650.0;
+        const HEIGHT: f32 = 240.0;
+        const ANCHOR: usize = 10;
+        let message = "A long message with enough words to wrap in the transcript. ".repeat(25);
+        let mut lines: VecDeque<_> = (0..80).map(|i| line("Jane", &format!("line {i}"), i)).collect();
+        lines[ANCHOR] = line("Jane", &message, ANCHOR as u64);
+        let clock = LineClock::default();
+        let seq = clock.first + ANCHOR as u64;
+        let mut view = View::default();
+        let mut frames = crate::ui::widgets::elide_tests::Frames::new();
+        let mut frame = |view: &mut View, width, next_offset| {
+            frames.run(Vec::new(), |ui| {
+                ui.set_max_width(width);
+                let out = crate::ui::widgets::scroll_offset::show(ui, egui::ScrollArea::vertical(), "rewrap-return")
+                    .stick_to_bottom(true)
+                    .animated(false)
+                    .auto_shrink([false, false])
+                    .max_height(HEIGHT)
+                    .min_scrolled_height(HEIGHT)
+                    .show_viewport(ui, |ui, viewport| {
+                        view.sync(
+                            &Source {
+                                lines: &lines,
+                                clock,
+                                filter: "",
+                                find: "",
+                                layout: Layout::Classic,
+                                first_unread: None,
+                                blocked: Blocked::default(),
+                            },
+                            width,
+                        );
+                        view.show(ui, viewport, clock.first, &mut |ui, row, _| {
+                            ui.add(egui::Label::new(lines[row.line].text.as_str()).wrap());
+                        });
+                    });
+                if let Some(y) = next_offset {
+                    crate::ui::widgets::scroll_offset::set(ui.ctx(), out.id, egui::vec2(0.0, y));
+                }
+            });
+        };
+
+        measure_rows_per_frame(Some(usize::MAX));
+        frame(&mut view, NARROW, None);
+        view.scroll_to(1);
+        for _ in 0..3 {
+            frame(&mut view, NARROW, None);
+        }
+        let clipped = view.rows[ANCHOR].y + view.rows[ANCHOR].h * 0.75;
+        frame(&mut view, NARROW, Some(clipped));
+        for _ in 0..3 {
+            frame(&mut view, NARROW, None);
+        }
+        view.remember_reading_position();
+        let (saved, offset) = view.reading_position.expect("the partially visible message was saved");
+        assert_eq!(saved, seq);
+        assert!(offset < 0.0);
+
+        let bottom = view.total - HEIGHT;
+        frame(&mut view, NARROW, Some(bottom));
+        for _ in 0..3 {
+            frame(&mut view, NARROW, None);
+        }
+        assert!(view.can_return_to_reading(), "the jump reached the end");
+        for _ in 0..3 {
+            frame(&mut view, WIDE, None);
+        }
+        assert!(view.can_return_to_reading(), "the resized window is still at the end");
+        assert!(-offset >= view.rows[ANCHOR].h, "the old position is past the widened message");
+
+        view.return_to_reading();
+        for _ in 0..3 {
+            frame(&mut view, WIDE, None);
+        }
+        let (_, top) = view
+            .positions
+            .iter()
+            .find(|&&(id, _)| id == seq)
+            .expect("the same message is visible");
+        assert!(top.abs() <= 1.0, "the message starts at the visible top, got {top}");
         measure_rows_per_frame(None);
     }
 
