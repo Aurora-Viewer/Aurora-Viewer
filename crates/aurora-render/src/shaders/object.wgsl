@@ -754,7 +754,7 @@ fn avatar_soft_offset(
 }
 
 fn has_soft_deform(rec: DrawRecord) -> bool {
-    return rec.hair.w == 0u && (rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
+    return rec.hair.w != 1u && (rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
         && palettes[rec.flags.y + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK;
 }
 
@@ -1831,7 +1831,30 @@ fn eval_hair_skel(rec: DrawRecord, in: VsIn, vp: vec4<f32>, rec_model: mat4x4<f3
     return HairEval(p_skel, rot_vec);
 }
 
+// Apply the same correction after placement for weighted meshes and
+// ordinary prims. Keep current rotation for shading through the motion pass.
+var<private> cached_jewelry_rot: vec3<f32>;
+
+fn has_jewelry(rec: DrawRecord) -> bool {
+    return rec.hair.w >= 2u && (rec.flags.x & FLAG_ANCHORED) != 0u;
+}
+
+fn jewelry_vertex(rec: DrawRecord, p: vec4<f32>, eye: vec3<f32>, use_prev: bool) -> JewelryPose {
+    let i = jewelry_first(rec.hair.w, rec.flags.y);
+    return jewelry_pose(rec.hair.w, p, eye, soft_palette(i, use_prev), soft_palette(i + 1u, use_prev));
+}
+
 fn eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec4<f32> {
+    let p = attached_eye_vertex(rec, in, model);
+    if (has_jewelry(rec)) {
+        let pose = jewelry_vertex(rec, p, frame.eye.xyz, false);
+        cached_jewelry_rot = pose.rotation;
+        return pose.pos;
+    }
+    return p;
+}
+
+fn attached_eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec4<f32> {
     let vp = vec4<f32>(vertex_position(rec, in), 1.0);
     if (has_hair_physics(rec, false)) {
         let skel_base = hair_skel_base(rec);
@@ -1853,6 +1876,14 @@ fn eye_vertex(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec4<f32> {
 }
 
 fn prev_eye_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
+    let p = attached_prev_eye_vertex(rec, in);
+    if (has_jewelry(rec)) {
+        return jewelry_vertex(rec, p, frame.eye.xyz, true).pos;
+    }
+    return p;
+}
+
+fn attached_prev_eye_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
     let vp = vec4<f32>(vertex_position(rec, in), 1.0);
     if (has_hair_physics(rec, true)) {
         let skel_base = hair_skel_base(rec);
@@ -1861,7 +1892,7 @@ fn prev_eye_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
     }
     if ((rec.flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)) {
         let base = rec.flags.y;
-        if (rec.hair.w == 0u && prev_palettes[base + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK) {
+        if (rec.hair.w != 1u && prev_palettes[base + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK) {
             let skin = prev_skin_matrix(rec, in.joints, in.weights);
             let p_skel = skin * vp;
             let d_skel = avatar_soft_offset(rec, base, in.joints, in.weights, p_skel.xyz, true);
@@ -1872,6 +1903,14 @@ fn prev_eye_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
 }
 
 fn world_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
+    let p = attached_world_vertex(rec, in);
+    if (has_jewelry(rec)) {
+        return jewelry_vertex(rec, p, vec3<f32>(0.0), false).pos;
+    }
+    return p;
+}
+
+fn attached_world_vertex(rec: DrawRecord, in: VsIn) -> vec4<f32> {
     let vp = vec4<f32>(vertex_position(rec, in), 1.0);
     if (has_hair_physics(rec, false)) {
         let skel_base = hair_skel_base(rec);
@@ -1991,6 +2030,14 @@ fn hair_eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>, anchor: mat4x4
 // `eye_vertex` in the same vertex invocation so neither hair nor soft-tissue
 // avatars evaluate twice per vertex.
 fn eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec3<f32> {
+    let n = attached_eye_normal(rec, in, model);
+    if (has_jewelry(rec)) {
+        return jewelry_rotate(cached_jewelry_rot, n);
+    }
+    return n;
+}
+
+fn attached_eye_normal(rec: DrawRecord, in: VsIn, model: mat4x4<f32>) -> vec3<f32> {
     let n_local = vertex_normal(rec, in);
     if (has_hair_physics(rec, false)) {
         let anchor = palettes[hair_skel_base(rec) + SKELETON_ANCHOR];
@@ -2383,6 +2430,11 @@ fn vs_main(in: VsIn) -> VsOut {
         var t = cofactor(model) * vt.xyz;
         if ((rec.flags.x & FLAG_SKINNED) != 0u) {
             t = mat3x3<f32>(model[0].xyz, model[1].xyz, model[2].xyz) * vt.xyz;
+        }
+        if (has_jewelry(rec)) {
+            t = jewelry_rotate(cached_jewelry_rot, t);
+        }
+        if ((rec.flags.x & FLAG_SKINNED) != 0u) {
             if (has_soft_deform(rec) && dot(out.normal, out.normal) > 1e-20) {
                 let nn = normalize(out.normal);
                 t = t - nn * dot(t, nn);

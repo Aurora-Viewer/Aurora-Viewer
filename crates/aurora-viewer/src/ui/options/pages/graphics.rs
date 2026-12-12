@@ -1152,6 +1152,24 @@ fn quality(cx: &mut Cx) {
                     enhanced_help,
                     true,
                 ),
+                (
+                    tr!("ui-options-avatar-physics-earrings"),
+                    field!(avatar_physics_earrings),
+                    tr!("ui-options-avatar-physics-earrings-help"),
+                    true,
+                ),
+                (
+                    tr!("ui-options-avatar-physics-necklaces"),
+                    field!(avatar_physics_necklaces),
+                    tr!("ui-options-avatar-physics-necklaces-help"),
+                    true,
+                ),
+                (
+                    tr!("ui-options-avatar-physics-bracelets"),
+                    field!(avatar_physics_bracelets),
+                    tr!("ui-options-avatar-physics-bracelets-help"),
+                    true,
+                ),
             ] {
                 cx.greyed(legacy && enhanced_only);
                 cx.row(label, hint, &part, |ui, s| {

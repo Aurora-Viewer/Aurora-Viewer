@@ -499,6 +499,8 @@ pub struct Config {
     pub parts: PartStrengths,
     /// Fraction of regional wind applied to hair.
     pub hair_wind: f32,
+    /// Enhanced jewelry strengths in earring, necklace and bracelet order.
+    pub jewelry: [f32; 3],
 }
 
 impl Default for Config {
@@ -512,6 +514,7 @@ impl Default for Config {
             strength: 1.0,
             parts: PartStrengths::default(),
             hair_wind: 1.0,
+            jewelry: [1.0; 3],
         }
     }
 }

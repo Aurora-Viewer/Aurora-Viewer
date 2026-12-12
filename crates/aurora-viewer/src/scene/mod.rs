@@ -84,6 +84,7 @@ pub mod hud;
 pub(crate) mod ik;
 pub mod impostors;
 pub mod inspect;
+mod jewelry;
 pub mod jobs;
 pub(crate) mod joint_overrides;
 pub mod legacy_bump;
@@ -159,7 +160,7 @@ use crate::far_terrain::objects as far_objects;
 use crate::fast_hash::{FastMap, FastSet};
 use crate::frame_par::{self, Grain};
 use crate::world::World;
-use crate::world::objects::{Object, ObjectStore};
+use crate::world::objects::{JewelryKind, Object, ObjectStore};
 use crate::world::terrain::{self, CHUNK_CELLS, Composition};
 use aurora_net::NetClient;
 use aurora_prim::te::TextureFace;
@@ -534,6 +535,7 @@ pub struct ObjGpu {
     pub hair_kind: hair_physics::HairKind,
     /// Root-name exception used for the current set of skin bindings.
     pub named_pelvic: bool,
+    jewelry: JewelryKind,
     /// Skeleton bound to the face records (changes on attachment / flag updates).
     pub skeleton_owner: Option<Uuid>,
     /// Rigged: where its blended faces come among those of its skeleton
@@ -1178,8 +1180,10 @@ pub struct Scene {
     /// once mesh bounds or alpha textures finished streaming.
     hair_record_sync: Vec<(usize, hair_physics::HairKind)>,
     /// Late inventory or root names may change the palette of every link.
-    pelvic_rebind: Vec<(usize, Uuid)>,
-    /// Earliest retry for worn mesh roots whose name has not arrived.
+    attachment_rebind: Vec<(usize, Uuid)>,
+    /// Independent of body physics wearables and their driven parameters.
+    jewelry_motion: FastMap<Uuid, jewelry::Motion>,
+    /// Earliest retry for worn roots whose name has not arrived.
     hair_name_requests: FastMap<Uuid, Instant>,
     next_hair_name_batch: Instant,
     /// Cached outdoor wind exposure (`0.06` indoors under cover, `1.0` outdoors) per avatar,
@@ -2065,6 +2069,15 @@ fn tex_anim_targets(anim_face: i8, fi: usize) -> bool {
     }
 }
 
+#[derive(Clone, Copy)]
+struct AttachmentRoot<'a> {
+    idx: usize,
+    object: &'a Object,
+    hair: Option<bool>,
+    pelvic: bool,
+    jewelry: JewelryKind,
+}
+
 /// Move a displayed skeleton and its worn attachment anchors by `local`
 /// (skeleton space): the couple partner the animation editor placed.
 fn shift_display_pose(local: Mat4, out: &mut [[[f32; 4]; 4]]) {
@@ -2358,7 +2371,8 @@ impl Scene {
             joint_boxes: Default::default(),
             posed_slots: Vec::new(),
             hair_record_sync: Vec::new(),
-            pelvic_rebind: Vec::new(),
+            attachment_rebind: Vec::new(),
+            jewelry_motion: Default::default(),
             hair_name_requests: Default::default(),
             next_hair_name_batch: Instant::now(),
             hair_wind_exposure: Default::default(),
@@ -3238,8 +3252,9 @@ impl Scene {
         self.give_marks = Default::default();
         self.posed_slots.clear();
         self.hair_record_sync.clear();
-        self.pelvic_rebind.clear();
+        self.attachment_rebind.clear();
         self.hair_name_requests.clear();
+        self.jewelry_motion.clear();
         self.hair_wind_exposure.clear();
         self.palette_slots.clear();
         self.motions.clear();
@@ -3883,7 +3898,7 @@ impl Scene {
                 }
             }
         }
-        for (idx, id) in self.pelvic_rebind.drain(..) {
+        for (idx, id) in self.attachment_rebind.drain(..) {
             if let Some(o) = world.objects.get_mut_untracked(idx).filter(|o| o.full_id == id) {
                 o.render.needs_records = true;
                 o.material_dirty = true;
@@ -5154,6 +5169,21 @@ impl Scene {
             },
             _ => None,
         };
+        let root = (!g.hud && wearer.is_some() && rigged_owner.is_none_or(|(id, _)| wearer.is_some_and(|w| w.0 == id)))
+            .then(|| Self::attachment_root(world, idx))
+            .flatten();
+        g.jewelry = root.map_or(JewelryKind::None, |r| r.jewelry);
+        let accessory_tag = if g.named_pelvic {
+            1
+        } else if let Some(root) = root.filter(|r| r.jewelry != JewelryKind::None) {
+            let skin = match g.geom {
+                Some(GeomKey::Mesh { id, .. }) if rigged_owner.is_some() => self.meshes.meta(&id).and_then(|m| m.skin),
+                _ => None,
+            };
+            jewelry::draw_tag(g.jewelry, root.object.attachment_point(), skin.as_deref(), &geom.joint_bounds)
+        } else {
+            0
+        };
         let hud_zoom = if g.hud { world.hud_scale(idx) } else { 1.0 };
         let selected_faces = self.picked_faces(idx);
         let selected_object = self.selection_wire.contains_key(&idx) || self.selection_contours.contains_key(&idx);
@@ -5417,10 +5447,10 @@ impl Scene {
                 rec.flags[0] |= flags::SKINNED;
                 rec.flags[1] = self.palette_base(owner);
                 rec.flags[2] = binds;
-                // Keep soft deformation active for fitted seams, including
-                // pieces that also animate through repurposed Bento joints.
-                rec.hair[3] = u32::from(g.named_pelvic);
             }
+            // The tag belongs to the worn instance. Fitted seams keep
+            // their normal body response, including on shared meshes.
+            rec.hair[3] = accessory_tag;
             // texture animation: written once, evaluated by the vertex shaders
             let pbr = rec.flags[0] & flags::PBR != 0;
             if plant.is_none()
@@ -7728,7 +7758,7 @@ impl Scene {
             }
             if let Some((_, local)) = couple_local.filter(|(id, _)| id == owner) {
                 shift_display_pose(local, chunk);
-                shift_display_pose(local, &mut chunk[anim::AVATAR_PELVIC_POSE..]);
+                shift_display_pose(local, &mut chunk[anim::AVATAR_PELVIC_POSE..anim::AVATAR_JEWELRY]);
             }
             if *owner == world.agent_id {
                 avatar_studio::write_inspection_pose(&rig, base, studio_pose, studio_ground, chunk);
@@ -7738,7 +7768,11 @@ impl Scene {
                 if world.avatar_studio {
                     let model = studio_ground.map(|(model, _)| model);
                     avatar_studio::lift_display_pose(model, self.studio_hover_height, chunk);
-                    avatar_studio::lift_display_pose(model, self.studio_hover_height, &mut chunk[anim::AVATAR_PELVIC_POSE..]);
+                    avatar_studio::lift_display_pose(
+                        model,
+                        self.studio_hover_height,
+                        &mut chunk[anim::AVATAR_PELVIC_POSE..anim::AVATAR_JEWELRY],
+                    );
                 }
             }
             if ran_physics && let (Some(job), Some(physics_rig)) = (physics.as_mut(), physics_rig.as_deref()) {
@@ -7771,6 +7805,7 @@ impl Scene {
         drop(chunks);
         self.palettes = pal;
         for (slot, motions, _, owner, _, physics) in work.drain(..) {
+            self.pose_jewelry(world, owner, slot, eye, now);
             if owner == world.agent_id {
                 world.ik_edit_base.clone_from(&motions.ik.edit_base);
                 let h = slot * anim::PALETTE_JOINTS + anim::AVATAR_HAIR_PHYSICS;
@@ -7799,6 +7834,7 @@ impl Scene {
         self.posed_at.retain(|id, _| slots.contains_key(id));
         self.motions.retain(|id, _| slots.contains_key(id));
         self.physics.retain(|id, _| slots.contains_key(id));
+        self.jewelry_motion.retain(|id, _| slots.contains_key(id));
         self.hair_wind_exposure.retain(|id, _| slots.contains_key(id));
         self.skin_binds.retain_body_maps(|id| slots.contains_key(id));
         self.object_signals.retain(|id, _| slots.contains_key(id));
@@ -8036,22 +8072,46 @@ impl Scene {
         let members = animesh::members(&world.objects, owner_idx);
         let mut signature = std::collections::hash_map::DefaultHasher::new();
         let seated = world.objects.get(owner_idx).is_some_and(|o| o.is_avatar() && o.parent_id != 0);
+        let mut jewelry = [false; 3];
+        let avatar = world.objects.get(owner_idx).is_some_and(Object::is_avatar);
+        let request_names = avatar
+            && self.body_physics.jewelry.iter().any(|s| *s > 0.0)
+            && self.physics_mode(world, owner) == Some(body_physics::Mode::Enhanced);
         for &i in &members {
             if let Some(o) = world.objects.get(i) {
                 (o.full_id, o.pcode, o.parent_id, o.extra.extended_mesh_flags).hash(&mut signature);
+                let root = Self::attachment_root(world, i);
+                let named_pelvic = root.is_some_and(|r| r.pelvic);
+                let kind = if avatar {
+                    root.map_or(JewelryKind::None, |r| r.jewelry)
+                } else {
+                    JewelryKind::None
+                };
+                if kind != JewelryKind::None {
+                    jewelry[kind as usize - 2] = true;
+                }
+                // Mesh attachments are often rigged to a different part
+                // of the body than their attachment slot suggests. Limit
+                // ordinary prim queries to plausible jewelry attachment points.
+                if request_names
+                    && let Some(r) = root
+                    && r.hair.is_none()
+                    && !(31..=38).contains(&r.object.attachment_point())
+                    && (o.visual_volume().is_mesh()
+                        || matches!(r.object.attachment_point(), 1..=6 | 9 | 12..=14 | 18..=21 | 28..=30 | 39..=42 | 47..=49))
+                {
+                    self.queue_hair_name(world, i, now);
+                }
+                if let Some(g) = self.gpu.get(i)
+                    && !g.hud
+                    && (g.jewelry != kind || (g.rigged && g.skeleton_owner == Some(owner) && g.named_pelvic != named_pelvic))
+                    && Self::wearer_avatar(world, i).is_some_and(|(id, _)| id == owner)
+                {
+                    self.attachment_rebind.push((i, o.full_id));
+                }
+                kind.hash(&mut signature);
                 if let Some(s) = o.visual_volume().sculpt {
-                    let root = Self::hair_attachment_root(world, i);
-                    let named_pelvic = root.is_some_and(|(_, _, _, pelvic)| pelvic);
-                    (root.and_then(|(_, _, name, _)| name), named_pelvic).hash(&mut signature);
-                    if let Some(g) = self.gpu.get(i)
-                        && g.rigged
-                        && !g.hud
-                        && g.skeleton_owner == Some(owner)
-                        && g.named_pelvic != named_pelvic
-                        && Self::wearer_avatar(world, i).is_some_and(|(id, _)| id == owner)
-                    {
-                        self.pelvic_rebind.push((i, o.full_id));
-                    }
+                    (root.and_then(|r| r.hair), named_pelvic).hash(&mut signature);
                     s.texture.hash(&mut signature);
                     if let Some(view) = self.meshes.view(&s.texture) {
                         view.bytes.held().hash(&mut signature);
@@ -8561,6 +8621,7 @@ impl Scene {
         self.skeletons.insert(
             owner,
             AvatarSkeleton {
+                jewelry,
                 at: now,
                 appearance_gen: generation,
                 signature,
@@ -8593,10 +8654,9 @@ impl Scene {
         self.next_hair_name_batch = now + std::time::Duration::from_secs(1);
         let mut ready = Vec::new();
         self.hair_name_requests.retain(|id, retry| {
-            let Some((_, root, None, _)) = world
-                .objects
-                .index_of_uuid(id)
-                .and_then(|idx| Self::hair_attachment_root(world, idx))
+            let Some(AttachmentRoot {
+                object: root, hair: None, ..
+            }) = world.objects.index_of_uuid(id).and_then(|idx| Self::attachment_root(world, idx))
             else {
                 return false;
             };
@@ -8617,7 +8677,9 @@ impl Scene {
     }
 
     fn queue_hair_name(&mut self, world: &World, idx: usize, now: Instant) {
-        if let Some((_, root, None, _)) = Self::hair_attachment_root(world, idx)
+        if let Some(AttachmentRoot {
+            object: root, hair: None, ..
+        }) = Self::attachment_root(world, idx)
             && !root.is_client_preview()
         {
             self.hair_name_requests.entry(root.full_id).or_insert(now);
@@ -8633,7 +8695,12 @@ impl Scene {
             let Some(idx) = world.objects.index_of_uuid(&property.object_id) else {
                 continue;
             };
-            let Some((root_idx, root, _, _)) = Self::hair_attachment_root(world, idx) else {
+            let Some(AttachmentRoot {
+                idx: root_idx,
+                object: root,
+                ..
+            }) = Self::attachment_root(world, idx)
+            else {
                 continue;
             };
             if root_idx != idx {
@@ -8642,12 +8709,14 @@ impl Scene {
             let named = Some(crate::world::objects::is_hair_attachment_name(&property.name));
             self.hair_name_requests.remove(&property.object_id);
             let pelvic = crate::world::objects::is_pelvic_attachment_name(&property.name);
-            if root.named_hair == named && root.named_pelvic == pelvic {
+            let jewelry = JewelryKind::from_name(&property.name);
+            if root.named_hair == named && root.named_pelvic == pelvic && root.jewelry == jewelry {
                 continue;
             }
             if let Some(root) = world.objects.get_mut_untracked(idx) {
                 root.named_hair = named;
                 root.named_pelvic = pelvic;
+                root.jewelry = jewelry;
             }
             if let Some((wearer, _)) = Self::wearer_avatar(world, idx)
                 && let Some(cache) = self.skeletons.get_mut(&wearer)
@@ -8659,10 +8728,10 @@ impl Scene {
     }
 
     fn named_pelvic(world: &World, idx: usize) -> bool {
-        Self::hair_attachment_root(world, idx).is_some_and(|(_, _, _, named)| named)
+        Self::attachment_root(world, idx).is_some_and(|root| root.pelvic)
     }
 
-    fn hair_attachment_root(world: &World, idx: usize) -> Option<(usize, &Object, Option<bool>, bool)> {
+    fn attachment_root(world: &World, idx: usize) -> Option<AttachmentRoot<'_>> {
         let root_idx = world.objects.linkset_root(idx);
         let root = world.objects.get(root_idx)?;
         let wearer = world.objects.get(world.objects.parent_of(root)?)?;
@@ -8676,18 +8745,37 @@ impl Scene {
             .flatten()
             .and_then(|id| world.inventory.items.get(&id))
             .map(|item| item.name.as_str());
-        Some((
-            root_idx,
-            root,
+        let pelvic = root.named_pelvic || inventory_name.is_some_and(crate::world::objects::is_pelvic_attachment_name);
+        let jewelry = if pelvic || (31..=38).contains(&root.attachment_point()) || root.is_client_preview() {
+            JewelryKind::None
+        } else {
+            inventory_name.map(JewelryKind::from_name).unwrap_or(root.jewelry)
+        };
+        let hair = if jewelry == JewelryKind::None {
             inventory_name
                 .map(crate::world::objects::is_hair_attachment_name)
-                .or(root.named_hair),
-            root.named_pelvic || inventory_name.is_some_and(crate::world::objects::is_pelvic_attachment_name),
-        ))
+                .or(root.named_hair)
+        } else {
+            // A hair brand can also sell earrings.
+            Some(false)
+        };
+        Some(AttachmentRoot {
+            idx: root_idx,
+            object: root,
+            hair,
+            pelvic,
+            jewelry,
+        })
     }
 
     fn attachment_hair_context(&self, world: &World, idx: usize, anchor_model: Option<Mat4>) -> (Option<bool>, Option<Mat4>) {
-        let Some((root_idx, cur, named, _)) = Self::hair_attachment_root(world, idx) else {
+        let Some(AttachmentRoot {
+            idx: root_idx,
+            object: cur,
+            hair: named,
+            ..
+        }) = Self::attachment_root(world, idx)
+        else {
             return (Some(false), None);
         };
         let Some(o) = world.objects.get(idx) else {
@@ -8745,6 +8833,50 @@ impl Scene {
         out
     }
 
+    fn physics_mode(&self, world: &World, scope_id: Uuid) -> Option<body_physics::Mode> {
+        let own = scope_id == world.agent_id;
+        let friend = !own && world.social.friends.iter().any(|f| f.id == scope_id);
+        let exception = world.physics_exceptions.get(&scope_id).copied().unwrap_or(0);
+        if own && let Some(override_mode) = world.physics_editor_mode() {
+            self.body_physics.on().then_some(override_mode)
+        } else {
+            self.body_physics.mode_for(own, friend, exception)
+        }
+    }
+
+    /// Jewelry can be the only physics on an avatar. Sample after the
+    /// pose workers so attachments also follow IK and display offsets.
+    fn pose_jewelry(&mut self, world: &World, owner: Uuid, slot: usize, eye: Vec3, now: Instant) {
+        let used = self.skeletons.get(&owner).map_or([false; 3], |s| s.jewelry);
+        let config = self.body_physics;
+        let gains: [f32; 3] = std::array::from_fn(|i| {
+            if used[i] {
+                (config.strength * config.jewelry[i]).clamp(0.0, 1.0)
+            } else {
+                0.0
+            }
+        });
+        let model = world.avatar_models.get(&owner).copied().filter(|m| {
+            gains.iter().any(|g| *g > 0.0)
+                && self.physics_mode(world, owner) == Some(body_physics::Mode::Enhanced)
+                && config.updates(
+                    owner == world.agent_id || self.watched.contains(&owner),
+                    m.w_axis.truncate().distance(eye),
+                )
+        });
+        let first = slot * anim::PALETTE_JOINTS;
+        let palette = &mut self.palettes[first..first + anim::PALETTE_JOINTS];
+        if let Some(model) = model {
+            self.jewelry_motion
+                .entry(owner)
+                .or_default()
+                .write(&self.avatar_lib.rig, model, palette, gains, now);
+        } else {
+            jewelry::clear(palette);
+            self.jewelry_motion.remove(&owner);
+        }
+    }
+
     /// The body physics of an avatar this frame (body_physics.rs): None, and
     /// its motions forgotten, when it wears none or the physics are off. An
     /// avatar too small on screen for the detail setting keeps its last
@@ -8753,13 +8885,7 @@ impl Scene {
         // Worn animesh tails/ears inherit their wearer's physics scope; unworn animesh stay rigid.
         let scope_id = if control { Self::wearer_avatar(world, idx)?.0 } else { owner };
         let own = scope_id == world.agent_id;
-        let friend = !own && world.social.friends.iter().any(|f| f.id == scope_id);
-        let exception = world.physics_exceptions.get(&scope_id).copied().unwrap_or(0);
-        let mode = if own && let Some(override_mode) = world.physics_editor_mode() {
-            self.body_physics.on().then_some(override_mode)
-        } else {
-            self.body_physics.mode_for(own, friend, exception)
-        };
+        let mode = self.physics_mode(world, scope_id);
         let enhanced = mode == Some(body_physics::Mode::Enhanced);
         let mut appendages = self.skeletons.get(&owner).map(|s| s.appendages).unwrap_or_default();
         let parts = self.body_physics.parts;
@@ -9012,6 +9138,8 @@ impl PhysicsJob {
 
 /// Cached rest skeleton of one skeleton owner.
 struct AvatarSkeleton {
+    /// Earrings, necklaces and bracelets present in the worn linksets.
+    jewelry: [bool; 3],
     signature: u64,
     at: Instant,
     appearance_gen: u64,
@@ -10518,6 +10646,86 @@ mod tests {
     }
 
     #[test]
+    fn jewelry_names_rebind_worn_links_and_honor_scope_without_a_physics_wearable() {
+        use aurora_net::build::ObjectProps;
+        let (mut world, [avatar, root, child]) = posed_attachment();
+        let lib = Arc::new(AvatarLibrary::load());
+        let mut scene = Scene::new(std::path::PathBuf::new(), lib.clone());
+        let wearer = world.objects.get(avatar).unwrap().full_id;
+        let object_id = world.objects.get(root).unwrap().full_id;
+        let child_id = world.objects.get(child).unwrap().full_id;
+        world.objects.get_mut(root).unwrap().state = 0xd0;
+        scene.body_physics.mode = body_physics::Mode::Enhanced;
+        scene.gpu.resize_with(child + 1, ObjGpu::default);
+        let now = Instant::now();
+        scene.skeleton_of(&world, wearer, avatar, now);
+        assert!(scene.hair_name_requests.contains_key(&object_id));
+        assert_eq!(scene.skeletons[&wearer].jewelry, [false; 3]);
+        let props = |name: &str| ObjectProps {
+            object_id,
+            full: true,
+            name: name.into(),
+            ..Default::default()
+        };
+        scene.on_hair_object_properties(&mut world, &[props("Truth - Pearl Earrings")]);
+        scene.skeleton_of(&world, wearer, avatar, now);
+        assert!(scene.attachment_rebind.contains(&(child, child_id)));
+        assert_eq!(scene.skeletons[&wearer].jewelry, [true, false, false]);
+        let named = Scene::attachment_root(&world, child).unwrap();
+        assert_eq!(named.hair, Some(false));
+        assert_eq!(named.jewelry, JewelryKind::Earrings);
+        let rig = &lib.rig;
+        let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &rig.local_pos, &rig.scale);
+        scene.palettes = vec![Mat4::IDENTITY.to_cols_array_2d(); anim::PALETTE_JOINTS];
+        for (m, pose) in scene.palettes.iter_mut().zip(rest) {
+            *m = pose.to_cols_array_2d();
+        }
+        world.avatar_models.insert(wearer, Mat4::IDENTITY);
+        let original = scene.palettes.clone();
+        let active = |s: &Scene| {
+            s.palettes[anim::AVATAR_JEWELRY..]
+                .iter()
+                .map(|p| p[0][3] == aurora_render::AVATAR_JEWELRY_MARK)
+                .collect::<Vec<_>>()
+        };
+        scene.pose_jewelry(&world, wearer, 0, Vec3::ZERO, now);
+        assert_eq!(active(&scene), [true, true, false, false, false]);
+        scene.body_physics.jewelry[0] = 0.0;
+        scene.pose_jewelry(&world, wearer, 0, Vec3::ZERO, now);
+        assert_eq!(active(&scene), [false; 5]);
+        assert!(!scene.jewelry_motion.contains_key(&wearer));
+        scene.on_hair_object_properties(&mut world, &[props("Pearl Bangle")]);
+        scene.skeleton_of(&world, wearer, avatar, now);
+        scene.pose_jewelry(&world, wearer, 0, Vec3::ZERO, now);
+        assert_eq!(active(&scene), [false, false, false, true, true]);
+        scene.body_physics.apply_to = 0;
+        scene.pose_jewelry(&world, wearer, 0, Vec3::ZERO, now);
+        assert_eq!(active(&scene), [false; 5]);
+        world.agent_id = wearer;
+        let id = Uuid::from_u128(8120);
+        world.objects.get_mut(root).unwrap().name_values = format!("AttachItemID STRING RW SV {id}");
+        world.inventory.items.insert(
+            id,
+            aurora_net::inventory::InvItem {
+                id,
+                name: "Star_necklace".into(),
+                ..Default::default()
+            },
+        );
+        scene.skeleton_of(&world, wearer, avatar, now);
+        scene.pose_jewelry(&world, wearer, 0, Vec3::ZERO, now);
+        assert_eq!(active(&scene), [false, false, true, false, false]);
+        assert_eq!(original[..anim::AVATAR_JEWELRY], scene.palettes[..anim::AVATAR_JEWELRY]);
+        scene.body_physics.enabled = false;
+        scene.pose_jewelry(&world, wearer, 0, Vec3::ZERO, now);
+        assert_eq!(active(&scene), [false; 5]);
+        world.objects.get_mut(root).unwrap().state = 0x02; // HUD point 32
+        assert_eq!(Scene::attachment_root(&world, child).unwrap().jewelry, JewelryKind::None);
+        world.objects.get_mut(root).unwrap().parent_id = 0;
+        assert!(Scene::attachment_root(&world, child).is_none());
+    }
+
+    #[test]
     fn hair_physics_remote_attachment_activates_from_an_automatic_full_properties_reply() {
         use aurora_net::build::ObjectProps;
         use aurora_prim::params::{LL_SCULPT_TYPE_MESH, SculptParams};
@@ -10627,13 +10835,13 @@ mod tests {
         assert!(Scene::named_pelvic(&world, root) && Scene::named_pelvic(&world, child));
         assert!(!Scene::named_pelvic(&world, avatar));
         scene.skeleton_of(&world, wearer, avatar, now);
-        assert!(scene.pelvic_rebind.contains(&(child, child_id)));
-        scene.pelvic_rebind.clear();
+        assert!(scene.attachment_rebind.contains(&(child, child_id)));
+        scene.attachment_rebind.clear();
         scene.gpu[child].named_pelvic = true;
         scene.on_hair_object_properties(&mut world, &[update("ZAF_Obsidian Dragon Ears")]);
         assert!(!Scene::named_pelvic(&world, child));
         scene.skeleton_of(&world, wearer, avatar, now);
-        assert!(scene.pelvic_rebind.contains(&(child, child_id)));
+        assert!(scene.attachment_rebind.contains(&(child, child_id)));
         world.agent_id = wearer;
         let id = Uuid::from_u128(120);
         world.objects.get_mut(root).unwrap().name_values = format!("AttachItemID STRING RW SV {id}");
@@ -10651,7 +10859,7 @@ mod tests {
     #[test]
     fn hair_physics_uses_the_worn_linkset_name_and_tracks_renames() {
         let (mut world, [avatar, root, child]) = posed_attachment();
-        let flag = |world: &World, idx| Scene::hair_attachment_root(world, idx).and_then(|(_, _, named, _)| named);
+        let flag = |world: &World, idx| Scene::attachment_root(world, idx).and_then(|root| root.hair);
         assert_eq!(flag(&world, child), None);
         world.objects.get_mut(child).unwrap().named_hair = Some(true);
         world.objects.get_mut(root).unwrap().named_hair = Some(false);

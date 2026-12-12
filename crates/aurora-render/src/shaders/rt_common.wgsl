@@ -53,7 +53,7 @@ const AVATAR_SOFT_DEFORM: u32 = 277u;
 const AVATAR_SOFT_MARK: f32 = -3.0;
 const AVATAR_HAIR_PHYSICS: u32 = 288u;
 const AVATAR_HAIR_MARK: f32 = -4.0;
-const PALETTE_STRIDE: u32 = 368u;
+const PALETTE_STRIDE: u32 = 373u;
 // vec4s of a draw record (types::DrawRecord) and where its parts start
 const RECORD_VEC4S: u32 = 20u;
 const RECORD_BASE_COLOR: u32 = 4u;
@@ -1501,6 +1501,15 @@ fn rt_hair_deform_skel(ident: vec4<u32>, vertex: u32, skel_base: u32, p_orig: ve
 fn placed_world_pos(record: u32, v: u32) -> vec4<f32> {
     let flags = record_vec(record, RECORD_FLAGS);
     let ident = record_vec(record, RECORD_HAIR);
+    let p = attached_world_pos(record, v, flags, ident);
+    if (ident.w >= 2u && (flags.x & FLAG_ANCHORED) != 0u) {
+        let i = jewelry_first(ident.w, flags.y);
+        return jewelry_pose(ident.w, p, vec3<f32>(0.0), palettes[i], palettes[i + 1u]).pos;
+    }
+    return p;
+}
+
+fn attached_world_pos(record: u32, v: u32, flags: vec4<u32>, ident: vec4<u32>) -> vec4<f32> {
     let vp = vec4<f32>(vertex_pos(v) + live_delta(record, v), 1.0);
     if (ident.x != 0u && (flags.x & FLAG_ANCHORED) != 0u) {
         let skel_base = select(flags.y - flags.y % PALETTE_STRIDE, flags.y, ident.x == 1u);
@@ -1559,7 +1568,7 @@ fn placed_world_pos(record: u32, v: u32) -> vec4<f32> {
             }
         }
     }
-    if (ident.w == 0u && (flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
+    if (ident.w != 1u && (flags.x & (FLAG_SKINNED | FLAG_ANCHORED)) == (FLAG_SKINNED | FLAG_ANCHORED)
         && palettes[flags.y + AVATAR_SOFT_DEFORM][3][3] == AVATAR_SOFT_MARK) {
         let s = v * SKIN_WORDS;
         let jw = skin[s];

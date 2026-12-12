@@ -186,6 +186,8 @@ pub struct Object {
     pub named_hair: Option<bool>,
     /// Worn root whose links reuse Bento joints for their own animation.
     pub named_pelvic: bool,
+    /// Classification of the worn linkset's root from ObjectProperties.
+    pub(crate) jewelry: JewelryKind,
     pub text: String,
     pub text_color: [u8; 4],
     pub tex_anim: Option<TextureAnim>,
@@ -210,6 +212,65 @@ pub struct Object {
     /// MediaURL of the last update: "x-mv:<version>/<agent>" for media on
     /// a prim (the media data is fetched when the version grows).
     pub media_url: String,
+}
+
+/// DrawRecord.hair.w also reserves 1 for animation-only accessories.
+/// Only explicit product names opt in. A hand or ear slot on its own
+/// tells us very little about what is actually worn.
+#[derive(Clone, Copy, Debug, Default, Eq, Hash, PartialEq)]
+#[repr(u32)]
+pub(crate) enum JewelryKind {
+    #[default]
+    None = 0,
+    Earrings = 2,
+    Necklace = 3,
+    Bracelet = 4,
+}
+
+impl JewelryKind {
+    pub(crate) fn from_name(name: &str) -> Self {
+        let mut previous = "";
+        let mut kind = Self::None;
+        for part in name.split(|c: char| !c.is_alphanumeric()).filter(|t| !t.is_empty()) {
+            if part.eq_ignore_ascii_case("hud") {
+                return Self::None;
+            }
+            let word = |tag: &str| part.eq_ignore_ascii_case(tag);
+            let pair = |a: &str, b: &str| previous.eq_ignore_ascii_case(a) && word(b);
+            let next = if ["earring", "earrings", "eardrop", "eardrops"].into_iter().any(word)
+                || pair("ear", "ring")
+                || pair("ear", "rings")
+                || pair("ear", "hoops")
+            {
+                Self::Earrings
+            } else if ["necklace", "necklaces", "pendant", "pendants", "choker", "chokers"]
+                .into_iter()
+                .any(word)
+                || pair("neck", "chain")
+                || pair("neck", "chains")
+            {
+                Self::Necklace
+            } else if ["bracelet", "bracelets", "bangle", "bangles", "wristband", "wristbands"]
+                .into_iter()
+                .any(word)
+                || pair("wrist", "cuff")
+                || pair("wrist", "cuffs")
+                || pair("wrist", "band")
+            {
+                Self::Bracelet
+            } else {
+                previous = part;
+                continue;
+            };
+            // A combined set has no reliable per-piece identity.
+            if kind != Self::None && kind != next {
+                return Self::None;
+            }
+            kind = next;
+            previous = part;
+        }
+        kind
+    }
 }
 
 /// A few products reuse the ear rig across several separately named
@@ -394,6 +455,7 @@ impl Object {
             name_values: u.name_values,
             named_hair: None,
             named_pelvic: false,
+            jewelry: JewelryKind::None,
             text: u.text,
             text_color: u.text_color,
             tex_anim: u.texture_anim,
@@ -459,6 +521,7 @@ impl Object {
         if !u.full_id.is_nil() && self.full_id != u.full_id {
             self.named_hair = None;
             self.named_pelvic = false;
+            self.jewelry = JewelryKind::None;
             self.name_values.clear();
             self.render.local_volume = None;
             self.render.local_scale = None;

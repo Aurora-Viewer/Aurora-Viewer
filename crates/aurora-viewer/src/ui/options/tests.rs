@@ -1577,6 +1577,23 @@ fn the_cog_shows_the_rows_behind_it() {
     let apply_to = aurora_i18n::tr!("ui-options-avatar-physics-apply-to");
     let strength = aurora_i18n::tr!("ui-options-avatar-physics-strength");
     let detail = aurora_i18n::tr!("ui-options-avatar-physics-detail");
+    let rows = [
+        mode,
+        apply_to,
+        strength,
+        detail,
+        aurora_i18n::tr!("ui-options-avatar-physics-hair"),
+        aurora_i18n::tr!("ui-options-avatar-physics-hair-wind"),
+        aurora_i18n::tr!("ui-options-avatar-physics-breasts"),
+        aurora_i18n::tr!("ui-options-avatar-physics-butt"),
+        aurora_i18n::tr!("ui-options-avatar-physics-belly"),
+        aurora_i18n::tr!("ui-options-avatar-physics-tail"),
+        aurora_i18n::tr!("ui-options-avatar-physics-ears"),
+        aurora_i18n::tr!("ui-options-avatar-physics-earrings"),
+        aurora_i18n::tr!("ui-options-avatar-physics-necklaces"),
+        aurora_i18n::tr!("ui-options-avatar-physics-bracelets"),
+    ];
+    let count = rows.len().to_string();
     let mut texts = Vec::new();
     for _ in 0..3 {
         texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, 0, Vec::new());
@@ -1590,7 +1607,7 @@ fn the_cog_shows_the_rows_behind_it() {
         .rect;
     let cog = texts
         .iter()
-        .find(|t| t.source == "11" && (t.rect.center().y - row.center().y).abs() < 6.0 && t.rect.left() > row.right())
+        .find(|t| t.source == count && (t.rect.center().y - row.center().y).abs() < 6.0 && t.rect.left() > row.right())
         .expect("its cog")
         .rect;
     for events in click(cog.center() - egui::vec2(6.0, 0.0)) {
@@ -1599,19 +1616,7 @@ fn the_cog_shows_the_rows_behind_it() {
     for _ in 0..2 {
         texts = page_frame(&mut frames, &mut s, &mut st, &mut r, Page::Graphics, 0, Vec::new());
     }
-    for expected in [
-        mode,
-        apply_to,
-        strength,
-        detail,
-        aurora_i18n::tr!("ui-options-avatar-physics-hair"),
-        aurora_i18n::tr!("ui-options-avatar-physics-hair-wind"),
-        aurora_i18n::tr!("ui-options-avatar-physics-breasts"),
-        aurora_i18n::tr!("ui-options-avatar-physics-butt"),
-        aurora_i18n::tr!("ui-options-avatar-physics-belly"),
-        aurora_i18n::tr!("ui-options-avatar-physics-tail"),
-        aurora_i18n::tr!("ui-options-avatar-physics-ears"),
-    ] {
+    for expected in rows {
         assert!(texts.iter().any(|t| t.source == expected), "shown once the cog is open: {expected}");
     }
 }

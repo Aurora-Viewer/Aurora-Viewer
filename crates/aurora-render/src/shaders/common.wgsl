@@ -538,7 +538,7 @@ struct DrawRecord {
     rez: vec4<u32>,           // rez effect: x start (anim clock ms), y mode | line's length (ms) << 8 | own look << 20, z bottom, w height (f32 bits)
     portal_clip: vec4<f32>,   // finite opening: center.xyz, diamond-coded entry normal
     identity: vec4<u32>,      // x: stable per-face OIT tie-break (types.rs `oit_tie`); y: prim scene index + 1 for selection outlines (0 is background); z marks (FOLIAGE_MARK); w LOD fade
-    hair: vec4<u32>,          // x kind, y card-response block, z first vertex, w reserved
+    hair: vec4<u32>,          // x kind, y card-response block, z first vertex, w accessory tag
 };
 
 const FLAG_FULLBRIGHT: u32 = 1u;
@@ -599,7 +599,7 @@ const AVATAR_SOFT_MARK: f32 = -3.0;
 // GPU hair weight-transfer & multi-strand physics field (types.rs AVATAR_HAIR_PHYSICS)
 const AVATAR_HAIR_PHYSICS: u32 = 288u;
 const AVATAR_HAIR_MARK: f32 = -4.0;
-const PALETTE_STRIDE: u32 = 368u;
+const PALETTE_STRIDE: u32 = 373u;
 
 @group(0) @binding(0) var<uniform> frame: Frame;
 // atlas of 2x2 tiles, cascade i in tile (i % 2, i / 2)

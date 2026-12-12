@@ -390,7 +390,9 @@ pub const BACKENDS: wgpu::Backends = if cfg!(target_os = "macos") {
 pub(crate) const COMMON_SHADER: &str = concat!(
     include_str!("shaders/common.wgsl"),
     "\n",
-    include_str!("shaders/water_spectrum.wgsl")
+    include_str!("shaders/water_spectrum.wgsl"),
+    "\n",
+    include_str!("shaders/jewelry.wgsl")
 );
 
 /// The baked shader, or its files read from the source checkout: in the
@@ -419,11 +421,18 @@ pub(crate) fn water_shader_source(files: &[&str], baked: &'static str) -> std::b
     source.into()
 }
 
-/// common.wgsl and water_spectrum.wgsl as they are, the tests of the
+/// Shared shader sources as they are, the tests of the
 /// optional shader paths in (shader_paths.rs): the scene's pipelines take
 /// it through `ShaderPaths::apply` (`renderer::common_shader_for`).
 pub(crate) fn common_shader_text() -> std::borrow::Cow<'static, str> {
-    water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], COMMON_SHADER)
+    let common = water_shader_source(&["common.wgsl", "water_spectrum.wgsl"], COMMON_SHADER);
+    match common {
+        std::borrow::Cow::Borrowed(_) => common,
+        std::borrow::Cow::Owned(mut source) => {
+            source.push_str(include_str!("shaders/jewelry.wgsl"));
+            source.into()
+        }
+    }
 }
 
 /// The common shader of the modules that compile every optional path

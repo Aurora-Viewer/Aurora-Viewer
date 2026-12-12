@@ -370,8 +370,12 @@ pub const AVATAR_HAIR_MARK: f32 = -4.0;
 /// Separate from the 206 body/attachment joints and their identity entry.
 pub const AVATAR_PELVIC_POSE: u32 = AVATAR_HAIR_PHYSICS + AVATAR_HAIR_MATRICES;
 pub const AVATAR_PELVIC_MATRICES: u32 = 15;
+/// Two ears, neckline and two wrists. Matrices carry pivot, axis and motion.
+pub const AVATAR_JEWELRY: u32 = AVATAR_PELVIC_POSE + AVATAR_PELVIC_MATRICES;
+pub const AVATAR_JEWELRY_MATRICES: u32 = 5;
+pub const AVATAR_JEWELRY_MARK: f32 = -5.0;
 /// Palette entries per skeleton.
-pub const PALETTE_STRIDE: u32 = AVATAR_PELVIC_POSE + AVATAR_PELVIC_MATRICES;
+pub const PALETTE_STRIDE: u32 = AVATAR_JEWELRY + AVATAR_JEWELRY_MATRICES;
 
 /// How long an object's change of level of detail fades (ms): its old faces
 /// dissolve as its new ones appear (`DrawRecord::lod_fade`, object.wgsl
@@ -434,7 +438,9 @@ pub struct DrawRecord {
     /// z: marks ([`DrawRecord::FOLIAGE`]). w: its part in a change of its
     /// object's level of detail ([`lod_fade_value`], 0: none).
     pub identity: [u32; 4],
-    /// Hair kind, one-based card-response block, first vertex and flag for an animation-only pelvic accessory.
+    /// Hair kind, one-based card-response block, first vertex and accessory tag.
+    /// Low nibble 1 keeps the authored pelvic pose, 2..=4 are earrings,
+    /// necklaces and bracelets. Jewelry bits 4 and 5 fix a known left or right side.
     pub hair: [u32; 4],
 }
 
@@ -3762,6 +3768,10 @@ mod tests {
         assert!(wgsl.contains(&format!("const AVATAR_SNOW_REGIONS: u32 = {AVATAR_SNOW_REGIONS}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_WATER: u32 = {AVATAR_WATER}u;")));
         assert!(wgsl.contains(&format!("const PALETTE_STRIDE: u32 = {PALETTE_STRIDE}u;")));
+        let jewelry = include_str!("shaders/jewelry.wgsl");
+        assert!(jewelry.contains(&format!("const AVATAR_JEWELRY: u32 = {AVATAR_JEWELRY}u;")));
+        assert!(jewelry.contains(&format!("const JEWELRY_MARK: f32 = {AVATAR_JEWELRY_MARK:.1};")));
+        assert!(crate::COMMON_SHADER.contains(jewelry));
         assert!(wgsl.contains(&format!("const AVATAR_SOFT_DEFORM: u32 = {AVATAR_SOFT_DEFORM}u;")));
         assert!(wgsl.contains(&format!("const AVATAR_SOFT_MARK: f32 = {AVATAR_SOFT_MARK:.1};")));
         assert!(wgsl.contains(&format!("const AVATAR_HAIR_PHYSICS: u32 = {AVATAR_HAIR_PHYSICS}u;")));
