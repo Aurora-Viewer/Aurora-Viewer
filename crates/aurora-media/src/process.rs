@@ -55,7 +55,9 @@ static WEB_PAGES: Mutex<Vec<(u64, Instant)>> = Mutex::new(Vec::new());
 static WEB_PAGE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// A web page plugin's process counted in [`WEB_PAGES`] while this lives:
-/// dropped when the process ends, is killed or the plugin is dropped.
+/// dropped once the process has ended. A process killed or left to quit (a
+/// failed or dropped plugin) goes to the exit thread with it, so Chromium is
+/// counted until it is gone, not only until the viewer let go of it.
 struct WebPageRunning(u64);
 
 impl WebPageRunning {
@@ -240,13 +242,13 @@ impl PluginProcess {
         self.state = ProcState::Error(why);
         self.stream = None;
         self.listener = None;
-        self.web_page = None;
+        let web_page = self.web_page.take();
         if let Some(mut c) = self.child.take() {
             // Killing returns at once; waiting for the end does not when the
             // process is stuck in a driver (160 s in #3464), so the wait runs
             // on a thread of its own, as on a normal close.
             let _ = c.kill();
-            end_in_background(c, None, Duration::ZERO);
+            end_in_background(c, None, Duration::ZERO, web_page);
         }
     }
 
@@ -576,18 +578,24 @@ impl Drop for PluginProcess {
         }
         // give the plugin time to shut CEF down cleanly, then make sure it is gone
         if let Some(child) = self.child.take() {
-            end_in_background(child, self.stream.take(), EXIT_TIMEOUT);
+            end_in_background(child, self.stream.take(), EXIT_TIMEOUT, self.web_page.take());
         }
     }
 }
 
 /// Ends `child` on a thread of its own: gives it `grace` to quit by itself,
-/// then closes `stream`, kills it and waits for it to end. Nothing here runs
-/// on the caller's thread, which is the UI thread. Returns the thread, for
-/// the tests.
-fn end_in_background(child: Child, stream: Option<TcpStream>, grace: Duration) -> Option<std::thread::JoinHandle<()>> {
+/// then closes `stream`, kills it and waits for it to end. A web page
+/// plugin's `web_page` is dropped once it has ended. Nothing here runs on the
+/// caller's thread, which is the UI thread. Returns the thread, for the tests.
+fn end_in_background(
+    child: Child,
+    stream: Option<TcpStream>,
+    grace: Duration,
+    web_page: Option<WebPageRunning>,
+) -> Option<std::thread::JoinHandle<()>> {
     let mut child = Reap(child);
     let spawned = std::thread::Builder::new().name("media plugin exit".into()).spawn(move || {
+        let _web_page = web_page;
         let deadline = Instant::now() + grace;
         while Instant::now() < deadline {
             if let Ok(Some(_)) = child.0.try_wait() {
@@ -1186,10 +1194,41 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
+    fn a_killed_web_page_counts_until_its_process_is_gone() {
+        let listed = |id: u64| {
+            WEB_PAGES
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .iter()
+                .any(|(i, _)| *i == id)
+        };
+        let (mut process, _plugin) = running(Instant::now());
+        let child = Command::new("sleep").arg("30").spawn().expect("sleep");
+        let pid = child.id();
+        process.child = Some(child);
+        let page = WebPageRunning::start(Instant::now());
+        let id = page.0;
+        process.web_page = Some(page);
+        // the exit thread's wait is held, as a process stuck in a driver holds it
+        HELD_EXITS.lock().expect("held").push(pid);
+        process.fail("test".into());
+        assert!(process.web_page.is_none(), "handed to the exit thread");
+        assert!(listed(id), "Chromium still runs: still counted");
+        HELD_EXITS.lock().expect("held").retain(|p| *p != pid);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while listed(id) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(!listed(id), "no longer counted once reaped");
+        assert!(!exists(pid));
+    }
+
+    #[cfg(unix)]
+    #[test]
     fn the_exit_thread_waits_out_the_grace_then_kills() {
         let quick = Command::new("sleep").arg("0.1").spawn().expect("sleep");
         let started = Instant::now();
-        end_in_background(quick, None, Duration::from_secs(20))
+        end_in_background(quick, None, Duration::from_secs(20), None)
             .expect("thread")
             .join()
             .expect("join");
@@ -1201,7 +1240,7 @@ mod tests {
         let stuck = Command::new("sleep").arg("30").spawn().expect("sleep");
         let pid = stuck.id();
         let started = Instant::now();
-        let exit = end_in_background(stuck, None, Duration::from_millis(200)).expect("thread");
+        let exit = end_in_background(stuck, None, Duration::from_millis(200), None).expect("thread");
         std::thread::sleep(Duration::from_millis(50));
         assert!(exists(pid), "left alone during the grace");
         exit.join().expect("join");
