@@ -17598,7 +17598,7 @@ world-ban-wall-pass = Pass available
 # people search with: other viewers' names, Second Life slang, problems
 # ("blurry avatar"). Searched in the interface's language and in English.
 menu-keywords-world-property-lines = parcel borders, parcel boundaries, parcel lines, land lines, lot lines, property borders, land boundaries
-menu-keywords-world-land-owners = land owner colors, land owner colours, owned land overlay, who owns this land
+menu-keywords-world-land-owners = land owner colors, owned land overlay, who owns this land
 menu-keywords-ui-bars-ban-lines = banlines, access lines, ban walls, red lines, no entry
 menu-keywords-beacons-title = highlight scripted objects, show scripts, physical objects, sound sources, particle sources, beacon
 menu-keywords-common-show-transparency = highlight transparent, invisible prims, alpha, see invisible
@@ -17752,10 +17752,10 @@ prefs-keywords-ui-options-hover-tips-show = tooltips, hovertips, hover text
 prefs-keywords-ui-options-snap-windows = window snapping, magnetic windows
 prefs-keywords-ui-options-text-size = font size, bigger text, small text, larger font, text scale
 prefs-keywords-ui-options-font = typeface, font family
-prefs-keywords-ui-options-accent-color = theme, ui color, ui colour, color theme, colour theme
+prefs-keywords-ui-options-accent-color = theme, ui color, color theme
 prefs-keywords-ui-options-opacity-active = window transparency, see-through windows, window opacity
 prefs-keywords-ui-options-high-contrast = low vision, easier to read
-prefs-keywords-ui-options-color-vision = color blind, colour blind, colorblind, deuteranopia, protanopia, tritanopia
+prefs-keywords-ui-options-color-vision = color blind, colorblind, deuteranopia, protanopia, tritanopia
 prefs-keywords-ui-options-reduce-motion = motion sickness, less animation, reduce motion
 prefs-keywords-ui-options-pointer-size = mouse pointer size, big cursor
 prefs-keywords-ui-options-letter-keys-move = wasd

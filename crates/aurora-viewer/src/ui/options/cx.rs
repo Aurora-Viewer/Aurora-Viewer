@@ -428,7 +428,9 @@ impl<'a> Cx<'a> {
         } else {
             0.0
         };
-        let typos = mode == Mode::Search && st.counts.typos;
+        // the counts' typo verdict holds for the search they were taken for
+        // only: on the frame the query changes, the rows match as typed
+        let typos = mode == Mode::Search && st.counts.typos && st.counted.as_ref().is_some_and(|(_, counted)| counted == query);
         Cx {
             ui,
             p,

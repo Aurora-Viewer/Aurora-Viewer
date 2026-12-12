@@ -103,21 +103,22 @@ fn matches(entry: &Entry, words: Option<&Words>, lower_query: &str) -> bool {
 }
 
 /// The second look, once nothing matches as typed: every word of the query
-/// is in the name, the label or the other names, or one letter off one of
-/// their words ("shadwos"). The hint is left out: its many words would find
-/// a near one for almost any typo.
+/// is in the name, the label, the other names or the hint, or one letter off
+/// a word of the first three ("shadwos"), as in Preferences. The hint only
+/// as typed: its many words would find a near one for almost any typo.
 fn near(entry: &Entry, words: Option<&Words>, lower_query: &str) -> bool {
     let mut text = entry.key.to_lowercase();
-    if let Some((label, _, keywords)) = words {
+    let mut hint = String::new();
+    if let Some((label, row_hint, keywords)) = words {
         text.push(' ');
         text.push_str(&label.to_lowercase());
         for k in keywords {
             text.push(' ');
             text.push_str(k);
         }
+        hint = row_hint.to_lowercase();
     }
-    let mut query = lower_query.split_whitespace().peekable();
-    query.peek().is_some() && query.all(|w| text.contains(w) || crate::ui::search_words::near(w, &text))
+    crate::ui::search_words::every_word_near(lower_query, &text, &hint)
 }
 
 /// A value as the list and the default line write it. A float is an `f32`
@@ -494,6 +495,8 @@ mod tests {
         assert!(near(&e, Some(&words), "feild"));
         assert!(near(&e, None, "camere"));
         assert!(!near(&e, Some(&words), "angel"));
+        // a word of the hint as typed, beside one letter off the label
+        assert!(near(&e, Some(&words), "angle feild"));
     }
 
     /// The list finds a setting by the other names Preferences knows its row

@@ -3012,6 +3012,8 @@ fn preferences_search_keywords_name_preferences_rows() {
     assert!(unknown.is_empty(), "keywords for no Preferences row: {unknown:?}");
 }
 
+/// Each query is in no label or hint of English: only its row's keywords
+/// can find it.
 #[test]
 fn preferences_search_finds_a_setting_by_its_other_names() {
     for (query, page) in [
@@ -3019,8 +3021,8 @@ fn preferences_search_finds_a_setting_by_its_other_names() {
         ("jelly dolls", Page::Graphics),
         ("vsync", Page::Graphics),
         ("timestamps", Page::Chat),
-        ("push to talk", Page::Sound),
-        ("color blind", Page::Accessibility),
+        ("voice key", Page::Sound),
+        ("colorblind", Page::Accessibility),
     ] {
         let counts = search_counts(query);
         assert!(counts.hits(page) > 0, "{query}: {:?}", counts.hits);

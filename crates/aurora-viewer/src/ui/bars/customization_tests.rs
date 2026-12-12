@@ -487,8 +487,8 @@ fn menu_search_keywords_name_main_menu_commands() {
     let leaves: std::collections::HashSet<&str> = entries
         .entries
         .iter()
-        .filter_map(|entry| entry.button.command.strip_prefix(commands::PREFIX))
-        .filter_map(|path| path.rsplit('/').next())
+        .filter(|entry| entry.button.command.starts_with(commands::PREFIX))
+        .map(|entry| commands::key(&entry.button.command))
         .collect();
     let english = aurora_i18n::SOURCES
         .iter()

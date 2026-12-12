@@ -1,9 +1,11 @@
 //! What the interface's searches share beyond the words typed: the other
 //! names the catalogues give an entry, and a word one letter off.
 //!
-//! The menu search (`ui/menu.rs`) and the Preferences search
-//! (`ui/options/cx.rs`) look an entry's other names up as
-//! `<prefix>-<key>` (`menu-keywords-world-property-lines`,
+//! The menu search (`ui/menu.rs`), the Preferences search
+//! (`ui/options/cx.rs`), Customize interface's button search
+//! (`ui/toolbar/catalogue_view.rs`, the menu's names) and Debug settings
+//! (`ui/debug_settings.rs`, Preferences' names) look an entry's other names
+//! up as `<prefix>-<key>` (`menu-keywords-world-property-lines`,
 //! `prefs-keywords-ui-options-draw-distance`), and try a typo only once
 //! nothing is found as typed.
 
@@ -39,6 +41,15 @@ pub fn near(word: &str, text: &str) -> bool {
         let t: Vec<char> = token.chars().collect();
         (w.len() - 1..=w.len() + 1).any(|n| n <= t.len() && one_edit(&w, &t[..n]))
     })
+}
+
+/// The second look of a plain substring search: every word of `query`
+/// (lower case) is in `text` or `also`, or one letter off a word of `text`.
+/// `also` is matched as typed only (a hint, whose many words would be near
+/// almost any typo).
+pub fn every_word_near(query: &str, text: &str, also: &str) -> bool {
+    let mut words = query.split_whitespace().peekable();
+    words.peek().is_some() && words.all(|w| text.contains(w) || also.contains(w) || near(w, text))
 }
 
 /// `a` and `b` are equal but for at most one letter changed, added, removed,
