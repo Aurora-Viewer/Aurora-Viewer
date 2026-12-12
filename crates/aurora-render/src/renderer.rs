@@ -10898,10 +10898,12 @@ impl Backend {
     /// frame's own again. The frame's own image and the world's are made
     /// first, under the video memory's check: refused, the window stays
     /// standard until the extras are tried again. Off, its pass and images
-    /// are let go.
+    /// are let go. Without "HDR and Emissive" nothing is tone mapped, so
+    /// there is no light to show: off as well, at no cost.
     fn sync_edr(&mut self, screen: Option<crate::edr::ScreenHeadroom>) {
         let mut on = self.edr_capable
             && crate::edr::wanted(self.settings.edr_output)
+            && self.settings.hdr
             && crate::edr::screen_capable(screen)
             && !self.vr.state().engaged();
         if on {
