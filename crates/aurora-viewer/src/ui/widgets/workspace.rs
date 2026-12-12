@@ -855,23 +855,6 @@ pub(crate) fn overlay<R>(
     response
 }
 
-/// `overlay` as a disc of `diameter`, without a content of its own: the
-/// windows' tint over their blur of the world, their border and shadow, on a
-/// round ground whose bounds it gives. The shader notice's ring alone
-/// (`ui/shader_notice.rs`): a ground that follows the spinner drawn on it, a
-/// deliberate exception to the theme's corners (human request, 2026-12-04),
-/// as the name plates' round ends are, and not a precedent.
-pub(crate) fn overlay_disc(ui: &mut egui::Ui, p: &Palette, diameter: f32) -> (egui::Rect, egui::Response) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(diameter), Sense::hover());
-    let radius = diameter / 2.0;
-    let round = egui::CornerRadius::same(radius.round().clamp(0.0, 255.0) as u8);
-    let painter = ui.painter();
-    painter.add(overlay_frame(ui.ctx(), p).corner_radius(round).paint(rect));
-    let slot = painter.add(egui::Shape::Noop);
-    finish_glass(painter, slot, rect, p, radius);
-    (rect, response)
-}
-
 /// What a modal's glass shows under its tint, besides the world: the glass
 /// samples a blur of the world alone, taken before the interface is drawn,
 /// so a dialog over a full-window picture (the photo reel's quick view) would

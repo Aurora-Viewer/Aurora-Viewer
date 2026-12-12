@@ -167,6 +167,15 @@ impl SyncState for FrameState<'_> {
         if g.geom == Some(key) {
             return PendingGeom::Done;
         }
+        // the level as uploaded it shows until its generated one is made
+        // (lod_hold.rs), not bound yet: bound as soon as it is built
+        if let Some(shown) = g.stand_in.filter(|s| g.geom != Some(*s)) {
+            match self.geoms.get(&shown).map(|e| &e.state) {
+                Some(GeomState::Ready(_)) => return PendingGeom::Due,
+                Some(GeomState::Pending) => return PendingGeom::Waits(wait_token(&shown)),
+                _ => {}
+            }
+        }
         match self.geoms.get(&key).map(|e| &e.state) {
             Some(GeomState::Ready(_)) => PendingGeom::Due,
             // still being built or downloaded; a failed one is asked again
@@ -881,5 +890,63 @@ mod tests {
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Due);
         gpu[0].geom = Some(sculpt);
         assert_eq!(due(&gpu, &geoms, &textures), PendingGeom::Done);
+    }
+
+    /// An object that shows the level as uploaded while its generated one
+    /// is made (lod_hold.rs) binds the first as soon as it is built, then
+    /// waits for the second.
+    #[test]
+    fn an_object_waits_for_the_level_as_uploaded_then_for_the_generated_one() {
+        let id = Uuid::from_u128(7);
+        let (uploaded, generated) = (GeomKey::Mesh { id, lod: 1, alt: 0 }, GeomKey::Mesh { id, lod: 1, alt: 1 });
+        let mut gpu = vec![ObjGpu {
+            wanted_geom: Some(generated),
+            stand_in: Some(uploaded),
+            ..Default::default()
+        }];
+        let mut geoms = FastMap::default();
+        let textures = TextureStreamer::new(std::path::PathBuf::new());
+        let mat_changes = super::super::mat_changes::MatChanges::default();
+        let due = |gpu: &[ObjGpu], geoms: &FastMap<GeomKey, GeomEntry>| {
+            let state = FrameState {
+                gpu,
+                geoms,
+                textures: &textures,
+                mat_gen: 0,
+                mat_changes: &mat_changes,
+                still_huds: false,
+            };
+            state.pending_due(0)
+        };
+        let entry = |state| GeomEntry {
+            state,
+            refs: 0,
+            zero_since: 0,
+        };
+        let built = || {
+            GeomState::Ready(std::sync::Arc::new(GpuGeom {
+                faces: Vec::new(),
+                min: Vec3::ZERO,
+                max: Vec3::ZERO,
+                joint_bounds: Vec::new(),
+                pick_faces: Vec::new(),
+            }))
+        };
+        geoms.insert(generated, entry(GeomState::Pending));
+        geoms.insert(uploaded, entry(GeomState::Pending));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Waits(wait_token(&uploaded)));
+        geoms.insert(uploaded, entry(built()));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
+        gpu[0].geom = Some(uploaded);
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Waits(wait_token(&generated)));
+        // (a level as uploaded that failed: the generated one is waited for)
+        gpu[0].geom = None;
+        geoms.insert(uploaded, entry(GeomState::Failed));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Waits(wait_token(&generated)));
+        gpu[0].geom = Some(uploaded);
+        geoms.insert(generated, entry(built()));
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Due);
+        gpu[0].geom = Some(generated);
+        assert_eq!(due(&gpu, &geoms), PendingGeom::Done);
     }
 }

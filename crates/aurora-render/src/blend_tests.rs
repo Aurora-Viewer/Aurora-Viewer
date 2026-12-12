@@ -5,7 +5,7 @@ use wgpu::util::DeviceExt;
 
 #[test]
 fn transparent_pbr_sidedness_matches_colour_and_depth_on_gpu() {
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let mut fragments = String::new();
     for name in [
         "fs_blend",
@@ -226,8 +226,8 @@ fn normal_composition(r:DrawRecord)->f32 {{return 0.0;}}
 
 #[test]
 fn world_blend_pick_gpu_uses_legacy_threshold_without_changing_worn_or_mask_rules() {
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
-    let accessors = frame_accessors(&include_str!("shaders/common.wgsl").replace("\r\n", "\n"), &["frame_soft"]);
+    let object = crate::object_wgsl().replace("\r\n", "\n");
+    let accessors = frame_accessors(&crate::common_wgsl().replace("\r\n", "\n"), &["frame_soft"]);
     let cutoff = object
         .lines()
         .find(|line| line.starts_with("const PICK_ALPHA_CUTOFF:"))
@@ -597,7 +597,7 @@ fn evaluate_with_texels(source: &str, inputs: &[[f32; 4]], texels: Option<&[u8; 
 
 #[test]
 fn sky_on_fading_fur_interpolates_only_its_own_receivers_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
     let source = String::from(
         "@group(0) @binding(2) var gi_open_tex:texture_2d<f32>;\nvar<private> layer_bounce:vec3<f32>;\nfn screen_uv(p:vec2<f32>)->vec2<f32>{return p;}\n",
     ) + &shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
@@ -633,7 +633,7 @@ fn sky_on_fading_fur_interpolates_only_its_own_receivers_gpu() {
 /// edge in a hair's shade. The sun has its shadow maps there instead.
 #[test]
 fn strands_behind_the_nearest_keep_the_lamps_shadow_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
     // one texel of the guide on the left, lit by a quarter, and none on the
     // right
     let source = String::from(
@@ -676,7 +676,7 @@ fn recorded(q:vec2<i32>)->vec4<u32>{return select(vec4<u32>(0u),vec4<u32>(bitcas
 /// shadow on it was gone wherever the hair was seen before it.
 #[test]
 fn what_lies_behind_a_strand_takes_its_own_shadow_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
     // a strand at 1 m lit by a quarter, before a top at 1.3 m lit by three
     let source = String::from(
         "var<private> layer_lamps:vec3<f32>=vec3<f32>(1.0);\nvar<private> layer_lamp_share:f32;\nvar<private> layer_sun:vec4<f32>;
@@ -853,7 +853,7 @@ fn surface_at(q:vec2<i32>)->vec4<f32> {
 
 #[test]
 fn sparse_fibers_keep_the_solid_lighting_guide_on_the_background_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
     let source = shader_function(&common, "blend_screen_share", &["SCREEN_BLEND_ALPHA", "SCREEN_SOLID_ALPHA"])
         + &shader_function(&common, "fiber_guide_coverage", &[])
         + "fn rule(v:vec4<f32>)->f32 {return fiber_guide_coverage(v.x,v.y);}";
@@ -878,7 +878,7 @@ fn sparse_fibers_keep_the_solid_lighting_guide_on_the_background_gpu() {
 /// of constant opacity and a layer resting on its receiver keep the mask.
 #[test]
 fn traced_lighting_of_a_textured_alpha_ramp_on_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
     let source = shader_function(&common, "blend_screen_share", &["SCREEN_BLEND_ALPHA", "SCREEN_SOLID_ALPHA"])
         + &shader_function(&common, "room_mask_share", &[])
         + "fn rule(v:vec4<f32>)->f32 { return room_mask_share(v.x,v.y,max(blend_screen_share(v.x),v.z)); }";
@@ -894,7 +894,7 @@ fn traced_lighting_of_a_textured_alpha_ramp_on_gpu() {
 
 #[test]
 fn visible_background_keeps_its_receiver_until_fading_fur_covers_it_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
     let source = shader_function(&common, "traced_fade_coverage", &["SCREEN_BLEND_ALPHA", "SCREEN_SOLID_ALPHA"])
         + "fn rule(v:vec4<f32>)->f32{return traced_fade_coverage(v.x,v.y,v.z);}";
     let alphas = [0.4, 0.88, 0.95, 0.98, 254.0 / 255.0, 1.0];
@@ -912,7 +912,7 @@ fn visible_background_keeps_its_receiver_until_fading_fur_covers_it_gpu() {
 /// line around the layer.
 #[test]
 fn a_faint_layer_takes_the_screen_terms_of_the_surface_it_lies_on_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
     let source = shader_function(&common, "layer_on_surface", &["SCREEN_LAYER_REACH"])
         + "fn rule(v:vec4<f32>)->f32 {return layer_on_surface(v.x,v.y);}";
     // (here, there): the fragment and the surface in its pixel, from the
@@ -954,8 +954,8 @@ fn a_faint_layer_takes_the_screen_terms_of_the_surface_it_lies_on_gpu() {
 /// own.
 #[test]
 fn a_fading_layer_rises_out_of_the_surface_under_it_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let enters = crate::renderer::SCREEN_BLEND_ALPHA as f32;
     let source = shader_function(&common, "blend_screen_share", &["SCREEN_BLEND_ALPHA", "SCREEN_SOLID_ALPHA"])
         + &shader_function(&object, "risen_depth", &["DEPTH_CONTACT_ALPHA", "OCCLUSION_RISE"])
@@ -1034,8 +1034,8 @@ fn a_fading_layer_rises_out_of_the_surface_under_it_gpu() {
 /// them whole like a layer on a skin.
 #[test]
 fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
     let body = |source: &str, name: &str| {
         let from = source
@@ -1123,8 +1123,8 @@ fn a_blended_fragment_is_measured_against_the_solid_surfaces_only() {
 /// written is the same.
 #[test]
 fn the_occlusion_depth_leaves_out_only_the_faces_it_keeps_no_texel_of_on_gpu() {
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let renderer = include_str!("renderer.rs").replace("\r\n", "\n");
     let body = |source: &str, name: &str| {
         let from = source
@@ -1299,8 +1299,8 @@ fn rule(v:vec4<f32>)->f32 {{
 #[test]
 fn blended_faces_take_the_screen_terms_by_their_opacity_without_a_step_on_gpu() {
     const STEPS: u32 = 1000;
-    let common = include_str!("shaders/common.wgsl").replace("\r\n", "\n");
-    let object = include_str!("shaders/object.wgsl").replace("\r\n", "\n");
+    let common = crate::common_wgsl().replace("\r\n", "\n");
+    let object = crate::object_wgsl().replace("\r\n", "\n");
     let share = shader_function(&common, "blend_screen_share", &["SCREEN_BLEND_ALPHA", "SCREEN_SOLID_ALPHA"]);
     // both terms of a blended face go through it
     let shade = &object[object.find("fn shade_material(").expect("shade_material")..];

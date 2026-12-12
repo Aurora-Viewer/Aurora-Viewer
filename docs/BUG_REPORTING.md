@@ -221,7 +221,9 @@ What each part tells the one who fixes it:
   reason wgpu gave, the class of its message, the first place that saw it),
   how long the GPU held the render thread past 2 seconds (no row otherwise:
   a reset that comes sooner shows in **GPU work at the loss**), the other Aurora viewers on the card (from the viewer registry, not in demo),
-  and the card's memory in use by all programs and by the others (Windows). Fixed words and numbers only.
+  and the card's memory in use by all programs and by the others (Windows), and the web page plugins running (how many,
+  and the seconds since the newest and the oldest started; 0 with none): each runs a Chromium of its own, whose GPU work
+  a loss can follow. Fixed words and numbers only.
 - **State at the GPU loss**: when the session ended on a GPU loss, the
   rows of the Last state that had another value at the loss that began the
   last run of losses (none in the 5 minutes before it, as the recovery counts

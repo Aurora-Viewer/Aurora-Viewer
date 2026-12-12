@@ -22,6 +22,14 @@ const _: () = assert!(crate::water_fft::OCEAN_N == SEA_GRID && OCEAN_ROW == 320)
 /// (`sea_diffs`, read by `water_fx_sea_diffs`).
 const SEA_DIFF_ROW: u32 = OCEAN_ROW + OCEAN_ROWS;
 const _: () = assert!(SEA_DIFF_ROW == 1472);
+/// Where the blurred copies of the spectrum's displacement start, under the
+/// sea grid's differences, and the rows they take (water_fft.rs
+/// `displacement_mips`, read by `water_fx_ocean_shape`).
+const OCEAN_MIP_ROW: u32 = SEA_DIFF_ROW + SEA_GRID as u32;
+const ALL_MIP_ROWS: u32 = (crate::water_fft::OCEAN_TILES.len() * crate::water_fft::OCEAN_MIP_ROWS) as u32;
+// (common.wgsl `water_fx_ocean_level` reads them at 1600 + 64 c, the copy
+// halved m times from column 128 - 2 (128 >> m), m up to 5)
+const _: () = assert!(OCEAN_MIP_ROW == 1600 && crate::water_fft::OCEAN_MIP_ROWS == 64 && crate::water_fft::OCEAN_MIPS == 5);
 pub const SEA_EXTENT: f32 = 512.0;
 const MAX_WATER_IMPULSES: usize = 192;
 // Three connected quads per sheet instance; ordinary droplets use the first
@@ -886,16 +894,14 @@ pub(crate) fn sim_source() -> std::borrow::Cow<'static, str> {
     crate::water_shader_source(&["water_sim.wgsl"], include_str!("shaders/water_sim.wgsl"))
 }
 
-/// The caustics' source (water_spectrum.wgsl, water_caustics.wgsl).
+/// The caustics' source (water_spectrum.wgsl, water_caustics.wgsl):
+/// built once from the spectrum's one copy (lib.rs) and the caustics
+/// file's, so neither is stored twice in the binary.
+static CAUSTICS_SOURCE: std::sync::LazyLock<String> =
+    std::sync::LazyLock::new(|| format!("{}\n{}", crate::water_spectrum_wgsl(), include_str!("shaders/water_caustics.wgsl")));
+
 pub(crate) fn caustics_source() -> std::borrow::Cow<'static, str> {
-    crate::water_shader_source(
-        &["water_spectrum.wgsl", "water_caustics.wgsl"],
-        concat!(
-            include_str!("shaders/water_spectrum.wgsl"),
-            "\n",
-            include_str!("shaders/water_caustics.wgsl")
-        ),
-    )
+    crate::water_shader_source(&["water_spectrum.wgsl", "water_caustics.wgsl"], &CAUSTICS_SOURCE)
 }
 
 /// Tells the [`WaterGpu`]s apart: a resize makes a new one.
@@ -1172,11 +1178,12 @@ impl WaterGpu {
             // then the previous sea grid's, fading out, then the spectrum's
             // maps (water_fft.rs, OCEAN_N wide: per cascade its displacement,
             // its slopes, then its lingering foam), then the sea grid's
-            // differences (`sea_diffs`)
+            // differences (`sea_diffs`), then the displacement's blurred
+            // copies for the mesh (`displacement_mips`)
             size: if sea_rows {
                 wgpu::Extent3d {
                     width: SEA_GRID as u32,
-                    height: SEA_DIFF_ROW + SEA_GRID as u32,
+                    height: OCEAN_MIP_ROW + ALL_MIP_ROWS,
                     depth_or_array_layers: 1,
                 }
             } else {
@@ -1328,6 +1335,112 @@ impl WaterGpu {
         }
     }
 
+    /// What this one, just made for a new size or sea (`prepare`), takes
+    /// from the one it replaces: what neither sizes. The finer sea maps,
+    /// while the sea is on (not made again with their five pipelines; freed
+    /// when off), and the weather's textures with their sizes: the rain's
+    /// ground heights, the wetness memory, the footprints' map and deep
+    /// snow's. Made again, these were back at one texel for the rest of a
+    /// frame the renderer had planned at their size (the footprints' pass
+    /// drew into a 1x1 target, a validation error that drops the frame), and
+    /// the wet and snowy ground was forgotten. Every field is named, so that
+    /// one added later is kept or left by choice.
+    fn keep_from(&mut self, old: Self, sea_rows: bool) {
+        let Self {
+            ocean_gpu,
+            rain_ground,
+            rain_ground_view,
+            rain_ground_snapshot,
+            rain_area,
+            rain_wet_target,
+            rain_wet_target_view,
+            rain_wet,
+            rain_wet_view,
+            rain_wet_size,
+            snow_trail_target,
+            snow_trail_target_view,
+            snow_trail,
+            snow_trail_view,
+            snow_base_target,
+            snow_base_target_view,
+            snow_base,
+            snow_base_view,
+            snow_trail_size,
+            snow_base_size,
+            snow_points_target,
+            snow_points_target_view,
+            snow_points,
+            snow_points_view,
+            snow_ground_target,
+            snow_ground_target_view,
+            snow_ground,
+            snow_ground_view,
+            snow_cells_target,
+            snow_cells_target_view,
+            snow_cells,
+            snow_cells_view,
+            snow_pillow_target,
+            snow_pillow_target_view,
+            snow_pillow,
+            snow_pillow_view,
+            snow_bank_target,
+            snow_bank_target_view,
+            snow_bank,
+            snow_bank_view,
+            // sized by the resolution or the sea, or the water's own state:
+            // made again
+            view: _,
+            caustics_view: _,
+            wake: _,
+            ocean_placeholder: _,
+            event_count: _,
+            caustics_pipeline: _,
+            caustics_group: _,
+            textures: _,
+            uniform: _,
+            events: _,
+            ground: _,
+            ground_view: _,
+            ground_snapshot: _,
+            sea_snapshot: _,
+            sea_prev_snapshot: _,
+            ocean_snapshot: _,
+            group: _,
+            pipeline: _,
+            size: _,
+            sea_rows: _,
+            origin: _,
+            last_time: _,
+            region: _,
+            flags: _,
+            quality: _,
+            particles: _,
+            crest_mist: _,
+            made: _,
+        } = old;
+        self.ocean_gpu = ocean_gpu.filter(|_| sea_rows);
+        self.rain_ground = rain_ground;
+        self.rain_ground_view = rain_ground_view;
+        self.rain_ground_snapshot = rain_ground_snapshot;
+        self.rain_area = rain_area;
+        self.install_wet((rain_wet_target, rain_wet_target_view, rain_wet, rain_wet_view), rain_wet_size);
+        self.install_trail(
+            (snow_trail_target, snow_trail_target_view, snow_trail, snow_trail_view),
+            snow_trail_size,
+        );
+        self.install_base(
+            SnowBaseTextures {
+                base: (snow_base_target, snow_base_target_view, snow_base, snow_base_view),
+                points: (snow_points_target, snow_points_target_view, snow_points, snow_points_view),
+                ground: (snow_ground_target, snow_ground_target_view, snow_ground, snow_ground_view),
+                cells: (snow_cells_target, snow_cells_target_view, snow_cells, snow_cells_view),
+                pillow: (snow_pillow_target, snow_pillow_target_view, snow_pillow, snow_pillow_view),
+                bank: (snow_bank_target, snow_bank_target_view, snow_bank, snow_bank_view),
+            },
+            snow_base_size,
+        );
+    }
+
     /// Returns whether the sampled view changed (the frame groups then rebind it).
     pub fn prepare(
         &mut self,
@@ -1348,11 +1461,8 @@ impl WaterGpu {
         let sea_rows = settings.flags() != 0;
         let resized = self.size != resolution || self.sea_rows != sea_rows;
         if resized {
-            // the finer sea maps are not sized by these: kept while it is
-            // on, not made again with their five pipelines; freed when off
-            let ocean = self.ocean_gpu.take().filter(|_| sea_rows);
-            *self = Self::new(device, resolution, sea_rows);
-            self.ocean_gpu = ocean;
+            let old = std::mem::replace(self, Self::new(device, resolution, sea_rows));
+            self.keep_from(old, sea_rows);
         }
         let origin = Vec2::from_array(ground.origin);
         let extent = ground.extent.max(1.0);
@@ -1610,6 +1720,31 @@ impl WaterGpu {
                     depth_or_array_layers: 1,
                 },
             );
+            if ground.ocean.mips.len() == ALL_MIP_ROWS as usize * crate::water_fft::OCEAN_N {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.ground,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: 0,
+                            y: OCEAN_MIP_ROW,
+                            z: 0,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&ground.ocean.mips),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(crate::water_fft::OCEAN_N as u32 * 16),
+                        rows_per_image: None,
+                    },
+                    wgpu::Extent3d {
+                        width: crate::water_fft::OCEAN_N as u32,
+                        height: ALL_MIP_ROWS,
+                        depth_or_array_layers: 1,
+                    },
+                );
+            }
         }
         self.particles = if flags & 0xc0 != 0 {
             // (whole events only: a cut through one drew part of a splash)
@@ -1769,9 +1904,9 @@ mod tests {
     fn the_shared_shader_gives_each_slot_to_one_resource() {
         let mut seen = std::collections::HashMap::new();
         let sources = [
-            ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
-            ("object.wgsl", include_str!("shaders/object.wgsl")),
+            ("common.wgsl", crate::common_wgsl()),
+            ("env.wgsl", crate::env_wgsl()),
+            ("object.wgsl", crate::object_wgsl()),
         ];
         for (file, source) in sources {
             for line in source.lines() {
@@ -1903,6 +2038,44 @@ mod tests {
             ..ground
         };
         assert_eq!(shallow.camera_level(xy, 7.3, WaterEffects::default(), &Sea::default(), 20.0), 20.0);
+    }
+
+    /// Made again for the ground's size (the first frame in a region) or
+    /// the sea, the water keeps the weather's maps at the size the renderer
+    /// made them: its frame was planned for them (`keep_from`).
+    #[test]
+    fn the_weather_maps_outlive_the_water_made_again() {
+        let _gpu = crate::test_gpu::lock();
+        let instance = wgpu::Instance::default();
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
+        // as the renderer starts it, then the maps snow makes
+        let mut gpu = WaterGpu::new(&device, 1, false);
+        gpu.install_trail(trail_textures(&device, SNOW_TRAIL_SIZE), SNOW_TRAIL_SIZE);
+        gpu.install_base(SnowBaseTextures::new(&device, true), SNOW_BASE_SIZE);
+        let wet = RAIN_WET_SIZE * 2;
+        gpu.install_wet(wet_textures(&device, wet), wet);
+        let ground = WaterGround {
+            region: 1,
+            origin: [-80.0; 2],
+            extent: 160.0,
+            heights: vec![[0.0, 20.0]; 4096].into(),
+            ..Default::default()
+        };
+        let settings = WaterEffects::default();
+        assert_ne!(settings.resolution(), 1);
+        gpu.prepare(&device, &queue, settings, 10.0, Vec2::ZERO, &ground, &Sea::default(), 1.0, &[], &[]);
+        assert_eq!(gpu.size, settings.resolution(), "made again");
+        assert_eq!(gpu.snow_trail_size, SNOW_TRAIL_SIZE);
+        assert_eq!(gpu.snow_trail.width(), SNOW_TRAIL_SIZE);
+        assert_eq!(gpu.snow_trail_target.width(), SNOW_TRAIL_SIZE);
+        assert_eq!(gpu.snow_base_size, SNOW_BASE_SIZE);
+        assert_eq!(gpu.snow_base.width(), SNOW_BASE_SIZE);
+        assert_eq!(gpu.snow_points.width(), SNOW_POINTS_WIDE);
+        assert_eq!(gpu.rain_wet_size, wet);
+        assert_eq!(gpu.rain_wet.width(), wet);
     }
 
     #[test]
@@ -2072,7 +2245,7 @@ fn probe(@builtin(global_invocation_id) id:vec3<u32>) {
         let sea_buffer = crate::gpu_alloc::buffer_init(&device, "sea", bytemuck::bytes_of(&sea), wgpu::BufferUsages::UNIFORM);
         let source = format!(
             "{}\n{}",
-            include_str!("shaders/water_spectrum.wgsl"),
+            crate::water_spectrum_wgsl(),
             r#"
 @group(0) @binding(0) var<storage,read_write> result:array<vec4<f32>>;
 @group(0) @binding(1) var<uniform> sea:WaterSea;

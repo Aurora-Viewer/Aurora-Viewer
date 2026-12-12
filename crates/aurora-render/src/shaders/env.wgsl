@@ -1251,11 +1251,15 @@ fn water_lod_params(q: u32) -> vec2<f32> {
 // patches of different levels meet on the same vertices (no crack) and a
 // patch changing level changes nothing on the screen (no pop). By where the
 // vertex is in the world and not by its patch, so nothing swims as the
-// camera moves. scene/water.rs `lod_morph` is the same, for its tests.
-fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec2<f32> {
+// camera moves. It also gives the cells the vertex stands in, slid part way
+// to the coarser ones (z), for the waves' shape they can show
+// (water_fx_wave_mesh). scene/water.rs `lod_morph` gives the same place, for
+// its tests; nothing on the CPU needs the cells.
+fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec3<f32> {
     let k = water_lod_params(water_fx.counts.w).y;
     var q = p;
     var c = cell;
+    var cells = cell;
     // (levels up to the coarsest's, 32 m)
     for (var i = 0; i < 9 && c < 32.5; i++) {
         let top = k * c;
@@ -1265,18 +1269,22 @@ fn water_lod_morph(p: vec2<f32>, cell: f32, z: f32) -> vec2<f32> {
         let index = round(q / c);
         let odd = index - floor(index * 0.5) * 2.0;
         q -= odd * c * m;
+        cells = c * (1.0 + m);
         c *= 2.0;
     }
-    return q;
+    return vec3<f32>(q, cells);
 }
 fn water_vertex(in: VsIn) -> WaterOut {
     let rec = records[in.instance];
     var wp = rec.model * vec4<f32>(in.pos, 1.0);
     // a waves' grid (scene/water.rs `lod_mesh`): its u.y marks it, past 999,
     // with its cells across its patch
+    var cells = 0.0;
     if (in.uv.y > 999.0) {
         let cell = length(rec.model[0].xyz) / max(in.uv.y - 1000.0, 1.0);
-        wp = vec4<f32>(water_lod_morph(wp.xy, cell, wp.z), wp.z, 1.0);
+        let morphed = water_lod_morph(wp.xy, cell, wp.z);
+        wp = vec4<f32>(morphed.xy, wp.z, 1.0);
+        cells = morphed.z;
     }
     // (on a 4 mm lattice: a vertex on the edge two patches share comes out
     // of each one's own transform a hair apart, the waves are read at the
@@ -1288,7 +1296,7 @@ fn water_vertex(in: VsIn) -> WaterOut {
     wp = vec4<f32>(round(wp.xy * 256.0) / 256.0, wp.z, 1.0);
     let still = wp.xyz;
     var wave = vec3<f32>(0.0);
-    if (water_fx_on(1u) || water_fx_on(16u)) { wave = water_fx_wave(wp.xy, wp.z); }
+    if (water_fx_on(1u) || water_fx_on(16u)) { wave = water_fx_wave_mesh(wp.xy, wp.z, cells); }
     // Huge void tiles cannot resolve waves. Fade their geometry to avoid aliasing.
     let tile = max(length(rec.model[0].xyz), length(rec.model[1].xyz));
     let geometry = 1.0 - smoothstep(70.0, 140.0, tile);
@@ -1554,16 +1562,25 @@ fn legacy_water_punctual(n: vec3<f32>, v: vec3<f32>, l: vec3<f32>, roughness: f3
 // The water line on what stands in the water, from the water's side
 // (water_pixel): a thin pale line of the sky and the sun in the water
 // climbing it, on the pixels whose scene behind the surface (`d0` at `uv`)
-// lies within about a pixel (`footprint`, m) under it. Only on steep faces
-// standing clear of the terrain under them, within the grid that knows that
-// terrain: never along a beach, nor over a deck awash.
-fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32,footprint:f32)->vec3<f32> {
+// lies within about a pixel under it. Only on steep faces standing clear of
+// the terrain under them, within the grid that knows that terrain: never
+// along a beach, nor over a deck awash.
+fn water_meniscus(color:vec3<f32>,surface:vec3<f32>,uv:vec2<f32>,d0:f32)->vec3<f32> {
     let hit=world_from_depth(uv,d0);
     let g=water_fx_uv(hit.xy);
     if(any(g<vec2<f32>(0.0)) || any(g>vec2<f32>(1.0))){return color;}
     let clearance=surface.z-hit.z;
-    let width=max(0.006,footprint*1.2);
-    if(clearance<-0.01 || clearance>width){return color;}
+    if(clearance<-0.01 || clearance>2.0){return color;}
+    // (some two and a half pixels up the face, where it stands, as it drew
+    // near the camera: by the water's own footprint, a pixel along the
+    // water, metres long seen low across it, the line stood many pixels
+    // tall and white on every far wall, post and buoy; at a pixel and a
+    // fifth up the face, it was gone near the camera, 2026-12-11. Measured
+    // on the screen, 10 cm up the face: any field of view, any zoom.)
+    let a=world_clip(hit);let b=world_clip(hit+vec3<f32>(0.0,0.0,0.1));
+    let pixels=abs(b.y/max(b.w,1e-4)-a.y/max(a.w,1e-4))*0.5*frame.screen.y/0.1;
+    let width=max(0.006,2.5/max(pixels,1e-3));
+    if(clearance>width){return color;}
     let obstacle=smoothstep(0.15,0.4,hit.z-water_fx_bed(hit.xy).x);
     if(obstacle<=0.0){return color;}
     let wall=1.0-smoothstep(0.55,0.8,abs(rain_depth_normal(uv,hit).z));
@@ -2382,7 +2399,7 @@ fn water_pixel(in: WaterOut) -> vec4<f32> {
     // seen through the surface lies just under it, at the waves' surface
     // here, ripples and all
     if(water_fx.wet.w>0.0 && d0>0.0) {
-        color=water_meniscus(color,in.world_pos,uv,d0,footprint);
+        color=water_meniscus(color,in.world_pos,uv,d0);
     }
     color = rain_dull(color, rain.w);
     // waterF.glsl: frag_color = min(vec4(1), max(color, vec4(0))). The
@@ -3484,6 +3501,7 @@ fn puddles_frozen() -> bool {
 // How hard it rains, for what water does (the wet ground, puddles, rings,
 // splashes): none in snow.
 fn rain_liquid() -> f32 {
+    if (FOLD_WATER_DRY) { return 0.0; }
     return select(frame.rain.x, 0.0, snowing());
 }
 

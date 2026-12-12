@@ -24,8 +24,20 @@
 //!   switches are not those of a set made, the frame draws with the generic
 //!   pipelines. The last [`MAX_SETS`] sets are kept: a switch that goes back
 //!   and forth (the water's reflection in and out of view) costs nothing.
+//! - **Only the world's switches have a set compiled** ([`settled`]): the
+//!   login and loading screens draw without the sun's shadows.
 //! - **Every other view keeps the generic pipelines**: the reflections, the
 //!   probes' captures, the shadows, a photo's tiles.
+//!
+//! The water's surface (scene pass B) has sets of its own ([`Folder::water`]),
+//! for the frame's switches and two more of its own ([`WaterSwitches`]): its
+//! fragment shader holds the view from under the water and the rain's rings,
+//! which most frames take neither of. Apart, so that the rain, or an eye that
+//! goes under, makes the one pipeline again and not the scene's nine, and so
+//! that a driver which refuses the one's still draws the other's. A set is
+//! compiled only while the frame draws water.
+//! `AURORA_PIPELINE_FOLD_WATER=off` or `alt` is `AURORA_PIPELINE_FOLD`'s, for
+//! the water alone.
 //!
 //! `AURORA_PIPELINE_FOLD=off` turns it off, `alt` five seconds in ten, to
 //! measure it in one session ([`Mode`]).
@@ -39,10 +51,12 @@
 
 use super::PipeDesc;
 use super::pipeline_batch::{self, Resolve as _};
+use crate::device_lost::DeviceLost;
+use parking_lot::Mutex;
 use std::cell::RefCell;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, SyncSender, TryRecvError};
 use std::thread::JoinHandle;
 use std::time::SystemTime;
 
@@ -95,6 +109,12 @@ impl Mode {
     fn from_env() -> Self {
         static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
         *MODE.get_or_init(|| Self::parse(std::env::var("AURORA_PIPELINE_FOLD").ok().as_deref()))
+    }
+
+    /// `AURORA_PIPELINE_FOLD_WATER`.
+    fn water_from_env() -> Self {
+        static MODE: std::sync::OnceLock<Mode> = std::sync::OnceLock::new();
+        *MODE.get_or_init(|| Self::parse(std::env::var("AURORA_PIPELINE_FOLD_WATER").ok().as_deref()))
     }
 
     /// Whether a frame drawn at `now` folds.
@@ -248,6 +268,54 @@ const EXTRA: [(&str, u32, bool); 10] = [
     ("FOLD_PROBES_ENABLED", more::PROBES, false),
 ];
 
+/// What the uniforms say of the water the camera sees.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct WaterWords {
+    /// `cam_up.w`: the water's height at the camera.
+    pub level: f32,
+    /// `camera_pos.z`.
+    pub eye: f32,
+    /// `rain.x`.
+    pub rain: f32,
+    /// `rain_look.w`.
+    pub rain_look_w: f32,
+}
+
+/// The water's own switches: what its surface's fragment stage is compiled
+/// without. Off, the uniforms are read.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub(super) struct WaterSwitches {
+    /// The eye is over the water, past what a wake can raise it by: no
+    /// `camera_underwater` (common.wgsl).
+    above: bool,
+    /// No rain falls on it: no `rain_liquid` (env.wgsl).
+    dry: bool,
+}
+
+/// How far over the water the eye is above it (m): `camera_underwater` reads
+/// the wakes within 0.16 m of it, and needs no margin past that. An eye that
+/// was not must rise to the second, so that one bobbing at the line does not
+/// go from a set to another at each frame.
+const WATER_ABOVE: f32 = 0.2;
+const WATER_ABOVE_AGAIN: f32 = 0.3;
+
+impl WaterSwitches {
+    /// Those of a frame with these words, where `was_above` is the last
+    /// one's `above`.
+    fn of(words: &WaterWords, was_above: bool) -> Self {
+        let over = words.eye - words.level;
+        let line = if was_above { WATER_ABOVE } else { WATER_ABOVE_AGAIN };
+        Self {
+            above: over.is_finite() && over > line,
+            // (env.wgsl `snowing`)
+            dry: words.rain <= 0.0 || (words.rain.is_finite() && words.rain_look_w > 0.25),
+        }
+    }
+}
+
+/// The constants of [`WaterSwitches`], off in the scene's sets.
+const WATER: [(&str, fn(&WaterSwitches) -> bool); 2] = [("FOLD_WATER_ABOVE", |w| w.above), ("FOLD_WATER_DRY", |w| w.dry)];
+
 /// The values of [`EXTRA`] for a frame with these words, none where the
 /// value cannot be folded: the group is then read from the uniforms.
 fn extra_values(words: &Words) -> [Option<u32>; EXTRA.len()] {
@@ -296,6 +364,9 @@ pub(super) struct Switches {
     /// the same image from less code: a set of its own, so that
     /// `AURORA_SHADER_PRUNE=alt` measures the two in one session.
     pruned: bool,
+    /// The water's, in its sets: none in the scene's, which are never taken
+    /// for one of them.
+    water: Option<WaterSwitches>,
 }
 
 impl Switches {
@@ -335,6 +406,7 @@ impl Switches {
             more,
             extra,
             pruned: false,
+            water: None,
         })
     }
 
@@ -342,6 +414,14 @@ impl Switches {
     /// module or the generic one.
     fn pruned(self, pruned: bool) -> Self {
         Self { pruned, ..self }
+    }
+
+    /// These switches, for a set of the water's.
+    fn with_water(self, water: WaterSwitches) -> Self {
+        Self {
+            water: Some(water),
+            ..self
+        }
     }
 
     /// The pipeline constants of a fragment stage folded for these.
@@ -360,6 +440,8 @@ impl Switches {
                 .zip(self.extra)
                 .map(|((name, _, float), bits)| (*name, if *float { f64::from(f32::from_bits(bits)) } else { f64::from(bits) })),
         );
+        let water = self.water.unwrap_or_default();
+        constants.extend(WATER.iter().map(|(name, on)| (*name, f64::from(u8::from(on(&water))))));
         constants
     }
 }
@@ -387,20 +469,34 @@ struct Source {
     desc: pipeline_batch::Owned,
 }
 
+impl Source {
+    fn new(module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, d: PipeDesc<'_>) -> Self {
+        Self {
+            module: module.clone(),
+            layout: layout.clone(),
+            desc: pipeline_batch::Owned::new(d),
+        }
+    }
+}
+
 /// Takes the description of each pipeline to fold as `make_pipelines`
 /// writes it.
 #[derive(Default)]
 pub(super) struct Recorder {
     sources: RefCell<[Option<Source>; SLOTS]>,
+    /// The water's: its surface's, then the one that clamps its depth
+    /// itself where the device cannot.
+    water: RefCell<Vec<Source>>,
 }
 
 impl Recorder {
     pub(super) fn note(&self, slot: Slot, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, d: PipeDesc<'_>) {
-        self.sources.borrow_mut()[slot as usize] = Some(Source {
-            module: module.clone(),
-            layout: layout.clone(),
-            desc: pipeline_batch::Owned::new(d),
-        });
+        self.sources.borrow_mut()[slot as usize] = Some(Source::new(module, layout, d));
+    }
+
+    /// One of the water's, in the order of a [`WaterSet`]'s.
+    pub(super) fn note_water(&self, module: &wgpu::ShaderModule, layout: &wgpu::PipelineLayout, d: PipeDesc<'_>) {
+        self.water.borrow_mut().push(Source::new(module, layout, d));
     }
 
     /// The folding of a `Pipelines` made from a module that is `foldable`
@@ -409,16 +505,21 @@ impl Recorder {
     /// own fragment modules (none: the pruning is off).
     pub(super) fn finish(self, foldable: bool, read: Option<Arc<naga::Module>>) -> Folder {
         let sources: Vec<Source> = self.sources.into_inner().into_iter().flatten().collect();
-        let sources = <[Source; SLOTS]>::try_from(sources).ok().filter(|_| foldable);
-        if sources.is_none() {
+        let water = self.water.into_inner();
+        let whole = foldable && sources.len() == SLOTS && !water.is_empty();
+        if !whole {
             // (the tests fail on it; at run time the generic pipelines draw)
             log::warn!("pipeline fold: the scene's module or a pipeline to fold is missing, nothing is folded");
         }
         Folder {
-            sources: sources.map(Arc::new),
+            sources: whole.then(|| Arc::from(sources)),
+            water_sources: whole.then(|| Arc::from(water)),
             read,
             fold: Fold::default(),
+            water: Fold::default(),
+            above: false,
             mode: Mode::from_env(),
+            water_mode: Mode::water_from_env(),
             more: More::from_env(),
             prune: crate::shader_prune::Mode::from_env(),
         }
@@ -437,6 +538,44 @@ pub(super) struct Set {
     pub blend_once: [wgpu::RenderPipeline; 2],
 }
 
+impl Set {
+    fn new(made: Vec<wgpu::RenderPipeline>) -> Option<Self> {
+        let [sky, terrain, terrain_pbr, opaque, opaque_2s, mask, mask_2s, once, once_2s] =
+            <[wgpu::RenderPipeline; SLOTS]>::try_from(made).ok()?;
+        Some(Self {
+            sky,
+            terrain,
+            terrain_pbr,
+            opaque,
+            opaque_2s,
+            mask,
+            mask_2s,
+            blend_once: [once, once_2s],
+        })
+    }
+}
+
+/// The water's folded pipelines for one combination of switches.
+pub(super) struct WaterSet {
+    /// The surface's.
+    pub water: wgpu::RenderPipeline,
+    /// The one that clamps its depth itself, on a device that cannot.
+    pub unclipped: Option<wgpu::RenderPipeline>,
+}
+
+impl WaterSet {
+    fn new(made: Vec<wgpu::RenderPipeline>) -> Option<Self> {
+        let mut made = made.into_iter();
+        Some(Self {
+            water: made.next()?,
+            unclipped: made.next(),
+        })
+    }
+}
+
+/// The labels of the water's pipelines (`make_pipelines`).
+pub(super) const WATER_LABELS: [&str; 2] = ["water", "portable water depth clamp"];
+
 /// What ends the label of a folded pipeline (`Batch::add_folded`): an
 /// error wgpu reports for one names it apart from its generic pipeline
 /// ([`note_gpu_error`]).
@@ -447,18 +586,102 @@ pub(super) fn folded_label(label: &str) -> String {
     format!("{label}{LABEL_MARK}")
 }
 
-/// The folding is off for the rest of the session, in every renderer of
-/// the process: a set was refused or its worker could not start
-/// ([`Folder::frame`]), or a frame was rejected for a folded pipeline
-/// ([`note_gpu_error`]). A driver that could not compile one set fails the
-/// next ones too: on an M3 (2026-12-09) each change of graphics preset
-/// made new pipelines and a new folding, and Apple's compiler crashed
-/// again for each (26 crash reports in one session).
-static SESSION_REFUSED: AtomicBool = AtomicBool::new(false);
+/// The scene's folding is off for the rest of the session, in every renderer
+/// of the process: [`MAX_REFUSED`] of its sets were refused, or a worker
+/// could not start ([`Folder::frame`]), or a frame was rejected for one of
+/// its pipelines ([`note_gpu_error`]).
+static SCENE_REFUSED: AtomicBool = AtomicBool::new(false);
 
-fn refuse_for_session(why: &str) {
-    if !SESSION_REFUSED.swap(true, Ordering::Relaxed) {
-        log::warn!("pipeline fold: off for the rest of the session ({why}), the generic pipelines draw");
+/// The water's, for the same reasons ([`MAX_WATER_REFUSED`],
+/// [`Folder::frame_water`]). Apart: a compiler that refuses the one's sets
+/// takes the other's (an M5, in the demo without the sun's shadows: every
+/// water set, and none of the scene's), and either alone is worth keeping.
+static WATER_REFUSED: AtomicBool = AtomicBool::new(false);
+
+/// What the workers of every renderer of the process compile and were
+/// refused.
+static SESSION: Mutex<Session> = Mutex::new(Session::new());
+
+/// The scene's sets refused before its folding is off for the session. Apple's compiler
+/// crashes on some sets and takes the others: on an M5 (macOS 27.2), it
+/// refuses those without the sun's shadows, and the ones with them draw the
+/// world a tenth faster. But each refusal is a crash of that compiler, and
+/// a change of graphics preset makes new pipelines and a new folding (26
+/// crash reports in one session on an M3, 2026-12-09): a set refused once
+/// is not compiled again, and a second one is the last.
+const MAX_REFUSED: usize = 2;
+
+/// The water's: its sets differ by little.
+const MAX_WATER_REFUSED: usize = 1;
+
+/// The sets compiled in this session, by their switches. The pipelines made
+/// again (other shader paths, another graphics preset) do not bring back a
+/// set that was refused: Apple's compiler refused it there too. And they do
+/// not wait for the worker of the ones before them, so it is the worker that
+/// says what came of its set.
+///
+/// They compile one at a time, the scene's and the water's alike: where
+/// Apple's compiler dies on a pipeline, every pipeline it was compiling for
+/// the process fails with it, and two sets at once would each be blamed for
+/// the other's.
+struct Session {
+    refused: Vec<Switches>,
+    compiling: Option<Switches>,
+}
+
+impl Session {
+    const fn new() -> Self {
+        Self {
+            refused: Vec::new(),
+            compiling: None,
+        }
+    }
+
+    /// Whether the set of `switches` may be compiled now.
+    fn allows(&self, switches: Switches) -> bool {
+        self.compiling.is_none() && !self.over(switches) && !self.refused.contains(&switches)
+    }
+
+    /// Whether the folding is off for sets of the kind of `switches`' own:
+    /// the scene's and the water's refusals are counted apart.
+    fn over(&self, switches: Switches) -> bool {
+        let water = switches.water.is_some();
+        let refused = self.refused.iter().filter(|s| s.water.is_some() == water).count();
+        refused >= if water { MAX_WATER_REFUSED } else { MAX_REFUSED }
+    }
+
+    fn begin(&mut self, switches: Switches) {
+        self.compiling = Some(switches);
+    }
+
+    /// The set of `switches` is made, or `refused`; whether the folding of
+    /// its kind ends there.
+    fn end(&mut self, switches: Switches, refused: bool) -> bool {
+        self.compiling = None;
+        if refused {
+            self.refused.push(switches);
+        }
+        self.over(switches)
+    }
+}
+
+/// Whether a frame may have a set compiled. `remade`: the pipelines are
+/// being made again, and the folding with them. `paused` and
+/// `shadows_to_come` (`FrameParams`): the frame's sun shadows are off where
+/// the scene's are on, a set no scene would be drawn with.
+pub(super) fn settled(remade: bool, paused: bool, shadows_to_come: bool) -> bool {
+    !remade && !paused && !shadows_to_come
+}
+
+fn refuse_scene_for_session(why: &str) {
+    if !SCENE_REFUSED.swap(true, Ordering::Relaxed) {
+        log::warn!("pipeline fold: the scene's off for the rest of the session ({why}), its generic pipelines draw");
+    }
+}
+
+fn refuse_water_for_session(why: &str) {
+    if !WATER_REFUSED.swap(true, Ordering::Relaxed) {
+        log::warn!("pipeline fold: the water's off for the rest of the session ({why}), its generic pipeline draws");
     }
 }
 
@@ -469,16 +692,21 @@ fn refuse_for_session(why: &str) {
 /// once a frame, the screen black: an M3 before the check caught the
 /// internal errors). The frame after it draws with the generic pipelines.
 pub(crate) fn note_gpu_error(text: &str) {
-    if folded_pipeline_rejected(text) {
-        refuse_for_session("a frame was rejected for a folded pipeline");
+    let why = "a frame was rejected for a folded pipeline";
+    match rejected_pipeline(text) {
+        Some(label) if WATER_LABELS.contains(&label) => refuse_water_for_session(why),
+        Some(_) => refuse_scene_for_session(why),
+        None => {}
     }
 }
 
-/// Whether wgpu rejected a frame for an invalid folded pipeline.
-fn folded_pipeline_rejected(text: &str) -> bool {
-    let invalid = format!("{LABEL_MARK}' label is invalid");
-    text.lines()
-        .any(|l| l.contains("RenderPipeline with '") && l.trim_end().ends_with(&invalid))
+/// The folded pipeline wgpu rejected a frame for, by the label of its
+/// generic one.
+fn rejected_pipeline(text: &str) -> Option<&str> {
+    text.lines().find_map(|l| {
+        let (_, label) = l.split_once("RenderPipeline with '")?;
+        label.trim_end().strip_suffix("' label is invalid")?.strip_suffix(LABEL_MARK)
+    })
 }
 
 /// `AURORA_PIPELINE_FOLD_BREAK`: every set's opaque pipeline made with a
@@ -492,6 +720,10 @@ enum Break {
     /// `accepted`: the set is drawn anyway, as before the check caught
     /// Metal's failures: the safety net ([`note_gpu_error`]) turns it off.
     Accepted,
+    /// `water`: the water's sets alone are refused.
+    Water,
+    /// `all`: the water's and the scene's.
+    All,
 }
 
 impl Break {
@@ -499,8 +731,20 @@ impl Break {
         match value.map(str::trim) {
             Some("refused") => Self::Refused,
             Some("accepted") => Self::Accepted,
+            Some("water") => Self::Water,
+            Some("all") => Self::All,
             _ => Self::None,
         }
+    }
+
+    /// Whether the scene's sets are broken.
+    fn scene(self) -> bool {
+        matches!(self, Self::Refused | Self::Accepted | Self::All)
+    }
+
+    /// Whether the water's are.
+    fn water(self) -> bool {
+        matches!(self, Self::Water | Self::All)
     }
 
     fn from_env() -> Self {
@@ -509,52 +753,53 @@ impl Break {
     }
 }
 
-/// On a worker: the set of `switches`, or none when the device refused one
-/// of its pipelines (a validation, memory or internal error: Metal's
-/// compiler failing is an internal one, `gpu_alloc::scoped_error`).
+/// On a worker: the pipelines of `sources` folded for `switches`, or none
+/// when the device refused one of them (a validation, memory or internal
+/// error: Metal's compiler failing is an internal one,
+/// `gpu_alloc::scoped_error`).
 /// `read`: the scene's module, to make the set's fragment module from.
-fn compile(device: &wgpu::Device, sources: &[Source; SLOTS], read: Option<&naga::Module>, switches: Switches) -> Option<Set> {
+/// `broken`: which of them is made to be refused ([`Break`]).
+fn compile(
+    device: &wgpu::Device,
+    what: &str,
+    sources: &[Source],
+    read: Option<&naga::Module>,
+    switches: Switches,
+    broken: Option<usize>,
+) -> Option<Vec<wgpu::RenderPipeline>> {
     let constants = switches.constants();
-    let broken = Break::from_env();
     let (made, error) = crate::gpu_alloc::scoped_error(device, || {
         // the fragment stages' module, for the set's constants and no
         // others; none: the generic module
         let fragment = read
             .filter(|_| switches.pruned)
-            .and_then(|read| crate::shader_prune::folded_module(device, "scene folded", read, &constants));
+            .and_then(|read| crate::shader_prune::folded_module(device, &format!("{what} folded"), read, &constants));
         let batch = pipeline_batch::Batch::default();
-        let slots: [pipeline_batch::Slot; SLOTS] = std::array::from_fn(|i| {
-            let s = &sources[i];
-            let without;
-            let desc = if broken != Break::None && i == Slot::Opaque as usize {
-                without = s.desc.without_fragment_entry();
-                &without
-            } else {
-                &s.desc
-            };
-            batch.add_folded(&s.module, fragment.as_ref(), &s.layout, desc, &constants)
-        });
+        let slots: Vec<pipeline_batch::Slot> = sources
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                let without;
+                let desc = if broken == Some(i) {
+                    without = s.desc.without_fragment_entry();
+                    &without
+                } else {
+                    &s.desc
+                };
+                batch.add_folded(&s.module, fragment.as_ref(), &s.layout, desc, &constants)
+            })
+            .collect();
         let mut done = batch.run(device);
-        slots.resolve(&mut done)
+        slots.into_iter().map(|slot| slot.resolve(&mut done)).collect()
     });
     if let Some(error) = error {
-        if broken != Break::Accepted {
-            log::warn!("pipeline fold: a folded pipeline was refused, the generic ones draw: {error}");
+        if Break::from_env() != Break::Accepted {
+            log::warn!("pipeline fold: a folded pipeline was refused (the {what}), the generic ones draw: {error}");
             return None;
         }
         log::warn!("pipeline fold: a refused set drawn anyway (AURORA_PIPELINE_FOLD_BREAK=accepted): {error}");
     }
-    let [sky, terrain, terrain_pbr, opaque, opaque_2s, mask, mask_2s, once, once_2s] = made;
-    Some(Set {
-        sky,
-        terrain,
-        terrain_pbr,
-        opaque,
-        opaque_2s,
-        mask,
-        mask_2s,
-        blend_once: [once, once_2s],
-    })
+    Some(made)
 }
 
 /// Which set a frame draws with, and when one is compiled. `P` is a
@@ -566,8 +811,8 @@ pub(super) struct Fold<P> {
     pending: Option<(Switches, Receiver<Option<P>>)>,
     /// The switches of the last frame, and for how many frames in a row.
     held: Option<(Switches, u32)>,
-    /// A set was refused, or its worker could not start: nothing more is
-    /// compiled for these pipelines.
+    /// A set's worker failed, or the folding is off for the session:
+    /// nothing more is compiled for these pipelines.
     refused: bool,
 }
 
@@ -649,8 +894,10 @@ impl<P> Fold<P> {
                 log::info!("pipeline fold: a set made for the frame's switches ({} kept)", self.made.len());
                 self.pending = None;
             }
-            // (refused, said by the worker; or the worker is gone)
-            Ok(None) | Err(TryRecvError::Disconnected) => {
+            // (refused, said by the worker: [`SESSION`] keeps it)
+            Ok(None) => self.pending = None,
+            // (the worker is gone)
+            Err(TryRecvError::Disconnected) => {
                 self.refused = true;
                 self.pending = None;
             }
@@ -668,11 +915,17 @@ impl<P> Fold<P> {
 /// settings change, a shader reload), its sets with it.
 pub(super) struct Folder {
     /// None: nothing is folded (`Recorder::finish`).
-    sources: Option<Arc<[Source; SLOTS]>>,
+    sources: Option<Arc<[Source]>>,
+    water_sources: Option<Arc<[Source]>>,
     /// The scene's module read, for the sets' own fragment modules.
     read: Option<Arc<naga::Module>>,
     fold: Fold<Set>,
+    water: Fold<WaterSet>,
+    /// The last frame's [`WaterSwitches::above`].
+    above: bool,
     mode: Mode,
+    /// The water's, on top of `mode`.
+    water_mode: Mode,
     more: More,
     prune: crate::shader_prune::Mode,
 }
@@ -680,23 +933,24 @@ pub(super) struct Folder {
 impl Folder {
     /// The set the frame of `words` draws with (none: the generic
     /// pipelines). A worker it starts joins `workers`, which the renderer
-    /// waits for before it closes; none is started unless `settled`: the
-    /// pipelines are being made again, and this folding with them. None
-    /// once the folding is off for the session ([`SESSION_REFUSED`]).
+    /// waits for before it closes; none is started unless `settled`
+    /// ([`settled`]), nor for a set refused ([`Session`]). None once the
+    /// folding is off for the session ([`SCENE_REFUSED`]).
     pub(super) fn frame(
         &mut self,
         device: &wgpu::Device,
+        lost: &DeviceLost,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
     ) -> Option<Arc<Set>> {
-        if SESSION_REFUSED.load(Ordering::Relaxed) {
+        if SCENE_REFUSED.load(Ordering::Relaxed) {
             self.fold.refuse();
             return None;
         }
-        let drawn = self.frame_folding(device, workers, words, settled);
+        let drawn = self.frame_folding(device, lost, workers, words, settled);
         if self.fold.refused {
-            refuse_for_session("a set was refused");
+            refuse_scene_for_session("a set's worker failed");
             return None;
         }
         drawn
@@ -705,53 +959,193 @@ impl Folder {
     fn frame_folding(
         &mut self,
         device: &wgpu::Device,
+        lost: &DeviceLost,
         workers: &mut Vec<JoinHandle<()>>,
         words: &Words,
         settled: bool,
     ) -> Option<Arc<Set>> {
         let sources = self.sources.as_ref()?;
-        let clock = SystemTime::now();
-        let even = even_five(clock);
-        let folds = self.mode.folds(clock) && self.prune.folds(even);
-        let pruned = self.read.is_some() && self.prune.sets(even);
-        let now = Switches::of(words, self.more.groups(clock))
-            .filter(|_| folds)
-            .map(|s| s.pruned(pruned));
-        if !settled {
+        let now = self.switches(words, SystemTime::now());
+        if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
             return self.fold.frame_idle(now);
         }
         let read = &self.read;
         self.fold.frame(now, |switches| {
-            let (done, worker) = start(device, sources, read.clone(), switches)?;
+            let job = Job {
+                what: "scene",
+                sources,
+                broken: Break::from_env().scene().then_some(Slot::Opaque as usize),
+            };
+            let (done, worker) = start(device, lost, job, read.clone(), switches, Set::new)?;
             workers.retain(|w| !w.is_finished());
             workers.push(worker);
             Some(done)
         })
     }
+
+    /// The set the water of the frame of `words` is drawn with, as
+    /// [`Self::frame`]; `water` is none on a frame that draws none of it.
+    pub(super) fn frame_water(
+        &mut self,
+        device: &wgpu::Device,
+        lost: &DeviceLost,
+        workers: &mut Vec<JoinHandle<()>>,
+        words: &Words,
+        water: Option<&WaterWords>,
+        settled: bool,
+    ) -> Option<Arc<WaterSet>> {
+        if WATER_REFUSED.load(Ordering::Relaxed) {
+            self.water.refuse();
+            return None;
+        }
+        let drawn = self.frame_water_folding(device, lost, workers, words, water, settled);
+        if self.water.refused {
+            refuse_water_for_session("a set's worker failed");
+            return None;
+        }
+        drawn
+    }
+
+    fn frame_water_folding(
+        &mut self,
+        device: &wgpu::Device,
+        lost: &DeviceLost,
+        workers: &mut Vec<JoinHandle<()>>,
+        words: &Words,
+        water: Option<&WaterWords>,
+        settled: bool,
+    ) -> Option<Arc<WaterSet>> {
+        let clock = SystemTime::now();
+        let water = water.map(|water| WaterSwitches::of(water, self.above));
+        self.above = water.is_some_and(|water| water.above);
+        let now = water
+            .filter(|_| self.water_mode.folds(clock))
+            .and_then(|water| Some(self.switches(words, clock)?.with_water(water)));
+        let sources = self.water_sources.as_ref()?;
+        if !settled || now.is_some_and(|s| !SESSION.lock().allows(s)) {
+            return self.water.frame_idle(now);
+        }
+        let read = &self.read;
+        self.water.frame(now, |switches| {
+            let job = Job {
+                what: "water",
+                sources,
+                broken: Break::from_env().water().then_some(0),
+            };
+            let (done, worker) = start(device, lost, job, read.clone(), switches, WaterSet::new)?;
+            workers.retain(|w| !w.is_finished());
+            workers.push(worker);
+            Some(done)
+        })
+    }
+
+    /// The switches of the frame of `words`, drawn at `clock`; none: it is
+    /// not folded.
+    fn switches(&self, words: &Words, clock: SystemTime) -> Option<Switches> {
+        let even = even_five(clock);
+        let folds = self.mode.folds(clock) && self.prune.folds(even);
+        let pruned = self.read.is_some() && self.prune.sets(even);
+        Switches::of(words, self.more.groups(clock))
+            .filter(|_| folds)
+            .map(|s| s.pruned(pruned))
+    }
+}
+
+/// What a worker compiles sets of.
+struct Job<'a> {
+    /// The scene or the water, for the log.
+    what: &'static str,
+    sources: &'a Arc<[Source]>,
+    /// The source made to be refused ([`Break`]).
+    broken: Option<usize>,
 }
 
 /// Starts the compiling of the set of `switches` on a thread of its own,
 /// which hands the pipelines to [`pipeline_batch`]'s workers.
-fn start(
+/// `set` makes the set of them.
+fn start<P: Send + 'static>(
     device: &wgpu::Device,
-    sources: &Arc<[Source; SLOTS]>,
+    lost: &DeviceLost,
+    job: Job<'_>,
     read: Option<Arc<naga::Module>>,
     switches: Switches,
-) -> Option<(Receiver<Option<Set>>, JoinHandle<()>)> {
-    let (tx, done) = std::sync::mpsc::sync_channel(1);
-    let (device, sources) = (device.clone(), sources.clone());
+    set: fn(Vec<wgpu::RenderPipeline>) -> Option<P>,
+) -> Option<(Receiver<Option<P>>, JoinHandle<()>)> {
+    let (device, lost) = (device.clone(), lost.clone());
+    let (what, sources, broken) = (job.what, job.sources.clone(), job.broken);
     // this renderer's cache, as `start_pipeline_build` takes it
     let cache = crate::pipeline_cache::capture(&device);
+    start_worker(
+        &SESSION,
+        switches,
+        move || lost.get(),
+        move || {
+            let _cache = crate::pipeline_cache::enter(&cache);
+            compile(&device, what, &sources, read.as_deref(), switches, broken).and_then(set)
+        },
+    )
+}
+
+/// Runs `make`, which makes the set of `switches`, on a thread of its own,
+/// and tells `session` what came of it. `lost`: whether the device is.
+fn start_worker<P: Send + 'static>(
+    session: &'static Mutex<Session>,
+    switches: Switches,
+    lost: impl Fn() -> bool + Send + 'static,
+    make: impl FnOnce() -> Option<P> + Send + 'static,
+) -> Option<(Receiver<Option<P>>, JoinHandle<()>)> {
+    let (tx, done) = std::sync::mpsc::sync_channel(1);
+    session.lock().begin(switches);
+    let underway = Underway {
+        session,
+        switches,
+        lost,
+        running: false,
+        made: None,
+        done: tx,
+    };
     std::thread::Builder::new()
         .name("aurora-pipeline-fold".into())
-        .spawn(move || {
-            let _cache = crate::pipeline_cache::enter(&cache);
-            // (refused when the pipelines were made again meanwhile: dropped)
-            let _ = tx.send(compile(&device, &sources, read.as_deref(), switches));
-        })
+        .spawn(move || underway.run(make))
         .inspect_err(|e| log::warn!("pipeline fold: cannot start the worker, the generic pipelines draw: {e}"))
         .ok()
         .map(|worker| (done, worker))
+}
+
+/// A set being made. Dropped with its worker, however that ends, it tells
+/// the session and the folding what came of it: a worker that panicked
+/// (naga can, #5810) and said nothing would hold every later set back.
+struct Underway<P, L: Fn() -> bool> {
+    session: &'static Mutex<Session>,
+    switches: Switches,
+    lost: L,
+    /// The worker started.
+    running: bool,
+    made: Option<P>,
+    done: SyncSender<Option<P>>,
+}
+
+impl<P, L: Fn() -> bool> Underway<P, L> {
+    fn run(mut self, make: impl FnOnce() -> Option<P>) {
+        self.running = true;
+        self.made = make();
+    }
+}
+
+impl<P, L: Fn() -> bool> Drop for Underway<P, L> {
+    fn drop(&mut self) {
+        // (a lost device refuses them all, and the one after it may not)
+        let refused = self.running && self.made.is_none() && !(self.lost)();
+        if self.session.lock().end(self.switches, refused) {
+            if self.switches.water.is_some() {
+                refuse_water_for_session("a set was refused");
+            } else {
+                refuse_scene_for_session("a second set was refused");
+            }
+        }
+        // (the pipelines made again meanwhile: dropped)
+        let _ = self.done.send(self.made.take());
+    }
 }
 
 #[cfg(test)]
@@ -842,7 +1236,7 @@ mod tests {
         assert_eq!(value("FOLD_MISC_Y"), 1.0);
         assert_eq!(value("FOLD_SOFT_X"), 1.0);
         assert_eq!(value("FOLD_WATER_AIR_X"), 1.0);
-        assert_eq!(constants.len(), 3 + FLOATS.len() + EXTRA.len());
+        assert_eq!(constants.len(), 3 + FLOATS.len() + EXTRA.len() + WATER.len());
         // the other switches: words whole, floats by their value
         assert_eq!(value("FOLD_MORE"), f64::from(more::ALL));
         assert_eq!(value("FOLD_LIGHT_MODE_Y"), 0.0);
@@ -863,6 +1257,198 @@ mod tests {
         .expect("folds")
         .constants();
         assert_eq!(high[1], ("FOLD_LIGHT_MODE_W", 4_294_967_295.0));
+    }
+
+    /// Dry weather, the eye two metres over the water.
+    fn water_words() -> WaterWords {
+        WaterWords {
+            level: 20.0,
+            eye: 22.0,
+            rain: 0.0,
+            rain_look_w: 0.0,
+        }
+    }
+
+    #[test]
+    fn the_water_is_folded_dry_only_where_no_rain_falls_on_it() {
+        let dry = |w: WaterWords| WaterSwitches::of(&w, true).dry;
+        assert!(dry(water_words()));
+        assert!(!dry(WaterWords {
+            rain: 0.01,
+            ..water_words()
+        }));
+        // what falls is snow: it wets nothing (env.wgsl `rain_liquid`)
+        let snow = WaterWords {
+            rain: 1.0,
+            rain_look_w: 0.5,
+            ..water_words()
+        };
+        assert!(dry(snow));
+        assert!(!dry(WaterWords { rain_look_w: 0.25, ..snow }));
+        // what is no number is left to the uniforms
+        assert!(!dry(WaterWords {
+            rain: f32::NAN,
+            ..water_words()
+        }));
+        assert!(!dry(WaterWords {
+            rain_look_w: f32::NAN,
+            ..snow
+        }));
+    }
+
+    #[test]
+    fn the_water_is_folded_seen_from_above_only_past_what_a_wake_raises() {
+        let above = |eye: f32| WaterSwitches::of(&WaterWords { eye, ..water_words() }, true).above;
+        assert!(above(22.0) && above(4000.0));
+        // under the water
+        assert!(!above(19.0) && !above(-5.0));
+        // within the wakes' reach of it, either side: the shader reads them
+        // (common.wgsl `camera_underwater`, 0.16 m)
+        assert!(!above(20.0) && !above(20.1) && !above(20.16) && !above(19.9));
+        assert!(!above(f32::NAN) && !above(f32::INFINITY));
+        let level = |level: f32| WaterSwitches::of(&WaterWords { level, ..water_words() }, true).above;
+        assert!(!level(f32::NAN) && !level(f32::NEG_INFINITY));
+    }
+
+    /// An eye that goes up and down across the line a few centimetres at a
+    /// time changes sets once, not at each frame.
+    #[test]
+    fn an_eye_bobbing_at_the_water_s_line_keeps_its_set() {
+        let mut above = true;
+        let mut changes = 0;
+        for frame in 0..600 {
+            let eye = 20.2 + 0.05 * (frame as f32 * 0.5).sin();
+            let now = WaterSwitches::of(&WaterWords { eye, ..water_words() }, above).above;
+            changes += u32::from(now != above);
+            above = now;
+            // over the line it must be, never under it
+            assert!(!above || eye - 20.0 > WATER_ABOVE);
+        }
+        assert_eq!(changes, 1);
+        assert!(!above);
+        assert!(WaterSwitches::of(&water_words(), above).above, "well over it again");
+    }
+
+    /// The frame the eye goes under, or the rain starts, is already drawn
+    /// by the generic pipeline, and back by the set kept.
+    #[test]
+    fn a_frame_that_needs_the_code_left_out_never_draws_without_it() {
+        let set = |w: WaterWords| of(&words()).expect("folds").with_water(WaterSwitches::of(&w, true));
+        let dry = water_words();
+        let mut fold = Fold::<u32>::default();
+        for _ in 0..HOLD_FRAMES {
+            fold.frame(Some(set(dry)), |_| made(1));
+        }
+        assert_eq!(fold.frame(Some(set(dry)), |_| panic!("made")).as_deref(), Some(&1));
+        for wet in [
+            WaterWords { eye: 20.1, ..dry },
+            WaterWords { eye: 18.0, ..dry },
+            WaterWords { rain: 0.01, ..dry },
+        ] {
+            assert!(fold.frame(Some(set(wet)), |_| panic!("not held")).is_none(), "{wet:?}");
+            assert_eq!(fold.frame(Some(set(dry)), |_| panic!("kept")).as_deref(), Some(&1));
+        }
+        assert_eq!(fold.sets(), 1);
+    }
+
+    /// Never side by side, whichever they are: the refusal of one names it.
+    #[test]
+    fn sets_compile_one_at_a_time() {
+        let scene = switches(1);
+        let water = scene.with_water(WaterSwitches::default());
+        // (the scene's and the water's are never one, whatever its switches)
+        assert_ne!(scene, water);
+        for (first, then) in [(scene, water), (water, scene)] {
+            let mut session = Session::new();
+            assert!(session.allows(first));
+            session.begin(first);
+            assert!(!session.allows(then));
+            session.end(first, true);
+            assert!(session.allows(then), "once it is through");
+            assert!(!session.allows(first), "refused");
+        }
+    }
+
+    /// Two of the scene's end the scene's folding alone: a water set that
+    /// works still draws, and others are made.
+    #[test]
+    fn the_scene_s_refusals_leave_the_water_its_folding() {
+        let mut session = Session::new();
+        for (set, last) in [(switches(1), false), (switches(2), true)] {
+            session.begin(set);
+            assert_eq!(session.end(set, true), last);
+        }
+        assert!(!session.allows(switches(3)));
+        for scene in [1, 3] {
+            let water = switches(scene).with_water(WaterSwitches::default());
+            assert!(session.allows(water));
+            session.begin(water);
+            assert!(!session.end(water, false), "the water's goes on");
+        }
+    }
+
+    /// One of the water's ends the water's alone: the scene keeps its
+    /// second try.
+    #[test]
+    fn the_water_s_refusal_leaves_the_scene_its_second_try() {
+        let mut session = Session::new();
+        let water = switches(1).with_water(WaterSwitches::default());
+        session.begin(water);
+        assert!(session.end(water, true), "the water's only one");
+        assert!(!session.allows(switches(2).with_water(WaterSwitches::default())));
+        for (set, last) in [(switches(1), false), (switches(2), true)] {
+            assert!(session.allows(set));
+            session.begin(set);
+            assert_eq!(session.end(set, true), last);
+        }
+        assert!(!session.allows(switches(3)));
+    }
+
+    #[test]
+    fn the_water_s_switches_are_the_water_s_alone() {
+        let scene = of(&words()).expect("folds");
+        let water = scene.with_water(WaterSwitches::of(&water_words(), true));
+        assert_ne!(scene, water);
+        for (switches, value) in [(scene, 0.0), (water, 1.0)] {
+            let constants = switches.constants();
+            for name in ["FOLD_WATER_ABOVE", "FOLD_WATER_DRY"] {
+                assert!(constants.contains(&(name, value)), "{name}");
+            }
+        }
+        // the rest is the frame's, as the scene's sets have it
+        let rest = |s: Switches| -> Vec<_> {
+            s.constants()
+                .into_iter()
+                .filter(|(name, _)| !name.starts_with("FOLD_WATER_ABOVE") && !name.starts_with("FOLD_WATER_DRY"))
+                .collect()
+        };
+        assert_eq!(rest(scene), rest(water));
+    }
+
+    /// The water's own fragment module, for a dry day seen from above: no
+    /// code of the rain's rings nor of the view from under the water is left
+    /// in it, and a set with neither switch keeps both.
+    #[test]
+    fn the_water_s_set_leaves_out_the_rain_and_the_view_from_below() {
+        use crate::shader_prune::{functions_of, prune, prune_given};
+        let source = super::super::scene_shader_source(wgpu::Features::empty(), super::super::ShaderPaths::ALL);
+        let mut generic = naga::front::wgsl::parse_str(&source).unwrap_or_else(|e| panic!("{}", e.emit_to_string(&source)));
+        prune(&mut generic);
+        let left = |water: WaterSwitches| {
+            let constants = of(&words()).expect("folds").with_water(water).constants();
+            let mut module = generic.clone();
+            prune_given(&mut module, &constants);
+            functions_of(&module, naga::ShaderStage::Fragment, "fs_water", &constants)
+        };
+        const RAIN: &str = "rain_water_churn";
+        const BELOW: &str = "water_underside";
+        let both = left(WaterSwitches { above: true, dry: true });
+        assert!(!both.iter().any(|f| f == RAIN || f == BELOW), "{both:?}");
+        let neither = left(WaterSwitches::default());
+        assert!(
+            neither.iter().any(|f| f == RAIN) && neither.iter().any(|f| f == BELOW),
+            "{neither:?}"
+        );
     }
 
     #[test]
@@ -1224,35 +1810,143 @@ mod tests {
         }
     }
 
+    /// A set the device refused, arriving at once.
+    fn refused() -> Option<Receiver<Option<u32>>> {
+        let (tx, rx) = sync_channel(1);
+        tx.send(None).expect("room for one");
+        Some(rx)
+    }
+
     #[test]
-    fn a_refused_set_stops_the_folding() {
-        // the device refused a pipeline
+    fn a_refused_set_leaves_the_folding_to_the_others() {
         let mut fold = Fold::<u32>::default();
-        let a = switches(1);
-        let refused = || {
-            let (tx, rx) = sync_channel(1);
-            tx.send(None).expect("room for one");
-            Some(rx)
-        };
+        let (a, b) = (switches(1), switches(2));
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| refused()).is_none());
         }
-        for _ in 0..3 * HOLD_FRAMES {
-            assert!(fold.frame(Some(a), |_| panic!("refused once")).is_none());
+        // (the session keeps `a` from here on: `Session::allows`)
+        for _ in 0..HOLD_FRAMES {
+            assert!(fold.frame(Some(b), |_| made(2)).is_none());
         }
-        // the worker could not start
+        assert!(!fold.refused);
+        assert_eq!(fold.frame(Some(b), |_| panic!("made already")).as_deref(), Some(&2));
+    }
+
+    #[test]
+    fn a_worker_that_fails_stops_the_folding() {
+        // it could not start
         let mut fold = Fold::<u32>::default();
+        let a = switches(1);
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| None).is_none());
         }
         assert!(fold.frame(Some(a), |_| panic!("could not start once")).is_none());
-        // the worker is gone without an answer
+        assert!(fold.refused);
+        // it is gone without an answer
         let mut fold = Fold::<u32>::default();
         for _ in 0..HOLD_FRAMES {
             assert!(fold.frame(Some(a), |_| Some(sync_channel(1).1)).is_none());
         }
         assert!(fold.frame(Some(a), |_| panic!("gone once")).is_none());
+        assert!(fold.refused);
         assert_eq!(fold.sets(), 0);
+    }
+
+    /// A worker that panics (naga can: #5810) is its set's refusal: the
+    /// next set is compiled, and this one is not again.
+    #[test]
+    fn a_worker_that_panics_is_one_refusal() {
+        static SESSION: Mutex<Session> = Mutex::new(Session::new());
+        let (a, b) = (switches(1), switches(2));
+        let run = |s, lost: bool, make: fn() -> Option<u32>| {
+            let (done, worker) = start_worker(&SESSION, s, move || lost, make).expect("starts");
+            // (an error for a panic)
+            let _ = worker.join();
+            done.try_recv()
+        };
+        assert_eq!(run(a, false, || panic!("this test's")), Ok(None));
+        assert!(!SESSION.lock().allows(a), "refused");
+        assert!(SESSION.lock().allows(b), "the next");
+        // a lost device's is not
+        assert_eq!(run(b, true, || panic!("this test's")), Ok(None));
+        assert!(SESSION.lock().allows(b));
+        assert_eq!(run(b, false, || Some(7)), Ok(Some(7)));
+        assert!(SESSION.lock().allows(b));
+    }
+
+    #[test]
+    fn a_second_refused_set_ends_the_folding() {
+        let (a, b, c) = (switches(1), switches(2), switches(3));
+        let mut session = Session::new();
+        session.begin(a);
+        assert!(!session.end(a, true), "the first");
+        assert!(!session.allows(a));
+        assert!(session.allows(b), "other switches");
+        session.begin(b);
+        assert!(session.end(b, true), "the second");
+        for s in [a, b, c] {
+            assert!(!session.allows(s));
+        }
+    }
+
+    #[test]
+    fn a_set_made_may_be_made_again() {
+        let mut session = Session::new();
+        for s in [1, 2, 3, 1].map(switches) {
+            assert!(session.allows(s));
+            session.begin(s);
+            assert!(!session.allows(s), "compiling");
+            assert!(!session.end(s, false));
+        }
+    }
+
+    /// A worker outlives the pipelines it compiles for: the next set waits
+    /// for it.
+    #[test]
+    fn a_set_waits_for_the_one_still_compiling() {
+        let (a, b, c) = (switches(1), switches(2), switches(3));
+        let mut session = Session::new();
+        session.begin(a);
+        assert!(!session.allows(b), "a may be refused");
+        session.end(a, true);
+        session.begin(b);
+        assert!(!session.allows(c), "b may be the second");
+        session.end(b, false);
+        assert!(session.allows(c));
+        assert!(!session.allows(a), "refused");
+    }
+
+    /// The graphics preset changed over and over, each time with other
+    /// switches and before the last set's worker is through, on a device
+    /// that refuses every set.
+    #[test]
+    fn pipelines_made_again_and_again_see_two_refusals_at_the_most() {
+        let mut session = Session::new();
+        let mut compiling = Vec::new();
+        let mut refusals = 0;
+        for change in 0..100 {
+            let now = switches(change % 7);
+            if session.allows(now) {
+                session.begin(now);
+                compiling.push(now);
+            }
+            // (a worker ends five changes later, its pipelines long gone)
+            if change % 5 == 4 {
+                for s in compiling.drain(..) {
+                    session.end(s, true);
+                    refusals += 1;
+                }
+            }
+        }
+        assert_eq!(refusals, MAX_REFUSED);
+    }
+
+    #[test]
+    fn no_set_is_compiled_for_switches_no_scene_is_drawn_with() {
+        assert!(settled(false, false, false));
+        assert!(!settled(true, false, false), "the pipelines are being made again");
+        assert!(!settled(false, true, false), "the 3D drawing is paused");
+        assert!(!settled(false, false, true), "the world's sun shadows are to come");
     }
 
     #[test]
@@ -1284,33 +1978,41 @@ mod tests {
     fn a_frame_rejected_for_a_folded_pipeline_is_told_from_the_others() {
         assert_eq!(folded_label("opaque"), "opaque (folded)");
         let rejected = |label: &str| {
-            folded_pipeline_rejected(&format!(
+            rejected_pipeline(&format!(
                 "Validation Error\n\nCaused by:\n  In a pass parameter\n    RenderPipeline with '{label}' label is invalid\n"
             ))
+            .is_some()
         };
         assert!(rejected(&folded_label("opaque")));
         assert!(rejected(&folded_label("blend once 2s")));
+        assert_eq!(
+            rejected_pipeline("RenderPipeline with 'water (folded)' label is invalid"),
+            Some("water")
+        );
         // the generic pipeline, another object, another error
         assert!(!rejected("opaque"));
-        assert!(!folded_pipeline_rejected("Blas with 'rt mesh (folded)' label is invalid"));
-        assert!(!folded_pipeline_rejected(
-            "Error in Device::create_render_pipeline, label = 'opaque (folded)'"
-        ));
+        assert_eq!(rejected_pipeline("Blas with 'rt mesh (folded)' label is invalid"), None);
+        assert_eq!(
+            rejected_pipeline("Error in Device::create_render_pipeline, label = 'opaque (folded)'"),
+            None
+        );
     }
 
     #[test]
-    fn the_break_reads_its_two_modes() {
+    fn the_break_reads_its_modes() {
         assert_eq!(Break::parse(None), Break::None);
         assert_eq!(Break::parse(Some(" refused ")), Break::Refused);
         assert_eq!(Break::parse(Some("accepted")), Break::Accepted);
+        assert_eq!(Break::parse(Some("water")), Break::Water);
         assert_eq!(Break::parse(Some("1")), Break::None);
     }
 
     /// wgpu's own words for a frame drawn with an invalid folded pipeline
-    /// are those [`folded_pipeline_rejected`] reads (on a GPU: skipped
+    /// are those [`rejected_pipeline`] reads (on a GPU: skipped
     /// without one).
     #[test]
     fn wgpu_names_an_invalid_folded_pipeline_as_the_net_reads_it() {
+        let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             return;
@@ -1386,8 +2088,8 @@ mod tests {
         drop(encoder.finish());
         let error = pollster::block_on(scope.pop()).expect("the frame is rejected");
         let text = crate::main_thread::error_text(&error);
-        assert!(folded_pipeline_rejected(&text), "{text}");
-        assert!(!folded_pipeline_rejected(&text.replace(LABEL_MARK, "")), "{text}");
+        assert_eq!(rejected_pipeline(&text), Some("opaque"), "{text}");
+        assert_eq!(rejected_pipeline(&text.replace(LABEL_MARK, "")), None, "{text}");
     }
 
     /// A shader's code, without its comments.
@@ -1400,7 +2102,7 @@ mod tests {
 
     #[test]
     fn the_scene_shaders_read_the_folded_words_through_their_accessors() {
-        let common = code(include_str!("shaders/common.wgsl"));
+        let common = code(crate::common_wgsl());
         // the accessors' own reads: each word's whole value and what slides
         let (start, end) = (
             common.find("fn frame_light_mode_w()").expect("the accessors"),
@@ -1410,8 +2112,8 @@ mod tests {
         let outside = format!("{}{}", &common[..start], &common[end..]);
         let shaders = [
             ("common.wgsl", outside),
-            ("object.wgsl", code(include_str!("shaders/object.wgsl"))),
-            ("env.wgsl", code(include_str!("shaders/env.wgsl"))),
+            ("object.wgsl", code(crate::object_wgsl())),
+            ("env.wgsl", code(crate::env_wgsl())),
         ];
         for (file, src) in &shaders {
             for word in ["sky_ll", "contact", "misc", "soft", "photo", "water_air"] {
@@ -1461,7 +2163,7 @@ mod tests {
     #[test]
     fn the_scene_module_declares_every_constant_and_takes_a_set_of_them() {
         use naga::valid::{Capabilities, ValidationFlags, Validator};
-        let common = include_str!("shaders/common.wgsl");
+        let common = crate::common_wgsl();
         let constants = switches(0x0903).constants();
         for (name, _) in &constants {
             assert_eq!(common.matches(&format!("\nconst {name}: ")).count(), 1, "{name} in common.wgsl");
@@ -1481,7 +2183,16 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{}", e.emit_to_string(&src)));
             let given: naga::back::PipelineConstants = constants.iter().map(|(k, v)| ((*k).to_owned(), *v)).collect();
             // each fragment stage that is folded takes them, as wgpu will
-            for entry in ["fs_sky", "fs_terrain", "fs_terrain_pbr", "fs_opaque", "fs_mask", "fs_blend_once"] {
+            for entry in [
+                "fs_sky",
+                "fs_terrain",
+                "fs_terrain_pbr",
+                "fs_opaque",
+                "fs_mask",
+                "fs_blend_once",
+                "fs_water",
+                "fs_water_unclipped",
+            ] {
                 let stage = Some((naga::ShaderStage::Fragment, entry));
                 if let Err(e) = naga::back::pipeline_constants::process_overrides(&module, &info, stage, &given) {
                     panic!("{entry}, {paths:?}: {e}");

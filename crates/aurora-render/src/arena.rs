@@ -200,6 +200,9 @@ pub struct GeometryArena {
     full: bool,
     /// A growth failed for want of video memory: when to try again.
     backoff: Backoff,
+    /// Bytes of the buffers made larger since the last
+    /// [`Self::take_grown`] (AURORA_PROFILE): fresh video memory.
+    grown: u64,
 }
 
 const VERTEX_SIZE: u64 = std::mem::size_of::<Vertex>() as u64;
@@ -218,7 +221,13 @@ impl GeometryArena {
             max_buffer_size,
             full: false,
             backoff: Backoff::default(),
+            grown: 0,
         }
+    }
+
+    /// Bytes of the buffers made larger since the last call (AURORA_PROFILE).
+    pub fn take_grown(&mut self) -> u64 {
+        std::mem::take(&mut self.grown)
     }
 
     fn make(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
@@ -335,6 +344,7 @@ impl GeometryArena {
         // the writes and the copies already recorded into the old buffers
         // come first: the journal keeps the growth at this point of the frame
         uploads.flush(writes, Some(enc));
+        self.grown += nb.size() + ns.size();
         self.vertex_buffer = nb;
         self.skin_buffer = ns;
         self.vertices.grow(new_cap);
@@ -378,6 +388,7 @@ impl GeometryArena {
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("grow ib") });
         enc.copy_buffer_to_buffer(&self.index_buffer, 0, &nb, 0, old as u64 * 2);
         uploads.flush(writes, Some(enc));
+        self.grown += nb.size();
         self.index_buffer = nb;
         self.indices.grow(new_cap);
         log::info!("index arena grown to {} MB", new_cap as u64 * 2 / (1024 * 1024));
@@ -622,6 +633,8 @@ pub struct RecordStore {
     pub generation: u64,
     /// Bytes sent by the last `flush` (AURORA_PROFILE summary).
     pub uploaded: u64,
+    /// Bytes of the buffers the last `flush` made larger (AURORA_PROFILE).
+    pub grown: u64,
     /// The buffer could not grow (video memory full): when to try again.
     backoff: Backoff,
 }
@@ -641,6 +654,7 @@ impl RecordStore {
             live: 0,
             generation: 0,
             uploaded: 0,
+            grown: 0,
             backoff: Backoff::default(),
         }
     }
@@ -849,6 +863,7 @@ impl RecordStore {
         self.faces.flush(device, writes);
         let rec_size = std::mem::size_of::<DrawRecord>();
         self.uploaded = 0;
+        self.grown = 0;
         let needed = self.mirror.len() * rec_size;
         let now = Instant::now();
         if needed as u64 > self.buffer.size() && self.backoff.ready(now) {
@@ -870,6 +885,7 @@ impl RecordStore {
                     enc.copy_buffer_to_buffer(&self.buffer, 0, &grown, 0, old_size);
                     enc.copy_buffer_to_buffer(&self.prev_models, 0, &prev, 0, self.prev_models.size());
                     writes.submit(vec![enc]);
+                    self.grown = grown.size() + prev.size();
                     self.buffer = grown;
                     self.prev_models = prev;
                     self.generation += 1;

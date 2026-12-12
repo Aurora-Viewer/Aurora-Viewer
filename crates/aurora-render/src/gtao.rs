@@ -36,7 +36,9 @@
 //! (`scene_copy`, reprojected) gathered on a visibility bitmask with a
 //! thickness per sample (Therrien et al. 2023), blurred like the occlusion
 //! into `Targets::indirect`, which the shading adds to the diffuse light
-//! (`screen_indirect` in common.wgsl). The occlusion stays the main pass's:
+//! (`screen_indirect` in common.wgsl). A photo, drawn into targets of its
+//! own, reads the view's last frame, kept for it (`Gtao::keep_screen`). The
+//! occlusion stays the main pass's:
 //! the same image with the light on or off. `AURORA_SSIL=0|1|alt`
 //! overrides the setting (`alt`: on every other second).
 
@@ -535,6 +537,48 @@ pub(crate) fn mip_count(w: u32, h: u32) -> u32 {
     (32 - w.max(h).max(1).leading_zeros()).min(MIP_LEVELS)
 }
 
+/// The view's last lit frame, kept through a photo (`Gtao::keep_screen`).
+struct KeptScreen {
+    view: wgpu::TextureView,
+    clip_from_world: Mat4,
+}
+
+/// Where a frame's indirect light reads the lit colour it bounces.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Lit {
+    /// The frame before, in the targets' own scene copy.
+    Previous,
+    /// The view's last frame, drawn with this camera, kept for new targets.
+    Kept(Mat4),
+    /// Nowhere: no bounce light.
+    None,
+}
+
+impl Lit {
+    /// `drawn`: the targets have had a frame, so that their scene copy holds
+    /// it; `cube_face`: a face of a 360° capture, where that frame is the
+    /// face before and the kept one shows a part of the round view only.
+    fn choose(drawn: bool, cube_face: bool, kept: Option<Mat4>) -> Self {
+        match kept {
+            _ if cube_face => Lit::None,
+            _ if drawn => Lit::Previous,
+            Some(clip_from_world) => Lit::Kept(clip_from_world),
+            None => Lit::None,
+        }
+    }
+
+    /// The matrix that takes the pass's view space, seen through `view`, to
+    /// the frame read; `previous` is the frame before's camera.
+    pub(crate) fn reprojection(self, view: Mat4, previous: Mat4) -> Mat4 {
+        match self {
+            Lit::Previous => reprojection(view, previous),
+            Lit::Kept(clip_from_world) => reprojection(view, clip_from_world),
+            // (no point lands in it: gtao.wgsl `previous_radiance`)
+            Lit::None => Mat4::ZERO,
+        }
+    }
+}
+
 /// Pipelines and the constants buffer, made once.
 pub(crate) struct Gtao {
     prefilter0: (wgpu::ComputePipeline, wgpu::BindGroupLayout),
@@ -557,6 +601,9 @@ pub(crate) struct Gtao {
     /// During a photo frame, the whole photo's size: the targets' half
     /// resolution follows it, the same in every tile.
     pub(crate) photo: Option<(u32, u32)>,
+    /// What the indirect light of a photo, and of the view's first frame
+    /// after one, bounces.
+    kept: Option<KeptScreen>,
 }
 
 /// One turn of the occlusion's blur.
@@ -573,6 +620,8 @@ enum Blur {
 /// The screen-space indirect light's targets and bind groups.
 pub(crate) struct IndirectTargets {
     main: wgpu::BindGroup,
+    /// `main` reading the kept screen, for the targets' first frame.
+    main_kept: Option<wgpu::BindGroup>,
     /// In order; the last one writes `result` (at half resolution the
     /// half-resolution light, which `upsample` takes to `result`).
     denoise: Vec<(wgpu::BindGroup, bool)>,
@@ -608,6 +657,8 @@ pub(crate) struct Targets {
     history: History,
     /// This frame's history target, when it accumulates (set by `write`).
     accumulate: Option<usize>,
+    /// A frame has been drawn with them (set by `lit`).
+    drawn: bool,
     /// The visibility in `.r` and the view-space bent normal in `.gba`
     /// (0..1), sampled by the shading.
     pub result: wgpu::TextureView,
@@ -819,6 +870,7 @@ impl Gtao {
             }),
             context: None,
             photo: None,
+            kept: None,
             no_context: device
                 .create_texture(&wgpu::TextureDescriptor {
                     label: Some("gtao no photo context"),
@@ -1054,10 +1106,14 @@ impl Gtao {
             let result = full_texture("gtao light", LIGHT_FORMAT);
             let low = q.half_res.then(|| view(texture("gtao light half", LIGHT_FORMAT, 1)));
             let blurred = low.as_ref().unwrap_or(&result);
-            let main = group(
-                &self.main_bitmask.1,
-                &[(4, &all_mips), (11, &normals), (13, scene), (14, &light[0]), (21, context)],
-            );
+            let main_reading = |scene| {
+                group(
+                    &self.main_bitmask.1,
+                    &[(4, &all_mips), (11, &normals), (13, scene), (14, &light[0]), (21, context)],
+                )
+            };
+            let main = main_reading(scene);
+            let main_kept = self.kept.as_ref().map(|k| main_reading(&k.view));
             // four turns more than the occlusion's blur: one bounce from a few
             // samples is grainy, and the light has no sharp detail to keep
             let il_passes = passes + INDIRECT_EXTRA_BLUR;
@@ -1076,6 +1132,7 @@ impl Gtao {
                 .map(|low| group(&self.upsample_il.1, &[(1, depth), (4, &all_mips), (10, low), (20, &result)]));
             IndirectTargets {
                 main,
+                main_kept,
                 denoise,
                 upsample,
                 result,
@@ -1101,14 +1158,48 @@ impl Gtao {
             full,
             history: History::default(),
             accumulate: None,
+            drawn: false,
             result,
             normals,
             indirect,
         }
     }
 
+    /// Before a photo's targets are made: keeps `scene_copy`, the view's last
+    /// lit frame, and the camera it was drawn with, for the photo's indirect
+    /// light (its own scene copy holds nothing yet). The first call of a
+    /// photo counts (its tiles follow one another with no frame of the view
+    /// between them); nothing is kept unless the view's frame, drawn with
+    /// `t`, had the indirect light's targets.
+    pub(crate) fn keep_screen(&mut self, t: &Targets, scene_copy: &wgpu::TextureView, clip_from_world: Mat4) {
+        if self.kept.is_none() && t.drawn && t.indirect.is_some() {
+            self.kept = Some(KeptScreen {
+                view: scene_copy.clone(),
+                clip_from_world,
+            });
+        }
+    }
+
+    /// After a frame of the view: the screen kept for a photo is let go.
+    pub(crate) fn release_screen(&mut self) {
+        self.kept = None;
+    }
+
+    /// Where this frame's indirect light reads the lit colour, once a frame
+    /// before [`Gtao::write`].
+    pub(crate) fn lit(&self, t: &mut Targets, cube_face: bool) -> Lit {
+        let drawn = std::mem::replace(&mut t.drawn, true);
+        let kept = t.indirect.as_mut().and_then(|il| {
+            if drawn {
+                il.main_kept = None;
+            }
+            il.main_kept.as_ref().and(self.kept.as_ref())
+        });
+        Lit::choose(drawn, cube_face, kept.map(|k| k.clip_from_world))
+    }
+
     /// The constants of this frame (before the encoder runs): `proj` its
-    /// projection, `reproj` from [`reprojection`], `intensity` the indirect
+    /// projection, `reproj` from [`Lit::reprojection`], `intensity` the indirect
     /// light's strength, `frame` what it knows of the frames before,
     /// `normals` the view when the depth prepass draws the mesh normals,
     /// `photo` a photo tile's part of the photo (`photo_part`), `context`
@@ -1165,7 +1256,7 @@ impl Gtao {
         let il = t.indirect.as_ref().filter(|_| indirect);
         if let Some(il) = il {
             pass.set_pipeline(&self.main_bitmask.0);
-            pass.set_bind_group(0, &il.main, &[]);
+            pass.set_bind_group(0, il.main_kept.as_ref().unwrap_or(&il.main), &[]);
             dispatch(&mut pass, groups(t.size));
         }
         let denoise = match t.accumulate {
@@ -1371,6 +1462,25 @@ mod tests {
         let mut h = History::default();
         h.next(frame(u64::MAX, true, true));
         assert_eq!(h.next(frame(0, true, true)), Some((1, true)));
+    }
+
+    /// #3451: a photo is drawn into new targets, whose scene copy holds
+    /// nothing yet: its bounce light is read from the view's last frame.
+    #[test]
+    fn new_targets_take_their_bounce_light_from_the_kept_frame() {
+        let view = Mat4::from_translation(glam::Vec3::X);
+        assert_eq!(Lit::choose(true, false, Some(view)), Lit::Previous, "the view, frame after frame");
+        assert_eq!(Lit::choose(true, false, None), Lit::Previous);
+        assert_eq!(
+            Lit::choose(false, false, Some(view)),
+            Lit::Kept(view),
+            "a photo, or the view's first frame after one"
+        );
+        assert_eq!(Lit::choose(false, false, None), Lit::None, "nothing drawn yet");
+        // a 360° capture's faces share their targets: the scene copy of the
+        // second holds the first, which looked elsewhere
+        assert_eq!(Lit::choose(false, true, Some(view)), Lit::None);
+        assert_eq!(Lit::choose(true, true, Some(view)), Lit::None);
     }
 
     #[test]
@@ -1580,6 +1690,332 @@ mod tests {
         assert!((z - 7.0).abs() < 1e-4, "{z}");
         let xy = (ndc + glam::Vec2::new(u.proj[2], u.proj[3])) / glam::Vec2::new(u.proj[0], u.proj[1]) * z;
         assert!((xy.x - 1.0).abs() < 1e-4 && (xy.y - 0.5).abs() < 1e-4, "{xy}");
+    }
+
+    /// The upsample as it was written before it was written out for the
+    /// Apple GPUs: its texels and weights in arrays, gone through in loops.
+    const UPSAMPLE_IN_LOOPS: &str = r#"struct UpsampleTaps {
+    p: array<vec2<i32>, 4>,
+    w: vec4<f32>,
+}
+
+// The four half-resolution texels around full-resolution pixel `px`, and
+// their weights. Texel `i` holds full pixel `2 i` (the top left of its
+// 2 x 2, `prefilter_depth0`), so pixel `2 i + 1` sits halfway to the next.
+// Its depth is level 0 of `depth_mips`, the one the occlusion came from.
+fn upsample_taps(px: vec2<i32>) -> UpsampleTaps {
+    let low = vec2<i32>(textureDimensions(depth_mips, 0));
+    let p = vec2<f32>(px) * 0.5;
+    let base = vec2<i32>(floor(p));
+    let f = p - floor(p);
+    let full = vec2<i32>(textureDimensions(depth_tex));
+    let z = view_depth(textureLoad(depth_tex, min(px, full - vec2<i32>(1)), 0));
+    let offsets = array<vec2<i32>, 4>(vec2<i32>(0, 0), vec2<i32>(1, 0), vec2<i32>(0, 1), vec2<i32>(1, 1));
+    let bilinear = vec4<f32>((1.0 - f.x) * (1.0 - f.y), f.x * (1.0 - f.y), (1.0 - f.x) * f.y, f.x * f.y);
+    var t: UpsampleTaps;
+    var nearest = 0;
+    var nearest_rel = 1e30;
+    for (var i = 0; i < 4; i++) {
+        let q = clamp(base + offsets[i], vec2<i32>(0), low - vec2<i32>(1));
+        let rel = abs(textureLoad(depth_mips, q, 0).x - z) / max(z, 1e-4);
+        t.p[i] = q;
+        t.w[i] = bilinear[i] * exp(-rel * UPSAMPLE_DEPTH_FALLOFF);
+        if (rel < nearest_rel) {
+            nearest_rel = rel;
+            nearest = i;
+        }
+    }
+    let sum = dot(t.w, vec4<f32>(1.0));
+    if (sum < 1e-4) {
+        // every texel across an edge (a thin object one pixel wide): the
+        // closest in depth alone
+        t.w = vec4<f32>(0.0);
+        t.w[nearest] = 1.0;
+    } else {
+        t.w /= sum;
+    }
+    return t;
+}
+
+@compute @workgroup_size(8, 8)
+fn upsample(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= textureDimensions(up_out))) {
+        return;
+    }
+    let px = vec2<i32>(id.xy);
+    let t = upsample_taps(px);
+    var v = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        v += textureLoad(ao_in, t.p[i], 0) * t.w[i];
+    }
+    textureStore(up_out, px, v);
+}
+
+@compute @workgroup_size(8, 8)
+fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
+    if (any(id.xy >= textureDimensions(up_il_out))) {
+        return;
+    }
+    let px = vec2<i32>(id.xy);
+    let t = upsample_taps(px);
+    var v = vec4<f32>(0.0);
+    for (var i = 0; i < 4; i++) {
+        v += textureLoad(il_in, t.p[i], 0) * t.w[i];
+    }
+    textureStore(up_il_out, px, v);
+}
+"#;
+
+    /// The written-out upsample gives what the loops gave, for the occlusion
+    /// (eight bits) and for the indirect light (halves): over a scene of
+    /// surfaces, edges and thin things one pixel wide, where every texel is
+    /// across an edge and the closest in depth is taken alone.
+    #[test]
+    fn the_upsample_written_out_gives_what_its_loops_gave_gpu() {
+        let _gpu = crate::test_gpu::lock();
+        // the renderer's own API only: the loops of before do not compile
+        // for Direct3D (FXC refuses a write to a vector's component chosen
+        // at run time), which the renderer never uses
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::BACKENDS,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
+        let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            eprintln!("skipped: no GPU adapter");
+            return;
+        };
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("GPU device");
+        let production = include_str!("shaders/gtao.wgsl");
+        let at = production.find("struct UpsampleTaps {").expect("the upsample's struct");
+        let loops = format!("{}{UPSAMPLE_IN_LOOPS}", &production[..at]);
+        assert!(
+            production[at..].contains("fn upsample_il("),
+            "the upsample is the shader's last part"
+        );
+
+        // odd sizes: the last column and row are clamped
+        let (full, low) = ((67u32, 45u32), (34u32, 23u32));
+        let mut seed = 0x2545_f491u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let texture = |label, (width, height): (u32, u32), format, usage| {
+            device.create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d {
+                    width,
+                    height,
+                    depth_or_array_layers: 1,
+                },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage,
+                view_formats: &[],
+            })
+        };
+        let write = |t: &wgpu::Texture, bytes: &[u8], texel: u32| {
+            queue.write_texture(
+                t.as_image_copy(),
+                bytes,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(t.width() * texel),
+                    rows_per_image: None,
+                },
+                t.size(),
+            );
+        };
+        let sampled = wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST;
+        // The scene's depth: every pixel 5 m away. A depth buffer is not
+        // written from the CPU: a triangle draws it.
+        let proj = glam::camera::rh::proj::directx::perspective_infinite_reverse(1.0, 1.6, 0.1);
+        let u = uniforms(proj, Mat4::IDENTITY, 1.0, full, quality(2), None, None);
+        let d = u.depth[0] / 5.0 - u.depth[1];
+        let depth = texture(
+            "depth",
+            full,
+            wgpu::TextureFormat::Depth32Float,
+            wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        let depth_view = depth.create_view(&Default::default());
+        let triangle = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("depth"),
+            source: wgpu::ShaderSource::Wgsl(
+                format!(
+                    "@vertex fn vs(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+                        return vec4<f32>(f32(i32(i & 1u) * 4 - 1), f32(i32(i >> 1u) * 4 - 1), {d:?}, 1.0);
+                    }}"
+                )
+                .into(),
+            ),
+        });
+        let draw = device.create_render_pipeline_cached(&wgpu::RenderPipelineDescriptor {
+            label: Some("depth"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &triangle,
+                entry_point: Some("vs"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: Default::default(),
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: Some(true),
+                depth_compare: Some(wgpu::CompareFunction::Always),
+                stencil: Default::default(),
+                bias: Default::default(),
+            }),
+            multisample: Default::default(),
+            fragment: None,
+            multiview_mask: None,
+            cache: None,
+        });
+        // The half-resolution depths around those 5 m: the surface itself,
+        // a little off it, and far across an edge (most texels, so that
+        // many pixels have all four across one).
+        let depths: Vec<f32> = (0..low.0 * low.1)
+            .map(|_| match next() % 8 {
+                0 => 5.0,
+                1 => 5.0 * (1.0 + (next() % 1000) as f32 * 1e-4),
+                2 => 5.0 * (1.0 - (next() % 1000) as f32 * 1e-4),
+                _ => 5.0 * (1.5 + (next() % 1000) as f32 * 0.02),
+            })
+            .collect();
+        let depth_mips = texture("depth mips", low, wgpu::TextureFormat::R32Float, sampled);
+        write(&depth_mips, bytemuck::cast_slice(&depths), 4);
+        // halves between 2^-14 and 2, as bits
+        let mut halves = || -> Vec<u16> {
+            (0..low.0 * low.1 * 4)
+                .map(|_| ((1 + (next() % 15) as u16) << 10) | (next() & 0x3ff) as u16)
+                .collect()
+        };
+        let ao_in = texture("ao", low, wgpu::TextureFormat::Rgba16Float, sampled);
+        write(&ao_in, bytemuck::cast_slice(&halves()), 8);
+        let il_in = texture("il", low, wgpu::TextureFormat::Rgba16Float, sampled);
+        write(&il_in, bytemuck::cast_slice(&halves()), 8);
+        let params = crate::gpu_alloc::buffer_init(&device, "gtao", bytemuck::bytes_of(&u), wgpu::BufferUsages::UNIFORM);
+
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("depth"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+                multiview_mask: None,
+            });
+            pass.set_pipeline(&draw);
+            pass.draw(0..3, 0..1);
+        }
+        queue.submit([encoder.finish()]);
+
+        // one entry point of one source: its result's bytes
+        let run = |source: &str, entry: &str, input: (u32, &wgpu::Texture), output: u32, format: wgpu::TextureFormat, texel: u32| {
+            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some(entry),
+                source: wgpu::ShaderSource::Wgsl(source.into()),
+            });
+            let pipeline = device.create_compute_pipeline_cached(&wgpu::ComputePipelineDescriptor {
+                label: Some(entry),
+                layout: None,
+                module: &module,
+                entry_point: Some(entry),
+                compilation_options: Default::default(),
+                cache: None,
+            });
+            let out = texture(
+                "out",
+                full,
+                format,
+                wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::COPY_SRC,
+            );
+            let view = |t: &wgpu::Texture| t.create_view(&Default::default());
+            let (mips_view, in_view, out_view) = (view(&depth_mips), view(input.1), view(&out));
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some(entry),
+                layout: &pipeline.get_bind_group_layout(0),
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: params.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&depth_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 4,
+                        resource: wgpu::BindingResource::TextureView(&mips_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: input.0,
+                        resource: wgpu::BindingResource::TextureView(&in_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: output,
+                        resource: wgpu::BindingResource::TextureView(&out_view),
+                    },
+                ],
+            });
+            let row = (full.0 * texel).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
+            let read = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("read"),
+                size: crate::readback::readback_size(u64::from(row * full.1)),
+                usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+                mapped_at_creation: false,
+            });
+            let mut encoder = device.create_command_encoder(&Default::default());
+            {
+                let mut pass = encoder.begin_compute_pass(&Default::default());
+                pass.set_pipeline(&pipeline);
+                pass.set_bind_group(0, &bind, &[]);
+                pass.dispatch_workgroups(full.0.div_ceil(8), full.1.div_ceil(8), 1);
+            }
+            encoder.copy_texture_to_buffer(
+                out.as_image_copy(),
+                wgpu::TexelCopyBufferInfo {
+                    buffer: &read,
+                    layout: wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(row),
+                        rows_per_image: None,
+                    },
+                },
+                out.size(),
+            );
+            queue.submit([encoder.finish()]);
+            read.slice(..).map_async(wgpu::MapMode::Read, |r| r.expect("map"));
+            device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
+            let data = read.slice(..).get_mapped_range().expect("mapped");
+            let width = (full.0 * texel) as usize;
+            data.chunks(row as usize).flat_map(|r| r[..width].to_vec()).collect::<Vec<u8>>()
+        };
+        for (entry, input, output, format, texel) in [
+            ("upsample", (7, &ao_in), 19, wgpu::TextureFormat::Rgba8Unorm, 4),
+            ("upsample_il", (10, &il_in), 20, wgpu::TextureFormat::Rgba16Float, 8),
+        ] {
+            let was = run(&loops, entry, input, output, format, texel);
+            let now = run(production, entry, input, output, format, texel);
+            assert_eq!(was.len(), (full.0 * full.1 * texel) as usize);
+            // (a result that is nothing would compare equal too)
+            assert!(was.iter().filter(|&&b| b != 0).count() > was.len() / 4, "{entry}: an empty result");
+            let different = was.iter().zip(&now).filter(|(a, b)| a != b).count();
+            assert_eq!(different, 0, "{entry}: {different} of {} bytes differ", was.len());
+        }
     }
 
     /// The Hilbert index (shader's `hilbert_index`) visits every pixel of a

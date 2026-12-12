@@ -93,8 +93,7 @@ pub(super) fn fixtures(root: &Path) -> Result<(), String> {
         "tail-preview.anim",
         &aurora_assets::import_animation::encode(&tail_animation()).map_err(|e| e.to_string())?,
     )?;
-    let skeleton =
-        aurora_assets::Skeleton::parse(include_bytes!("../../assets/character/avatar_skeleton.xml")).map_err(|e| e.to_string())?;
+    let skeleton = aurora_assets::Skeleton::parse(crate::scene::avatar::AvatarLibrary::skeleton_xml()).map_err(|e| e.to_string())?;
     let animation = aurora_assets::import_animation::parse_bvh(BVH, &skeleton).map_err(|e| e.to_string())?;
     write(
         "animation-demo.anim",

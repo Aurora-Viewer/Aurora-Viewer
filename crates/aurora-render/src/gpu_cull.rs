@@ -2340,7 +2340,7 @@ mod tests {
     /// The shader's copies of what this file and it share.
     #[test]
     fn the_edge_s_mark_is_the_shaders() {
-        for shader in [include_str!("shaders/cull.wgsl"), include_str!("shaders/object.wgsl")] {
+        for shader in [include_str!("shaders/cull.wgsl"), crate::object_wgsl()] {
             assert!(shader.contains(&format!("const EDGE_BLEND: u32 = {EDGE_BLEND:#x}u;")));
             assert!(shader.contains(&format!("const EDGE_GONE: u32 = {EDGE_GONE:#x}u;")));
         }

@@ -88,6 +88,7 @@ mod list_index;
 pub(crate) mod live_morphs;
 pub mod loading;
 pub mod lod_fade;
+mod lod_hold;
 mod lod_watch;
 pub mod mat_changes;
 pub mod mesh_bytes;
@@ -314,6 +315,9 @@ const GEOM_FREED_PER_FRAME: usize = 256;
 /// store did not report (every 30 frames before, 2 % of the main thread
 /// in a busy club).
 const BOM_SWEEP_FRAMES: usize = 300;
+/// Those bake slots looked at for one avatar: every prim it wears and its
+/// faces, tens to hundreds of microseconds. One avatar a chunk.
+const MASK_GRAIN: Grain = Grain { chunk: 1, per_helper: 2 };
 
 /// How the frame's loops over objects are shared between the main thread
 /// and the pool's workers (frame_par.rs); the costs are those of the dev
@@ -507,6 +511,10 @@ pub struct ObjGpu {
     pub material_ids: Vec<Uuid>,
     pub geom: Option<GeomKey>,
     pub wanted_geom: Option<GeomKey>,
+    /// The level as uploaded it shows while the generated geometry it
+    /// wants is not made yet (`Scene::stand_in`, lod_hold.rs); `geom` once
+    /// bound.
+    pub stand_in: Option<GeomKey>,
     pub lod: u8,
     pub center: Vec3,
     pub radius: f32,
@@ -613,12 +621,20 @@ impl ObjGpu {
     }
 
     /// Its wanted geometry is bound, or the sphere placeholder stands in
-    /// for a sculpt whose map is missing (nothing more is coming).
+    /// for a sculpt whose map is missing (nothing more is coming), or the
+    /// level as uploaded for a generated one made later (`stand_in`: the
+    /// object is shown, as with the setting off).
     pub fn geometry_built(&self) -> bool {
         match (self.wanted_geom, self.geom) {
             (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l })) => hash == h && lod == l,
-            (wanted, geom) => wanted.is_none_or(|k| geom == Some(k)) && self.sculpt_wait.is_none(),
+            (wanted, geom) => (wanted.is_none_or(|k| geom == Some(k)) || self.stands_in()) && self.sculpt_wait.is_none(),
         }
+    }
+
+    /// It draws the level as uploaded while the generated geometry it
+    /// wants is not made yet (`stand_in`): shown, as with the setting off.
+    pub fn stands_in(&self) -> bool {
+        self.stand_in.is_some() && self.geom == self.stand_in
     }
 
     /// Culling sphere: the bounds, or for an avatar its posed body (2.5 m
@@ -1217,6 +1233,9 @@ pub struct Scene {
     /// Avatars whose bake slots shown by their attachments (`bom_mask`)
     /// may have changed: something they wear changed, arrived or left.
     bom_stale: FastSet<usize>,
+    /// Those bake slots, found for the avatars the apply step of this
+    /// frame's sync gives a full sync (`bom_masks_due`); empty outside it.
+    bom_ready: FastMap<usize, u64>,
     /// What the lists look for in each object slot (list_index.rs).
     list_index: list_index::ListIndex,
     /// Objects with light parameters (kept by `sync_object`, which sees every
@@ -1288,6 +1307,8 @@ pub struct Scene {
     pub rez: rez::Rez,
     /// The objects whose level of detail is fading (lod_fade.rs).
     pub lod_fade: lod_fade::LodFades,
+    /// Holds the generated levels of detail back while the scene loads.
+    lod_hold: lod_hold::LodHold,
     /// The bakes drawn: the last good one while a new one loads.
     shown_bakes: shown_bakes::ShownBakes,
     /// Hide loading avatars (shown as clouds) until they are complete.
@@ -2355,6 +2376,7 @@ impl Scene {
             visit_tmp: Vec::new(),
             fresh_usage: Default::default(),
             bom_stale: Default::default(),
+            bom_ready: Default::default(),
             list_index: Default::default(),
             light_objects: Default::default(),
             light_textures: HashMap::new(),
@@ -2391,6 +2413,7 @@ impl Scene {
             loading: Default::default(),
             rez: Default::default(),
             lod_fade: Default::default(),
+            lod_hold: lod_hold::LodHold::new(),
             shown_bakes: Default::default(),
             hide_loading: true,
             loading_bars: true,
@@ -2889,6 +2912,8 @@ impl Scene {
                         self.geom_pending = self.geom_pending.saturating_sub(1);
                     }
                 }
+                JobResult::GeometrySame { key } => self.geometry_same(key),
+                JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
                 JobResult::Material { id, material } => self.materials.on_material(id, material),
@@ -2996,6 +3021,7 @@ impl Scene {
         }
         g.morph_pending = false;
         g.wanted_geom = None;
+        g.stand_in = None;
         g.material_ids.clear();
     }
 
@@ -3557,7 +3583,7 @@ impl Scene {
             && !o.is_avatar()
             && let Some((heave, tilt, pivot)) = world.water_ride.pose(&o.full_id)
         {
-            // (turned about its hull's centre, where the sea was read)
+            // (turned about its waterline under its hull's middle)
             let (p, r) = crate::movement::water_ride::place(p, r, heave, tilt, pivot);
             return Some((p, r, hud));
         }
@@ -4031,6 +4057,11 @@ impl Scene {
         }
         let t_part = self.parts.lap(Part::SyncPlan, t_part);
         step(&mut slow, "plan");
+        // what the avatars' attachments show of their bakes, for those the
+        // loop below syncs in full and that need it looked at again
+        self.bom_ready = self.bom_masks_due(world, &plans);
+        let t_part = self.parts.lap(Part::SyncMasks, t_part);
+        step(&mut slow, "masks");
         let mut synced: Vec<usize> = plans.iter().map(|(idx, _)| *idx).collect();
         // Moves and avatars are applied whatever they cost. The other full
         // syncs (new objects, geometry bound, faces rebuilt) only while the
@@ -4079,6 +4110,9 @@ impl Scene {
                         self.sets.backlog.remove(idx);
                         self.sync_object(renderer, world, idx, now, view, xf);
                         self.after_full_sync(world, idx, mat_gen);
+                        if avatar {
+                            self.parts.add(Part::SyncAvatars, started.elapsed().as_secs_f32() * 1000.0);
+                        }
                         if let Some(s) = &mut slow {
                             let kind = if avatar { sync_slow::Full::Avatar } else { sync_slow::Full::Listed };
                             s.full(kind, idx, started);
@@ -4097,6 +4131,8 @@ impl Scene {
                 }
             }
         }
+        // (the other full syncs of the frame find their own)
+        self.bom_ready.clear();
         // New objects first, for half of the time left at most: what they
         // ask for (a geometry to build, a mesh to download) takes the
         // longest to come, and the objects already waiting for their faces
@@ -4806,6 +4842,7 @@ impl Scene {
         }
         let previous_geom = self.gpu[idx].geom;
         let mut bind_new = None;
+        let mut stand_in = None;
         if let Some(k @ GeomKey::Grass { .. }) = wanted {
             self.request_grass(renderer, world, idx, k, pos);
         }
@@ -4820,10 +4857,18 @@ impl Scene {
                 if self.gpu[idx].geom != Some(k) {
                     bind_new = Some(k);
                 }
+            } else if let Some(shown) = self.stand_in(k, self.gpu[idx].geom) {
+                // a generated level not made yet: the level as uploaded
+                // meanwhile (lod_hold.rs)
+                stand_in = Some(shown);
+                if self.gpu[idx].geom != Some(shown) && world.objects.get(idx).is_some_and(|obj| self.request_geom(shown, obj, need)) {
+                    bind_new = Some(shown);
+                }
             } else if self.geom_failed(&k) {
                 // fall back to any other LOD already loaded
             }
         }
+        self.gpu[idx].stand_in = stand_in;
         if let Some(st) = sculpt_wait {
             // sculpt textures are fetched at full resolution and kept on the CPU
             if !self.gpu[idx].tex_ids.contains(&st) {
@@ -5585,6 +5630,37 @@ impl Scene {
         }
     }
 
+    /// Whether an avatar's full sync looks again at the bake slots its
+    /// attachments show (`bom_mask`): its first one, something it wears
+    /// changed, arrived or left (`bom_stale`), or its turn of the sweep.
+    fn bom_mask_due(&self, idx: usize) -> bool {
+        !self.gpu.get(idx).is_some_and(|g| g.is_avatar)
+            || self.bom_stale.contains(&idx)
+            || (self.frame as usize + idx).is_multiple_of(BOM_SWEEP_FRAMES)
+    }
+
+    /// Those bake slots for the avatars `plans` syncs in full and that need
+    /// them looked at again (`bom_mask_due`), found on the frame's helper
+    /// threads: each walks every prim an avatar wears and its faces, and
+    /// while a crowd arrives what they wear keeps arriving and changing.
+    /// Nothing the loop over `plans` does before an avatar's turn changes
+    /// what this reads: what it wears comes after it (the plans go by level
+    /// of the parent chains), and a full sync does not change the texture
+    /// entries, the overrides or the materials loaded (but the blank
+    /// material, which shows no bake).
+    fn bom_masks_due(&self, world: &World, plans: &[(usize, Plan)]) -> FastMap<usize, u64> {
+        let due: Vec<usize> = plans
+            .iter()
+            .filter(|(idx, plan)| {
+                matches!(plan, Plan::Full { .. }) && world.objects.get(*idx).is_some_and(|o| o.is_avatar()) && self.bom_mask_due(*idx)
+            })
+            .map(|(idx, _)| *idx)
+            .collect();
+        frame_par::filter_map_indexed(&due, MASK_GRAIN, |_, &idx| Some((idx, self.bom_mask(world, idx))))
+            .into_iter()
+            .collect()
+    }
+
     /// Bake slots (texture-entry index bits) shown by the avatar's attachments
     /// and their child prims. Preserve the texture-entry rule of
     /// LLVOAvatar::updateMeshVisibility and also count rendered PBR maps so
@@ -5670,9 +5746,11 @@ impl Scene {
         let appearance_gen = world.appearance_generation(&o.full_id);
         // bakes used by attachments: when something worn changed, and every
         // BOM_SWEEP_FRAMES in case (each time it walks every prim worn)
+        // (found beforehand on the helper threads by `bom_masks_due` when
+        // the sync's apply step got here)
         let bom_mask =
             if !self.gpu[idx].is_avatar || self.bom_stale.remove(&idx) || (self.frame as usize + idx).is_multiple_of(BOM_SWEEP_FRAMES) {
-                self.bom_mask(world, idx)
+                self.bom_ready.remove(&idx).unwrap_or_else(|| self.bom_mask(world, idx))
             } else {
                 self.gpu[idx].bom_mask
             };
@@ -7098,6 +7176,8 @@ impl Scene {
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
+        // (after the visit: what was asked for at this frame counts)
+        self.hold_generated_levels(Instant::now());
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
         self.materials.update(&self.jobs, &net.fetcher, va);
@@ -8772,6 +8852,46 @@ mod tests {
             legacy_mask,
             "removed PBR maps preserve the legacy texture-entry visibility"
         );
+    }
+
+    #[test]
+    fn bake_slots_found_beforehand_are_those_of_the_avatars_due() {
+        let avatars = Arc::new(AvatarLibrary::load());
+        let mut world = World::new(avatars.clone());
+        for event in crate::demo::events() {
+            world.apply(event);
+        }
+        let att = world.objects.iter().find(|(_, o)| o.key.local_id == 9100).map(|(i, _)| i).unwrap();
+        let (_, avatar) = Scene::wearer_avatar(&world, att).unwrap();
+        let object = world.objects.get_mut(att).unwrap();
+        let mut te = object.te.as_deref().unwrap().clone();
+        for face in &mut te.faces {
+            face.texture = avatar::BAKES[3].2;
+        }
+        object.te = Some(Arc::new(te));
+        let mut scene = Scene::new(std::env::temp_dir(), avatars);
+        scene.gpu.resize_with(world.objects.slots.len(), ObjGpu::default);
+        let full = |idx| (idx, Plan::Full { xf: None, interim: None });
+        // (the sweep's turn of the avatar, and a frame that is not)
+        let sweep = (BOM_SWEEP_FRAMES - avatar % BOM_SWEEP_FRAMES) % BOM_SWEEP_FRAMES;
+        scene.frame = (sweep + 1) as u32;
+        // never synced: the avatar's own, what its sync would find; none
+        // for what it wears
+        let found = scene.bom_masks_due(&world, &[full(avatar), full(att)]);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found.get(&avatar), Some(&(1u64 << avatar::BAKES[3].0)));
+        assert_eq!(found[&avatar], scene.bom_mask(&world, avatar));
+        // synced, nothing it wears changed: not looked at again
+        scene.gpu[avatar].is_avatar = true;
+        assert!(scene.bom_masks_due(&world, &[full(avatar)]).is_empty());
+        // something it wears changed (and stays to be forgotten by its sync)
+        scene.bom_stale.insert(avatar);
+        assert!(scene.bom_masks_due(&world, &[full(avatar)]).contains_key(&avatar));
+        assert!(scene.bom_stale.contains(&avatar));
+        // or its turn of the sweep
+        scene.bom_stale.clear();
+        scene.frame = sweep as u32;
+        assert!(scene.bom_masks_due(&world, &[full(avatar)]).contains_key(&avatar));
     }
 
     #[test]

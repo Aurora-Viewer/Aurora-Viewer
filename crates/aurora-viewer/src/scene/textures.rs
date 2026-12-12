@@ -1203,6 +1203,11 @@ pub struct TextureStreamer {
     /// the texture memory, a "Your avatar complexity is N" notice each
     /// time (#3381). 12 bytes a texture.
     evicted_sizes: HashMap<Uuid, (u32, u32)>,
+    /// Textures the asset server does not have (403, 404), evicted before
+    /// their ten minutes were up: when to ask again. A fresh entry made
+    /// for one comes back missing until then, instead of fetching at once
+    /// each time the texture leaves the view and comes back (#1859).
+    evicted_gone: HashMap<Uuid, Instant>,
     /// Bumped whenever a slot's alpha class or alpha channel, or a sculpt
     /// map, changes.
     pub generation: u64,
@@ -1714,6 +1719,7 @@ impl TextureStreamer {
             forgotten: Vec::new(),
             evicted: Vec::new(),
             evicted_sizes: HashMap::new(),
+            evicted_gone: HashMap::new(),
             slotless: 0,
             slotless_unreported: 0,
             slotless_ids: Vec::new(),
@@ -1992,10 +1998,14 @@ impl TextureStreamer {
             slot,
             AlphaKind::Opaque,
         );
+        let gone_until = self.evicted_gone.remove(&id);
         let e = self
             .entries
             .entry(id)
             .or_insert_with(|| Entry::new(slot, source, self.max_resolution));
+        if let Some(at) = gone_until {
+            restore_gone(&mut self.unavailable, id, e, at, Instant::now());
+        }
         e.urgent = own_bake(&self.own_bakes, &e.source);
         Self::settle(&mut self.todo, &mut self.counts, id, e);
         if slot == NO_SLOT {
@@ -2342,6 +2352,11 @@ impl TextureStreamer {
             };
             if let Some(size) = full_size(&e) {
                 self.evicted_sizes.insert(id, size);
+            }
+            if e.gone
+                && let Some(at) = e.retry_at
+            {
+                remember_gone(&mut self.evicted_gone, id, at, Instant::now());
             }
             self.forget_legacy_bump(id);
             self.counts.change(e.counted, 0);
@@ -4334,6 +4349,42 @@ enum Evictable {
     Busy,
     /// Used again since it was queued, or already gone.
     No,
+}
+
+/// Most missing textures remembered across their eviction: past it, the
+/// ones whose wait is over are dropped first.
+const EVICTED_GONE_MAX: usize = 4096;
+
+/// A missing texture (403, 404) evicted before `retry_at`: kept until then,
+/// so that the entry made when it is used again does not fetch it at once.
+fn remember_gone(evicted_gone: &mut HashMap<Uuid, Instant>, id: Uuid, retry_at: Instant, now: Instant) {
+    if retry_at <= now {
+        return;
+    }
+    if evicted_gone.len() >= EVICTED_GONE_MAX {
+        evicted_gone.retain(|_, at| *at > now);
+    }
+    if evicted_gone.len() < EVICTED_GONE_MAX {
+        evicted_gone.insert(id, retry_at);
+    }
+}
+
+/// The fresh entry of a texture evicted while missing: missing again until
+/// its wait is over (LLTextureFetchWorker gives up on a missing asset), and
+/// shown with the missing grey meanwhile.
+fn restore_gone(unavailable: &mut Vec<Uuid>, id: Uuid, e: &mut Entry, retry_at: Instant, now: Instant) {
+    if retry_at <= now || e.gone {
+        return;
+    }
+    e.gone = true;
+    e.retry_at = Some(retry_at);
+    log::debug!(
+        "texture {id} used again after its eviction, still missing: asked again in {} s",
+        retry_at.saturating_duration_since(now).as_secs()
+    );
+    if e.unavailable() {
+        unavailable.push(id);
+    }
 }
 
 /// What became of the texture `id`, queued as unused when it was released
@@ -6420,6 +6471,57 @@ mod tests {
         assert_eq!(s.known_size(&id(5)), Some((1024, 1024)));
         // a size never known stays unknown
         assert_eq!(s.known_size(&id(6)), None);
+    }
+
+    #[test]
+    fn a_missing_texture_evicted_is_not_asked_again_before_its_wait() {
+        // #1859: a 404 waits ten minutes; leaving the view (eviction) and
+        // coming back made a fresh entry that fetched it at once
+        let mut s = pressed(0, Vec::new());
+        let mut table = Slots::default();
+        fail(&mut s, 1, 404);
+        let at = s.entries[&id(1)].retry_at.expect("waits");
+        s.evict(&mut table, vec![id(1)]);
+        assert!(!s.entries.contains_key(&id(1)));
+        assert_eq!(s.evicted_gone.get(&id(1)), Some(&at));
+        // used again: the entry acquire makes comes back missing, its wait kept
+        let mut e = entry(None, 100.0);
+        let now = Instant::now();
+        let gone_until = s.evicted_gone.remove(&id(1)).expect("remembered");
+        s.unavailable.clear();
+        restore_gone(&mut s.unavailable, id(1), &mut e, gone_until, now);
+        assert!(e.gone && e.retry_at == Some(at) && e.unavailable());
+        assert_eq!(s.unavailable, [id(1)]);
+        // once the wait is over, a fresh entry is asked for as usual
+        let mut later = entry(None, 100.0);
+        restore_gone(&mut s.unavailable, id(1), &mut later, at, at + Duration::from_secs(1));
+        assert!(!later.gone && later.retry_at.is_none());
+        // a server error (not missing) is not remembered
+        fail(&mut s, 2, 503);
+        s.evict(&mut table, vec![id(2)]);
+        assert!(!s.evicted_gone.contains_key(&id(2)));
+    }
+
+    #[test]
+    fn remembered_missing_textures_stay_bounded() {
+        let now = Instant::now();
+        let mut kept = HashMap::new();
+        for n in 0..EVICTED_GONE_MAX as u128 {
+            // half of them already past their wait when the map is full
+            let at = if n % 2 == 0 {
+                now + Duration::from_secs(600)
+            } else {
+                now + Duration::from_millis(1)
+            };
+            kept.insert(id(n), at);
+        }
+        let later = now + Duration::from_secs(1);
+        remember_gone(&mut kept, id(99_999), later + Duration::from_secs(600), later);
+        assert!(kept.contains_key(&id(99_999)));
+        assert!(kept.len() <= EVICTED_GONE_MAX);
+        // one already due is not kept at all
+        remember_gone(&mut kept, id(100_000), now, later);
+        assert!(!kept.contains_key(&id(100_000)));
     }
 
     #[test]

@@ -14,7 +14,7 @@
 //! session is not reported as a Rust panic (aurora-viewer logging.rs).
 
 use std::cell::Cell;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -129,7 +129,11 @@ pub fn start_guarded<T>(start: impl FnOnce() -> T) -> Result<T, String> {
             .cloned()
             .or_else(|| payload.downcast_ref::<&str>().map(|s| (*s).to_owned()));
         match message {
-            Some(message) if is_start_loss_panic(&message) => message,
+            Some(message) if is_start_loss_panic(&message) => {
+                // the run goes on: a VR step this start left is over
+                crate::start_progress::vr_step_over();
+                message
+            }
             _ => std::panic::resume_unwind(payload),
         }
     })
@@ -248,6 +252,9 @@ pub(crate) fn ui_upload_guarded<T>(lost: &DeviceLost, upload: impl FnOnce() -> T
 pub struct DeviceLost {
     lost: Arc<AtomicBool>,
     work: Arc<Mutex<Work>>,
+    /// The renderer it belongs to, in the order they started
+    /// ([`DeviceLost::for_new_renderer`]).
+    generation: u64,
 }
 
 /// The GPU work the render thread last gave the device and the last it saw
@@ -277,28 +284,25 @@ pub struct Submission {
 /// driver's device-lost callback, a wait on the device that panicked, the
 /// start, the demo's simulated loss.
 const SEEN_BY: [&str; 5] = ["callback", "wait", "start", "demo", "other"];
-/// The first sighting (index in [`SEEN_BY`] + 1, 0 none), the reason wgpu
-/// gave (1 unknown, 2 other) and what its message is about ([`CAUSES`]).
-static FIRST_SEEN: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-static REASON: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
-static CAUSE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+/// The loss on record, one word: the first sighting (its index in
+/// [`SEEN_BY`] plus one, 0 none) in the low byte, the reason wgpu gave (1
+/// unknown, 2 other) in the next, what its message is about ([`CAUSES`]) in
+/// the third, and the renderer it is of, its generation, from bit 32. Each
+/// renderer starts
+/// with none ([`DeviceLost::for_new_renderer`]), and a renderer replaced
+/// since writes nothing here: its device can outlive it (a render thread
+/// left behind, a pipeline worker), and its loss coming late is not the
+/// running renderer's. One word, so that a start between the check of the
+/// generation and the write cannot let the replaced renderer's write in.
+static RECORD: AtomicU64 = AtomicU64::new(0);
+/// A device of this process was lost, the renderer it was of replaced
+/// since or not: never forgotten.
+static EVER_LOST: AtomicBool = AtomicBool::new(false);
 const CAUSES: [&str; 4] = ["device-lost", "out-of-memory", "timeout", "other"];
+const GENERATION_SHIFT: u32 = 32;
 
-/// A new renderer begins with no loss on record.
-pub(crate) fn forget_details() {
-    for a in [&FIRST_SEEN, &REASON, &CAUSE] {
-        a.store(0, Ordering::Relaxed);
-    }
-}
-
-/// The reason wgpu gave and the class of its message. The message itself is
-/// not kept: only the fixed word that its text matches.
-pub(crate) fn note_reason(reason: wgpu::DeviceLostReason, message: &str) {
-    REASON.store(
-        if matches!(reason, wgpu::DeviceLostReason::Unknown) { 1 } else { 2 },
-        Ordering::Relaxed,
-    );
-    CAUSE.store(cause_of(message), Ordering::Relaxed);
+fn generation_of(record: u64) -> u64 {
+    record >> GENERATION_SHIFT
 }
 
 fn cause_of(message: &str) -> u8 {
@@ -316,27 +320,65 @@ fn cause_of(message: &str) -> u8 {
 
 /// What is known of the loss: the reason, what the message is about and how
 /// it was first seen, all fixed words. None before any loss.
+/// Of the running renderer: a loss of a renderer replaced since is not.
 pub fn loss_details() -> Option<(&'static str, &'static str, &'static str)> {
-    let seen = SEEN_BY.get(usize::from(FIRST_SEEN.load(Ordering::Relaxed)).checked_sub(1)?)?;
-    let reason = match REASON.load(Ordering::Relaxed) {
+    let record = RECORD.load(Ordering::Relaxed);
+    let seen = SEEN_BY.get(((record & 0xff) as usize).checked_sub(1)?)?;
+    let reason = match (record >> 8) & 0xff {
         1 => "unknown",
         2 => "other",
         _ => "none",
     };
     let cause = CAUSES
-        .get(usize::from(CAUSE.load(Ordering::Relaxed)).wrapping_sub(1))
+        .get((((record >> 16) & 0xff) as usize).wrapping_sub(1))
         .copied()
         .unwrap_or("none");
     Some((reason, cause, seen))
 }
 
+/// A device was lost in this process, whichever renderer it was of,
+/// [`loss_details`]'s or one replaced since.
+pub fn ever_lost() -> bool {
+    EVER_LOST.load(Ordering::Relaxed)
+}
+
 impl DeviceLost {
+    /// The handle of a renderer that starts now: the loss on record was
+    /// another renderer's, and is forgotten.
+    pub(crate) fn for_new_renderer() -> Self {
+        let next = |record: u64| ((generation_of(record) + 1) & 0xffff_ffff) << GENERATION_SHIFT;
+        let (Ok(before) | Err(before)) = RECORD.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| Some(next(r)));
+        Self {
+            generation: generation_of(next(before)),
+            ..Self::default()
+        }
+    }
+
+    /// This handle's renderer is the running one, not one replaced since.
+    pub(crate) fn is_current(&self) -> bool {
+        generation_of(RECORD.load(Ordering::Relaxed)) == self.generation
+    }
+
     /// The loss, first seen by `by` (a word of [`SEEN_BY`]); the first
-    /// sighting stays.
+    /// sighting stays, and only the running renderer's is recorded.
     pub fn set_by(&self, by: &str) {
-        let index = SEEN_BY.iter().position(|w| *w == by).unwrap_or(SEEN_BY.len() - 1) as u8 + 1;
-        let _ = FIRST_SEEN.compare_exchange(0, index, Ordering::Relaxed, Ordering::Relaxed);
+        let index = SEEN_BY.iter().position(|w| *w == by).unwrap_or(SEEN_BY.len() - 1) as u64 + 1;
+        EVER_LOST.store(true, Ordering::Relaxed);
+        let _ = RECORD.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| {
+            (generation_of(r) == self.generation && r & 0xff == 0).then_some(r | index)
+        });
         self.lost.store(true, Ordering::Release);
+    }
+
+    /// The reason wgpu gave and the class of its message, for the running
+    /// renderer only. The message itself is not kept: only the fixed word
+    /// that its text matches.
+    pub(crate) fn note_reason(&self, reason: wgpu::DeviceLostReason, message: &str) {
+        let reason: u64 = if matches!(reason, wgpu::DeviceLostReason::Unknown) { 1 } else { 2 };
+        let cause = u64::from(cause_of(message));
+        let _ = RECORD.try_update(Ordering::Relaxed, Ordering::Relaxed, |r| {
+            (generation_of(r) == self.generation).then_some((r & !0xff_ff00) | reason << 8 | cause << 16)
+        });
     }
 
     pub fn get(&self) -> bool {
@@ -797,10 +839,9 @@ mod tests {
     #[test]
     fn the_first_sighting_and_the_class_of_the_message_are_kept() {
         let _turn = DETAILS.lock().unwrap_or_else(|e| e.into_inner());
-        forget_details();
+        let lost = DeviceLost::for_new_renderer();
         assert_eq!(loss_details(), None);
-        let lost = DeviceLost::default();
-        note_reason(
+        lost.note_reason(
             wgpu::DeviceLostReason::Unknown,
             "Parent device is lost: ERROR_DEVICE_LOST at /home/someone",
         );
@@ -809,7 +850,37 @@ mod tests {
         assert_eq!(loss_details(), Some(("unknown", "device-lost", "callback")));
         assert_eq!(cause_of("vk out of memory"), 2);
         assert_eq!(cause_of("something else"), 4);
-        forget_details();
+        let _next = DeviceLost::for_new_renderer();
+        assert_eq!(loss_details(), None);
+    }
+
+    /// A replaced renderer's device can outlive it (a render thread left
+    /// behind, a pipeline worker): its loss coming late leaves the running
+    /// renderer's record alone, and is still a loss of the process.
+    #[test]
+    fn a_replaced_renderer_s_late_loss_is_not_the_running_one_s() {
+        let _turn = DETAILS.lock().unwrap_or_else(|e| e.into_inner());
+        // the tests that lose a device all hold `DETAILS`: the mark starts
+        // clear here, so the replaced renderer's loss must set it
+        EVER_LOST.store(false, Ordering::Relaxed);
+        let old = DeviceLost::for_new_renderer();
+        let new = DeviceLost::for_new_renderer();
+        assert!(new.is_current() && !old.is_current());
+        assert_eq!(loss_details(), None);
+        assert!(!ever_lost());
+        old.note_reason(wgpu::DeviceLostReason::Unknown, "device lost");
+        old.set_by("callback");
+        assert!(old.get() && !new.get());
+        assert_eq!(loss_details(), None);
+        assert!(ever_lost());
+        // the running renderer's own loss is recorded as before, with its
+        // reason and cause
+        new.note_reason(wgpu::DeviceLostReason::Unknown, "Device lost: timed out");
+        new.set_by("wait");
+        assert_eq!(loss_details(), Some(("unknown", "timeout", "wait")));
+        let _next = DeviceLost::for_new_renderer();
+        assert_eq!(loss_details(), None);
+        assert!(ever_lost());
     }
 
     /// wgpu's panic for a device lost during a wait (`handle_error_fatal`)
