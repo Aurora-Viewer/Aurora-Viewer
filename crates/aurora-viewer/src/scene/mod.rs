@@ -5644,10 +5644,10 @@ impl Scene {
     /// threads: each walks every prim an avatar wears and its faces, and
     /// while a crowd arrives what they wear keeps arriving and changing.
     /// Nothing the loop over `plans` does before an avatar's turn changes
-    /// what it reads: the avatars come first (the plans go by level of the
-    /// parent chains), and a full sync does not change the texture entries,
-    /// the overrides or the materials loaded (but the blank material, which
-    /// shows no bake).
+    /// what this reads: what it wears comes after it (the plans go by level
+    /// of the parent chains), and a full sync does not change the texture
+    /// entries, the overrides or the materials loaded (but the blank
+    /// material, which shows no bake).
     fn bom_masks_due(&self, world: &World, plans: &[(usize, Plan)]) -> FastMap<usize, u64> {
         let due: Vec<usize> = plans
             .iter()
