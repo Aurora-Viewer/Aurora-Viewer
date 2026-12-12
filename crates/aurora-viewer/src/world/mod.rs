@@ -227,6 +227,7 @@ pub mod rlva_selftest;
 pub mod script_debug;
 pub mod script_dialog_limit;
 pub mod search;
+pub mod session_echo;
 pub mod sim_console;
 pub mod social;
 pub mod social_history;
@@ -260,6 +261,8 @@ mod fee_permission_tests;
 mod flash_tests;
 #[cfg(test)]
 mod god_mode_tests;
+#[cfg(test)]
+mod group_echo_tests;
 #[cfg(test)]
 mod group_notice_tests;
 #[cfg(test)]

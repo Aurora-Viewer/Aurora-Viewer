@@ -94,6 +94,9 @@ pub struct SessionInfo {
     pub(super) pending_messages: Vec<String>,
     /// We opened it ourselves (IM_SESSION_GROUP_START), no message did.
     pub(super) started_by_us: bool,
+    /// Its recent messages by the path they came by, to drop the second
+    /// copy of one message (#6319, `session_echo`).
+    pub(super) echoes: super::session_echo::Echoes,
 }
 
 #[derive(Default)]
@@ -420,6 +423,27 @@ impl World {
 
     fn session_push(&mut self, session: Uuid, l: ChatLine, unread: bool) {
         self.conversation_push(session, l, unread);
+    }
+
+    /// True when this copy of a message of an open session repeats one that
+    /// came by the other path moments ago (#6319, `session_echo`): it is
+    /// dropped before its sound, unread count, flash, keyword alert and
+    /// transcript line. `text` is the message as received, before the
+    /// "(Saved …)" prefix; `sender` its sender's UUID.
+    fn session_echo(&mut self, session: Uuid, path: super::session_echo::Path, sender: Uuid, text: &str) -> bool {
+        let Some(s) = self.groups.sessions.get_mut(&session) else {
+            return false;
+        };
+        let Some(echo) = s.echoes.arrive(path, sender, text, Instant::now()) else {
+            return false;
+        };
+        log::info!(
+            "chat session {session}: dropped the {} copy of a message from {sender}, already shown from its {} {} ms earlier",
+            path.name(),
+            echo.first.name(),
+            echo.gap.as_millis()
+        );
+        true
     }
 
     pub(super) fn session_system(&mut self, session: Uuid, text: impl Into<String>) {
@@ -947,6 +971,11 @@ impl World {
         if !self.omnifilter_session_invite(&mut inv) {
             return;
         }
+        // an invitation for a chat already open (one rejoined at login can
+        // get one, #6319) may carry a message also coming as IM_SESSION_SEND;
+        // the invitation that opens a chat, and an offline one, never count
+        let open_before = self.groups.sessions.contains_key(&session) && !self.groups.restoring.contains(&session);
+        let echo_check = (open_before && !inv.offline).then(|| inv.message.clone());
         let in_group = self.groups.is_member(&session);
         if in_group && !self.rlva_allows_im("recvim", session) {
             return;
@@ -995,13 +1024,32 @@ impl World {
             }
         }
         let mut opener = None;
-        if !self.mutes.text_muted(&inv.from, &inv.from_name) {
+        if let Some(received) = &echo_check {
+            log::debug!(
+                "chat session {session}: invitation for the open chat from {} ({} chars)",
+                inv.from,
+                received.chars().count()
+            );
+        }
+        let muted = self.mutes.text_muted(&inv.from, &inv.from_name);
+        let echo = !muted
+            && echo_check
+                .as_deref()
+                .is_some_and(|received| self.session_echo(session, super::session_echo::Path::Invitation, inv.from, received));
+        if !muted && !echo {
             let new = !self.groups.sessions.contains_key(&session);
             // an invitation opens the chat even when snoozed, as in the
             // Legacy Viewer (LLViewerChatterBoxInvitation does not look)
             self.groups.unsnooze(&session);
             self.info_mut(session, &inv.session_name).participants.insert(inv.from);
             self.session_sound(session, new, &inv.message);
+            // in a chat already open, this copy may be the one shown of a
+            // message whose IM_SESSION_SEND copy is dropped: it raises the
+            // keyword alert that copy would have (#6319)
+            if echo_check.is_some() {
+                let open = super::attention::Open::Conversation(session);
+                self.keyword_alert(inv.from, &inv.from_name, &inv.message, false, open);
+            }
             if !inv.from_name.is_empty() {
                 self.social.names.entry(inv.from).or_insert_with(|| inv.from_name.clone());
             }
@@ -1083,6 +1131,18 @@ impl World {
             }
         }
         if im.from_agent_id == self.agent_id || self.mutes.text_muted(&im.from_agent_id, &im.from_name) {
+            return true;
+        }
+        if self.groups.sessions.get(&session).is_some_and(|s| s.group) {
+            log::debug!(
+                "group chat {session}: IM_SESSION_SEND from {} ({} chars{})",
+                im.from_agent_id,
+                im.message.chars().count(),
+                if im.offline { ", offline" } else { "" }
+            );
+        }
+        // the copy of a message its invitation already showed (#6319)
+        if !im.offline && self.session_echo(session, super::session_echo::Path::Im, im.from_agent_id, &im.message) {
             return true;
         }
         if !im.from_name.is_empty() {
