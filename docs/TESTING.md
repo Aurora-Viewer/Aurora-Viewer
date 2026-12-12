@@ -13951,7 +13951,10 @@ at 900, no wait left and no message.
 `/voicelevel2` and `/voicelevel3`, each saying "Voice level 1", 2 or 3 in
 nearby chat. With `AURORA_DEMO_VOICE=speaking` our synthetic voice level
 moves between the three steps: a line appears each time the step changes,
-none while it stays; `AURORA_DEMO_VOICE=cycle` adds the silences (nothing
+none while it stays, read every 100 ms as in the Second Life viewer. Level 3
+(above 0.6) comes only in short bursts every few seconds, as the synthetic
+level peaks at about 0.61 (`loud`, exactly 0.6, stays on step 2);
+`AURORA_DEMO_VOICE=cycle` adds the silences (nothing
 said going quiet, the step said again when speaking resumes).
 `once` (#2931) adds an authored one-shot on `/once` (F6), plays it at frames 650 and 1010,
 and waits for its natural completion before writing the finished chat line;

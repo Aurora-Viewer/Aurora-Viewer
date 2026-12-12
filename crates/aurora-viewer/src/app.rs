@@ -20662,7 +20662,7 @@ impl App {
                 self.minimap_ui.hear(&voice_levels, time);
                 self.people_map_ui.hear(&voice_levels, time);
                 let audio = &self.settings.audio;
-                // LLVOAvatar::idleUpdateVisualizer's voice_enabled: the
+                // LLVOAvatar::idleUpdate's voice_enabled (llvoavatar.cpp): the
                 // nearby voice, or a call with ShowVoiceVisualizersInCalls
                 let voice_counts = audio.voice_visualizers_in_calls || self.world.calls.active.is_none();
                 self.scene
