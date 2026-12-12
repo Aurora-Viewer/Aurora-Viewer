@@ -975,6 +975,35 @@ fn names_are_trimmed_bounded_and_cannot_inject_legacy_asset_headers() {
     }
 }
 
+/// LLInvFVBridge::isClipboardPasteableAsLink: a copied link (item or
+/// folder link) is not pasted as a link; its original still is (#6028).
+#[test]
+fn a_copied_link_is_not_pasted_as_another_link() {
+    let mut inv = fixture();
+    let original = id(8109);
+    let link = |n: u128, asset_type: i32, asset_id: Uuid| InvItem {
+        id: id(n),
+        parent: id(8001),
+        asset_type,
+        asset_id,
+        ..Default::default()
+    };
+    inv.add_items(vec![link(9800, 24, original), link(9801, 25, id(8001))]);
+    let none = HashSet::new();
+    assert!(paste_allowed(&inv, &[original], id(8000), false, true, &none, &none));
+    for copied in [id(9800), id(9801)] {
+        assert!(!paste_allowed(&inv, &[copied], id(8000), false, true, &none, &none), "{copied}");
+        // a link with its original: the whole paste is refused, as in Firestorm
+        assert!(
+            !paste_allowed(&inv, &[original, copied], id(8000), false, true, &none, &none),
+            "{copied}"
+        );
+        // pasted or dropped as a link, the plan refuses it too
+        assert!(paste(&inv, &[copied], id(8000), false, true, &none, &none).is_err(), "{copied}");
+    }
+    assert!(paste(&inv, &[original], id(8000), false, true, &none, &none).is_ok());
+}
+
 #[test]
 fn a_link_can_be_pasted_into_an_outfit_folder_but_a_copy_cannot() {
     let mut inv = fixture();

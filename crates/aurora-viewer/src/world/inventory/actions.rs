@@ -865,6 +865,11 @@ pub fn paste(
             return Err(aurora_i18n::tr!("world-inventory-actions-a-folder-cannot-be-copied-into-itself").into());
         }
         if links {
+            // a link is not linked again (LLInvFVBridge::isClipboardPasteableAsLink,
+            // as `paste_allowed`; #6028), whether pasted or dropped as a link
+            if inv.items.get(&id).is_some_and(|it| matches!(it.asset_type, 24 | 25)) {
+                return Err(aurora_i18n::tr!("world-inventory-actions-this-item-type-cannot-be-linked").into());
+            }
             let id = original(inv, id).ok_or(aurora_i18n::tr!("common-the-link-is-broken"))?;
             if library(inv, id) || in_type(inv, id, 14) {
                 return Err(aurora_i18n::tr!("world-inventory-actions-copy-this-item-to-your-inventory-first").into());
@@ -1251,7 +1256,13 @@ pub fn paste_allowed(
             if cut {
                 relocatable(inv, *id, protected) && !holds_worn.contains(id)
             } else if links {
-                original(inv, *id).is_some_and(|id| {
+                // LLInvFVBridge::isClipboardPasteableAsLink
+                // (indra/newview/llinventorybridge.cpp): a link's actual
+                // type cannot be linked (LLAssetType::lookupCanLink), so a
+                // copied link does not offer Paste as link (#6028; Aurora
+                // linked its original instead)
+                inv.items.get(id).is_none_or(|it| !matches!(it.asset_type, 24 | 25))
+                    && original(inv, *id).is_some_and(|id| {
                     !library(inv, id) && !in_type(inv, id, 14) && inv.items.get(&id).is_none_or(|it| !matches!(it.asset_type, 2 | 49))
                 })
             } else {

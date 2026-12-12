@@ -968,6 +968,15 @@ pub(super) fn close_script_prompt(ctx: &egui::Context, n: &Notification, window:
     false
 }
 
+/// The card of `n` drawn at `rect`: a click in a script prompt's own card
+/// makes it the one Close Window takes (#6032), not the others beside it.
+pub(super) fn script_prompt_drawn(ui: &egui::Ui, n: &Notification, rect: egui::Rect) {
+    if n.stays_until_answered() {
+        let id = egui::Id::NULL.with(("script_prompt", n.id));
+        super::close_key::prompt_rect(ui.ctx(), id, ui.layer_id(), rect);
+    }
+}
+
 /// Lines of an llTextBox reply shown before it scrolls: the 50 pixels of the
 /// "message" editor of panel_notify_textbox.xml.
 const TEXT_BOX_ROWS: usize = 3;
@@ -1310,15 +1319,16 @@ pub fn show(
                         } else {
                             // the card keeps its own row spacing; the stack's
                             // spacing stands only between the cards
-                            ui.scope(|ui| {
+                            let drawn = ui.scope(|ui| {
                                 ui.spacing_mut().item_spacing.y = CARD_ROW_SPACING;
                                 if matches!(n.data, Data::Presence { .. } | Data::Message { .. }) {
                                     person_card(ui, p, icons, world, env, &mut nui.wanted_pics, n, true)
                                 } else {
                                     card(ui, p, icons, world, env.images, env.emoji, &mut nui.wanted_images, n, true, false)
                                 }
-                            })
-                            .inner
+                            });
+                            script_prompt_drawn(ui, n, drawn.response.rect);
+                            drawn.inner
                         };
                         match r {
                             // closing a toast only hides it: the offer waits in
