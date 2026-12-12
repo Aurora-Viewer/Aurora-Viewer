@@ -5787,12 +5787,6 @@ busy-pause-window-title = { $title } — 一時停止中
 video-memory-full-notice = ビデオメモリが不足しているため、ワールドを描画できません。グラフィックカードを使用しているプログラムを閉じると、自動的に復帰します。
 shader-notice-compiling = シェーダーをコンパイル中
 shader-notice-loading = シェーダーを読み込み中
-shader-notice-compiling-lines =
-    シェーダーを
-    コンパイル中
-shader-notice-loading-lines =
-    シェーダーを
-    読み込み中
 video-memory-full-window-title = { $title } — ビデオメモリ不足
 busy-pause-forced-notice = Dev Toolbox（R13）からRenderを一時停止中です。もう一度R13を押すと再開します。
 toolbar-command-gaming-mode = ゲームモード
@@ -7216,6 +7210,9 @@ ui-land-covenant-region = リージョン：
 ui-place-details-region = { "リージョン：" }{ $LOADING }
 ui-place-details-region-2 = { "リージョン：" }{ $NOT_AVAILABLE }
 ui-minimap-region = { "リージョン：" }{ $n }
+ui-minimap-scale-m = { $d }{ "ｍ" }
+ui-minimap-height-above = { $d }{ "ｍ上" }
+ui-minimap-height-below = { $d }{ "ｍ下" }
 ui-place-details-region-3 = { "リージョン：" }{ $value0 }
 ui-widgets-adult-region = Adultリージョン
 ui-widgets-general-region-all-ages = Generalリージョン（全年齢）
@@ -9457,6 +9454,7 @@ login-too-many-redirects = リダイレクトが多すぎます
 login-next-server-refused = ログインサーバーが暗号化なし、または無効なアドレスでのログイン継続を求めたため、ログインを中止しました。
 login-server-error = ログインサーバーがログインを完了できませんでした（ＨＴＴＰ { $status }）。多くの場合、グリッド側の問題です。数分後にもう一度お試しいただき、グリッドのステータスページで既知の問題がないか確認してください。問題が続く場合は、ネットワークとファイアウォールの設定を確認してください。
 login-not-a-login-server = このアドレスは応答しましたが、ログインサーバーとしての応答ではありませんでした（ウェブページなど、ログイン応答以外のものが返されました）。グリッドのログインＵＲＩを確認してから、もう一度お試しください（グリッドのウェブサイトのアドレスとは異なることがよくあります）。
+login-timed-out = ログインサーバーから{ $seconds }秒以内に応答がありませんでした。ネットワーク接続（ログイン中にオンまたはオフにしたＶＰＮやプロキシなど）を確認してから、もう一度お試しください。問題が続く場合は、グリッドのステータスページで既知の問題がないか確認してください。
 build-ui-floaters-transfer = 再販・譲渡
 fetch-transport-error = 転送エラー
 ui-debug-overlay-too-small = 小さすぎ
@@ -17374,3 +17372,7 @@ vehicle-no-region = 前方にリージョンなし
 vehicle-next-region = 次のリージョン
 vehicle-radar-restricted = ＲＬＶａの制限
 vehicle-radar-risk = 衝突コース
+world-ban-wall-banned = 立入禁止
+world-ban-wall-group = グループのメンバーのみ
+world-ban-wall-list = アクセスリストのみ
+world-ban-wall-pass = 入場許可を販売中

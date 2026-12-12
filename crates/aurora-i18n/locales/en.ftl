@@ -5873,12 +5873,6 @@ busy-pause-window-title = { $title } — Paused
 video-memory-full-notice = Video memory is full and the world cannot be drawn. Close programs that use the graphics card: it comes back on its own.
 shader-notice-compiling = Compiling shader
 shader-notice-loading = Loading shader
-shader-notice-compiling-lines =
-    Compiling
-    shader
-shader-notice-loading-lines =
-    Loading
-    shader
 video-memory-full-window-title = { $title } — Video memory full
 busy-pause-forced-notice = Render paused from the Dev Toolbox (R13). Press R13 again to resume.
 toolbar-command-gaming-mode = Gaming mode
@@ -7308,6 +7302,9 @@ ui-land-covenant-region = Region
 ui-place-details-region = { "Region: " }{ $LOADING }
 ui-place-details-region-2 = { "Region: " }{ $NOT_AVAILABLE }
 ui-minimap-region = { "Region: " }{ $n }
+ui-minimap-scale-m = { $d }{ " m" }
+ui-minimap-height-above = { $d }{ " m above" }
+ui-minimap-height-below = { $d }{ " m below" }
 ui-place-details-region-3 = { "Region: " }{ $value0 }
 ui-widgets-adult-region = Adult region
 ui-widgets-general-region-all-ages = General region (all ages)
@@ -9571,6 +9568,7 @@ login-too-many-redirects = Too many redirects
 login-next-server-refused = The login server asked to continue your login without encryption or at an invalid address: the login was stopped.
 login-server-error = The login server could not complete the login (HTTP { $status }). This is usually a problem on the grid’s side: try again in a few minutes, and check the grid’s status page for a known problem. If it keeps happening, check your network and firewall setup.
 login-not-a-login-server = This address answered, but not as a login server: it sent a web page or something else instead of a login reply. Check the grid’s login URI (it is often different from the address of the grid’s website), then try again.
+login-timed-out = The login server did not answer within { $seconds } seconds. Check your network connection (a VPN or a proxy turned on or off during the login, for example), then try again. If it keeps happening, check the grid's status page for a known problem.
 build-ui-floaters-transfer = transfer
 fetch-transport-error = Transport error
 ui-debug-overlay-too-small = too small
@@ -17591,3 +17589,7 @@ vehicle-no-region = No region ahead
 vehicle-next-region = Next region
 vehicle-radar-restricted = RLVa restriction
 vehicle-radar-risk = COLLISION COURSE
+world-ban-wall-banned = Access denied
+world-ban-wall-group = Group members only
+world-ban-wall-list = Access list only
+world-ban-wall-pass = Pass available

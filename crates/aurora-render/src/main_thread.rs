@@ -754,8 +754,7 @@ impl Renderer {
         // GPU: said in the log, where the crash report finds it, and nothing
         // waits on the device any more (device_lost.rs). `Destroyed` is the
         // device's own end at shutdown.
-        let lost = DeviceLost::default();
-        crate::device_lost::forget_details();
+        let lost = DeviceLost::for_new_renderer();
         // AURORA_GPU_START_FAIL=lost: as if the driver lost the device now
         if std::env::var("AURORA_GPU_START_FAIL").is_ok_and(|mode| mode == "lost") {
             log::error!("GPU device lost (Unknown): AURORA_GPU_START_FAIL");
@@ -765,9 +764,13 @@ impl Renderer {
         device.set_device_lost_callback(move |reason, message| match reason {
             wgpu::DeviceLostReason::Destroyed => log::info!("GPU device released: {message}"),
             _ => {
-                crate::device_lost::note_reason(reason, &message);
+                on_lost.note_reason(reason, &message);
                 on_lost.set_by("callback");
-                crate::pipeline_cache::device_lost();
+                // a replaced renderer's device lost late leaves the running
+                // renderer's cache in use
+                if on_lost.is_current() {
+                    crate::pipeline_cache::device_lost();
+                }
                 log::error!("GPU device lost ({reason:?}): {message}");
                 // hang or fault, for the crash report (device_lost.rs)
                 log::error!("GPU work at the loss: {}", on_lost.work_at_loss());

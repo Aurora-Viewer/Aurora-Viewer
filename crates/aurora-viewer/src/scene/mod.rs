@@ -3576,7 +3576,7 @@ impl Scene {
             && !o.is_avatar()
             && let Some((heave, tilt, pivot)) = world.water_ride.pose(&o.full_id)
         {
-            // (turned about its hull's centre, where the sea was read)
+            // (turned about its waterline under its hull's middle)
             let (p, r) = crate::movement::water_ride::place(p, r, heave, tilt, pivot);
             return Some((p, r, hud));
         }

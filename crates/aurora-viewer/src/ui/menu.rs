@@ -166,6 +166,37 @@ fn window_room(ctx: &egui::Context) -> Vec2 {
 /// Least width a row is cut to: its icon, a few letters and its right end.
 const MIN_FIT_W: f32 = 96.0;
 
+/// Tag of the `Ui` of a menu of a set width ([`fixed_width`]).
+const FIXED_WIDTH_TAG: &str = "aurora_menu_fixed_width";
+
+/// `body` in a menu `width` wide, whatever its rows say: a menu laid out
+/// around cards of that width (the place menu, `bars/place.rs`: About Land,
+/// the SLURL and the destination field) is not widened by a row longer than
+/// it, a recent place's name or a landmark's. The row keeps to the menu and
+/// its label is cut ([`row_room`]); the frame was wider than its cards, an
+/// empty band at their right.
+pub fn fixed_width<R>(ui: &mut Ui, width: f32, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let info = egui::UiStackInfo::default().with_tag(FIXED_WIDTH_TAG);
+    ui.scope_builder(egui::UiBuilder::new().ui_stack_info(info), |ui| {
+        ui.set_width(width);
+        body(ui)
+    })
+    .inner
+}
+
+/// The room a row has: its window's ([`window_room`]), and in a menu of a
+/// set width ([`fixed_width`]) what its `Ui` has left, whose width is the
+/// menu's there (elsewhere it is the menu's last size, which a longer row
+/// is free to widen).
+fn row_room(ui: &Ui) -> f32 {
+    let window = window_room(ui.ctx()).x;
+    if ui.stack().iter().any(|level| level.tags().contains(FIXED_WIDTH_TAG)) {
+        ui.available_width().clamp(MIN_FIT_W, window)
+    } else {
+        window
+    }
+}
+
 /// `body` kept inside its window, in a window outside the viewer's
 /// (outside.rs): the user resizes one down to its window's least size (220 ×
 /// 120 by default, `Floater::min_size`), smaller than many menus, whose
@@ -683,8 +714,9 @@ fn row_presented(
     let right = keys.as_ref().map_or(RIGHT, |k| k.size().x + PAD * 2.0 + tag_room);
     let beside = PAD + ICON + PAD + right + PAD;
     // wider than its window (a window outside the viewer's, made narrow,
-    // `fitted`): the row keeps to the window and its label is cut
-    let room = window_room(ui.ctx()).x;
+    // `fitted`) or than its menu of a set width (`fixed_width`): the row
+    // keeps to it and its label is cut
+    let room = row_room(ui);
     let galley = if beside + galley.size().x > room {
         let label = egui::RichText::new(display).font(font).color(ink);
         super::widgets::elided_galley(ui, label, (room - beside).max(0.0))
@@ -703,6 +735,11 @@ fn row_presented(
     // makes the row taller than ROW_H, and a fractional height left its
     // letters 0.6 px off its middle at 1.25
     let (rect, mut resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H.max((text_height + 6.0).ceil())), sense);
+    // a cut label shows whole on hover, as the other cut texts do
+    // (`widgets::elided_label`)
+    if galley.elided {
+        resp = resp.on_hover_text(display);
+    }
     // a filtered row lights up when the arrow keys or the pointer select it,
     // so that only one row is lit; Enter clicks the row it was lit on, never
     // also the one the pointer reaches in the same frame
@@ -1567,8 +1604,9 @@ fn info_line(
         return hidden(ui);
     }
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font.clone(), color);
-    // (cut in a window narrower than the line, as a row's label: `fitted`)
-    let (beside, room) = (PAD + ICON + PAD + PAD, window_room(ui.ctx()).x);
+    // (cut in a window or a menu narrower than the line, as a row's label:
+    // `fitted`, `fixed_width`)
+    let (beside, room) = (PAD + ICON + PAD + PAD, row_room(ui));
     let galley = if beside + galley.size().x > room {
         let label = egui::RichText::new(text).font(font).color(color);
         super::widgets::elided_galley(ui, label, (room - beside).max(0.0))
@@ -1599,7 +1637,7 @@ pub fn heading(ui: &mut Ui, p: &Palette, text: &str) {
 fn heading_line(ui: &mut Ui, p: &Palette, text: &str) {
     let font = FontId::new(10.5, super::fonts::semibold(ui.ctx()));
     let galley = ui.painter().layout_no_wrap(text.ui_upper(), font, p.muted_dim);
-    let natural = (PAD + galley.size().x + PAD).max(MIN_W).min(window_room(ui.ctx()).x);
+    let natural = (PAD + galley.size().x + PAD).max(MIN_W).min(row_room(ui));
     let w = if ui.is_sizing_pass() {
         natural
     } else {
@@ -2411,5 +2449,53 @@ mod tests {
             last.is_some_and(|at| window.contains(at)),
             "the wheel reaches the last entries: {painted:?}"
         );
+    }
+
+    /// A menu of a set width keeps it ([`fixed_width`]): an entry, a line
+    /// and a suggestion longer than the menu are cut, where they widen a
+    /// `Ui` whose width was only set (the place menu's frame stood wider
+    /// than its cards under a recent place with a long name).
+    #[test]
+    fn a_row_longer_than_a_menu_of_a_set_width_is_cut() {
+        let ctx = egui::Context::default();
+        crate::theme::Theme::default().apply(&ctx, 1.0);
+        let p = crate::theme::Theme::default().palette();
+        let long = "A recent place whose name is much longer than the menu of a set width is wide";
+        let width = |fixed: bool| {
+            let mut width = 0.0;
+            for _ in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 700.0))),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    let rows = |ui: &mut Ui| {
+                        heading(ui, &p, "Recent");
+                        item_keys(ui, &p, "history", long, "A region");
+                        info_colored(ui, "history", long, p.muted, p.ink);
+                        egui::ScrollArea::vertical()
+                            .id_salt(("set_width_rows", fixed))
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| suggestion_row(ui, &p, "history", long, "", false));
+                    };
+                    width = ui
+                        .scope(|ui| {
+                            if fixed {
+                                fixed_width(ui, 300.0, rows);
+                            } else {
+                                ui.set_width(300.0);
+                                rows(ui);
+                            }
+                        })
+                        .response
+                        .rect
+                        .width();
+                });
+                out.textures_delta.clear();
+            }
+            width
+        };
+        assert!(width(false) > 320.0, "a set width alone is widened: {}", width(false));
+        assert!((width(true) - 300.0).abs() < 0.5, "the menu keeps its width: {}", width(true));
     }
 }

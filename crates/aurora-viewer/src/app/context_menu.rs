@@ -15,6 +15,9 @@
 //   newview/fsfloaterplacedetails.cpp, newview/fsfloaterplacedetails.h
 //     Copyright (c) 2012 Ansariel Hiller @ Second Life
 //     originally LGPL 2.1 only
+//   newview/fsradar.cpp
+//     Copyright (c) 2013 Ansariel Hiller @ Second Life
+//     originally LGPL 2.1 only
 //   newview/skins/default/xui/en/menu_attachment_other.xml,
 //   newview/skins/default/xui/en/menu_attachment_self.xml
 //     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
@@ -1171,8 +1174,18 @@ impl App {
             }
             CtxAction::TeleportToAvatar(id) | CtxAction::ShowOnMap(id) => {
                 let teleport = matches!(act, CtxAction::TeleportToAvatar(_));
-                if self.world.locate_avatar(id, teleport) && !teleport {
+                // where the radar has it: with the bridge's height, for an
+                // avatar whose coarse location has none
+                let radar = self.radar.get(&id).filter(|e| e.range.is_some()).map(|e| e.position);
+                let located = self.world.locate_avatar_from(id, teleport, radar);
+                if located && !teleport {
                     self.show_world_map();
+                } else if teleport && !located {
+                    // FSRadar::teleportToAvatar: TeleportToAvatarNotPossible
+                    self.world.system_notice(
+                        aurora_i18n::tr!("app-chat-commands-cannot-teleport-to-this-avatar-its-altitude-is-unknown"),
+                        crate::world::notice_topics::Topic::Warning,
+                    );
                 }
             }
             CtxAction::ShowPlaceInfo(region, pos) => {

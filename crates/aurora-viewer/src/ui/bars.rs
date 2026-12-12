@@ -3110,10 +3110,14 @@ pub fn top_bars(
                                     // keep the maturity badge and the parcel icons visible when
                                     // the field is narrow; the icons go first in a very narrow
                                     // window (they would spill over the clock)
+                                    // (the room before them is where the shader notice's
+                                    // spinner turns, `shader_notice.rs`: kept at all times,
+                                    // so that nothing moves when it comes and goes)
+                                    const BEFORE_ICONS: f32 = 20.0;
                                     let icons_w = if st.parcel_icons.is_empty() {
                                         0.0
                                     } else {
-                                        super::parcel_icons::width(ui, &st.parcel_icons) + 8.0
+                                        super::parcel_icons::width(ui, &st.parcel_icons) + BEFORE_ICONS
                                     };
                                     let icons_w = if ui.available_width() - 24.0 - STAR_W - icons_w >= 80.0 {
                                         icons_w
@@ -3129,16 +3133,34 @@ pub fn top_bars(
                                     super::widgets::maturity_badge(ui, p, st.maturity, 14.0);
                                     // parcel abilities then the landmark star, anchored to
                                     // the right edge of the field
+                                    let notice = super::shader_notice::in_bar(ui.ctx());
                                     if icons_w > 0.0 {
-                                        ui.add_space((ui.available_width() - icons_w + 8.0 - STAR_W).max(0.0));
+                                        let lead = (ui.available_width() - icons_w + BEFORE_ICONS - STAR_W).max(0.0);
+                                        let slot = super::shader_notice::BAR_WIDTH + super::parcel_icons::GAP;
+                                        let notice = notice.filter(|_| lead >= slot);
+                                        ui.add_space(if notice.is_some() { lead - slot } else { lead });
                                         ui.scope(|ui| {
+                                            if let Some(work) = notice {
+                                                ui.spacing_mut().item_spacing.x = super::parcel_icons::GAP;
+                                                super::shader_notice::bar_slot_in_row(ui, p, work);
+                                            }
                                             if super::parcel_icons::show(ui, p, icons, &st.parcel_icons, p.field) {
                                                 let id = super::land::window_id(panels.about_land_classic);
                                                 super::widgets::toggle_floater(ui.ctx(), id, &mut panels.about_land);
                                             }
                                         });
                                     } else {
-                                        ui.add_space((ui.available_width() - STAR_W).max(0.0));
+                                        // no icons (the parcel not known yet, a very narrow
+                                        // window): the spinner alone, before the star
+                                        let lead = (ui.available_width() - STAR_W).max(0.0);
+                                        let slot = super::shader_notice::BAR_WIDTH + ui.spacing().item_spacing.x;
+                                        match notice.filter(|_| lead >= slot) {
+                                            Some(work) => {
+                                                ui.add_space(lead - slot);
+                                                super::shader_notice::bar_slot_in_row(ui, p, work);
+                                            }
+                                            None => ui.add_space(lead),
+                                        }
                                     }
                                     // LLLocationInputCtrl::updateAddLandmarkButton: no star under @showloc
                                     if !st.location_hidden

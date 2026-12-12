@@ -271,6 +271,8 @@ pub(crate) struct FrameGen {
     /// generations run, and those that made a frame
     pub runs: u64,
     pub generated: u64,
+    /// generations that failed in a row ([`FrameGen::failed`])
+    failures: Failures,
     /// presents of generated and of real frames
     pub presented_generated: u64,
     pub presented_real: u64,
@@ -390,6 +392,7 @@ impl FrameGen {
             blit: wgpu::util::TextureBlitter::new(device, FORMAT),
             last: None,
             runs: 0,
+            failures: Failures::default(),
             generated: 0,
             presented_generated: 0,
             presented_real: 0,
@@ -519,6 +522,19 @@ impl FrameGen {
     /// A frame generation did not run on: the next starts afresh.
     pub fn broken(&mut self) {
         self.last = None;
+    }
+
+    /// Generation ran: a failure after it starts a new run of them.
+    pub fn ran(&mut self) {
+        self.runs += 1;
+        self.failures.ran();
+    }
+
+    /// Generation failed on this frame (a [`FrameGen::broken`] one): the
+    /// failures in a row so far, when the log is to say so.
+    pub fn failed(&mut self) -> Option<u64> {
+        self.broken();
+        self.failures.failed()
     }
 
     /// The readbacks of a dumped frame, submitted after `present_into`'s
@@ -895,6 +911,55 @@ fn interface_pass(
     (pipeline, group)
 }
 
+/// Frame generation's failures in a row. Each frame tries again, so a
+/// failure that does not clear (NGX refusing to make the feature after a
+/// GPU recovery, #6254) wrote a line a frame: the first of a run is
+/// logged, then one in [`FAILURES_LOGGED_EVERY`].
+#[derive(Default)]
+struct Failures(u64);
+
+impl Failures {
+    /// A generation ran: the next failure starts a new run.
+    fn ran(&mut self) {
+        self.0 = 0;
+    }
+
+    /// A generation failed: the failures in a row, when it is logged.
+    fn failed(&mut self) -> Option<u64> {
+        self.0 += 1;
+        (self.0 == 1 || self.0.is_multiple_of(FAILURES_LOGGED_EVERY)).then_some(self.0)
+    }
+}
+
+/// One failure line in this many, after the first of a run: about ten
+/// seconds of frames.
+const FAILURES_LOGGED_EVERY: u64 = 600;
+
+#[cfg(test)]
+mod tests {
+    use super::{FAILURES_LOGGED_EVERY, Failures};
+
+    /// The first failure of a run is logged, then one in 600, never the
+    /// frames between: 3 lines for 1,476 failures in a row, not 1,476.
+    #[test]
+    fn failures_logged_first_then_one_in_600() {
+        let mut failures = Failures::default();
+        let logged: Vec<u64> = (0..1476).filter_map(|_| failures.failed()).collect();
+        assert_eq!(logged, [1, FAILURES_LOGGED_EVERY, FAILURES_LOGGED_EVERY * 2]);
+    }
+
+    /// A generation that ran starts the count again: the next failure is
+    /// logged as the first of a new run.
+    #[test]
+    fn failures_counted_again_after_a_run() {
+        let mut failures = Failures::default();
+        assert_eq!(failures.failed(), Some(1));
+        assert_eq!(failures.failed(), None);
+        failures.ran();
+        assert_eq!(failures.failed(), Some(1));
+    }
+}
+
 #[cfg(test)]
 mod interface_tests {
     use super::Interface;
@@ -945,6 +1010,7 @@ mod interface_tests {
     #[test]
     #[ignore = "needs a GPU"]
     fn interface_alone_on_a_gpu() {
+        let _gpu = crate::test_gpu::lock();
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let adapter = pollster::block_on(instance.request_adapter(&Default::default())).expect("adapter");
         let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).expect("device");

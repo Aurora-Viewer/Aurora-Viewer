@@ -17,12 +17,12 @@ const SDK: &str = "https://raw.githubusercontent.com/NVIDIA/DLSS/9981c6350dc58c0
 const VULKAN: &str = "https://raw.githubusercontent.com/KhronosGroup/Vulkan-Headers/vulkan-sdk-1.4.341.0";
 /// sl-ngx at the commit scripts/dlss-setup.sh builds (`SL_NGX_COMMIT`,
 /// which a test keeps the same).
-const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/80ffa641e83e8127f44a14b07cbafbc37b6065d1";
+const SL_NGX: &str = "https://raw.githubusercontent.com/Aurora-Viewer/sl-ngx/15093dbcb0309a375a64f448748caad1f84e743c";
 /// The same library by its commit's first 12 digits, as the script installs
 /// it: the viewer loads it before `libsl_ngx.so` and, when it is missing,
 /// runs the script with `--update` at start (aurora-render's dlss.rs,
 /// `versioned_shim`).
-const SL_NGX_LIB: &str = "libsl_ngx.80ffa641e83e.so";
+const SL_NGX_LIB: &str = "libsl_ngx.15093dbcb030.so";
 
 const LICENCE: Remote = remote(
     "LICENSE.txt",
@@ -310,8 +310,8 @@ const SL_NGX_FILES: [Remote; 21] = [
     remote(
         "src/sl_ngx.cpp",
         "sl-ngx/src/sl_ngx.cpp",
-        63566,
-        "9883c853b2fa22090778083a6161258cded615dcdf27764abdb5ae34660a64b1",
+        64547,
+        "6f9a0c9c2c6685b0f5239654def819e93f1566cff1eed7ff07e6721b297630de",
     ),
     remote(
         "src/presenter.cpp",

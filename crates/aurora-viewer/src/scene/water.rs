@@ -409,7 +409,8 @@ pub(super) fn lod_params(quality: u8) -> (u32, f32) {
 }
 
 /// How far from the camera the waves reach (m) at `quality`: common.wgsl
-/// `water_fx_wave` flattens them over the last 14 % of it, by the same 3D
+/// `water_fx_wave` (and the mesh's `water_fx_wave_mesh`) flattens them over
+/// the last 14 % of it, by the same 3D
 /// distance, so a patch past it is one flat quad and the grids meeting it
 /// are flat along their shared edge. (The far water keeps the swell in its
 /// normals.) Half as far at low quality: past it a whole region's water is
