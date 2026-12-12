@@ -33,6 +33,14 @@ use aurora_net::{ParcelInfo, parcel_flags as pf};
 use egui::{RichText, Vec2};
 use uuid::Uuid;
 
+/// A text of the parcel read in full: Overview's "Read the covenant" and
+/// the description's "More".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Reading {
+    Covenant,
+    Description,
+}
+
 pub(super) enum Confirm {
     Deed,
     Release,
@@ -374,6 +382,40 @@ pub(super) fn show(ctx: &egui::Context, p: &Palette, s: &mut LandUi, v: &View, w
                 });
             });
             (open && !done).then_some(Dialog::Message(msg))
+        }
+        Dialog::Read(what) => {
+            let Some(parcel) = parcel else {
+                return;
+            };
+            let (title, text) = match what {
+                Reading::Covenant => (
+                    aurora_i18n::tr!("ui-land-overview-covenant"),
+                    world
+                        .land
+                        .covenant
+                        .as_ref()
+                        .filter(|c| c.handle == v.handle)
+                        .and_then(|c| c.text.clone())
+                        .unwrap_or_default(),
+                ),
+                Reading::Description => (aurora_i18n::tr!("ui-land-read-description"), parcel.desc.clone()),
+            };
+            let mut done = false;
+            let open = window(ctx, p, title, 560.0, |ui| {
+                egui::ScrollArea::vertical().max_height(460.0).show(ui, |ui| {
+                    // selectable, as Firestorm's read-only text editors are (#5416)
+                    ui.add(
+                        egui::Label::new(RichText::new(&text).size(13.0).color(p.ink))
+                            .wrap()
+                            .selectable(true),
+                    );
+                });
+                ui.add_space(6.0);
+                right_row(ui, |ui| {
+                    done = super::super::widgets::flat_button(ui, p, aurora_i18n::tr!("common-close")).clicked();
+                });
+            });
+            (open && !done).then_some(Dialog::Read(what))
         }
         Dialog::Confirm(c) => {
             let Some(parcel) = parcel else {

@@ -915,6 +915,15 @@ impl App {
             CtxAction::HoverHeight => ui::widgets::open_floater(&self.egui_ctx, ui::hover_height::WINDOW, &mut self.hover_height_ui.open),
             CtxAction::ReportAbuse(target) => self.open_report_abuse(target),
             CtxAction::CreateLandmark => self.open_create_landmark(None),
+            CtxAction::SetHomeHere => {
+                if let Some(cmd) = self.world.set_home_here() {
+                    self.send(cmd);
+                }
+            }
+            CtxAction::ShowPlaceOnMap { x, y, z } => {
+                self.world.map.show_location(x, y, z);
+                self.show_world_map();
+            }
             CtxAction::OpenAppearance { tab, editing } => {
                 crate::ui::widgets::open_floater(&self.egui_ctx, "appearance", &mut self.panels.appearance);
                 // "Change outfit" (tab 0) opens the outfit view in use,

@@ -175,9 +175,6 @@ pub fn fact(ui: &mut egui::Ui, p: &Palette, key: &str, value: impl FnOnce(&mut e
     });
 }
 
-/// Width of a header's gauge.
-pub const GAUGE_W: f32 = 220.0;
-
 /// A header's gauge under its fact: the accent, or `tint` (caution, danger,
 /// good health).
 pub fn gauge(ui: &mut egui::Ui, p: &Palette, id: &str, fraction: f32, width: f32, tint: Option<Color32>) {

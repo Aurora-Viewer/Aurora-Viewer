@@ -62,8 +62,9 @@ pub(super) fn when(secs: i64, now: i64) -> String {
     }
 }
 
-/// The page. `pics`: the residents' pictures.
-pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, pics: &Pictures) {
+/// The page. `pics`: the residents' pictures. `preview`: "View as" is on,
+/// nothing can be changed (the lists are only shown).
+pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, pics: &Pictures, preview: bool) {
     if v.parcel.is_none() {
         return;
     }
@@ -81,11 +82,11 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
                 world,
                 s,
                 1.0,
-                |ui, world, s| list_card(ui, p, s, v, world, pics, AL_ACCESS),
-                |ui, world, s| list_card(ui, p, s, v, world, pics, AL_BAN),
+                |ui, world, s| list_card(ui, p, s, v, world, pics, AL_ACCESS, preview),
+                |ui, world, s| list_card(ui, p, s, v, world, pics, AL_BAN, preview),
             );
             ui.add_space(12.0);
-            let rect = owners_card(ui, p, s, v, world, pics);
+            let rect = owners_card(ui, p, s, v, world, pics, preview);
             if std::mem::take(&mut s.scroll_to_owners) {
                 ui.scroll_to_rect(rect, Some(egui::Align::TOP));
             }
@@ -93,7 +94,8 @@ pub(super) fn show(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, wor
     super::access::poll_files(s, world);
 }
 
-fn list_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, pics: &Pictures, kind: u32) {
+#[allow(clippy::too_many_arguments)]
+fn list_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, pics: &Pictures, kind: u32, preview: bool) {
     let ban = kind == AL_BAN;
     let parcel = v.parcel.clone();
     let override_ok = parcel.as_ref().is_some_and(|p| p.region_allow_access_override);
@@ -103,7 +105,7 @@ fn list_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &m
     } else {
         powers::LAND_MANAGE_ALLOWED
     };
-    let can = v.can(power) && (ban || override_ok);
+    let can = !preview && v.can(power) && (ban || override_ok);
     let list: Vec<AccessEntry> = world
         .land
         .sel
@@ -312,8 +314,9 @@ pub(super) fn return_selection(selected: Vec<ObjectOwner>) -> Option<Confirm> {
     }
 }
 
-fn owners_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, pics: &Pictures) -> Rect {
-    let any = v.can(powers::LAND_RETURN_GROUP_OWNED) || v.can(powers::LAND_RETURN_GROUP_SET) || v.can(powers::LAND_RETURN_NON_GROUP);
+fn owners_card(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: &mut World, pics: &Pictures, preview: bool) -> Rect {
+    let any = !preview
+        && (v.can(powers::LAND_RETURN_GROUP_OWNED) || v.can(powers::LAND_RETURN_GROUP_SET) || v.can(powers::LAND_RETURN_NON_GROUP));
     let owners = world.land.sel.as_ref().map(|s| s.owners.clone()).unwrap_or_default();
     let mut rows: Vec<(ObjectOwner, String)> = match &owners {
         OwnerList::Rows(rows) => rows

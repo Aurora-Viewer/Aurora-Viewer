@@ -274,6 +274,8 @@ enum Dialog {
     },
     /// A message with only "OK" (alerts of the panels).
     Message(String),
+    /// The covenant or the description in full (Overview).
+    Read(dialogs::Reading),
     /// LLFloaterURLEntry for the media home page.
     MediaUrl(String),
     /// LLFloaterExperiencePicker for a list of the parcel
@@ -306,8 +308,14 @@ pub struct LandUi {
     page: Page,
     manage_nav: crate::ui::sheet::SectionScroll<manage::Section>,
     manage_open: HashSet<manage::Section>,
-    /// The owner (or an officer) looks at the parcel as a visitor would.
-    view_as_visitor: bool,
+    /// The owner (or an officer) looks at the parcel as someone else would
+    /// ("View as").
+    view_as: Option<aurora::Preview>,
+    /// The parcel picture's blurred band over the top of the Aurora window:
+    /// the picture it was made from and its texture (`App::land_band`).
+    pub band: Option<(Uuid, egui::TextureHandle)>,
+    /// The picture the window draws its band from this frame.
+    band_source: Option<Uuid>,
     /// "People and objects": the search fields of the two lists and the
     /// object owners ticked.
     access_filter: String,
@@ -320,8 +328,6 @@ pub struct LandUi {
     scroll_to_owners: bool,
     /// Demo captures: "Show" the owner's objects once the parcel is known.
     show_once: bool,
-    /// The overview's covenant shown in full.
-    covenant_open: bool,
     was_open: bool,
     name: Draft,
     name_target: Option<(RegionHandle, i32)>,
@@ -425,8 +431,8 @@ impl LandUi {
         world.land.update(|u| u.name = name);
     }
 
-    fn commit_name_for_transition(&mut self, page: Page, view_as_visitor: bool, world: &mut World) {
-        if page != self.page || view_as_visitor != self.view_as_visitor {
+    fn commit_name_for_transition(&mut self, page: Page, view_as: Option<aurora::Preview>, world: &mut World) {
+        if page != self.page || view_as != self.view_as {
             self.commit_name(world);
         }
     }
@@ -446,6 +452,11 @@ impl LandUi {
             world.land.select_at(h, pos, size);
             self.pass_wanted = Some(std::time::Instant::now());
         }
+    }
+
+    /// The picture whose band the window waits for (`App::land_band`).
+    pub fn band_missing(&self) -> Option<Uuid> {
+        self.band_source.filter(|id| self.band.as_ref().is_none_or(|(made, _)| made != id))
     }
 
     /// The pass question is shown.
@@ -528,6 +539,16 @@ impl LandUi {
     /// Show a tab by its key (`Tab::key`), its label in the interface language
     /// or its index (demo captures). The Aurora window opens the page that
     /// holds it, or a page by its key (`Page::key`).
+    /// AURORA_DEMO_LAND=…:as-officer|as-visitor: "View as" at the start
+    /// (dropped by the window when the agent may not preview so).
+    pub fn demo_view_as(&mut self, view_as: Option<&str>) {
+        self.view_as = match view_as {
+            Some("officer") => Some(aurora::Preview::Officer),
+            Some("visitor") => Some(aurora::Preview::Visitor),
+            _ => None,
+        };
+    }
+
     pub fn set_tab(&mut self, name: &str) {
         let key = name.trim().to_lowercase();
         // the pickers of the environment and of the experiences, open
@@ -639,6 +660,7 @@ impl LandUi {
         open: &mut bool,
     ) -> bool {
         let mut streams_changed = false;
+        self.band_source = None;
         if !*open {
             if self.was_open {
                 self.commit_name(world);
@@ -709,6 +731,19 @@ impl LandUi {
         )
         .help(aurora_i18n::tr!("ui-land-mod-information-and-settings-for-the-selected-parcel"));
         floater.min_size = min_size;
+        // the Aurora window: its picture behind the title, and the camera
+        // of LLPanelLandOptions' snapshot in the title bar
+        let mut change_picture = false;
+        if !classic {
+            floater = floater.backdrop();
+            if self.view_as.is_none() && overview::can_change_picture(&view) {
+                floater.actions.push((
+                    "camera-filled",
+                    aurora_i18n::tr!("ui-land-overview-change-picture"),
+                    &mut change_picture,
+                ));
+            }
+        }
         floater.show(ctx, p, open, |ui| {
             if !classic {
                 let pics = aurora::Pictures { images, avatars };
@@ -744,6 +779,11 @@ impl LandUi {
                 });
             });
         });
+        if change_picture && let Some(parcel) = view.parcel.as_ref() {
+            self.texture_snapshot = true;
+            self.texture
+                .open_copy_transfer(aurora_i18n::tr!("ui-land-options-land-picture"), parcel.snapshot_id);
+        }
         if !*open {
             // The close button clears `open` after drawing the body, so flush
             // here before the next frame takes the closed-state early return.
@@ -1320,8 +1360,8 @@ mod tests {
             type_name(&ctx, &mut ui.name);
 
             ui.page = page;
-            ui.view_as_visitor = visitor;
-            ui.commit_name_for_transition(Page::Overview, false, &mut world);
+            ui.view_as = visitor.then_some(aurora::Preview::Visitor);
+            ui.commit_name_for_transition(Page::Overview, None, &mut world);
 
             assert_eq!(
                 world.land.sel.as_ref().and_then(|s| s.parcel.as_ref()).map(|p| p.name.as_str()),
