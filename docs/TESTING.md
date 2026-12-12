@@ -16260,16 +16260,17 @@ What the inventory must show with these scenarios:
   (Preferences › Graphics › Image › Color and sharpness › "Brighter
   highlights on HDR screens", experimental, off by default, shown only on
   a Mac whose screen has extended range; `aurora-render/src/edr.rs`) for
-  this launch,
-  without changing the setting. `AURORA_EDR=1` turns it on, `0` off (`on`,
-  `off`, `true`, `false` too). On, and on a screen that offers the range,
-  the log gives `HDR screen output: on, the window's images in Rgba16Float
-  (ExtendedSrgbLinear), the frame drawn in Bgra8Unorm as before`, then
-  `HDR screen output: highlights up to 2.00 times white (the screen offers
-  2.00 now, 16.00 at most)` each time the headroom drawn with moves by a
-  tenth. The screen's value is `NSScreen`'s: it moves with the brightness
-  (the lower the brightness, the more headroom), the battery and Low Power
-  Mode, and is 1 until a window asks for the range.
+  this launch, without changing the setting. `AURORA_EDR=1` turns it on,
+  `0` off (`on`, `off`, `true`, `false` too). On, and on a screen that
+  offers the range, the log gives `HDR screen output: on, the window's
+  images in Rgba16Float (ExtendedSrgbLinear), the frame drawn in
+  Bgra8Unorm as before`, then `HDR screen output: highlights up to 1.20
+  times white (the screen offers 1.20 now, 10.15 at most)` each time the
+  headroom drawn with moves by a tenth (the numbers of an HDR monitor; an
+  XDR screen offers up to 16). The screen's value is `NSScreen`'s: it
+  moves with the brightness (the lower the brightness, the more
+  headroom), the battery and Low Power Mode, and an XDR screen gives 1
+  until a window asks for the range.
   `AURORA_EDR_HEADROOM=4` draws as for a screen that offers 4 whites now
   and at most (capped at 32), on any Mac screen: it tests the pass on a
   screen without the range (which cuts what it cannot show) and makes

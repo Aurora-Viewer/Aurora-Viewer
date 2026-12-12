@@ -264,12 +264,6 @@ pub(crate) fn configure_main(surface: &wgpu::Surface<'_>, device: &wgpu::Device,
 /// The main window's images hold the screen's extended range (edr.rs).
 static MAIN_EDR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Whether the main window's images are configured for the screen's
-/// extended range from its next configuration on.
-pub(crate) fn main_edr() -> bool {
-    MAIN_EDR.load(Ordering::Relaxed)
-}
-
 /// The main window's images take the screen's extended range, or the
 /// frame's own format again, at the next [`configure_main`] (the caller's,
 /// right after). True when that changes them.

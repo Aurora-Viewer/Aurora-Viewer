@@ -40,7 +40,7 @@
 //! pass lays it into the window's extended-range image (post.wgsl
 //! `fs_edr`), adding over each pixel what the screen can show above it:
 //! the same scene colour tone mapped with a shoulder that ends at the
-//! headroom instead of at white ([`shoulder`], [`stretch`]), less the
+//! headroom instead of at white (`shoulder`, `stretch`), less the
 //! colour the frame holds. A pixel under white is the frame's, to the bit;
 //! the interface stays at white; a photo, read from the frame, stays
 //! standard.
@@ -48,7 +48,7 @@
 //! What is drawn over the world after the tone mapping must hide the
 //! highlight under it. The world's image is kept as the tone mapping and
 //! the anti-aliasing left it ([`Edr::keep_world`]), and the light is added
-//! only where the frame still holds that image ([`kept`]): any pixel a
+//! only where the frame still holds that image (`kept`): any pixel a
 //! later pass changed (a window, a name tag, an outline, a HUD attachment)
 //! shows as the frame has it. A pass added later is covered without
 //! knowing of this one. When the world's image does not reach the frame as
@@ -69,8 +69,10 @@ pub(crate) const COLOR_SPACE: wgpu::SurfaceColorSpace = wgpu::SurfaceColorSpace:
 
 /// Where the tone mapping's shoulder begins, in shown light (1 = white):
 /// Khronos PBR Neutral's `startCompression - 0.04` (post.wgsl `neutral`),
-/// and the knee from which an ACES result is stretched ([`stretch`]).
-pub(crate) const KNEE: f32 = 0.8 - 0.04;
+/// and the knee from which an ACES result is stretched (`stretch`).
+/// post.wgsl `EDR_KNEE`.
+#[cfg(test)]
+const KNEE: f32 = 0.8 - 0.04;
 /// Khronos PBR Neutral's `desaturation`.
 #[cfg(test)]
 const DESATURATION: f32 = 0.15;
@@ -85,7 +87,7 @@ const HEADROOM_SHOWN: f32 = 1.02;
 /// brightness moves, a window dragged to another screen is a step.
 const FOLLOW_SECONDS: f32 = 0.2;
 /// How many steps of the frame's 8 bits a pixel may differ from the
-/// world's image before its highlight is hidden entirely ([`kept`]).
+/// world's image before its highlight is hidden entirely (`kept`).
 const RAMP_STEPS: f32 = 4.0;
 
 /// What the screen under the window offers above the interface's white, as
@@ -134,8 +136,8 @@ fn forced_headroom() -> Option<f32> {
 
 /// HDR screen output is asked for: the setting
 /// (`RenderSettings::edr_output`), unless `AURORA_EDR` overrides it for
-/// this launch. Preferences asks it too, so that its page shows what draws.
-pub fn wanted(setting: bool) -> bool {
+/// this launch.
+pub(crate) fn wanted(setting: bool) -> bool {
     static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
     let forced = *FORCED.get_or_init(|| {
         let value = std::env::var("AURORA_EDR").ok()?;
@@ -200,11 +202,13 @@ pub(crate) fn follow(shown: f32, target: f32, dt: f32) -> f32 {
 
 /// Khronos PBR Neutral's shoulder (PBRNeutralToneMapping,
 /// tonemapUtilF.glsl) ending at `headroom` instead of at white: the peak
-/// channel `peak` of an exposed colour, past [`KNEE`], as shown. At a
+/// channel `peak` of an exposed colour, past `KNEE`, as shown. At a
 /// headroom of 1 it is the tone mapper's own; its slope at the knee is 1
 /// whatever the headroom, so the image under the knee joins it without a
-/// seam. post.wgsl `neutral_edr`.
-pub(crate) fn shoulder(peak: f32, headroom: f32) -> f32 {
+/// seam. post.wgsl `neutral_edr` draws it; here for the tests, which hold
+/// it to those properties and the GPU's pass to it.
+#[cfg(test)]
+fn shoulder(peak: f32, headroom: f32) -> f32 {
     if peak < KNEE {
         return peak;
     }
@@ -214,10 +218,12 @@ pub(crate) fn shoulder(peak: f32, headroom: f32) -> f32 {
 
 /// A tone mapped peak (0 to 1) whose shoulder is stretched to end at
 /// `headroom`: for a tone mapper with no headroom of its own (ACES), what
-/// lies over [`KNEE`] is read back through the shoulder that ends at white
+/// lies over `KNEE` is read back through the shoulder that ends at white
 /// and laid on the one that ends at `headroom`. `stretch(shoulder(p, 1),
-/// h)` is `shoulder(p, h)`. post.wgsl `stretch_edr`.
-pub(crate) fn stretch(mapped: f32, headroom: f32) -> f32 {
+/// h)` is `shoulder(p, h)`. post.wgsl `stretch_edr` draws it; here for the
+/// tests.
+#[cfg(test)]
+fn stretch(mapped: f32, headroom: f32) -> f32 {
     if mapped <= KNEE {
         return mapped;
     }
@@ -251,8 +257,9 @@ fn neutral(color: [f32; 3], headroom: f32) -> [f32; 3] {
 /// channels): all of it where the frame is the world's image, none once
 /// something drawn over it shows ([`RAMP_STEPS`]; a window fading in takes
 /// the highlight down over its first frames instead of at once). post.wgsl
-/// `fs_edr`.
-pub(crate) fn kept(steps: f32) -> f32 {
+/// `fs_edr` draws it; here for the tests.
+#[cfg(test)]
+fn kept(steps: f32) -> f32 {
     1.0 - (steps / RAMP_STEPS).clamp(0.0, 1.0)
 }
 

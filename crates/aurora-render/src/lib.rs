@@ -111,12 +111,6 @@ mod dof;
 mod drawn_pick;
 mod edr;
 pub use edr::ScreenHeadroom;
-/// HDR screen output is asked for: the setting
-/// (`RenderSettings::edr_output`), unless `AURORA_EDR` overrides it for
-/// this launch (edr.rs). Preferences asks it too.
-pub fn edr_wanted(setting: bool) -> bool {
-    edr::wanted(setting)
-}
 /// The screen under the window as HDR screen output takes it: the host's
 /// reading, or `AURORA_EDR_HEADROOM` in its place for this launch (edr.rs).
 pub fn edr_screen(read: Option<ScreenHeadroom>) -> Option<ScreenHeadroom> {
