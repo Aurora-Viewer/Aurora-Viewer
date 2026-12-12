@@ -252,59 +252,95 @@ mod tests {
         body: String,
     }
 
-    /// The loops of the WGSL `text`, comments left out.
+    /// The loops of the WGSL `text`, comments left out: each `for`, `while`
+    /// and `loop` that is a word of its own, whatever follows it (the three
+    /// are reserved words; space, line breaks and comments may part one from
+    /// its parenthesis or its brace, and a `while` needs no parentheses).
     fn loops(text: &str) -> Vec<Loop> {
-        let lines: Vec<&str> = text.lines().map(|l| l.split("//").next().unwrap_or("")).collect();
+        // the text without its comments, the line breaks kept: `//` to the
+        // line's end and `/* */`, which nest (one never closed is left as
+        // it is, so that it hides nothing)
+        let mut code = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(c) = rest.chars().next() {
+            if rest.starts_with("//") {
+                rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
+                continue;
+            }
+            if rest.starts_with("/*") {
+                let bytes = rest.as_bytes();
+                let (mut depth, mut at, mut len) = (0usize, 0usize, None);
+                while len.is_none() && at + 1 < bytes.len() {
+                    match &bytes[at..at + 2] {
+                        b"/*" => (depth, at) = (depth + 1, at + 2),
+                        b"*/" => {
+                            (depth, at) = (depth - 1, at + 2);
+                            len = (depth == 0).then_some(at);
+                        }
+                        _ => at += 1,
+                    }
+                }
+                if let Some(len) = len {
+                    // (it parts two words, as a space does)
+                    code.push(' ');
+                    code.extend(rest[..len].matches('\n'));
+                    rest = &rest[len..];
+                    continue;
+                }
+            }
+            code.push(c);
+            rest = &rest[c.len_utf8()..];
+        }
+        let word = |c: char| c.is_alphanumeric() || c == '_';
+        let mut starts: Vec<usize> = ["for", "while", "loop"]
+            .iter()
+            .flat_map(|k| code.match_indices(k).map(|(at, k)| (at, at + k.len())))
+            // a word of its own: not a part of a name
+            .filter(|&(at, end)| !code[..at].ends_with(word) && !code[end..].starts_with(word))
+            .map(|(at, _)| at)
+            .collect();
+        starts.sort_unstable();
         let mut found = Vec::new();
-        for (n, line) in lines.iter().enumerate() {
-            let mut starts: Vec<usize> = ["for (", "for(", "while (", "while(", "loop {", "loop{"]
-                .iter()
-                .flat_map(|k| line.match_indices(k).map(|(at, _)| at))
-                // a word of its own: not the end of a name
-                .filter(|&at| !line[..at].ends_with(|c: char| c.is_alphanumeric() || c == '_'))
-                .collect();
-            starts.sort_unstable();
-            for at in starts {
-                let rest: String = std::iter::once(&line[at..])
-                    .chain(lines[n + 1..].iter().copied())
-                    .collect::<Vec<_>>()
-                    .join("\n");
-                // the header ends at the first brace outside its parentheses
-                let mut depth = 0i32;
-                let Some(open) = rest.char_indices().find_map(|(i, c)| {
+        let (mut line, mut counted) = (1, 0);
+        for at in starts {
+            line += code[counted..at].matches('\n').count();
+            counted = at;
+            let rest = &code[at..];
+            // the header ends at the first brace outside its parentheses
+            let mut depth = 0i32;
+            let Some(open) = rest.char_indices().find_map(|(i, c)| {
+                match c {
+                    '(' => depth += 1,
+                    ')' => depth -= 1,
+                    '{' if depth == 0 => return Some(i),
+                    _ => {}
+                }
+                None
+            }) else {
+                continue;
+            };
+            let mut depth = 0i32;
+            let close = rest[open..]
+                .char_indices()
+                .find_map(|(i, c)| {
                     match c {
-                        '(' => depth += 1,
-                        ')' => depth -= 1,
-                        '{' if depth == 0 => return Some(i),
+                        '{' => depth += 1,
+                        '}' => depth -= 1,
                         _ => {}
                     }
-                    None
-                }) else {
-                    continue;
-                };
-                let mut depth = 0i32;
-                let close = rest[open..]
-                    .char_indices()
-                    .find_map(|(i, c)| {
-                        match c {
-                            '{' => depth += 1,
-                            '}' => depth -= 1,
-                            _ => {}
-                        }
-                        (depth == 0).then_some(open + i)
-                    })
-                    .unwrap_or(rest.len());
-                let header = rest[..open].split_whitespace().collect::<Vec<_>>().join(" ");
-                found.push(Loop {
-                    line: n + 1,
-                    // (written without the space in a few places)
-                    header: match header.split_once('(') {
-                        Some((word, rest)) if !word.ends_with(' ') => format!("{word} ({rest}"),
-                        _ => header,
-                    },
-                    body: rest[open..close].to_owned(),
-                });
-            }
+                    (depth == 0).then_some(open + i)
+                })
+                .unwrap_or(rest.len());
+            let header = rest[..open].split_whitespace().collect::<Vec<_>>().join(" ");
+            found.push(Loop {
+                line,
+                // (written without the space in a few places)
+                header: ["for", "while"]
+                    .iter()
+                    .find_map(|k| Some(format!("{k} ({}", header.strip_prefix(k)?.strip_prefix('(')?)))
+                    .unwrap_or(header),
+                body: rest[open..close].to_owned(),
+            });
         }
         found
     }
@@ -401,6 +437,40 @@ mod tests {
         let line = loops("for (var y = 0; y < 2; y++) { for (var x = 0; x < 2; x++) { x = 0; } }");
         assert_eq!(line.len(), 2);
         assert!(ends_by_its_form(&line[0]) && !ends_by_its_form(&line[1]));
+    }
+
+    /// A loop is read however it is laid out. WGSL takes any space, line
+    /// break or comment between `for`, `while` or `loop` and what follows,
+    /// and a `while` without parentheses; a brace inside a comment opens
+    /// and closes nothing, and block comments nest.
+    #[test]
+    fn a_loop_is_read_however_it_is_laid_out() {
+        let header = |wgsl: &str| {
+            let found = loops(wgsl);
+            assert_eq!(found.len(), 1, "{wgsl}");
+            found[0].header.clone()
+        };
+        assert!(!ends("for\n(var i = 0u; i < 4u; i++) { i = 0u; }"));
+        assert!(ends("for\n    (var i = 0u;\n     i < 4u;\n     i++)\n{ sum += i; }"));
+        assert!(ends("for  (var i = 0u; i < 4u; i++) { }"));
+        assert!(ends("for/* each */(var i = 0u; i < 4u; i++) { }"));
+        assert!(ends("while\n(rayQueryProceed(&rq))\n{ }"));
+        assert_eq!(header("loop\n{ if (done()) { break; } }"), "loop");
+        assert_eq!(header("loop\t{ }"), "loop");
+        assert_eq!(header("while hi - lo > 1u { lo = hi; }"), "while hi - lo > 1u");
+        assert_eq!(header("while a[at(i)] > 0 { i--; }"), "while a[at(i)] > 0");
+        assert_eq!(header("while(more) { }"), "while (more)");
+        // the counter is written after a brace that is a comment's
+        assert!(!ends("for (var i = 0u; i < n; i++) { /* } */ i = 0u; }"));
+        assert!(!ends("for (var i = 0u; i < n; i++) { /* a /* } */ b } */ i = 0u; }"));
+        assert!(!ends("for (var i = 0u; i < n; i++) {\n    /* // */ i = 0u;\n}"));
+        assert!(ends("for (var i = 0u; i < n; i++) { /* i = 0u; */ }"));
+        // no loop in a comment, nor in a name
+        assert!(loops("/* for (;;) { }\n loop { } */ // while (true) { }\nlet a = 1;").is_empty());
+        assert!(loops("let before = forward(loops, meanwhile); for_each(a);").is_empty());
+        // the line is the word's own
+        let found = loops("/* a\n   b */\n\nfor\n(var i = 0u; i < 2u; i++) {\n    loop\n    { break; }\n}");
+        assert_eq!(found.iter().map(|l| l.line).collect::<Vec<_>>(), [4, 6]);
     }
 
     /// The count bounds a loop only where the whole test falls with it: an
