@@ -4115,7 +4115,7 @@ fn main_view_lists<'a>(lists: &'a DrawLists, cutout: bool) -> [(&'a [DrawCmd], u
 fn cull_to_view(view_proj: Mat4, list: &[ShadowCaster]) -> Vec<DrawCmd> {
     let planes = crate::gpu_cull::view_planes(view_proj).map(|p| p.to_array());
     list.iter()
-        .filter(|c| crate::gpu_cull::sphere_in(&planes, c.center, c.radius))
+        .filter(|c| c.radius >= 0.55 && crate::gpu_cull::sphere_in(&planes, c.center, c.radius))
         .map(|c| c.cmd)
         .collect()
 }
@@ -16874,6 +16874,20 @@ impl Backend {
             }
         };
         let main_count = cpu.len();
+        let eye_pos = fu.camera_pos;
+        let mut idx = 0usize;
+        for (list, _) in &main_lists {
+            for c in *list {
+                let r = c.bounds[3];
+                if r > 0.0 {
+                    let dist = eye_pos.distance(Vec3::new(c.bounds[0], c.bounds[1], c.bounds[2]));
+                    if dist > 25.0 && r < dist * 0.0025 {
+                        cpu[idx].index_count = 0;
+                    }
+                }
+                idx += 1;
+            }
+        }
         // GPU occlusion of the main draws (AURORA_NO_OCCLUSION turns it off)
         static NO_OCCLUSION: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let occl = !cfg!(target_os = "macos")
