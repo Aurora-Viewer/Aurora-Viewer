@@ -15679,7 +15679,11 @@ What the inventory must show with these scenarios:
   to read. Read every frame by the frame's own commands, as on a PC, they
   cost a fifth of the frame rate with everything traced, and the pose and
   build times came out as 0 ms and hours, which held the budget at the
-  least.
+  least. The budget's measure counts the vertices of those frames alone
+  (`Paced`): with `AURORA_RT_POSE_EVERY` it is of the builds' frames that
+  were read, and stays as it was when none was. The line's main-thread
+  figures (`main thread … ms a frame`, `faces looked at`) are of every
+  frame.
 - **`AURORA_RT_POSE_EVERY=<frames>`** and **`AURORA_RT_LIFT=skin|late`**
   (`rt_shadows.rs` `pose_every`, `ray_late`; rt_view.wgsl `ray_origin`): a
   traced ray starts a fraction of a millimetre off the skin, which takes

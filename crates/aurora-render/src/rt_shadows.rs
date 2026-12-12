@@ -4243,11 +4243,8 @@ pub(crate) struct RtShadows {
     /// waited, in frames.
     left_waiting: (u32, f32),
     waited: u32,
-    /// The last frame's start, and since the timer's last report: the
-    /// frames, the vertices they posed and their time (ms, each frame's up
-    /// to [`POSE_FRAME_MS`]: a pause or a load is no slow frame), for
-    /// [`next_budget`].
-    paced: (std::time::Instant, u32, u64, f64),
+    /// The measure [`next_budget`] is given at the timer's next report.
+    paced: Paced,
     /// The frame's places for the see-through rigged layers
     /// ([`Faces::fibers`]), for the indirect light's pass.
     fibers: Vec<[f32; 4]>,
@@ -4287,6 +4284,50 @@ pub(crate) struct RtShadows {
     noise: Option<crate::rt_noise::NoiseMeter>,
     /// The posed top level holds a skeleton this frame.
     posed_live: bool,
+}
+
+/// The frames since the timer's last report, for [`next_budget`].
+struct Paced {
+    /// The last frame's start.
+    last: std::time::Instant,
+    /// The frames, and their time (ms, each frame's up to
+    /// [`POSE_FRAME_MS`]: a pause or a load is no slow frame).
+    frames: u32,
+    ms: f64,
+    /// Those whose GPU times the timer reads ([`Timer::timed`]), and the
+    /// vertices they posed: the timer's means are of those frames alone.
+    /// Counted over every frame, with a timer that reads one frame in
+    /// eight and the levels built one frame in eight
+    /// (`AURORA_RT_POSE_EVERY`), the vertices were the builds' and the
+    /// time that of frames that posed nothing, or of the builds alone: the
+    /// budget went to the ceiling, or was held at an eighth of the card's.
+    timed: u32,
+    posed: u64,
+}
+
+impl Paced {
+    fn new(last: std::time::Instant) -> Self {
+        Self {
+            last,
+            frames: 0,
+            ms: 0.0,
+            timed: 0,
+            posed: 0,
+        }
+    }
+
+    /// The frame posed `vertices`; `timed`: its GPU times are read.
+    fn pose(&mut self, vertices: u64, timed: bool) {
+        if timed {
+            self.timed += 1;
+            self.posed += vertices;
+        }
+    }
+
+    /// The vertices a frame posed, of those whose GPU times are read.
+    fn posed_a_frame(&self) -> f64 {
+        self.posed as f64 / f64::from(self.timed.max(1))
+    }
 }
 
 /// Readbacks in flight for the pass's timestamps.
@@ -4467,6 +4508,13 @@ impl Timer {
             pass.set_pipeline(mark);
             pass.dispatch_workgroups(1, 1, 1);
         }
+    }
+
+    /// Whether this frame's times are read, between [`Timer::harvest`] and
+    /// [`Timer::resolve`]: every frame's, on Metal ([`Later`]) one frame's
+    /// in [`Later::EVERY`].
+    pub(crate) fn timed(&self) -> bool {
+        self.later.as_ref().is_none_or(|later| later.slot.is_some())
     }
 
     /// Before this frame's work: the readbacks the last frames wrote are
@@ -4729,7 +4777,7 @@ impl RtShadows {
             lamps_still: Vec::new(),
             stats: RtStats::default(),
             timer: Timer::pacing(device, queue, 4),
-            paced: (std::time::Instant::now(), 0, 0, 0.0),
+            paced: Paced::new(std::time::Instant::now()),
             poser: Poser::new(device, &scene_layout),
             reflect: options.reflections.then(|| Reflect::new(device, queue, &scene_layout, textures)),
             gi: options.indirect.then(|| Gi::new(device, queue, &scene_layout, textures)),
@@ -5660,18 +5708,21 @@ impl RtShadows {
         queue.write_buffer(&self.tex_clock, 8, bytemuck::cast_slice(&words));
         self.fibers.clone_from(&faces.fibers);
         if let Some(timer) = &mut self.timer {
-            let last = std::mem::replace(&mut self.paced.0, started);
-            self.paced.1 += 1;
-            self.paced.3 += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
+            let last = std::mem::replace(&mut self.paced.last, started);
+            self.paced.frames += 1;
+            self.paced.ms += (started.duration_since(last).as_secs_f64() * 1000.0).min(POSE_FRAME_MS);
             let report = timer.harvest();
+            // the frames a report covers: the main thread's sums below are
+            // of all of them, the timer's count of those it read alone (on
+            // Metal one in eight, [`Later`])
+            let encoded = self.paced.frames;
             if let Some((ms, _)) = &report {
-                let (_, frames, posed, spent) = std::mem::replace(&mut self.paced, (started, 0, 0, 0.0));
-                let frames = frames.max(1) as f64;
-                let frame_ms = spent / frames;
+                let paced = std::mem::replace(&mut self.paced, Paced::new(started));
+                let frame_ms = paced.ms / f64::from(paced.frames.max(1));
                 let budget = POSE_BUDGET.load(std::sync::atomic::Ordering::Relaxed);
                 let next = next_budget(
                     budget,
-                    posed as f64 / frames,
+                    paced.posed_a_frame(),
                     ms[0] + ms[1],
                     frame_ms,
                     pose_share(),
@@ -5715,8 +5766,8 @@ impl RtShadows {
                     pose_budget(self.poser.ceiling),
                     late[0] * 100.0,
                     late[1],
-                    main[0] as f64 / 1000.0 / frames.max(1) as f64,
-                    main[2] / frames.max(1) as u64,
+                    main[0] as f64 / 1000.0 / encoded.max(1) as f64,
+                    main[2] / encoded.max(1) as u64,
                     main[1] as f64 / 1000.0 / sets.max(1) as f64,
                     sets,
                     cpu.us as f64 / 1000.0 / cpu.frames.max(1) as f64,
@@ -5816,7 +5867,9 @@ impl RtShadows {
         };
         // (those the posed buffer had no room for wait)
         self.cell_queue.extend(bake.drain(self.poser.baked.len()..).rev());
-        self.paced.2 += posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>();
+        let timed = self.timer.as_ref().is_some_and(Timer::timed);
+        self.paced
+            .pose(posed as u64 + bake.iter().map(|&n| cells[n].vertices as u64).sum::<u64>(), timed);
         if let Some(timer) = &self.timer {
             timer.mark(encoder, "rt shadows posed", 1);
         }
@@ -10430,6 +10483,50 @@ mod tests {
         }
     }
 
+    /// The budget's measure is of the frames whose GPU times are read. A
+    /// timer that reads one frame in eight (Metal, [`Later`]), with the
+    /// levels built again one frame in eight (`AURORA_RT_POSE_EVERY=8`),
+    /// reads every build's frame or none: the vertices of the frames it
+    /// did not read are in no time it has.
+    #[test]
+    fn rt_shadows_the_pose_budget_measures_the_frames_whose_times_are_read() {
+        let (least, ceiling) = (POSED_VERTICES, NEAREST_VERTICES);
+        let frame_ms = 13.3;
+        // a build's frame poses the least in half its share of the frame:
+        // the card has the time for twice as much; a frame between poses
+        // nothing, and its marks and its top level take 0.05 ms
+        let (built, between) = (frame_ms * POSE_SHARE / 2.0, 0.05);
+        let budget_after = |read: u64| {
+            let mut paced = Paced::new(std::time::Instant::now());
+            let (mut gpu_ms, mut samples) = (0.0, 0u32);
+            for frame in 0..Timer::REPORT as u64 {
+                paced.frames += 1;
+                paced.ms += frame_ms;
+                let builds = ceiling_at(frame, 8, ceiling) > 0;
+                let timed = frame % u64::from(Later::EVERY) == read;
+                paced.pose(if builds { least } else { 0 }, timed);
+                if timed {
+                    gpu_ms += if builds { built } else { between };
+                    samples += 1;
+                }
+            }
+            let frame_ms = paced.ms / f64::from(paced.frames);
+            next_budget(
+                least,
+                paced.posed_a_frame(),
+                gpu_ms / f64::from(samples),
+                frame_ms,
+                POSE_SHARE,
+                ceiling,
+            )
+        };
+        // the frames read posed nothing: no measure, the budget as it was
+        assert_eq!(budget_after(4), least);
+        // the frames read are the builds': twice what they posed fits
+        let fits = budget_after(0);
+        assert!((least * 2 - 16..=least * 2 + 16).contains(&fits), "{fits} of {least}");
+    }
+
     /// The budget stays at the least while the video memory is short: from
     /// a reading with nothing free past the margin until one with room for
     /// what the budget adds, and so at the first reading (the budget gave
@@ -12784,6 +12881,7 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
     #[test]
     fn the_timer_reads_the_marks_and_the_passes_of_a_frame_gpu() {
         use std::sync::atomic::Ordering;
+        let _gpu = crate::test_gpu::lock();
         let Some((device, queue)) = timed_device() else { return };
         let metal = device.adapter_info().backend == wgpu::Backend::Metal;
         let mut timer = Timer::pacing(&device, &queue, 3).expect("a device with timestamps");
@@ -12819,8 +12917,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
                 resource: cells.as_entire_binding(),
             }],
         });
+        let mut timed = 0;
         for frame in 0..8 * Later::EVERY {
             timer.harvest();
+            timed += u32::from(timer.timed());
             let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
             timer.mark(&mut encoder, "mark", 0);
             {
@@ -12846,6 +12946,10 @@ fn main(@builtin(global_invocation_id) id: vec3<u32>) {
             device.poll(wgpu::PollType::wait_indefinitely()).expect("poll");
         }
         assert!(timer.samples > 0, "no frame's timestamps were read");
+        // (the frames it says it reads, whose vertices the pose budget
+        // counts: one in `Later::EVERY` on Metal, and no time but theirs)
+        assert_eq!(timed, if metal { 8 } else { 8 * Later::EVERY });
+        assert!(timer.samples <= timed, "{} frames read of {timed} timed", timer.samples);
         for (step, sum) in timer.sums.iter().enumerate() {
             let ms = sum / f64::from(timer.samples);
             assert!((0.0..1000.0).contains(&ms), "step {step} took {ms} ms");
