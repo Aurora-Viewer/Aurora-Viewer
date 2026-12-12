@@ -30,11 +30,32 @@ pub enum TransferKind {
     Move { scripted: bool },
 }
 
+/// Which Firestorm rule a transfer out of an object's contents follows.
+///
+/// - `Item`: one row or a selection, dragged or copied out
+///   (`LLTaskInvFVBridge::startDrag`, `isItemMovable`, indra/newview/
+///   llpanelobjectinventory.cpp). A no-copy item never leaves a worn
+///   attachment, owned or not.
+/// - `Contents`: the whole contents at once, Open > Copy to inventory or the
+///   drag of the root "Contents" folder (`move_inv_category_world_to_agent`,
+///   indra/newview/llinventorybridge.cpp). A no-copy item moves out of an
+///   object the agent owns, worn or on the ground.
+///
+/// A drag keeps the rule it started under, so its drop is checked the same way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Rule {
+    #[default]
+    Item,
+    Contents,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TransferRequest {
     pub object: Uuid,
     pub item: TaskItem,
     pub folder: Uuid,
+    /// The rule the drag or menu started under (the drop is checked again).
+    pub rule: Rule,
     /// The strength of the warning the user accepted (true = scripted).
     pub approved: Option<bool>,
     pub ignore_warning: bool,
@@ -61,7 +82,12 @@ pub fn owned(world: &World, object: Uuid, props: Option<&ObjectProps>) -> bool {
         })
 }
 
+/// The item rule: one item, or a selection of items.
 pub fn kind(world: &World, object: Uuid, item: &TaskItem, object_owned: bool) -> Result<TransferKind, &'static str> {
+    kind_under(world, object, item, object_owned, Rule::Item)
+}
+
+pub fn kind_under(world: &World, object: Uuid, item: &TaskItem, object_owned: bool, rule: Rule) -> Result<TransferKind, &'static str> {
     let idx = world
         .objects
         .index_of_uuid(&object)
@@ -89,7 +115,13 @@ pub fn kind(world: &World, object: Uuid, item: &TaskItem, object_owned: bool) ->
         .objects
         .get(super::root_of(world, idx))
         .is_some_and(|root| root.parent_id != 0 && root.attachment_point() != 0);
-    if !copy && attached {
+    // Item rule, LLTaskInvFVBridge::startDrag (indra/newview/
+    // llpanelobjectinventory.cpp): a no-copy item of any attachment cannot be
+    // dragged out, owned or not. Whole-contents rule,
+    // move_inv_category_world_to_agent (indra/newview/llinventorybridge.cpp):
+    // a no-copy item moves out of an object the agent owns, worn or on the
+    // ground, and someone else's worn attachment still cannot give one up.
+    if !copy && attached && (rule == Rule::Item || !object_owned) {
         return Err(aurora_i18n::tr!("task-transfer-attachment-no-copy"));
     }
     if copy && transfer {
@@ -133,10 +165,18 @@ pub struct ContentsTransfer {
     pub scripted: bool,
 }
 
+/// "Copy to inventory" of `items` under `rule`. `Rule::Contents` is
 /// move_inv_category_world_to_agent (indra/newview/llinventorybridge.cpp):
 /// each item copyable and transferable, or the object ours and the no-copy
-/// ones moved; one refused item refuses the whole copy.
-pub fn contents_transfer(world: &World, object: Uuid, items: &[TaskItem], object_owned: bool) -> Result<ContentsTransfer, String> {
+/// ones moved; one refused item refuses the whole copy. `Rule::Item` is a
+/// selection of items (the selected-items menus), which follows the item rule.
+pub fn contents_transfer(
+    world: &World,
+    object: Uuid,
+    items: &[TaskItem],
+    object_owned: bool,
+    rule: Rule,
+) -> Result<ContentsTransfer, String> {
     let items: Vec<_> = items.iter().filter(|item| !item.is_folder).collect();
     if items.is_empty() {
         return Err(aurora_i18n::tr!("contents-copy-nothing").into());
@@ -146,7 +186,7 @@ pub fn contents_transfer(world: &World, object: Uuid, items: &[TaskItem], object
         scripted: items.iter().any(|item| item.asset_type == 10),
     };
     for item in items {
-        match kind(world, object, item, object_owned) {
+        match kind_under(world, object, item, object_owned, rule) {
             Ok(TransferKind::Copy) => {}
             Ok(TransferKind::Move { scripted }) => {
                 transfer.scripted |= scripted;
@@ -177,8 +217,13 @@ pub fn contents_folder_name(object_name: &str) -> String {
 }
 
 impl BuildTool {
+    /// The item rule, for the selected-items menus and the item drags.
     pub fn task_transfer_kind(&self, world: &World, object: Uuid, item: &TaskItem) -> Result<TransferKind, &'static str> {
-        let mut result = kind(world, object, item, owned(world, object, self.props.get(&object)))?;
+        self.task_transfer_kind_under(world, object, item, Rule::Item)
+    }
+
+    pub fn task_transfer_kind_under(&self, world: &World, object: Uuid, item: &TaskItem, rule: Rule) -> Result<TransferKind, &'static str> {
+        let mut result = kind_under(world, object, item, owned(world, object, self.props.get(&object)), rule)?;
         if let TransferKind::Move { scripted } = &mut result {
             *scripted |= self
                 .contents

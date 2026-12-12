@@ -4,7 +4,7 @@ use aurora_net::build::TaskItem;
 use aurora_net::inventory::{InvFolder, InvItem};
 
 #[test]
-fn folder_copies_refresh_permissions_and_refuse_missing_items_and_no_copy_worn_contents() {
+fn folder_copies_refresh_permissions_keep_their_rule_and_refuse_missing_items() {
     use crate::build::{BuildTool, task_inventory};
     use aurora_net::build::perm;
     let mut world = crate::world::World::new(std::sync::Arc::new(crate::scene::avatar::AvatarLibrary::load()));
@@ -32,7 +32,8 @@ fn folder_copies_refresh_permissions_and_refuse_missing_items_and_no_copy_worn_c
         object,
         name: "Packed outfit".into(),
         items: vec![item.clone()],
-        transfer: task_inventory::contents_transfer(&world, object, std::slice::from_ref(&item), true).unwrap(),
+        transfer: task_inventory::contents_transfer(&world, object, std::slice::from_ref(&item), true, task_inventory::Rule::Item).unwrap(),
+        rule: task_inventory::Rule::Item,
         wear: None,
     };
     assert!(refresh_copy(request.clone(), &build, &world).unwrap().transfer.moved.is_empty());
@@ -56,8 +57,30 @@ fn folder_copies_refresh_permissions_and_refuse_missing_items_and_no_copy_worn_c
     let object = world.objects.get_mut(idx).unwrap();
     object.parent_id = 1;
     object.state = 0x10;
-    assert!(refresh_copy(request.clone(), &build, &world).is_err());
-    world.objects.get_mut(idx).unwrap().parent_id = 0;
+    assert!(
+        refresh_copy(request.clone(), &build, &world).is_err(),
+        "a selection (item rule) cannot take a no-copy item out of a worn object"
+    );
+    // The Open button's whole-contents copy keeps its own rule through the recheck: our own
+    // worn object moves the no-copy item, someone else's still refuses it.
+    let whole = CopyRequest {
+        rule: task_inventory::Rule::Contents,
+        ..request.clone()
+    };
+    let worn = refresh_copy(whole.clone(), &build, &world).expect("owned attachment, whole contents");
+    assert_eq!(worn.transfer.moved, [Uuid::from_u128(99001)]);
+    assert_eq!(worn.rule, task_inventory::Rule::Contents);
+    {
+        let object = world.objects.get_mut(idx).unwrap();
+        object.owner_id = Uuid::nil();
+        object.update_flags &= !crate::ui::context::flags::OBJECT_YOU_OWNER;
+    }
+    assert!(refresh_copy(whole, &build, &world).is_err(), "not our attachment");
+    {
+        let object = world.objects.get_mut(idx).unwrap();
+        object.parent_id = 0;
+        object.owner_id = agent;
+    }
     build.on_task_inventory(&world, request.object, Some(3), Vec::new());
     assert!(
         refresh_copy(request, &build, &world).is_err(),
@@ -122,6 +145,7 @@ fn fixture(wear: bool) -> (PendingCopy, Inventory, Instant) {
                 ..Default::default()
             },
         ],
+        rule: crate::build::task_inventory::Rule::Contents,
         transfer: crate::build::task_inventory::ContentsTransfer {
             moved: Vec::new(),
             scripted: false,
@@ -252,6 +276,7 @@ fn an_unanswered_folder_creation_reports_timeout_once_and_retains_ownership_of_a
                 object: Uuid::from_u128(302),
                 name: "Box".into(),
                 items: Vec::new(),
+                rule: crate::build::task_inventory::Rule::Contents,
                 transfer: crate::build::task_inventory::ContentsTransfer {
                     moved: Vec::new(),
                     scripted: false,

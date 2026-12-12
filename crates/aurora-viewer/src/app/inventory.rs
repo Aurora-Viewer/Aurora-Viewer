@@ -215,7 +215,10 @@ impl App {
             self.inventory_ui.message = aurora_i18n::tr!("task-transfer-destination").into();
             return;
         }
-        let kind = match self.build.task_transfer_kind(&self.world, request.object, &request.item) {
+        let kind = match self
+            .build
+            .task_transfer_kind_under(&self.world, request.object, &request.item, request.rule)
+        {
             Ok(kind) => kind,
             Err(error) => {
                 self.inventory_ui.message = error.into();
