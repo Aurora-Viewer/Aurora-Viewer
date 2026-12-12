@@ -51,9 +51,10 @@ fn fs_survey_object(in: VsOut) -> SurveyOut {
     let base = max(textureLoad(survey_ground, vec2<i32>(in.clip.xy), 0).x, survey.y);
     var out: SurveyOut;
     // (a blended face, a road's or a decal's, where it is at least half
-    // opaque: glass and what is see-through stay out)
+    // opaque: glass, blended metal and what is see-through stay out, for
+    // `fs_survey_see_through`)
     let masked = ((rec.flags.x & FLAG_ALPHA_MASK) != 0u && m.color.a < rec.params.w)
-        || ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u && m.color.a < 0.5);
+        || ((rec.flags.x & FLAG_ALPHA_BLEND) != 0u && (m.color.a < 0.5 || survey_sheen(rec, m)));
     if (!masked && in.world_pos.z <= base + survey.x) {
         out.color = vec4<f32>(m.color.rgb, select(1.0, 0.0, rez_still_grey(rec)));
         out.height = in.world_pos.z;
@@ -63,11 +64,24 @@ fn fs_survey_object(in: VsOut) -> SurveyOut {
     return out;
 }
 
+// A blended metallic face (a lake's water or glass made with a glTF
+// material): in the world it shows mostly what it reflects, the sky above
+// it, its base colour only tinting it.
+fn survey_sheen(rec: DrawRecord, m: Material) -> bool {
+    return (rec.flags.x & FLAG_ALPHA_BLEND) != 0u && m.metallic >= 0.5;
+}
+
+// The sky a blended metal face reflects seen from straight above, a fixed
+// midday blue (linear), not the sky of the moment: a picture is kept for
+// days, and one made at night would keep a black lake.
+const SURVEY_SKY: vec3<f32> = vec3<f32>(0.42, 0.72, 1.2);
+
 // A cut's see-through faces (a lake's water, glass): the part of a blended
-// face less than half opaque, which `fs_survey_object` leaves out, over what
-// stands in the cut. Alpha twice its opacity, never a whole 1 (254 at most
-// once stored): 1 is a texture still loading. Under 5 % opaque (an invisible
-// prim) stays out.
+// face less than half opaque, which `fs_survey_object` leaves out, and
+// blended metal however opaque (`survey_sheen`, tinted by the sky it
+// reflects), over what stands in the cut. Alpha its opacity, never a whole 1
+// (254 at most once stored): 1 is a texture still loading. Under 5 % opaque
+// (an invisible prim) stays out.
 @fragment
 fn fs_survey_see_through(in: VsOut) -> @location(0) vec4<f32> {
     let rec = records[in.record];
@@ -77,10 +91,12 @@ fn fs_survey_see_through(in: VsOut) -> @location(0) vec4<f32> {
     let base = max(ground, survey.y);
     let below = textureLoad(survey_below, pixel, 0).x;
     let grey = rez_still_grey(rec);
-    let faint = m.color.a < 0.05 || m.color.a >= 0.5;
+    let sheen = survey_sheen(rec, m);
+    let faint = m.color.a < 0.05 || (m.color.a >= 0.5 && !sheen);
     if ((rec.flags.x & FLAG_ALPHA_BLEND) == 0u || (faint && !grey)
         || in.world_pos.z > base + survey.x || in.world_pos.z <= below || in.world_pos.z < ground) {
         discard;
     }
-    return vec4<f32>(m.color.rgb, select(m.color.a * 2.0 * (254.0 / 255.0), 1.0, grey));
+    let rgb = mix(m.color.rgb, m.color.rgb * SURVEY_SKY, select(0.0, m.metallic, sheen));
+    return vec4<f32>(rgb, select(min(m.color.a, 1.0) * (254.0 / 255.0), 1.0, grey));
 }

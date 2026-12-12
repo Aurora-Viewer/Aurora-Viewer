@@ -426,14 +426,15 @@ fn under_water(rgb: [u8; 3], depth: f32) -> [u8; 3] {
 }
 
 /// `rgb` under a see-through face of colour `face` (`Layer::veil`'s alpha
-/// `doubled`: twice its opacity, 0 none). Seen from above a lake's water,
-/// mostly see-through in the world, reads as water, not as its bed: the
-/// face shows more than its opacity, a 30 % one two-thirds.
-fn see_through(rgb: [u8; 3], face: [u8; 3], doubled: u8) -> [u8; 3] {
-    if doubled == 0 {
+/// `opacity`, out of 254, 0 none). Seen from above a lake's water, mostly
+/// see-through in the world, reads as water, not as its bed: the face shows
+/// more than its opacity, a 30 % one two-thirds, one half opaque or more
+/// (blended metal, far_survey.wgsl's `survey_sheen`) 85 %.
+fn see_through(rgb: [u8; 3], face: [u8; 3], opacity: u8) -> [u8; 3] {
+    if opacity == 0 {
         return rgb;
     }
-    let a = (f32::from(doubled) / 254.0).clamp(0.0, 1.0).sqrt() * 0.85;
+    let a = (f32::from(opacity) / 127.0).clamp(0.0, 1.0).sqrt() * 0.85;
     std::array::from_fn(|i| (f32::from(face[i]) * a + f32::from(rgb[i]) * (1.0 - a)).round() as u8)
 }
 
@@ -528,10 +529,11 @@ impl Square {
 }
 
 const MAGIC: [u8; 4] = *b"AFSV";
-/// 4: see-through faces in the pictures (a lake's water); 3: the prints of
+/// 5: blended metal among the see-through faces (a lake's water made with a
+/// glTF material); 4: see-through faces in the pictures; 3: the prints of
 /// the squares' objects; 2: the parts of the squares (1
 /// kept whole squares only).
-const VERSION: u16 = 4;
+const VERSION: u16 = 5;
 
 /// Whose a survey file is, without the rest of it: the grid's mark, the
 /// region and when it was last added to (`heights::heights_header`'s for
@@ -584,10 +586,10 @@ impl Kept for RegionSurvey {
                 _ => u16_at(32 + k * 2)?,
             };
         }
-        // (a picture without its see-through faces, of the third version,
+        // (a picture of before the fifth version, without blended metal,
         // keeps no print: pictured again once, on the next visit)
         let mut prints = [0; 16];
-        if version >= 4 {
+        if version >= 5 {
             for (k, p) in prints.iter_mut().enumerate() {
                 *p = u64_at(64 + k * 8)?;
             }
@@ -979,7 +981,7 @@ mod tests {
                 *v = if x >= SIDE - 8 && y >= SIDE - 8 {
                     [0, 0, 0, 255]
                 } else {
-                    [20, 60, 200, 152]
+                    [20, 60, 200, 76]
                 };
             }
         }
@@ -1024,6 +1026,14 @@ mod tests {
         assert_eq!(RegionSurvey::decode(&data, 7, 8), None);
         assert_eq!(RegionSurvey::decode(&data[..data.len() / 2], 7, 9), None);
         assert_eq!(RegionSurvey::decode(&[], 7, 9), None);
+        // a file of the fourth version, without blended metal: its prints
+        // dropped, pictured again once
+        let mut fourth = data.clone();
+        fourth[4..6].copy_from_slice(&4u16.to_le_bytes());
+        assert_eq!(
+            RegionSurvey::decode(&fourth, 7, 9).map(|s| (s.parts, s.prints)),
+            Some((two.parts, [0; 16]))
+        );
         // a file of the second version: no prints
         let mut second = data[..64].to_vec();
         second[4..6].copy_from_slice(&2u16.to_le_bytes());

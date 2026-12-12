@@ -73,8 +73,8 @@ pub struct Layer {
     /// Heights (m), far under everything where nothing was drawn.
     pub heights: Vec<f32>,
     /// A cut's (none for the ground): the topmost see-through face over what
-    /// stands in it, sRGB; alpha twice its opacity (0 none, 254 at most), 255
-    /// where its texture is still loading.
+    /// stands in it, sRGB; alpha its opacity (0 none, 254 at most), 255 where
+    /// its texture is still loading.
     pub veil: Vec<u8>,
 }
 
@@ -658,13 +658,13 @@ mod tests {
         let at = size * (LAYERS as usize + 3) + 4;
         data[at..at + 4].copy_from_slice(&42.5f32.to_le_bytes());
         // the see-through faces of the second cut (layer 2)
-        data[size * (LAYERS as usize * 2 + 1) + 3] = 152;
+        data[size * (LAYERS as usize * 2 + 1) + 3] = 76;
         let p = read(&data, 9, 20.0).expect("picture");
         assert_eq!((p.tag, p.layers.len()), (9, LAYERS as usize));
         assert_eq!(p.layers[2].rgba[0], 77);
         assert_eq!(p.layers[3].heights[1], 42.5);
         assert!(p.layers[0].veil.is_empty(), "none for the ground");
-        assert_eq!((p.layers[2].veil[3], p.layers[1].veil[3]), (152, 0));
+        assert_eq!((p.layers[2].veil[3], p.layers[1].veil[3]), (76, 0));
         assert!(read(&data[..data.len() - 1], 9, 20.0).is_none());
     }
 }
