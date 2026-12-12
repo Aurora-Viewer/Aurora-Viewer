@@ -948,7 +948,7 @@ impl App {
             self.settings.save();
         }
         for action in out {
-            self.photo_lut_action(action, true);
+            self.photo_lut_action(action, super::snapshot::Asker::Director);
         }
     }
 

@@ -5,6 +5,10 @@
 //   newview/llpanelsnapshotinventory.cpp, newview/llpanelsnapshotpostcard.cpp
 //     Copyright (C) 2011, Linden Research, Inc.
 //     originally LGPL 2.1 only
+//   newview/skins/default/xui/en/floater_snapshot.xml,
+//   newview/skins/default/xui/en/panel_snapshot_local.xml
+//     Copyright (C) Linden Research, Inc. and The Phoenix Firestorm Project, Inc.
+//     originally the sources' LICENSE (LGPL 2.1)
 // Firestorm's changes to these sources: Copyright (C) The Phoenix Firestorm
 // Project, Inc. Translated to Rust and modified by the Aurora Viewer
 // contributors from October 2026 on (dates in the Git history). LGPL 2.1 code
@@ -201,7 +205,8 @@ pub struct View<'a> {
     /// The session's photos, shown instead of the folder's once there is
     /// one (None in the Legacy style).
     pub reel: Option<crate::ui::photo_reel::ReelView<'a>>,
-    pub folder: PathBuf,
+    /// The photos' folder, as shown.
+    pub folder: &'a str,
     /// The destination is the inventory.
     pub inventory: Option<InventoryView>,
     /// The message tells of a photo saved to the inventory ("Show").
@@ -804,6 +809,8 @@ impl SnapshotUi {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
                     ui.label(RichText::new(aurora_i18n::tr!("photo-360-format")).color(p.ink));
                 });
+                // (the 360° image takes its own name: the region and the time)
+                file_rows(ui, p, s, view, false, out);
             }
             (None, None, None) => {
                 row(ui, p, aurora_i18n::tr!("photo-file-format"), None, |ui| {
@@ -819,6 +826,7 @@ impl SnapshotUi {
                         ui.add(egui::Slider::new(&mut s.jpeg_quality, 1..=100));
                     });
                 }
+                file_rows(ui, p, s, view, true, out);
             }
         }
 
@@ -960,6 +968,9 @@ impl SnapshotUi {
         {
             out.push(Action::TurnToCamera);
         }
+        row(ui, p, aurora_i18n::tr!("photo-sound"), None, |ui| {
+            widgets::switch(ui, p, &mut s.sound);
+        });
 
         section(ui, p, "focus-centered", aurora_i18n::tr!("photo-section-dof"));
         ui.add_enabled_ui(!self.pano, |ui| dof_rows(ui, p, &mut s.dof));
@@ -980,33 +991,6 @@ impl SnapshotUi {
         if std::mem::take(&mut self.looks.reveal) {
             ui.scroll_to_rect(filter.with_max_y(ui.cursor().top()), Some(egui::Align::Center));
         }
-
-        ui.add_space(2.0);
-        widgets::collapsing(ui, p, "photo_file", aurora_i18n::tr!("photo-section-file"), false, |ui| {
-            row(ui, p, aurora_i18n::tr!("photo-base-name"), None, |ui| {
-                ui.add(egui::TextEdit::singleline(&mut s.base_name).desired_width(150.0));
-            });
-            row(ui, p, aurora_i18n::tr!("photo-timestamp"), None, |ui| {
-                widgets::switch(ui, p, &mut s.timestamp_names);
-            });
-            row(
-                ui,
-                p,
-                aurora_i18n::tr!("photo-folder"),
-                Some(&view.folder.display().to_string()),
-                |ui| {
-                    if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-folder-change")).clicked() {
-                        out.push(Action::ChooseFolder);
-                    }
-                },
-            );
-            row(ui, p, aurora_i18n::tr!("photo-remember-folder"), None, |ui| {
-                widgets::switch(ui, p, &mut s.remember_folder);
-            });
-            row(ui, p, aurora_i18n::tr!("photo-sound"), None, |ui| {
-                widgets::switch(ui, p, &mut s.sound);
-            });
-        });
     }
 
     /// The warning before "Photo quality" is first turned on: it raises
@@ -1993,6 +1977,40 @@ fn icon_image(ui: &mut egui::Ui, icon: &str, side: f32, tint: Color32) {
     }
 }
 
+/// The file rows of the Disk destination, under the destination rather
+/// than in a section of their own at the end of the settings (#5870): the
+/// folder and name options sit with saving to the computer, as in
+/// Firestorm's panel_snapshot_local.xml ("Persist location and filename",
+/// "Include date/time in filename"). The folder's own row, with Change… and
+/// Open the folder, is Aurora's: Firestorm asks for it in Save As….
+/// `names`: the file name and the date in it, which the 360° image does not
+/// take (`app::capture_360`, the region and the time).
+fn file_rows(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, view: &View, names: bool, out: &mut Vec<Action>) {
+    row(ui, p, aurora_i18n::tr!("photo-folder"), Some(view.folder), |ui| {
+        if widgets::action_button(ui, p, "folder-open-filled", "", ActionKind::Flat, Vec2::new(30.0, 26.0))
+            .on_hover_text(aurora_i18n::tr!("photo-open-folder"))
+            .clicked()
+        {
+            out.push(Action::OpenFolder);
+        }
+        if widgets::flat_button(ui, p, aurora_i18n::tr!("photo-folder-change")).clicked() {
+            out.push(Action::ChooseFolder);
+        }
+    });
+    row(ui, p, aurora_i18n::tr!("photo-remember-folder"), None, |ui| {
+        widgets::switch(ui, p, &mut s.remember_folder);
+    });
+    if !names {
+        return;
+    }
+    row(ui, p, aurora_i18n::tr!("photo-base-name"), None, |ui| {
+        ui.add(egui::TextEdit::singleline(&mut s.base_name).desired_width(150.0));
+    });
+    row(ui, p, aurora_i18n::tr!("photo-timestamp"), None, |ui| {
+        widgets::switch(ui, p, &mut s.timestamp_names);
+    });
+}
+
 /// A setting: its label (and a hint under it) on the left, its control on
 /// the right.
 fn row(ui: &mut egui::Ui, p: &Palette, label: &str, hint: Option<&str>, control: impl FnOnce(&mut egui::Ui)) {
@@ -2105,7 +2123,7 @@ mod tests {
             last_saved: None,
             gallery: &[],
             reel: None,
-            folder: PathBuf::new(),
+            folder: "",
             inventory: None,
             item_saved: false,
             profile: None,
