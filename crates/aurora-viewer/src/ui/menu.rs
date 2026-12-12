@@ -1074,7 +1074,7 @@ pub(crate) fn editable_submenu(
             }
         });
     }
-    submenu.show(ui, response, noted(body));
+    show_submenu(ui, response, submenu, noted(body));
     if click_only {
         egui::containers::menu::MenuState::from_ui(ui, |state, _| {
             if state.open_item == Some(hover_guard) {
@@ -1378,9 +1378,69 @@ pub(crate) fn command_submenu(
         Sense::click_and_drag(),
     );
     if enabled {
-        egui::containers::menu::SubMenu::new().show(ui, &resp, noted(body));
+        show_submenu(ui, &resp, egui::containers::menu::SubMenu::new(), noted(body));
     }
     resp
+}
+
+/// `SubMenu::show`, right in a layer egui scales too (the menus of the bars
+/// at their own scale, `bar_scale`). egui 0.37 compares the pointer, on the
+/// screen, with the rects of the row, of its menu and of the sub-menu in
+/// their layers' own points: a scaled menu opened the sub-menu of another
+/// row than the one under the pointer (#6015).
+fn show_submenu(ui: &Ui, row: &egui::Response, submenu: egui::containers::menu::SubMenu, body: impl FnOnce(&mut Ui)) {
+    use egui::containers::menu::{MenuState, SubMenu};
+    let ctx = ui.ctx();
+    let Some(to_screen) = ctx.layer_transform_to_global(row.layer_id) else {
+        submenu.show(ui, row, body);
+        return;
+    };
+    let id = SubMenu::id_from_widget_id(row.id);
+    let is_open = || MenuState::from_ui(ui, |state, _| state.open_item == Some(id));
+    let was_open = is_open();
+    // egui reads the hover from `rect`, and places the sub-menu from
+    // `interact_rect`, which it maps to the screen itself
+    let mut on_screen = row.clone();
+    on_screen.rect = to_screen.mul_rect(row.rect);
+    let shown = submenu.show(ui, &on_screen, body);
+
+    // An open sub-menu closes as the pointer comes to another row of its
+    // menu, unless it is on its way to the sub-menu: decided again here,
+    // from what is on the screen. Only once the pointer moved, so that one
+    // opened with the keyboard is left alone.
+    let moved_id = id.with("pointer_moved");
+    let moving = ctx.input(|i| i.pointer.delta() != Vec2::ZERO);
+    let moved = was_open && (moving || ctx.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false));
+    ctx.data_mut(|d| d.insert_temp(moved_id, moved));
+    let (Some(shown), Some(pos)) = (shown, ctx.pointer_hover_pos()) else {
+        return;
+    };
+    if !moved || ctx.input(|i| i.pointer.any_click()) || ui.will_parent_close() || shown.response.should_close() {
+        return;
+    }
+    let sub = crate::ui::bar_scale::layer_rect_on_screen(ctx, shown.response.layer_id, shown.response.rect);
+    let towards = ctx.input(|i| i.pointer.is_moving_towards_rect(&sub));
+    let menu = MenuState::from_ui(ui, |_, stack| stack.unique_id);
+    let in_menu = ctx.layer_id_at(pos) == Some(row.layer_id)
+        && ctx
+            .read_response(menu)
+            .is_some_and(|menu| to_screen.mul_rect(menu.rect).contains(pos));
+    let other_row = in_menu && !on_screen.rect.contains(pos) && !shown.response.contains_pointer();
+    if !other_row {
+        return;
+    }
+    let open = is_open();
+    if open && !towards {
+        MenuState::from_ui(ui, |state, _| state.open_item = None);
+        ctx.request_repaint();
+    } else if !open && towards && moving {
+        // egui closed it on its way to a part of the sub-menu its own
+        // points do not reach
+        MenuState::from_ui(ui, |state, _| state.open_item = Some(id));
+    }
+    if towards {
+        ctx.request_repaint();
+    }
 }
 
 /// Whether the sub-menu of the row about to be allocated in `ui` is open:
