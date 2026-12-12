@@ -12512,6 +12512,9 @@ impl App {
             {
                 self.world.apply(event);
             }
+            if self.demo {
+                crate::demo::chatlog::poll_service_clock();
+            }
             // AURORA_DEMO_CHATLOG=service:recvim: Nova's burst, when due
             if self.demo
                 && let Some(event) = crate::demo::chatlog::recvim_burst(self.world.agent_id)
@@ -26246,11 +26249,11 @@ impl ApplicationHandler for App {
                     // the offline messages open Nova's conversation; the
                     // Chat Service's pages come through `demo_reply`
                     Mode::Offline => {}
-                    // service:skew: a live IM the demo service keeps too
-                    // (#4233)
+                    // The clock scenarios: a live IM the demo service
+                    // keeps too (#4233, #6215).
                     Mode::Service => {
-                        if chatlog::service_skew() {
-                            self.world.apply(chatlog::skewed_live_message(me));
+                        if chatlog::service_skew() || chatlog::service_refine() {
+                            self.world.apply(chatlog::service_live_message(me));
                         }
                         // service:recvim (#5246): an IM of Nova's shown as
                         // sent, then @recvim=n; her burst arrives later,

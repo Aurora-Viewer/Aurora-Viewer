@@ -18,7 +18,8 @@
 //!   Nova's history of more than one page, which covers the transcript
 //!   and the offline messages (each line shows once), Orion's without an
 //!   open conversation (listed in the conversation log) and Tess's; the
-//!   service's folder starts empty at each run;
+//!   service's folder starts empty at each run; `service:refine` simulates
+//!   a slow login and a later quick clock reading (#6215);
 //! - `restore`: saved private and group conversations, reopened without
 //!   an incoming message, including the old untyped file format; `restore:slow`
 //!   holds the mute reply until frame 1100 to check immediate display;
@@ -39,7 +40,7 @@
 use crate::world::chat_log::{conversations, format, names, store};
 use aurora_net::{InstantMessage, NetEvent};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 use uuid::Uuid;
 
 /// The resident of the scenario's conversation ("Nova" for the demo's name
@@ -129,6 +130,43 @@ pub fn service_skew() -> bool {
     std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:skew")
 }
 
+/// `service:refine`: a slow login initially stamps the live IM 8 s early.
+pub fn service_refine() -> bool {
+    std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:refine")
+}
+
+static REFINE_AT: std::sync::Mutex<Option<Instant>> = std::sync::Mutex::new(None);
+
+/// Supply a synthetic, quick HTTP Date after the live IM and its history
+/// copy have had time to reach the conversation. No network is involved.
+pub fn poll_service_clock() {
+    if !service_refine() {
+        return;
+    }
+    let ready = if let Ok(mut at) = REFINE_AT.lock() {
+        if at.is_some_and(|deadline| Instant::now() >= deadline) {
+            at.take().is_some()
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if ready {
+        let now = SystemTime::now();
+        let date = chrono::DateTime::<chrono::Utc>::from(now)
+            .format("%a, %d %b %Y %H:%M:%S GMT")
+            .to_string();
+        crate::ui::bars::clock::grid_reply_date(&aurora_net::caps::GridDate {
+            date: &date,
+            sent: now,
+            received: now,
+            round_trip: Duration::ZERO,
+            source: aurora_net::caps::GridReply::ChatService,
+        });
+    }
+}
+
 /// `service:self` (#4499): `service` whose conversation list also holds a
 /// direct conversation with the demo account itself, as the grid listed
 /// for one account.
@@ -136,14 +174,20 @@ fn service_self() -> bool {
     std::env::var("AURORA_DEMO_CHATLOG").is_ok_and(|value| value == "service:self")
 }
 
-/// When `service:skew`'s live IM was received, on the grid's clock, in
-/// seconds: the service's copy of it.
+/// When the clock scenario's live IM was received, on the grid's clock,
+/// in seconds: the service's copy of it.
 static LIVE_RECEIVED: std::sync::Mutex<Option<u64>> = std::sync::Mutex::new(None);
 
-/// `service:skew`'s live IM, its service copy stamped on the grid's clock
-/// when it is sent, as the grid records it.
-pub fn skewed_live_message(agent: Uuid) -> NetEvent {
-    let grid = crate::ui::bars::clock::now_unix().saturating_add(SKEW_SECS);
+/// The clock scenario's live IM, its service copy stamped on the grid's
+/// clock when it is sent, as the grid records it.
+pub fn service_live_message(agent: Uuid) -> NetEvent {
+    let skew = if service_skew() { SKEW_SECS } else { 0 };
+    let grid = crate::ui::bars::clock::now_unix().saturating_add(skew);
+    if service_refine()
+        && let Ok(mut at) = REFINE_AT.lock()
+    {
+        *at = Some(Instant::now() + Duration::from_secs(30));
+    }
     if let Ok(mut live) = LIVE_RECEIVED.lock() {
         *live = Some(u64::try_from(grid).unwrap_or(0));
     }
@@ -665,7 +709,7 @@ fn service_history(agent: Uuid, resident: Uuid) -> Vec<aurora_net::chat_service:
             Duration::from_secs(2 * 3600),
             aurora_i18n::tr!("demo-chatlog-offline-3"),
         );
-        // service:skew's live IM, on the grid's clock
+        // the clock scenario's live IM, on the grid's clock
         if let Some(at) = LIVE_RECEIVED.lock().ok().and_then(|live| *live) {
             n += 1;
             let text = aurora_i18n::tr!("demo-chatlog-new");

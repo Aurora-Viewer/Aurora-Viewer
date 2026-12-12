@@ -1328,6 +1328,11 @@ fn demo_raw() -> Llsd {
     {
         m.insert("max-agent-groups".to_owned(), Llsd::from(limit));
     }
+    // service:refine: the slow login's provisional clock reading (#6215)
+    if chatlog::service_refine() {
+        let seconds = crate::ui::bars::clock::now_unix().saturating_sub(8);
+        raw.insert("seconds_since_epoch", seconds.to_string());
+    }
     // AURORA_DEMO_GROUP_CREATE: the membership's fee and group limit
     for (key, value) in group::login_benefits().unwrap_or_default() {
         raw.insert(key, value);
