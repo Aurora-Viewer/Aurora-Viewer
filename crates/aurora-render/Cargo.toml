@@ -76,6 +76,9 @@ dlss = ["dep:aurora-version"]
 # the sample mask route, oit_stochastic.rs)
 naga = { version = "30.0.2", features = ["wgsl-in", "spv-out", "msl-out", "hlsl-out"] }
 aurora-assets = { path = "../aurora-assets" }
+# (the device-accurate naga capabilities of the Metal shader checks,
+# metal_shader_tests.rs; the workspace patch gives it the one naga)
+wgpu-naga-bridge = "30.0.2"
 # (the cloud noise's tests and its generate_cloud_noise example)
 rayon = "1.12.0"
 

@@ -3354,7 +3354,7 @@ fn diag_note(pixel: vec2<i32>, note: vec4<u32>) {
 
 /// The traced lights' shader: the shared parts, `diag_note` (`noted`: with
 /// `AURORA_RT_LIGHTS_DIAG`'s notes), then rt_lights.wgsl.
-fn lights_source(noted: bool) -> String {
+pub(crate) fn lights_source(noted: bool) -> String {
     source(&[
         RT_VIEW,
         RT_LIGHT,
@@ -7220,7 +7220,7 @@ impl Gi {
 
 /// The traced indirect light's shader: the shared parts, the probes' read
 /// (crate::gi), then rt_gi.wgsl.
-fn reflect_source() -> String {
+pub(crate) fn reflect_source() -> String {
     source(&[
         RT_VIEW,
         RT_LIGHT,
@@ -7234,7 +7234,7 @@ fn reflect_source() -> String {
 
 /// `counted`: with the hooks of `AURORA_RT_GI_DIAG=count`
 /// (rt_gi_counts.rs).
-fn gi_source(counted: bool) -> String {
+pub(crate) fn gi_source(counted: bool) -> String {
     let read = if counted {
         crate::gi::bound_sample_source_with(&crate::rt_gi_counts::hooks())
     } else {
