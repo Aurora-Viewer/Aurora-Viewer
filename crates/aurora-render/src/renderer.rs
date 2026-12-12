@@ -6935,6 +6935,7 @@ impl Backend {
         // again without them, `make_targets`)
         if rr_refused && !lost.get() {
             crate::dlss::rr_targets_refused(!external);
+            crate::metalfx::denoise_guides_refused();
         }
         // (a device lost meanwhile ends the start at the next
         // `lost_at_start`, not as video memory full)
@@ -9452,6 +9453,8 @@ impl Backend {
         // refused (`dlss::rr_targets_refused`), so the set made again once
         // the pipelines are built without it leaves them out, and super
         // resolution draws, instead of the interface alone at every try
+        // (MetalFX's denoised upscaler, which reads them on a Mac, is given
+        // up the same way, `metalfx::denoise_guides_refused`)
         let mut rr_refused = false;
         let (albedo_msaa, albedo, rr_inputs) = if rr {
             let ((rr_gbuf, albedo_msaa, albedo, rr_inputs), refused) = crate::gpu_alloc::scoped(device, || {
@@ -10612,9 +10615,11 @@ impl Backend {
         // refusing it, so the pipelines are built again without its guides
         // and the next try makes the set without them (`make_targets`); a
         // snapshot's is remembered for the captures alone
-        // (`make_targets_now`)
+        // (`make_targets_now`). On a Mac they are the guides of MetalFX's
+        // denoised upscaler, given up the same way: the plain one draws
         if self.memory_refused(rr_refused) && self.snapshot_window.is_none() {
             crate::dlss::rr_targets_refused(!self.external);
+            crate::metalfx::denoise_guides_refused();
         }
         if self.memory_refused(refused || rr_refused) || refuse {
             // (the DLSS set aside goes first: its textures and the targets
@@ -11571,7 +11576,9 @@ impl Backend {
             guides: guides.map(|(_, gbuf, albedo)| crate::metalfx::Guides { gbuf, albedo }),
         };
         // (an out-of-memory scope of its own, as DLSS's: a refusal leaves
-        // FSR drawing)
+        // FSR drawing; the denoised upscaler's also gives it up, so the
+        // plain one is asked for once the targets are made without the
+        // guides, `Maker::refuse`)
         let (made, refused) = crate::gpu_alloc::scoped(&self.device, || {
             crate::metalfx::MetalFx::new(&self.device, &self.queue, &self.lost, scaler, render, display, &inputs)
         });

@@ -2601,6 +2601,7 @@ ui-options-metalfx-reactive-needs = Le masque réactif de MetalFX nécessite mac
 ui-options-metalfx-denoise = Débruiteur de MetalFX
 ui-options-metalfx-denoise-help = Avec le lancer de rayons, MetalFX nettoie aussi les ombres, lumières, lumière indirecte et reflets tracés pendant la mise à l'échelle, en plus des filtres d'Aurora. Sans lancer de rayons ou sans ombres, MetalFX dessine comme d'habitude. Expérimental, désactivé par défaut.
 ui-options-metalfx-denoise-needs = Le débruiteur de MetalFX nécessite macOS 26 ou une version ultérieure, sur un Mac à puce Apple.
+ui-options-metalfx-denoise-failed = Le débruiteur de MetalFX n'a pas pu démarrer : MetalFX dessine sans lui jusqu'au redémarrage du viewer. Le journal dit pourquoi.
 ui-options-metalfx-denoise-idle = Inactif pour l'instant : le débruiteur de MetalFX nettoie ce qui est tracé, il dessine donc quand le lancer de rayons et les ombres sont activés. En attendant, MetalFX dessine comme d'habitude.
 ui-options-specular-aa = Anticrénelage des reflets
 ui-options-specular-aa-help = Calme le scintillement des petits reflets brillants (relief fin, métal, cheveux brillants) quand la caméra bouge, en élargissant un reflet là où la surface tourne plus vite qu’un pixel ne peut le montrer. Presque gratuit

@@ -16264,8 +16264,12 @@ What the inventory must show with these scenarios:
   and `MTLFXTemporalDenoisedScaler` (macOS 26 and later, Apple silicon)
   takes the plain scaler's place: the scaler line of the log says
   `denoised scaler`. The plain one draws until the guides' pipelines are
-  compiled, and again if the denoised one cannot be made or its camera
-  matrices do not read back (a warning says so). The traced passes keep
+  compiled, and again if the denoised one cannot be made, its camera
+  matrices do not read back, or the video memory refuses its guides or
+  its textures (a warning says so): the denoiser is then given up until
+  the viewer restarts, the pipelines are compiled again without the
+  guides (FSR draws meanwhile), and Preferences says under the switch
+  that it could not start. The traced passes keep
   their own denoisers unless `AURORA_RT_RAW` or `AURORA_RT_GI_RAW` hands
   them over. To compare, capture `AURORA_DEMO_PBR_METAL=1` and
   `AURORA_DEMO_NEON_ROOM=1` with `AURORA_AA=7 AURORA_METALFX=1

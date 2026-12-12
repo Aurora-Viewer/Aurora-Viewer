@@ -2595,6 +2595,7 @@ ui-options-metalfx-reactive-needs = The MetalFX reactive mask needs macOS 14.4 o
 ui-options-metalfx-denoise = MetalFX denoiser
 ui-options-metalfx-denoise-help = With ray tracing on, MetalFX also cleans up the traced shadows, lights, indirect light and reflections while it upscales, on top of Aurora's own filtering. With ray tracing or the shadows off, MetalFX draws as usual. Experimental, off by default.
 ui-options-metalfx-denoise-needs = The MetalFX denoiser needs macOS 26 or later on a Mac with Apple silicon.
+ui-options-metalfx-denoise-failed = The MetalFX denoiser could not start, so MetalFX draws without it until the viewer restarts. The log says why.
 ui-options-metalfx-denoise-idle = Not drawing now: the MetalFX denoiser cleans up what is ray traced, so it draws while ray tracing and the shadows are on. MetalFX draws as usual meanwhile.
 ui-options-specular-aa = Specular anti-aliasing
 ui-options-specular-aa-help = Calm the shimmering of small bright highlights (fine relief, metal, glossy hair) when the camera moves, by widening a highlight where the surface turns faster than a pixel can show. Almost free.

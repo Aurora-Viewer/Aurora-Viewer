@@ -49,8 +49,11 @@
 //! particles, the water) are left alone, which it blurred or smeared. As
 //! under RR, every traced pass keeps its own denoiser unless
 //! `AURORA_RT_RAW` or `AURORA_RT_GI_RAW` hands it over raw
-//! (rt_shadows.rs `set_raw`). A system or GPU without it, or a scaler that
-//! fails, leaves the plain one drawing.
+//! (rt_shadows.rs `set_raw`). A system or GPU without it leaves the plain
+//! one drawing. So does a denoised scaler MetalFX does not make, or whose
+//! guides or textures the video memory refuses: the denoised upscaler is
+//! then given up until a new device, the guides no longer drawn, and
+//! Preferences says so (`denoise_gave_up`).
 //!
 //! Aurora's own feature: Firestorm has no upscaler.
 
@@ -195,9 +198,24 @@ pub(crate) fn reactive_supported() -> bool {
 
 /// MetalFX's denoised upscaler can draw on this device (macOS 26 and later,
 /// Apple silicon), as [`support_on`] found it; false again once one could
-/// not be made, until a new device.
+/// not be made, or its guides or textures were refused, until a new device.
 pub(crate) fn denoise_supported() -> bool {
     imp::denoise_supported()
+}
+
+/// The denoised upscaler was given up on this device after [`support_on`]
+/// found it: Preferences says that, not what the system would lack.
+pub(crate) fn denoise_gave_up() -> bool {
+    imp::denoise_gave_up()
+}
+
+/// The video memory refused the render targets only the denoised upscaler
+/// reads (renderer.rs, `make_targets`): given up on this device, so the
+/// pipelines are built again without the guides, the next try makes the
+/// set without them and the plain upscaler draws, instead of the interface
+/// alone at every try (dlss.rs `rr_targets_refused`).
+pub(crate) fn denoise_guides_refused() {
+    imp::denoise_guides_refused();
 }
 
 pub(crate) use imp::{Maker, MetalFx};
@@ -235,6 +253,9 @@ mod imp {
     /// The denoised upscaler can be made on this device: cleared when one
     /// fails, so the plain one draws until a new device.
     static DENOISE: AtomicBool = AtomicBool::new(false);
+    /// It was there and was given up ([`denoise_failed`]), until a new
+    /// device.
+    static DENOISE_GAVE_UP: AtomicBool = AtomicBool::new(false);
 
     pub(crate) fn support_on(device: &wgpu::Device) -> crate::MetalFxSupport {
         // SAFETY: the hal device is only borrowed for these calls; the class
@@ -255,6 +276,7 @@ mod imp {
             supported && unsafe { MTLFXTemporalScalerDescriptor::new().respondsToSelector(objc2::sel!(setReactiveMaskTextureEnabled:)) };
         REACTIVE.store(reactive, Ordering::Relaxed);
         DENOISE.store(denoise, Ordering::Relaxed);
+        DENOISE_GAVE_UP.store(false, Ordering::Relaxed);
         DEVICE.store(if supported { 1 } else { 2 }, Ordering::Relaxed);
         FAILED.store(false, Ordering::Relaxed);
         support()
@@ -276,6 +298,14 @@ mod imp {
         DENOISE.load(Ordering::Relaxed)
     }
 
+    pub(crate) fn denoise_gave_up() -> bool {
+        DENOISE_GAVE_UP.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn denoise_guides_refused() {
+        denoise_failed("the video memory refused its guides' render targets");
+    }
+
     fn failed(why: &str) {
         log::warn!("MetalFX: {why}: FSR draws");
         FAILED.store(true, Ordering::Relaxed);
@@ -283,10 +313,15 @@ mod imp {
 
     /// The denoised upscaler given up on this device: the renderer
     /// compiles its pipelines again without the guides, and the plain
-    /// upscaler draws.
+    /// upscaler draws. Called by the renderer that met the failure, on its
+    /// thread, never by a scaler's worker: the flag is the device's that
+    /// opened last, and a worker may outlive its renderer and its device.
     fn denoise_failed(why: &str) {
-        log::warn!("MetalFX: {why}: the plain upscaler draws");
-        DENOISE.store(false, Ordering::Relaxed);
+        // (said once: nothing asks for it again on this device)
+        if DENOISE.swap(false, Ordering::Relaxed) {
+            log::warn!("MetalFX: {why}: the plain upscaler draws");
+            DENOISE_GAVE_UP.store(true, Ordering::Relaxed);
+        }
     }
 
     /// The denoised scaler's camera matrices, `simd_float4x4` properties
@@ -468,7 +503,14 @@ mod imp {
                 let at = *at;
                 match rx.try_recv() {
                     Ok(Some(scaler)) => self.made = Some((at, scaler)),
-                    Ok(None) => self.refused = Some(at),
+                    Ok(None) => {
+                        // (a denoised one, `make_denoised`: given up here,
+                        // by the renderer that asked for it)
+                        if at.3 {
+                            denoise_failed("the denoised scaler could not be made");
+                        }
+                        self.refused = Some(at);
+                    }
                     Err(std::sync::mpsc::TryRecvError::Empty) => return None,
                     Err(std::sync::mpsc::TryRecvError::Disconnected) => failed("its worker thread stopped"),
                 }
@@ -492,8 +534,14 @@ mod imp {
         }
 
         /// The sizes given refused by the viewer (`MetalFx::new`): FSR draws
-        /// until they change.
+        /// until they change. A denoised setup refused (its guides'
+        /// textures among them) gives the denoised upscaler up: the guides
+        /// are no longer drawn, and the plain upscaler is asked for once
+        /// the targets are made without them.
         pub(crate) fn refuse(&mut self, render: (u32, u32), display: (u32, u32), reactive: bool, denoise: bool) {
+            if denoise {
+                denoise_failed("the denoised scaler's textures or passes could not be made");
+            }
             self.refused = Some((render, display, reactive, denoise));
         }
 
@@ -554,6 +602,7 @@ mod imp {
                         started.elapsed().as_millis(),
                         if s.reactive { "on" } else { "off" }
                     ),
+                    // (`make_denoised` said why; the maker gives it up)
                     None if denoise => {}
                     None => failed(&format!("no temporal scaler for {render:?} to {display:?}")),
                 }
@@ -613,8 +662,11 @@ mod imp {
     }
 
     /// The denoised scaler, with the plain one's inputs and the guides'
-    /// formats; None, and the denoised upscaler given up, when MetalFX
-    /// does not make it or its matrices do not read back.
+    /// formats; None, the log saying why, when MetalFX does not make it or
+    /// its matrices do not read back. The maker that asked gives the
+    /// denoised upscaler up when it hears of it ([`Maker::scaler`]), not
+    /// this worker, which may outlive its renderer: after a device lost and
+    /// replaced it would give it up for the new device.
     fn make_denoised(
         raw: &ProtocolObject<dyn objc2_metal::MTLDevice>,
         render: (u32, u32),
@@ -648,11 +700,11 @@ mod imp {
             d.newTemporalDenoisedScalerWithDevice(raw)
         };
         let Some(s) = made else {
-            denoise_failed(&format!("no denoised scaler for {render:?} to {display:?}"));
+            log::warn!("MetalFX: no denoised scaler for {render:?} to {display:?}");
             return None;
         };
         if !round_trips(&s) {
-            denoise_failed("the denoised scaler's camera matrices did not read back");
+            log::warn!("MetalFX: the denoised scaler's camera matrices did not read back");
             return None;
         }
         Some(Scaler {
@@ -1192,6 +1244,13 @@ mod imp {
             FLAGS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
         }
 
+        /// The flags as `support_on` leaves them on a Mac that has the
+        /// denoised upscaler.
+        fn offered() {
+            DENOISE.store(true, Ordering::Relaxed);
+            DENOISE_GAVE_UP.store(false, Ordering::Relaxed);
+        }
+
         const RENDER: (u32, u32) = (640, 360);
         const DISPLAY: (u32, u32) = (1280, 720);
 
@@ -1203,6 +1262,44 @@ mod imp {
             };
             let (device, _) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).expect("GPU device");
             Some(device)
+        }
+
+        #[test]
+        fn a_denoised_setup_the_viewer_refuses_gives_the_denoiser_up() {
+            let _flags = flags();
+            offered();
+            let mut maker = Maker::default();
+            maker.refuse(RENDER, DISPLAY, false, false);
+            assert!(denoise_supported(), "a plain setup refused says nothing of the denoised one");
+            maker.refuse(RENDER, DISPLAY, false, true);
+            assert!(
+                !denoise_supported(),
+                "the guides are no longer asked for: the plain upscaler can draw"
+            );
+        }
+
+        #[test]
+        fn guides_the_video_memory_refused_give_the_denoiser_up() {
+            let _flags = flags();
+            offered();
+            denoise_guides_refused();
+            assert!(!denoise_supported());
+        }
+
+        #[test]
+        fn a_denoiser_given_up_is_told_apart_from_one_the_mac_lacks() {
+            let _flags = flags();
+            // (as `support_on` leaves a Mac without it)
+            DENOISE.store(false, Ordering::Relaxed);
+            DENOISE_GAVE_UP.store(false, Ordering::Relaxed);
+            assert!(!denoise_gave_up());
+            denoise_failed("a test");
+            assert!(!denoise_gave_up(), "nothing was there to give up");
+            offered();
+            assert!(!denoise_gave_up());
+            denoise_failed("a test");
+            assert!(!denoise_supported());
+            assert!(denoise_gave_up());
         }
 
         /// A scaler kept serves again at its sizes, until the viewer refuses
@@ -1236,6 +1333,35 @@ mod imp {
             assert!(maker.scaler(&device, RENDER, DISPLAY, false, false).is_none(), "refused: FSR draws");
             assert!(maker.working.is_none(), "and none is made for these sizes again");
         }
+
+        /// A denoised scaler its worker could not make gives the denoiser
+        /// up when the maker that asked for it hears of it, on the
+        /// renderer's thread. Needs a GPU:
+        /// `cargo test --workspace denoised_scaler_not_made -- --ignored`.
+        #[test]
+        #[ignore = "requires a GPU"]
+        fn gpu_a_denoised_scaler_not_made_gives_the_denoiser_up_where_it_was_asked() {
+            let _gpu = crate::test_gpu::lock();
+            let _flags = flags();
+            let Some(device) = gpu() else {
+                return;
+            };
+            support_on(&device);
+            // (whatever this Mac has: no denoised scaler is made here)
+            offered();
+            let (tx, rx) = std::sync::mpsc::channel();
+            tx.send(None).expect("the maker's end is open");
+            let mut maker = Maker {
+                working: Some(((RENDER, DISPLAY, false, true), rx)),
+                ..Default::default()
+            };
+            assert!(maker.scaler(&device, RENDER, DISPLAY, false, true).is_none());
+            assert!(!denoise_supported(), "given up by the maker that asked");
+            assert!(denoise_gave_up());
+            assert!(maker.working.is_none(), "and not asked again");
+            // (the device's own answer again, for the tests after this one)
+            support_on(&device);
+        }
     }
 }
 
@@ -1258,6 +1384,12 @@ mod imp {
     pub(crate) fn denoise_supported() -> bool {
         false
     }
+
+    pub(crate) fn denoise_gave_up() -> bool {
+        false
+    }
+
+    pub(crate) fn denoise_guides_refused() {}
 
     /// No MetalFX outside macOS: never made.
     pub(crate) enum Scaler {}
