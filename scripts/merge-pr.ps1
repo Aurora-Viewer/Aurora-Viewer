@@ -111,4 +111,16 @@ while ((Get-Date) -lt $deadline) {
         exit 1
     }
 }
+# Out of time: an auto-merge still waiting for the PR's checks would go on
+# without anyone watching its head, so it is turned off; a PR already in the
+# merge queue is left there.
+$s = Get-PrState
+if ($s -and $s.state -eq 'OPEN' -and $s.autoMergeRequest -and -not $s.mergeQueueEntry) {
+    try { Invoke-Checked 'gh pr merge --disable-auto' { gh pr merge $Pr --disable-auto -R "$owner/$name" } }
+    catch {
+        Write-Host "PR #$Pr not queued after $TimeoutMinutes min, and turning its auto-merge off failed: turn it off yourself on the PR page (Disable auto-merge)." -ForegroundColor Red
+        exit 1
+    }
+    throw "PR #$Pr not queued after $TimeoutMinutes min: auto-merge turned off. Look at its checks on GitHub, then run this again."
+}
 throw "PR #$Pr not merged after $TimeoutMinutes min: check the queue on GitHub."
