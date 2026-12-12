@@ -16309,7 +16309,8 @@ What the inventory must show with these scenarios:
   second queue` when it was on at the start (the device opens with that
   queue then; turned on later, it presents on wgpu's queue until the next
   start). `AURORA_DEMO_AA_SWITCH` with modes 8 and 9 turns it off and on
-  while the viewer runs.
+  while the viewer runs. On a Mac the variable and the setting do nothing:
+  frame generation there is MetalFX's (`AURORA_METALFX_FG`).
 - **`AURORA_FG_PROTO=mid|live|present`**: frame generation's test modes
   (`frame_gen.rs`, `shaders/frame_gen.wgsl`, `shaders/frame_gen_flow.wgsl`:
   AMD's frame interpolation and optical flow of the FidelityFX SDK 1.1.4),

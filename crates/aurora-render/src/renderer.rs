@@ -14099,7 +14099,7 @@ impl Backend {
                 // the prepass writes the motion vectors for it,
                 // `FrameGen::wants_motion`)
                 let metalfx = crate::metalfx_fg::wanted(self.settings.metalfx_fg);
-                let setting = metalfx || self.settings.fsr_fg;
+                let setting = metalfx || crate::frame_gen::amd_wanted(self.settings.fsr_fg);
                 let wanted = setting
                     && self.fg_allowed
                     && (metalfx || self.taa.as_ref().is_some_and(|t| t.dlss.is_none()))

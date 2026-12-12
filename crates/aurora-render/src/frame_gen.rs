@@ -97,6 +97,16 @@ pub(crate) fn presents() -> bool {
     *ON.get_or_init(|| std::env::var("AURORA_FG_PROTO").is_ok_and(|v| v.trim() == "present"))
 }
 
+/// AMD's frame generation is wanted: its setting (`RenderSettings::fsr_fg`,
+/// which `AURORA_FSR_FG` turns on on any system), but on macOS, where it
+/// is never made (`FrameGen::for_setting`) and MetalFX's has its place.
+/// Asked for there, it was refused for good, and MetalFX's with it when
+/// turned on later; or it kept MetalFX's frames coming with MetalFX's own
+/// switch off.
+pub(crate) fn amd_wanted(setting: bool) -> bool {
+    setting && cfg!(not(target_os = "macos"))
+}
+
 fn frame_range() -> Option<(u64, u64)> {
     let v = std::env::var("AURORA_FG_PROTO_FRAMES").ok()?;
     let (a, b) = v.trim().split_once('-')?;
@@ -1707,6 +1717,12 @@ mod tests {
                 naga::back::msl::write_string(&module, &info, &options, &msl).unwrap_or_else(|e| panic!("{}: {e:?}", ep.name));
             }
         }
+    }
+
+    #[test]
+    fn amds_frame_generation_is_never_asked_for_on_a_mac() {
+        assert!(!amd_wanted(false));
+        assert_eq!(amd_wanted(true), cfg!(not(target_os = "macos")));
     }
 
     #[test]
