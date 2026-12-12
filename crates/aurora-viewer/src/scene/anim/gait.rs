@@ -1,5 +1,5 @@
 // Original copyright notices of the code this file ports or follows, from the
-// Second Life viewer sources (indra/), read in Firestorm's tree:
+// Firestorm sources (indra/):
 //   [Firestorm] llcharacter/llkeyframewalkmotion.cpp,
 //   llcharacter/llkeyframewalkmotion.h
 //     Copyright (C) 2010, Linden Research, Inc.
@@ -47,6 +47,9 @@ pub(super) const BUILT_IN_RATE_MAX: f32 = 1.5;
 /// matching it fully would double the cadence, past which a walk reads as a
 /// scurry. The rest of the gap still slides.
 pub(super) const OVERRIDE_RATE_MAX: f32 = 2.0;
+/// An override's walk plays backward when the avatar moves backward by
+/// more than this share of its speed (sideways is 0, straight back 1).
+const BACKWARD_SHARE: f32 = 0.5;
 /// Rate change per second at most (`SPEED_ADJUST_MAX_SEC`).
 const SPEED_ADJUST_MAX_SEC: f32 = 2.0;
 /// Half-life of the ease towards the wanted rate
@@ -214,8 +217,10 @@ impl GroundTrack {
         let step = (pos - self.pos).with_z(0.0) / secs;
         self.pos = pos;
         self.at = now;
+        // a teleport, a sit target or our own region crossing (which moves
+        // every drawn position by a region's width): keep the last velocity
+        // rather than reading a stop, which would make walks stumble
         if step.length() > TRACK_JUMP {
-            self.velocity = Vec3::ZERO;
             return self.velocity;
         }
         self.velocity += (step - self.velocity) * super::interpolant(secs, TRACK_HALF_LIFE);
@@ -228,7 +233,7 @@ impl GroundTrack {
 /// horizontal velocity in its own frame (+X ahead), None when it does not
 /// walk (sitting, unknown). Returns the new magnitude and the rate to play
 /// at, its sign the direction (negative plays the walk backward).
-pub(super) fn step(current: f32, ground: Option<Vec3>, natural: f32, max: f32, dt: f32) -> (f32, f32) {
+pub(super) fn step(current: f32, ground: Option<Vec3>, natural: f32, max: f32, reference_direction: bool, dt: f32) -> (f32, f32) {
     let ground = ground.map(|v| Vec3::new(v.x, v.y, 0.0)).filter(|v| v.is_finite());
     let speed = ground.map_or(0.0, |v| v.length().min(MAX_WALK_PLAYBACK_SPEED));
     if speed <= MIN_WALK_SPEED || natural <= 0.0 {
@@ -244,8 +249,18 @@ pub(super) fn step(current: f32, ground: Option<Vec3>, natural: f32, max: f32, d
     let limit = SPEED_ADJUST_MAX_SEC * dt;
     let magnitude = current + (eased - current).clamp(-limit, limit);
     // directional_factor: the forward share of the motion, applied last so
-    // that a turn of direction is followed at once
-    let directional = v.x / v.length();
+    // that a turn of direction is followed at once. It stops a walk that
+    // moves sideways; an override, which plays at its authored pace in the
+    // reference viewers, keeps its pace sideways and only plays backward
+    // when the avatar moves mostly backward.
+    let forward = v.x / v.length();
+    let directional = if reference_direction {
+        forward
+    } else if forward < -BACKWARD_SHARE {
+        -1.0
+    } else {
+        1.0
+    };
     (magnitude, magnitude * directional)
 }
 
@@ -352,7 +367,7 @@ mod tests {
             let mut m = 1.0;
             let mut rate = 1.0;
             for _ in 0..600 {
-                (m, rate) = step(m, ground, 1.4, max, 1.0 / 60.0);
+                (m, rate) = step(m, ground, 1.4, max, true, 1.0 / 60.0);
             }
             rate
         };
@@ -382,17 +397,36 @@ mod tests {
             v = track.update(Vec3::new(0.6 * s, 0.0, 0.05 * (s * 9.0).sin()), at(s));
         }
         assert!((v.x - 0.6).abs() < 0.01 && v.z == 0.0, "{v}");
-        // a teleport does not read as a sprint
+        // a teleport or a region crossing reads neither as a sprint nor as
+        // a stop
         v = track.update(Vec3::new(200.0, 0.0, 0.0), at(2.0 + 1.0 / 60.0));
-        assert_eq!(v, Vec3::ZERO);
+        assert!((v.x - 0.6).abs() < 0.01, "{v}");
+        v = track.update(Vec3::new(200.01, 0.0, 0.0), at(2.0 + 2.0 / 60.0));
+        assert!((v.x - 0.6).abs() < 0.05, "{v}");
         // nor does coming back into view after a while
         v = track.update(Vec3::new(260.0, 0.0, 0.0), at(5.0));
         assert_eq!(v, Vec3::ZERO);
     }
 
     #[test]
+    fn an_override_keeps_its_pace_sideways_and_reverses_backward() {
+        let settle = |ground: Vec3, reference| {
+            let (mut m, mut rate) = (1.0, 1.0);
+            for _ in 0..600 {
+                (m, rate) = step(m, Some(ground), 1.4, 1.0, reference, 1.0 / 60.0);
+            }
+            rate
+        };
+        // the reference stops a walk moving sideways, an override keeps going
+        assert!(settle(Vec3::new(0.0, 3.2, 0.0), true).abs() < 1e-3);
+        assert!((settle(Vec3::new(0.0, 3.2, 0.0), false) - 1.0).abs() < 1e-3);
+        assert!((settle(Vec3::new(-0.3, 3.2, 0.0), false) - 1.0).abs() < 1e-3);
+        assert!((settle(Vec3::new(-3.2, 0.5, 0.0), false) + 1.0).abs() < 1e-3);
+    }
+
+    #[test]
     fn the_rate_changes_at_most_two_per_second() {
-        let (m, _) = step(1.0, Some(Vec3::new(8.0, 0.0, 0.0)), 0.5, 10.0, 0.1);
+        let (m, _) = step(1.0, Some(Vec3::new(8.0, 0.0, 0.0)), 0.5, 10.0, true, 0.1);
         assert!((m - 1.2).abs() < 1e-5, "{m}");
     }
 }
