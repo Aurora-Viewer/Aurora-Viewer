@@ -27,6 +27,10 @@
 //! field: while it holds a query, every row checks itself against it, and
 //! the sub-menus list their matching entries in place, under their path;
 //! the arrow keys select among them and Enter clicks the selected one.
+//!
+//! A menu taller than its window scrolls, as Firestorm's scrollable menus
+//! do (LLMenuGL::scrollItems, indra/llui/llmenugl.cpp): an arrow row at its
+//! top and at its bottom, and the wheel ([`fitted`]).
 
 mod command;
 pub use super::toolbar::commands::identified;
@@ -139,10 +143,11 @@ pub(crate) fn is_menu_layer(ctx: &egui::Context, layer: LayerId) -> bool {
 }
 
 /// `body`, as the content of a menu's popup, noting its layer first.
-fn noted<R>(body: impl FnOnce(&mut Ui) -> R) -> impl FnOnce(&mut Ui) -> R {
+fn noted<R>(p: &Palette, body: impl FnOnce(&mut Ui) -> R) -> impl FnOnce(&mut Ui) -> R {
+    let p = *p;
     move |ui| {
         note_menu_layer(ui);
-        fitted(ui, body)
+        fitted(ui, &p, body)
     }
 }
 
@@ -155,11 +160,9 @@ const FRAME_ROOM: f32 = 2.0 * (4.0 + 1.0);
 /// the system would.
 fn window_room(ctx: &egui::Context) -> Vec2 {
     let mut room = ctx.content_rect().size() - Vec2::splat(FRAME_ROOM);
-    if ctx.viewport_id() != egui::ViewportId::ROOT {
-        // (the strip of the theme's scroll bar, which `fitted` shows when
-        // the menu is taller than the window)
-        room.x -= super::widgets::reserved_scroll_style().allocated_width();
-    }
+    // (the strip of the theme's scroll bar, which `fitted` shows when the
+    // menu is taller than the window)
+    room.x -= super::widgets::reserved_scroll_style().allocated_width();
     room.max(Vec2::new(MIN_FIT_W, ROW_H))
 }
 
@@ -197,23 +200,122 @@ fn row_room(ui: &Ui) -> f32 {
     }
 }
 
-/// `body` kept inside its window, in a window outside the viewer's
-/// (outside.rs): the user resizes one down to its window's least size (220 ×
-/// 120 by default, `Floater::min_size`), smaller than many menus, whose
-/// entries past the edge could not be reached (five spelling suggestions
-/// over Cut, Copy, Paste, Delete and Select All are 300 points tall). The
-/// entries scroll in the window's height, and a row wider than the window
-/// cuts its label ([`row_presented`]). The viewer's own window never goes
-/// under 800 × 560 (app/gpu_recovery.rs): its menus are left as they are.
-/// Not in the Legacy Viewer, whose floaters stay inside its window.
-fn fitted<R>(ui: &mut Ui, body: impl FnOnce(&mut Ui) -> R) -> R {
-    if ui.ctx().viewport_id() == egui::ViewportId::ROOT {
-        return body(ui);
+/// Height of the arrow rows of a menu taller than its window.
+const ARROW_H: f32 = 16.0;
+
+/// How fast a menu scrolls while the pointer rests on one of its arrows, in
+/// rows per second. Firestorm scrolls one item per repeat of its held arrow
+/// button (LLMenuScrollItem); Aurora scrolls on hover, smoothly.
+const ARROW_ROWS_PER_S: f32 = 12.0;
+
+/// What a menu taller than its window keeps between frames.
+#[derive(Clone, Copy, Debug, Default)]
+struct Overflow {
+    /// Where the arrows scrolled the entries to, applied at the next frame.
+    offset: Option<f32>,
+}
+
+/// `body` kept inside its window. A menu taller than the window it is drawn
+/// in (the World menu of the wolf menu in a short viewer window, a long list
+/// of folders, any menu of a window outside the viewer's, which the user
+/// resizes down to 220 × 120) scrolls, as Firestorm's scrollable menus do
+/// (LLMenuGL::scrollItems, indra/llui/llmenugl.cpp): an arrow row at its top
+/// and at its bottom scrolls it while the pointer rests on it (Firestorm's
+/// LLMenuScrollItem scrolls while its arrow is held down), the wheel scrolls
+/// it (LLMenuGL::handleScrollWheel), and an arrow with nothing left to
+/// reveal on its side is greyed. A row wider than a window outside the
+/// viewer's cuts its label ([`row_presented`]).
+///
+/// A menu that fits is drawn as it is, without the scroll area, in the
+/// viewer's own window; a window outside the viewer's keeps its scroll area
+/// at every size, as before. Whether a menu overflows is known from the
+/// last frame: egui draws a new menu once, unseen, to measure it.
+fn fitted<R>(ui: &mut Ui, p: &Palette, body: impl FnOnce(&mut Ui) -> R) -> R {
+    let ctx = ui.ctx().clone();
+    let room = window_room(&ctx).y;
+    let key = ui.make_persistent_id("menu_fit");
+    let last = ctx.data(|d| d.get_temp::<Overflow>(key));
+    let root = ctx.viewport_id() == egui::ViewportId::ROOT;
+    if root && last.is_none() {
+        let top = ui.cursor().top();
+        let inner = body(ui);
+        if ui.min_rect().bottom() - top > room + 0.5 {
+            ctx.data_mut(|d| d.insert_temp(key, Overflow::default()));
+            ctx.request_repaint();
+        }
+        return inner;
     }
-    egui::ScrollArea::vertical()
-        .max_height(window_room(ui.ctx()).y)
-        .show(ui, body)
-        .inner
+    let arrows = last.is_some();
+    let height = if arrows { (room - 2.0 * ARROW_H).max(ROW_H) } else { room };
+    let mut area = egui::ScrollArea::vertical().id_salt("menu_fit").max_height(height);
+    if let Some(offset) = last.and_then(|last| last.offset) {
+        area = area.vertical_scroll_offset(offset);
+    }
+    if arrows {
+        ui.add_space(ARROW_H);
+    }
+    let out = area.show(ui, body);
+    if arrows {
+        ui.add_space(ARROW_H);
+    }
+    if out.content_size.y <= room + 0.5 {
+        ctx.data_mut(|d| d.remove::<Overflow>(key));
+        if arrows {
+            ctx.request_repaint();
+        }
+        return out.inner;
+    }
+    let mut next = Overflow::default();
+    if arrows {
+        let max = (out.content_size.y - out.inner_rect.height()).max(0.0);
+        let offset = out.state.clamped_offset().y;
+        let x = ui.min_rect().x_range();
+        let up = egui::Rect::from_x_y_ranges(x, out.inner_rect.top() - ARROW_H..=out.inner_rect.top());
+        let down = egui::Rect::from_x_y_ranges(x, out.inner_rect.bottom()..=out.inner_rect.bottom() + ARROW_H);
+        let dt = ctx.input(|i| i.stable_dt);
+        for (rect, dir, icon) in [(up, -1.0, "chevron-up"), (down, 1.0, "chevron-down")] {
+            let can = if dir < 0.0 { offset > 0.5 } else { offset < max - 0.5 };
+            // (a click on an arrow does nothing, and reaches no entry under it)
+            let resp = ui.interact(rect, key.with(icon), Sense::click());
+            if can && resp.hovered() {
+                next.offset = Some(arrow_scroll(offset, max, dir, dt));
+                ctx.request_repaint();
+            }
+            arrow_row(ui, p, rect, icon, can, resp.hovered());
+        }
+    } else {
+        ctx.request_repaint();
+    }
+    ctx.data_mut(|d| d.insert_temp(key, next));
+    out.inner
+}
+
+/// The offset a menu scrolls to in `dt` seconds while the pointer rests on
+/// its arrow towards `dir` (-1 up, 1 down), within `0..=max`.
+fn arrow_scroll(offset: f32, max: f32, dir: f32, dt: f32) -> f32 {
+    // (a long frame, a window dragged, does not jump to the end)
+    let step = ARROW_ROWS_PER_S * ROW_H * dt.clamp(0.0, 0.1);
+    (offset + dir * step).clamp(0.0, max.max(0.0))
+}
+
+/// An arrow row of a menu taller than its window ([`fitted`]): lit like an
+/// entry while it scrolls, greyed when its side has nothing left.
+fn arrow_row(ui: &Ui, p: &Palette, rect: egui::Rect, icon: &str, can: bool, hovered: bool) {
+    let painter = ui.painter();
+    if can && hovered {
+        painter.rect_filled(rect, ui.visuals().window_corner_radius, p.violet.gamma_multiply(0.35));
+    }
+    let tint = match (can, hovered) {
+        (true, true) => p.ink,
+        (true, false) => p.muted,
+        (false, _) => p.muted_dim,
+    };
+    paint_icon(
+        painter,
+        icon,
+        egui::Rect::from_center_size(rect.center(), Vec2::splat(ICON - 3.0)),
+        tint,
+    );
 }
 
 /// Menu style: the popup and sub-menu frames (`Frame::menu`) are built
@@ -469,7 +571,7 @@ fn context_menu_popup(popup: Popup<'_>, p: &Palette, requested: bool, body: impl
         .align_alternatives(&[])
         .close_behavior(close)
         .style(style(p))
-        .show(noted(|ui| {
+        .show(noted(p, |ui| {
             body(ui);
             super::toolbar::native_context::append(ui, p);
         }))
@@ -550,7 +652,7 @@ fn placed(
         .close_behavior(close)
         .style(style(p))
         .info(egui::UiStackInfo::new(egui::UiKind::Menu).with_tag_value(MenuConfig::MENU_CONFIG_TAG, config))
-        .show(noted(body))
+        .show(noted(p, body))
         .is_some()
 }
 
@@ -598,7 +700,7 @@ pub fn popup_at(ctx: &egui::Context, id: Id, pos: egui::Pos2, open: &mut bool, p
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .style(style(p))
         .open_bool(open)
-        .show(noted(body));
+        .show(noted(p, body));
     let hovered = ctx.data(|d| d.get_temp::<RowTrack>(rows_id())).and_then(|t| t.hovered);
     ctx.data_mut(|d| d.remove::<RowTrack>(rows_id()));
     hovered
@@ -974,7 +1076,7 @@ pub(crate) fn choice_panel(ui: &Ui, p: &Palette, id: Id, pos: egui::Pos2, open: 
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
         .style(style(p))
         .open_bool(open)
-        .show(noted(body));
+        .show(noted(p, body));
 }
 
 /// A menu's editing companion, kept beside its owner until it is locked again.
@@ -1006,7 +1108,7 @@ pub(crate) fn settings_panel(ui: &Ui, p: &Palette, id: Id, body: impl FnOnce(&mu
         .style(style(p))
         .frame(egui::Frame::NONE)
         .open(true)
-        .show(noted(|ui| {
+        .show(noted(p, |ui| {
             let spacing = ui.ctx().global_style().spacing.item_spacing;
             ui.spacing_mut().item_spacing = spacing;
             super::widgets::overlay(ui, p, egui::Margin::same(12), |ui| {
@@ -1074,7 +1176,7 @@ pub(crate) fn editable_submenu(
             }
         });
     }
-    submenu.show(ui, response, noted(body));
+    submenu.show(ui, response, noted(p, body));
     if click_only {
         egui::containers::menu::MenuState::from_ui(ui, |state, _| {
             if state.open_item == Some(hover_guard) {
@@ -1378,7 +1480,7 @@ pub(crate) fn command_submenu(
         Sense::click_and_drag(),
     );
     if enabled {
-        egui::containers::menu::SubMenu::new().show(ui, &resp, noted(body));
+        egui::containers::menu::SubMenu::new().show(ui, &resp, noted(p, body));
     }
     resp
 }
@@ -2315,8 +2417,9 @@ mod tests {
     /// A menu taller and wider than its window outside the viewer's
     /// (outside.rs: a window resized down to 220 x 120) keeps to it: its
     /// entries scroll, down to the last one, and a label wider than the
-    /// window is cut. In the viewer's own window, which is never that
-    /// small, the menu keeps its height.
+    /// window is cut. A menu taller than the viewer's own window (the World
+    /// menu in a short window) keeps to it too, and its down arrow brings
+    /// the last entries in while the pointer rests on it.
     #[test]
     fn a_menu_in_a_small_window_outside_keeps_to_it() {
         use std::cell::RefCell;
@@ -2368,6 +2471,11 @@ mod tests {
             };
             let input = egui::RawInput {
                 screen_rect: Some(window),
+                events: if outside {
+                    Vec::new()
+                } else {
+                    std::mem::take(&mut *events.borrow_mut())
+                },
                 ..Default::default()
             };
             let mut root = ctx.run_ui(input, |ui| {
@@ -2398,13 +2506,34 @@ mod tests {
             }
             (menu.borrow().unwrap_or(egui::Rect::NOTHING), painted)
         };
-        // in the viewer's own window: the whole menu, past the window's edge
+        // in the viewer's own window: inside the window too, with its arrows
         let inside = Id::unique("small_window_menu_inside");
         let mut shown = (egui::Rect::NOTHING, Vec::new());
-        for _ in 0..4 {
+        for _ in 0..30 {
             shown = frame(false, inside);
         }
-        assert!(shown.0.height() > window.height() + 100.0, "inside: {:?}", shown.0);
+        let (menu, painted) = &shown;
+        assert!(window.expand(0.5).contains_rect(*menu), "inside: {menu:?}");
+        assert!(painted.iter().any(|(t, ..)| t == "Entry 0"), "{painted:?}");
+        assert!(!painted.iter().any(|(t, ..)| t == "Entry 11"), "{painted:?}");
+        // the pointer resting on the down arrow, at the bottom of the menu
+        let arrow = egui::pos2(menu.center().x, menu.bottom() - 4.0 - ARROW_H / 2.0);
+        *events.borrow_mut() = vec![egui::Event::PointerMoved(arrow)];
+        for _ in 0..240 {
+            shown = frame(false, inside);
+        }
+        let (menu, painted) = &shown;
+        assert!(window.expand(0.5).contains_rect(*menu), "scrolled inside: {menu:?}");
+        let last = painted.iter().find(|(t, ..)| t == "Entry 11").map(|(_, _, at)| *at);
+        assert!(
+            last.is_some_and(|at| window.contains(at)),
+            "the down arrow reaches the last entries: {painted:?}"
+        );
+        assert!(
+            !painted.iter().any(|(t, ..)| t == "Entry 0"),
+            "the first entries went up: {painted:?}"
+        );
+        *events.borrow_mut() = Vec::new();
         // in a window outside: inside the window
         let outside = Id::unique("small_window_menu_outside");
         // (the scroll bar's strip slides in over a few frames, and the menu
@@ -2449,6 +2578,19 @@ mod tests {
             last.is_some_and(|at| window.contains(at)),
             "the wheel reaches the last entries: {painted:?}"
         );
+    }
+
+    /// The arrows scroll at a steady pace, within the menu's entries, and a
+    /// long frame does not jump to the end.
+    #[test]
+    fn the_arrows_scroll_within_the_entries() {
+        let step = ARROW_ROWS_PER_S * ROW_H / 60.0;
+        assert!((arrow_scroll(100.0, 500.0, 1.0, 1.0 / 60.0) - (100.0 + step)).abs() < 1e-3);
+        assert!((arrow_scroll(100.0, 500.0, -1.0, 1.0 / 60.0) - (100.0 - step)).abs() < 1e-3);
+        assert_eq!(arrow_scroll(499.0, 500.0, 1.0, 1.0 / 60.0), 500.0);
+        assert_eq!(arrow_scroll(1.0, 500.0, -1.0, 1.0 / 60.0), 0.0);
+        assert!(arrow_scroll(0.0, 5000.0, 1.0, 3.0) <= ARROW_ROWS_PER_S * ROW_H * 0.1 + 1e-3);
+        assert_eq!(arrow_scroll(0.0, -10.0, 1.0, 1.0 / 60.0), 0.0);
     }
 
     /// A menu of a set width keeps it ([`fixed_width`]): an entry, a line
