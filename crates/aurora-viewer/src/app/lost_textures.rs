@@ -4,7 +4,8 @@
 //! doubles while the memory stays full, instead of the device being lost.
 //! A local import's texture is prepared again by its import (app/imports.rs).
 //! The demo's own textures, made on the processor, whose first page video
-//! memory refused wait with them (scene/textures.rs, `take_refused_local`).
+//! memory refused wait the same way, apart (scene/textures.rs,
+//! `take_refused_local`): made again, they are no lost staging write.
 
 use super::App;
 use aurora_render::Renderer;
@@ -18,15 +19,23 @@ const LONGEST_WAIT: Duration = Duration::from_secs(30);
 /// Without a refusal for this long, the next one waits `FIRST_WAIT` again.
 const QUIET: Duration = Duration::from_secs(60);
 
-/// The slots waiting to be sent again, and when.
+/// The slots waiting to be sent again: those whose staging buffer was
+/// refused, and the demo's own textures whose page was.
+#[derive(Default)]
 pub(super) struct LostTextures {
+    staging: Waiting,
+    demo_pages: Waiting,
+}
+
+/// Slots waiting to be sent again, and when.
+struct Waiting {
     slots: Vec<u32>,
     due: Option<Instant>,
     wait: Duration,
     last_lost: Option<Instant>,
 }
 
-impl Default for LostTextures {
+impl Default for Waiting {
     fn default() -> Self {
         Self {
             slots: Vec::new(),
@@ -37,7 +46,7 @@ impl Default for LostTextures {
     }
 }
 
-impl LostTextures {
+impl Waiting {
     /// The slots lost this frame.
     fn note(&mut self, lost: Vec<u32>, now: Instant) {
         if lost.is_empty() {
@@ -63,7 +72,9 @@ impl LostTextures {
             Vec::new()
         }
     }
+}
 
+impl LostTextures {
     /// After a GPU recovery: the slots were the lost renderer's.
     pub(super) fn clear(&mut self) {
         *self = Self::default();
@@ -77,10 +88,10 @@ impl App {
     /// the local imports).
     pub(super) fn send_lost_textures(&mut self, renderer: &mut Renderer) {
         let now = Instant::now();
-        self.lost_textures.note(renderer.take_lost_textures(), now);
-        // (and the demo's own textures whose first page was refused)
-        self.lost_textures.note(self.scene.textures.take_refused_local(), now);
-        let due = self.lost_textures.take_due(now);
+        self.send_demo_pages(renderer, now);
+        let lost = &mut self.lost_textures.staging;
+        lost.note(renderer.take_lost_textures(), now);
+        let due = lost.take_due(now);
         if due.is_empty() {
             return;
         }
@@ -88,7 +99,7 @@ impl App {
         // their turn again, longer)
         let mut refused = Vec::new();
         let mut left = self.scene.send_lost_textures(&due, renderer, &mut refused);
-        self.lost_textures.note(refused, now);
+        self.lost_textures.staging.note(refused, now);
         // (AURORA_DEMO_STREAM's checkers have no data the streamer could
         // decode again: the scenario decodes them)
         if let Some(demo) = &mut self.stream_demo {
@@ -111,6 +122,26 @@ impl App {
             }
         );
     }
+
+    /// The demo's own textures whose first page video memory refused: made
+    /// again into their slot once their wait is over, nothing else asked
+    /// (AURORA_DEMO_STREAM's checkers are not decoded again for them).
+    fn send_demo_pages(&mut self, renderer: &mut Renderer, now: Instant) {
+        let waiting = &mut self.lost_textures.demo_pages;
+        waiting.note(self.scene.textures.take_refused_local(), now);
+        let due = waiting.take_due(now);
+        if due.is_empty() {
+            return;
+        }
+        let mut refused = Vec::new();
+        self.scene.textures.send_again(&due, renderer, &mut refused);
+        log::info!(
+            "textures: {} of the demo's own sent again after video memory refused their page, {} refused again",
+            due.len(),
+            refused.len()
+        );
+        self.lost_textures.demo_pages.note(refused, now);
+    }
 }
 
 #[cfg(test)]
@@ -119,7 +150,7 @@ mod tests {
 
     #[test]
     fn lost_textures_wait_longer_while_memory_stays_full() {
-        let mut l = LostTextures::default();
+        let mut l = Waiting::default();
         let t0 = Instant::now();
         l.note(vec![7, 8, 7], t0);
         // not before the first wait

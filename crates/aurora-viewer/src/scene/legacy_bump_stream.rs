@@ -333,6 +333,9 @@ mod tests {
         fn create(&mut self, _: &[aurora_render::MipLevel]) -> Option<u32> {
             None
         }
+        fn replace(&mut self, _: u32, _: &[aurora_render::MipLevel]) -> bool {
+            false
+        }
         fn refused_for_memory(&self) -> bool {
             false
         }
