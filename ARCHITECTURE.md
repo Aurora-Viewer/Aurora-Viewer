@@ -3199,6 +3199,10 @@ height editing follows the region's feature; only server writes additionally
 wait for AgentPreferences, as in LLFloaterHoverHeight::updateEditEnabled and
 LLVOAvatarSelf::sendHoverHeight. This is a
 deliberate UI difference from the Legacy Viewer's disabled menu entry.
+A height is written once the region has confirmed the arrival
+(AgentMovementComplete), and only when it differs from the last one a region
+accepted, as LLVOAvatarSelf::setHoverOffset: a region change with an unchanged
+height sends nothing, the simulator hands it to the next region.
 `aurora-net/src/caps.rs::simulator_features` retries failed, timed-out or
 malformed feature GETs with bounded backoff, following
 LLViewerRegionImpl::requestSimulatorFeatureCoro's 30-attempt limit. Each
