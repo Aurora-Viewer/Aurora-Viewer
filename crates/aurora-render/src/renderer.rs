@@ -175,6 +175,9 @@ pub fn rr_untraced() -> bool {
 }
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 pub(crate) const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+// vs_sky is at reverse-Z zero. Only samples left clear by the scene prepass
+// need the sky; when scene A clears depth itself, every sample passes.
+pub(super) const SKY_DEPTH_COMPARE: wgpu::CompareFunction = wgpu::CompareFunction::Equal;
 const SHADOW_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
 #[repr(C)]
@@ -1240,6 +1243,11 @@ struct Targets {
     water_mask: wgpu::TextureView,
     scene_copy_tex: wgpu::Texture,
     scene_copy: wgpu::TextureView,
+    /// The scene again after the wet ground, ice and snow of pass B, for the
+    /// moving water alone: a crest that rises over a low floor refracts the
+    /// floor as wet as around it, not as `scene_copy` has it, dry (#4565).
+    /// Made on its first use (while it rains or snow lies, with waves).
+    water_copy: Option<(wgpu::Texture, wgpu::TextureView)>,
     /// G-buffer (normal, roughness, metallic) for SSR.
     gbuf_msaa: Option<wgpu::TextureView>,
     gbuf: Option<wgpu::TextureView>,
@@ -2551,6 +2559,9 @@ struct FrameGroups {
     a: wgpu::BindGroup,
     /// Scene pass B: everything.
     b: wgpu::BindGroup,
+    /// `b` with `Targets::water_copy` as the scene: the water drawn over
+    /// the wet ground (there while that copy is).
+    b_water: Option<wgpu::BindGroup>,
     /// The blended faces that write the scene depth as they are drawn: `a`
     /// with the occlusion's depth, which their faint texels read to know
     /// whether they lie on the surface it was made for (common.wgsl
@@ -2660,6 +2671,9 @@ pub(crate) struct Backend {
     /// history, made apart, in `taa_bytes`.
     target_bytes: Option<(u64, u64)>,
     taa_bytes: u64,
+    /// Since when `Targets::water_copy` has gone unused (the scene dry, no
+    /// water drawn): released after `WATER_COPY_IDLE`.
+    water_copy_idle: Option<Instant>,
     surface_srgb: bool,
     egui: EguiSlot,
     ui_blur: Option<crate::ui_blur::Blur>,
@@ -2935,6 +2949,9 @@ pub(crate) struct Backend {
     /// The world's labels, drawn behind what the scene has in front of
     /// them (label_depth.rs).
     label_depth: crate::label_depth::LabelDepth,
+    /// The meshes of the interface kept on the GPU between frames (the
+    /// objects of the mini-map, ui_kept.rs).
+    ui_kept: crate::ui_kept::UiKept,
     impostors: Impostors,
     /// Last frame's matrices for the motion vectors (motion_history.rs).
     motion_history: crate::motion_history::MotionHistory,
@@ -3726,6 +3743,40 @@ fn begin_scene_b<'a>(
     begin_scene_b_on(encoder, t, label, last, write_depth, t.depth_msaa.as_ref().unwrap_or(&t.depth_ss))
 }
 
+/// [`begin_scene_b`], not writing the depth, multisampled resolving into
+/// `into` when given (`Targets::water_copy`), whatever `last` says.
+fn begin_scene_b_into<'a>(
+    encoder: &'a mut wgpu::CommandEncoder,
+    t: &Targets,
+    label: &'static str,
+    last: bool,
+    into: Option<&'a wgpu::TextureView>,
+) -> wgpu::RenderPass<'a> {
+    match (&t.color_msaa, into) {
+        (Some(msaa), Some(into)) => encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some(label),
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: msaa,
+                depth_slice: None,
+                resolve_target: Some(into),
+                ops: wgpu::Operations {
+                    load: wgpu::LoadOp::Load,
+                    store: wgpu::StoreOp::Store,
+                },
+            })],
+            depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                view: t.depth_msaa.as_ref().unwrap_or(&t.depth_ss),
+                depth_ops: None,
+                stencil_ops: None,
+            }),
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        }),
+        _ => begin_scene_b(encoder, t, label, last, false),
+    }
+}
+
 /// [`begin_scene_b`] on another depth attachment of the same size and
 /// samples (`Targets::blend_layers`).
 fn begin_scene_b_on<'a>(
@@ -4471,6 +4522,13 @@ fn rt_snow_on(secs: u64) -> bool {
 }
 
 impl RainWet {
+    /// Whether the memory changes how the ground looks: wet, or snow lying
+    /// where it may settle ("Snow settles" off hides it, env.wgsl
+    /// `snow_hidden`).
+    fn on_ground(&self, snow_settles: bool) -> bool {
+        self.soak > RAIN_WET_DRY || self.level > RAIN_WET_DRY || (snow_settles && self.snow > RAIN_WET_DRY)
+    }
+
     fn active(&self) -> bool {
         // a fresh start (`step.z` -1: every cell new) is drawn even while
         // all is still dry: skipped, the next frame was no longer fresh and
@@ -5073,6 +5131,10 @@ fn first_use(oom: &mut crate::gpu_alloc::Refusals, what: &str, required: bool, r
     }
     refused
 }
+
+/// How long `Targets::water_copy` is kept unused before it is let go: a
+/// shower that stops and starts again does not make it anew each time.
+const WATER_COPY_IDLE: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// An extra made on first use with `make`, checked: `None` while refused
 /// or waiting.
@@ -6925,6 +6987,7 @@ impl Backend {
         let drawn_pick = crate::drawn_pick::DrawnPick::new(&device, DEPTH_FORMAT);
         let part_pick = crate::part_pick::PartPick::new(&device);
         let label_depth = crate::label_depth::LabelDepth::new(&device, format);
+        let ui_kept = crate::ui_kept::UiKept::new(&device, format);
         lost_at_start(&lost, &surface)?;
         let occlusion = crate::occlusion::Occlusion::new(&device);
         let motion_history = crate::motion_history::MotionHistory::new(&device);
@@ -6970,6 +7033,7 @@ impl Backend {
             snapshot_window: None,
             target_bytes: None,
             taa_bytes: 0,
+            water_copy_idle: None,
             surface_srgb,
             egui,
             ui_blur: None,
@@ -7116,6 +7180,7 @@ impl Backend {
             fit_idle: 0,
             fit_lit: false,
             label_depth,
+            ui_kept,
             impostors,
             motion_history,
             motion_cut: true,
@@ -7643,7 +7708,7 @@ impl Backend {
                 vb: Vb::None,
                 cull: None,
                 depth_write: false,
-                depth_compare: wgpu::CompareFunction::Always,
+                depth_compare: SKY_DEPTH_COMPARE,
                 gbuf,
                 albedo,
                 ..base("sky", "vs_sky", g("fs_sky", "fs_sky_g"))
@@ -7742,21 +7807,26 @@ impl Backend {
             "water interface depth clamp: {}",
             if hardware_water_depth { "hardware" } else { "portable" }
         );
-        let water = pipe(PipeDesc {
+        let water_pipe = |d: PipeDesc| {
+            fold.note_water(&module, &scene_layout, d);
+            pipe(d)
+        };
+        let [water_label, unclipped_label] = pipeline_fold::WATER_LABELS;
+        let water = water_pipe(PipeDesc {
             cull: None,
             blend: Some(premultiplied()),
             depth_write: false,
             depth_compare: wgpu::CompareFunction::Greater,
             unclipped_depth: hardware_water_depth,
-            ..base("water", "vs_water", "fs_water")
+            ..base(water_label, "vs_water", "fs_water")
         });
         let water_unclipped = (!hardware_water_depth).then(|| {
-            pipe(PipeDesc {
+            water_pipe(PipeDesc {
                 cull: None,
                 blend: Some(premultiplied()),
                 depth_write: false,
                 depth_compare: wgpu::CompareFunction::Greater,
-                ..base("portable water depth clamp", "vs_water_unclipped", "fs_water_unclipped")
+                ..base(unclipped_label, "vs_water_unclipped", "fs_water_unclipped")
             })
         });
         // LLDrawPoolWaterExclusion::render: water wins until a nearer,
@@ -9497,6 +9567,7 @@ impl Backend {
             water_mask,
             scene_copy_tex,
             scene_copy,
+            water_copy: None,
             gbuf_msaa,
             gbuf,
             albedo_msaa,
@@ -9904,6 +9975,26 @@ impl Backend {
                 soft,
                 snow_mark,
             ),
+            b_water: t.water_copy.as_ref().map(|(_, copy)| {
+                mk(
+                    "frame b, water over the wet ground",
+                    frame_buffer,
+                    ao,
+                    water,
+                    mirror,
+                    copy,
+                    &t.depth_ss,
+                    occlusion,
+                    contact,
+                    glass,
+                    il,
+                    open,
+                    true,
+                    true,
+                    soft,
+                    snow_mark,
+                )
+            }),
             refl: [
                 mk(
                     "frame water reflection",
@@ -10547,6 +10638,9 @@ impl Backend {
     fn drop_first_use_targets(&mut self) {
         self.targets.blend_layers = None;
         self.targets.blend_exact = None;
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+        }
         self.rlva_spheres = None;
         self.rlva_scaled = None;
         self.selection = None;
@@ -10582,6 +10676,13 @@ impl Backend {
     /// when the video memory refused the targets only Ray Reconstruction
     /// reads (`make_targets`).
     fn make_targets_now(&mut self, refuse: bool, size: Option<(u32, u32)>) -> bool {
+        // the water's scene copy let go before the new set is asked for (the
+        // new set has none; the next wet frame makes it again): a full-size
+        // texture would otherwise take room the set may need
+        if self.targets.water_copy.take().is_some() {
+            self.groups.b_water = None;
+            self.water_copy_idle = None;
+        }
         self.occlusion.invalidate();
         // the soft shadows' pipelines, made when they are wanted and freed
         // with their masks when they no longer are
@@ -12732,6 +12833,7 @@ impl Backend {
                 ui.pixels_per_point,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
+            crate::ui_kept::flatten(&mut ui.primitives);
             let sd = egui_wgpu::ScreenDescriptor {
                 size_in_pixels: [self.config.width, self.config.height],
                 pixels_per_point: ui.pixels_per_point,
@@ -13256,6 +13358,7 @@ impl Backend {
             &self.lost,
             &mut self.egui,
             &mut self.previews,
+            &mut self.ui_kept,
             second_view,
             self.look_thumbs.as_ref(),
             index,
@@ -13545,6 +13648,9 @@ impl Backend {
                 // (the memory was full: the second camera's picture stays
                 // within what it was let have)
                 fresh.second_budget = self.second_budget.clone();
+                // (what was refused before stays remembered: the water's
+                // copy still waits on it, `Refusals::required_quiet`)
+                fresh.oom.keep_required(&self.oom);
                 *self = fresh;
             }
             Ok(mut refused) => {
@@ -15178,15 +15284,28 @@ impl Backend {
         self.probes.upload(&self.queue, f.probes.enabled, &probe_list, &probe_sets);
         paths = paths.with(ShaderPaths::PROBE, f.probes.enabled && !probe_list.is_empty());
         fold_words.probes_enabled = crate::probes::enabled_word(f.probes.enabled, probe_list.len());
-        // (nor while the 3D drawing is paused, `scene_paused`: its switches,
-        // the shadows off among them, would compile a set no scene is drawn
-        // with)
-        let pipelines_settled = self.pipeline_build.is_none() && self.reload_build.is_none() && !f.scene_paused;
+        let remade = self.pipeline_build.is_some() || self.reload_build.is_some();
+        let pipelines_settled = pipeline_fold::settled(remade, f.scene_paused, f.shadows_to_come);
         let folded = self
             .pipelines
             .fold
-            .frame(&self.device, &mut self.pipeline_workers, &fold_words, pipelines_settled);
+            .frame(&self.device, &self.lost, &mut self.pipeline_workers, &fold_words, pipelines_settled);
         let folded = folded.as_deref();
+        // the water's own set (the pass that draws it reads this buffer too)
+        let water_words = pipeline_fold::WaterWords {
+            level: main.cam_up[3],
+            eye: main.camera_pos[2],
+            rain: main.rain[0],
+            rain_look_w: main.rain_look[3],
+        };
+        let folded_water = self.pipelines.fold.frame_water(
+            &self.device,
+            &self.lost,
+            &mut self.pipeline_workers,
+            &fold_words,
+            (!lists.water.is_empty()).then_some(&water_words),
+            pipelines_settled,
+        );
         let capture = f.probes.capture;
         // skies with a probe ambiance light with the probes' irradiance
         // (shade_pbr), which gets a capture of its own
@@ -18742,6 +18861,94 @@ impl Backend {
                 pass.draw(0..6, 0..n_particles);
             }
         };
+        // The moving water over the wet ground, ice or snow refracts a copy
+        // of the scene taken after them (`Targets::water_copy`, #4565): a
+        // crest above a floor just over the water showed it dry, a disc
+        // sweeping over it. Made on first use, with the bind group that
+        // reads it, both checked as an extra: refused or waiting, the water
+        // reads `scene_copy` as before. Made here, after the blend targets,
+        // and not soon after a required target was refused. Released
+        // once the water no longer moves, or after `WATER_COPY_IDLE` unused
+        // (the scene dry again).
+        let water_moves = self.settings.water_effects.flags() & (1 | 16) != 0;
+        let mut water_over_wet =
+            water_moves && !f.cutout && self.rain_wet.active() && self.rain_wet.on_ground(f.rain_look.snow_settles) && rg.water.1 > 0;
+        let now = Instant::now();
+        // (the frame's closures hold `self`: its groups made by field; only
+        // `b_water` is taken from them, the others stay as they are)
+        let frame_groups = |targets: &Targets| {
+            Self::make_frame_groups(
+                &self.device,
+                &self.frame_layout,
+                &self.frame_buffer,
+                &self.refl_buffers,
+                &self.shadow_view,
+                &self.probe_shadow_view,
+                &self.shadow_sampler,
+                &self.lin_clamp,
+                &self.dummies,
+                targets,
+                &self.probes,
+                &self.water_effects,
+                &self.stars,
+                &self.milky_way,
+                self.fog.as_ref().and_then(|f| f.volume().map(|v| (v, f.flow_view()))),
+                self.fog.as_ref().map(|f| f.ground_view()),
+                self.aurora_map.as_ref().map(|m| &m.view),
+            )
+        };
+        if water_over_wet {
+            self.water_copy_idle = None;
+        } else if self.targets.water_copy.is_some() {
+            let since = *self.water_copy_idle.get_or_insert(now);
+            if !water_moves || now.duration_since(since) >= WATER_COPY_IDLE {
+                self.targets.water_copy = None;
+                self.groups.b_water = None;
+                self.water_copy_idle = None;
+            }
+        }
+        // (not for `WATER_COPY_IDLE` after a required target was refused:
+        // the copy may have been what left it no room)
+        if water_over_wet
+            && self.targets.water_copy.is_none()
+            && self.oom.water_copy_ready(now)
+            && self.oom.required_quiet(now, WATER_COPY_IDLE)
+        {
+            let size = self.targets.scene_copy_tex.size();
+            let device = self.device.clone();
+            let (copy, copy_refused) = crate::gpu_alloc::scoped(&device, || {
+                make_view(
+                    &device,
+                    "water's scene copy",
+                    size.width,
+                    size.height,
+                    HDR_FORMAT,
+                    1,
+                    wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                )
+            });
+            self.targets.water_copy = Some(copy);
+            // (a refused copy is bound by nothing: its groups would only
+            // fail again)
+            let (groups, groups_refused) = if copy_refused {
+                (None, false)
+            } else {
+                crate::gpu_alloc::scoped(&device, || frame_groups(&self.targets).b_water)
+            };
+            // (a lost device's refusals are the device-loss path's)
+            let refused = ((copy_refused || groups_refused) && !self.lost.get()) || crate::gpu_alloc::first_use_refused();
+            // (on a wait of its own: the extras after it in the frame, which
+            // may fit where it does not, are not kept waiting by it)
+            if self.oom.water_copy(refused, now) {
+                log::warn!("water's scene copy: out of video memory, drawn without it for now");
+            }
+            if refused {
+                self.targets.water_copy = None;
+            } else {
+                self.groups.b_water = groups;
+            }
+        }
+        water_over_wet &= self.groups.b_water.is_some();
         let exact_glow = glow_on && glow_skip & 8 == 0;
         {
             // deep snow without its prepass (AURORA_SNOW_DEPTH=0, or no
@@ -18757,7 +18964,18 @@ impl Backend {
                 // twice: an edge's lower side and its upper one
                 pass.draw(0..mesh.vertices(), 0..2);
             }
-            let mut pass = begin_scene_b(&mut encoder, &self.targets, "scene b", !split && !st_on, false);
+            let last = !split && !st_on;
+            // the water over the wet ground: the reflections and the wet
+            // pass in a part of their own, then the water's copy of them
+            let water_copy = self
+                .groups
+                .b_water
+                .as_ref()
+                .zip(self.targets.water_copy.as_ref())
+                .filter(|_| water_over_wet && rain_wet && rg.water.1 > 0);
+            // (multisampled, that part resolves straight into the copy)
+            let into = water_copy.map(|(_, (_, copy))| copy);
+            let mut pass = begin_scene_b_into(&mut encoder, &self.targets, "scene b", last && water_copy.is_none(), into);
             bind_mesh(&mut pass, &self.groups.b);
             let ssr_pipe = if rt_reflect { &self.pipelines.ssr_rt } else { &self.pipelines.ssr };
             if let (true, Some(ssr), Some(gbg)) = (self.settings.ssr, ssr_pipe, &self.gbuf_group) {
@@ -18778,14 +18996,30 @@ impl Backend {
                 }
                 pass.draw(0..3, 0..1);
             }
+            // (the wet ground's time ends here: the copy is the water's)
             pass_mark(&mut pass, MARK_SSR_END);
-            let water_pipe = self
-                .pipelines
-                .water_unclipped
-                .as_ref()
-                .filter(|_| water_near)
-                .unwrap_or(&self.pipelines.water);
+            if let Some((water_group, (copy_tex, _))) = water_copy {
+                drop(pass);
+                if self.targets.color_msaa.is_none() {
+                    encoder.copy_texture_to_texture(
+                        self.targets.color_tex.as_image_copy(),
+                        copy_tex.as_image_copy(),
+                        self.targets.scene_copy_tex.size(),
+                    );
+                }
+                pass = begin_scene_b(&mut encoder, &self.targets, "scene b, water on", last, false);
+                bind_mesh(&mut pass, water_group);
+            }
+            let (water_pipe, water_unclipped) = match &folded_water {
+                Some(set) => (&set.water, set.unclipped.as_ref()),
+                None => (&self.pipelines.water, self.pipelines.water_unclipped.as_ref()),
+            };
+            let water_pipe = water_unclipped.filter(|_| water_near).unwrap_or(water_pipe);
             draw(&mut pass, water_pipe, rg.water);
+            if water_copy.is_some() {
+                // what follows reads the scene copy of before, as ever
+                pass.set_bind_group(0, &self.groups.b, &[]);
+            }
             pass_mark(&mut pass, MARK_WATER_END);
             if glow_on {
                 draw(&mut pass, &self.pipelines.glow_max, rg.creation_preview);
@@ -20174,6 +20408,9 @@ impl Backend {
                 scale,
             );
             crate::look_thumbs::resolve(self.look_thumbs.as_ref(), &mut ui.primitives);
+            // the meshes kept from frame to frame: drawn from buffers of
+            // their own, uploaded when they change and not every frame
+            self.ui_kept.resolve(&self.device, &self.queue, &mut ui.primitives, size, scale);
             // right before the upload, after the glass, labels and previews
             // that can find a loss first; and the upload itself guarded, as
             // its staging writes can be the call that finds it (#3844)
@@ -20576,7 +20813,7 @@ impl Backend {
             match dlss.generate(&mut encoder, &fg.hudless, &fg.out, reset) {
                 Ok((commands, generated)) => {
                     fg_ran = true;
-                    fg.runs += 1;
+                    fg.ran();
                     fg.generated += u64::from(generated);
                     fg_generated = generated;
                     if fg.runs == 1 || fg.runs.is_multiple_of(600) {
@@ -20611,9 +20848,10 @@ impl Backend {
                     fg_cmds.push(commands);
                 }
                 Err(e) => {
-                    fg.broken();
-                    if fg.runs == 0 || fg.runs.is_multiple_of(600) {
-                        log::error!("DLSS frame generation failed after {} runs: {e}", fg.runs);
+                    // (the first of a run of failures, then one in 600:
+                    // `runs` does not move while it fails)
+                    if let Some(n) = fg.failed() {
+                        log::error!("DLSS frame generation failed after {} runs ({n} in a row): {e}", fg.runs);
                     }
                 }
             }
@@ -20923,7 +21161,13 @@ impl Backend {
         stats.target_bytes_per_pixel = self
             .target_bytes
             .filter(|&(bytes, pixels)| bytes > 0 && pixels > 0)
-            .map(|(bytes, pixels)| (bytes + self.taa_bytes) as f32 / pixels as f32);
+            .map(|(bytes, pixels)| {
+                // the water's copy, made on first use, which a photo makes again
+                let water_copy = self.targets.water_copy.as_ref().map_or(0, |(t, _)| {
+                    u64::from(t.width()) * u64::from(t.height()) * u64::from(HDR_FORMAT.block_copy_size(None).unwrap_or(8))
+                });
+                (bytes + self.taa_bytes + water_copy) as f32 / pixels as f32
+            });
         stats.gpu_elements = self.timer.as_ref().and_then(|t| t.last_elements);
         stats.gpu_by_pass = self.timer.as_ref().is_some_and(|t| t.marks && !t.pass_marks);
         stats.shadow.gpu_ms = self.timer.as_ref().and_then(|t| t.last_shadow_parts);
@@ -21365,9 +21609,9 @@ mod tests {
     #[test]
     fn the_traced_bits_are_read_through_the_trace_path() {
         let sources = [
-            ("common.wgsl", include_str!("shaders/common.wgsl")),
-            ("object.wgsl", include_str!("shaders/object.wgsl")),
-            ("env.wgsl", include_str!("shaders/env.wgsl")),
+            ("common.wgsl", crate::common_wgsl()),
+            ("object.wgsl", crate::object_wgsl()),
+            ("env.wgsl", crate::env_wgsl()),
         ];
         for (name, source) in sources {
             for (n, line) in source.lines().enumerate() {
@@ -22930,8 +23174,8 @@ mod tests {
     /// the specular anti-aliasing widened.
     #[test]
     fn the_shading_reflects_with_the_roughness_the_traced_reflections_read() {
-        let object = include_str!("shaders/object.wgsl");
-        let common = include_str!("shaders/common.wgsl");
+        let object = crate::object_wgsl();
+        let common = crate::common_wgsl();
         assert!(common.contains("const TRACED_REFLECTIONS: u32 = 0x4000u;"));
         for line in [
             "s.roughness = m.own_roughness;",

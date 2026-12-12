@@ -395,6 +395,7 @@ impl Surfaces {
         lost: &crate::device_lost::DeviceLost,
         egui: &mut egui_wgpu::Renderer,
         previews: &mut crate::preview::Cache,
+        kept: &mut crate::ui_kept::UiKept,
         second_view: Option<egui::TextureId>,
         look_thumbs: Option<&crate::look_thumbs::LookThumbs>,
         index: u64,
@@ -414,7 +415,7 @@ impl Surfaces {
                 continue;
             }
             entry.rest_until = None;
-            if entry.draw(*key, device, queue, lost, egui, previews, second_view, look_thumbs, index) {
+            if entry.draw(*key, device, queue, lost, egui, previews, kept, second_view, look_thumbs, index) {
                 drawn.windows += 1;
             }
             let took = now.elapsed();
@@ -460,6 +461,7 @@ impl Entry {
         lost: &crate::device_lost::DeviceLost,
         egui: &mut egui_wgpu::Renderer,
         previews: &mut crate::preview::Cache,
+        kept: &mut crate::ui_kept::UiKept,
         second_view: Option<egui::TextureId>,
         look_thumbs: Option<&crate::look_thumbs::LookThumbs>,
         index: u64,
@@ -505,6 +507,9 @@ impl Entry {
             second_view,
             look_thumbs,
         );
+        // a mini-map on a second screen: its objects from buffers of their
+        // own, as in the viewer's frame
+        kept.resolve(device, queue, &mut ui.primitives, [width, height], ui.pixels_per_point);
         // after the acquire and the previews, right before the upload, which
         // is guarded too: a device lost meanwhile leaves this window's frame
         // to the new renderer (#3844)
@@ -550,7 +555,8 @@ impl Entry {
 /// viewer's frame; what is painted
 /// through the viewer's frame (the glass, the labels in the world, the
 /// markers of its passes) has nothing to read here and goes. egui-wgpu
-/// gets meshes only.
+/// gets meshes only, and the meshes kept on the GPU, which the caller
+/// resolves (`UiKept::resolve`).
 #[allow(clippy::too_many_arguments)]
 fn drawable(
     primitives: &mut Vec<egui::ClippedPrimitive>,
@@ -575,7 +581,7 @@ fn drawable(
         pixels_per_point,
     );
     crate::look_thumbs::resolve(look_thumbs, primitives);
-    primitives.retain(|p| matches!(p.primitive, Primitive::Mesh(_)));
+    primitives.retain(|p| matches!(p.primitive, Primitive::Mesh(_)) || crate::ui_kept::is_kept(&p.primitive));
 }
 
 /// Whether the shapes of two passes of a window outside draw the same
@@ -612,6 +618,7 @@ fn same_callback(a: &egui::PaintCallback, b: &egui::PaintCallback) -> bool {
     crate::preview_mesh::same(a, b)
         .or_else(|| crate::preview::same(a, b))
         .or_else(|| crate::panorama::same(a, b))
+        .or_else(|| crate::ui_kept::same(a, b))
         .unwrap_or_else(|| {
             let kind = |c: &egui::PaintCallback| std::any::Any::type_id(&*c.callback);
             kind(a) == kind(b)

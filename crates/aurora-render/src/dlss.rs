@@ -2144,6 +2144,14 @@ mod imp {
         }
     }
 
+    /// Windows: Streamline's interposer is loaded, so every swapchain of the
+    /// device is made and presented through its hooks, frame generation's
+    /// included once its plugin is loaded, whatever the anti-aliasing
+    /// (present.rs `choose`). Linux's sl-ngx hooks no swapchain.
+    pub(crate) fn hooks_swapchains() -> bool {
+        cfg!(windows) && sl::loaded().is_some()
+    }
+
     /// Reflex can run on the device DLSS started on. Windows: Streamline
     /// loaded it and said it is supported there. Linux: the device has
     /// `VK_NV_low_latency2` for sl-ngx's presenter, the only swapchain it
@@ -7570,6 +7578,10 @@ mod imp {
         false
     }
 
+    pub(crate) fn hooks_swapchains() -> bool {
+        false
+    }
+
     pub(crate) fn wanted(_: bool) -> bool {
         false
     }
@@ -7879,10 +7891,10 @@ fn features_loaded(fg: bool, reflex: bool) -> usize {
 #[cfg(all(feature = "dlss", windows, target_arch = "x86_64"))]
 pub(crate) use imp::win_reflex_sleep;
 pub(crate) use imp::{
-    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, instance, left_behind, optimal_size, reflex_ready,
-    reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device, rr_probe,
-    rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex, set_reflex_at_start,
-    snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
+    Dlss, closing, fg_ready, fg_restart, fg_unavailable, fg_wanted, folder_named, hooks_swapchains, instance, left_behind, optimal_size,
+    reflex_ready, reflex_restart, reflex_wanted, refused_here, refused_memory, request_device, resizing, retry, retry_asked, rr_device,
+    rr_probe, rr_ready, rr_ready_on, rr_refused_here, rr_retry, rr_targets_refused, rr_wanted, set_fg_at_start, set_reflex,
+    set_reflex_at_start, snapshot_rr_refused, snapshot_rr_refused_here, snapshot_rr_targets_refused, support, support_on, wanted,
 };
 #[cfg(all(feature = "dlss", target_os = "linux"))]
 pub(crate) use imp::{Presenter, pause_presenter, present_pace, presenter_ever_started, reflex_sleep, update};
@@ -7916,7 +7928,7 @@ fn unavailable_of(code: i32, name: &'static str) -> crate::DlssFgUnavailable {
 /// `libsl_ngx.<first 12 digits>.so` in the DLSS folder, loaded before the
 /// plain `libsl_ngx.so`, and built at start when missing ([`update`]).
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]
-pub(crate) const SL_NGX_COMMIT: &str = "80ffa641e83e8127f44a14b07cbafbc37b6065d1";
+pub(crate) const SL_NGX_COMMIT: &str = "15093dbcb0309a375a64f448748caad1f84e743c";
 
 /// `libsl_ngx.<commit>.so`: [`SL_NGX_COMMIT`]'s library.
 #[cfg_attr(not(all(feature = "dlss", target_os = "linux")), allow(dead_code, reason = "Linux's DLSS only"))]

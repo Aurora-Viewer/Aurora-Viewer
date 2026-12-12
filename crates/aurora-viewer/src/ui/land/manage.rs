@@ -1639,7 +1639,6 @@ fn experiences(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
     if !lock && let Some(m) = missing_power(v, powers::LAND_OPTIONS) {
         lock_line(ui, p, &m);
     }
-    let maturity = world.maturity.preferred.unwrap_or(42);
     for (kind, list, name, help) in [
         (
             AL_ALLOW_EXPERIENCE,
@@ -1668,13 +1667,12 @@ fn experiences(ui: &mut egui::Ui, p: &Palette, s: &mut LandUi, v: &View, world: 
                 p,
                 "plus",
                 aurora_i18n::tr!("common-add-2"),
-                can && list.len() < PARCEL_MAX_EXPERIENCE_LIST,
+                super::experiences::can_add(can, list.len()),
             )
             .clicked()
             {
                 // LLPanelExperienceListEditor::onAdd: the experience picker
-                world.land.experience_search = None;
-                s.dialog = Some(Dialog::ExperiencePicker(super::dialogs::ExperiencePicker::new(kind, maturity)));
+                super::experiences::open_picker(s, world, kind);
             }
         });
         let mut remove = None;

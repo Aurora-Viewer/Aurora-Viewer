@@ -381,8 +381,12 @@ impl Scene {
                 };
                 total += 1;
                 // geometry asked for and not there yet; why is only looked
-                // up for those (this runs for every worn prim, every frame)
-                let pending = g.wanted_geom.is_some_and(|k| Some(k) != g.geom) || g.sculpt_wait.is_some();
+                // up for those (this runs for every worn prim, every frame).
+                // A generated level of detail made later is not waited for:
+                // the level as uploaded is drawn meanwhile (lod_hold.rs), as
+                // with the setting off, and an avatar held as a cloud for
+                // it would show later than without the setting
+                let pending = (g.wanted_geom.is_some_and(|k| Some(k) != g.geom) && !g.stands_in()) || g.sculpt_wait.is_some();
                 let wait = if pending {
                     let unavailable = match g.wanted_geom {
                         Some(GeomKey::Mesh { id, .. }) => self.meshes.failed(&id),
@@ -534,8 +538,20 @@ impl Scene {
                     let local = world.objects.get(p).map(|o| o.key.local_id).unwrap_or(0);
                     let g = self.gpu.get(p);
                     match (g.and_then(|g| g.wanted_geom), g.and_then(|g| g.sculpt_wait)) {
-                        (Some(GeomKey::Mesh { id, lod, .. }), _) => {
-                            format!("geometry of {local}: mesh {id} LOD {lod} ({})", self.meshes.describe(&id))
+                        (Some(GeomKey::Mesh { id, lod, alt }), _) => {
+                            // (what it draws meanwhile: another level, or
+                            // the level as uploaded of lod_hold.rs)
+                            let drawn = |k: Option<GeomKey>| match k {
+                                Some(GeomKey::Mesh { lod, alt, .. }) => format!("LOD {lod} variant {alt}"),
+                                Some(_) => "another shape".to_owned(),
+                                None => "nothing".to_owned(),
+                            };
+                            format!(
+                                "geometry of {local}: mesh {id} LOD {lod} variant {alt}, drawing {}, meanwhile {} ({})",
+                                drawn(g.and_then(|g| g.geom)),
+                                drawn(g.and_then(|g| g.stand_in)),
+                                self.meshes.describe(&id)
+                            )
                         }
                         (Some(GeomKey::Sculpt { .. }), Some(t)) => {
                             format!("geometry of {local}: sculpt map {t} ({})", self.textures.describe(&t))
@@ -1220,6 +1236,41 @@ mod tests {
         let (done, total, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
         assert!(missing.is_empty(), "{missing:?}");
         assert_eq!(done, total);
+    }
+
+    #[test]
+    fn a_generated_level_made_later_is_not_waited_for() {
+        let (world, mut scene, own, _) = cloud_self();
+        let mesh = worn(&world, own, 1);
+        let level = |alt| GeomKey::Mesh {
+            id: crate::demo::CLOUD_MESH,
+            lod: 3,
+            alt,
+        };
+        // the lighter version of its high level is held back while the
+        // scene loads, and nothing of the level is drawn yet: waited for
+        let before = scene.gpu[mesh].geom;
+        scene.gpu[mesh].wanted_geom = Some(level(2));
+        scene.gpu[mesh].stand_in = Some(level(0));
+        let mut hurry = Vec::new();
+        let (_, _, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
+        assert_eq!(missing, [Missing::Geometry(mesh)]);
+        assert!(scene.describe_missing(&world, &missing).contains("meanwhile LOD 3 variant 0"));
+        // the level as uploaded is drawn meanwhile: the avatar shows with
+        // it, as with the setting off
+        scene.gpu[mesh].geom = Some(level(0));
+        let (done, total, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
+        assert!(missing.is_empty(), "{missing:?}");
+        assert_eq!(done, total);
+        // another level drawn is not the one it stands in with
+        scene.gpu[mesh].geom = Some(GeomKey::Mesh {
+            id: crate::demo::CLOUD_MESH,
+            lod: 2,
+            alt: 0,
+        });
+        let (_, _, missing) = scene.avatar_load_parts(&world, own, Some(&mut hurry));
+        assert_eq!(missing, [Missing::Geometry(mesh)]);
+        scene.gpu[mesh].geom = before;
     }
 
     #[test]

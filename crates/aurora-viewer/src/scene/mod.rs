@@ -88,6 +88,7 @@ mod list_index;
 pub(crate) mod live_morphs;
 pub mod loading;
 pub mod lod_fade;
+mod lod_hold;
 mod lod_watch;
 pub mod mat_changes;
 pub mod mesh_bytes;
@@ -507,6 +508,10 @@ pub struct ObjGpu {
     pub material_ids: Vec<Uuid>,
     pub geom: Option<GeomKey>,
     pub wanted_geom: Option<GeomKey>,
+    /// The level as uploaded it shows while the generated geometry it
+    /// wants is not made yet (`Scene::stand_in`, lod_hold.rs); `geom` once
+    /// bound.
+    pub stand_in: Option<GeomKey>,
     pub lod: u8,
     pub center: Vec3,
     pub radius: f32,
@@ -613,12 +618,20 @@ impl ObjGpu {
     }
 
     /// Its wanted geometry is bound, or the sphere placeholder stands in
-    /// for a sculpt whose map is missing (nothing more is coming).
+    /// for a sculpt whose map is missing (nothing more is coming), or the
+    /// level as uploaded for a generated one made later (`stand_in`: the
+    /// object is shown, as with the setting off).
     pub fn geometry_built(&self) -> bool {
         match (self.wanted_geom, self.geom) {
             (Some(GeomKey::Sculpt { hash, lod }), Some(GeomKey::SculptPlaceholder { hash: h, lod: l })) => hash == h && lod == l,
-            (wanted, geom) => wanted.is_none_or(|k| geom == Some(k)) && self.sculpt_wait.is_none(),
+            (wanted, geom) => (wanted.is_none_or(|k| geom == Some(k)) || self.stands_in()) && self.sculpt_wait.is_none(),
         }
+    }
+
+    /// It draws the level as uploaded while the generated geometry it
+    /// wants is not made yet (`stand_in`): shown, as with the setting off.
+    pub fn stands_in(&self) -> bool {
+        self.stand_in.is_some() && self.geom == self.stand_in
     }
 
     /// Culling sphere: the bounds, or for an avatar its posed body (2.5 m
@@ -1288,6 +1301,8 @@ pub struct Scene {
     pub rez: rez::Rez,
     /// The objects whose level of detail is fading (lod_fade.rs).
     pub lod_fade: lod_fade::LodFades,
+    /// Holds the generated levels of detail back while the scene loads.
+    lod_hold: lod_hold::LodHold,
     /// The bakes drawn: the last good one while a new one loads.
     shown_bakes: shown_bakes::ShownBakes,
     /// Hide loading avatars (shown as clouds) until they are complete.
@@ -2391,6 +2406,7 @@ impl Scene {
             loading: Default::default(),
             rez: Default::default(),
             lod_fade: Default::default(),
+            lod_hold: lod_hold::LodHold::new(),
             shown_bakes: Default::default(),
             hide_loading: true,
             loading_bars: true,
@@ -2889,6 +2905,8 @@ impl Scene {
                         self.geom_pending = self.geom_pending.saturating_sub(1);
                     }
                 }
+                JobResult::GeometrySame { key } => self.geometry_same(key),
+                JobResult::GeometryNotKept { key } => self.geometry_not_kept(key),
                 JobResult::MeshCache { id, arrival } => self.meshes.on_cache(id, arrival.map(|a| *a)),
                 JobResult::MeshPart { id, arrival } => self.meshes.on_part(id, *arrival, &self.jobs),
                 JobResult::Material { id, material } => self.materials.on_material(id, material),
@@ -2996,6 +3014,7 @@ impl Scene {
         }
         g.morph_pending = false;
         g.wanted_geom = None;
+        g.stand_in = None;
         g.material_ids.clear();
     }
 
@@ -3557,7 +3576,7 @@ impl Scene {
             && !o.is_avatar()
             && let Some((heave, tilt, pivot)) = world.water_ride.pose(&o.full_id)
         {
-            // (turned about its hull's centre, where the sea was read)
+            // (turned about its waterline under its hull's middle)
             let (p, r) = crate::movement::water_ride::place(p, r, heave, tilt, pivot);
             return Some((p, r, hud));
         }
@@ -4806,6 +4825,7 @@ impl Scene {
         }
         let previous_geom = self.gpu[idx].geom;
         let mut bind_new = None;
+        let mut stand_in = None;
         if let Some(k @ GeomKey::Grass { .. }) = wanted {
             self.request_grass(renderer, world, idx, k, pos);
         }
@@ -4820,10 +4840,18 @@ impl Scene {
                 if self.gpu[idx].geom != Some(k) {
                     bind_new = Some(k);
                 }
+            } else if let Some(shown) = self.stand_in(k, self.gpu[idx].geom) {
+                // a generated level not made yet: the level as uploaded
+                // meanwhile (lod_hold.rs)
+                stand_in = Some(shown);
+                if self.gpu[idx].geom != Some(shown) && world.objects.get(idx).is_some_and(|obj| self.request_geom(shown, obj, need)) {
+                    bind_new = Some(shown);
+                }
             } else if self.geom_failed(&k) {
                 // fall back to any other LOD already loaded
             }
         }
+        self.gpu[idx].stand_in = stand_in;
         if let Some(st) = sculpt_wait {
             // sculpt textures are fetched at full resolution and kept on the CPU
             if !self.gpu[idx].tex_ids.contains(&st) {
@@ -7098,6 +7126,8 @@ impl Scene {
         self.meshes.budgets = lod_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.worn_budgets = worn_error_budgets(self.lod_factor, self.screen_height);
         self.meshes.update(&self.jobs, &net.fetcher, va, &rig);
+        // (after the visit: what was asked for at this frame counts)
+        self.hold_generated_levels(Instant::now());
         self.anims.update(&self.jobs, &net.fetcher, va, &rig);
         self.sounds.fetch(&self.jobs, &net.fetcher, va);
         self.materials.update(&self.jobs, &net.fetcher, va);

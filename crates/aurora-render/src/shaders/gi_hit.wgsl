@@ -33,6 +33,12 @@ fn gi_hit_radiance(lit: HitLight, s: Surface, hit: vec3<f32>, ray: vec3<f32>, ba
     let open = gi_sky_share(r);
     let ambient = hemisphere(lit, s.normal) * open;
     let direct = hit_direct(lit, s, hit, offset, reach, posed, lamps);
+    return gi_shade_hit(lit, s, ray, base, snow, energy, r, open, ambient, direct);
+}
+
+// Finish a hit after both the volume read and the direct shadows.
+fn gi_shade_hit(lit: HitLight, s: Surface, ray: vec3<f32>, base: vec3<f32>, snow: f32,
+                energy: f32, r: GiRead, open: f32, ambient: vec3<f32>, direct: Direct) -> vec3<f32> {
     let around = gi_bounced(r) * energy;
     let flags = record_vec(s.record, RECORD_FLAGS).x;
     let v = -normalize(ray);
