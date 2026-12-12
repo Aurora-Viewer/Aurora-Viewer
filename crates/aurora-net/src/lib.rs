@@ -177,19 +177,20 @@ pub enum AssetConnections {
 /// region's event queue poll holds one (#3626).
 const CAPS_IDLE_PER_HOST: usize = 8;
 
-/// How long the simulator-side clients (capabilities, assets) keep an idle
-/// connection, where reqwest keeps it 90 s. The Second Life viewer's curl
-/// keeps one up to 118 s, but its pools hold at most 8 connections in all,
-/// whatever the number of simulators (CURLMOPT_MAX_TOTAL_CONNECTIONS,
+/// How long the capabilities client keeps an idle connection, where reqwest
+/// keeps it 90 s. The Second Life viewer's curl (7.54.1) keeps its idle
+/// connections with no age limit, but its pools hold at most 8 connections
+/// in all, whatever the number of simulators (CURLMOPT_MAX_TOTAL_CONNECTIONS,
 /// `HttpLibcurl::policyUpdated`, _httplibcurl.cpp); reqwest can only bound
 /// them per host, so with a dozen neighbouring simulators their idle
-/// connections are let go sooner instead. 20 s still covers a region's
-/// render info request, every 15 s (render_info.rs), which then finds its
-/// connection open instead of opening a new one each time (#3626).
-const SIM_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+/// connections are let go sooner instead. A region's render info request
+/// goes out at the first 5 s scan after its 15 s (render_info.rs), up to
+/// about 20 s after the last answer: 30 s keeps its connection open for it
+/// instead of a new handshake with each simulator every 20 s (#3626).
+const CAPS_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The connection pool of the capabilities client: `CAPS_IDLE_PER_HOST`
-/// connections kept per simulator, for `idle_timeout` (`SIM_IDLE_TIMEOUT`;
+/// connections kept per simulator, for `idle_timeout` (`CAPS_IDLE_TIMEOUT`;
 /// a test passes a shorter one).
 fn caps_pool(builder: reqwest::ClientBuilder, idle_timeout: std::time::Duration) -> reqwest::ClientBuilder {
     builder.pool_max_idle_per_host(CAPS_IDLE_PER_HOST).pool_idle_timeout(idle_timeout)
@@ -304,7 +305,7 @@ impl NetClient {
         // host's own name (sim_tls.rs).
         let caps_tls = simulator_tls()?;
         let caps_http = aurora_proxy::http_client(|b| {
-            caps_pool(b, SIM_IDLE_TIMEOUT)
+            caps_pool(b, CAPS_IDLE_TIMEOUT)
                 .user_agent(aurora_version::user_agent())
                 .connect_timeout(std::time::Duration::from_secs(15))
                 .tls_backend_preconfigured(caps_tls)
@@ -338,9 +339,6 @@ impl NetClient {
             fetch::cut_when_stalled(
                 b.user_agent(aurora_version::user_agent())
                     .pool_max_idle_per_host(idle_per_host)
-                    // the pace's connections are kept through a burst, not
-                    // for 90 s after it (#3626)
-                    .pool_idle_timeout(SIM_IDLE_TIMEOUT)
                     .connect_timeout(std::time::Duration::from_secs(30))
                     .gzip(false)
                     .redirect(reqwest::redirect::Policy::limited(10))
@@ -501,6 +499,17 @@ mod asset_limit_tests {
         assert_eq!(asset_limits(AssetConnections::Limited, Some(8)), (Some(8), 32));
     }
 
+    #[test]
+    fn a_published_build_ignores_the_fetch_slots_variable() {
+        assert_eq!(fetch_slots_from(Some("256"), Build::Development), Some(256));
+        assert_eq!(fetch_slots_from(Some("256"), Build::Published), None);
+    }
+}
+
+#[cfg(test)]
+mod caps_pool_tests {
+    use super::*;
+
     /// After a burst of 40 requests at once, the capabilities client keeps
     /// `CAPS_IDLE_PER_HOST` of the 40 connections open, then none once they
     /// have been idle for its timeout; in between, a request reuses one
@@ -542,11 +551,5 @@ mod asset_limit_tests {
             "{} still open after the idle timeout",
             open()
         );
-    }
-
-    #[test]
-    fn a_published_build_ignores_the_fetch_slots_variable() {
-        assert_eq!(fetch_slots_from(Some("256"), Build::Development), Some(256));
-        assert_eq!(fetch_slots_from(Some("256"), Build::Published), None);
     }
 }
