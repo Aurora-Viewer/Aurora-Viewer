@@ -158,9 +158,15 @@ impl NameTag {
 /// (indra/newview/llvoavatar.cpp, originally LGPL 2.1): ten seconds by
 /// default, fading over the final second, and a fresh interval after the
 /// avatar leaves the view. Both tag styles share the clock and hit rules.
+/// Two Aurora additions, both off: our own tag kept (`name_tag_keep_own`),
+/// and a tag shown again under the pointer (`name_tag_hover_reveal`).
 #[derive(Default)]
 pub struct NameTagVisibility {
     visible: HashMap<uuid::Uuid, (f64, bool)>,
+    /// The avatar under the pointer (its body or what it wears), as the
+    /// hover tips find it (`hover_tips::subject_at`), while
+    /// `name_tag_hover_reveal` asks for it: the app sets it each frame.
+    pub hovered: Option<uuid::Uuid>,
     config: Option<(uuid::Uuid, bool, bool, bool, bool, u32)>,
 }
 
@@ -188,12 +194,19 @@ impl NameTagVisibility {
     }
 
     fn alpha(&mut self, id: uuid::Uuid, now: f64, settings: &crate::settings::Settings) -> f32 {
-        if !settings.temporary_name_tags {
+        let own = self.config.is_some_and(|c| c.0 == id);
+        if !settings.temporary_name_tags || (own && settings.name_tag_keep_own) {
             return 1.0;
         }
         let (since, seen) = self.visible.entry(id).or_insert((now, true));
         *seen = true;
-        let remaining = f64::from(settings.name_tag_show_seconds) - (now - *since).max(0.0);
+        let show = f64::from(settings.name_tag_show_seconds);
+        // hovered: at least its last second left, so that it fades over that
+        // second once the pointer leaves (a fresh tag keeps its own time)
+        if settings.name_tag_hover_reveal && self.hovered == Some(id) {
+            *since = since.max(now - show + 1.0);
+        }
+        let remaining = show - (now - *since).max(0.0);
         remaining.clamp(0.0, 1.0) as f32
     }
 
@@ -1362,6 +1375,76 @@ mod tests {
         assert_eq!(visibility.alpha(a, 1000.0, &settings), 1.0);
         visibility.finish();
         assert!(visibility.visible.is_empty());
+    }
+
+    #[test]
+    fn our_own_tag_can_stay_while_the_others_fade() {
+        let mut settings = crate::settings::Settings {
+            temporary_name_tags: true,
+            ..Default::default()
+        };
+        let agent = uuid::Uuid::from_u128(1);
+        let avatar = uuid::Uuid::from_u128(2);
+        let mut visibility = NameTagVisibility::default();
+        let at = |visibility: &mut NameTagVisibility, settings: &crate::settings::Settings, now: f64| {
+            visibility.begin(settings, agent);
+            let alphas = (visibility.alpha(agent, now, settings), visibility.alpha(avatar, now, settings));
+            visibility.finish();
+            alphas
+        };
+        assert_eq!(at(&mut visibility, &settings, 0.0), (1.0, 1.0));
+        assert_eq!(at(&mut visibility, &settings, 30.0), (0.0, 0.0), "ours fades too by default");
+        settings.name_tag_keep_own = true;
+        assert_eq!(
+            at(&mut visibility, &settings, 30.0),
+            (1.0, 0.0),
+            "ours shows again, the other one stays faded"
+        );
+    }
+
+    #[test]
+    fn a_hovered_tag_shows_again_and_fades_over_a_second_once_left() {
+        let settings = crate::settings::Settings {
+            temporary_name_tags: true,
+            name_tag_hover_reveal: true,
+            ..Default::default()
+        };
+        let agent = uuid::Uuid::from_u128(1);
+        let avatar = uuid::Uuid::from_u128(2);
+        let mut visibility = NameTagVisibility::default();
+        let at = |visibility: &mut NameTagVisibility, now: f64, hovered: bool| {
+            visibility.hovered = hovered.then_some(avatar);
+            visibility.begin(&settings, agent);
+            let alpha = visibility.alpha(avatar, now, &settings);
+            visibility.finish();
+            alpha
+        };
+        assert_eq!(at(&mut visibility, 0.0, false), 1.0);
+        assert_eq!(at(&mut visibility, 20.0, false), 0.0);
+        assert_eq!(at(&mut visibility, 21.0, true), 1.0);
+        assert_eq!(at(&mut visibility, 40.0, true), 1.0, "full as long as it is hovered");
+        assert_eq!(at(&mut visibility, 40.5, false), 0.5);
+        assert_eq!(at(&mut visibility, 41.0, false), 0.0);
+        // a fresh tag keeps its own time under the pointer
+        let mut fresh = NameTagVisibility::default();
+        assert_eq!(at(&mut fresh, 100.0, true), 1.0);
+        assert_eq!(at(&mut fresh, 103.0, false), 1.0);
+        assert_eq!(at(&mut fresh, 109.5, false), 0.5);
+        // off: the pointer changes nothing
+        let off = crate::settings::Settings {
+            name_tag_hover_reveal: false,
+            ..settings.clone()
+        };
+        let mut plain = NameTagVisibility {
+            hovered: Some(avatar),
+            ..Default::default()
+        };
+        plain.begin(&off, agent);
+        assert_eq!(plain.alpha(avatar, 0.0, &off), 1.0);
+        plain.finish();
+        plain.begin(&off, agent);
+        assert_eq!(plain.alpha(avatar, 20.0, &off), 0.0);
+        plain.finish();
     }
 
     #[test]

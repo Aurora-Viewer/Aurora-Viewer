@@ -15265,7 +15265,12 @@ impl App {
         }
         self.look_hover = None;
         self.hover_tips.avatar = None;
+        self.name_tag_visibility.hovered = None;
         let tips_on = self.hover_tips_on();
+        // a faded name tag shown again under the pointer: its avatar is
+        // found as the hover tips find theirs
+        let tag_reveal = self.settings.temporary_name_tags && self.settings.name_tag_hover_reveal;
+        let mut on_ray = None;
         if matches!(self.screen, Screen::World)
             && !self.build.open
             && !self.alt
@@ -15299,12 +15304,25 @@ impl App {
                 self.look_hover = point.map(|p| (idx, p));
                 // the hover tips name the avatars the search leaves out,
                 // in front of what it found
-                if tips_on && let Some(ray) = ray {
+                if (tips_on || tag_reveal)
+                    && let Some(ray) = ray
+                {
                     let far = point.map_or(self.settings.draw_distance, |p| (p - ray.0).length() + 0.05);
-                    self.hover_tips.avatar = self.scene.avatar_on_ray(&self.world, ray, far);
+                    on_ray = self.scene.avatar_on_ray(&self.world, ray, far);
+                    if tips_on {
+                        self.hover_tips.avatar = on_ray;
+                    }
                 }
                 idx
             });
+            if tag_reveal {
+                let target = on_ray.or(self.look_hover.and_then(|(idx, point)| idx.map(|idx| (idx, point))));
+                self.name_tag_visibility.hovered =
+                    target.and_then(|(idx, point)| match crate::hover_tips::subject_at(&self.world, Some(idx), point) {
+                        Some(crate::hover_tips::Subject::Avatar { id, .. }) => Some(id),
+                        _ => None,
+                    });
+            }
             if self.demo
                 && ((self.frame_count == 650 && std::env::var_os("AURORA_DEMO_ACTIONS").is_some())
                     || (self.frame_count == 699 && std::env::var_os("AURORA_DEMO_WORLD_CLICKS").is_some()))

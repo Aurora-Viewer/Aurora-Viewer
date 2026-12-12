@@ -1642,6 +1642,14 @@ pub struct Settings {
     pub contact_markers: bool,
     pub contact_marker_anchor: MarkerAnchor,
     pub name_tag_show_seconds: f32,
+    /// With `temporary_name_tags`: our own tag never fades (off; an Aurora
+    /// addition, human request of 2026-12-03).
+    pub name_tag_keep_own: bool,
+    /// With `temporary_name_tags`: an avatar under the pointer (its body or
+    /// what it wears) shows its tag in full again, which fades over a second
+    /// once the pointer leaves (off; an Aurora addition, human request of
+    /// 2026-12-03).
+    pub name_tag_hover_reveal: bool,
     /// Avatar name tags drawn as before the name plates (`ui::nameplate`):
     /// lines of text on a flat tag, in the tag colors of the preferences.
     pub classic_name_tags: bool,
@@ -3209,6 +3217,8 @@ impl Default for Settings {
             contact_markers: true,
             contact_marker_anchor: MarkerAnchor::AboveName,
             name_tag_show_seconds: 10.0,
+            name_tag_keep_own: false,
+            name_tag_hover_reveal: false,
             classic_name_tags: false,
             classic_profiles: false,
             profile_rights: true,
@@ -6263,6 +6273,7 @@ mod tests {
         assert!(old.show_own_name_tag && old.show_friend_name_tags && old.show_other_name_tags);
         assert!(!old.temporary_name_tags);
         assert_eq!(old.name_tag_show_seconds, 10.0);
+        assert!(!old.name_tag_keep_own && !old.name_tag_hover_reveal);
         let original = Settings {
             show_own_name_tag: false,
             show_friend_name_tags: false,
