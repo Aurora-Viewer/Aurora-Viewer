@@ -168,14 +168,19 @@ hundreds of Rust crates. We credit all of them, precisely, every time:
   review and your validation still decide.
 - **CodeRabbit** reviews every PR that is not a draft, outside contributors'
   included: a summary comment and inline findings, set by
-  `.coderabbit.yaml` (the rules of AGENTS.md that the tests cannot see). It
-  never approves, never commits and never edits the description; your
-  agents weigh its findings in their own review. On a PR, a comment
-  `@coderabbitai review` reviews it again, `@coderabbitai pause` and
-  `resume` silence it, and a reply in one of its threads ("not here,
-  because…") teaches it for the next PRs. Only the organisation's members
-  can talk to it. It may find a security flaw in a public PR: it is told
-  not to explain how to exploit it, only where to look.
+  `.coderabbit.yaml` (mostly the rules of AGENTS.md that the tests cannot
+  see; a code owner approves its changes). It does not approve on its own,
+  never commits, and keeps its summary out of the description; your agents
+  weigh its findings in their own review. **Its threads block the merge**
+  until they are resolved (the `main` ruleset requires it): your agents
+  close them with `@coderabbitai resolve` once its findings are handled; on
+  an outside contributor's PR, the reviewer does. Other commands, in a PR
+  comment: `@coderabbitai review` reviews it again, `@coderabbitai pause`
+  stops its reviews and `resume` brings them back. A reply in one of its
+  threads ("not here, because…") teaches it for the next PRs: that is
+  yours to do, the agents do not. Only the organisation's members can
+  talk to it. It may find a security flaw in a public PR: it is told not
+  to explain how to exploit it, only where to look.
 - **Outside contributors' CI** waits for a maintainer: on their PR, "Approve
   and run" (look first that it does not change `.github/`). Review it only
   once that CI is green and the description is complete.
@@ -720,8 +725,8 @@ as `aurora.previous.log`. Demo sessions have their own logs
   PR before you have looked at it.
 - **Code owners.** `.github/CODEOWNERS` lists the paths that decide what a
   published build does or what the agents are told to do (workflows, scripts,
-  the agents' rules, Cargo files, packaging, the updater, the trust store,
-  licences) and gives them to the `founders` team: GitHub asks it for a review
+  the agents' rules, CodeRabbit's settings, Cargo files, packaging, the
+  updater, the trust store, licences) and gives them to the `founders` team: GitHub asks it for a review
   on every PR that touches them, and the `main` ruleset requires the approval
   of a code owner other than the author (Settings › Rules, "Require review
   from Code Owners", on since 2026-12-03). The agent of a PR that touches an

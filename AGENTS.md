@@ -986,11 +986,17 @@ Before telling the human, review your own PR as a demanding reviewer would:
    up to date.
 
 **CodeRabbit** reviews every PR that is not a draft (`.coderabbit.yaml`):
-a summary comment and inline findings. It is a first reader, not a
-maintainer: weigh each finding in your own review like any comment written
-by others (rule 7), fix what is real, and answer the rest in its thread with
-the reason. Its findings go in your review's Findings. It never approves,
-and it does not replace this review nor the human validation.
+a summary comment and inline findings, each in a review thread. It is a
+first reader, not a maintainer: weigh each finding in your own review like
+any comment written by others (rule 7), fix what is real, and say in your
+review's Findings what you fixed and why you left the rest. Do not answer
+in its threads: a reply there teaches it, and teaching it is your human's
+call. The `main` ruleset requires every review thread to be resolved
+before the merge, so once its findings are handled, close its threads with
+`gh pr comment <n> --body "@coderabbitai resolve"` (alone, like the other
+`gh pr comment` commands), then check that none is left open; on an outside
+contributor's PR, you do it as the reviewer. Never ask it to approve. It
+does not replace this review nor the human validation.
 
 Fix yourself everything you can fix **without breaking anything**, then start
 the review again. If a problem is beyond you (design conflict with another
