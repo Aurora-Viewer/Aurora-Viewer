@@ -109,6 +109,13 @@ pub(super) fn grid_switch(settings: &Settings, authority: Option<&str>) -> GridS
 }
 
 impl ExternalLinks {
+    fn take_login_if_ready(&mut self, busy: bool, block_reason: Option<&str>) -> Option<crate::cli::Login> {
+        if busy || block_reason.is_some() {
+            return None;
+        }
+        self.login.take()
+    }
+
     pub(super) fn start() -> Self {
         crate::url_scheme::repair_at_start();
         ExternalLinks {
@@ -272,16 +279,12 @@ impl App {
     /// the password remembered for this account on this grid. Without one,
     /// the screen stays on the account, waiting for the password to be typed.
     pub(super) fn command_line_login(&mut self) {
-        if self.login_form.busy || self.external.login.is_none() {
-            return;
-        }
-        let Some(login) = self.external.login.take() else {
+        let Some(login) = self
+            .external
+            .take_login_if_ready(self.login_form.busy, self.login_form.block_reason)
+        else {
             return;
         };
-        if let Some(reason) = self.login_form.block_reason {
-            log::warn!("command line login: not possible ({reason})");
-            return;
-        }
         log::info!("command line login");
         // a single user name is "Name Resident" on the command line
         self.settings.username = if login.last.eq_ignore_ascii_case("resident") {
@@ -305,6 +308,46 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn command_line_login_waits_until_unblocked() {
+        let login = crate::cli::Login {
+            first: "Example".into(),
+            last: "Resident".into(),
+        };
+        let mut external = ExternalLinks {
+            login: Some(login.clone()),
+            ..Default::default()
+        };
+
+        for reason in ["checking", "required", "restarting", "test"] {
+            for _ in 0..3 {
+                assert!(external.take_login_if_ready(false, Some(reason)).is_none());
+                assert_eq!(external.login.as_ref(), Some(&login));
+            }
+        }
+
+        assert_eq!(external.take_login_if_ready(false, None), Some(login));
+        assert!(external.take_login_if_ready(false, None).is_none());
+    }
+
+    #[test]
+    fn command_line_login_waits_while_busy() {
+        let login = crate::cli::Login {
+            first: "Example".into(),
+            last: "Resident".into(),
+        };
+        let mut external = ExternalLinks {
+            login: Some(login.clone()),
+            ..Default::default()
+        };
+
+        assert!(external.take_login_if_ready(true, None).is_none());
+        assert!(external.take_login_if_ready(true, Some("checking")).is_none());
+        assert_eq!(external.login.as_ref(), Some(&login));
+        assert_eq!(external.take_login_if_ready(false, None), Some(login));
+        assert!(external.take_login_if_ready(false, None).is_none());
+    }
 
     fn settings_on(grid: crate::settings::GridChoice, custom: &str, saved: &[&str]) -> Settings {
         Settings {
