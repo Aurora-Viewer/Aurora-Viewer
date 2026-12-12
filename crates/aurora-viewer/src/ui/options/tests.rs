@@ -2845,6 +2845,62 @@ fn a_replaced_game_control_link_puts_back_the_first_mode() {
     });
     assert!(result.setting_unavailable);
     assert_eq!(st.game_control_mode, Some(Gc::Avatar));
+    // the same once the first link is found but not opened yet
+    let mut result = OptionsResult::default();
+    st.open_setting("game_control.flycam.zoom_in".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(st.go_to.is_some() && !result.setting_unavailable);
+    st.open_setting("game_control.captive.no_such_binding".into());
+    run_ui(&ctx, egui::RawInput::default(), |ui| {
+        count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+    });
+    assert!(result.setting_unavailable);
+    assert_eq!(st.game_control_mode, Some(Gc::Avatar));
+}
+
+/// While a binding waits for input or a device calibrates, every link is
+/// refused: one to another Game Controls tab would end them too.
+#[test]
+fn no_link_opens_while_game_controls_capture_or_calibrate() {
+    use crate::game_control::Mode as Gc;
+    let ctx = egui::Context::default();
+    let p = crate::theme::Theme::default().palette();
+    let mut settings = Settings::default();
+    let defaults = Settings::default();
+    let capture = pages::game_controls::Capture {
+        mode: Gc::Avatar,
+        axis: false,
+        action: crate::game_control::mappings::button_choices(Gc::Avatar)[0],
+    };
+    let calibration = || pages::game_controls::Calibration {
+        device: "pad".to_owned(),
+        samples: Vec::new(),
+    };
+    for (capture, calibration) in [(Some(capture), None), (None, Some(calibration()))] {
+        for id in ["game_controls.device", "game_control.avatar.enabled", "system.backup_save"] {
+            let mut st = OptionsUi {
+                game_control_mode: Some(Gc::Avatar),
+                game_control_capture: capture,
+                game_control_calibration: calibration.clone(),
+                ..Default::default()
+            };
+            st.game_control.devices.push(crate::game_control::DeviceView {
+                id: "pad".to_owned(),
+                ..Default::default()
+            });
+            let mut result = OptionsResult::default();
+            st.open_setting(id.into());
+            run_ui(&ctx, egui::RawInput::default(), |ui| {
+                count(ui, &p, &mut settings, &defaults, &mut st, &mut result);
+            });
+            assert!(result.setting_unavailable, "{id}");
+            assert!(st.go_to.is_none(), "{id}");
+            assert_eq!(st.game_control_capture, capture, "{id}");
+            assert_eq!(st.game_control_mode, Some(Gc::Avatar), "{id}");
+        }
+    }
 }
 
 #[test]

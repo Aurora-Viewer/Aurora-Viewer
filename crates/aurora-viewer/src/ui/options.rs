@@ -787,16 +787,14 @@ impl OptionsUi {
     pub fn open_setting(&mut self, path: String) {
         // a game-control mode's rows are drawn only while that mode is the
         // one edited: show the mode the link names, put back if the link
-        // finds no row. A link still pending is replaced: its mode is undone
-        // first. A binding waiting for input keeps the editor on its mode: a
-        // link (which may come from outside the viewer) never cancels it nor
-        // hides its row, so the controller's input stays away from the
-        // world until the resident ends the capture.
+        // finds no row. A link not opened yet is replaced: its mode is undone
+        // first. While a binding waits for input or a device calibrates, the
+        // count pass refuses every link (see `game_control_busy`).
         if let Some(mode) = self.link_restore.take() {
             self.game_control_mode = mode;
         }
         if let Some(mode) = pages::game_controls::mode_of_link(&path)
-            && self.game_control_capture.is_none()
+            && !self.game_control_busy()
         {
             self.link_restore = Some(self.game_control_mode);
             self.game_control_mode = Some(mode);
@@ -806,6 +804,15 @@ impl OptionsUi {
         self.count_stale = true;
         self.reveal = None;
         self.go_to = None;
+    }
+
+    /// A binding waits for the controller's next input, or a device
+    /// calibrates: both end when Game Controls leaves their tab or mode, and
+    /// the first one keeps the controller's input away from the world. A
+    /// link (which may come from outside the viewer) never ends them: the
+    /// resident finishes or cancels them first.
+    fn game_control_busy(&self) -> bool {
+        self.game_control_capture.is_some() || self.game_control_calibration.is_some()
     }
 
     /// Opens the Chat page on the YouTube player's settings (a player's
@@ -1730,21 +1737,21 @@ pub(super) fn setting_link_label(path: &str) -> String {
 /// The pages counted (modified rows, search hits), nothing drawn.
 fn count(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut OptionsUi, r: &mut OptionsResult) {
     let query = st.query.clone();
+    let busy = st.game_control_busy() && st.pending_setting.take().is_some();
     let mut cx = Cx::new(ui, *p, s, d, st, r, Mode::Count, &query);
     for page in Page::ALL {
         run_page(&mut cx, page, None);
     }
     let counts = std::mem::take(&mut cx.counts);
     st.counts = counts;
-    let refused = st.pending_setting.take().is_some();
+    let refused = busy || st.pending_setting.take().is_some();
     if refused {
         r.setting_unavailable = true;
-    }
-    // (a refused link leaves the game-control editor on its mode)
-    if let Some(mode) = st.link_restore.take()
-        && refused
-    {
-        st.game_control_mode = mode;
+        // (a refused link leaves the game-control editor on its mode; an
+        // accepted one keeps the mode to put back until it opens)
+        if let Some(mode) = st.link_restore.take() {
+            st.game_control_mode = mode;
+        }
     }
 }
 
@@ -2165,6 +2172,7 @@ fn body(ui: &mut egui::Ui, p: &Palette, s: &mut Settings, d: &Settings, st: &mut
         st.open_subs.insert(parent);
     }
     if let Some((page, tab, row)) = st.go_to.take() {
+        st.link_restore = None;
         st.open(page, tab);
         st.flash = row.map(|id| (id, now));
         st.flash_scroll = row.is_some();
