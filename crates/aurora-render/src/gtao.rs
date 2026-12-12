@@ -1773,7 +1773,13 @@ fn upsample_il(@builtin(global_invocation_id) id: vec3<u32>) {
     #[test]
     fn the_upsample_written_out_gives_what_its_loops_gave_gpu() {
         let _gpu = crate::test_gpu::lock();
-        let instance = wgpu::Instance::default();
+        // the renderer's own API only: the loops of before do not compile
+        // for Direct3D (FXC refuses a write to a vector's component chosen
+        // at run time), which the renderer never uses
+        let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: crate::BACKENDS,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        });
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
             eprintln!("skipped: no GPU adapter");
             return;
