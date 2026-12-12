@@ -1765,6 +1765,9 @@ impl App {
             }
             Err(e) => {
                 log::warn!("photo: not posted to the profile feed: {e}");
+                // the web profile's session may be the cause: the next post
+                // asks for a new one instead of failing the same way again
+                *s.web_auth.lock() = None;
                 s.reel.done(None, None);
                 // CannotUploadSnapshotWebTooBig when the PNG is over the limit
                 let text = if too_big {

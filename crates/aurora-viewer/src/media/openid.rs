@@ -1,5 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   llcorehttp/_httpoprequest.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llmessage/llcorehttputil.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   newview/llviewermedia.cpp, newview/llviewermedia.h
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only
@@ -50,11 +56,7 @@ impl OpenId {
                 .send()
                 .await;
             let raw = match resp {
-                Ok(r) if r.status().is_success() => r
-                    .headers()
-                    .get(reqwest::header::SET_COOKIE)
-                    .and_then(|v| v.to_str().ok())
-                    .map(str::to_owned),
+                Ok(r) if r.status().is_success() => last_set_cookie(r.headers()).map(str::to_owned),
                 Ok(r) => {
                     log::warn!("OpenID: HTTP {}", r.status().as_u16());
                     None
@@ -94,6 +96,19 @@ impl OpenId {
     }
 }
 
+/// The `Set-Cookie` the Second Life viewer reads from an answer: the last
+/// one. LLCore keeps every header of the last answer of a redirect chain
+/// (HttpOpRequest::headerCallback starts over at each status line), and
+/// HttpCoroHandler::buildHttpResult copies them into an LLSD map, where a
+/// later `set-cookie` replaces an earlier one (llcorehttputil.cpp).
+pub fn last_set_cookie(headers: &reqwest::header::HeaderMap) -> Option<&str> {
+    headers
+        .get_all(reqwest::header::SET_COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .rfind(|v| !v.is_empty())
+}
+
 /// parseRawCookie + the host / CEF URL of getOpenIDCookie: "name=value;..."
 /// for `scheme://authority`; path "/", http-only and secure like Firestorm.
 fn parse_raw_cookie(raw: &str, scheme: &str, authority: &str) -> Option<Cookie> {
@@ -127,5 +142,15 @@ mod tests {
         );
         // LL needs the ';' after the value
         assert!(parse_raw_cookie("session=abc123", "https", "id.example.com").is_none());
+    }
+
+    #[test]
+    fn the_last_set_cookie_wins() {
+        let mut headers = reqwest::header::HeaderMap::new();
+        assert_eq!(last_set_cookie(&headers), None);
+        for cookie in ["balancer=1; path=/", "session=abc; path=/; HttpOnly"] {
+            headers.append(reqwest::header::SET_COOKIE, reqwest::header::HeaderValue::from_static(cookie));
+        }
+        assert_eq!(last_set_cookie(&headers), Some("session=abc; path=/; HttpOnly"));
     }
 }

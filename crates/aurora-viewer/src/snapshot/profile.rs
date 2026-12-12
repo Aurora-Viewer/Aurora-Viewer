@@ -1,5 +1,11 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   llcorehttp/_httpoprequest.cpp
+//     Copyright (C) 2012-2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
+//   llmessage/llcorehttputil.cpp
+//     Copyright (C) 2014, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   llimage/llimagepng.cpp, llimage/llimagepng.h,
 //   newview/llpanelsnapshotprofile.cpp, newview/llviewermedia.cpp,
 //   newview/llviewermedia.h, newview/llviewernetwork.cpp,
@@ -31,6 +37,9 @@
 //! The cookies are session secrets: never logged.
 
 use super::Aspect;
+use reqwest::Url;
+use reqwest::cookie::{CookieStore, Jar};
+use reqwest::header::{COOKIE, LOCATION, REFERER, SET_COOKIE};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
 
@@ -41,6 +50,10 @@ pub const MAX_CAPTION: usize = 700;
 /// buildPostData's boundary.
 const BOUNDARY: &str = "----------------------------0123abcdefab";
 const TIMEOUT: Duration = Duration::from_secs(60);
+/// HTTP_REDIRECTS_DEFAULT (llcorehttp/_httpinternal.h): CURLOPT_MAXREDIRS.
+const MAX_REDIRECTS: usize = 10;
+/// LLViewerMedia::getHeaders' Content-Type (HTTP_CONTENT_XML).
+const CONTENT_XML: &str = "application/xml";
 
 /// The sizes of panel_snapshot_profile.xml's combo (Current Window,
 /// 640x480, 800x600, 1024x768), as long sides with the chosen proportions
@@ -163,45 +176,83 @@ pub fn escape(text: &str) -> String {
 }
 
 /// LLWebProfile::buildDefaultHeaders (LLViewerMedia::getHeaders) and the
-/// auth cookie appended to them.
-fn request(http: &reqwest::Client, method: reqwest::Method, url: &str, web: &Web, auth: Option<&str>) -> reqwest::RequestBuilder {
-    let mut r = http
-        .request(method, url)
+/// auth cookie appended to them. One Content-Type only: the form's POST
+/// replaces getHeaders' own (`httpHeaders->remove(CONTENT_TYPE)` in
+/// uploadImageCoro), and a storage refuses a form sent with two (#5142).
+fn request(
+    http: &reqwest::Client,
+    method: reqwest::Method,
+    url: &str,
+    web: &Web,
+    auth: &str,
+    content_type: &str,
+) -> reqwest::RequestBuilder {
+    http.request(method, url)
         .header("Accept", "*/*")
-        .header("Content-Type", "application/xml")
+        .header("Content-Type", content_type)
         .header("Cookie", web.openid.as_str())
         .header("User-Agent", web.user_agent.as_str())
-        .timeout(TIMEOUT);
-    if let Some(auth) = auth {
-        r = r.header("Cookie", auth);
-    }
-    r
+        .header("Cookie", auth)
+        .timeout(TIMEOUT)
 }
 
 /// getOpenIDCookieCoro: the web profile with the OpenID cookie, redirects
-/// followed; its Set-Cookie, path stripped, is the auth cookie of the posts.
+/// followed; the last Set-Cookie of its last answer, path stripped, is the
+/// auth cookie of the posts.
+///
+/// The redirects are followed here as libcurl follows them for LLCore
+/// (_httpoprequest.cpp): its cookie engine is on (CURLOPT_COOKIEFILE ""),
+/// so a cookie a step of the chain sets (the web profile's session, set
+/// on the way back from the OpenID sign-in) goes with the next steps;
+/// the OpenID cookie, a header of our own, goes to the profile's origin
+/// only, as libcurl keeps a custom Cookie header from other hosts; and
+/// each step names the one before (CURLOPT_AUTOREFERER). reqwest leaves
+/// its cookie store out of a request that carries a Cookie header, and
+/// drops the cookies a redirect sets without one: hence the loop (#5142).
 pub async fn auth_cookie(web: &Web) -> Result<String, Error> {
-    let http = aurora_proxy::http_client(|b| b.redirect(reqwest::redirect::Policy::limited(10))).map_err(|_| Error::Network)?;
-    let response = http
-        .get(&web.profile)
-        .header("Accept", "*/*")
-        .header("Cookie", web.openid.as_str())
-        .header("User-Agent", web.user_agent.as_str())
-        .timeout(TIMEOUT)
-        .send()
-        .await
-        .map_err(|_| Error::Network)?;
-    if !response.status().is_success() {
-        log::warn!("photo: web profile: HTTP {}", response.status().as_u16());
-        return Err(Error::NoCookie);
+    let http = aurora_proxy::http_client(|b| b.redirect(reqwest::redirect::Policy::none())).map_err(|_| Error::Network)?;
+    let first = Url::parse(&web.profile).map_err(|_| Error::Network)?;
+    let jar = Jar::default();
+    let (mut url, mut referer) = (first.clone(), None::<Url>);
+    for _ in 0..=MAX_REDIRECTS {
+        let mut r = http
+            .get(url.clone())
+            .header("Accept", "*/*")
+            .header("User-Agent", web.user_agent.as_str())
+            .timeout(TIMEOUT);
+        if url.origin() == first.origin() {
+            r = r.header(COOKIE, web.openid.as_str());
+        }
+        if let Some(cookies) = jar.cookies(&url) {
+            r = r.header(COOKIE, cookies);
+        }
+        if let Some(from) = &referer {
+            r = r.header(REFERER, from.as_str());
+        }
+        let response = r.send().await.map_err(|_| Error::Network)?;
+        let (status, headers) = (response.status(), response.headers());
+        jar.set_cookies(&mut headers.get_all(SET_COOKIE).iter(), &url);
+        let next = matches!(status.as_u16(), 301 | 302 | 303 | 307 | 308)
+            .then(|| headers.get(LOCATION)?.to_str().ok().and_then(|l| url.join(l).ok()))
+            .flatten();
+        if let Some(next) = next {
+            referer = Some(std::mem::replace(&mut url, next));
+            continue;
+        }
+        if !status.is_success() {
+            log::warn!("photo: web profile: HTTP {}", status.as_u16());
+            return Err(Error::NoCookie);
+        }
+        let cookie = crate::media::openid::last_set_cookie(headers)
+            .map(|c| c.split(';').next().unwrap_or("").trim().to_owned())
+            .filter(|c| !c.is_empty());
+        if cookie.is_none() {
+            log::warn!("photo: web profile: no cookie in its answer");
+        }
+        return cookie.ok_or(Error::NoCookie);
     }
-    let cookie = response
-        .headers()
-        .get(reqwest::header::SET_COOKIE)
-        .and_then(|v| v.to_str().ok())
-        .map(|c| c.split(';').next().unwrap_or("").trim().to_owned())
-        .filter(|c| !c.is_empty());
-    cookie.ok_or(Error::NoCookie)
+    log::warn!("photo: web profile: more than {MAX_REDIRECTS} redirects");
+    Err(Error::NoCookie)
 }
 
 /// uploadImageCoro: the upload configuration, the form posted to its URL,
@@ -215,7 +266,7 @@ pub async fn post(web: &Web, auth: &str, png: Vec<u8>, caption: &str, add_locati
         escape(caption),
         if add_location { "1" } else { "0" }
     );
-    let response = request(&http, reqwest::Method::GET, &config_url, web, Some(auth))
+    let response = request(&http, reqwest::Method::GET, &config_url, web, auth, CONTENT_XML)
         .send()
         .await
         .map_err(|_| Error::Network)?;
@@ -226,8 +277,8 @@ pub async fn post(web: &Web, auth: &str, png: Vec<u8>, caption: &str, add_locati
     let config: serde_json::Value = serde_json::from_slice(&bytes).map_err(|_| Error::ConfigData)?;
     let upload_url = config["url"].as_str().filter(|u| !u.is_empty()).ok_or(Error::ConfigData)?;
     let body = form(&config["data"], &png);
-    let response = request(&http, reqwest::Method::POST, upload_url, web, Some(auth))
-        .header("Content-Type", format!("multipart/form-data; boundary={BOUNDARY}"))
+    let multipart = format!("multipart/form-data; boundary={BOUNDARY}");
+    let response = request(&http, reqwest::Method::POST, upload_url, web, auth, &multipart)
         .body(body)
         .send()
         .await
@@ -243,7 +294,7 @@ pub async fn post(web: &Web, auth: &str, png: Vec<u8>, caption: &str, add_locati
         .filter(|l| !l.is_empty())
         .map(str::to_owned)
         .ok_or(Error::NoRedirect)?;
-    let response = request(&http, reqwest::Method::GET, &location, web, Some(auth))
+    let response = request(&http, reqwest::Method::GET, &location, web, auth, CONTENT_XML)
         .send()
         .await
         .map_err(|_| Error::Network)?;
