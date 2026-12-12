@@ -4392,6 +4392,7 @@ impl App {
         }
         self.scene.forget_login();
         self.world.reset();
+        self.power_saving.session_ended();
         // the next session's network starts with the neighbours allowed
         self.neighbours_refused = false;
         // the transcripts shown belong to the account that leaves

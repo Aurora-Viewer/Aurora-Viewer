@@ -166,19 +166,26 @@ mod apple {
     static THERMAL: AtomicIsize = AtomicIsize::new(0);
 
     /// Reads both from Foundation, on any thread (`NSProcessInfo` is thread
-    /// safe).
+    /// safe). One read at a time: the two notifications come on the system's
+    /// own threads, and of two reads that overlapped the older could store
+    /// last and stay until the next change. The frame's loads take no lock.
     fn read() {
+        static READING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _one = READING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let info = NSProcessInfo::processInfo();
         LOW_POWER.store(info.isLowPowerModeEnabled(), Ordering::Relaxed);
         THERMAL.store(info.thermalState().0, Ordering::Relaxed);
     }
 
     /// The system's state, as its last notification left it. The first call
-    /// starts the observers, then reads: a change between the two is not
-    /// missed.
+    /// reads, starts the observers, then reads again: Foundation posts the
+    /// thermal notification only to a process that read `thermalState`
+    /// before it registered (NSProcessInfo.h), and a change between the
+    /// registration and the second read is not missed.
     pub fn state() -> State {
         static WATCH: std::sync::Once = std::sync::Once::new();
         WATCH.call_once(|| {
+            read();
             let changed = RcBlock::new(|_: NonNull<NSNotification>| read());
             let center = NSNotificationCenter::defaultCenter();
             // SAFETY: the two names are Foundation's own constants, valid for

@@ -29,6 +29,15 @@ pub(super) struct PowerSaving {
     told_heat: bool,
 }
 
+impl PowerSaving {
+    /// The session ended, and its notifications went with it: the next one
+    /// is told again.
+    pub(super) fn session_ended(&mut self) {
+        self.told_low_power = false;
+        self.told_heat = false;
+    }
+}
+
 /// `AURORA_HEAT_LIMIT=0|1`: the heat limit's switch for this launch, for a
 /// test. Read here and never written to the settings, which every viewer
 /// on the computer shares: Preferences keeps showing the user's own choice.
@@ -54,7 +63,13 @@ impl App {
             }
             saving.state = Some(state);
         }
-        saving.last_hot = last_hot(state.thermal, saving.last_hot, now);
+        // a timed run's state is not the system's (`power_state::current`):
+        // its nominal would end a cool-down under way, which the profile
+        // switched on and off in a session must not do. The last real
+        // reading stays, and time still ends the cool-down.
+        if !timed {
+            saving.last_hot = last_hot(state.thermal, saving.last_hot, now);
+        }
         let mut wants = Wants::of(&self.settings);
         if let Some(on) = heat_limit_forced() {
             wants.heat = on.then_some(self.settings.heat_fps_limit);
