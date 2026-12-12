@@ -10567,7 +10567,10 @@ impl App {
 
     /// The headset has no viewer UI yet. Restrict keyboard actions so an
     /// accidental shortcut cannot open an invisible window or enter text.
-    fn vr_keyboard_input(&mut self, key: &winit::event::KeyEvent) {
+    /// `modifier_levels_before`: the Shift, Ctrl and Alt levels before this
+    /// event, for a gesture keyed to a modifier pressed alone, as on the
+    /// desktop (`gestures::keys::gesture_mask`).
+    fn vr_keyboard_input(&mut self, key: &winit::event::KeyEvent, modifier_levels_before: u8) {
         use winit::platform::modifier_supplement::KeyEventExtModifierSupplement;
         let PhysicalKey::Code(code) = key.physical_key else {
             return;
@@ -10587,13 +10590,11 @@ impl App {
             return;
         }
         let mods = self.key_mods(key);
-        if !mods.alt
-            && let Some(gesture) = gesture
+        if let Some(gesture) = gesture
             && (!key.repeat || crate::gestures::Manager::repeat_triggers(gesture))
-            && let Some(id) = self
-                .gesture_state
-                .manager
-                .key_trigger(gesture, u32::from(mods.ctrl) | if mods.shift { 4 } else { 0 })
+            && let Some(mask) =
+                crate::gestures::keys::gesture_mask(gesture, modifier_levels_before, key.repeat, mods.ctrl, mods.shift, mods.alt)
+            && let Some(id) = self.gesture_state.manager.key_trigger(gesture, mask)
         {
             self.gesture_play(id, Some(gesture));
             return;
@@ -28104,7 +28105,7 @@ impl ApplicationHandler for App {
         if self.gfx.as_ref().is_some_and(|g| g.renderer.vr_engaged())
             && let WindowEvent::KeyboardInput { event: key, .. } = &event
         {
-            self.vr_keyboard_input(key);
+            self.vr_keyboard_input(key, modifier_levels_before);
             return;
         }
 
