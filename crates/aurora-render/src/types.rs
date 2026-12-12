@@ -442,6 +442,7 @@ pub struct DrawRecord {
     /// Low nibble 1 keeps the authored pelvic pose, 2..=4 are earrings,
     /// necklaces and bracelets. Jewelry bits 4 and 5 fix a known left or right side.
     /// Earrings use y and z for the fitted left and right pins instead of hair cards.
+    /// Necklaces use y for the hinge distance forward (mm) and z for the resting incline (mrad).
     /// Bits 8..15 and 16..23 of w hold left and right hoop lengths in mm (0 for flexible drops).
     pub hair: [u32; 4],
 }

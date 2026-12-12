@@ -70,13 +70,35 @@ fn jewelry_pose(ident: vec4<u32>, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32
         let radius = length(arm - site[1].xyz * drop);
         let radial = 0.5 * smoothstep(0.065, 0.155, radius) * smoothstep(-0.040, 0.035, drop);
         slide = site[2].xyz * max(radial, smoothstep(0.005, 0.120, drop));
-        // The collar and rear chain stay against the neck. The front
-        // curves outward, reaching a single displacement at the pendant.
-        // Shorten the projected length slightly as the chain lifts.
-        if (site[3].w > 0.0) {
-            let front = smoothstep(0.005, 0.070, dot(arm, site[3].xyz));
-            let gap = site[3].w * front * smoothstep(0.012, 0.160, drop);
-            slide += site[3].xyz * gap - site[1].xyz * (gap * gap / 0.320);
+        // Swing the free length toward gravity, accounting for the
+        // incline already modelled between the throat and the pendant.
+        // The same hinge and angle apply to every link of this necklace.
+        if (site[3].w > 0.00001) {
+            let down = site[1].xyz;
+            let forward = site[3].xyz;
+            let front = dot(arm, forward);
+            let fitted = ident.y != 0u;
+            let throat = select(0.065, f32(ident.y) * 0.001, fitted);
+            let incline = select(0.32, f32(ident.z) * 0.001, fitted);
+            let swing = max(site[3].w - site[2].w * incline, 0.0);
+            let free = smoothstep(0.005, 0.035, front) * smoothstep(0.005, 0.025, drop);
+            let tangent = down * cos(incline) + forward * sin(incline);
+            let normal = forward * cos(incline) - down * sin(incline);
+            let hinge = forward * throat + down * 0.040;
+
+            // Wrap 5 cm of chain around a circular arc of constant
+            // length. Beyond it the pendant gets one rigid transform.
+            // The chord uses the half-angle to stay stable near rest.
+            let span = 0.050;
+            let arc = clamp(dot(arm - hinge, tangent) + span * 0.5, 0.0, span);
+            let half_angle = (0.5 * swing * free) * (arc / span);
+            if (half_angle > 0.0) {
+                let sn = sin(half_angle);
+                let chord = arc * select(1.0, sn / max(half_angle, 0.00001), half_angle > 0.00001);
+                arm -= hinge + tangent * (arc - span * 0.5);
+                q = cross(down, forward) * sn;
+                slide += (tangent * cos(half_angle) + normal * sn) * chord - tangent * arc;
+            }
         }
     } else {
         // One rigid transform for all links on the same wrist.

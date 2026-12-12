@@ -43,18 +43,91 @@ pub(super) fn draw_tag(kind: JewelryKind, point: u8, skin: Option<&SkinInfo>, bo
     kind as u32 | side
 }
 
-/// A single linkset can contain both sides, with different sizes or styles.
-/// Hoops use one swing angle for the entire ring, sampled at its lower rim.
+/// Per-linkset measurements shared by every face. The two card words
+/// in a jewelry draw are free for these instead of hair card indices.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(super) struct EarringFit {
-    pub(super) pins: [u32; 2],
-    hoop_mm: [u8; 2],
+pub(super) enum Fit {
+    #[default]
+    None,
+    Earrings {
+        pins: [u32; 2],
+        hoop_mm: [u8; 2],
+    },
+    Necklace {
+        front_mm: u32,
+        slope_mrad: u32,
+        sweep_cm: u8,
+    },
 }
 
-impl EarringFit {
+impl Fit {
     pub(super) fn record(self, tag: u32) -> [u32; 4] {
-        let [left, right] = self.hoop_mm.map(u32::from);
-        [0, self.pins[0], self.pins[1], tag | (left << 8) | (right << 16)]
+        match self {
+            Self::Earrings { pins, hoop_mm } if tag == JewelryKind::Earrings as u32 => {
+                let [left, right] = hoop_mm.map(u32::from);
+                [0, pins[0], pins[1], tag | (left << 8) | (right << 16)]
+            }
+            Self::Necklace { front_mm, slope_mrad, .. } if tag == JewelryKind::Necklace as u32 => [0, front_mm, slope_mrad, tag],
+            _ => [0, 0, 0, tag],
+        }
+    }
+}
+
+/// Fit the chain in side view, in the chest frame relative to mNeck.
+/// Points at the throat and at the pendant give the drape already in
+/// the mesh. Counting that incline twice swings the tip under the chin.
+#[derive(Default)]
+struct Chain {
+    throat: Vec3,
+    bottom: Vec3,
+    band: u32,
+}
+
+impl Chain {
+    fn sample(&mut self, p: Vec3) {
+        let drop = -p.z;
+        if !p.is_finite() || !(0.020..=0.60).contains(&drop) || !(0.018..=0.36).contains(&p.x) || p.y.abs() > 0.22 {
+            return;
+        }
+        let point = Vec3::new(p.x, drop, 1.0);
+        if drop <= 0.060 {
+            self.throat += point;
+        }
+        // Average the deepest 2 cm band across visible links, so a
+        // densely tessellated clasp or a second chain cannot dominate.
+        let band = (drop * 50.0) as u32;
+        if band > self.band {
+            self.bottom = Vec3::ZERO;
+            self.band = band;
+        }
+        if band == self.band {
+            self.bottom += point;
+        }
+    }
+
+    fn fit(&self) -> Fit {
+        if self.bottom.z == 0.0 {
+            return Fit::None;
+        }
+        let start = if self.throat.z > 0.0 {
+            self.throat / self.throat.z
+        } else {
+            Vec3::new(0.065, 0.040, 1.0)
+        };
+        let span = self.bottom / self.bottom.z - start;
+        let slope = (span.x / span.y.max(0.045)).clamp(0.0, 1.5);
+        // The bend is centred 40 mm below the neck. Limit the
+        // extrapolation for short chains and pendant-only linksets.
+        let front = (start.x + (0.040 - start.y) * slope).clamp(0.030, 0.135);
+        // The chord swept through a right angle is sqrt(2) times the
+        // free length. Allow for the end band, curved hinge and sway.
+        let tip = self.bottom / self.bottom.z;
+        let length = (tip.x - front).hypot(tip.y - 0.040);
+        Fit::Necklace {
+            front_mm: (front * 1000.0).round() as u32,
+            slope_mrad: (slope.atan() * 1000.0).round() as u32,
+            sweep_cm: ((length * std::f32::consts::SQRT_2 + 0.055) * 100.0).ceil() as u8,
+        }
     }
 }
 
@@ -184,19 +257,31 @@ fn ear_site(matrices: impl Fn(&str) -> Option<Mat4>, head: Mat4, left: bool) -> 
 impl Scene {
     /// Only on a skeleton cache miss. Use the same bind or attachment
     /// frame as the draw, with no mesh scans in the per-frame spring step.
-    pub(super) fn fit_earrings(&self, world: &World, base: &SkeletonBase, links: &[(usize, usize)]) -> FastMap<usize, EarringFit> {
+    pub(super) fn fit_jewelry(&self, world: &World, base: &SkeletonBase, links: &[(usize, usize, JewelryKind)]) -> FastMap<usize, Fit> {
         let rig = &self.avatar_lib.rig;
         let mut posts: FastMap<usize, [Post; 2]> = FastMap::default();
+        let mut chains: FastMap<usize, Chain> = FastMap::default();
         if links.is_empty() || !rig.names.contains_key("mHead") {
             return FastMap::default();
         }
         let rest = rig.world_with(&rig.local_rot, Vec3::ZERO, &base.local_pos, &base.scale);
         let head = rest[rig.names["mHead"]];
         let (_, orientation, origin) = head.to_scale_rotation_translation();
-        let inv = Mat4::from_rotation_translation(orientation.normalize(), origin).inverse();
+        let to_head = Mat4::from_rotation_translation(orientation.normalize(), origin).inverse();
+        let to_neck = rig.names.get("mNeck").zip(rig.names.get("mChest")).map(|(&neck, &chest)| {
+            let (_, rot, _) = rest[chest].to_scale_rotation_translation();
+            Mat4::from_rotation_translation(rot.normalize(), rest[neck].w_axis.truncate()).inverse()
+        });
         let standard =
-            [true, false].map(|left| inv.transform_point3(ear_site(|name| rest.get(*rig.names.get(name)?).copied(), head, left)));
-        for &(i, root) in links {
+            [true, false].map(|left| to_head.transform_point3(ear_site(|name| rest.get(*rig.names.get(name)?).copied(), head, left)));
+        for &(i, root, kind) in links {
+            let necklace = kind == JewelryKind::Necklace;
+            let inv = if necklace {
+                let Some(m) = to_neck else { continue };
+                m
+            } else {
+                to_head
+            };
             let (Some(o), Some(g)) = (world.objects.get(i), self.gpu.get(i)) else {
                 continue;
             };
@@ -206,14 +291,17 @@ impl Scene {
                 GeomKey::Mesh { id, .. } => self.meshes.meta(&id).and_then(|m| m.skin),
                 _ => None,
             };
-            let to_head = if let Some(skin) = skin.filter(|s| !s.joint_names.is_empty()) {
+            let to_site = if let Some(skin) = skin.filter(|s| !s.joint_names.is_empty()) {
                 // Positions in the picking copy already include bind shape.
-                // Use a weighted ear or head joint in preference to an
-                // arbitrary unused joint included by the exporter.
+                // Prefer a weighted joint near this piece over arbitrary
+                // unused joints included by the exporter.
                 let Some(b) = geom
                     .joint_bounds
                     .iter()
                     .max_by_key(|b| match skin.joint_names.get(b.joint as usize).map(String::as_str) {
+                        Some("mChest" | "CHEST") if necklace => 2,
+                        Some("mNeck" | "NECK" | "mTorso") if necklace => 1,
+                        _ if necklace => 0,
                         Some("mHead" | "HEAD" | "mSkull" | "Left Ear" | "Right Ear") => 2,
                         Some(n) if n.starts_with("mFaceEar") => 1,
                         _ => 0,
@@ -243,7 +331,8 @@ impl Scene {
                     });
                 inv * attachment * Mat4::from_scale_rotation_translation(o.scale, rot, pos)
             };
-            let pair = posts.entry(root).or_default();
+            let mut chain = necklace.then(|| chains.entry(root).or_default());
+            let mut pair = (!necklace).then(|| posts.entry(root).or_default());
             for (fi, face) in geom.pick_faces.iter().enumerate() {
                 let Some(face) = face else { continue };
                 if !g.faces.is_empty()
@@ -256,8 +345,12 @@ impl Scene {
                 }
                 let step = face.positions.len().div_ceil(512).max(1);
                 for v in face.positions.iter().step_by(step) {
-                    let p = to_head.transform_point3(Vec3::from_array(*v));
-                    pair[usize::from(p.y < 0.0)].sample(p);
+                    let p = to_site.transform_point3(Vec3::from_array(*v));
+                    if let Some(chain) = &mut chain {
+                        chain.sample(p);
+                    } else if let Some(pair) = &mut pair {
+                        pair[usize::from(p.y < 0.0)].sample(p);
+                    }
                 }
             }
         }
@@ -266,8 +359,9 @@ impl Scene {
             .map(|(root, pair)| {
                 let pins = [pair[0].pack(standard[0]), pair[1].pack(standard[1])];
                 let hoop_mm = std::array::from_fn(|i| if pins[i] == 0 { 0 } else { pair[i].hoop_mm() });
-                (root, EarringFit { pins, hoop_mm })
+                (root, Fit::Earrings { pins, hoop_mm })
             })
+            .chain(chains.into_iter().map(|(root, chain)| (root, chain.fit())))
             .collect()
     }
 }
@@ -371,13 +465,24 @@ fn necklace(site: &mut Site, pivot: Vec3, down: Vec3, forward: Vec3, gain: f32, 
     let target = Vec3::new(pull.dot(side), pull.dot(down) * 0.50, pull.dot(forward) * 0.35);
     let lag = site.primary.step(limit(target, 0.013), 15.0, 0.54, dt);
     let slide = side * lag.x.clamp(-0.012, 0.012) + down * lag.y.clamp(-0.005, 0.005) + forward * lag.z.clamp(0.0, 0.0035);
-    // Gravity pulls a loose chain away from a downward-facing chest.
-    // Use a separate damped distance so the pull follows the current
-    // chest normal even while turning and never lags into the body.
-    let tilt = (-2.0 * forward.z - 1.0).clamp(0.0, 1.0);
-    let target_gap = 0.030 * tilt * tilt * (3.0 - 2.0 * tilt);
-    let gap = site.secondary.step(Vec3::X * target_gap, 11.0, 0.78, dt).x.clamp(0.0, 0.032);
-    frame(pivot, down, vector(slide * gain), forward.extend(gap * gain).to_array())
+    // Below a 30 degree lean keep the walking pose. Ease into the
+    // angle to gravity in the chest's pitch plane, reaching 90 degrees
+    // when face down. Filter the angle and its weight together so the
+    // shader can subtract each necklace's own incline at the same rate.
+    let front = down.cross(side);
+    let facing = (-front.z).max(0.0);
+    let tilt = (2.0 * facing - 1.0).clamp(0.0, 1.0);
+    let pitch = facing.atan2((-down.z).max(0.0));
+    let target = Vec3::new(pitch, 1.0, 0.0) * (tilt * tilt * (3.0 - 2.0 * tilt));
+    let bend = site.secondary.step(target, 15.0, 0.84, dt);
+    let angle = bend.x.clamp(0.0, std::f32::consts::FRAC_PI_2) * gain;
+    let weight = bend.y.clamp(0.0, 1.0) * gain;
+    frame(
+        pivot,
+        down,
+        (slide * gain).extend(weight).to_array(),
+        front.extend(angle).to_array(),
+    )
 }
 
 fn bracelet(site: &mut Site, pivot: Vec3, axis: Vec3, radial: Vec3, gain: f32, dt: f32) -> Matrix {
@@ -534,7 +639,7 @@ mod tests {
         assert!(left.shape.len() <= 512);
         assert_eq!(drop.hoop_mm(), 0);
         assert_eq!(arc.hoop_mm(), 0);
-        let fit = EarringFit {
+        let fit = Fit::Earrings {
             pins: [7, 8],
             hoop_mm: heights,
         };
@@ -543,36 +648,64 @@ mod tests {
         assert_eq!(record[3] & 255, Earrings as u32);
         assert_eq!((record[3] >> 8) as u8, heights[0]);
         assert_eq!((record[3] >> 16) as u8, heights[1]);
-        assert_eq!(EarringFit::default().record(32 | 4), [0, 0, 0, 36]);
+        assert_eq!(Fit::default().record(32 | 4), [0, 0, 0, 36]);
+    }
+
+    #[test]
+    fn necklace_fit_uses_the_free_length_and_ignores_the_back_and_clasp() {
+        let mut chain = Chain::default();
+        for p in [Vec3::NAN, Vec3::ZERO, Vec3::new(-0.05, 0.0, -0.25), Vec3::new(0.06, 0.0, 0.01)] {
+            chain.sample(p);
+        }
+        assert_eq!(chain.fit(), Fit::None);
+        for side in [-1.0, 1.0] {
+            chain.sample(Vec3::new(0.065, 0.05 * side, -0.030));
+            chain.sample(Vec3::new(0.075, 0.04 * side, -0.050));
+            chain.sample(Vec3::new(0.155, 0.003 * side, -0.210));
+            for _ in 0..100 {
+                chain.sample(Vec3::new(0.08, 0.01 * side, -0.1));
+            }
+        }
+        let fit = chain.fit();
+        assert_eq!(fit.record(Necklace as u32), [0, 70, 464, 3]);
+        assert_eq!(fit.record(Earrings as u32), [0, 0, 0, 2]);
     }
 
     #[test]
     fn necklace_gravity_follows_chest_pitch_and_releases_without_overshooting() {
+        use std::f32::consts::FRAC_PI_2;
         for hz in [30, 60, 120] {
             let mut site = Site::default();
             let mut sample = |angle: f32, gain| {
                 let q = Quat::from_rotation_y(angle.to_radians());
                 let m = necklace(&mut site, Vec3::ZERO, q * -Vec3::Z, q * Vec3::X, gain, 1.0 / hz as f32);
-                assert!((0.0..=0.032).contains(&m[3][3]));
-                m[3][3]
+                assert!((0.0..=FRAC_PI_2).contains(&m[3][3]));
+                assert!((0.0..=1.0).contains(&m[2][3]));
+                // Effective swing for a necklace modelled at an incline.
+                (m[3][3] - 0.32 * m[2][3]).max(0.0)
             };
             for angle in [-90.0, -45.0, 0.0, 25.0] {
                 assert_eq!(sample(angle, 1.0), 0.0);
             }
             let first = sample(90.0, 1.0);
-            assert!(first > 0.0 && first < 0.002);
+            assert!(first > 0.0 && first < 0.13);
+            let swing = FRAC_PI_2 - 0.32;
             for _ in 0..hz {
-                sample(90.0, 1.0);
+                assert!(sample(90.0, 1.0) <= swing + 1e-5);
             }
-            assert!((sample(90.0, 1.0) - 0.030).abs() < 0.0001);
-            assert!((sample(90.0, 0.5) - 0.015).abs() < 0.0001);
+            assert!((sample(90.0, 1.0) - swing).abs() < 0.0001);
+            assert!((sample(90.0, 0.5) - 0.5 * swing).abs() < 0.0001);
             assert_eq!(sample(90.0, 0.0), 0.0);
             let release = sample(0.0, 1.0);
-            assert!(release > 0.025 && release < 0.030);
+            assert!(release > swing * 0.9 && release < swing);
             for _ in 0..hz {
                 sample(0.0, 1.0);
             }
-            assert!(sample(0.0, 1.0) < 0.0001);
+            assert!(sample(0.0, 1.0) < 0.00001);
+            for _ in 0..hz {
+                sample(45.0, 1.0);
+            }
+            assert!((0.12..0.25).contains(&sample(45.0, 1.0)));
         }
     }
 

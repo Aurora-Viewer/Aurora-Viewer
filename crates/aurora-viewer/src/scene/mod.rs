@@ -536,6 +536,8 @@ pub struct ObjGpu {
     /// Root-name exception used for the current set of skin bindings.
     pub named_pelvic: bool,
     jewelry: JewelryKind,
+    /// Extra visibility margin for a chain that swings beyond its authored bounds.
+    necklace_sweep_cm: u8,
     /// Skeleton bound to the face records (changes on attachment / flag updates).
     pub skeleton_owner: Option<Uuid>,
     /// Rigged: where its blended faces come among those of its skeleton
@@ -694,6 +696,13 @@ impl ObjGpu {
         if self.is_avatar { Some(idx) } else { self.owner_avatar }
     }
 
+    /// Only expand the drawing bounds. Picking, sorting, texture sizing
+    /// and motion damping keep their normal object dimensions.
+    fn draw_sphere(&self) -> (Vec3, f32) {
+        let (center, radius) = self.sphere();
+        (center, radius + f32::from(self.necklace_sweep_cm) * 0.01)
+    }
+
     /// Entry of the GPU object table.
     fn cull_object(&self, idx: usize) -> CullObject {
         if self.faces.is_empty() {
@@ -704,15 +713,18 @@ impl ObjGpu {
                 ..CullObject::NONE
             };
         }
-        let (c, r) = self.sphere();
+        let (c, r) = self.draw_sphere();
         // on the GPU, a worn object's sphere follows its anchor, and a
         // rigged mesh's is posed from its joint boxes (else its skeleton's)
         let (sphere, anchor) = match (self.anchor, self.posed) {
             (Some(a), Some(p)) => (p.rest, a.matrix + 1),
-            (Some(a), None) => (self.local_center.extend(self.radius).to_array(), a.matrix + 1),
+            (Some(a), None) => (self.local_center.extend(r).to_array(), a.matrix + 1),
             (None, _) => ([c.x, c.y, c.z, r], 0),
         };
-        let posed = self.posed.filter(|p| anchor != 0 && p.count > 0);
+        // Joint boxes precede the necklace rotation. For a rigged
+        // pendant use the existing wearer sphere, as for a mesh whose
+        // boxes are still pending, so a separate jewel cannot disappear.
+        let posed = self.posed.filter(|p| anchor != 0 && p.count > 0 && self.necklace_sweep_cm == 0);
         let avatar = self.avatar(idx);
         let mut fl = object_flags::ACTIVE;
         for (on, bit) in [
@@ -840,7 +852,7 @@ fn object_visibility(
     if avatar.is_some_and(loading) {
         return None;
     }
-    let (sc, sr) = g.sphere();
+    let (sc, sr) = g.draw_sphere();
     let d = (sc - ctx.view.eye).length();
     if d - sr > ctx.draw_distance && !g.is_avatar {
         return None;
@@ -5176,9 +5188,9 @@ impl Scene {
             .then(|| Self::attachment_root(world, idx))
             .flatten();
         g.jewelry = root.map_or(JewelryKind::None, |r| r.jewelry);
-        let earring_fit = root
-            .filter(|r| r.jewelry == JewelryKind::Earrings)
-            .and_then(|r| self.skeletons.get(&wearer?.0)?.earring_fits.get(&r.idx).copied())
+        let jewelry_fit = root
+            .filter(|r| matches!(r.jewelry, JewelryKind::Earrings | JewelryKind::Necklace))
+            .and_then(|r| self.skeletons.get(&wearer?.0)?.jewelry_fits.get(&r.idx).copied())
             .unwrap_or_default();
         let accessory_tag = if g.named_pelvic {
             1
@@ -5190,6 +5202,10 @@ impl Scene {
             jewelry::draw_tag(g.jewelry, root.object.attachment_point(), skin.as_deref(), &geom.joint_bounds)
         } else {
             0
+        };
+        g.necklace_sweep_cm = match jewelry_fit {
+            jewelry::Fit::Necklace { sweep_cm, .. } if accessory_tag == JewelryKind::Necklace as u32 => sweep_cm,
+            _ => 0,
         };
         let hud_zoom = if g.hud { world.hud_scale(idx) } else { 1.0 };
         let selected_faces = self.picked_faces(idx);
@@ -5457,7 +5473,7 @@ impl Scene {
             }
             // The tag belongs to the worn instance. Fitted seams keep
             // their normal body response, including on shared meshes.
-            rec.hair = earring_fit.record(accessory_tag);
+            rec.hair = jewelry_fit.record(accessory_tag);
             // texture animation: written once, evaluated by the vertex shaders
             let pbr = rec.flags[0] & flags::PBR != 0;
             if plant.is_none()
@@ -8080,7 +8096,7 @@ impl Scene {
         let mut signature = std::collections::hash_map::DefaultHasher::new();
         let seated = world.objects.get(owner_idx).is_some_and(|o| o.is_avatar() && o.parent_id != 0);
         let mut jewelry = [false; 3];
-        let mut ear_links = Vec::new();
+        let mut jewelry_links = Vec::new();
         let avatar = world.objects.get(owner_idx).is_some_and(Object::is_avatar);
         let request_names = avatar
             && self.body_physics.jewelry.iter().any(|s| *s > 0.0)
@@ -8098,8 +8114,8 @@ impl Scene {
                 if kind != JewelryKind::None {
                     jewelry[kind as usize - 2] = true;
                 }
-                if let Some(r) = root.filter(|_| kind == JewelryKind::Earrings) {
-                    ear_links.push((i, r.idx));
+                if let Some(r) = root.filter(|_| matches!(kind, JewelryKind::Earrings | JewelryKind::Necklace)) {
+                    jewelry_links.push((i, r.idx, kind));
                     // Refit when an unrigged link is moved or resized, or a
                     // prim which was pending acquires its actual geometry.
                     o.state.hash(&mut signature);
@@ -8228,11 +8244,11 @@ impl Scene {
             (overrides.pelvis_fixup(), 0.0)
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
-        let earring_fits = self.fit_earrings(world, &base, &ear_links);
-        for (i, root) in ear_links {
-            let old = self.skeletons.get(&owner).and_then(|s| s.earring_fits.get(&root));
-            if old != earring_fits.get(&root)
-                && self.gpu.get(i).is_some_and(|g| g.jewelry == JewelryKind::Earrings)
+        let jewelry_fits = self.fit_jewelry(world, &base, &jewelry_links);
+        for (i, root, kind) in jewelry_links {
+            let old = self.skeletons.get(&owner).and_then(|s| s.jewelry_fits.get(&root));
+            if old != jewelry_fits.get(&root)
+                && self.gpu.get(i).is_some_and(|g| g.jewelry == kind)
                 && let Some(o) = world.objects.get(i)
             {
                 self.attachment_rebind.push((i, o.full_id));
@@ -8651,7 +8667,7 @@ impl Scene {
             owner,
             AvatarSkeleton {
                 jewelry,
-                earring_fits,
+                jewelry_fits,
                 at: now,
                 appearance_gen: generation,
                 signature,
@@ -9170,8 +9186,8 @@ impl PhysicsJob {
 struct AvatarSkeleton {
     /// Earrings, necklaces and bracelets present in the worn linksets.
     jewelry: [bool; 3],
-    /// One pair of fitted pins shared by every link of each earring set.
-    earring_fits: FastMap<usize, jewelry::EarringFit>,
+    /// One neutral fit per worn linkset, shared by all its pieces.
+    jewelry_fits: FastMap<usize, jewelry::Fit>,
     signature: u64,
     at: Instant,
     appearance_gen: u64,
@@ -10714,7 +10730,9 @@ mod tests {
         );
         let now = Instant::now();
         let height = |scene: &Scene| {
-            let [left, right] = scene.skeletons[&owner].earring_fits[&root].pins;
+            let jewelry::Fit::Earrings { pins: [left, right], .. } = scene.skeletons[&owner].jewelry_fits[&root] else {
+                panic!("missing fitted pins");
+            };
             assert_eq!(right, 0);
             ((left >> 20) as i32) - 512
         };
@@ -10723,6 +10741,88 @@ mod tests {
         world.objects.get_mut(root).unwrap().position.z -= 0.04;
         scene.skeleton_of(&world, owner, avatar, now);
         assert!((height(&scene) - 70).abs() < 3);
+    }
+
+    #[test]
+    fn necklace_draw_bounds_keep_a_separate_pendant_visible_during_its_swing() {
+        let mut g = ObjGpu {
+            faces: vec![test_face(Pass::Opaque, false)],
+            anchor: Some(anchors::AnchorRef {
+                wearer: 1,
+                slot: 39,
+                matrix: 1,
+            }),
+            radius: 0.05,
+            necklace_sweep_cm: 30,
+            ..Default::default()
+        };
+        assert_eq!(g.sphere().1, 0.05);
+        assert!((g.draw_sphere().1 - 0.35).abs() < 1e-6);
+        assert_eq!(g.cull_object(2).sphere[3], g.draw_sphere().1);
+
+        g.posed = Some(anchors::Posed {
+            boxes: 0,
+            count: 1,
+            binds: 0,
+            rest: [0.0, 0.0, 0.0, 2.5],
+        });
+        let worn = g.cull_object(2);
+        assert_eq!(worn.sphere[3], 2.5);
+        assert_eq!(worn.flags & object_flags::POSED, 0);
+        g.necklace_sweep_cm = 0;
+        assert_ne!(g.cull_object(2).flags & object_flags::POSED, 0);
+        assert_eq!(g.draw_sphere(), g.sphere());
+    }
+
+    #[test]
+    fn necklace_links_share_one_fit_and_refit_when_edited() {
+        let (mut world, [avatar, root, child]) = posed_attachment();
+        let mut scene = Scene::new(Default::default(), world.avatar_lib.clone());
+        let owner = world.objects.get(avatar).unwrap().full_id;
+        scene.gpu.resize_with(child.max(root) + 1, ObjGpu::default);
+        for (i, point) in [(root, [0.070, 0.0, -0.040]), (child, [0.150, 0.0, -0.200])] {
+            let o = world.objects.get_mut(i).unwrap();
+            if i == root {
+                o.jewelry = JewelryKind::Necklace;
+                o.state = 39u8.rotate_left(4);
+            }
+            o.position = Vec3::ZERO;
+            o.scale = Vec3::ONE;
+            o.rotation = Quat::IDENTITY;
+            let key = GeomKey::Mesh {
+                id: Uuid::from_u128(17000 + i as u128),
+                lod: 3,
+                alt: 0,
+            };
+            scene.gpu[i].geom = Some(key);
+            scene.gpu[i].jewelry = JewelryKind::Necklace;
+            let p = Vec3::from_array(point);
+            scene.geom_insert(
+                key,
+                GeomState::Ready(Arc::new(GpuGeom {
+                    faces: Vec::new(),
+                    min: p - Vec3::splat(0.001),
+                    max: p + Vec3::splat(0.001),
+                    joint_bounds: Vec::new(),
+                    pick_faces: vec![Some(picking::PickFace::new(
+                        vec![point, (p + Vec3::Y * 0.001).to_array(), (p - Vec3::Y * 0.001).to_array()],
+                        vec![],
+                        vec![0, 1, 2],
+                    ))],
+                })),
+            );
+        }
+        let now = Instant::now();
+        let fit = |scene: &Scene| scene.skeletons[&owner].jewelry_fits[&root].record(3);
+        scene.skeleton_of(&world, owner, avatar, now);
+        assert_eq!(fit(&scene), [0, 70, 464, 3]);
+        world.objects.get_mut(child).unwrap().position.x -= 0.08;
+        scene.attachment_rebind.clear();
+        scene.skeleton_of(&world, owner, avatar, now);
+        assert_eq!(fit(&scene), [0, 70, 0, 3]);
+        for i in [root, child] {
+            assert!(scene.attachment_rebind.iter().any(|&(idx, _)| idx == i));
+        }
     }
 
     #[test]
