@@ -4107,7 +4107,7 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
             let portal_aa = max(length(abs(dx) + abs(dy)) * 2.0 * PORTAL_SURFACE_SCALE, 0.001);
             let surface = portal_surface(rec, in.uv, portal_aa);
             light = apply_fog(surface.color * frame.sky_cloud_pd2.w, in.world_pos) * surface.alpha;
-        } else if (m.color.a >= 0.005 || glare_possible(rec)) {
+        } else if (m.color.a >= 0.005 || rec.emissive.w > 0.0) {
             in_blend_shade = true;
             let c = shade_material(in, m).color;
             in_blend_shade = false;
