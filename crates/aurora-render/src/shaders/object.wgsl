@@ -4085,7 +4085,8 @@ fn fs_blend_once(in: VsOut, @builtin(front_facing) front: bool) -> BlendOnce {
         }
         light = blend_finite(light);
         let cover = clamp(f32(a8) / 255.0, 0.0, 1.0);
-        let z_w = clamp(max(cover, 0.01) * exp(clamp((8.0 - in.view_depth) * 2.5, -8.0, 8.0)), 1e-3, 3e3);
+        let d_norm = max(in.view_depth, 0.0) / 12.0;
+        let z_w = select(0.0, cover / (1.0 + d_norm * d_norm * d_norm), cover > 0.0);
         out.haze = vec4<f32>(min(light * z_w, vec3<f32>(HDR_MAX)), cover * z_w);
         out.range = vec4<f32>(select(0.0, glow, glow8 != 0u), 0.0, 0.0, cover);
         return out;
