@@ -36,6 +36,7 @@ fn jewelry_pose(ident: vec4<u32>, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32
     let keep = JewelryPose(p, vec3<f32>(0.0));
     let kind = tag & 15u;
     var site = left;
+    var hoop_mm = (tag >> 8u) & 255u;
     var arm = p.xyz - (left[0].xyz - eye);
     if (kind != 3u) {
         // A known side wins even when the hands cross. A single mesh can
@@ -47,6 +48,7 @@ fn jewelry_pose(ident: vec4<u32>, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32
         }
         if ((tag & 32u) != 0u || ((tag & 16u) == 0u && dot(other, other) < dot(arm, arm))) {
             site = right;
+            hoop_mm = (tag >> 16u) & 255u;
             arm = other;
         }
     }
@@ -56,9 +58,9 @@ fn jewelry_pose(ident: vec4<u32>, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32
     var q = vec3<f32>(0.0);
     var slide = vec3<f32>(0.0);
     if (kind == 2u) {
-        // Lock the post. Blend into the slower pendulum along the drop,
-        // then rotate the lever so its length is preserved even at full swing.
-        let drop = dot(arm, site[1].xyz);
+        // Use the same pendulums and fitted pin. For a hoop every point
+        // takes the lower rim's angle so the entire ring rotates rigidly.
+        let drop = select(dot(arm, site[1].xyz), f32(hoop_mm) * 0.001, hoop_mm != 0u);
         let weight = smoothstep(0.002, 0.014, drop);
         q = mix(site[2].xyz, site[3].xyz, smoothstep(0.015, 0.085, drop)) * weight;
     } else if (kind == 3u) {
@@ -68,6 +70,14 @@ fn jewelry_pose(ident: vec4<u32>, p: vec4<f32>, eye: vec3<f32>, left: mat4x4<f32
         let radius = length(arm - site[1].xyz * drop);
         let radial = 0.5 * smoothstep(0.065, 0.155, radius) * smoothstep(-0.040, 0.035, drop);
         slide = site[2].xyz * max(radial, smoothstep(0.005, 0.120, drop));
+        // The collar and rear chain stay against the neck. The front
+        // curves outward, reaching a single displacement at the pendant.
+        // Shorten the projected length slightly as the chain lifts.
+        if (site[3].w > 0.0) {
+            let front = smoothstep(0.005, 0.070, dot(arm, site[3].xyz));
+            let gap = site[3].w * front * smoothstep(0.012, 0.160, drop);
+            slide += site[3].xyz * gap - site[1].xyz * (gap * gap / 0.320);
+        }
     } else {
         // One rigid transform for all links on the same wrist.
         q = site[3].xyz;

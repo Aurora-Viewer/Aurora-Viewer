@@ -43,6 +43,21 @@ pub(super) fn draw_tag(kind: JewelryKind, point: u8, skin: Option<&SkinInfo>, bo
     kind as u32 | side
 }
 
+/// A single linkset can contain both sides, with different sizes or styles.
+/// Hoops use one swing angle for the entire ring, sampled at its lower rim.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct EarringFit {
+    pub(super) pins: [u32; 2],
+    hoop_mm: [u8; 2],
+}
+
+impl EarringFit {
+    pub(super) fn record(self, tag: u32) -> [u32; 4] {
+        let [left, right] = self.hoop_mm.map(u32::from);
+        [0, self.pins[0], self.pins[1], tag | (left << 8) | (right << 16)]
+    }
+}
+
 /// Estimate the post from the upper few millimetres of a whole worn
 /// linkset in the neutral head frame. High pierced ears and differently
 /// sized heads need not coincide with the viewer's standard ear points.
@@ -51,6 +66,9 @@ struct Post {
     top: Option<f32>,
     sum: Vec3,
     weight: f32,
+    shape: Vec<Vec3>,
+    seen: usize,
+    skip: u32,
 }
 
 impl Post {
@@ -60,6 +78,19 @@ impl Post {
         if !p.is_finite() || !(0.018..=0.40).contains(&p.y.abs()) || p.x.abs() > 0.32 || p.z.abs() > 0.42 {
             return;
         }
+        // Keep a bounded sample across all visible faces of the linkset.
+        // Include the lower rim before rejecting low points for the pin.
+        if self.shape.len() == 512 {
+            for i in 0..256 {
+                self.shape[i] = self.shape[2 * i];
+            }
+            self.shape.truncate(256);
+            self.skip += 1;
+        }
+        if self.seen.is_multiple_of(1 << self.skip) {
+            self.shape.push(p);
+        }
+        self.seen += 1;
         let top = self.top.unwrap_or(p.z);
         if p.z < top - 0.012 {
             return;
@@ -73,6 +104,60 @@ impl Post {
         let w = ((p.z - top).min(0.0) * 500.0).exp();
         self.sum += p * w;
         self.weight += w;
+    }
+
+    /// Look for a thin annulus in the earring's own plane. Two distant
+    /// points estimate a diameter. The widest direction perpendicular
+    /// to it gives the second axis, even for tilted or side-on rings.
+    /// Leave chains, drops and uncertain shapes on the flexible path.
+    fn hoop_mm(&self) -> u8 {
+        if self.shape.len() < 12 || self.weight < 0.5 {
+            return 0;
+        }
+        let farthest = |from: Vec3| {
+            self.shape
+                .iter()
+                .copied()
+                .max_by(|a, b| a.distance_squared(from).total_cmp(&b.distance_squared(from)))
+                .unwrap_or(from)
+        };
+        let a = farthest(self.shape[0]);
+        let b = farthest(a);
+        let center = (a + b) * 0.5;
+        let radius = center.distance(a);
+        if radius < 0.005 {
+            return 0;
+        }
+        let u = (a - center) / radius;
+        let v = self
+            .shape
+            .iter()
+            .map(|p| (*p - center).reject_from_normalized(u))
+            .max_by(|a, b| a.length_squared().total_cmp(&b.length_squared()))
+            .unwrap_or_default();
+        if v.length() < 0.72 * radius {
+            return 0;
+        }
+        let v = v.normalize();
+        let normal = u.cross(v);
+        let mut sectors = 0u32;
+        let mut rim = 0;
+        let mut bottom = center.z;
+        for &point in &self.shape {
+            let p = (point - center) / radius;
+            let x = p.dot(u);
+            let y = p.dot(v);
+            if p.dot(normal).abs() <= 0.30 && (0.55 * 0.55..=1.15 * 1.15).contains(&(x * x + y * y)) {
+                let turn = y.atan2(x) / std::f32::consts::TAU + 0.5;
+                sectors |= 1 << ((turn * 12.0) as u32 % 12);
+                bottom = bottom.min(point.z);
+                rim += 1;
+            }
+        }
+        if sectors.count_ones() < 10 || rim * 4 < self.shape.len() * 3 {
+            return 0;
+        }
+        ((self.sum.z / self.weight - bottom) * 1000.0).round().clamp(1.0, 255.0) as u8
     }
 
     /// Signed millimetres in the head frame, relative to the standard
@@ -99,7 +184,7 @@ fn ear_site(matrices: impl Fn(&str) -> Option<Mat4>, head: Mat4, left: bool) -> 
 impl Scene {
     /// Only on a skeleton cache miss. Use the same bind or attachment
     /// frame as the draw, with no mesh scans in the per-frame spring step.
-    pub(super) fn fit_earrings(&self, world: &World, base: &SkeletonBase, links: &[(usize, usize)]) -> FastMap<usize, [u32; 2]> {
+    pub(super) fn fit_earrings(&self, world: &World, base: &SkeletonBase, links: &[(usize, usize)]) -> FastMap<usize, EarringFit> {
         let rig = &self.avatar_lib.rig;
         let mut posts: FastMap<usize, [Post; 2]> = FastMap::default();
         if links.is_empty() || !rig.names.contains_key("mHead") {
@@ -178,7 +263,11 @@ impl Scene {
         }
         posts
             .into_iter()
-            .map(|(root, pair)| (root, [pair[0].pack(standard[0]), pair[1].pack(standard[1])]))
+            .map(|(root, pair)| {
+                let pins = [pair[0].pack(standard[0]), pair[1].pack(standard[1])];
+                let hoop_mm = std::array::from_fn(|i| if pins[i] == 0 { 0 } else { pair[i].hoop_mm() });
+                (root, EarringFit { pins, hoop_mm })
+            })
             .collect()
     }
 }
@@ -277,13 +366,18 @@ fn earring(site: &mut Site, pivot: Vec3, down: Vec3, gain: f32, dt: f32) -> Matr
 fn necklace(site: &mut Site, pivot: Vec3, down: Vec3, forward: Vec3, gain: f32, dt: f32) -> Matrix {
     let (acc, drift) = site.drive(pivot + down * 0.13 + forward * 0.09, dt);
     let side = forward.cross(down).normalize_or_zero();
-    // Stay tangent to the chest. The only normal component is a tiny
-    // outward lift, so inertia cannot drive a fitted chain into the body.
+    // Preserve the walking response, including its small outward lift.
     let pull = -acc * 0.0024 - drift * 0.050;
     let target = Vec3::new(pull.dot(side), pull.dot(down) * 0.50, pull.dot(forward) * 0.35);
     let lag = site.primary.step(limit(target, 0.013), 15.0, 0.54, dt);
     let slide = side * lag.x.clamp(-0.012, 0.012) + down * lag.y.clamp(-0.005, 0.005) + forward * lag.z.clamp(0.0, 0.0035);
-    frame(pivot, down, vector(slide * gain), [0.0; 4])
+    // Gravity pulls a loose chain away from a downward-facing chest.
+    // Use a separate damped distance so the pull follows the current
+    // chest normal even while turning and never lags into the body.
+    let tilt = (-2.0 * forward.z - 1.0).clamp(0.0, 1.0);
+    let target_gap = 0.030 * tilt * tilt * (3.0 - 2.0 * tilt);
+    let gap = site.secondary.step(Vec3::X * target_gap, 11.0, 0.78, dt).x.clamp(0.0, 0.032);
+    frame(pivot, down, vector(slide * gain), forward.extend(gap * gain).to_array())
 }
 
 fn bracelet(site: &mut Site, pivot: Vec3, axis: Vec3, radial: Vec3, gain: f32, dt: f32) -> Matrix {
@@ -411,6 +505,75 @@ mod tests {
         assert_eq!(tag(6, Some(&skin), &bounds[1..]), 4 | 16);
         assert_eq!(tag(5, Some(&skin), &bounds), 4);
         assert_eq!(draw_tag(None, 5, Some(&skin), &bounds), 0);
+    }
+
+    #[test]
+    fn hoop_fit_uses_the_lower_rim_on_each_side_and_skips_flexible_drops() {
+        let mut left = Post::default();
+        let mut right = Post::default();
+        let mut drop = Post::default();
+        let mut arc = Post::default();
+        for i in 0..192 {
+            let t = std::f32::consts::TAU * i as f32 / 192.0;
+            let p = Vec3::new(t.sin(), 0.0, t.cos());
+            let center = Vec3::new(0.01, 0.105, 0.018);
+            for j in 0..12 {
+                let angle = std::f32::consts::TAU * j as f32 / 12.0;
+                let tube = p * (0.030 + 0.0025 * angle.cos()) + Vec3::Y * (0.0025 * angle.sin());
+                left.sample(center + Quat::from_rotation_z(1.22) * tube);
+            }
+            right.sample(-center + Quat::from_rotation_x(0.30) * p * 0.020);
+            drop.sample(center + p * Vec3::new(0.004, 0.0, 0.045));
+            if i < 110 {
+                arc.sample(center + p * 0.030);
+            }
+        }
+        let heights = [left.hoop_mm(), right.hoop_mm()];
+        assert!((58..=66).contains(&heights[0]), "{heights:?}");
+        assert!((34..=40).contains(&heights[1]), "{heights:?}");
+        assert!(left.shape.len() <= 512);
+        assert_eq!(drop.hoop_mm(), 0);
+        assert_eq!(arc.hoop_mm(), 0);
+        let fit = EarringFit {
+            pins: [7, 8],
+            hoop_mm: heights,
+        };
+        let record = fit.record(Earrings as u32);
+        assert_eq!(record[..3], [0, 7, 8]);
+        assert_eq!(record[3] & 255, Earrings as u32);
+        assert_eq!((record[3] >> 8) as u8, heights[0]);
+        assert_eq!((record[3] >> 16) as u8, heights[1]);
+        assert_eq!(EarringFit::default().record(32 | 4), [0, 0, 0, 36]);
+    }
+
+    #[test]
+    fn necklace_gravity_follows_chest_pitch_and_releases_without_overshooting() {
+        for hz in [30, 60, 120] {
+            let mut site = Site::default();
+            let mut sample = |angle: f32, gain| {
+                let q = Quat::from_rotation_y(angle.to_radians());
+                let m = necklace(&mut site, Vec3::ZERO, q * -Vec3::Z, q * Vec3::X, gain, 1.0 / hz as f32);
+                assert!((0.0..=0.032).contains(&m[3][3]));
+                m[3][3]
+            };
+            for angle in [-90.0, -45.0, 0.0, 25.0] {
+                assert_eq!(sample(angle, 1.0), 0.0);
+            }
+            let first = sample(90.0, 1.0);
+            assert!(first > 0.0 && first < 0.002);
+            for _ in 0..hz {
+                sample(90.0, 1.0);
+            }
+            assert!((sample(90.0, 1.0) - 0.030).abs() < 0.0001);
+            assert!((sample(90.0, 0.5) - 0.015).abs() < 0.0001);
+            assert_eq!(sample(90.0, 0.0), 0.0);
+            let release = sample(0.0, 1.0);
+            assert!(release > 0.025 && release < 0.030);
+            for _ in 0..hz {
+                sample(0.0, 1.0);
+            }
+            assert!(sample(0.0, 1.0) < 0.0001);
+        }
     }
 
     #[test]

@@ -5176,9 +5176,9 @@ impl Scene {
             .then(|| Self::attachment_root(world, idx))
             .flatten();
         g.jewelry = root.map_or(JewelryKind::None, |r| r.jewelry);
-        let pins = root
+        let earring_fit = root
             .filter(|r| r.jewelry == JewelryKind::Earrings)
-            .and_then(|r| self.skeletons.get(&wearer?.0)?.earring_pins.get(&r.idx).copied())
+            .and_then(|r| self.skeletons.get(&wearer?.0)?.earring_fits.get(&r.idx).copied())
             .unwrap_or_default();
         let accessory_tag = if g.named_pelvic {
             1
@@ -5457,7 +5457,7 @@ impl Scene {
             }
             // The tag belongs to the worn instance. Fitted seams keep
             // their normal body response, including on shared meshes.
-            rec.hair = [0, pins[0], pins[1], accessory_tag];
+            rec.hair = earring_fit.record(accessory_tag);
             // texture animation: written once, evaluated by the vertex shaders
             let pbr = rec.flags[0] & flags::PBR != 0;
             if plant.is_none()
@@ -8228,10 +8228,10 @@ impl Scene {
             (overrides.pelvis_fixup(), 0.0)
         };
         let base = Arc::new(anim::SkeletonBase { local_pos, scale });
-        let earring_pins = self.fit_earrings(world, &base, &ear_links);
+        let earring_fits = self.fit_earrings(world, &base, &ear_links);
         for (i, root) in ear_links {
-            let old = self.skeletons.get(&owner).and_then(|s| s.earring_pins.get(&root));
-            if old != earring_pins.get(&root)
+            let old = self.skeletons.get(&owner).and_then(|s| s.earring_fits.get(&root));
+            if old != earring_fits.get(&root)
                 && self.gpu.get(i).is_some_and(|g| g.jewelry == JewelryKind::Earrings)
                 && let Some(o) = world.objects.get(i)
             {
@@ -8651,7 +8651,7 @@ impl Scene {
             owner,
             AvatarSkeleton {
                 jewelry,
-                earring_pins,
+                earring_fits,
                 at: now,
                 appearance_gen: generation,
                 signature,
@@ -9171,7 +9171,7 @@ struct AvatarSkeleton {
     /// Earrings, necklaces and bracelets present in the worn linksets.
     jewelry: [bool; 3],
     /// One pair of fitted pins shared by every link of each earring set.
-    earring_pins: FastMap<usize, [u32; 2]>,
+    earring_fits: FastMap<usize, jewelry::EarringFit>,
     signature: u64,
     at: Instant,
     appearance_gen: u64,
@@ -10714,7 +10714,7 @@ mod tests {
         );
         let now = Instant::now();
         let height = |scene: &Scene| {
-            let [left, right] = scene.skeletons[&owner].earring_pins[&root];
+            let [left, right] = scene.skeletons[&owner].earring_fits[&root].pins;
             assert_eq!(right, 0);
             ((left >> 20) as i32) - 512
         };
