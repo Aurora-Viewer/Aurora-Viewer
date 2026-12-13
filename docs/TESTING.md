@@ -18547,6 +18547,18 @@ parts, against the scene without weather. `--scenes` picks some,
     that made the textures' bind group again (`w_rebuilds`), the buffers
     made larger (`w_grown_mb`: geometry and draw records, the new buffers
     whole) and the interface's own textures written (`w_ui_tex_kb`);
+  - the costliest named steps of the main thread, **ms a frame**,
+    longest first, at most 16 and from 0.01 ms (`steps:`, `-` when
+    none): the windows' calls named in `slow step` lines, and the
+    pieces of `u_tags` (`tags_before`: the interface's start, the
+    voice and the look-at marks; `tags_bubbles`, `tags_names`,
+    `tags_markers`: contact markers and the beacon, `tags_hover`,
+    `tags_hud`) and of `u_bars` (`bars_places`: favourites and
+    landmarks, `bars_status`, `bars_toolbar`, `bars_items`,
+    `bars_draw`: the top and bottom bars, `bars_sides`,
+    `bars_floating`: the floating blocks and the conversations'
+    thumbnails, `bars_after`: the windows' room, the edits' history
+    and the bars' actions);
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
 
