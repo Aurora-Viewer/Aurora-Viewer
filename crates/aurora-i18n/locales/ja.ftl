@@ -400,6 +400,11 @@ area-search-empty = これらのフィルタに一致するオブジェクトは
 area-search-sit = 座る
 area-search-filter-mine = 自分のオブジェクトを絞り込む
 area-search-clear-selection = 選択をクリア
+area-search-export-csv = ＣＳＶにエクスポート…
+area-search-export-title = 選択したオブジェクトをエクスポート
+area-search-csv-file = ＣＳＶファイル
+area-search-col-distance-metres = 距離（ｍ）
+area-search-col-uuid = ＵＵＩＤ
 
 toolbar-command-debug-settings = デバッグ設定
 toolbar-command-statistics = 統計

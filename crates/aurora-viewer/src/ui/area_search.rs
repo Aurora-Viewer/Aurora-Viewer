@@ -22,6 +22,7 @@
 //! FSPanelAreaSearchList::onContextMenuItemClick / onContextMenuItemEnable.
 
 mod chart;
+mod export;
 mod list;
 pub(crate) mod model;
 mod selection;
@@ -154,6 +155,9 @@ pub enum Action {
     Buy(Uuid),
     /// "Filter My Objects": the owner field set to our name.
     FilterMine,
+    /// "Export to CSV": the selected rows as a CSV file (`export::csv`), for
+    /// the app to write where the user picks.
+    Export(String),
     /// The profile of an owner or a creator, or of the group that owns.
     Profile(Uuid),
     Group(Uuid),
@@ -636,6 +640,9 @@ impl AreaSearchUi {
         if menu::item(ui, p, "filter-filled", aurora_i18n::tr!("area-search-filter-mine")) {
             action = Some(Action::FilterMine);
         }
+        if menu::item_if(ui, p, "file-export", aurora_i18n::tr!("area-search-export-csv"), any) {
+            action = Some(Action::Export(self.export_csv()));
+        }
         menu::separator(ui, p);
         if menu::item(ui, p, "select-all", aurora_i18n::tr!("common-select-all")) {
             let all = self.table.visible.iter().map(|i| self.table.rows[*i].id).collect();
@@ -645,6 +652,28 @@ impl AreaSearchUi {
             self.selection.clear();
         }
         action
+    }
+}
+
+impl AreaSearchUi {
+    /// The selected rows in the order the list shows them, then those a
+    /// filter hides now (a selection outlives a change of filters).
+    fn export_csv(&self) -> String {
+        let selected: HashSet<Uuid> = self.selection.ids.iter().copied().collect();
+        let shown: HashSet<usize> = self.table.visible.iter().copied().collect();
+        let rows: Vec<&Row> = self
+            .table
+            .visible
+            .iter()
+            .map(|i| &self.table.rows[*i])
+            .chain(
+                (0..self.table.rows.len())
+                    .filter(|i| !shown.contains(i))
+                    .map(|i| &self.table.rows[i]),
+            )
+            .filter(|r| selected.contains(&r.id))
+            .collect();
+        export::csv(&rows)
     }
 }
 

@@ -555,6 +555,7 @@ impl App {
                 self.area_search_ui.table.filters.owner = name;
                 self.area_search_ui.reveal_search();
             }
+            Action::Export(text) => export_csv(text),
         }
     }
 
@@ -831,6 +832,30 @@ fn for_build(
         .into_iter()
         .filter(|p| !p.full || !area_reads.contains(&p.object_id) || existing.contains_key(&p.object_id) || used.contains(&p.object_id))
         .collect()
+}
+
+/// Asks where to save the CSV of "Export to CSV", then writes it, on a
+/// thread of its own: the dialog would stop the frames while it is open.
+fn export_csv(text: String) {
+    let date = crate::snapshot::local_stamp();
+    let name = format!("area-search-{}.csv", date.get(..10).unwrap_or(&date));
+    let spawned = std::thread::Builder::new().name("aurora-area-search-export".into()).spawn(move || {
+        let Some(path) = rfd::FileDialog::new()
+            .set_title(aurora_i18n::tr!("area-search-export-title"))
+            .set_file_name(name)
+            .add_filter(aurora_i18n::tr!("area-search-csv-file"), &["csv"])
+            .save_file()
+        else {
+            return;
+        };
+        match crate::atomic_file::write(&path, text.as_bytes()) {
+            Ok(()) => log::info!("area search: exported to {}", path.display()),
+            Err(e) => log::warn!("area search: cannot write {} ({e})", path.display()),
+        }
+    });
+    if let Err(e) = spawned {
+        log::warn!("area search: cannot open the export dialog: {e}");
+    }
 }
 
 #[cfg(test)]
