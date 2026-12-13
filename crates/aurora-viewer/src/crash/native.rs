@@ -302,10 +302,10 @@ mod platform {
             let rsp = self.context.Rsp;
             // SAFETY: the contract of `new`: the stack is mapped and
             // unchanged. Its top is read only where `next` checked it lies
-            // inside the stack region when it gave the frame; from a return
-            // address, a frame register is unwound from only once
+            // inside the stack region when it gave the frame; a frame
+            // register the unwind will read is unwound from only once
             // `frame_bases_inside` checked it lies there too; and the unwind
-            // calls read the loaded images' unwind tables.
+            // calls read the loaded images' unwind tables and code.
             unsafe {
                 let mut base = 0u64;
                 let entry = if self.from_fault && self.count == 1 {
@@ -318,7 +318,7 @@ mod platform {
                     self.context.Rip = std::ptr::read_unaligned(self.context.Rsp as *const u64);
                     self.context.Rsp += 8;
                 } else {
-                    if at_a_return_address(self.from_fault, self.count) && !self.frame_bases_inside(base, entry) {
+                    if !self.frame_bases_inside(base, entry) {
                         return false;
                     }
                     let (mut data, mut frame) = (std::ptr::null_mut(), 0u64);
@@ -343,28 +343,58 @@ mod platform {
         /// from `Rsp`, which is all `next` checked: `RtlVirtualUnwind`
         /// reads there. Each `UNWIND_INFO` of the entry's chain is looked
         /// at, since the register can be set in the prolog of the function
-        /// a chained entry continues. Only valid at a return address
-        /// (`at_a_return_address`): there the function is past its prolog
-        /// and not in an epilog, so the register is set.
+        /// a chained entry continues. Only the registers the unwind reads
+        /// from `Rip` are checked: inside the function's own prolog, its
+        /// register only once the instruction that sets it ran
+        /// (`sets_the_frame_register`); in the tail of an epilog, none
+        /// (`in_an_epilog_tail`). There the register can still hold the
+        /// caller's value: a thread sampled anywhere, or a function that
+        /// calls `__chkstk` in its prolog.
         ///
         /// # Safety
-        /// `entry` is what `RtlLookupFunctionEntry` returned for the image
-        /// at `base`: its unwind data lies in that image.
+        /// `entry` is what `RtlLookupFunctionEntry` returned for `Rip` in
+        /// the image at `base`: its unwind data and its code lie in that
+        /// image.
         unsafe fn frame_bases_inside(&self, base: u64, entry: *const IMAGE_RUNTIME_FUNCTION_ENTRY) -> bool {
             const UNW_FLAG_CHAININFO: u8 = 0x4;
             // SAFETY: the contract above.
-            let mut info = base + u64::from(unsafe { (*entry).Anonymous.UnwindData });
+            let (begin, end, unwind) = unsafe { ((*entry).BeginAddress, (*entry).EndAddress, (*entry).Anonymous.UnwindData) };
+            let rip = self.context.Rip;
+            let Some(offset) = rip.checked_sub(base + u64::from(begin)) else {
+                return true;
+            };
+            let mut info = base + u64::from(unwind);
+            // SAFETY: the entry's `UNWIND_INFO`, in the image, as
+            // `RtlVirtualUnwind` reads it: version and flags, prolog size,
+            // code count, frame register and offset, then the codes.
+            let [_, prolog, count, _] = unsafe { std::ptr::read_unaligned(info as *const [u8; 4]) };
+            let in_prolog = offset < u64::from(prolog);
+            if !in_prolog && count > 0 {
+                let length = usize::try_from((base + u64::from(end)).saturating_sub(rip)).unwrap_or(0);
+                // SAFETY: the function's code from `Rip` to its end, in the
+                // image, which `RtlVirtualUnwind` reads for an epilog too.
+                if super::in_an_epilog_tail(unsafe { std::slice::from_raw_parts(rip as *const u8, length) }, offset) {
+                    return true;
+                }
+            }
+            // SAFETY: as above; the codes follow the four header bytes.
+            let mut read = !in_prolog
+                || super::sets_the_frame_register(
+                    unsafe { std::slice::from_raw_parts((info + 4) as *const u8, 2 * usize::from(count)) },
+                    offset,
+                );
             // A chain longer than this is no compiler's: stop reading it.
             for _ in 0..32 {
-                // SAFETY: an `UNWIND_INFO` of the image, as `RtlVirtualUnwind`
-                // reads it: version and flags, prolog size, code count, frame
-                // register and offset, then the codes.
+                // SAFETY: an `UNWIND_INFO` of the image, as above.
                 let [flags, _, codes, frame] = unsafe { std::ptr::read_unaligned(info as *const [u8; 4]) };
-                if let Some(at) = frame_base(frame, &*self.context)
+                if read
+                    && let Some(at) = frame_base(frame, &*self.context)
                     && !(at >= self.bottom && at.checked_add(8).is_some_and(|end| end <= self.top))
                 {
                     return false;
                 }
+                // The codes of the entries a chain continues are all undone.
+                read = true;
                 if (flags >> 3) & UNW_FLAG_CHAININFO == 0 {
                     return true;
                 }
@@ -402,18 +432,6 @@ mod platform {
             self.count += 1;
             Some(address)
         }
-    }
-
-    /// Whether the frame the walk leaves next stands at a return address:
-    /// every frame but the first of a thread's sample, whose registers can
-    /// stand anywhere in a function. In a prolog or an epilog its frame
-    /// register can still hold the caller's value, which `RtlVirtualUnwind`
-    /// does not use there; the thread was running, not faulting, so its
-    /// registers are its own. The fault's walk leaves its first frame
-    /// through the top of the stack, and checks every later one.
-    #[cfg(target_arch = "x86_64")]
-    fn at_a_return_address(from_fault: bool, count: usize) -> bool {
-        from_fault || count > 1
     }
 
     /// Where the chained entry of an `UNWIND_INFO` with `codes` unwind codes
@@ -999,14 +1017,6 @@ mod platform {
 
         #[cfg(target_arch = "x86_64")]
         #[test]
-        fn only_a_sample_s_first_frame_may_stand_outside_a_return_address() {
-            assert!(!at_a_return_address(false, 1));
-            assert!(at_a_return_address(false, 2));
-            assert!(at_a_return_address(true, 2));
-        }
-
-        #[cfg(target_arch = "x86_64")]
-        #[test]
         fn the_chained_entry_follows_the_codes_padded_to_an_even_count() {
             assert_eq!(chained_entry_offset(0), 4);
             assert_eq!(chained_entry_offset(1), 8);
@@ -1449,6 +1459,87 @@ fn ends_a_call(bytes: [u8; 7]) -> bool {
         })
 }
 
+/// Whether the x64 unwind of a function, from `offset` bytes into its
+/// prolog, already undoes the instruction that set its frame register:
+/// whether `codes`, the unwind codes of its `UNWIND_INFO` (two bytes each,
+/// last instruction first), hold a `UWOP_SET_FPREG` whose code offset (the
+/// end of that instruction) is at or before `offset`. Only such codes are
+/// applied inside a prolog. Before it, the register can still hold the
+/// caller's value, which the unwind does not use. The slot count of each
+/// code is the unwinder's.
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn sets_the_frame_register(codes: &[u8], offset: u64) -> bool {
+    let mut slots = codes.as_chunks::<2>().0.iter();
+    while let Some(&[at, op]) = slots.next() {
+        let more = match (op & 0x0f, op >> 4) {
+            (3, _) => return u64::from(at) <= offset,
+            (1, 0) | (4 | 6 | 8, _) => 1,
+            (1, _) | (5 | 9, _) => 2,
+            _ => 0,
+        };
+        if more > 0 {
+            slots.nth(more - 1);
+        }
+    }
+    false
+}
+
+/// Whether `code`, a function's bytes from the address a frame stands at
+/// to its end, `before` bytes into it, is the tail of an x64 epilog: an
+/// `add rsp`, then pops, then a return or a jump out of the function, or
+/// any later part of that. The unwind then runs that tail from `rsp`,
+/// which reads no frame register. An epilog that starts with
+/// `lea rsp, [register + offset]` reads its frame register there, so it
+/// is no tail. The instructions are those the unwinder takes for an
+/// epilog.
+#[cfg(any(all(windows, target_arch = "x86_64"), test))]
+fn in_an_epilog_tail(code: &[u8], before: u64) -> bool {
+    let byte = |at: usize| code.get(at).copied();
+    let mut at = 0;
+    if let (Some(rex @ 0x48..=0x4F), Some(opcode)) = (byte(0), byte(1)) {
+        match opcode {
+            0x81 | 0x83 if rex == 0x48 && byte(2) == Some(0xC4) => at = if opcode == 0x81 { 7 } else { 4 },
+            0x81 | 0x83 | 0x8D => return false,
+            _ => {}
+        }
+    }
+    loop {
+        let rex = byte(at).filter(|prefix| prefix & 0xF0 == 0x40);
+        if rex.is_some() {
+            at += 1;
+        }
+        let Some(opcode) = byte(at) else {
+            return false;
+        };
+        // A jump ends the epilog only when it leaves the function.
+        let here = at;
+        let leaves = |length: usize, distance: i64| {
+            let to = i64::try_from(here + length).unwrap_or(i64::MAX).saturating_add(distance);
+            to < -i64::try_from(before).unwrap_or(i64::MAX) || to >= i64::try_from(code.len()).unwrap_or(i64::MAX)
+        };
+        return match opcode {
+            0x58..=0x5F => {
+                at += 1;
+                continue;
+            }
+            0xC2 | 0xC3 => true,
+            0xF3 => rex.is_none() && byte(at + 1) == Some(0xC3),
+            0xE9 => code
+                .get(at + 1..at + 5)
+                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                .is_some_and(|bytes| leaves(5, i64::from(i32::from_le_bytes(bytes)))),
+            0xEB => byte(at + 1).is_some_and(|distance| leaves(2, i64::from(distance as i8))),
+            0xFF => match (rex, byte(at + 1)) {
+                (Some(prefix), _) if prefix != 0x48 => false,
+                (_, Some(0x25)) => true,
+                (Some(_), Some(modrm)) => (modrm >> 3) & 7 == 4,
+                _ => false,
+            },
+            _ => false,
+        };
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Stat, parse_stat};
@@ -1468,6 +1559,67 @@ mod tests {
         assert!(parse_stat(&format!("4242 (x) Z{}", &tail[1..])).is_some_and(|stat| stat.zombie));
         assert_eq!(parse_stat("4242 (aurora-viewer) S 1 2"), None);
         assert_eq!(parse_stat(""), None);
+    }
+
+    #[test]
+    fn a_prolog_reads_its_frame_register_once_the_instruction_setting_it_ran() {
+        use super::sets_the_frame_register;
+        // A test build's function: push rbp (ends at 0x01), mov eax and
+        // call __chkstk (0x0B), sub rsp, rax (0x0E), lea rbp, [rsp+0x80]
+        // (0x16), then two movaps of xmm7 and xmm6 (0x1D, 0x24). Its codes,
+        // last first: SAVE_XMM128 xmm6, SAVE_XMM128 xmm7, SET_FPREG,
+        // ALLOC_LARGE (OpInfo 0), PUSH_NONVOL rbp, as its UNWIND_INFO holds them.
+        let codes = [
+            0x24, 0x68, 0x82, 0x01, 0x1D, 0x78, 0x83, 0x01, 0x16, 0x03, 0x0E, 0x01, 0x08, 0x03, 0x01, 0x50,
+        ];
+        // The return address of the __chkstk call: rbp is the caller's.
+        assert!(!sets_the_frame_register(&codes, 0x0B));
+        assert!(!sets_the_frame_register(&codes, 0x15));
+        assert!(sets_the_frame_register(&codes, 0x16));
+        assert!(sets_the_frame_register(&codes, 0x1D));
+        // ALLOC_LARGE with OpInfo 1 takes three slots, SAVE_NONVOL_FAR
+        // three: a size or an offset that reads as a SET_FPREG is no code.
+        let large = [0x10, 0x11, 0x05, 0x03, 0x00, 0x00, 0x0C, 0x03];
+        assert!(!sets_the_frame_register(&large, 0x08));
+        assert!(sets_the_frame_register(&large, 0x0C));
+        assert!(!sets_the_frame_register(&[0x08, 0x35, 0x05, 0x03, 0x00, 0x00], 0x20));
+        assert!(!sets_the_frame_register(&[], 0x20));
+    }
+
+    #[test]
+    fn an_epilog_tail_is_told_from_the_body_and_from_an_epilog_on_its_frame_register() {
+        use super::in_an_epilog_tail;
+        // The same function's epilog: add rsp, 0x1840; pop rbp; ret.
+        let epilog = [0x48, 0x81, 0xC4, 0x40, 0x18, 0x00, 0x00, 0x5D, 0xC3];
+        assert!(in_an_epilog_tail(&epilog, 0x1FA));
+        assert!(in_an_epilog_tail(&epilog[7..], 0x201));
+        assert!(in_an_epilog_tail(&epilog[8..], 0x202));
+        // Before it, the body: movaps xmm7, [rbp+0x17b0].
+        assert!(!in_an_epilog_tail(
+            &[0x0F, 0x28, 0xBD, 0xB0, 0x17, 0x00, 0x00, 0x48, 0x81, 0xC4],
+            0x1F3
+        ));
+        // lea rsp, [rbp+0x10] reads rbp: no tail. Past it, the pops are.
+        let framed = [0x48, 0x8D, 0x65, 0x10, 0x41, 0x5E, 0x5D, 0xC3];
+        assert!(!in_an_epilog_tail(&framed, 0x40));
+        assert!(in_an_epilog_tail(&framed[4..], 0x44));
+        // add rsp, 8; ret 8 and rep ret.
+        assert!(in_an_epilog_tail(&[0x48, 0x83, 0xC4, 0x08, 0xC2, 0x08, 0x00], 0x40));
+        assert!(in_an_epilog_tail(&[0x5B, 0xF3, 0xC3], 0x40));
+        // A jump ends one only when it leaves the function.
+        assert!(in_an_epilog_tail(&[0x5B, 0xE9, 0x00, 0x10, 0x00, 0x00, 0x90], 0x40));
+        assert!(!in_an_epilog_tail(&[0x5B, 0xE9, 0x01, 0x00, 0x00, 0x00, 0x90, 0x90], 0x40));
+        assert!(!in_an_epilog_tail(&[0x5B, 0xEB, 0xC0, 0x90], 0x40));
+        assert!(in_an_epilog_tail(&[0x5B, 0xEB, 0xBC, 0x90], 0x40));
+        assert!(in_an_epilog_tail(&[0x5B, 0xFF, 0x25, 0, 0, 0, 0], 0x40));
+        assert!(in_an_epilog_tail(&[0x48, 0xFF, 0xE0], 0x40));
+        assert!(!in_an_epilog_tail(&[0xFF, 0xE0], 0x40));
+        // add with another register, or with REX.B, is no epilog.
+        assert!(!in_an_epilog_tail(&[0x48, 0x81, 0xC3, 0x40, 0x18, 0x00, 0x00, 0xC3], 0x40));
+        assert!(!in_an_epilog_tail(&[0x49, 0x83, 0xC4, 0x08, 0xC3], 0x40));
+        // Cut short at the function's end.
+        assert!(!in_an_epilog_tail(&[0x48, 0x81, 0xC4, 0x40], 0x40));
+        assert!(!in_an_epilog_tail(&[], 0x40));
     }
 
     #[test]
