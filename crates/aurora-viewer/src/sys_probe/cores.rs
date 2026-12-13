@@ -1,45 +1,58 @@
 //! Hybrid processors (performance and efficiency cores, as on Intel's
 //! processors since the 12th generation): which kind of core a thread runs
-//! on, and whether the background pools are asked to stay on the
-//! efficiency cores.
+//! on, and which cores the background pools are asked to use.
 //!
 //! The general walk of 2026-12-13 (an i9-14900K: 8 performance cores with
 //! two threads each, 16 efficiency cores) found almost every slow frame at
 //! KB while the background pools decoded (`aurora-jobs` at 400 to 1,200 %
-//! of a core) and none while they rested. In those frames every lap of the
-//! main thread took two to three times its usual time, none of it off the
-//! processor. Either the main thread then ran on an efficiency core, or it
-//! shared its performance core with a decode on that core's other thread.
+//! of a core) and none while they rested. The next reading showed the main
+//! thread on the performance cores all along, every lap of it 15 to 30 %
+//! longer while the pools decoded: a decode on the other thread of its
+//! core.
 //!
 //! - The frame profile notes the kind of core each lap of the main thread
 //!   ended on ([`on_efficient_core`]: `cores:` in the summary, `e_laps:` in
-//!   a `slow frame` line).
-//! - AURORA_BACKGROUND_QOS=eco puts the threads of the `aurora-jobs` and
-//!   `aurora-j2k` pools on EcoQoS (`SetThreadInformation`,
-//!   `ThreadPowerThrottling`). Windows 11 then runs them on the
-//!   efficiency cores first, leaving the performance cores to the frame's
-//!   threads. `alt` does so two seconds in three (`xmode=old` the third).
-//!   EcoQoS also lowers their clock: a decode took two to three times
-//!   longer at KB. `ecores` keeps them on the efficiency cores at full
-//!   clock instead (`SetThreadSelectedCpuSets`), to compare.
+//!   a `slow frame` line), and with `reserve` whether it was a reserved one
+//!   ([`on_reserved_core`]: `main_r=`, and `off_r:` in a `slow frame` line).
+//! - AURORA_BACKGROUND_QOS asks the threads of the `aurora-jobs` and
+//!   `aurora-j2k` pools for other cores:
+//!   - `eco`: EcoQoS (`SetThreadInformation`, `ThreadPowerThrottling`);
+//!     Windows 11 runs them on the efficiency cores first, and lowers their
+//!     clock. At KB the frames of 15 ms or more while loading went from 6.1
+//!     to 0.13 %, but a large arrival in the streaming demo loaded in 5.9 s
+//!     instead of 4.3;
+//!   - `ecores`: the efficiency cores only, at full clock (CPU sets,
+//!     `SetThreadSelectedCpuSets`): loaded in 5.9 s as well;
+//!   - `reserve`: every core but two performance cores, which the pools
+//!     leave to the frame's threads (CPU sets);
+//!   - `alt` and `reserve-alt`: `eco` or `reserve` two seconds in three,
+//!     the system's choice the third (`xmode=old`).
 //!
-//! Windows only: elsewhere a thread's core kind is not read and the pools
-//! keep their threads as they are.
+//! Windows only: elsewhere a thread's core is not read and the pools keep
+//! their threads as they are.
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-/// AURORA_BACKGROUND_QOS: what the background pools are asked.
+/// AURORA_BACKGROUND_QOS: the cores the background pools are asked to use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BackgroundQos {
     /// As the system decides (the default).
     Default,
-    /// EcoQoS: the efficiency cores first.
+    /// EcoQoS: the efficiency cores first, at a lower clock.
     Eco,
     /// EcoQoS two seconds in three, the system's choice the third.
     Alternate,
     /// The efficiency cores only, at their full clock (CPU sets).
     ECores,
+    /// Every core but [`RESERVED_CORES`] performance cores (CPU sets).
+    Reserve,
+    /// `Reserve` two seconds in three, the system's choice the third.
+    ReserveAlternate,
 }
+
+/// Performance cores the pools leave to the frame's threads with `reserve`:
+/// the main thread and the render thread, a whole core each.
+pub const RESERVED_CORES: usize = 2;
 
 impl BackgroundQos {
     pub fn parse(value: Option<&str>) -> Self {
@@ -47,6 +60,8 @@ impl BackgroundQos {
             Some("eco" | "1" | "on") => BackgroundQos::Eco,
             Some("alt") => BackgroundQos::Alternate,
             Some("ecores" | "e-cores") => BackgroundQos::ECores,
+            Some("reserve") => BackgroundQos::Reserve,
+            Some("reserve-alt") => BackgroundQos::ReserveAlternate,
             _ => BackgroundQos::Default,
         }
     }
@@ -55,25 +70,35 @@ impl BackgroundQos {
         static MODE: std::sync::OnceLock<BackgroundQos> = std::sync::OnceLock::new();
         *MODE.get_or_init(|| Self::parse(std::env::var("AURORA_BACKGROUND_QOS").ok().as_deref()))
     }
+
+    /// Changed second after second, for a comparison (`xmode=`).
+    pub fn alternates(self) -> bool {
+        matches!(self, BackgroundQos::Alternate | BackgroundQos::ReserveAlternate)
+    }
+
+    /// Cores kept for the frame's threads.
+    pub fn reserves(self) -> bool {
+        matches!(self, BackgroundQos::Reserve | BackgroundQos::ReserveAlternate)
+    }
 }
 
 const UNSET: u8 = u8::MAX;
 
-/// EcoQoS asked of the background threads (0 or 1), or [`UNSET`] for what
-/// AURORA_BACKGROUND_QOS starts with.
-static ECO: AtomicU8 = AtomicU8::new(UNSET);
+/// Whether the mode is applied to the background threads now (0 or 1), or
+/// [`UNSET`] for what AURORA_BACKGROUND_QOS starts with.
+static APPLIED: AtomicU8 = AtomicU8::new(UNSET);
 
 #[cfg_attr(not(windows), allow(dead_code))]
-fn eco_wanted() -> bool {
-    match ECO.load(Ordering::Relaxed) {
+fn applied() -> bool {
+    match APPLIED.load(Ordering::Relaxed) {
         UNSET => BackgroundQos::from_env() != BackgroundQos::Default,
         v => v == 1,
     }
 }
 
 /// Start of a background pool's thread (`aurora-jobs`, `aurora-j2k`): kept
-/// to have its quality of service set, and given the one asked now.
-/// Nothing when AURORA_BACKGROUND_QOS is not set.
+/// to have its cores set, and given those asked now. Nothing when
+/// AURORA_BACKGROUND_QOS is not set.
 pub fn register_background_thread() {
     if BackgroundQos::from_env() == BackgroundQos::Default {
         return;
@@ -82,13 +107,14 @@ pub fn register_background_thread() {
     win::register();
 }
 
-/// Ask the background threads for EcoQoS, or the system's choice.
-pub fn set_background_eco(eco: bool) {
-    if ECO.swap(u8::from(eco), Ordering::Relaxed) == u8::from(eco) {
+/// Apply AURORA_BACKGROUND_QOS's mode to the background threads, or give
+/// them back to the system's choice (the alternating modes).
+pub fn set_background_mode(on: bool) {
+    if APPLIED.swap(u8::from(on), Ordering::Relaxed) == u8::from(on) {
         return;
     }
     #[cfg(windows)]
-    win::apply_all(eco);
+    win::apply_all(on);
 }
 
 /// Whether the calling thread runs on an efficiency core now; `None` when
@@ -104,18 +130,39 @@ pub fn on_efficient_core() -> Option<bool> {
     }
 }
 
-/// The efficiency flag of each logical processor, by processor group and
-/// number in the group, from `(group, number, efficiency class)`; `None`
-/// when every processor has the same class (not hybrid). Windows gives the
-/// efficiency cores the lower class.
-#[cfg_attr(not(windows), allow(dead_code))]
-fn efficiency_table(processors: &[(u16, u8, u8)]) -> Option<Vec<Vec<bool>>> {
-    let best = processors.iter().map(|p| p.2).max()?;
-    if processors.iter().all(|p| p.2 == best) {
-        return None;
+/// Whether the calling thread runs on a core kept from the pools; `None`
+/// unless AURORA_BACKGROUND_QOS reserves cores.
+pub fn on_reserved_core() -> Option<bool> {
+    #[cfg(windows)]
+    {
+        win::on_reserved_core()
     }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// A logical processor, as Windows' CPU sets describe it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(not(windows), allow(dead_code))]
+struct Processor {
+    group: u16,
+    /// Its number in the group.
+    number: u8,
+    /// Its core, in the group: the core's two threads share it.
+    core: u8,
+    /// Efficiency class: the efficiency cores have the lower one.
+    class: u8,
+    /// Its CPU set id.
+    id: u32,
+}
+
+/// A flag per logical processor, by group and number in the group.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn table_of(flags: impl Iterator<Item = (u16, u8, bool)>) -> Vec<Vec<bool>> {
     let mut table: Vec<Vec<bool>> = Vec::new();
-    for &(group, number, class) in processors {
+    for (group, number, flag) in flags {
         let (group, number) = (usize::from(group), usize::from(number));
         if table.len() <= group {
             table.resize(group + 1, Vec::new());
@@ -124,14 +171,44 @@ fn efficiency_table(processors: &[(u16, u8, u8)]) -> Option<Vec<Vec<bool>>> {
         if row.len() <= number {
             row.resize(number + 1, false);
         }
-        row[number] = class < best;
+        row[number] = flag;
     }
-    Some(table)
+    table
+}
+
+/// Which logical processors are on efficiency cores; `None` when every
+/// processor has the same class (not hybrid).
+#[cfg_attr(not(windows), allow(dead_code))]
+fn efficiency_table(processors: &[Processor]) -> Option<Vec<Vec<bool>>> {
+    let best = processors.iter().map(|p| p.class).max()?;
+    if processors.iter().all(|p| p.class == best) {
+        return None;
+    }
+    Some(table_of(processors.iter().map(|p| (p.group, p.number, p.class < best))))
+}
+
+/// The logical processors of `cores` performance cores, the last ones (the
+/// first core takes most of the system's interrupts); `None` when the
+/// processor has fewer than `cores` + 4 cores, too few to give some away.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn reserved_processors(processors: &[Processor], cores: usize) -> Option<Vec<Processor>> {
+    let best = processors.iter().map(|p| p.class).max()?;
+    let mut all: Vec<(u16, u8)> = processors.iter().map(|p| (p.group, p.core)).collect();
+    all.sort_unstable();
+    all.dedup();
+    if all.len() < cores + 4 {
+        return None;
+    }
+    let mut fast: Vec<(u16, u8)> = processors.iter().filter(|p| p.class == best).map(|p| (p.group, p.core)).collect();
+    fast.sort_unstable();
+    fast.dedup();
+    let kept = &fast[fast.len().saturating_sub(cores)..];
+    Some(processors.iter().filter(|p| kept.contains(&(p.group, p.core))).copied().collect())
 }
 
 #[cfg(windows)]
 mod win {
-    use super::{eco_wanted, efficiency_table};
+    use super::{BackgroundQos, Processor, RESERVED_CORES, applied, efficiency_table, reserved_processors, table_of};
     use std::sync::{Mutex, OnceLock, PoisonError};
     use windows_sys::Win32::Foundation::HANDLE;
 
@@ -147,50 +224,46 @@ mod win {
         // only reads integers, and its null result is checked.
         let handle = unsafe { OpenThread(THREAD_SET_INFORMATION | THREAD_SET_LIMITED_INFORMATION, 0, GetCurrentThreadId()) };
         if handle.is_null() {
-            log::warn!("background quality of service: this thread could not be opened");
+            log::warn!("background cores: this thread could not be opened");
             return;
         }
         let mut threads = THREADS.lock().unwrap_or_else(PoisonError::into_inner);
-        // (under the lock: a change of the asked QoS then reaches it too)
-        set(handle, eco_wanted());
+        // (under the lock: a change of mode then reaches it too)
+        set(handle, applied());
         if threads.is_empty() {
-            log::info!(
-                "background quality of service: {:?} (AURORA_BACKGROUND_QOS)",
-                super::BackgroundQos::from_env()
-            );
+            log::info!("background cores: {:?} (AURORA_BACKGROUND_QOS)", BackgroundQos::from_env());
         }
         threads.push(handle as usize);
     }
 
-    pub fn apply_all(eco: bool) {
+    pub fn apply_all(on: bool) {
         let threads = THREADS.lock().unwrap_or_else(PoisonError::into_inner);
         for &handle in threads.iter() {
-            set(handle as HANDLE, eco);
+            set(handle as HANDLE, on);
         }
     }
 
-    /// The efficiency cores for the thread (EcoQoS, or their CPU sets with
-    /// AURORA_BACKGROUND_QOS=ecores), or back to the system's choice.
-    fn set(handle: HANDLE, eco: bool) {
-        if super::BackgroundQos::from_env() == super::BackgroundQos::ECores {
-            set_cpu_sets(handle, eco);
-        } else {
-            set_power_throttling(handle, eco);
+    /// The mode's cores for the thread, or back to the system's choice.
+    fn set(handle: HANDLE, on: bool) {
+        match BackgroundQos::from_env() {
+            BackgroundQos::ECores => set_cpu_sets(handle, on.then(efficient_ids)),
+            BackgroundQos::Reserve | BackgroundQos::ReserveAlternate => set_cpu_sets(handle, on.then(pool_ids)),
+            _ => set_power_throttling(handle, on),
         }
     }
 
-    /// The thread runs on the efficiency cores only (their CPU set ids), or
-    /// on any core again.
-    fn set_cpu_sets(handle: HANDLE, efficient: bool) {
+    /// The thread runs on those CPU sets only, or on any core again (`None`).
+    /// Nothing when there are no such CPU sets (a processor that cannot
+    /// spare them).
+    fn set_cpu_sets(handle: HANDLE, ids: Option<&'static [u32]>) {
         use windows_sys::Win32::System::Threading::SetThreadSelectedCpuSets;
-        let ids = efficient_ids();
-        if ids.is_empty() {
+        if efficient_ids().is_empty() && pool_ids().is_empty() {
             return;
         }
-        let (ptr, len) = if efficient {
-            (ids.as_ptr(), ids.len() as u32)
-        } else {
-            (std::ptr::null(), 0)
+        let (ptr, len) = match ids {
+            Some([]) => return,
+            Some(ids) => (ids.as_ptr(), ids.len() as u32),
+            None => (std::ptr::null(), 0),
         };
         // SAFETY: the handle was opened with THREAD_SET_LIMITED_INFORMATION
         // and is never closed; the ids live in a static, `len` of them.
@@ -212,15 +285,46 @@ mod win {
         static IDS: OnceLock<Vec<u32>> = OnceLock::new();
         IDS.get_or_init(|| {
             let processors = processors();
-            let Some(best) = processors.iter().map(|p| p.2).max() else {
-                return Vec::new();
-            };
-            let ids: Vec<u32> = processors.iter().filter(|p| p.2 < best).map(|p| p.3).collect();
-            log::info!(
-                "background cores: {} efficiency processors kept for the background pools",
-                ids.len()
-            );
+            let table = efficiency_table(processors);
+            let ids: Vec<u32> = processors
+                .iter()
+                .filter(|p| table.as_ref().is_some_and(|t| t[usize::from(p.group)][usize::from(p.number)]))
+                .map(|p| p.id)
+                .collect();
+            if BackgroundQos::from_env() == BackgroundQos::ECores {
+                log::info!("background cores: {} efficiency processors for the pools", ids.len());
+            }
             ids
+        })
+    }
+
+    /// The logical processors kept from the pools with `reserve`.
+    fn reserved() -> &'static Option<Vec<Processor>> {
+        static RESERVED: OnceLock<Option<Vec<Processor>>> = OnceLock::new();
+        RESERVED.get_or_init(|| {
+            if !BackgroundQos::from_env().reserves() {
+                return None;
+            }
+            let reserved = reserved_processors(processors(), RESERVED_CORES);
+            match &reserved {
+                Some(r) => log::info!(
+                    "background cores: {} processors of {RESERVED_CORES} performance cores kept for the frame, {} for the pools",
+                    r.len(),
+                    processors().len() - r.len()
+                ),
+                None => log::info!("background cores: too few cores to keep {RESERVED_CORES} for the frame"),
+            }
+            reserved
+        })
+    }
+
+    /// The CPU set ids the pools run on with `reserve`: every one but the
+    /// reserved processors'; none when nothing is reserved.
+    fn pool_ids() -> &'static [u32] {
+        static IDS: OnceLock<Vec<u32>> = OnceLock::new();
+        IDS.get_or_init(|| match reserved() {
+            Some(r) => processors().iter().filter(|p| !r.contains(p)).map(|p| p.id).collect(),
+            None => Vec::new(),
         })
     }
 
@@ -250,34 +354,49 @@ mod win {
             static WARNED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
             if !WARNED.swap(true, std::sync::atomic::Ordering::Relaxed) {
                 log::warn!(
-                    "background quality of service: SetThreadInformation refused ({})",
+                    "background cores: SetThreadInformation refused ({})",
                     std::io::Error::last_os_error()
                 );
             }
         }
     }
 
-    pub fn on_efficient_core() -> Option<bool> {
+    /// The calling thread's processor: its group and number.
+    fn current() -> (usize, usize) {
         use windows_sys::Win32::System::Kernel::PROCESSOR_NUMBER;
         use windows_sys::Win32::System::Threading::GetCurrentProcessorNumberEx;
-        let table = table().as_ref()?;
         let mut number = PROCESSOR_NUMBER::default();
         // SAFETY: the call only writes the processor number it is given.
         unsafe { GetCurrentProcessorNumberEx(&mut number) };
-        table
-            .get(usize::from(number.Group))
-            .and_then(|row| row.get(usize::from(number.Number)))
-            .copied()
+        (usize::from(number.Group), usize::from(number.Number))
     }
 
-    fn table() -> &'static Option<Vec<Vec<bool>>> {
+    fn lookup(table: &[Vec<bool>]) -> Option<bool> {
+        let (group, number) = current();
+        table.get(group).and_then(|row| row.get(number)).copied()
+    }
+
+    pub fn on_efficient_core() -> Option<bool> {
+        lookup(efficient_table().as_ref()?)
+    }
+
+    pub fn on_reserved_core() -> Option<bool> {
+        static TABLE: OnceLock<Option<Vec<Vec<bool>>>> = OnceLock::new();
+        let table = TABLE.get_or_init(|| {
+            let reserved = reserved().as_ref()?;
+            Some(table_of(processors().iter().map(|p| (p.group, p.number, reserved.contains(p)))))
+        });
+        lookup(table.as_ref()?)
+    }
+
+    fn efficient_table() -> &'static Option<Vec<Vec<bool>>> {
         static TABLE: OnceLock<Option<Vec<Vec<bool>>>> = OnceLock::new();
         TABLE.get_or_init(|| {
-            let processors: Vec<(u16, u8, u8)> = processors().iter().map(|p| (p.0, p.1, p.2)).collect();
-            let table = efficiency_table(&processors);
+            let processors = processors();
+            let table = efficiency_table(processors);
             let efficient = processors
                 .iter()
-                .filter(|p| table.as_ref().is_some_and(|t| t[usize::from(p.0)][usize::from(p.1)]))
+                .filter(|p| table.as_ref().is_some_and(|t| t[usize::from(p.group)][usize::from(p.number)]))
                 .count();
             log::info!(
                 "cpu cores: {} logical processors, {}",
@@ -295,9 +414,13 @@ mod win {
         })
     }
 
-    /// `(group, number, efficiency class, CPU set id)` of each logical
-    /// processor.
-    fn processors() -> Vec<(u16, u8, u8, u32)> {
+    /// Every logical processor, read once.
+    fn processors() -> &'static [Processor] {
+        static PROCESSORS: OnceLock<Vec<Processor>> = OnceLock::new();
+        PROCESSORS.get_or_init(read_processors)
+    }
+
+    fn read_processors() -> Vec<Processor> {
         use windows_sys::Win32::System::SystemInformation::{CpuSetInformation, GetSystemCpuSetInformation, SYSTEM_CPU_SET_INFORMATION};
         let mut length = 0u32;
         // SAFETY: with no buffer the call only writes the length it needs.
@@ -335,7 +458,13 @@ mod win {
                     let entry = bytes.add(at).cast::<SYSTEM_CPU_SET_INFORMATION>().read_unaligned();
                     entry.Anonymous.CpuSet
                 };
-                out.push((set.Group, set.LogicalProcessorIndex, set.EfficiencyClass, set.Id));
+                out.push(Processor {
+                    group: set.Group,
+                    number: set.LogicalProcessorIndex,
+                    core: set.CoreIndex,
+                    class: set.EfficiencyClass,
+                    id: set.Id,
+                });
             }
             at += size;
         }
@@ -347,6 +476,24 @@ mod win {
 mod tests {
     use super::*;
 
+    fn cpu(number: u8, core: u8, class: u8) -> Processor {
+        Processor {
+            group: 0,
+            number,
+            core,
+            class,
+            id: 256 + u32::from(number),
+        }
+    }
+
+    /// 4 performance cores with two threads each (class 1), then 4
+    /// efficiency cores (class 0).
+    fn hybrid() -> Vec<Processor> {
+        let mut p: Vec<Processor> = (0..8).map(|n| cpu(n, n / 2, 1)).collect();
+        p.extend((8..12).map(|n| cpu(n, n - 4, 0)));
+        p
+    }
+
     #[test]
     fn the_mode_is_the_systems_unless_asked() {
         assert_eq!(BackgroundQos::parse(None), BackgroundQos::Default);
@@ -354,21 +501,49 @@ mod tests {
         assert_eq!(BackgroundQos::parse(Some(" eco ")), BackgroundQos::Eco);
         assert_eq!(BackgroundQos::parse(Some("alt")), BackgroundQos::Alternate);
         assert_eq!(BackgroundQos::parse(Some("ecores")), BackgroundQos::ECores);
+        assert_eq!(BackgroundQos::parse(Some("reserve")), BackgroundQos::Reserve);
+        assert_eq!(BackgroundQos::parse(Some("reserve-alt")), BackgroundQos::ReserveAlternate);
+        assert!(BackgroundQos::ReserveAlternate.alternates() && BackgroundQos::ReserveAlternate.reserves());
+        assert!(!BackgroundQos::Eco.alternates() && !BackgroundQos::Eco.reserves());
     }
 
     #[test]
     fn the_efficiency_cores_are_those_of_the_lower_class() {
-        // two performance threads (class 1), then two efficiency cores (class 0)
-        let table = efficiency_table(&[(0, 0, 1), (0, 1, 1), (0, 2, 0), (0, 3, 0)]).expect("hybrid");
-        assert_eq!(table, vec![vec![false, false, true, true]]);
+        let table = efficiency_table(&hybrid()).expect("hybrid");
+        assert_eq!(table, vec![[vec![false; 8], vec![true; 4]].concat()]);
         // a second processor group
-        let table = efficiency_table(&[(0, 0, 1), (1, 1, 0)]).expect("hybrid");
+        let mut far = cpu(1, 9, 0);
+        far.group = 1;
+        let table = efficiency_table(&[cpu(0, 0, 1), far]).expect("hybrid");
         assert_eq!(table, vec![vec![false], vec![false, true]]);
     }
 
     #[test]
     fn a_processor_of_one_kind_is_not_hybrid() {
-        assert_eq!(efficiency_table(&[(0, 0, 0), (0, 1, 0)]), None);
+        assert_eq!(efficiency_table(&[cpu(0, 0, 0), cpu(1, 1, 0)]), None);
         assert_eq!(efficiency_table(&[]), None);
+    }
+
+    #[test]
+    fn the_last_performance_cores_are_kept_whole_for_the_frame() {
+        let reserved = reserved_processors(&hybrid(), 2).expect("enough cores");
+        // cores 2 and 3, both threads of each
+        let numbers: Vec<u8> = reserved.iter().map(|p| p.number).collect();
+        assert_eq!(numbers, [4, 5, 6, 7]);
+        // a processor of one kind keeps its last cores as well
+        let even: Vec<Processor> = (0..12).map(|n| cpu(n, n / 2, 0)).collect();
+        let numbers: Vec<u8> = reserved_processors(&even, 2)
+            .expect("enough cores")
+            .iter()
+            .map(|p| p.number)
+            .collect();
+        assert_eq!(numbers, [8, 9, 10, 11]);
+    }
+
+    #[test]
+    fn a_small_processor_keeps_every_core_for_the_pools() {
+        let small: Vec<Processor> = (0..10).map(|n| cpu(n, n / 2, 0)).collect();
+        assert_eq!(reserved_processors(&small, 2), None, "5 cores: 2 kept would leave 3");
+        assert_eq!(reserved_processors(&[], 2), None);
     }
 }
