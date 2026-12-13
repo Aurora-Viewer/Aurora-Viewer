@@ -595,6 +595,11 @@ pub struct FrameProfile {
     mark: &'static str,
     /// The frames that follow a click on the world (`click frames`).
     click: Option<ClickFrames>,
+    /// The last period's median frame (ms), what a `slow frame` is
+    /// measured against.
+    median: Option<f32>,
+    /// `slow frame` lines written this period.
+    slow_logged: u32,
 }
 
 /// AURORA_PROFILE: the frames from a click on the world to a few frames
@@ -637,6 +642,8 @@ impl FrameProfile {
             settings: String::new(),
             mark: "",
             click: None,
+            median: None,
+            slow_logged: 0,
         }
     }
 
@@ -770,6 +777,15 @@ impl FrameProfile {
                 log::info!("click frames: {}", c.frames.join(" | "));
                 self.click = None;
             }
+        }
+        let total: f32 = frame.iter().sum();
+        if self.enabled
+            && let Some(median) = self.median
+            && slow_frame_due(total, median, self.slow_logged)
+        {
+            self.slow_logged += 1;
+            let line = STEPS.with_borrow(|steps| slow_frame_text(&frame, &cycles, steps, median));
+            log::info!("slow frame: {line}");
         }
         let p = &mut self.period;
         p.frames += 1;
@@ -911,6 +927,8 @@ impl FrameProfile {
         self.started = Some(now);
         self.periods += 1;
         let mut p = std::mem::take(&mut self.period);
+        self.median = median(&p.frame_ms);
+        self.slow_logged = 0;
         self.averages = Some(Averages::of(&p, elapsed));
         if !self.enabled {
             return Some(String::new());
@@ -1019,13 +1037,65 @@ const SLOW_FACTOR: f32 = 1.5;
 
 /// Number of frames over [`SLOW_FACTOR`] times the median frame time.
 fn slow_frames(frames: &[f32]) -> usize {
-    if frames.is_empty() {
+    let Some(median) = median(frames) else {
         return 0;
+    };
+    frames.iter().filter(|&&f| f > median * SLOW_FACTOR).count()
+}
+
+/// The median frame time (ms), none without frames.
+fn median(frames: &[f32]) -> Option<f32> {
+    if frames.is_empty() {
+        return None;
     }
     let mut v = frames.to_vec();
     v.sort_by(f32::total_cmp);
-    let median = v[v.len() / 2];
-    frames.iter().filter(|&&f| f > median * SLOW_FACTOR).count()
+    Some(v[v.len() / 2])
+}
+
+/// A frame this many times the last period's median or slower gets a
+/// `slow frame` line of its own: the steps of that frame alone, which the
+/// summary's averages over the second thin out.
+const SLOW_FRAME_FACTOR: f32 = 2.0;
+
+/// At most this many `slow frame` lines a period (a loading burst).
+const SLOW_FRAMES_LOGGED: u32 = 4;
+
+fn slow_frame_due(total: f32, median: f32, logged: u32) -> bool {
+    logged < SLOW_FRAMES_LOGGED && median > 0.0 && total >= median * SLOW_FRAME_FACTOR
+}
+
+/// The `slow frame` line: the frame's time, its laps of 1 ms or more, the
+/// time they spent off the processor (a lock, a file, a core taken:
+/// `off_cpu:`), and the frame's own named steps from 0.1 ms, longest
+/// first.
+fn slow_frame_text(frame: &[f32; LAPS], cycles: &[u64; LAPS], steps: &[(&str, f32)], median: f32) -> String {
+    let mut line = format!("{:.1} ms, median {median:.1} | laps:", frame.iter().sum::<f32>());
+    for (lap, ms) in Lap::ALL.iter().zip(frame) {
+        if *ms >= 1.0 {
+            let _ = write!(line, " {}={ms:.1}", lap.key());
+        }
+    }
+    let mut off = String::new();
+    for ((lap, ms), c) in Lap::ALL.iter().zip(frame).zip(cycles) {
+        let waited = thread_cpu::waited_ms(*ms, *c);
+        if waited >= 1.0 {
+            let _ = write!(off, " {}={waited:.1}", lap.key());
+        }
+    }
+    if !off.is_empty() {
+        let _ = write!(line, " | off_cpu:{off}");
+    }
+    let mut top: Vec<(&str, f32)> = steps.iter().copied().filter(|(_, ms)| *ms >= 0.1).collect();
+    top.sort_by(|a, b| b.1.total_cmp(&a.1));
+    line.push_str(" | steps:");
+    if top.is_empty() {
+        line.push_str(" -");
+    }
+    for (name, ms) in top.into_iter().take(STEPS_SHOWN) {
+        let _ = write!(line, " {name}={ms:.1}");
+    }
+    line
 }
 
 /// The frame times of the period by whole millisecond, the empty ones left
@@ -1341,7 +1411,7 @@ fn profiling() -> bool {
 /// collecting them.
 static COLLECTING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-fn collecting() -> bool {
+pub fn collecting() -> bool {
     COLLECTING.load(std::sync::atomic::Ordering::Relaxed)
 }
 
@@ -1816,6 +1886,28 @@ mod tests {
         STEPS.with_borrow_mut(|steps| add_step(steps, "before", 1.0));
         let _profile = FrameProfile::new(true);
         assert!(STEPS.with_borrow(Vec::is_empty));
+    }
+
+    #[test]
+    fn a_slow_frame_is_twice_the_median_a_few_times_a_period() {
+        assert!(slow_frame_due(14.0, 7.0, 0));
+        assert!(!slow_frame_due(13.9, 7.0, 0));
+        assert!(!slow_frame_due(30.0, 7.0, SLOW_FRAMES_LOGGED));
+        assert!(!slow_frame_due(30.0, 0.0, 0));
+    }
+
+    #[test]
+    fn a_slow_frame_line_names_its_laps_and_its_steps_longest_first() {
+        let mut frame = [0.0; LAPS];
+        frame[Lap::Ui as usize] = 21.0;
+        frame[Lap::Between as usize] = 0.5;
+        let steps = [("options_count", 2.0), ("options_page", 17.5), ("tiny", 0.05)];
+        let line = slow_frame_text(&frame, &[u64::MAX; LAPS], &steps, 6.9);
+        assert!(line.starts_with("21.5 ms, median 6.9 | laps: "), "{line}");
+        assert!(line.contains(&format!(" {}=21.0", Lap::Ui.key())), "{line}");
+        assert!(!line.contains("off_cpu"), "no wait while the thread ran: {line}");
+        assert!(line.ends_with(" | steps: options_page=17.5 options_count=2.0"), "{line}");
+        assert!(slow_frame_text(&[0.0; LAPS], &[0; LAPS], &[], 1.0).ends_with(" | steps: -"));
     }
 
     #[test]

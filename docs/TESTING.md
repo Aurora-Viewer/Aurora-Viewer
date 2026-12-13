@@ -18573,9 +18573,23 @@ parts, against the scene without weather. `--scenes` picks some,
     left and right toolbars), `bars_chrome` and `bars_chat` (the
     islands' status and chat), `bars_floating` (the floating blocks
     and the conversations' thumbnails), `bars_after` (the windows'
-    room, the edits' history and the bars' actions);
+    room, the edits' history and the bars' actions); the environment
+    windows (`env_windows`) and the Preferences: `options_state`
+    (what the window reads from the viewer), `options_show` (the
+    window, its pieces apart: `options_count` (the modified-settings
+    count: every page after an input or a search, else one page at a
+    time), `options_sidebar`,
+    `options_page`, `options_footer`, `options_modals`) and
+    `options_after`;
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
     the path of the sync during that second.
+
+  A frame twice the last second's median or slower gets a `slow frame:`
+  line of its own, at most four a second: its time, its laps from 1 ms
+  (`laps:`), the time they spent off the processor (`off_cpu:`) and the
+  frame's own named steps from 0.1 ms, longest first (`steps:`), which
+  the summary's averages thin out. Opening the Preferences also writes
+  `preferences shown: page <name>`, the page that frame drew.
 
 ### Network
 
