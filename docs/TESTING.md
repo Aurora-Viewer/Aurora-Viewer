@@ -8082,6 +8082,7 @@ before (`amis`, `groupes`, `repere`, `historique`…) are still accepted.
 | `AURORA_DEMO_THUMBNAILS=bar\|top\|off` | The conversations' thumbnails beside the chat bar, at the top right or hidden, for the run (#1134) |
 | `AURORA_DEMO_THUMBNAILS_SCROLL=on\|off` | The thumbnails scroll with arrows and leave a screen-centred dock in place, or keep their "+N" slot and move it, for the run (#3552) |
 | `AURORA_DEMO_UNREAD_MARK=tick\|pulse\|glow` | How the Conversations column marks an unread conversation, for the run |
+| `AURORA_DEMO_UNREAD_OUT=one\|mixed\|several\|above\|both[:compact\|bubbles\|legacy\|narrow]` | Unread conversations scrolled out of the Conversations list, and the button at its edge that names or counts them |
 | `AURORA_DEMO_SNOOZE=<seconds>[,auto][,ask]` | Tess writes in the group chat every 6 s; its snooze lasts `<seconds>`; `auto` snoozes it at the 14th second, `ask` asks the duration first |
 | `AURORA_DEMO_CONFERENCE=1\|<seconds>` | A conference invitation every 20 s (or `<seconds>`), from a stranger then a friend in turn |
 | `AURORA_DEMO_CONV_SCROLL=up\|new` | The friend's conversation, long, shown from its top: no button with `up`; `new` with three messages come in and the button back to the latest messages (with `AURORA_DEMO_CONV`) |
@@ -10320,6 +10321,22 @@ failure. Grid validation and any paid upload are performed by the human.
   and falls on the same beat: a flash waits for the beat's next low.
   `AURORA_DEMO_OPTIONS=chat:unread-mark` opens Preferences on its row
   (shown in the Aurora and Compact styles only).
+- **`AURORA_DEMO_UNREAD_OUT=one|mixed|several|above|both[:compact|bubbles|legacy|narrow]`**:
+  sixteen residents have a conversation, all read, in a Conversations
+  window too low for its list (`ui/chat/out_of_view.rs`), in the Aurora
+  style or the one named; `narrow`: the rail of pictures. At frame 700
+  someone writes out of the list's view: capture at frame 780 with
+  `AURORA_FPS_LIMIT=60`. `one`: Kira Vale, named on a button at the
+  bottom edge with a picture and a down arrow. `mixed`: Kira and two
+  groups, "Kira Vale +2". `several`: three residents and a group, the
+  number of unread conversations (in the rail, and where the words do not
+  fit, the arrow and the number only). `above`: the list is at its end and
+  Theo Marsh writes near its top: the button is at the top edge. `both`:
+  the list is at its middle, Theo writes above, Amara Wells and a group
+  below: a button at each edge. A click
+  scrolls to the entry without opening it, and the button goes once it is
+  in sight; hovering it lists the names. While an entry is dragged there
+  is no button.
 - **`AURORA_DEMO_FLASH=1`**: from the 10th second, Tess writes to us every
   8 seconds ("Are you there? (n)"), while the Conversations window is
   open. With another conversation shown, her entry (the column in

@@ -83,6 +83,7 @@ mod members;
 pub mod moderation;
 mod object_row;
 mod offer_card;
+mod out_of_view;
 mod payment_card;
 mod popout;
 pub mod previews;
@@ -337,6 +338,9 @@ pub struct ChatUi {
     /// given every frame by the app.
     pub unread_mark: crate::settings::UnreadMark,
     flashes: flash::Flashes,
+    /// The unread conversations scrolled out of the list's view, and the
+    /// buttons that lead to them (`out_of_view.rs`).
+    out_of_view: out_of_view::OutOfView,
     /// The Conversations button's flash and the minimized bar's pulse,
     /// started by the app (Preferences › Chat).
     pub button_flash: flash::ButtonFlash,
@@ -4388,13 +4392,14 @@ fn list_entry(
 /// its column: with more conversations than fit, the wheel or the bar that
 /// shows at its right edge reaches the others. An entry asked into view
 /// (`scroll_to_me`) is there at once, the window may just have opened.
-fn scrolling_list<R>(ui: &mut egui::Ui, height: f32, entries: impl FnOnce(&mut egui::Ui) -> R) -> R {
+/// Returns the part of the list in sight.
+fn scrolling_list(ui: &mut egui::Ui, height: f32, entries: impl FnOnce(&mut egui::Ui)) -> egui::Rect {
     egui::ScrollArea::vertical()
         .id_salt("conversation_list")
         .max_height(height.max(LIST_ENTRY_H))
         .animated(false)
         .show(ui, entries)
-        .inner
+        .inner_rect
 }
 
 /// The entry of the tabs' list being dragged, under the pointer, as the
@@ -4719,7 +4724,8 @@ pub fn show(
                 let left = h - (ui.cursor().top() - top);
                 let now = ui.input(|i| i.time);
                 st.flashes.begin(now);
-                scrolling_list(ui, left, |ui| {
+                st.out_of_view.begin();
+                let view = scrolling_list(ui, left, |ui| {
                     for (other, unread) in sessions {
                         if st.popped.contains(Some(other)) {
                             continue;
@@ -4765,6 +4771,13 @@ pub fn show(
                             entry.resp.scroll_to_me(None);
                             st.reveal = None;
                         }
+                        st.out_of_view.entry(
+                            other,
+                            sidebar::kind(world, &other),
+                            &name,
+                            if shown { 0 } else { unread },
+                            &entry.resp,
+                        );
                         conv_menu::demo_mark(ui.ctx(), world, st, Some(other), entry.resp.rect);
                         conv_menu::attach(&entry.resp, p, world, &mut actions, Some(other));
                         st.reorder.row(world, other, &entry.resp);
@@ -4784,6 +4797,7 @@ pub fn show(
                         actions.push(ConvAction::PopOutAt(out.conversation, out.pos));
                     }
                 });
+                st.out_of_view.show(ui, p, world, pics, images, view, st.reorder.carrying());
             });
             if st.contacts {
                 ui.vertical(|ui| {
