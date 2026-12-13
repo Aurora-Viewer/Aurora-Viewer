@@ -471,7 +471,9 @@ pub(super) fn drops(
     if egui::DragAndDrop::has_payload_of_type::<crate::ui::call_invite::PersonDrag>(ui.ctx())
         && let Some(person) = zone.dnd_release_payload::<crate::ui::call_invite::PersonDrag>()
     {
-        actions.push(ConvAction::AddPeople(conversation, person.residents(ui.ctx())));
+        // a private conversation bears its resident's id
+        let peer = (kind == Some(sidebar::Kind::Private)).then_some(conversation);
+        actions.push(ConvAction::AddPeople(conversation, person.residents(ui.ctx(), peer)));
     }
     if kind == Some(sidebar::Kind::Private)
         && let Some((items, released)) = crate::ui::inventory::drag::give_target(ui, pane)
