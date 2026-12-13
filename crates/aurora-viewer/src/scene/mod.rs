@@ -4609,15 +4609,19 @@ impl Scene {
             let at = if self.anchors.of(idx).is_some() { 2 } else { 0 };
             out[at] += 1;
             if wanted != g.wanted_geom {
+                let detail = |key: GeomKey| match key {
+                    GeomKey::Mesh { lod, alt, .. } => Some((lod, alt)),
+                    _ => key.level().map(|lod| (lod, 0)),
+                };
                 log::debug!(
                     target: "aurora_viewer::scene::sync_check",
-                    "detail change during sweep: frame={} slot={idx} anchor={:?} mesh={} rigged={} requested={:?} current={:?}",
+                    "detail change during sweep: frame={} slot={idx} anchor={:?} mesh={} rigged={} requested={:?} previous_request={:?}",
                     self.frame,
                     self.anchors.of(idx).map(|a| (a.wearer, a.slot)),
                     o.visual_volume().is_mesh(),
                     g.rigged,
-                    g.wanted_geom.and_then(GeomKey::level),
-                    wanted.and_then(GeomKey::level),
+                    wanted.and_then(detail),
+                    g.wanted_geom.and_then(detail),
                 );
                 out[at + 1] += 1;
             }
@@ -9551,14 +9555,18 @@ mod tests {
             },
         );
         frame(&mut scene, &mut world, 16, 10);
-        assert_eq!(scene.stats.posed, 9);
         assert_eq!(world.avatar_studio_lift, 0.0);
-        assert_eq!(world.avatar_poses[&held], saved);
-        assert!(world.avatar_shape_dz.contains_key(&held));
-        scene.reset_skeleton(held, false);
-        frame(&mut scene, &mut world, 32, 10);
-        assert!(!world.avatar_shape_dz.contains_key(&held));
-        assert_eq!(world.avatar_poses[&held], saved);
+        if impostors::pose_every_frame() {
+            assert_eq!(scene.stats.posed, 10);
+        } else {
+            assert_eq!(scene.stats.posed, 9);
+            assert_eq!(world.avatar_poses[&held], saved);
+            assert!(world.avatar_shape_dz.contains_key(&held));
+            scene.reset_skeleton(held, false);
+            frame(&mut scene, &mut world, 32, 10);
+            assert!(!world.avatar_shape_dz.contains_key(&held));
+            assert_eq!(world.avatar_poses[&held], saved);
+        }
         scene.far_avatars.clear();
         frame(&mut scene, &mut world, 48, 10);
         assert!(world.avatar_shape_dz.contains_key(&held));

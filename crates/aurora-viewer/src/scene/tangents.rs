@@ -1,5 +1,9 @@
 // Original copyright notices of the code this file ports or follows, from the
 // Second Life viewer and Firestorm sources (indra/):
+//   newview/app_settings/shaders/class1/avatar/avatarSkinV.glsl,
+//   newview/app_settings/shaders/class1/deferred/materialV.glsl
+//     Copyright (C) 2007, Linden Research, Inc.
+//     originally LGPL 2.1 only
 //   llmath/llvolume.cpp
 //     Copyright (C) 2010, Linden Research, Inc.
 //     originally LGPL 2.1 only

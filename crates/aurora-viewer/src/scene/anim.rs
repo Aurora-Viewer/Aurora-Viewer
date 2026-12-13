@@ -319,6 +319,8 @@ impl Rig {
         });
     }
 
+    // Parent scale and transform order follow LLXformMatrix::update
+    // in the Second Life viewer (indra/llmath/xform.cpp).
     #[inline]
     fn propagate_full(&self, joints: &mut [(Vec3A, Quat)], rot: &[Quat], pelvis_offset: Vec3, local_pos: &[Vec3], scale: &[Vec3]) {
         let (roots, links) = self.world_order.links.split_at(self.world_order.roots);

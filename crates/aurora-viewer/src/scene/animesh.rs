@@ -370,6 +370,25 @@ impl super::Scene {
         }
     }
 
+    // Called at demo startup, before any draw can reference the shirt.
+    // A partial upload must not hide a complete alternative level.
+    fn pin_demo_shirt(&mut self, key: super::GeomKey, mut free: impl FnMut(aurora_render::MeshAlloc)) {
+        let Some(entry) = self.geoms.get_mut(&key) else { return };
+        let super::GeomState::Ready(geom) = &entry.state else { return };
+        if entry.refs != 0 {
+            return;
+        }
+        if geom.faces.len() == 3 && geom.faces.iter().all(Option::is_some) {
+            self.geom_ref(key);
+        } else {
+            for &face in geom.faces.iter().flatten() {
+                free(face);
+            }
+            entry.state = super::GeomState::Failed;
+            log::warn!("demo shirt {key:?}: incomplete upload, discarding this level");
+        }
+    }
+
     /// The same skin with, for `dense`, that many triangles in spheres around
     /// the chest, a few centimeters apart (AURORA_DEMO_CROWD=<n>,<worn>: the
     /// triangle count of a worn mesh body, for the picking tests).
@@ -398,10 +417,10 @@ impl super::Scene {
                 self.upload_demo_dense(renderer, id, &faces, lo, hi);
             }
             // These generated shirts have no source asset to fetch again
-            // after a long camera move. Keep all four levels for the life
+            // after a long camera move. Keep all complete levels for the life
             // of the offline scene, like the mesh inspector fixture.
             for lod in 0..4 {
-                self.geom_ref(super::GeomKey::Mesh { id, lod, alt: 0 });
+                self.pin_demo_shirt(super::GeomKey::Mesh { id, lod, alt: 0 }, |face| renderer.free_mesh(face));
             }
             return;
         }
@@ -947,6 +966,42 @@ mod tests {
     use aurora_net::NetEvent;
     use std::sync::Arc;
     use std::time::Duration;
+
+    #[test]
+    fn demo_shirt_keeps_complete_levels_and_returns_partial_allocations() {
+        use crate::scene::{GeomKey, GeomState, GpuGeom, Scene};
+        let mut scene = Scene::new(Default::default(), Arc::new(AvatarLibrary::load()));
+        let key = |lod| GeomKey::Mesh {
+            id: crate::demo::CROWD_DENSE_MESH,
+            lod,
+            alt: 0,
+        };
+        let face = |i: u32| aurora_render::MeshAlloc {
+            vertex_offset: i * 3,
+            vertex_count: 3,
+            index_offset: i * 3,
+            index_count: 3,
+        };
+        let ready = |faces| {
+            GeomState::Ready(Arc::new(GpuGeom {
+                faces,
+                min: Vec3::ZERO,
+                max: Vec3::ONE,
+                joint_bounds: vec![],
+                pick_faces: vec![],
+            }))
+        };
+        scene.geom_insert(key(1), ready(vec![Some(face(0)), Some(face(1)), Some(face(2))]));
+        scene.geom_insert(key(2), ready(vec![Some(face(3)), None, Some(face(4))]));
+        let mut freed = vec![];
+        for lod in [1, 2, 2] {
+            scene.pin_demo_shirt(key(lod), |f| freed.push(f));
+        }
+        assert_eq!(freed, [face(3), face(4)]);
+        assert_eq!(scene.geoms[&key(1)].refs, 1);
+        assert!(scene.geom_ready(&key(1)).is_some());
+        assert!(scene.geom_failed(&key(2)));
+    }
 
     fn fixture() -> World {
         let mut w = World::new(Arc::new(AvatarLibrary::load()));

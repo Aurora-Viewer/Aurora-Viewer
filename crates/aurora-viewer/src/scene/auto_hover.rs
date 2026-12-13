@@ -840,7 +840,7 @@ fn mesh_limb_min(
         .zip(&skin.inverse_bind)
         .map(|(name, inv)| {
             let (joint, inv) = rig.skin_bind(name, *inv);
-            matrices.get(joint).copied().unwrap_or(Mat4::IDENTITY) * inv
+            matrices.get(joint).copied().unwrap_or(Mat4::IDENTITY) * super::skin_binds::safe_matrix(inv)
         })
         .collect();
     // Same packing as jobs::mesh_to_faces, without rebuilding normals, UVs
@@ -902,7 +902,7 @@ fn system_foot_min(lib: &AvatarLibrary, values: &[u8], matrices: &[Mat4]) -> Opt
     let transforms: Vec<_> = matrices
         .iter()
         .zip(&lib.rig.default_world_inv)
-        .map(|(world, inv)| *world * *inv)
+        .map(|(world, inv)| *world * super::skin_binds::safe_matrix(*inv))
         .collect();
     let feet: Vec<_> = (0..lib.rig.len()).map(|joint| foot_joint(&lib.rig, joint)).collect();
     let mut min = None;
@@ -1147,6 +1147,18 @@ mod tests {
         assert!((point.z - 32767.0 / 65535.0).abs() < 1e-6);
         assert_eq!(skinned_point(Vec3::ZERO, &vertex, &matrices, &[false, false]), None);
         assert_eq!(skinned_point(Vec3::ZERO, &SkinVertex::default(), &matrices, &[true, true]), None);
+    }
+
+    #[test]
+    fn repaired_inverse_bind_keeps_the_sole_at_its_drawn_height() {
+        let lib = library();
+        let matrices = vec![Mat4::IDENTITY; lib.rig.len()];
+        let mut skin = skin();
+        for z in [f32::NAN, f32::NEG_INFINITY, -((1u64 << 61) as f32)] {
+            skin.inverse_bind[0] = Mat4::from_translation(Vec3::new(0.0, 0.0, z));
+            let sole = mesh_min(&[face()], 0, Some(&skin), None, &lib.rig, &matrices).unwrap();
+            assert!((sole + 0.3).abs() < 1e-5, "unexpected sole height {sole}");
+        }
     }
 
     #[test]

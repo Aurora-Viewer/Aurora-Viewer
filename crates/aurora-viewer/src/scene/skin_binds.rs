@@ -38,8 +38,12 @@ fn usable_skin_matrix(m: Mat4) -> bool {
     (m.x_axis.abs().cmple(limit) & m.y_axis.abs().cmple(limit) & m.z_axis.abs().cmple(limit) & m.w_axis.abs().cmple(limit)).all()
 }
 
+pub(super) fn safe_matrix(m: Mat4) -> Mat4 {
+    if usable_skin_matrix(m) { m } else { Mat4::IDENTITY }
+}
+
 pub(super) fn safe_columns(m: Mat4) -> [[f32; 4]; 4] {
-    if usable_skin_matrix(m) { m } else { Mat4::IDENTITY }.to_cols_array_2d()
+    safe_matrix(m).to_cols_array_2d()
 }
 
 /// Repair the source as well, so motion history receives the same pose.
