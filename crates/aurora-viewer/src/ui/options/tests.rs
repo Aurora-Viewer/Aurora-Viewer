@@ -2717,6 +2717,7 @@ fn rows_without_a_path_of_their_own_open_from_their_link() {
         ("game_control.flycam.enabled", Page::GameControls, 0),
         ("game_control.flycam.zoom_in", Page::GameControls, 0),
         ("game_control.flycam.zoom_out", Page::GameControls, 0),
+        ("game_control.flycam_allow_roll", Page::GameControls, 0),
         ("game_controls.restore_actions.flycam", Page::GameControls, 0),
         ("game_controls.device", Page::GameControls, 1),
         ("privacy.content_rated", Page::Privacy, 0),
@@ -2998,6 +2999,14 @@ fn a_game_control_link_names_its_mode() {
         Some(Gc::Captive)
     );
     assert_eq!(pages::game_controls::mode_of_link("game_control.cursor.enabled"), Some(Gc::Cursor));
+    // the switches drawn only in Flycam's section
+    for id in [
+        "game_control.flycam_allow_roll",
+        "game_control.flycam_hide_cursor",
+        "game_control.flycam_crosshair",
+    ] {
+        assert_eq!(pages::game_controls::mode_of_link(id), Some(Gc::Flycam), "{id}");
+    }
     assert_eq!(pages::game_controls::mode_of_link("game_controls.device"), None);
     assert_eq!(pages::game_controls::mode_of_link("keybinds.Forward"), None);
 }

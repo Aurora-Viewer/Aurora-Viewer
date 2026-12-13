@@ -330,13 +330,14 @@ fn mode_path(mode: Mode) -> &'static str {
 }
 
 /// The mode a Preferences link names: its settings and bindings
-/// (`game_control.flycam.…`) and its restore row
+/// (`game_control.flycam.…`), the switches drawn only in its section
+/// (`game_control.flycam_allow_roll`) and its restore row
 /// (`game_controls.restore_actions.flycam`).
 pub(in crate::ui::options) fn mode_of_link(id: &str) -> Option<Mode> {
     let rest = id
         .strip_prefix("game_control.")
         .or_else(|| id.strip_prefix("game_controls.restore_actions."))?;
-    let name = rest.split('.').next()?;
+    let name = rest.split(['.', '_']).next()?;
     Mode::ALL.into_iter().find(|&m| mode_path(m).rsplit('.').next() == Some(name))
 }
 
