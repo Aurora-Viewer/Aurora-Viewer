@@ -34,7 +34,8 @@
 //! FSFloaterIMContainer::saveOpenIMs, indra/newview/fsfloaterimcontainer.cpp,
 //! keeps P2P sessions alone).
 //!
-//! Aurora drops the later copy only when the two copies came by different
+//! Aurora drops the later copy only in a group chat (an ad hoc conference
+//! shows both, as before), only when the two copies came by different
 //! paths, carry the same sender (UUID, never the name, which the paths can
 //! write differently) and the same trimmed text as received (before the
 //! OmniFilter, which can replace two different messages alike), and arrive

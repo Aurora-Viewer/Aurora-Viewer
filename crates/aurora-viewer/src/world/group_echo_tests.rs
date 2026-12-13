@@ -475,3 +475,29 @@ fn a_session_the_grid_closed_forgets_its_messages() {
     invited(&mut w, invite(GROUP, TESS, "hi"));
     assert_eq!(texts(&w, GROUP), ["hi", "hi"], "a message of the new session");
 }
+
+/// An ad hoc conference already open stays as on main: a message that comes
+/// both as IM_SESSION_SEND and in an invitation shows twice, in either
+/// order. Only group chats are matched.
+#[test]
+fn an_open_conference_keeps_both_copies_as_before() {
+    for invitation_first in [true, false] {
+        let mut w = world();
+        invited(&mut w, invite(CONFERENCE, ROB, "join us"));
+        assert!(w.groups.sessions.get(&CONFERENCE).is_some_and(|s| !s.group), "a conference");
+        w.im_messages.clear();
+        if invitation_first {
+            invited(&mut w, invite(CONFERENCE, ROB, "see you"));
+            assert!(w.on_session_im_unfiltered(&send(CONFERENCE, ROB, "see you")));
+        } else {
+            assert!(w.on_session_im_unfiltered(&send(CONFERENCE, ROB, "see you")));
+            invited(&mut w, invite(CONFERENCE, ROB, "see you"));
+        }
+        assert_eq!(
+            texts(&w, CONFERENCE),
+            ["join us", "see you", "see you"],
+            "invitation first: {invitation_first}"
+        );
+        assert_eq!(w.im_messages.len(), 2, "invitation first: {invitation_first}");
+    }
+}

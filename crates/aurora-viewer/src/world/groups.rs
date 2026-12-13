@@ -451,8 +451,9 @@ impl World {
         self.conversation_push(session, l, unread);
     }
 
-    /// `Some` when this copy of a message of an open session repeats one that
-    /// came by the other path moments ago (#6319, `session_echo`): it is
+    /// `Some` when this copy of a message of an open group chat repeats one
+    /// that came by the other path moments ago (#6319, `session_echo`); an ad
+    /// hoc conference is never matched, as before. The copy is
     /// dropped before its sound, unread count, flash and transcript line,
     /// and raises its keyword alert only when the copy shown raised none
     /// (`Echo::alerted`). `text` is the message as received, before the
@@ -468,7 +469,8 @@ impl World {
         let echo = self
             .groups
             .sessions
-            .get_mut(&session)?
+            .get_mut(&session)
+            .filter(|s| s.group)?
             .echoes
             .arrive(path, sender, text, Instant::now())?;
         log::info!(
@@ -1020,8 +1022,10 @@ impl World {
         }
         // an invitation for a chat already open (one rejoined at login can
         // get one, #6319) may carry a message also coming as IM_SESSION_SEND;
-        // the invitation that opens a chat, and an offline one, never count
-        let open_before = self.groups.sessions.contains_key(&session) && !self.groups.restoring.contains(&session);
+        // the invitation that opens a chat, and an offline one, never count.
+        // Group chats only: an ad hoc conference stays as before, both copies
+        // shown (it is never rejoined at login, and was not tested on the grid)
+        let open_before = self.groups.sessions.get(&session).is_some_and(|s| s.group) && !self.groups.restoring.contains(&session);
         let echo_check = (open_before && !inv.offline).then_some(received);
         let in_group = self.groups.is_member(&session);
         if in_group && !self.rlva_allows_im("recvim", session) {
