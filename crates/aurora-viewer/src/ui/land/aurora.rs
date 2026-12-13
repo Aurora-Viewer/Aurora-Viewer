@@ -631,6 +631,9 @@ fn acting_line(v: &View, world: &mut World, parcel: &ParcelInfo, role: Role, pre
     }
 }
 
+/// The room added at each side of the window's body, inside its margin.
+const SIDE: f32 = 6.0;
+
 /// The header's height in each layout (compact: one row, and the preview's
 /// words under it while previewing).
 fn head_height(size: Size, previewing: bool) -> f32 {
@@ -957,6 +960,13 @@ pub(super) fn show(
     let width = widgets::floater_backdrop(ui).map_or(ui.available_width() + 24.0, |(_, r)| r.width());
     let size = Size::of(width);
     band(ui, p, s, &parcel);
+    // a little more room at the sides than the window's own margin: the
+    // band's picture runs to the edges, the words and cards stand off it
+    let room = ui.available_rect_before_wrap();
+    let inner = Rect::from_min_max(pos2(room.left() + SIDE, room.top()), pos2(room.right() - SIDE, room.bottom()));
+    ui.allocate_rect(room, Sense::hover());
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(*ui.layout()));
+    let ui = &mut child;
 
     let me = role(v);
     let officers = if me == Role::Owner && parcel.is_group_owned {
