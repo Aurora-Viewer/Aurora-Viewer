@@ -251,6 +251,14 @@ impl Counts {
     pub fn total_modified(&self) -> usize {
         self.modified.iter().map(|(_, n)| n).sum()
     }
+
+    /// `page`'s counts taken again (`counted`: that page's alone).
+    pub fn replace(&mut self, page: Page, counted: Counts) {
+        self.modified.retain(|(p, _)| *p != page);
+        self.hits.retain(|(p, _)| *p != page);
+        self.modified.extend(counted.modified);
+        self.hits.extend(counted.hits);
+    }
 }
 
 /// The row whose cog holds the rows being declared.

@@ -18568,7 +18568,8 @@ parts, against the scene without weather. `--scenes` picks some,
     windows (`env_windows`) and the Preferences: `options_state`
     (what the window reads from the viewer), `options_show` (the
     window, its pieces apart: `options_count` (the modified-settings
-    count of every page, twice a second), `options_sidebar`,
+    count: every page after an input or a search, else one page at a
+    time), `options_sidebar`,
     `options_page`, `options_footer`, `options_modals`) and
     `options_after`;
   - `xmode=old|new` at the end of the line with `AURORA_SYNC_SLICE=alt`:
