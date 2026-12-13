@@ -34,6 +34,7 @@
 //! the compute culling and its bins ([`GpuCull`]) are the render thread's,
 //! which gets the tables' buffers and sizes with each frame packet.
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -1261,7 +1262,7 @@ impl GpuCull {
     }
 
     pub fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("cull"),
             source: wgpu::ShaderSource::Wgsl(
                 format!("{}\n{}", include_str!("shaders/hiz_test.wgsl"), include_str!("shaders/cull.wgsl")).into(),

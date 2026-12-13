@@ -29,6 +29,7 @@ use std::sync::{Arc, OnceLock};
 use bytemuck::{Pod, Zeroable};
 
 use crate::arena::RecordStore;
+use crate::compute_modules::ComputeModules;
 use crate::gpu_cull::{CullFace, CullObject, CullTables, GpuTable, NO_OBJECT, object_flags, pass};
 use crate::pipeline_cache::CachedPipelines;
 use crate::types::{DrawRecord, flags};
@@ -4654,7 +4655,7 @@ impl RtShadows {
         // anew)
         POSE_BUDGET.store(POSED_VERTICES, std::sync::atomic::Ordering::Relaxed);
         let cull = Override::from_env().cull;
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows"),
             source: wgpu::ShaderSource::Wgsl(source(&[RT_VIEW, RT_SUN, include_str!("shaders/rt_shadows.wgsl")]).into()),
         });
@@ -4826,7 +4827,7 @@ fn posed_parts(run: &[Posed]) -> impl Iterator<Item = (&[Posed], u32)> {
 
 impl Poser {
     fn new(device: &wgpu::Device, scene_layout: &wgpu::BindGroupLayout) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt shadows pose"),
             source: wgpu::ShaderSource::Wgsl(source(&[include_str!("shaders/rt_pose.wgsl")]).into()),
         });
@@ -6390,7 +6391,7 @@ pub(crate) fn tlas_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
 
 impl Reflect {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt reflections"),
             source: wgpu::ShaderSource::Wgsl(reflect_source().into()),
         });
@@ -7024,7 +7025,7 @@ impl Denoise {
         atrous: &'static str,
         passes: usize,
     ) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some(label),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/rt_denoise.wgsl").into()),
         });
@@ -7237,7 +7238,7 @@ impl Gi {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue, scene_layout: &wgpu::BindGroupLayout, textures: &wgpu::BindGroupLayout) -> Self {
         let diag = GiDiag::from_env();
         let counts = (diag.asked == Some(GI_DIAG_COUNT)).then(|| crate::rt_gi_counts::GiCounts::new(device));
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt gi"),
             source: wgpu::ShaderSource::Wgsl(gi_source(counts.is_some()).into()),
         });
@@ -7461,7 +7462,7 @@ impl Lights {
         points: bool,
     ) -> Self {
         let noted = lights_diag().is_some();
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("rt lights"),
             source: wgpu::ShaderSource::Wgsl(lights_source(noted).into()),
         });

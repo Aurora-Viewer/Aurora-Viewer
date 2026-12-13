@@ -26,6 +26,7 @@
 //!   (reflectionmipF), which the radiance pass filters into the probe's slot;
 //! - the probe list the scene shaders read (binding 9 of the frame group).
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3};
@@ -499,7 +500,7 @@ impl Probes {
             label: Some("probe radiance"),
             entries: &[source_entry(1, wgpu::TextureViewDimension::Cube), sampler_entry, target_entry],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("probe filter"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/probe_filter.wgsl").into()),
         });

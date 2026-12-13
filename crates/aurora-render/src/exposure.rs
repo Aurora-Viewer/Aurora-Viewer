@@ -26,6 +26,7 @@
 //! ambiance 0) get the exposure 1, as there. A truly dark scene stays darker
 //! than in the Legacy Viewer, on purpose (`shaders/exposure.wgsl`).
 
+use crate::compute_modules::ComputeModules;
 use crate::pipeline_cache::CachedPipelines;
 use bytemuck::{Pod, Zeroable};
 use std::sync::Arc;
@@ -190,7 +191,7 @@ impl Exposure {
                 },
             ],
         });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        let module = device.create_compute_module(wgpu::ShaderModuleDescriptor {
             label: Some("auto exposure"),
             source: wgpu::ShaderSource::Wgsl(include_str!("shaders/exposure.wgsl").into()),
         });
