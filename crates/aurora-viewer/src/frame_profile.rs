@@ -176,8 +176,13 @@ pub enum Part {
     SyncList,
     /// `Scene::sync`: placement of the listed objects (in parallel).
     SyncPlan,
+    /// `Scene::sync`: the bake slots the attachments of the avatars synced
+    /// in full show, looked at again where needed (in parallel).
+    SyncMasks,
     /// `Scene::sync`: moves applied, full syncs within the time budget.
     SyncApply,
+    /// `Scene::sync`: the avatars' full syncs (part of `SyncApply`).
+    SyncAvatars,
     /// `Scene::sync`: anchors of the worn objects the GPU places, palettes
     /// uploaded, centres of the anchored objects.
     SyncAnchors,
@@ -204,6 +209,21 @@ pub enum Part {
     /// Reflection probes (candidate scan, slots, face to capture), then
     /// the frame parameters put together.
     ParamsProbes,
+    /// `Scene::update_loading`: avatars still loading, their clouds and
+    /// progress bars (`Extras`).
+    ExtrasLoading,
+    /// `Scene::update_rez`: the rez effect (`Extras`).
+    ExtrasRez,
+    /// `Scene::update_lod_fades`: smooth changes of level of detail
+    /// (`Extras`).
+    ExtrasLodFades,
+    /// The loading clouds' particles and the rez effect's clouds dropped
+    /// (`Extras`).
+    ExtrasClouds,
+    /// Textures lost by the GPU sent again (`Extras`).
+    ExtrasLostTextures,
+    /// Ban lines, portals and the other animated markers (`Extras`).
+    ExtrasLines,
     /// Top and bottom bars.
     UiBars,
     /// Avatar name tags and hover text of the prims.
@@ -237,7 +257,7 @@ pub enum Part {
 }
 
 impl Part {
-    pub const ALL: [Part; 37] = [
+    pub const ALL: [Part; 45] = [
         Part::Fetched,
         Part::Geometry,
         Part::Decoded,
@@ -250,7 +270,9 @@ impl Part {
         Part::Diag,
         Part::SyncList,
         Part::SyncPlan,
+        Part::SyncMasks,
         Part::SyncApply,
+        Part::SyncAvatars,
         Part::SyncAnchors,
         Part::SyncFlexibles,
         Part::SyncAlpha,
@@ -262,6 +284,12 @@ impl Part {
         Part::ParamsPartList,
         Part::ParamsLights,
         Part::ParamsProbes,
+        Part::ExtrasLoading,
+        Part::ExtrasRez,
+        Part::ExtrasLodFades,
+        Part::ExtrasClouds,
+        Part::ExtrasLostTextures,
+        Part::ExtrasLines,
         Part::UiBars,
         Part::UiTags,
         Part::UiOverlays,
@@ -281,7 +309,8 @@ impl Part {
     fn prefix(self) -> &'static str {
         match self as usize {
             i if i < Part::ParamsScreen as usize => "s_",
-            i if i < Part::UiBars as usize => "p_",
+            i if i < Part::ExtrasLoading as usize => "p_",
+            i if i < Part::UiBars as usize => "e_",
             _ => "u_",
         }
     }
@@ -300,7 +329,9 @@ impl Part {
             Part::Diag => "diag",
             Part::SyncList => "sync_list",
             Part::SyncPlan => "sync_plan",
+            Part::SyncMasks => "sync_masks",
             Part::SyncApply => "sync_apply",
+            Part::SyncAvatars => "sync_avatars",
             Part::SyncAnchors => "sync_anchors",
             Part::SyncFlexibles => "sync_flexibles",
             Part::SyncAlpha => "sync_alpha",
@@ -312,6 +343,12 @@ impl Part {
             Part::ParamsPartList => "part_list",
             Part::ParamsLights => "lights",
             Part::ParamsProbes => "probes",
+            Part::ExtrasLoading => "loading",
+            Part::ExtrasRez => "rez",
+            Part::ExtrasLodFades => "lod_fades",
+            Part::ExtrasClouds => "clouds",
+            Part::ExtrasLostTextures => "lost_textures",
+            Part::ExtrasLines => "lines",
             Part::UiBars => "bars",
             Part::UiTags => "tags",
             Part::UiOverlays => "overlays",
@@ -458,6 +495,13 @@ struct Period {
     /// g_weather in parts: shelter map, memories, wet ground, drops, fog,
     /// debris, deep snow's surface.
     gpu_weather: [f32; 7],
+    /// g_probe in parts: the probe's shadow map, the radiance face, the
+    /// irradiance face, the filtering.
+    gpu_probe: [f32; 4],
+    /// What the local probes' captures drew: draws, shadow map draws,
+    /// triangles; and the captures counted.
+    probe_counts: [u64; 3],
+    probe_captures: u32,
     gpu_frames: u32,
     /// The frames' whole GPU time, for the GPUs that time a frame but not
     /// its elements (Apple GPUs: renderer.rs `GpuTimer::marks`).
@@ -776,6 +820,15 @@ impl FrameProfile {
         }
         if let Some(w) = render.gpu_weather {
             add(&mut p.gpu_weather, &w);
+        }
+        if let Some(t) = render.gpu_probe {
+            add(&mut p.gpu_probe, &t.ms);
+        }
+        if let Some(c) = render.probe_counts {
+            p.probe_counts[0] += u64::from(c.draws);
+            p.probe_counts[1] += u64::from(c.shadow_draws);
+            p.probe_counts[2] += u64::from(c.triangles);
+            p.probe_captures += 1;
         }
         p.draws += render.draws as u64;
         p.blend_triangles += render.blend_triangles;
@@ -1112,6 +1165,21 @@ fn summary(p: &Period, elapsed: Duration) -> String {
     for (key, ms) in ["planar", "probe", "copy", "ssr"].iter().zip(p.gpu_effects) {
         let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
     }
+    // g_probe in parts; what a capture pass draws, on average
+    for (key, ms) in ["probe_shadow", "probe_radiance", "probe_irradiance", "probe_filter"]
+        .iter()
+        .zip(p.gpu_probe)
+    {
+        let _ = write!(out, " g_{key}={:.3}", ms / gpu_n);
+    }
+    let captures = p.probe_captures.max(1) as f32;
+    let _ = write!(
+        out,
+        " probe_draws={:.0} probe_shadow_draws={:.0} probe_tris_k={:.1}",
+        p.probe_counts[0] as f32 / captures,
+        p.probe_counts[1] as f32 / captures,
+        p.probe_counts[2] as f32 / captures / 1000.0
+    );
     // g_weather in parts
     for (key, ms) in ["shelter", "weather_memory", "wet_ground", "drops", "fog", "debris", "deep_snow"]
         .iter()
@@ -1439,7 +1507,9 @@ mod tests {
         assert!(l.contains(" s_upload=0.12 "), "{l}");
         // the parts of the scene sync are listed with the streaming ones
         assert!(
-            l.contains(" s_sync_list=0.00 s_sync_plan=0.00 s_sync_apply=0.50 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_alpha=0.00 "),
+            l.contains(
+                " s_sync_list=0.00 s_sync_plan=0.00 s_sync_masks=0.00 s_sync_apply=0.50 s_sync_avatars=0.00 s_sync_anchors=0.00 s_sync_flexibles=0.00 s_sync_alpha=0.00 "
+            ),
             "{l}"
         );
         assert!(l.contains(" sync_backlog=0 | w_staged_mb=0.0 "), "{l}");
@@ -1594,7 +1664,7 @@ mod tests {
             l.contains(" s_sync_alpha=0.00 | p_screen=0.00 p_env=0.00 p_mirror=0.00 p_part_sources=0.00 p_part_sim=0.52 "),
             "{l}"
         );
-        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
+        assert!(l.contains(" p_lights=0.00 p_probes=0.00 | e_loading=0.00 e_rez=0.00 e_lod_fades=0.00 e_clouds=0.00 e_lost_textures=0.00 e_lines=0.00 | u_bars=0.00 u_tags=0.25 "), "{l}");
         assert!(
             l.contains(" u_pass=0.85 ui_shapes=600 ui_meshes=40 ui_vertices=21373 ui_vertices_max=90000 | gpu="),
             "{l}"
