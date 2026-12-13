@@ -18128,6 +18128,16 @@ impl App {
                 aurora_render::frame_priority::set_raised(!old);
                 self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
             }
+            // AURORA_BACKGROUND_QOS=alt: the background pools on EcoQoS two
+            // seconds in three (sys_probe/cores.rs)
+            {
+                use crate::sys_probe::cores::{BackgroundQos, set_background_eco};
+                if BackgroundQos::from_env() == BackgroundQos::Alternate {
+                    let old = self.sync_alt.is_multiple_of(3);
+                    set_background_eco(!old);
+                    self.frame_profile.set_mark(if old { " | xmode=old" } else { " | xmode=new" });
+                }
+            }
             // AURORA_RIGGED_BLEND=alt: the rigged blended faces drawn as
             // `runs` (#966) one second in three
             if matches!(

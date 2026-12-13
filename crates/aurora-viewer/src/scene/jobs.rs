@@ -358,6 +358,14 @@ pub enum JobResult {
     Done,
 }
 
+/// Start of a thread of this pool or of pnj2k's shared pool (`aurora-j2k-*`):
+/// below normal priority, and EcoQoS when AURORA_BACKGROUND_QOS asks for it
+/// (sys_probe/cores.rs).
+fn background_pool_thread() {
+    below_normal_priority();
+    crate::sys_probe::cores::register_background_thread();
+}
+
 /// Background jobs give way to the frame: while decodes keep every core
 /// busy (arrival in a region), the main thread, the workers that help it
 /// (frame_par.rs) and the encoder threads would otherwise wait for a core
@@ -574,13 +582,13 @@ impl Jobs {
         let fallback = mesh_pool.clone();
         // pnj2k's shared pool (aurora-assets j2k/pool.rs) gives way to the
         // frame as this one does
-        aurora_assets::j2k::set_pool_thread_start(below_normal_priority);
+        aurora_assets::j2k::set_pool_thread_start(background_pool_thread);
         // (without a panic handler, rayon ends the process when a job panics)
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(threads.saturating_sub(2).max(1))
             .thread_name(|i| format!("aurora-jobs-{i}"))
             .start_handler(move |_| {
-                below_normal_priority();
+                background_pool_thread();
                 aurora_assets::j2k::pool_thread(mesh_pool.in_flight.clone());
                 MESH_POOL.set(Some(mesh_pool.clone()));
             })
