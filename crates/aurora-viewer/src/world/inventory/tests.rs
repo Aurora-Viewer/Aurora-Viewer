@@ -472,6 +472,52 @@ fn clipboard_refuses_no_copy_but_allows_a_link_without_changing_the_original() {
     );
 }
 
+/// Several folders chosen, then Ctrl+V: each gets a link to every entry
+/// copied, and a copied link gives a link to its original.
+#[test]
+fn links_are_pasted_into_every_chosen_folder() {
+    let mut inv = fixture();
+    let none = HashSet::new();
+    let (object, texture) = (id(8100), id(8104));
+    let folders = [id(8000), id(8001)];
+
+    // a link to the texture, to copy along with the object
+    let plan = paste(&inv, &[texture], inv.root, false, true, &none, &none).expect("link");
+    demo_mutate(&mut inv, id(2), plan).expect("demo link");
+    let link = inv
+        .items
+        .values()
+        .find(|it| it.parent == inv.root && it.asset_type == 24 && it.asset_id == texture)
+        .expect("the link")
+        .id;
+
+    let links = |inv: &Inventory, folder: Uuid, original: Uuid| {
+        inv.items
+            .values()
+            .filter(|it| it.parent == folder && it.asset_type == 24 && it.asset_id == original)
+            .count()
+    };
+    let pairs = folders.map(|folder| [object, texture].map(|original| (folder, original)));
+    let before: Vec<usize> = pairs
+        .iter()
+        .flatten()
+        .map(|(folder, original)| links(&inv, *folder, *original))
+        .collect();
+
+    let plan = paste_links_into(&inv, &[object, link], &folders, &none, &none).expect("links");
+    demo_mutate(&mut inv, id(2), plan).expect("demo links");
+
+    for ((folder, original), before) in pairs.iter().flatten().zip(before) {
+        assert_eq!(links(&inv, *folder, *original), before + 1, "{original} in {folder}");
+    }
+    assert_eq!(inv.items[&object].parent, fixture().items[&object].parent, "the original stays");
+
+    // one folder that refuses (the Trash) refuses them all
+    let trash = system(&inv, 14).expect("trash");
+    assert!(paste_links_into(&inv, &[object], &[id(8001), trash], &none, &none).is_err());
+    assert!(paste_links_into(&inv, &[object], &[], &none, &none).is_err());
+}
+
 #[test]
 fn protected_system_worn_and_unknown_elements_cannot_be_deleted() {
     let inv = fixture();

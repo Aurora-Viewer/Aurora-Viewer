@@ -931,6 +931,34 @@ pub fn paste(
     }
     Ok(change)
 }
+/// Paste as link into every one of `folders`, as one change: each folder
+/// gets a link to each entry of `ids`, or to its original when the entry
+/// is itself a link (`paste`). One folder that refuses refuses them all,
+/// with its reason, so that no folder is left without its links.
+pub fn paste_links_into(
+    inv: &Inventory,
+    ids: &[Uuid],
+    folders: &[Uuid],
+    protected: &HashSet<Uuid>,
+    worn: &HashSet<Uuid>,
+) -> Result<Mutation, String> {
+    if folders.is_empty() {
+        return Err(aurora_i18n::tr!("world-inventory-actions-the-clipboard-is-empty-or-the-folder-is-protected").into());
+    }
+
+    let mut change = Mutation {
+        defer_folder_contents: true,
+        ..Default::default()
+    };
+    for folder in folders {
+        let one = paste(inv, ids, *folder, false, true, protected, worn)?;
+        change.operations.extend(one.operations);
+        change.refresh.extend(one.refresh);
+    }
+
+    Ok(change)
+}
+
 /// Folder from selection: a new folder in the selection's folder, the
 /// selection moved into it. Port of `new_folder_from_selected`
 /// (indra/newview/llinventoryfunctions.cpp, LLInventoryAction::doToSelected):
